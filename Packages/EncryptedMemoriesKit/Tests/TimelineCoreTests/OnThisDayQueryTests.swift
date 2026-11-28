@@ -96,15 +96,109 @@ import Testing
         #expect(stacks.flatMap(\.items).map(\.uid) == [uid("leap-2024"), uid("leap-2020")])
     }
 
-    @Test func inAYearWithoutFebruary29LeapDayPhotosMoveNowhere() {
+    @Test func inACommonYearFebruary28AlsoShowsFebruary29OfEarlierLeapYearsInCaptureOrder() throws {
         let snapshot = TimelineSnapshot(
-            orderedItems: sorted([item("leap-2024", 2024, 2, 29), item("feb-28-2025", 2025, 2, 28)]))
+            orderedItems: sorted([
+                item("feb-28-2025", 2025, 2, 28),
+                item("feb-28-2024-evening", 2024, 2, 28, hour: 21),
+                item("leap-2024-morning", 2024, 2, 29, hour: 8),
+                item("leap-2024-noon", 2024, 2, 29, hour: 12),
+                item("leap-2020", 2020, 2, 29),
+                item("mar-1-2024", 2024, 3, 1, hour: 0),
+                item("feb-27-2024", 2024, 2, 27),
+            ]))
 
-        let february28 = OnThisDayQuery.stacks(in: snapshot, referenceDate: date(2026, 2, 28), calendar: vienna)
-        let march1 = OnThisDayQuery.stacks(in: snapshot, referenceDate: date(2026, 3, 1), calendar: vienna)
+        let stacks = OnThisDayQuery.stacks(in: snapshot, referenceDate: date(2026, 2, 28), calendar: vienna)
 
-        #expect(february28.flatMap(\.items).map(\.uid) == [uid("feb-28-2025")])
-        #expect(march1.isEmpty)
+        try #require(stacks.map(\.yearsAgo) == [1, 2, 6])
+        #expect(stacks.map(\.items.count) == [1, 3, 1])
+        #expect(stacks[0].items.map(\.uid) == [uid("feb-28-2025")])
+        // The day's own photo first, then the leap day, each in capture order.
+        #expect(
+            stacks[1].items.map(\.uid) == [uid("feb-28-2024-evening"), uid("leap-2024-morning"), uid("leap-2024-noon")]
+        )
+        #expect(stacks[2].items.map(\.uid) == [uid("leap-2020")])
+        let february28 = vienna.dateInterval(of: .day, for: date(2024, 2, 28))!
+        let march1 = vienna.dateInterval(of: .day, for: date(2024, 3, 1))!
+        #expect(stacks[1].dayInterval == DateInterval(start: february28.start, end: march1.start))
+        // A year without its own February 28 photos still covers February 28 and its leap day.
+        #expect(
+            stacks[2].dayInterval
+                == DateInterval(
+                    start: vienna.dateInterval(of: .day, for: date(2020, 2, 28))!.start,
+                    end: vienna.dateInterval(of: .day, for: date(2020, 3, 1))!.start))
+        #expect(Set(stacks.map(\.id)).count == 3)
+    }
+
+    @Test func inALeapYearFebruary28ShowsOnlyFebruary28() {
+        let snapshot = TimelineSnapshot(
+            orderedItems: sorted([
+                item("feb-28-2024", 2024, 2, 28),
+                item("leap-2024", 2024, 2, 29),
+                item("feb-28-2027", 2027, 2, 28),
+            ]))
+
+        let stacks = OnThisDayQuery.stacks(in: snapshot, referenceDate: date(2028, 2, 28), calendar: vienna)
+
+        #expect(stacks.map(\.yearsAgo) == [1, 4])
+        #expect(stacks.flatMap(\.items).map(\.uid) == [uid("feb-28-2027"), uid("feb-28-2024")])
+    }
+
+    @Test func march1NeverShowsLeapDayPhotos() {
+        let snapshot = TimelineSnapshot(
+            orderedItems: sorted([item("leap-2024", 2024, 2, 29), item("mar-1-2024", 2024, 3, 1)]))
+
+        let stacks = OnThisDayQuery.stacks(in: snapshot, referenceDate: date(2026, 3, 1), calendar: vienna)
+
+        #expect(stacks.flatMap(\.items).map(\.uid) == [uid("mar-1-2024")])
+    }
+
+    @Test func aLeapDayPhotoOfAnEarlierEraAppearsOnFebruary28OfACommonYear() {
+        var calendar = Calendar(identifier: .japanese)
+        calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+        // 29 February 2016 is Heisei 28; 28 February 2026 is Reiwa 8, a common year.
+        let heiseiLeapDay = calendar.date(from: DateComponents(era: 235, year: 28, month: 2, day: 29, hour: 12))!
+        let reference = calendar.date(from: DateComponents(era: 236, year: 8, month: 2, day: 28, hour: 12))!
+        let snapshot = TimelineSnapshot(orderedItems: [
+            PhotoItem(uid: uid("heisei-leap-day"), captureTime: heiseiLeapDay, mediaType: "image/jpeg")
+        ])
+
+        let stacks = OnThisDayQuery.stacks(in: snapshot, referenceDate: reference, calendar: calendar)
+
+        #expect(stacks.map(\.yearsAgo) == [10])
+        #expect(stacks.first?.items.map(\.uid) == [uid("heisei-leap-day")])
+    }
+
+    @Test func theCalendarDecidesWhichDaysAShortMonthLacks() throws {
+        var hebrew = Calendar(identifier: .hebrew)
+        hebrew.timeZone = TimeZone(identifier: "Europe/Vienna")!
+        // Heshvan (month 2) has 29 or 30 days depending on the year. Find a short Heshvan after a long one.
+        func heshvanLength(_ year: Int) -> Int {
+            let first = hebrew.date(from: DateComponents(year: year, month: 2, day: 1, hour: 12))!
+            return hebrew.range(of: .day, in: .month, for: first)!.count
+        }
+        let years = Array(5770...5800)
+        let shortYear = try #require(years.first { heshvanLength($0) == 29 && heshvanLength($0 - 1) == 30 })
+        let longYear = shortYear - 1
+        let day30 = hebrew.date(from: DateComponents(year: longYear, month: 2, day: 30, hour: 12))!
+        let day29 = hebrew.date(from: DateComponents(year: longYear, month: 2, day: 29, hour: 12))!
+        let reference = hebrew.date(from: DateComponents(year: shortYear, month: 2, day: 29, hour: 12))!
+        // A Gregorian leap day means nothing to this calendar: it stays on its own Hebrew date.
+        let gregorianLeapDay = date(2024, 2, 29)
+        let snapshot = TimelineSnapshot(
+            orderedItems: sorted([
+                PhotoItem(uid: uid("day-29"), captureTime: day29, mediaType: "image/jpeg"),
+                PhotoItem(uid: uid("day-30"), captureTime: day30, mediaType: "image/jpeg"),
+                PhotoItem(uid: uid("gregorian-leap-day"), captureTime: gregorianLeapDay, mediaType: "image/jpeg"),
+            ]))
+
+        let stacks = OnThisDayQuery.stacks(in: snapshot, referenceDate: reference, calendar: hebrew)
+        let onTheGregorianFebruary28 = OnThisDayQuery.stacks(
+            in: snapshot, referenceDate: date(2026, 2, 28), calendar: hebrew)
+
+        #expect(stacks.map(\.yearsAgo) == [1])
+        #expect(stacks.first?.items.map(\.uid) == [uid("day-29"), uid("day-30")])
+        #expect(!onTheGregorianFebruary28.flatMap(\.items).map(\.uid).contains(uid("gregorian-leap-day")))
     }
 
     // MARK: Calendars and eras

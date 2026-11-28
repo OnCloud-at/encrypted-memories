@@ -7,7 +7,9 @@ public struct OnThisDayStack: Identifiable, Equatable, Sendable {
     public let id: String
     /// Calendar years between this stack's day and the reference day. Always at least 1.
     public let yearsAgo: Int
-    /// The local calendar day of the matching items in the calendar of the query.
+    /// The local calendar day of the matching items in the calendar of the query. When the reference day is the last
+    /// day of its month and this year's month is longer, the interval also covers the later days of this year's month,
+    /// for example February 29 when February 28 of a common year is the reference day.
     public let dayInterval: DateInterval
     /// The matching items in canonical timeline order (oldest first), with their library identity.
     public let items: [PhotoItem]
@@ -29,8 +31,12 @@ public struct OnThisDayStack: Identifiable, Equatable, Sendable {
 /// - The calendar and its time zone decide the day of an item, exactly like the library's date grouping does.
 /// - Only earlier calendar years match. The reference year and every later date never match.
 /// - Years are counted by the calendar, so an era change (for example Heisei to Reiwa) keeps counting.
-/// - Matching is literal. February 29 matches only February 29 of an earlier leap year; on February 28 and March 1
-///   of other years those photos do not appear. A month or day that one year does not have produces no stack.
+/// - A day matches its own month and day. When the reference day is the last day of its month, an earlier year whose
+///   month is longer also contributes the days that the reference month lacks, after that year's own day. In a common
+///   year February 28 therefore shows February 28 and the February 29 of earlier leap years; in a leap year February 29
+///   shows only February 29 and February 28 only February 28. March 1 never shows a leap day. The calendar decides month
+///   lengths and leap days, so the same rule covers the variable months of other calendars. A month that a year does
+///   not have, such as a leap month, produces no stack.
 /// - The capture date is used as the library shows it. No date, including the Unix epoch, gets a special rule.
 /// - Items keep their library identity: Live Photos, series and videos appear exactly as the library lists them.
 ///
@@ -46,23 +52,29 @@ public enum OnThisDayQuery {
         guard let earliest = items.first?.captureTime else { return [] }
         let referenceDay = calendar.startOfDay(for: referenceDate)
         let wanted = calendar.dateComponents([.month, .day, .isLeapMonth], from: referenceDay)
+        let endsItsMonth = calendar.dateInterval(of: .day, for: referenceDay)?.end
+            == calendar.dateInterval(of: .month, for: referenceDay)?.end
 
         var result: [OnThisDayStack] = []
         var yearsAgo = 1
         while let candidate = calendar.date(byAdding: .year, value: -yearsAgo, to: referenceDay),
             let day = calendar.dateInterval(of: .day, for: candidate)
         {
-            if day.end <= earliest { break }
+            // On the last day of the reference month, the days that only this year's month has join this day.
+            let monthEnd = endsItsMonth ? calendar.dateInterval(of: .month, for: day.start)?.end : nil
+            let end = max(monthEnd ?? day.end, day.end)
+            if end <= earliest { break }
             let parts = calendar.dateComponents([.era, .year, .month, .day, .isLeapMonth], from: day.start)
             // Adding years clamps a missing day (February 29 becomes February 28). Such a year has no match.
             if parts.month == wanted.month, parts.day == wanted.day, parts.isLeapMonth == wanted.isLeapMonth {
-                let range = items.indices(capturedIn: day.start..<day.end)
+                let interval = DateInterval(start: day.start, end: end)
+                let range = items.indices(capturedIn: interval.start..<interval.end)
                 if !range.isEmpty {
                     result.append(
                         OnThisDayStack(
                             id: stackID(parts),
                             yearsAgo: yearsAgo,
-                            dayInterval: day,
+                            dayInterval: interval,
                             items: Array(items[range])
                         ))
                 }
