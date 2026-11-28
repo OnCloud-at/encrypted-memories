@@ -258,6 +258,8 @@
         private func wireProxy(_ proxy: GridProxy<PhotoUID>?, to view: UIKitTimelineGridHostView) {
             proxy?.currentScrollAnchor = { [weak view] in view?.currentScrollAnchor() }
             proxy?.scrollToLatest = { [weak view] in view?.scrollToLatest() }
+            proxy?.scrollToItem = { [weak view] uid in view?.scrollToItem(uid) }
+            proxy?.windowFrameForItem = { [weak view] uid in view?.windowFrame(forItem: uid) }
             proxy?.zoomIn = { [weak view] in view?.zoomInOneStep() }
             proxy?.zoomOut = { [weak view] in view?.zoomOutOneStep() }
             proxy?.zoomAvailability = { [weak view] in
@@ -1424,6 +1426,41 @@
             needsInitialViewportPlacement = false
             userHasScrolledTimeline = false
             requestRender()
+        }
+
+        /// Centres a photo, found by its stable identity, between the top bar and the bottom bars. It is an explicit
+        /// timeline jump: one offset change without animation through the photos in between, so the density, the
+        /// selection and the item set stay as they are. A photo that is not in the grid leaves the position untouched.
+        public func scrollToItem(_ uid: PhotoUID) {
+            guard window != nil, bounds.height > 0,
+                let index = itemIndexByUID[uid],
+                let context = currentGridContext(),
+                let rect = context.engine.slotRect(
+                    flatIndex: index, level: context.level, width: bounds.width, columnPhase: committedPhase)
+            else { return }
+            let visibleTop = safeAreaInsets.top
+            let visibleBottom = bounds.height - scrollView.contentInset.bottom
+            let target = min(max(rect.midY - (visibleTop + visibleBottom) / 2, -safeAreaInsets.top), maxContentOffsetY)
+            // The person chose this place; the next resize anchors on the photo below the top bar again.
+            resizeAnchorItemID = nil
+            placeholderScroll.began(visibleIDs: visiblePlaceholderUIDs())
+            setHostContentOffsetY(target, animated: false)
+            finishPlaceholderScroll()
+            needsInitialViewportPlacement = false
+            userHasScrolledTimeline = true
+            requestRender()
+        }
+
+        /// The window frame of a photo's tile while any part of it is visible, else nil.
+        public func windowFrame(forItem uid: PhotoUID) -> CGRect? {
+            guard let window,
+                let index = itemIndexByUID[uid],
+                let context = currentGridContext(),
+                let rect = context.engine.slotRect(
+                    flatIndex: index, level: context.level, width: bounds.width, columnPhase: committedPhase)
+            else { return nil }
+            let frame = contentView.convert(rect, to: window)
+            return frame.intersects(convert(bounds, to: window)) ? frame : nil
         }
 
         /// Moves the viewport for the host itself. `hostAnimatedScrollActive` is set after the call: when a new animation
