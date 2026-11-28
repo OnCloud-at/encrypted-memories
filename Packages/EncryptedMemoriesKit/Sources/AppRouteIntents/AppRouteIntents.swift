@@ -84,6 +84,22 @@ public struct OpenLibraryIntent: AppIntent {
     }
 }
 
+/// Opens the library with the memories of this day from earlier years. It only navigates; it never changes data.
+public struct ShowOnThisDayIntent: AppIntent {
+    public static let title = LocalizedStringResource("Show On This Day", table: "AppIntents")
+    public static let description = IntentDescription(
+        LocalizedStringResource("Opens the memories of this day from earlier years.", table: "AppIntents"))
+    public static let supportedModes: IntentModes = .foreground(.immediate)
+
+    public init() {}
+
+    @MainActor
+    public func perform() async throws -> some IntentResult {
+        AppRoutes.inbox.receive(.onThisDay, for: .activeWindow)
+        return .result()
+    }
+}
+
 /// Opens one smart collection. It only navigates; it never changes data.
 public struct OpenCollectionIntent: OpenIntent {
     public static let title = LocalizedStringResource("Open Collection", table: "AppIntents")
