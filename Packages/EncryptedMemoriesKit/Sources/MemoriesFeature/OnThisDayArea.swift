@@ -15,24 +15,29 @@ public struct OnThisDayArea: View {
     private let model: OnThisDayModel
     private let thumbnails: ThumbnailFeedCore
     @State private var player: OnThisDayInlinePlayer
+    private let gridHoldsItem: (PhotoUID) -> Bool
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let onReveal: (PhotoUID) -> Void
-    @State private var showsTargetUnavailable = false
+    @State private var noticeTimer: Task<Void, Never>?
 
     /// - Parameters:
     ///   - streamer: streams a video that plays inside its card, through the viewer's playback controller.
-    ///   - onOpen: opens the existing full-size viewer on an item, paging through its stack.
+    ///   - gridHoldsItem: whether the library grid can place the item for "Show in Library".
+    ///   - onOpen: opens the existing full-size viewer on an item, paging through its stack. Inline playback has
+    ///     already stopped.
     ///   - onReveal: shows the item in the library. The area has already closed.
-    public init(
+    init(
         model: OnThisDayModel,
         thumbnails: ThumbnailFeedCore,
         streamer: (any VideoStreamProvider)?,
+        gridHoldsItem: @escaping (PhotoUID) -> Bool,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
         onReveal: @escaping (PhotoUID) -> Void
     ) {
         self.model = model
         self.thumbnails = thumbnails
         _player = State(initialValue: OnThisDayInlinePlayer(streamer: streamer))
+        self.gridHoldsItem = gridHoldsItem
         self.onOpen = onOpen
         self.onReveal = onReveal
     }
@@ -42,16 +47,21 @@ public struct OnThisDayArea: View {
             .frame(maxWidth: .infinity)
             .padding(.bottom, OnThisDayMotion.areaBottomPadding)
             .overlay(alignment: .bottom) {
-                if showsTargetUnavailable {
+                if model.showsTargetUnavailable {
                     OnThisDayNotice(text: OnThisDayText.targetUnavailable)
                         .transition(.opacity)
                 }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.showsTargetUnavailable)
+            .onChange(of: model.targetUnavailableNotice) { _, notice in showNotice(notice) }
             .onChange(of: model.playingUID) { _, uid in player.follow(uid) }
             .onChange(of: player.hasFailed) { _, failed in if failed { model.stopPlayback() } }
+            .onAppear { model.presentationChanged(isPresented: true) }
             .onDisappear {
+                model.presentationChanged(isPresented: false)
                 model.stopPlayback()
                 player.stop()
+                noticeTimer?.cancel()
             }
     }
 
@@ -73,7 +83,7 @@ public struct OnThisDayArea: View {
                     ForEach(stacks) { stack in
                         OnThisDayStackView(
                             stack: stack, model: model, thumbnails: thumbnails, player: player,
-                            onOpen: onOpen, onReveal: reveal)
+                            onOpen: openViewer, onReveal: reveal)
                     }
                 }
                 .scrollTargetLayout()
@@ -86,16 +96,24 @@ public struct OnThisDayArea: View {
         }
     }
 
+    /// Every way into the viewer goes through the model, which stops inline playback first.
+    private func openViewer(_ uid: PhotoUID, in stackID: String) {
+        guard let request = model.viewerRequest(for: uid, in: stackID) else { return }
+        onOpen(request.item, request.items)
+    }
+
     private func reveal(_ uid: PhotoUID) {
-        switch model.reveal(uid) {
-        case .reveal(let uid):
-            onReveal(uid)
-        case .targetUnavailable:
-            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showsTargetUnavailable = true }
-            Task {
-                try? await Task.sleep(for: .seconds(3))
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showsTargetUnavailable = false }
-            }
+        if case .reveal(let uid) = model.reveal(uid, gridHoldsItem: gridHoldsItem(uid)) { onReveal(uid) }
+    }
+
+    /// Announces the notice to VoiceOver and ends it after a while. A newer notice replaces the timer.
+    private func showNotice(_ notice: Int) {
+        AccessibilityNotification.Announcement(OnThisDayText.targetUnavailable).post()
+        noticeTimer?.cancel()
+        noticeTimer = Task {
+            try? await Task.sleep(for: OnThisDayMotion.noticeDuration)
+            guard !Task.isCancelled else { return }
+            model.hideTargetUnavailable(notice: notice)
         }
     }
 }
@@ -107,10 +125,18 @@ struct OnThisDayStackView: View {
     let model: OnThisDayModel
     let thumbnails: ThumbnailFeedCore
     let player: OnThisDayInlinePlayer
-    let onOpen: (PhotoItem, [PhotoItem]) -> Void
+    let onOpen: (PhotoUID, String) -> Void
     let onReveal: (PhotoUID) -> Void
+    @Environment(\.onThisDayCardLimit) private var cardLimit
     @ScaledMetric(relativeTo: .body) private var scaledSide = OnThisDayMotion.cardSide
-    private var side: CGFloat { min(scaledSide, OnThisDayMotion.cardSideLimit) }
+    /// The width the label, the pager and Show in Library need at the current text size.
+    @ScaledMetric(relativeTo: .headline) private var textWidth = OnThisDayMotion.stackTextWidth
+    private var side: CGFloat { min(scaledSide, cardLimit) }
+    private var stackWidth: CGFloat {
+        max(
+            side + 2 * abs(OnThisDayMotion.cardBehindOffset.width) * CGFloat(OnThisDayMotion.visibleCardsBehind),
+            textWidth)
+    }
 
     private var position: OnThisDayPosition {
         model.position(in: stack.id) ?? OnThisDayPosition(index: 0, count: stack.items.count)
@@ -129,9 +155,7 @@ struct OnThisDayStackView: View {
                 .buttonStyle(.glass)
                 .controlSize(.small)
         }
-        .frame(
-            width: side + 2 * abs(OnThisDayMotion.cardBehindOffset.width) * CGFloat(OnThisDayMotion.visibleCardsBehind)
-        )
+        .frame(width: stackWidth)
         .focusable()
         .onKeyPress(.downArrow) {
             change(by: 1)
@@ -174,9 +198,11 @@ struct OnThisDayStackView: View {
         let isPlaying = model.playingUID == current.uid
         ZStack(alignment: .bottomLeading) {
             if isPlaying, let avPlayer = player.playback.player {
+                // The card only shows the video: its own Pause button pauses, and a tap opens the viewer.
                 VideoPlayer(player: avPlayer)
                     .frame(width: side, height: side)
                     .clipShape(.rect(cornerRadius: OnThisDayMotion.cardCornerRadius))
+                    .allowsHitTesting(false)
             } else {
                 OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
             }
@@ -186,7 +212,7 @@ struct OnThisDayStackView: View {
             }
         }
         .contentShape(.rect(cornerRadius: OnThisDayMotion.cardCornerRadius))
-        .onTapGesture { onOpen(current, stack.items) }
+        .onTapGesture { onOpen(current.uid, stack.id) }
         .simultaneousGesture(
             DragGesture(minimumDistance: 16).onEnded { value in
                 let vertical = value.translation.height
@@ -199,8 +225,10 @@ struct OnThisDayStackView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(OnThisDayText.position(position))
+        // A test-only handle on the playback state; VoiceOver reads the label, value and actions.
+        .accessibilityIdentifier(isPlaying ? "onThisDay.card.playing" : "onThisDay.card")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { onOpen(current, stack.items) }
+        .accessibilityAction { onOpen(current.uid, stack.id) }
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: change(by: 1)
@@ -287,7 +315,7 @@ struct OnThisDayStackView: View {
 
     private var accessibilityLabel: String {
         let day = stack.dayInterval.start.formatted(.dateTime.day().month(.wide).year())
-        return "\(OnThisDayText.yearsAgo(stack.yearsAgo)), \(day)"
+        return "\(OnThisDayText.yearsAgo(stack.yearsAgo)), \(OnThisDayText.kind(of: current)), \(day)"
     }
 }
 
@@ -329,4 +357,9 @@ extension GeometryProxy {
         #endif
         return nil
     }
+}
+
+extension EnvironmentValues {
+    /// The largest card side that fits the area where a host shows it.
+    @Entry var onThisDayCardLimit: CGFloat = OnThisDayMotion.cardSideLimit
 }

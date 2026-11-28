@@ -11,6 +11,17 @@ public enum OnThisDayMotion {
     public static let areaAnimation = Animation.smooth(duration: areaDuration, extraBounce: 0.04)
     /// Space between the top bar and the area.
     public static let areaTopPadding: CGFloat = 8
+    /// The largest share of the library's height that the area takes. Taller content, for example at the largest
+    /// text sizes, in landscape or on the outer display of iPhone Duo, scrolls inside the area.
+    public static let areaMaxHeightFraction: CGFloat = 0.6
+    /// How long "No longer in your library" stays.
+    public static let noticeDuration: Duration = .seconds(3)
+
+    /// Runs `change` with the area's opening and closing animation, or without one under Reduce Motion.
+    @MainActor
+    public static func withAreaAnimation(reduceMotion: Bool, _ change: () -> Void) {
+        withAnimation(reduceMotion ? nil : areaAnimation, change)
+    }
     /// Space between the area and the first row of the library.
     public static let areaBottomPadding: CGFloat = 12
     /// Space between two year stacks.
@@ -25,6 +36,14 @@ public enum OnThisDayMotion {
     /// The largest card side at the largest text sizes, so the open area leaves room for the library on the short
     /// outer display of iPhone Duo. The labels below the card keep growing.
     public static let cardSideLimit: CGFloat = 210
+    /// The share of the area's largest height that a card may take, so a short area (landscape, the outer display of
+    /// iPhone Duo, large text) still shows the card with its label and controls.
+    public static let cardShareOfArea: CGFloat = 0.5
+    /// The smallest card side that this share may lead to.
+    public static let cardSideFloor: CGFloat = 96
+    /// The width that the label, the pager and Show in Library of a stack need at the default text size. It grows
+    /// with Dynamic Type, so large text wraps by words, not by syllables.
+    public static let stackTextWidth: CGFloat = 120
     public static let cardCornerRadius: CGFloat = 14
     /// Cards drawn behind the shown card. More photos stay in the count, not in the drawing.
     public static let visibleCardsBehind = 2

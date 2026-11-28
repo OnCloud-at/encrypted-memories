@@ -191,6 +191,9 @@ struct MobileTimelineScreen: View {
                 .onChange(of: selection.isSelecting || refinement.isActive) { _, hidesArea in
                     if hidesArea { model.onThisDay.model?.close() }
                 }
+                .onChange(of: model.onThisDay.model?.isExpanded == true) { _, isExpanded in
+                    if isExpanded, surface == .library { endOnThisDayBlockers() }
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         model.onThisDay.model?.referenceContextChanged()
@@ -272,13 +275,15 @@ struct MobileTimelineScreen: View {
         // room of the selection title.
         if surface == .library, !selection.isSelecting {
             ToolbarItem(placement: .topBarTrailing) {
-                OnThisDayCalendarButton(model: model.onThisDay.model) { toggleOnThisDay() }
-                    // The area belongs to the whole library; a filter shows another list.
-                    .disabled(refinement.isActive)
-                    .opacity(launchChromeVisible ? 1 : 0)
-                    .allowsHitTesting(launchChromeVisible)
-                    .accessibilityHidden(!launchChromeVisible)
-                    .accessibilityIdentifier("library.onThisDay")
+                OnThisDayCalendarButton(model: model.onThisDay.model, isVisible: launchChromeVisible) {
+                    toggleOnThisDay()
+                }
+                // The area belongs to the whole library; a filter shows another list.
+                .disabled(refinement.isActive)
+                .opacity(launchChromeVisible ? 1 : 0)
+                .allowsHitTesting(launchChromeVisible)
+                .accessibilityHidden(!launchChromeVisible)
+                .accessibilityIdentifier("library.onThisDay")
             }
             // Default priority: a narrow bar moves the library options (low) into the overflow menu first, so the
             // calendar and its dot stay in the bar longer. Select (high) stays longest.
@@ -668,36 +673,45 @@ struct MobileTimelineScreen: View {
 
     // MARK: On This Day
 
+    /// What the library screen shows, for the shared rule of when the area can show.
+    private var onThisDayHostState: OnThisDayHostState {
+        OnThisDayHostState(
+            showsWholeLibrary: surface == .library, isSelecting: selection.isSelecting,
+            hasFilterOrSearch: refinement.isActive)
+    }
+
     private var showsOnThisDayArea: Bool {
-        surface == .library && model.onThisDay.model?.isExpanded == true && !selection.isSelecting
-            && !refinement.isActive
+        onThisDayHostState.allowsArea && model.onThisDay.model?.isExpanded == true
     }
 
     /// The memories area below the navigation bar. It takes real space: the grid moves its rows down by its height.
     @ViewBuilder private var onThisDayArea: some View {
-        if showsOnThisDayArea, let onThisDay = model.onThisDay.model, let feed = model.thumbnailFeed {
-            OnThisDayArea(
+        if let onThisDay = model.onThisDay.model, let feed = model.thumbnailFeed {
+            OnThisDayLibraryArea(
                 model: onThisDay,
+                isShown: showsOnThisDayArea,
                 thumbnails: feed.feedCore,
                 streamer: model.backend,
+                gridHoldsItem: { gridProxy.containsItem?($0) ?? false },
+                onHeightChange: { onThisDayAreaHeight = $0 },
                 onOpen: { item, items in openOnThisDay(item, in: items) },
                 onReveal: revealInLibrary
             )
-            .padding(.top, OnThisDayMotion.areaTopPadding)
-            .background(ProtonColor.backgroundNorm)
-            .onGeometryChange(for: CGFloat.self) {
-                $0.size.height
-            } action: {
-                onThisDayAreaHeight = $0
-            }
-            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         }
+    }
+
+    /// A link or a Shortcuts action opened the area: selection mode and a filter end first, so the area shows.
+    private func endOnThisDayBlockers() {
+        guard model.onThisDay.model?.isExpanded == true else { return }
+        let blockers = onThisDayHostState.blockersToEndForRoute
+        if blockers.selection { selection.finish(reduceMotion: reduceMotion) }
+        if blockers.filterOrSearch { resetRefinement() }
     }
 
     private func toggleOnThisDay() {
         guard let onThisDay = model.onThisDay.model else { return }
         revealHighlight.clear()
-        withAnimation(reduceMotion ? nil : OnThisDayMotion.areaAnimation) { onThisDay.toggle() }
+        OnThisDayMotion.withAreaAnimation(reduceMotion: reduceMotion) { onThisDay.toggle() }
     }
 
     /// Opens the existing viewer on a memory; it pages through the photos of that year.

@@ -393,6 +393,11 @@ final class MobileTimelineChromeTests: XCTestCase {
         } else {
             titleTolerance = 2.5
         }
+        // Selection mode never takes a title away: the calendar leaves the bar then, so a narrow bar that had no room
+        // for the library title can show the selection title.
+        if browsingTitle != nil {
+            XCTAssertNotNil(selectingTitle, "the selection title is left out although the library title showed")
+        }
         if let selectingTitle, let browsingTitle {
             XCTAssertEqual(
                 selectingTitle.minX, browsingTitle.minX, accuracy: titleTolerance, "the leading title must not jump")

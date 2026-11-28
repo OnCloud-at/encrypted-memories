@@ -53,8 +53,39 @@ public struct OnThisDayPosition: Equatable, Sendable {
 public enum OnThisDayReveal: Equatable, Sendable {
     /// The area closed; the library shows this item by its stable identity.
     case reveal(PhotoUID)
-    /// The item left the library. The area stays open and the library keeps its place.
+    /// The item left the library, or the grid cannot place it. The area stays open, shows its notice, and the
+    /// library keeps its place.
     case targetUnavailable
+}
+
+/// The photo the existing viewer opens on, and the photos of its year that the viewer pages through.
+public struct OnThisDayViewerRequest: Equatable, Sendable {
+    public let item: PhotoItem
+    public let items: [PhotoItem]
+}
+
+/// Whether the library host can show the On This Day area. The area belongs to the whole library in the photo grid:
+/// selection mode, a filter or a search show another list. The viewer is not a reason: the area stays open under it
+/// and is there again when the viewer closes.
+public struct OnThisDayHostState: Equatable, Sendable {
+    public var showsWholeLibrary: Bool
+    public var isSelecting: Bool
+    public var hasFilterOrSearch: Bool
+
+    public init(showsWholeLibrary: Bool, isSelecting: Bool = false, hasFilterOrSearch: Bool = false) {
+        self.showsWholeLibrary = showsWholeLibrary
+        self.isSelecting = isSelecting
+        self.hasFilterOrSearch = hasFilterOrSearch
+    }
+
+    /// The area can show in this state.
+    public var allowsArea: Bool { showsWholeLibrary && !isSelecting && !hasFilterOrSearch }
+
+    /// A link or a Shortcuts action opens the area: the host first ends selection mode, the filter and the search,
+    /// and only then opens. Returns what the host must end.
+    public var blockersToEndForRoute: (selection: Bool, filterOrSearch: Bool) {
+        (isSelecting, hasFilterOrSearch)
+    }
 }
 
 /// What an account saw of one day. One record per account; a new day replaces the old one.
@@ -120,6 +151,10 @@ public final class OnThisDayModel {
     public private(set) var playingUID: PhotoUID?
     /// True when the inventory is complete and today has matches that this account has not seen yet.
     public private(set) var hasUnseenMemories = false
+    /// Counts the "No longer in your library" notices; a new notice ends the earlier one's timer.
+    public private(set) var targetUnavailableNotice = 0
+    /// True while the notice shows.
+    public private(set) var showsTargetUnavailable = false
 
     @ObservationIgnored private let accountID: String
     @ObservationIgnored private let seenStore: OnThisDaySeenStoring
@@ -128,6 +163,10 @@ public final class OnThisDayModel {
     @ObservationIgnored private var library: OnThisDayLibrary?
     /// The day the shown stacks belong to. It stays fixed while the area is open.
     @ObservationIgnored private var referenceDate: Date?
+    /// The calendar the shown stacks use. Like the day, it stays fixed while the area is open.
+    @ObservationIgnored private var referenceCalendar: Calendar?
+    /// True while a host shows the area. Only then do the shown memories count as seen.
+    @ObservationIgnored private var isPresented = false
     @ObservationIgnored private var referenceDayID: String?
     @ObservationIgnored private var referenceChangeIsPending = false
     /// The shown card of each stack, by stack identity.
@@ -210,6 +249,9 @@ public final class OnThisDayModel {
         followGeneration &+= 1
         library = nil
         referenceDate = nil
+        referenceCalendar = nil
+        isPresented = false
+        showsTargetUnavailable = false
         referenceDayID = nil
         referenceChangeIsPending = false
         shownUIDs = [:]
@@ -221,31 +263,61 @@ public final class OnThisDayModel {
 
     // MARK: Area
 
+    /// Opens the area. The memories count as seen only once a host actually shows the area.
     public func open() {
         guard !isExpanded else { return }
         isExpanded = true
-        markShownAsSeen()
+        if isPresented { markShownAsSeen() }
     }
 
     public func close() {
         guard isExpanded else { return }
         isExpanded = false
         playingUID = nil
+        showsTargetUnavailable = false
         if referenceChangeIsPending {
             referenceChangeIsPending = false
+            referenceCalendar = nil
             recompute()
         }
+    }
+
+    /// A host started or stopped showing the area on screen.
+    public func presentationChanged(isPresented: Bool) {
+        guard self.isPresented != isPresented else { return }
+        self.isPresented = isPresented
+        if isPresented, isExpanded { markShownAsSeen() }
     }
 
     public func toggle() {
         isExpanded ? close() : open()
     }
 
-    /// "Show in Library": closes the area when the item is still in the library.
-    public func reveal(_ uid: PhotoUID) -> OnThisDayReveal {
-        guard library?.snapshot.index(of: uid) != nil else { return .targetUnavailable }
+    /// "Show in Library": closes the area when the item is still in the library and the grid can place it.
+    /// Otherwise the area stays open and shows its notice.
+    public func reveal(_ uid: PhotoUID, gridHoldsItem: Bool = true) -> OnThisDayReveal {
+        guard library?.snapshot.index(of: uid) != nil, gridHoldsItem else {
+            stopPlayback()
+            targetUnavailableNotice &+= 1
+            showsTargetUnavailable = true
+            return .targetUnavailable
+        }
         close()
         return .reveal(uid)
+    }
+
+    /// Ends the notice that `notice` started. A later notice keeps showing.
+    public func hideTargetUnavailable(notice: Int) {
+        guard notice == targetUnavailableNotice else { return }
+        showsTargetUnavailable = false
+    }
+
+    /// The existing viewer opens on the shown card of a stack. Inline playback stops first, so two players never
+    /// run at once.
+    public func viewerRequest(for uid: PhotoUID, in stackID: String) -> OnThisDayViewerRequest? {
+        guard let stack = stack(stackID), let item = stack.items.first(where: { $0.uid == uid }) else { return nil }
+        stopPlayback()
+        return OnThisDayViewerRequest(item: item, items: stack.items)
     }
 
     // MARK: Cards
@@ -312,9 +384,13 @@ public final class OnThisDayModel {
             hasUnseenMemories = false
             return
         }
-        let calendar = calendar()
-        if !isExpanded || referenceDate == nil { referenceDate = now() }
+        // The day and its calendar stay fixed while the area is open; a change waits until it closes.
+        if !isExpanded || referenceDate == nil || referenceCalendar == nil {
+            referenceDate = now()
+            referenceCalendar = calendar()
+        }
         let reference = referenceDate ?? now()
+        let calendar = referenceCalendar ?? self.calendar()
         referenceDayID = Self.dayID(for: reference, calendar: calendar)
         let stacks = OnThisDayQuery.stacks(in: library.snapshot, referenceDate: reference, calendar: calendar)
         content = library.authority == .authoritative ? .ready(stacks) : .loading(stacks)
@@ -322,7 +398,7 @@ public final class OnThisDayModel {
         if let playingUID, !stacks.contains(where: { shownUID(in: $0) == playingUID }) {
             self.playingUID = nil
         }
-        if isExpanded { markShownAsSeen() }
+        if isExpanded, isPresented { markShownAsSeen() }
         refreshUnseenMarker()
     }
 

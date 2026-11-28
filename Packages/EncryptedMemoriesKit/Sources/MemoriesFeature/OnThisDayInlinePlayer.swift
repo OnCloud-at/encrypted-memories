@@ -23,8 +23,13 @@ public final class OnThisDayInlinePlayer {
     public func follow(_ playingUID: PhotoUID?) {
         guard playingUID != uid else { return }
         stop()
-        guard let playingUID, let streamer else { return }
+        guard let playingUID else { return }
         uid = playingUID
+        // A host without a stream provider cannot play: the attempt fails at once, so no card shows Pause.
+        guard let streamer else {
+            playback.fail(.streamURLUnavailable, uid: playingUID)
+            return
+        }
         beginAudioSession()
         playback.setResolving()
         resolution = Task { [weak self] in

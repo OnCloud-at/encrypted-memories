@@ -14,6 +14,11 @@ enum OnThisDayText {
     static var previous: String { L10n.string("a11y.previous_photo") }
     static var next: String { L10n.string("a11y.next_photo") }
 
+    /// "Photo" or "Video", the words that VoiceOver also reads for a tile of the library grid.
+    static func kind(of item: PhotoItem) -> String {
+        L10n.string(item.isVideo ? "a11y.video" : "a11y.photo")
+    }
+
     static func yearsAgo(_ years: Int) -> String {
         L10n.string("onthisday.years_ago \(years)")
     }

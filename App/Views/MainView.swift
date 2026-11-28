@@ -73,8 +73,9 @@ struct MainView: View {
     @State private var onThisDay = OnThisDayAccountBinding()
     /// The height of the open On This Day area. The grid reserves it above its first row.
     @State private var onThisDayAreaHeight: CGFloat = 0
-    /// True for the one update in which "Show in Library" removes the area's space, so the rows do not travel first.
-    @State private var onThisDayRevealing = false
+    /// "Show in Library": the photo that the grid centres in the same update that removes the area's space.
+    @State private var revealUID: PhotoUID?
+    @State private var revealSignal = 0
     @State private var revealHighlight = OnThisDayRevealHighlight()
     @State private var mapClusterPresentation: MapClusterPresentation?
     /// The Duplicates route of this account. Nil while the account cannot merge duplicates.
@@ -549,8 +550,11 @@ struct MainView: View {
                 onThisDay.end()
             }
         }
-        .onChange(of: canShowOnThisDay) { _, canShow in
-            if !canShow { onThisDay.model?.close() }
+        .onChange(of: onThisDayHostState.allowsArea) { _, allowsArea in
+            if !allowsArea { onThisDay.model?.close() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            onThisDay.model?.sceneDidResignActive()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -789,7 +793,8 @@ struct MainView: View {
                     \.gridTopAccessory,
                     GridTopAccessory(
                         height: showsOnThisDayArea ? onThisDayAreaHeight : 0,
-                        animationDuration: reduceMotion || onThisDayRevealing ? 0 : OnThisDayMotion.areaDuration)
+                        animationDuration: reduceMotion ? 0 : OnThisDayMotion.areaDuration,
+                        revealItem: revealUID, revealSignal: revealSignal)
                 )
                 .transition(.opacity)
             }
@@ -1466,37 +1471,34 @@ struct MainView: View {
         if case .signedIn(let session) = model.auth { session.uid } else { nil }
     }
 
-    /// The area belongs to the whole library in the photo grid; a filter, a search or the viewer shows another view.
-    private var canShowOnThisDay: Bool {
-        selection == .all && viewerModel == nil
-            && committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && committedSuggestionMatches == nil && !activeRefinement.isActive
+    /// What the library window shows, for the shared rule of when the area can show. The viewer is no reason: the
+    /// area stays open under it, like on iPhone and iPad.
+    private var onThisDayHostState: OnThisDayHostState {
+        OnThisDayHostState(
+            showsWholeLibrary: selection == .all,
+            isSelecting: selectionMode,
+            hasFilterOrSearch: !committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || committedSuggestionMatches != nil || activeRefinement.isActive)
     }
 
     private var showsOnThisDayArea: Bool {
-        canShowOnThisDay && temporalMode == .allPhotos && onThisDay.model?.isExpanded == true
+        onThisDayHostState.allowsArea && temporalMode == .allPhotos && onThisDay.model?.isExpanded == true
     }
 
     /// The memories area below the toolbar and beside the sidebar. It takes real space: the rows move down by it.
     @ViewBuilder private var onThisDayArea: some View {
-        if showsOnThisDayArea, let model = onThisDay.model {
-            OnThisDayArea(
+        if let model = onThisDay.model {
+            OnThisDayLibraryArea(
                 model: model,
+                isShown: showsOnThisDayArea,
+                insets: EdgeInsets(top: topBarInset, leading: leadingObstructionInset, bottom: 0, trailing: 0),
                 thumbnails: feed.feedCore,
                 streamer: backend,
+                gridHoldsItem: { gridProxy.containsItem?($0) ?? false },
+                onHeightChange: { onThisDayAreaHeight = $0 },
                 onOpen: { item, items in openPhoto(item, items, proxy: nil) },
                 onReveal: revealInLibrary
             )
-            .padding(.top, OnThisDayMotion.areaTopPadding)
-            .background(ProtonColor.backgroundNorm)
-            .onGeometryChange(for: CGFloat.self) {
-                $0.size.height
-            } action: {
-                onThisDayAreaHeight = $0
-            }
-            .padding(.top, topBarInset)
-            .padding(.leading, leadingObstructionInset)
-            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         }
     }
 
@@ -1505,29 +1507,34 @@ struct MainView: View {
         if model.isExpanded { closeOnThisDay() } else { openOnThisDay() }
     }
 
+    /// Opens the area. A link or a Shortcuts action can arrive in selection mode or with a filter or a search: those
+    /// end first, so the area shows and its memories count as seen only when they are on screen.
     private func openOnThisDay() {
         guard let model = onThisDay.model else { return }
         revealHighlight.clear()
+        let blockers = onThisDayHostState.blockersToEndForRoute
+        if blockers.selection { endSelection() }
+        if blockers.filterOrSearch {
+            clearUnavailableSuggestionSearch()
+            applyRefinement(.all)
+        }
         if temporalMode != .allPhotos {
             temporalMode = .allPhotos
             focusedTemporalYear = nil
         }
-        withAnimation(reduceMotion ? nil : OnThisDayMotion.areaAnimation) { model.open() }
+        OnThisDayMotion.withAreaAnimation(reduceMotion: reduceMotion) { model.open() }
     }
 
     private func closeOnThisDay() {
-        withAnimation(reduceMotion ? nil : OnThisDayMotion.areaAnimation) { onThisDay.model?.close() }
+        OnThisDayMotion.withAreaAnimation(reduceMotion: reduceMotion) { onThisDay.model?.close() }
     }
 
-    /// The area has closed. Its space leaves at once, then the grid jumps to the photo by its identity and marks it.
+    /// The area has closed. The grid removes its space and centres the photo by its identity in the same update,
+    /// then the photo is marked briefly.
     private func revealInLibrary(_ uid: PhotoUID) {
-        onThisDayRevealing = true
-        // The next main-queue turn runs after SwiftUI applied the closed area to the grid.
-        DispatchQueue.main.async {
-            onThisDayRevealing = false
-            gridProxy.scrollToItem?(uid)
-            revealHighlight.mark(uid, in: gridProxy)
-        }
+        revealUID = uid
+        revealSignal &+= 1
+        revealHighlight.mark(uid, in: gridProxy)
     }
 
     /// The grid shows the whole library without a search, a suggestion, or a filter.
@@ -2776,7 +2783,7 @@ struct MainView: View {
             ToolbarItem(placement: .principal) { libraryFilterMenu }
             ToolbarItem(placement: .principal) {
                 OnThisDayCalendarButton(model: onThisDay.model) { toggleOnThisDay() }
-                    .disabled(!canShowOnThisDay)
+                    .disabled(!onThisDayHostState.allowsArea)
                     .accessibilityIdentifier("library.onThisDay")
             }
         }

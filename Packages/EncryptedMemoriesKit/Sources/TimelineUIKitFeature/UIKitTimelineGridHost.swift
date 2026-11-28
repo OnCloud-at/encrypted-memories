@@ -292,6 +292,7 @@
             proxy?.currentScrollAnchor = { [weak view] in view?.currentScrollAnchor() }
             proxy?.scrollToLatest = { [weak view] in view?.scrollToLatest() }
             proxy?.scrollToItem = { [weak view] uid in view?.scrollToItem(uid) }
+            proxy?.containsItem = { [weak view] uid in view?.itemIndexByUID[uid] != nil }
             proxy?.windowFrameForItem = { [weak view] uid in view?.windowFrame(forItem: uid) }
             proxy?.zoomIn = { [weak view] in view?.zoomInOneStep() }
             proxy?.zoomOut = { [weak view] in view?.zoomOutOneStep() }

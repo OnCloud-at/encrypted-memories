@@ -56,7 +56,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         let stack = card(yearsAgo: 1)
         for _ in 0..<3 { stack.swipeUp() }
         XCTAssertTrue(waitForValue("4 of 4", of: stack), "the video card did not come to the front")
-        XCTAssertTrue(stack.label.hasPrefix("1 year ago"))
+        XCTAssertTrue(stack.label.hasPrefix("1 year ago, Video, "), "VoiceOver must say that the card is a video")
 
         // VoiceOver reaches Play as an action of the card; a touch hits the button at the card's bottom leading corner.
         stack.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.86)).tap()
@@ -65,6 +65,21 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Close"].waitForExistence(timeout: 3), "Play must not open the viewer")
         XCTAssertTrue(stack.exists)
         XCTAssertEqual(stack.value as? String, "4 of 4")
+        // A video that cannot stream does not stay in the playing state, so the card offers Play again, not Pause.
+        XCTAssertTrue(waitUntil { stack.identifier == "onThisDay.card" }, "the card stays in the playing state")
+    }
+
+    /// A link that arrives in selection mode ends it first, so the area shows its memories.
+    func testTheOnThisDayLinkEndsSelectionModeFirst() throws {
+        let select = app.buttons["Select"]
+        XCTAssertTrue(select.waitForExistence(timeout: 20))
+        select.tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10), "selection mode did not start")
+
+        try openLink("encryptedmemories://onthisday")
+
+        XCTAssertTrue(card(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not show the area")
+        XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 10), "selection mode did not end")
     }
 
     func testShowInLibraryClosesTheAreaAndRevealsThePhoto() {
@@ -103,16 +118,20 @@ final class MobileOnThisDayUITests: XCTestCase {
     }
 
     func testTheOnThisDayLinkOpensTheArea() throws {
-        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "encryptedmemories://onthisday")))
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let confirm = springboard.buttons["Open"]
-        if confirm.waitForExistence(timeout: 2) { confirm.tap() }
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        try openLink("encryptedmemories://onthisday")
 
         XCTAssertTrue(card(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not open On This Day")
     }
 
     // MARK: Helpers
+
+    private func openLink(_ link: String) throws {
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: link)))
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let confirm = springboard.buttons["Open"]
+        if confirm.waitForExistence(timeout: 2) { confirm.tap() }
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+    }
 
     private var calendarButton: XCUIElement { app.buttons["library.onThisDay"] }
 

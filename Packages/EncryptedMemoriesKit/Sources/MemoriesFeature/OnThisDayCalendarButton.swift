@@ -9,11 +9,15 @@ import TimelineCore
 public struct OnThisDayCalendarButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let model: OnThisDayModel?
+    private let isVisible: Bool
     private let action: () -> Void
     @State private var bounces = 0
 
-    public init(model: OnThisDayModel?, action: @escaping () -> Void) {
+    /// - Parameter isVisible: false while the host keeps the button in its bar but hides it, for example under the
+    ///   launch cover. The once-per-day bounce waits until the button shows.
+    public init(model: OnThisDayModel?, isVisible: Bool = true, action: @escaping () -> Void) {
         self.model = model
+        self.isVisible = isVisible
         self.action = action
     }
 
@@ -27,8 +31,9 @@ public struct OnThisDayCalendarButton: View {
         .help(OnThisDayText.title)
         .accessibilityValue(hasUnseen ? OnThisDayText.newMemories : "")
         .accessibilityAddTraits(model?.isExpanded == true ? .isSelected : [])
-        .task(id: hasUnseen) {
-            guard OnThisDayMotion.attentionBounceIsEnabled, !reduceMotion, model?.consumeAttentionBounce() == true
+        .task(id: hasUnseen && isVisible) {
+            guard isVisible, OnThisDayMotion.attentionBounceIsEnabled, !reduceMotion,
+                model?.consumeAttentionBounce() == true
             else { return }
             bounces += 1
         }

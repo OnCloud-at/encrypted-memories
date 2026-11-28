@@ -257,8 +257,7 @@ import Testing
 
         #expect(stack?.items.map(\.uid) == [live.uid, video.uid, photo.uid])
         #expect(stack?.items.first?.relatedVideoUID == PhotoUID(volumeID: "v", nodeID: "live-video"))
-        #expect(stack?.photoCount == 2)
-        #expect(stack?.videoCount == 1)
+        #expect(stack?.items.filter(\.isVideo).map(\.uid) == [video.uid])
     }
 
     @Test func theUnixEpochIsAnOrdinaryCaptureDate() {
@@ -295,12 +294,25 @@ import Testing
         #expect(Set(stacks.first?.items.map(\.uid) ?? []) == [uid("a"), uid("b")])
     }
 
+    @Test func aPhotoFromTheYearOneEndsTheYearLoopAtItsYear() {
+        let calendar = vienna
+        let yearOne = calendar.date(from: DateComponents(year: 1, month: 11, day: 28, hour: 12))!
+        let snapshot = TimelineSnapshot(orderedItems: [
+            PhotoItem(uid: uid("year-one"), captureTime: yearOne, mediaType: "image/jpeg"),
+            item("recent", 2025, 11, 28),
+        ])
+
+        let stacks = OnThisDayQuery.stacks(in: snapshot, referenceDate: date(2026, 11, 28), calendar: calendar)
+
+        #expect(stacks.map(\.yearsAgo) == [1, 2025])
+    }
+
     @Test func anEmptyLibraryHasNoStacks() {
         #expect(
             OnThisDayQuery.stacks(in: TimelineSnapshot(), referenceDate: date(2026, 1, 1), calendar: vienna).isEmpty)
     }
 
-    @Test func aLargeLibraryIsQueriedWithoutScanningEveryItem() {
+    @Test func aLargeLibraryIsQueriedPerYearWithAFewProbesInsteadOfAScan() {
         // 120,000 items over 33 years, sorted. The query reads only the matching days.
         let calendar = vienna
         let start = calendar.date(from: DateComponents(year: 1993, month: 1, day: 1, hour: 12))!
@@ -312,10 +324,6 @@ import Testing
         let snapshot = TimelineSnapshot(orderedItems: items)
         let reference = date(2026, 6, 15)
 
-        let clock = ContinuousClock()
-        let elapsed = clock.measure {
-            for _ in 0..<20 { _ = OnThisDayQuery.stacks(in: snapshot, referenceDate: reference, calendar: calendar) }
-        }
         let stacks = OnThisDayQuery.stacks(in: snapshot, referenceDate: reference, calendar: calendar)
 
         let expected = items.filter {
@@ -323,11 +331,31 @@ import Testing
             return parts.month == 6 && parts.day == 15 && parts.year! < 2026
         }
         #expect(stacks.flatMap(\.items).map(\.uid) == sortedByYearDescending(expected, calendar: calendar))
-        // A full scan with calendar math per item takes far longer than this bound; 20 queries share it.
-        #expect(elapsed < .seconds(2))
+
+        // Each year costs two binary searches: their probes grow with log2 of the library, never with its size.
+        let counted = CountingItems(items)
+        let day = calendar.dateInterval(of: .day, for: date(2025, 6, 15))!
+        let range = counted.indices(capturedIn: day.start..<day.end)
+        let bound = 2 * (Int(log2(Double(items.count)).rounded(.up)) + 1)
+        #expect(Array(items[range]).map(\.uid) == expected.filter { day.contains($0.captureTime) }.map(\.uid))
+        #expect(counted.reads.count <= bound)
     }
 
     // MARK: Fixtures
+
+    /// The library items behind a collection that counts how many items a search reads.
+    private struct CountingItems: RandomAccessCollection {
+        final class Reads { var count = 0 }
+        let base: [PhotoItem]
+        let reads = Reads()
+        init(_ base: [PhotoItem]) { self.base = base }
+        var startIndex: Int { base.startIndex }
+        var endIndex: Int { base.endIndex }
+        subscript(position: Int) -> PhotoItem {
+            reads.count += 1
+            return base[position]
+        }
+    }
 
     private var vienna: Calendar {
         var calendar = Calendar(identifier: .gregorian)

@@ -1,3 +1,4 @@
+import AVFoundation
 import AlbumCore
 import AlbumSyncCore
 import Foundation
@@ -22,6 +23,8 @@ import os
     @MainActor final class MobileSignedInFixture {
         static let sectionNames = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
         nonisolated static let videoNodeID = "zeta-video"
+        /// With this launch argument every fixture video streams a short grey clip, so a UI test can play it.
+        nonisolated static let playableVideoArgument = "-EncryptedMemoriesPlayableVideoFixture"
         /// With this launch argument the library also holds photos of today's month and day in earlier years.
         nonisolated static let onThisDayArgument = "-EncryptedMemoriesOnThisDayFixture"
         /// The On This Day memories: three photos and one video one year ago, one photo three years ago.
@@ -913,6 +916,10 @@ import os
         func makeStreamingAsset(for uid: PhotoUID) async throws -> StreamingVideoAsset {
             if let streamingAssetLoader { return try await streamingAssetLoader(uid) }
             let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains(MobileSignedInFixture.playableVideoArgument) {
+                let clip = try await MobileFixturePlayableClip.shared.url()
+                return StreamingVideoAsset(asset: AVURLAsset(url: clip), retaining: clip as NSURL)
+            }
             let networkScenario = arguments.contains("-EncryptedMemoriesVideoNetworkScenario")
             guard networkScenario || arguments.contains("-EncryptedMemoriesVideoFailureScenario") else {
                 throw MobileFixtureError.unavailable
@@ -1011,6 +1018,61 @@ import os
             guard !item.isVideo else { return nil }
             return PhotoItem(
                 uid: MobileSignedInFixture.editedOriginalUID, captureTime: item.captureTime, mediaType: "image/jpeg")
+        }
+    }
+    /// The playable clip of `MobileSignedInFixture.playableVideoArgument`, written once per process.
+    actor MobileFixturePlayableClip {
+        static let shared = MobileFixturePlayableClip()
+        private var written: URL?
+
+        func url() async throws -> URL {
+            if let written { return written }
+            let url = try await Self.make()
+            written = url
+            return url
+        }
+
+        /// A 60-second grey 160 x 160 H.264 clip in the temporary directory. The caller removes it when done.
+        static func make() async throws -> URL {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+            let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+            defer { if writer.status == .writing { writer.cancelWriting() } }
+            let input = AVAssetWriterInput(
+                mediaType: .video,
+                outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 160])
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: input,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 160,
+                ])
+            writer.add(input)
+            guard writer.startWriting() else { throw MobileFixtureError.unavailable }
+            writer.startSession(atSourceTime: .zero)
+            guard let pool = adaptor.pixelBufferPool else { throw MobileFixtureError.unavailable }
+            var buffer: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let frame = buffer else {
+                throw MobileFixtureError.unavailable
+            }
+            CVPixelBufferLockBaseAddress(frame, [])
+            if let address = CVPixelBufferGetBaseAddress(frame) {
+                memset(address, 128, CVPixelBufferGetDataSize(frame))
+            }
+            CVPixelBufferUnlockBaseAddress(frame, [])
+            for index in 0..<60 {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+                while !input.isReadyForMoreMediaData, writer.status == .writing, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                try Task.checkCancellation()
+                guard input.isReadyForMoreMediaData,
+                    adaptor.append(frame, withPresentationTime: CMTime(value: Int64(index), timescale: 1))
+                else { throw MobileFixtureError.unavailable }
+            }
+            input.markAsFinished()
+            await writer.finishWriting()
+            guard writer.status == .completed else { throw MobileFixtureError.unavailable }
+            return url
         }
     }
 #endif

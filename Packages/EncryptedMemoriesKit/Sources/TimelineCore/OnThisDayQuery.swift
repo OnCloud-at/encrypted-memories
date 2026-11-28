@@ -20,9 +20,6 @@ public struct OnThisDayStack: Identifiable, Equatable, Sendable {
         self.dayInterval = dayInterval
         self.items = items
     }
-
-    public var videoCount: Int { items.lazy.filter(\.isVideo).count }
-    public var photoCount: Int { items.count - videoCount }
 }
 
 /// Selects the library items that were captured on the reference day's month and day in earlier calendar years.

@@ -34,14 +34,22 @@ public extension EnvironmentValues {
 }
 
 /// A host area that opens above the first row, such as the On This Day memories: its height and how long the rows
-/// take to follow a change. The grid keeps its scroll position, so the rows move down by the height.
+/// take to follow a change. The grid keeps its scroll position, so the rows move down by the height. A change of
+/// `revealSignal` centres `revealItem` by its identity in the same update that applies the height, without the rows
+/// travelling first.
 public struct GridTopAccessory: Equatable, Sendable {
     public var height: CGFloat
     public var animationDuration: TimeInterval
+    public var revealItem: PhotoUID?
+    public var revealSignal: Int
 
-    public init(height: CGFloat = 0, animationDuration: TimeInterval = 0) {
+    public init(
+        height: CGFloat = 0, animationDuration: TimeInterval = 0, revealItem: PhotoUID? = nil, revealSignal: Int = 0
+    ) {
         self.height = height
         self.animationDuration = animationDuration
+        self.revealItem = revealItem
+        self.revealSignal = revealSignal
     }
 }
 
@@ -131,6 +139,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         host.eventLeadingInset = leadingEventInset
         host.topBarInset = topBarInset
         host.setTopAccessoryHeight(topAccessory.height, animationDuration: 0)
+        coord.lastRevealSignal = topAccessory.revealSignal
         coord.host = host
         coord.allItems = allItems
         coord.onOpen = allowsPhotoActions ? onOpen : nil
@@ -220,7 +229,12 @@ struct MetalProductionGridView: NSViewRepresentable {
         host.coordinator.allowsPlaceholderContentReady = allowsPlaceholderContentReady
         host.eventLeadingInset = leadingEventInset
         host.topBarInset = topBarInset
-        host.setTopAccessoryHeight(topAccessory.height, animationDuration: topAccessory.animationDuration)
+        let reveals = topAccessory.revealSignal != context.coordinator.lastRevealSignal
+        host.setTopAccessoryHeight(topAccessory.height, animationDuration: reveals ? 0 : topAccessory.animationDuration)
+        if reveals {
+            context.coordinator.lastRevealSignal = topAccessory.revealSignal
+            if let uid = topAccessory.revealItem { host.scrollToItem(uid) }
+        }
         host.updateFillOrder(gridFillOrder)
         host.updateGridProfileResolver(gridProfileResolver)
         let coord = context.coordinator
@@ -331,6 +345,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         guard let proxy else { return }
         proxy.windowFrameForItem = { [weak host] uid in host?.windowFrame(forUID: uid) }
         proxy.scrollToItem = { [weak host] uid in host?.scrollToItem(uid) }
+        proxy.containsItem = { [weak host] uid in host?.coordinator.flatIndex(forUID: uid) != nil }
         proxy.scrollToFlatIndex = { [weak host] index in host?.scrollToFlatIndex(index) }
         proxy.scrollToLatest = { [weak host] in host?.scrollToBottom() }
         proxy.currentScrollAnchor = { [weak host] in host?.currentScrollAnchor() }
@@ -348,6 +363,8 @@ struct MetalProductionGridView: NSViewRepresentable {
 
     @MainActor final class Coordinator {
         weak var host: MetalGridScrollHost?
+        /// The last applied `GridTopAccessory.revealSignal`, so a jump happens once per request.
+        var lastRevealSignal = 0
         var selection: MetalGridSelectionController?
         var interaction: MetalGridInteractionController?
         var header: MetalGridHeaderRenderer?

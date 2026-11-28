@@ -85,6 +85,9 @@ final class MetalGridScrollHost: NSView {
     private var topAccessory = GridTopAccessoryMotion()
     /// The part of the host area that the engine's layout origin holds now, on top of `topBarInset`.
     private var topAccessoryClearance: CGFloat = 0
+    /// Whether the grid followed the newest edge before the host area opened; nil while no area is open. A scroll or
+    /// a jump of the person sets it to false.
+    private var stickToBottomBeforeAccessory: Bool?
 
     /// Reserves `height` points above the first row for a host area that opens there. The scroll position stays, so
     /// the visible rows move down by the height and keep their order, density and selection; closing moves them back
@@ -93,6 +96,10 @@ final class MetalGridScrollHost: NSView {
         let duration = window != nil ? animationDuration : 0
         guard topAccessory.move(to: height, duration: duration, now: CACurrentMediaTime()) else { return }
         // The area belongs to the place the person looks at: the rows move with it instead of re-pinning the newest.
+        // The newest-edge pin comes back when the area has closed, unless the person scrolled or jumped meanwhile.
+        if topAccessory.target > 0, stickToBottomBeforeAccessory == nil {
+            stickToBottomBeforeAccessory = stickToBottom
+        }
         stickToBottom = false
         if topAccessory.isMoving {
             wakeDisplayLink()
@@ -108,6 +115,13 @@ final class MetalGridScrollHost: NSView {
         coordinator.topBarInset = topBarInset + clearance
         applyContentSize(coordinator.contentSize())
         scrollClip(toY: clampedScrollY(y))
+        if clearance == 0, topAccessory.target == 0, let pinned = stickToBottomBeforeAccessory {
+            stickToBottomBeforeAccessory = nil
+            if pinned {
+                stickToBottom = true
+                pinToBottom()
+            }
+        }
         requestFrame()
     }
 
@@ -376,6 +390,7 @@ final class MetalGridScrollHost: NSView {
 
     @objc private func userWillScroll() {
         stickToBottom = false
+        if stickToBottomBeforeAccessory != nil { stickToBottomBeforeAccessory = false }
         coordinator.beginPlaceholderScroll()
         liveScrollInputActive = true
         updateFeedInteractionState()
@@ -1568,6 +1583,7 @@ final class MetalGridScrollHost: NSView {
         scrollDateLabelJumpDepth += 1
         defer { scrollDateLabelJumpDepth -= 1 }
         stickToBottom = false
+        if stickToBottomBeforeAccessory != nil { stickToBottomBeforeAccessory = false }
         // A jump replaces the viewport, so a closing area settles first and the photo lands in the centre.
         finishTopAccessoryMotion()
         guard let rect = coordinator.cellContentRect(forUID: uid) else { return }

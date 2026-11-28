@@ -399,7 +399,8 @@ private struct MobileMainTabView: View {
         case .onThisDay:
             selection = .photos
             if let onThisDay = libraryModel.onThisDay.model {
-                withAnimation(reduceMotion ? nil : OnThisDayMotion.areaAnimation) { onThisDay.open() }
+                // The library screen ends selection mode and a filter first, then shows the area.
+                OnThisDayMotion.withAreaAnimation(reduceMotion: reduceMotion) { onThisDay.open() }
             }
         case .collection(let tag):
             selection = .collections

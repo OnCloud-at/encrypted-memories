@@ -44,19 +44,24 @@ public struct OnThisDayRevealHighlightView: View {
         self.highlight = highlight
     }
 
+    @State private var origin: CGPoint = .zero
+
     public var body: some View {
-        GeometryReader { geometry in
-            let origin = geometry.frame(in: .global).origin
-            ZStack(alignment: .topLeading) {
-                if let frame = highlight.frame {
-                    RoundedRectangle(cornerRadius: 4)
-                        .strokeBorder(.tint, lineWidth: OnThisDayMotion.revealHighlightLineWidth)
-                        .frame(width: frame.width, height: frame.height)
-                        .offset(x: frame.minX - origin.x, y: frame.minY - origin.y)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.08)))
-                }
+        // Only the ring is a view; the frame measures where the overlay sits in the window.
+        ZStack(alignment: .topLeading) {
+            if let frame = highlight.frame {
+                RoundedRectangle(cornerRadius: 4)
+                    .strokeBorder(.tint, lineWidth: OnThisDayMotion.revealHighlightLineWidth)
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.minX - origin.x, y: frame.minY - origin.y)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 1.08)))
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGPoint.self) {
+            $0.frame(in: .global).origin
+        } action: {
+            origin = $0
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: highlight.frame)
         .allowsHitTesting(false)

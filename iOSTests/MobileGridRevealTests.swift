@@ -17,7 +17,7 @@ final class MobileGridRevealTests: XCTestCase {
         try await withRevealProbe { grid, proxy, items in
             let target = items[1_200].uid
             proxy.scrollToItem?(target)
-            try await Task.sleep(for: .milliseconds(300))
+            grid.layoutIfNeeded()
 
             let window = try XCTUnwrap(grid.window)
             let frame = try XCTUnwrap(proxy.windowFrameForItem?(target), "the revealed photo is visible")
@@ -31,7 +31,7 @@ final class MobileGridRevealTests: XCTestCase {
     @MainActor func testScrollToItemClampsAtTheOldestEdge() async throws {
         try await withRevealProbe { grid, proxy, items in
             proxy.scrollToItem?(items[0].uid)
-            try await Task.sleep(for: .milliseconds(300))
+            grid.layoutIfNeeded()
 
             XCTAssertEqual(grid.scrollView.contentOffset.y, -grid.safeAreaInsets.top, accuracy: 0.5)
             XCTAssertNotNil(proxy.windowFrameForItem?(items[0].uid))
@@ -41,11 +41,13 @@ final class MobileGridRevealTests: XCTestCase {
     @MainActor func testAnUnknownPhotoLeavesThePlaceUntouched() async throws {
         try await withRevealProbe { grid, proxy, items in
             proxy.scrollToItem?(items[1_500].uid)
-            try await Task.sleep(for: .milliseconds(300))
+            grid.layoutIfNeeded()
             let before = grid.scrollView.contentOffset.y
 
             proxy.scrollToItem?(PhotoUID(volumeID: "reveal-probe", nodeID: "gone"))
-            try await Task.sleep(for: .milliseconds(300))
+            grid.layoutIfNeeded()
+            XCTAssertEqual(proxy.containsItem?(items[1_500].uid), true)
+            XCTAssertEqual(proxy.containsItem?(PhotoUID(volumeID: "reveal-probe", nodeID: "gone")), false)
 
             XCTAssertEqual(grid.scrollView.contentOffset.y, before, accuracy: 0.5)
             XCTAssertNil(proxy.windowFrameForItem?(PhotoUID(volumeID: "reveal-probe", nodeID: "gone")))
@@ -58,7 +60,7 @@ final class MobileGridRevealTests: XCTestCase {
         try await withRevealProbe { grid, proxy, items in
             let target = items[1_500].uid
             proxy.scrollToItem?(target)
-            try await Task.sleep(for: .milliseconds(300))
+            grid.layoutIfNeeded()
             let offset = grid.scrollView.contentOffset.y
             let before = try XCTUnwrap(proxy.windowFrameForItem?(target))
 
@@ -81,14 +83,17 @@ final class MobileGridRevealTests: XCTestCase {
         try await withRevealProbe { grid, proxy, items in
             let target = items[1_500].uid
             proxy.scrollToItem?(target)
-            try await Task.sleep(for: .milliseconds(300))
+            grid.layoutIfNeeded()
             let before = try XCTUnwrap(proxy.windowFrameForItem?(target))
 
             grid.setTopAccessoryHeight(90, animationDuration: 0.2)
-            try await Task.sleep(for: .milliseconds(600))
 
-            let opened = try XCTUnwrap(proxy.windowFrameForItem?(target))
-            XCTAssertEqual(opened.minY - before.minY, 90, accuracy: 0.5)
+            // The render loop moves the rows; the wait ends as soon as they arrive, at most after five seconds.
+            let arrived = try await pollUntil(timeout: .seconds(5)) {
+                guard let frame = proxy.windowFrameForItem?(target) else { return false }
+                return abs(frame.minY - before.minY - 90) < 0.5
+            }
+            XCTAssertTrue(arrived, "the rows did not reach the area's height")
         }
     }
 
@@ -101,7 +106,12 @@ final class MobileGridRevealTests: XCTestCase {
             grid.setTopAccessoryHeight(0, animationDuration: 0.38)
             let target = items[900].uid
             proxy.scrollToItem?(target)
-            try await Task.sleep(for: .milliseconds(600))
+            // The jump settled the closing move at once. Watch the render loop for half a second: a photo that drifts
+            // with the remaining motion ends the watch early and fails.
+            grid.layoutIfNeeded()
+            let settled = proxy.windowFrameForItem?(target)
+            _ = try await pollUntil(timeout: .milliseconds(500)) { proxy.windowFrameForItem?(target) != settled }
+            XCTAssertEqual(proxy.windowFrameForItem?(target), settled, "the photo drifted after the jump")
 
             let window = try XCTUnwrap(grid.window)
             let frame = try XCTUnwrap(proxy.windowFrameForItem?(target))
@@ -137,7 +147,14 @@ final class MobileGridRevealTests: XCTestCase {
             descendants(window).compactMap { $0 as? UIKitTimelineGridHostView }.forEach { $0.setActive(false) }
             hosted.close()
         }
-        try await Task.sleep(for: .seconds(1))
+        // The grid is ready once it holds the photos and has laid out below the bars.
+        let ready = try await pollUntil(timeout: .seconds(10)) {
+            guard let grid = descendants(window).compactMap({ $0 as? UIKitTimelineGridHostView }).first else {
+                return false
+            }
+            return grid.itemUIDs.count == items.count && grid.bounds.height > 0 && grid.safeAreaInsets.top > 0
+        }
+        XCTAssertTrue(ready, "the probe grid did not lay out")
         let grid = try XCTUnwrap(descendants(window).compactMap { $0 as? UIKitTimelineGridHostView }.first)
         try await body(grid, proxy, items)
     }
