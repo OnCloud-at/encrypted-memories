@@ -14,24 +14,25 @@ public struct OnThisDayArea: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let model: OnThisDayModel
     private let thumbnails: ThumbnailFeedCore
-    private let player: OnThisDayInlinePlayer
+    @State private var player: OnThisDayInlinePlayer
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let onReveal: (PhotoUID) -> Void
     @State private var showsTargetUnavailable = false
 
     /// - Parameters:
+    ///   - streamer: streams a video that plays inside its card, through the viewer's playback controller.
     ///   - onOpen: opens the existing full-size viewer on an item, paging through its stack.
     ///   - onReveal: shows the item in the library. The area has already closed.
     public init(
         model: OnThisDayModel,
         thumbnails: ThumbnailFeedCore,
-        player: OnThisDayInlinePlayer,
+        streamer: (any VideoStreamProvider)?,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
         onReveal: @escaping (PhotoUID) -> Void
     ) {
         self.model = model
         self.thumbnails = thumbnails
-        self.player = player
+        _player = State(initialValue: OnThisDayInlinePlayer(streamer: streamer))
         self.onOpen = onOpen
         self.onReveal = onReveal
     }
@@ -42,13 +43,8 @@ public struct OnThisDayArea: View {
             .padding(.bottom, OnThisDayMotion.areaBottomPadding)
             .overlay(alignment: .bottom) {
                 if showsTargetUnavailable {
-                    Text(OnThisDayText.targetUnavailable)
-                        .font(.footnote)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .glassEffect(in: .capsule)
+                    OnThisDayNotice(text: OnThisDayText.targetUnavailable)
                         .transition(.opacity)
-                        .accessibilityAddTraits(.updatesFrequently)
                 }
             }
             .onChange(of: model.playingUID) { _, uid in player.follow(uid) }
@@ -85,6 +81,8 @@ public struct OnThisDayArea: View {
             .scrollTargetBehavior(.viewAligned)
             .contentMargins(.horizontal, OnThisDayMotion.rowMargin, for: .scrollContent)
             .scrollIndicators(.hidden)
+            // A horizontal scroll view takes every height it is offered; the area keeps the height of its stacks.
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -111,7 +109,8 @@ struct OnThisDayStackView: View {
     let player: OnThisDayInlinePlayer
     let onOpen: (PhotoItem, [PhotoItem]) -> Void
     let onReveal: (PhotoUID) -> Void
-    @ScaledMetric(relativeTo: .body) private var side = OnThisDayMotion.cardSide
+    @ScaledMetric(relativeTo: .body) private var scaledSide = OnThisDayMotion.cardSide
+    private var side: CGFloat { min(scaledSide, OnThisDayMotion.cardSideLimit) }
 
     private var position: OnThisDayPosition {
         model.position(in: stack.id) ?? OnThisDayPosition(index: 0, count: stack.items.count)
@@ -130,7 +129,9 @@ struct OnThisDayStackView: View {
                 .buttonStyle(.glass)
                 .controlSize(.small)
         }
-        .frame(width: side + 2 * abs(OnThisDayMotion.cardBehindOffset.width) * CGFloat(OnThisDayMotion.visibleCardsBehind))
+        .frame(
+            width: side + 2 * abs(OnThisDayMotion.cardBehindOffset.width) * CGFloat(OnThisDayMotion.visibleCardsBehind)
+        )
         .focusable()
         .onKeyPress(.downArrow) {
             change(by: 1)
@@ -152,7 +153,8 @@ struct OnThisDayStackView: View {
                     .rotationEffect(.degrees(rotation(depth: card.depth)))
                     .offset(
                         x: OnThisDayMotion.cardBehindOffset.width * CGFloat(card.depth),
-                        y: OnThisDayMotion.cardBehindOffset.height * CGFloat(card.depth))
+                        y: OnThisDayMotion.cardBehindOffset.height * CGFloat(card.depth)
+                    )
                     .opacity(1 - OnThisDayMotion.cardBehindOpacityStep * Double(card.depth))
                     .accessibilityHidden(true)
             }
@@ -286,5 +288,45 @@ struct OnThisDayStackView: View {
     private var accessibilityLabel: String {
         let day = stack.dayInterval.start.formatted(.dateTime.day().month(.wide).year())
         return "\(OnThisDayText.yearsAgo(stack.yearsAgo)), \(day)"
+    }
+}
+
+/// A short notice at the bottom of the area. It does not scroll with the stacks, so on the inner display of iPhone
+/// Duo it moves into the half beside an active fold instead of sitting across it.
+struct OnThisDayNotice: View {
+    let text: String
+
+    var body: some View {
+        GeometryReader { geometry in
+            let half = geometry.onThisDayHalfBesideFold
+            Text(text)
+                .font(.footnote)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .glassEffect(in: .capsule)
+                .frame(maxWidth: half?.width ?? .infinity, maxHeight: .infinity, alignment: .bottom)
+                .offset(x: half?.minX ?? 0)
+                .accessibilityAddTraits(.updatesFrequently)
+        }
+        .frame(height: 44)
+    }
+}
+
+extension GeometryProxy {
+    /// The leading part of this view that ends at an active vertical fold, or nil without one.
+    fileprivate var onThisDayHalfBesideFold: CGRect? {
+        #if os(iOS) && canImport(SwiftUI, _version: 8.0.85)
+            if #available(iOS 27.1, *) {
+                let bounds = CGRect(origin: .zero, size: size)
+                let fold = reservedRegions(kind: .division)
+                    .filter { $0.isActive && $0.frame.height > $0.frame.width && bounds.intersects($0.frame) }
+                    .map(\.frame)
+                    .min { $0.minX < $1.minX }
+                if let fold, fold.minX > bounds.minX {
+                    return CGRect(x: bounds.minX, y: bounds.minY, width: fold.minX - bounds.minX, height: size.height)
+                }
+            }
+        #endif
+        return nil
     }
 }

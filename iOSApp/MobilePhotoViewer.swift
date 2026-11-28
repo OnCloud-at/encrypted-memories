@@ -1949,7 +1949,8 @@ private struct MobileVideoPlaybackControls: View {
             HStack(spacing: 12) {
                 playbackButton(
                     symbol: isPlaying ? "pause.fill" : "play.fill",
-                    labelKey: isPlaying ? "viewer.video_pause_a11y" : "viewer.video_play_a11y"
+                    label: isPlaying
+                        ? L10n.string("viewer.video_pause_a11y") : String(localized: "viewer.video_play_a11y")
                 ) {
                     onTogglePlayback()
                 }
@@ -1987,7 +1988,7 @@ private struct MobileVideoPlaybackControls: View {
 
     private func playbackButton(
         symbol: String,
-        labelKey: LocalizedStringKey,
+        label: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1999,7 +2000,7 @@ private struct MobileVideoPlaybackControls: View {
                     height: layoutProfile.controlSide
                 )
         }
-        .accessibilityLabel(Text(labelKey))
+        .accessibilityLabel(label)
     }
 
     private static func timestamp(_ seconds: Double) -> String {

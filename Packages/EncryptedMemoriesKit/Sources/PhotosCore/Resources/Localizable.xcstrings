@@ -7688,6 +7688,84 @@
         "en": { "stringUnit": { "state": "translated", "value": "Showing the original" } },
         "de": { "stringUnit": { "state": "translated", "value": "Original wird angezeigt" } }
       }
+    },
+    "onthisday.new_memories_a11y": {
+      "comment": "VoiceOver value of the On This Day calendar button while today has memories that were not opened yet.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "New memories" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Neue Erinnerungen" } }
+      }
+    },
+    "onthisday.no_memories": {
+      "comment": "Shown in the open On This Day area when the complete library has no photos of this day in earlier years.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No memories on this day" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Keine Erinnerungen an diesem Tag" } }
+      }
+    },
+    "onthisday.play": {
+      "comment": "Button on a video card in the On This Day area, and its VoiceOver action. It plays the video inside the card.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Play" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Abspielen" } }
+      }
+    },
+    "onthisday.show_in_library": {
+      "comment": "Button and VoiceOver action under an On This Day stack. It shows the current photo in the library.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show in Library" } },
+        "de": { "stringUnit": { "state": "translated", "value": "In der Mediathek zeigen" } }
+      }
+    },
+    "onthisday.target_unavailable": {
+      "comment": "Short notice in the On This Day area when Show in Library targets a photo that left the library meanwhile.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No longer in your library" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nicht mehr in deiner Mediathek" } }
+      }
+    },
+    "onthisday.title": {
+      "comment": "Name of On This Day: the calendar button in the library toolbar, its VoiceOver label and its pointer help.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "On This Day" } },
+        "de": { "stringUnit": { "state": "translated", "value": "An diesem Tag" } }
+      }
+    },
+    "viewer.video_pause_a11y": {
+      "comment": "VoiceOver label of the button that pauses a playing video, in the viewer and in an On This Day card.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Pause video" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Video anhalten" } }
+      }
+    },
+    "onthisday.years_ago %lld": {
+      "comment": "Label of one On This Day stack: how many calendar years ago its photos were taken.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "1 year ago" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld years ago" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Vor 1 Jahr" } },
+              "other": { "stringUnit": { "state": "translated", "value": "Vor %lld Jahren" } }
+            }
+          }
+        }
+      }
     }
   },
   "version": "1.0"

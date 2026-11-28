@@ -347,8 +347,11 @@ final class MobileTimelineChromeTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(800))
 
         let browsingLabels = barItemLabels(in: window)
-        let browsingTitle = try XCTUnwrap(titleFrame(L10n.string("library.title"), in: window))
-        report.append("browsing: items=\(browsingLabels) title=\(browsingTitle)")
+        // A narrow bar has no room for the title next to its items, and iOS then leaves the title out (for example
+        // German on iPhone 17); the selected Library tab still names the screen. A title that shows is never cut off.
+        let browsingTitle = titleFrame(L10n.string("library.title"), in: window)
+        assertTitleIsWhole(L10n.string("library.title"), in: window)
+        report.append("browsing: items=\(browsingLabels) title=\(browsingTitle.map { "\($0)" } ?? "left out")")
         XCTAssertNotNil(barItem(labelled: optionsLabel, in: window), "the options menu is a bar item while browsing")
         XCTAssertNil(barItem(labelled: appMoreLabel, in: window), "the bulk-action menu stays out of the browsing bar")
         report.append("browsing: systemOverflow=\(systemOverflowIsMounted(in: window))")
@@ -362,8 +365,9 @@ final class MobileTimelineChromeTests: XCTestCase {
         try await waitUntil("Done replaces Select") { barItem(labelled: doneLabel, in: window) != nil }
         try await Task.sleep(for: .milliseconds(800))
         let selectingLabels = barItemLabels(in: window)
-        let selectingTitle = try XCTUnwrap(titleFrame(L10n.selectionCenterText(selectedCount: 0), in: window))
-        report.append("selecting: items=\(selectingLabels) title=\(selectingTitle)")
+        let selectingTitle = titleFrame(L10n.selectionCenterText(selectedCount: 0), in: window)
+        assertTitleIsWhole(L10n.selectionCenterText(selectedCount: 0), in: window)
+        report.append("selecting: items=\(selectingLabels) title=\(selectingTitle.map { "\($0)" } ?? "left out")")
         XCTAssertNil(
             visibleAccessibilityElement(labelled: optionsLabel, in: window),
             "the options menu leaves the bar in selection mode instead of hiding behind opacity")
@@ -389,9 +393,11 @@ final class MobileTimelineChromeTests: XCTestCase {
         } else {
             titleTolerance = 2.5
         }
-        XCTAssertEqual(
-            selectingTitle.minX, browsingTitle.minX, accuracy: titleTolerance, "the leading title must not jump")
-        XCTAssertEqual(selectingTitle.midY, browsingTitle.midY, accuracy: 1, "the leading title must not jump")
+        if let selectingTitle, let browsingTitle {
+            XCTAssertEqual(
+                selectingTitle.minX, browsingTitle.minX, accuracy: titleTolerance, "the leading title must not jump")
+            XCTAssertEqual(selectingTitle.midY, browsingTitle.midY, accuracy: 1, "the leading title must not jump")
+        }
         snapshot(window, "timeline-chrome-selecting")
 
         // Leave selection mode; the options menu returns to its slot.
@@ -399,9 +405,14 @@ final class MobileTimelineChromeTests: XCTestCase {
         try await waitUntil("Select replaces Done") { barItem(labelled: selectLabel, in: window) != nil }
         try await Task.sleep(for: .milliseconds(800))
         XCTAssertNotNil(barItem(labelled: optionsLabel, in: window), "the options menu returns after Done")
-        let restoredTitle = try XCTUnwrap(titleFrame(L10n.string("library.title"), in: window))
-        XCTAssertEqual(restoredTitle.minX, browsingTitle.minX, accuracy: 1)
-        report.append("restored: items=\(barItemLabels(in: window)) title=\(restoredTitle)")
+        // Leaving selection mode restores the same bar: the title shows where it showed, or stays left out.
+        let restoredTitle = titleFrame(L10n.string("library.title"), in: window)
+        XCTAssertEqual(restoredTitle == nil, browsingTitle == nil, "the title must come back as it was")
+        if let restoredTitle, let browsingTitle {
+            XCTAssertEqual(restoredTitle.minX, browsingTitle.minX, accuracy: 1)
+        }
+        report.append(
+            "restored: items=\(barItemLabels(in: window)) title=\(restoredTitle.map { "\($0)" } ?? "left out")")
     }
 
     // MARK: - Helpers
@@ -441,6 +452,19 @@ final class MobileTimelineChromeTests: XCTestCase {
         descendants(window).compactMap { $0 as? UINavigationBar }
             .flatMap { $0.items ?? [] }
             .contains { $0.additionalOverflowItems != nil }
+    }
+
+    /// A title label that the bar shows has room for its whole text: iOS leaves a title out rather than cutting it.
+    @MainActor private func assertTitleIsWhole(
+        _ title: String, in window: UIWindow, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        for bar in descendants(window).compactMap({ $0 as? UINavigationBar }) {
+            for label in descendants(bar).compactMap({ $0 as? UILabel }) where label.text == title {
+                XCTAssertLessThanOrEqual(
+                    label.intrinsicContentSize.width, label.bounds.width + 1, "the title '\(title)' is cut off",
+                    file: file, line: line)
+            }
+        }
     }
 
     /// The frame of the navigation bar's title label in window coordinates.

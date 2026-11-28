@@ -1354,23 +1354,6 @@
         }
       }
     },
-    "viewer.video_pause_a11y": {
-      "extractionState": "manual",
-      "localizations": {
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Video anhalten"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pause video"
-          }
-        }
-      }
-    },
     "viewer.video_play_a11y": {
       "extractionState": "manual",
       "localizations": {

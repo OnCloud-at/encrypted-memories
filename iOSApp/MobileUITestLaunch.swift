@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SwiftUI
+import TimelineCore
 
 #if DEBUG
     import TimelineUIKitFeature
@@ -101,6 +102,7 @@ import SwiftUI
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.removeLocationWhenSharing)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.mapAndPlacesEnabled)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.backupUsesMobileData)
+                UserDefaults.standard.removeObject(forKey: OnThisDayDefaultsSeenStore.defaultsKey)
             }
             for await isChecking in runtime.sessionModel.$isCheckingSession.values where !isChecking {
                 break

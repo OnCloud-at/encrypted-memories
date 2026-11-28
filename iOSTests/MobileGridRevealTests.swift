@@ -52,6 +52,66 @@ final class MobileGridRevealTests: XCTestCase {
         }
     }
 
+    /// The open On This Day area takes real space: the rows move down by its height and keep their order, and closing
+    /// the area returns them to the same place.
+    @MainActor func testATopAreaMovesTheRowsDownAndClosingRestoresThePlace() async throws {
+        try await withRevealProbe { grid, proxy, items in
+            let target = items[1_500].uid
+            proxy.scrollToItem?(target)
+            try await Task.sleep(for: .milliseconds(300))
+            let offset = grid.scrollView.contentOffset.y
+            let before = try XCTUnwrap(proxy.windowFrameForItem?(target))
+
+            grid.setTopAccessoryHeight(120, animationDuration: 0)
+            grid.layoutIfNeeded()
+            let opened = try XCTUnwrap(proxy.windowFrameForItem?(target))
+            XCTAssertEqual(opened.minY - before.minY, 120, accuracy: 0.5)
+            XCTAssertEqual(opened.size, before.size)
+            XCTAssertEqual(grid.scrollView.contentOffset.y, offset, accuracy: 0.5)
+
+            grid.setTopAccessoryHeight(0, animationDuration: 0)
+            grid.layoutIfNeeded()
+            let closed = try XCTUnwrap(proxy.windowFrameForItem?(target))
+            XCTAssertEqual(closed, before)
+            XCTAssertEqual(grid.scrollView.contentOffset.y, offset, accuracy: 0.5)
+        }
+    }
+
+    @MainActor func testAnAnimatedTopAreaReachesItsHeightOnTheRenderLoop() async throws {
+        try await withRevealProbe { grid, proxy, items in
+            let target = items[1_500].uid
+            proxy.scrollToItem?(target)
+            try await Task.sleep(for: .milliseconds(300))
+            let before = try XCTUnwrap(proxy.windowFrameForItem?(target))
+
+            grid.setTopAccessoryHeight(90, animationDuration: 0.2)
+            try await Task.sleep(for: .milliseconds(600))
+
+            let opened = try XCTUnwrap(proxy.windowFrameForItem?(target))
+            XCTAssertEqual(opened.minY - before.minY, 90, accuracy: 0.5)
+        }
+    }
+
+    /// "Show in Library" jumps while the area closes. The jump settles the closing move first, so the photo ends in
+    /// the centre and does not drift with the remaining motion.
+    @MainActor func testAJumpDuringTheClosingMoveLandsInTheCentre() async throws {
+        try await withRevealProbe { grid, proxy, items in
+            grid.setTopAccessoryHeight(140, animationDuration: 0)
+            grid.layoutIfNeeded()
+            grid.setTopAccessoryHeight(0, animationDuration: 0.38)
+            let target = items[900].uid
+            proxy.scrollToItem?(target)
+            try await Task.sleep(for: .milliseconds(600))
+
+            let window = try XCTUnwrap(grid.window)
+            let frame = try XCTUnwrap(proxy.windowFrameForItem?(target))
+            let gridFrame = grid.convert(grid.bounds, to: window)
+            let visibleTop = gridFrame.minY + grid.safeAreaInsets.top
+            let visibleBottom = gridFrame.maxY - grid.scrollView.contentInset.bottom
+            XCTAssertEqual(frame.midY, (visibleTop + visibleBottom) / 2, accuracy: 1)
+        }
+    }
+
     /// Hosts the production grid with 3,000 photos in the library's tab and navigation chrome.
     @MainActor private func withRevealProbe(
         _ body: (UIKitTimelineGridHostView, GridProxy<PhotoUID>, [PhotoItem]) async throws -> Void

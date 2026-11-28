@@ -33,6 +33,29 @@ public extension EnvironmentValues {
     }
 }
 
+/// A host area that opens above the first row, such as the On This Day memories: its height and how long the rows
+/// take to follow a change. The grid keeps its scroll position, so the rows move down by the height.
+public struct GridTopAccessory: Equatable, Sendable {
+    public var height: CGFloat
+    public var animationDuration: TimeInterval
+
+    public init(height: CGFloat = 0, animationDuration: TimeInterval = 0) {
+        self.height = height
+        self.animationDuration = animationDuration
+    }
+}
+
+public struct GridTopAccessoryKey: EnvironmentKey {
+    public static let defaultValue = GridTopAccessory()
+}
+
+public extension EnvironmentValues {
+    var gridTopAccessory: GridTopAccessory {
+        get { self[GridTopAccessoryKey.self] }
+        set { self[GridTopAccessoryKey.self] = newValue }
+    }
+}
+
 /// The production wrapper around `MetalGridScrollHost` - the Metal-backed library grid (the only timeline
 /// grid). The canonical `SquareTileGridEngine` owns all geometry; this adds real-data binding, selection,
 /// double-click viewer handoff, zoom-level changes, month labels, badges, and `GridProxy` wiring
@@ -40,6 +63,7 @@ public extension EnvironmentValues {
 struct MetalProductionGridView: NSViewRepresentable {
     @Environment(\.gridLeadingEventInset) private var leadingEventInset
     @Environment(\.gridTopBarInset) private var topBarInset
+    @Environment(\.gridTopAccessory) private var topAccessory
     let sections: [TimelineSection]
     let allItems: [PhotoItem]
     let dataRevision: Int
@@ -106,6 +130,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         host.coordinator.allowsPlaceholderContentReady = allowsPlaceholderContentReady
         host.eventLeadingInset = leadingEventInset
         host.topBarInset = topBarInset
+        host.setTopAccessoryHeight(topAccessory.height, animationDuration: 0)
         coord.host = host
         coord.allItems = allItems
         coord.onOpen = allowsPhotoActions ? onOpen : nil
@@ -195,6 +220,7 @@ struct MetalProductionGridView: NSViewRepresentable {
         host.coordinator.allowsPlaceholderContentReady = allowsPlaceholderContentReady
         host.eventLeadingInset = leadingEventInset
         host.topBarInset = topBarInset
+        host.setTopAccessoryHeight(topAccessory.height, animationDuration: topAccessory.animationDuration)
         host.updateFillOrder(gridFillOrder)
         host.updateGridProfileResolver(gridProfileResolver)
         let coord = context.coordinator

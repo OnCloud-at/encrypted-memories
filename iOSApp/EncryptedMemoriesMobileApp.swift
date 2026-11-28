@@ -8,6 +8,7 @@ import MLSearchBackgroundAppleAdapter
 import MLSearchCore
 import MLSearchFeature
 import MapUIKitAdapter
+import MemoriesFeature
 import Metal
 import PhotoLibraryBackupAdapter
 import PhotosCore
@@ -327,6 +328,7 @@ private struct MobileMainTabView: View {
     /// The smart collections pushed in the Collections tab, so a route can open one.
     @State private var collectionsPath: [PhotoTag] = []
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchText = ""
     @State private var searchActivity: LibraryRuntimeActivityRegistration?
     @State private var networkMonitor = NetworkMonitor.shared
@@ -394,6 +396,11 @@ private struct MobileMainTabView: View {
         switch route {
         case .library:
             selection = .photos
+        case .onThisDay:
+            selection = .photos
+            if let onThisDay = libraryModel.onThisDay.model {
+                withAnimation(reduceMotion ? nil : OnThisDayMotion.areaAnimation) { onThisDay.open() }
+            }
         case .collection(let tag):
             selection = .collections
             collectionsPath = [tag]

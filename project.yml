@@ -114,6 +114,8 @@ targets:
       - package: EncryptedMemoriesKit
         product: AlbumsFeature
       - package: EncryptedMemoriesKit
+        product: MemoriesFeature
+      - package: EncryptedMemoriesKit
         product: AlbumCore
       - package: EncryptedMemoriesKit
         product: AlbumSyncCore
@@ -215,6 +217,8 @@ targets:
         product: MetalGridTextureUIKitAdapter
       - package: EncryptedMemoriesKit
         product: AlbumsFeature
+      - package: EncryptedMemoriesKit
+        product: MemoriesFeature
       - package: EncryptedMemoriesKit
         product: AlbumCore
       - package: EncryptedMemoriesKit

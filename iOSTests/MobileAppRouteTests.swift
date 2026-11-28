@@ -31,6 +31,8 @@ import Testing
         let expected: [(LocalizedStringResource, String, String)] = [
             (OpenLibraryIntent.title, "Open Library", "Mediathek öffnen"),
             (OpenCollectionIntent.title, "Open Collection", "Sammlung öffnen"),
+            (ShowOnThisDayIntent.title, "Show On This Day", "An diesem Tag anzeigen"),
+            (LocalizedStringResource("On This Day", table: "AppIntents"), "On This Day", "An diesem Tag"),
             (AppRouteCollection.typeDisplayRepresentation.name, "Collection", "Sammlung"),
         ]
         for (resource, english, german) in expected {
@@ -40,17 +42,17 @@ import Testing
     }
 
     /// Xcode extracts the intents from the statically linked package into the app's App Intents metadata; the
-    /// system reads only that file, so both actions and both App Shortcuts must be in the shipped bundle.
-    @Test func theAppBundleListsBothActionsAndTheirShortcuts() throws {
+    /// system reads only that file, so every action and every App Shortcut must be in the shipped bundle.
+    @Test func theAppBundleListsEveryActionAndItsShortcut() throws {
         let url = try #require(
             Bundle.main.url(forResource: "extract", withExtension: "actionsdata", subdirectory: "Metadata.appintents"))
         let metadata = try #require(
             try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         let actions = try #require(metadata["actions"] as? [String: Any])
-        #expect(Set(actions.keys) == ["OpenLibraryIntent", "OpenCollectionIntent"])
+        #expect(Set(actions.keys) == ["OpenLibraryIntent", "ShowOnThisDayIntent", "OpenCollectionIntent"])
         let shortcuts = try #require(metadata["autoShortcuts"] as? [[String: Any]])
         let shortcutActions = shortcuts.compactMap { $0["actionIdentifier"] as? String }
-        #expect(shortcutActions == ["OpenLibraryIntent", "OpenCollectionIntent"])
+        #expect(shortcutActions == ["OpenLibraryIntent", "ShowOnThisDayIntent", "OpenCollectionIntent"])
     }
 
     private func localized(_ resource: LocalizedStringResource, _ language: String) -> String {

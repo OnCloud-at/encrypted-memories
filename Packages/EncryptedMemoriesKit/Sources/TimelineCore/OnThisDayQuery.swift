@@ -52,7 +52,8 @@ public enum OnThisDayQuery {
         guard let earliest = items.first?.captureTime else { return [] }
         let referenceDay = calendar.startOfDay(for: referenceDate)
         let wanted = calendar.dateComponents([.month, .day, .isLeapMonth], from: referenceDay)
-        let endsItsMonth = calendar.dateInterval(of: .day, for: referenceDay)?.end
+        let endsItsMonth =
+            calendar.dateInterval(of: .day, for: referenceDay)?.end
             == calendar.dateInterval(of: .month, for: referenceDay)?.end
 
         var result: [OnThisDayStack] = []

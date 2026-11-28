@@ -5,8 +5,12 @@ import SwiftUI
 public enum OnThisDayMotion {
     // MARK: Area
 
+    /// How long the area takes to open and close. The library below moves its rows over the same time.
+    public static let areaDuration: TimeInterval = 0.38
     /// The spring that opens and closes the area. Reduce Motion replaces it with no animation.
-    public static let areaAnimation = Animation.smooth(duration: 0.38, extraBounce: 0.04)
+    public static let areaAnimation = Animation.smooth(duration: areaDuration, extraBounce: 0.04)
+    /// Space between the top bar and the area.
+    public static let areaTopPadding: CGFloat = 8
     /// Space between the area and the first row of the library.
     public static let areaBottomPadding: CGFloat = 12
     /// Space between two year stacks.
@@ -18,6 +22,9 @@ public enum OnThisDayMotion {
 
     /// Side of the shown card at the default text size. It scales with Dynamic Type.
     public static let cardSide: CGFloat = 148
+    /// The largest card side at the largest text sizes, so the open area leaves room for the library on the short
+    /// outer display of iPhone Duo. The labels below the card keep growing.
+    public static let cardSideLimit: CGFloat = 210
     public static let cardCornerRadius: CGFloat = 14
     /// Cards drawn behind the shown card. More photos stay in the count, not in the drawing.
     public static let visibleCardsBehind = 2

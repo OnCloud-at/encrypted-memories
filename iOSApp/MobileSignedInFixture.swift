@@ -22,6 +22,13 @@ import os
     @MainActor final class MobileSignedInFixture {
         static let sectionNames = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
         nonisolated static let videoNodeID = "zeta-video"
+        /// With this launch argument the library also holds photos of today's month and day in earlier years.
+        nonisolated static let onThisDayArgument = "-EncryptedMemoriesOnThisDayFixture"
+        /// The On This Day memories: three photos and one video one year ago, one photo three years ago.
+        nonisolated static let onThisDayMemories: [(nodeID: String, yearsAgo: Int, hour: Int, isVideo: Bool)] = [
+            ("memory-1y-0", 1, 9, false), ("memory-1y-1", 1, 10, false), ("memory-1y-2", 1, 11, false),
+            ("memory-1y-video", 1, 12, true), ("memory-3y-0", 3, 12, false),
+        ]
         /// The one original that every fixture photo offers as the original of its edit.
         nonisolated static let editedOriginalUID = PhotoUID(volumeID: "fixture", nodeID: "edited-original")
 
@@ -89,6 +96,11 @@ import os
                 sections.append(
                     TimelineSection(id: "fixture-\(name)", date: sectionDate, title: "Fixture \(name)", items: items))
             }
+            if ProcessInfo.processInfo.arguments.contains(Self.onThisDayArgument) {
+                let memories = try Self.makeOnThisDayMemories(now: Date(), calendar: .current)
+                thumbnails.merge(memories.thumbnails) { first, _ in first }
+                sections.insert(memories.section, at: 0)
+            }
             let original = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 160)).image { context in
                 UIColor.gray.setFill()
                 context.fill(CGRect(x: 0, y: 0, width: 160, height: 160))
@@ -103,6 +115,35 @@ import os
                 await cache.store(data, for: uid)
             }
             _ = await feed.warmDecoded(thumbnails.keys.map { $0 })
+        }
+
+        /// Photos and one video of `now`'s calendar day in earlier years, in their own section, oldest first.
+        static func makeOnThisDayMemories(
+            now: Date, calendar: Calendar
+        ) throws -> (section: TimelineSection, thumbnails: [PhotoUID: Data]) {
+            let today = calendar.startOfDay(for: now)
+            var thumbnails: [PhotoUID: Data] = [:]
+            var items: [PhotoItem] = []
+            for (index, memory) in onThisDayMemories.enumerated() {
+                guard let day = calendar.date(byAdding: .year, value: -memory.yearsAgo, to: today),
+                    let time = calendar.date(byAdding: .hour, value: memory.hour, to: day)
+                else { throw MobileFixtureError.bitmap }
+                let uid = PhotoUID(volumeID: "fixture", nodeID: memory.nodeID)
+                let bitmap = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 160)).image { context in
+                    UIColor(hue: 0.08 * CGFloat(index), saturation: 0.7, brightness: 0.8, alpha: 1).setFill()
+                    context.fill(CGRect(x: 0, y: 0, width: 160, height: 160))
+                }
+                guard let data = bitmap.jpegData(compressionQuality: 0.8) else { throw MobileFixtureError.bitmap }
+                thumbnails[uid] = data
+                items.append(
+                    PhotoItem(
+                        uid: uid, captureTime: time, mediaType: memory.isVideo ? "video/quicktime" : "image/jpeg",
+                        durationSeconds: memory.isVideo ? 3 : nil))
+            }
+            items.sort { $0.captureTime < $1.captureTime }
+            let section = TimelineSection(
+                id: "fixture-memories", date: items[0].captureTime, title: "Fixture memories", items: items)
+            return (section, thumbnails)
         }
 
         /// Signs the shared account runtime in with this fixture. Library content first, then the session, so the

@@ -163,7 +163,8 @@ import Testing
     @Test func aDayChangeWhileOpenWaitsUntilTheAreaCloses() {
         let world = World()
         let today = world.item("today", 2025)
-        let tomorrow = PhotoItem(uid: world.uid("tomorrow"), captureTime: world.date(2025, 11, 29), mediaType: "image/jpeg")
+        let tomorrow = PhotoItem(
+            uid: world.uid("tomorrow"), captureTime: world.date(2025, 11, 29), mediaType: "image/jpeg")
         world.model.update(library: world.library([today, tomorrow], authority: .authoritative))
         world.model.open()
 
@@ -265,6 +266,59 @@ import Testing
             #expect(world.model.hasUnseenMemories)
             await feed.stopPrefetch()
         }
+
+        @Test func theAccountBindingKeepsOneModelPerAccountAndFollowsOnlyTheShownLibrary() async throws {
+            let world = World()
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let feed = ThumbnailFeedCore(cache: ThumbnailCache(rootDirectory: directory), loader: NoThumbnails())
+            let first = TimelineViewModel(repository: EmptyRepository(), feed: feed)
+            let second = TimelineViewModel(repository: EmptyRepository(), feed: feed)
+            var made: [String] = []
+            let binding = OnThisDayAccountBinding { account in
+                made.append(account)
+                return world.makeModel(account: account)
+            }
+
+            binding.show(first, accountID: "a")
+            let model = try #require(binding.model)
+            model.open()
+            binding.show(first, accountID: "a")
+            #expect(binding.model === model)
+            #expect(model.isExpanded)
+            #expect(made == ["a"])
+
+            // The library is retired: nothing shows until the next library model.
+            binding.hide()
+            #expect(binding.model === model)
+            #expect(model.content == .unavailable)
+            #expect(!model.isExpanded)
+
+            binding.show(second, accountID: "a")
+            let a = world.item("a", 2025)
+            second.installIsolatedWholeLibraryForTesting([
+                TimelineSection(id: "s", date: a.captureTime, title: "", items: [a])
+            ])
+            for _ in 0..<50 where model.content.stacks.isEmpty { await Task.yield() }
+            #expect(model.content.stacks.flatMap(\.items).map(\.uid) == [a.uid])
+            // The retired library no longer feeds the model.
+            let b = world.item("b", 2024)
+            first.installIsolatedWholeLibraryForTesting([
+                TimelineSection(id: "s", date: b.captureTime, title: "", items: [b])
+            ])
+            for _ in 0..<20 { await Task.yield() }
+            #expect(model.content.stacks.flatMap(\.items).map(\.uid) == [a.uid])
+
+            // Another account starts a new model; the old one forgets what it showed.
+            binding.show(second, accountID: "b")
+            #expect(binding.model !== model)
+            #expect(model.content == .unavailable)
+            #expect(made == ["a", "b"])
+
+            binding.end()
+            #expect(binding.model == nil)
+            await feed.stopPrefetch()
+        }
     #endif
 
     // MARK: Account lifecycle
@@ -309,6 +363,14 @@ private final class World {
             observesSystemChanges: false
         )
         clock.now = date(2026, 11, 28, hour: 10)
+    }
+
+    func makeModel(account: String) -> OnThisDayModel {
+        let clock = clock
+        let calendar = calendar
+        return OnThisDayModel(
+            accountID: account, seenStore: InMemorySeenStore(), now: { clock.now }, calendar: { calendar },
+            observesSystemChanges: false)
     }
 
     func uid(_ id: String) -> PhotoUID { PhotoUID(volumeID: "v", nodeID: id) }

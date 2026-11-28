@@ -12,6 +12,7 @@ import MapFeature
 import MediaByteCache
 import MediaCache
 import MediaLocationCore
+import MemoriesFeature
 import PhotoLibraryBackupAdapter
 import PhotoViewerFeature
 import PhotosCore
@@ -29,6 +30,7 @@ struct MainView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.scenePhase) private var scenePhase
 
     let model: AppModel
     let facade: ProtonClientFacade
@@ -67,6 +69,13 @@ struct MainView: View {
     @State private var selection: PhotoFilter = .all
     /// Identifies this window for the shared route inbox.
     @State private var routeWindow = UUID()
+    /// On This Day of the signed-in account in this window.
+    @State private var onThisDay = OnThisDayAccountBinding()
+    /// The height of the open On This Day area. The grid reserves it above its first row.
+    @State private var onThisDayAreaHeight: CGFloat = 0
+    /// True for the one update in which "Show in Library" removes the area's space, so the rows do not travel first.
+    @State private var onThisDayRevealing = false
+    @State private var revealHighlight = OnThisDayRevealHighlight()
     @State private var mapClusterPresentation: MapClusterPresentation?
     /// The Duplicates route of this account. Nil while the account cannot merge duplicates.
     @State private var duplicates: ExactDuplicatesModel?
@@ -221,6 +230,7 @@ struct MainView: View {
             )
             if let route {
                 selection = route.photoFilter
+                if route == .onThisDay { openOnThisDay() }
                 return
             }
             if blockedByAppLock {
@@ -532,6 +542,23 @@ struct MainView: View {
         )
         .coordinateSpace(name: "root")
         .task(id: AppRoutes.inbox.pending) { await openPendingRoute() }
+        .task(id: accountUID) {
+            if let accountUID {
+                onThisDay.show(timelineModel, accountID: accountUID)
+            } else {
+                onThisDay.end()
+            }
+        }
+        .onChange(of: canShowOnThisDay) { _, canShow in
+            if !canShow { onThisDay.model?.close() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                onThisDay.model?.referenceContextChanged()
+            } else {
+                onThisDay.model?.sceneDidResignActive()
+            }
+        }
         .animation(Self.sidebarAnimation, value: sidebarOpen)
         .sheet(isPresented: $showCreateAlbum) {
             AlbumCreationSheet(
@@ -758,11 +785,21 @@ struct MainView: View {
                         openPhoto(item, items, proxy: nil, followsReplacements: showsUnfilteredLibrary)
                     }
                 )
+                .environment(
+                    \.gridTopAccessory,
+                    GridTopAccessory(
+                        height: showsOnThisDayArea ? onThisDayAreaHeight : 0,
+                        animationDuration: reduceMotion || onThisDayRevealing ? 0 : OnThisDayMotion.areaDuration)
+                )
                 .transition(.opacity)
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: temporalMode)
         .ignoresSafeArea(.container, edges: [.top, .leading])
+        .overlay {
+            OnThisDayRevealHighlightView(highlight: revealHighlight)
+        }
+        .overlay(alignment: .top) { onThisDayArea }
         .overlay(alignment: .top) {
             if viewerModel == nil {
                 TopFrostBar(height: topBarInset + 12)
@@ -1421,6 +1458,76 @@ struct MainView: View {
     /// Filters apply to the Mediathek only; albums and smart collections keep their own contents.
     private var activeRefinement: TimelineRefinement {
         selection == .all ? refinement : .all
+    }
+
+    // MARK: On This Day
+
+    private var accountUID: String? {
+        if case .signedIn(let session) = model.auth { session.uid } else { nil }
+    }
+
+    /// The area belongs to the whole library in the photo grid; a filter, a search or the viewer shows another view.
+    private var canShowOnThisDay: Bool {
+        selection == .all && viewerModel == nil
+            && committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && committedSuggestionMatches == nil && !activeRefinement.isActive
+    }
+
+    private var showsOnThisDayArea: Bool {
+        canShowOnThisDay && temporalMode == .allPhotos && onThisDay.model?.isExpanded == true
+    }
+
+    /// The memories area below the toolbar and beside the sidebar. It takes real space: the rows move down by it.
+    @ViewBuilder private var onThisDayArea: some View {
+        if showsOnThisDayArea, let model = onThisDay.model {
+            OnThisDayArea(
+                model: model,
+                thumbnails: feed.feedCore,
+                streamer: backend,
+                onOpen: { item, items in openPhoto(item, items, proxy: nil) },
+                onReveal: revealInLibrary
+            )
+            .padding(.top, OnThisDayMotion.areaTopPadding)
+            .background(ProtonColor.backgroundNorm)
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                onThisDayAreaHeight = $0
+            }
+            .padding(.top, topBarInset)
+            .padding(.leading, leadingObstructionInset)
+            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    private func toggleOnThisDay() {
+        guard let model = onThisDay.model else { return }
+        if model.isExpanded { closeOnThisDay() } else { openOnThisDay() }
+    }
+
+    private func openOnThisDay() {
+        guard let model = onThisDay.model else { return }
+        revealHighlight.clear()
+        if temporalMode != .allPhotos {
+            temporalMode = .allPhotos
+            focusedTemporalYear = nil
+        }
+        withAnimation(reduceMotion ? nil : OnThisDayMotion.areaAnimation) { model.open() }
+    }
+
+    private func closeOnThisDay() {
+        withAnimation(reduceMotion ? nil : OnThisDayMotion.areaAnimation) { onThisDay.model?.close() }
+    }
+
+    /// The area has closed. Its space leaves at once, then the grid jumps to the photo by its identity and marks it.
+    private func revealInLibrary(_ uid: PhotoUID) {
+        onThisDayRevealing = true
+        // The next main-queue turn runs after SwiftUI applied the closed area to the grid.
+        DispatchQueue.main.async {
+            onThisDayRevealing = false
+            gridProxy.scrollToItem?(uid)
+            revealHighlight.mark(uid, in: gridProxy)
+        }
     }
 
     /// The grid shows the whole library without a search, a suggestion, or a filter.
@@ -2667,6 +2774,11 @@ struct MainView: View {
         ToolbarItem(placement: .principal) { aspectSquareToggleButton }
         if selection == .all {
             ToolbarItem(placement: .principal) { libraryFilterMenu }
+            ToolbarItem(placement: .principal) {
+                OnThisDayCalendarButton(model: onThisDay.model) { toggleOnThisDay() }
+                    .disabled(!canShowOnThisDay)
+                    .accessibilityIdentifier("library.onThisDay")
+            }
         }
     }
 

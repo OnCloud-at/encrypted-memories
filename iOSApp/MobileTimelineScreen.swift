@@ -5,6 +5,7 @@ import Foundation
 import GridCore
 import MLSearchCore
 import MLSearchFeature
+import MemoriesFeature
 import PhotoViewerCore
 import PhotosCore
 import SwiftUI
@@ -41,6 +42,7 @@ struct MobileTimelineScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.verticalBarEdge) private var verticalBarEdge
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(MobileLibraryModel.self) private var model
     let surface: MobileTimelineSurface
     /// Whether the Photos tab is the active surface. Threaded into the grid so a hidden grid stops its
@@ -95,6 +97,12 @@ struct MobileTimelineScreen: View {
     /// The native toolbar keeps its slots mounted from frame one, but its content appears only after the
     /// launch cover has finished dissolving. This prevents both chrome-over-cover and title relocation.
     @State private var launchChromeVisible = false
+    /// The height of the open On This Day area. The grid reserves it above its first row.
+    @State private var onThisDayAreaHeight: CGFloat = 0
+    @State private var revealHighlight = OnThisDayRevealHighlight()
+    /// "Show in Library": the photo the grid jumps to once it shows the whole library again.
+    @State private var revealUID: PhotoUID?
+    @State private var revealSignal = 0
 
     init(
         surface: MobileTimelineSurface = .library,
@@ -180,6 +188,16 @@ struct MobileTimelineScreen: View {
                     if outcome.recommit { scheduleSearchCommit(searchText) }
                 }
                 .onChange(of: searchText) { _, value in scheduleSearchCommit(value) }
+                .onChange(of: selection.isSelecting || refinement.isActive) { _, hidesArea in
+                    if hidesArea { model.onThisDay.model?.close() }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        model.onThisDay.model?.referenceContextChanged()
+                    } else {
+                        model.onThisDay.model?.sceneDidResignActive()
+                    }
+                }
                 .onChange(of: activeSearchSuggestion) { _, suggestion in
                     // The search tab replaces the selected suggestion with its current version after a library
                     // change. The grid follows it while the committed text still shows its title.
@@ -250,6 +268,22 @@ struct MobileTimelineScreen: View {
         }
         // Keep every trailing slot present from the first rendered frame. Adding either control after the
         // library becomes ready makes SwiftUI recompute the semantic `.title` placement and visibly jump it.
+        // The calendar leaves the bar in selection mode, like the library options: a hidden item would still take the
+        // room of the selection title.
+        if surface == .library, !selection.isSelecting {
+            ToolbarItem(placement: .topBarTrailing) {
+                OnThisDayCalendarButton(model: model.onThisDay.model) { toggleOnThisDay() }
+                    // The area belongs to the whole library; a filter shows another list.
+                    .disabled(refinement.isActive)
+                    .opacity(launchChromeVisible ? 1 : 0)
+                    .allowsHitTesting(launchChromeVisible)
+                    .accessibilityHidden(!launchChromeVisible)
+                    .accessibilityIdentifier("library.onThisDay")
+            }
+            // Default priority: a narrow bar moves the library options (low) into the overflow menu first, so the
+            // calendar and its dot stay in the bar longer. Select (high) stays longest.
+            .sharedBackgroundVisibility(launchChromeVisible ? .automatic : .hidden)
+        }
         if surface == .library {
             if #available(iOS 27.0, *) {
                 // iOS 27: the display options own the slot outside selection. In selection mode the slot leaves the
@@ -510,6 +544,10 @@ struct MobileTimelineScreen: View {
                     uploadBadges: hasProjectionCriteria ? .empty : model.pendingPresentation.uploadBadges,
                     isActive: isActive && !showsSearchLanding,
                     scopeBarGap: showsSearchScopePicker ? scopeBarGap : 0,
+                    topAccessoryHeight: showsOnThisDayArea ? onThisDayAreaHeight : 0,
+                    topAccessoryAnimationDuration: OnThisDayMotion.areaDuration,
+                    revealItem: revealUID,
+                    revealSignal: revealSignal,
                     scrollToLatestSignal: scrollToLatestSignal,
                     scrollToTopSignal: refinementTopPlacementSignal,
                     proxy: gridProxy,
@@ -554,6 +592,8 @@ struct MobileTimelineScreen: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showsSearchLanding)
         // Paint status over the resolved content bounds so flexible overlays remain centered.
         .overlay { overlay }
+        .overlay { OnThisDayRevealHighlightView(highlight: revealHighlight) }
+        .overlay(alignment: .top) { onThisDayArea }
         .overlay(alignment: .top) { TopFrostBar(height: topFrostHeight) }
         .task(id: verticalSizeClass) {
             // Wait until UIKit has committed the new safe-area insets for a rotation before sizing the frost.
@@ -624,6 +664,55 @@ struct MobileTimelineScreen: View {
                 }
             }
         }
+    }
+
+    // MARK: On This Day
+
+    private var showsOnThisDayArea: Bool {
+        surface == .library && model.onThisDay.model?.isExpanded == true && !selection.isSelecting
+            && !refinement.isActive
+    }
+
+    /// The memories area below the navigation bar. It takes real space: the grid moves its rows down by its height.
+    @ViewBuilder private var onThisDayArea: some View {
+        if showsOnThisDayArea, let onThisDay = model.onThisDay.model, let feed = model.thumbnailFeed {
+            OnThisDayArea(
+                model: onThisDay,
+                thumbnails: feed.feedCore,
+                streamer: model.backend,
+                onOpen: { item, items in openOnThisDay(item, in: items) },
+                onReveal: revealInLibrary
+            )
+            .padding(.top, OnThisDayMotion.areaTopPadding)
+            .background(ProtonColor.backgroundNorm)
+            .onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                onThisDayAreaHeight = $0
+            }
+            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    private func toggleOnThisDay() {
+        guard let onThisDay = model.onThisDay.model else { return }
+        revealHighlight.clear()
+        withAnimation(reduceMotion ? nil : OnThisDayMotion.areaAnimation) { onThisDay.toggle() }
+    }
+
+    /// Opens the existing viewer on a memory; it pages through the photos of that year.
+    private func openOnThisDay(_ item: PhotoItem, in items: [PhotoItem]) {
+        guard let index = items.firstIndex(where: { $0.uid == item.uid }) else { return }
+        viewerRouter.presentation = MobileViewerPresentation(
+            index: index, items: items, context: ViewerCollectionContext(filter: .all))
+    }
+
+    /// The area has closed. The grid jumps to the photo by its identity in the same update that removes the area's
+    /// space, and the photo is marked briefly.
+    private func revealInLibrary(_ uid: PhotoUID) {
+        revealUID = uid
+        revealSignal &+= 1
+        revealHighlight.mark(uid, in: gridProxy)
     }
 
     private var emptyLibraryBackupAction: LibraryEmptyBackupAction? {

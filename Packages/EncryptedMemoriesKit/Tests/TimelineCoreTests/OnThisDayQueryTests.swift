@@ -296,7 +296,8 @@ import Testing
     }
 
     @Test func anEmptyLibraryHasNoStacks() {
-        #expect(OnThisDayQuery.stacks(in: TimelineSnapshot(), referenceDate: date(2026, 1, 1), calendar: vienna).isEmpty)
+        #expect(
+            OnThisDayQuery.stacks(in: TimelineSnapshot(), referenceDate: date(2026, 1, 1), calendar: vienna).isEmpty)
     }
 
     @Test func aLargeLibraryIsQueriedWithoutScanningEveryItem() {

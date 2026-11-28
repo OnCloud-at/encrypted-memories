@@ -79,7 +79,8 @@ public protocol OnThisDaySeenStoring: AnyObject {
 
 /// The seen record in the app's preferences. It keeps only the newest account's record for the current day.
 public final class OnThisDayDefaultsSeenStore: OnThisDaySeenStoring {
-    static let key = "onThisDay.seen.v1"
+    /// The preferences key of the record. Sign-out removes it with the whole preference domain.
+    public static let defaultsKey = "onThisDay.seen.v1"
     private struct Stored: Codable {
         let accountID: String
         let record: OnThisDaySeenRecord
@@ -92,7 +93,7 @@ public final class OnThisDayDefaultsSeenStore: OnThisDaySeenStoring {
     }
 
     public func record(forAccount accountID: String) -> OnThisDaySeenRecord? {
-        guard let data = defaults.data(forKey: Self.key),
+        guard let data = defaults.data(forKey: Self.defaultsKey),
             let stored = try? JSONDecoder().decode(Stored.self, from: data),
             stored.accountID == accountID
         else { return nil }
@@ -101,7 +102,7 @@ public final class OnThisDayDefaultsSeenStore: OnThisDaySeenStoring {
 
     public func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) {
         guard let data = try? JSONEncoder().encode(Stored(accountID: accountID, record: record)) else { return }
-        defaults.set(data, forKey: Self.key)
+        defaults.set(data, forKey: Self.defaultsKey)
     }
 }
 
@@ -163,13 +164,16 @@ public final class OnThisDayModel {
     /// completeness, and a first load that failed with nothing to show. Both platforms call this once per account.
     public func follow(_ timeline: TimelineViewModel) {
         followedTimeline = timeline
-        observeFollowedTimeline()
+        followGeneration &+= 1
+        observeFollowedTimeline(generation: followGeneration)
     }
 
     @ObservationIgnored private weak var followedTimeline: TimelineViewModel?
+    /// A newer `follow` or a reset ends the observation of the earlier library model.
+    @ObservationIgnored private var followGeneration = 0
 
-    private func observeFollowedTimeline() {
-        guard let timeline = followedTimeline else { return }
+    private func observeFollowedTimeline(generation: Int) {
+        guard generation == followGeneration, let timeline = followedTimeline else { return }
         let library = withObservationTracking {
             _ = timeline.wholeLibraryContentRevision
             _ = timeline.wholeLibraryRevision
@@ -180,7 +184,7 @@ public final class OnThisDayModel {
                 authority: timeline.wholeLibraryInventoryAuthority,
                 isAvailable: !(failed && snapshot.isEmpty))
         } onChange: { [weak self] in
-            Task { @MainActor [weak self] in self?.observeFollowedTimeline() }
+            Task { @MainActor [weak self] in self?.observeFollowedTimeline(generation: generation) }
         }
         update(library: library)
     }
@@ -203,6 +207,7 @@ public final class OnThisDayModel {
     /// Sign-out or another account: forget everything this account showed.
     public func reset() {
         followedTimeline = nil
+        followGeneration &+= 1
         library = nil
         referenceDate = nil
         referenceDayID = nil
@@ -332,7 +337,8 @@ public final class OnThisDayModel {
             } else if let oldStack = lastStacks.first(where: { $0.id == stack.id }),
                 let oldIndex = oldStack.items.firstIndex(where: { $0.uid == uid })
             {
-                let survivors = oldStack.items[..<oldIndex].filter { item in stack.items.contains { $0.uid == item.uid } }
+                let survivors = oldStack.items[..<oldIndex].filter { item in stack.items.contains { $0.uid == item.uid }
+                }
                 next[stack.id] = stack.items[min(survivors.count, stack.items.count - 1)].uid
             }
         }
@@ -385,7 +391,8 @@ public final class OnThisDayModel {
     static func dayID(for date: Date, calendar: Calendar) -> String {
         let parts = calendar.dateComponents([.era, .year, .month, .day, .isLeapMonth], from: date)
         let leap = parts.isLeapMonth == true ? "L" : ""
-        return "\(calendar.identifier)-\(parts.era ?? 0)-\(parts.year ?? 0)-\(leap)\(parts.month ?? 0)-\(parts.day ?? 0)"
+        return
+            "\(calendar.identifier)-\(parts.era ?? 0)-\(parts.year ?? 0)-\(leap)\(parts.month ?? 0)-\(parts.day ?? 0)"
     }
 
     private func observeSystemChanges() {
@@ -399,5 +406,47 @@ public final class OnThisDayModel {
             }
             observers.append(token)
         }
+    }
+}
+
+/// Keeps the On This Day model of the signed-in account and lets it follow the account's shown library model. Both
+/// platforms use it, so a new account, a retired library and a sign-out behave the same everywhere.
+@MainActor
+@Observable
+public final class OnThisDayAccountBinding {
+    public private(set) var model: OnThisDayModel?
+    @ObservationIgnored private var accountID: String?
+    @ObservationIgnored private weak var followed: TimelineViewModel?
+    @ObservationIgnored private let makeModel: (String) -> OnThisDayModel
+
+    public init(makeModel: @escaping (String) -> OnThisDayModel = { OnThisDayModel(accountID: $0) }) {
+        self.makeModel = makeModel
+    }
+
+    /// Shows the library of `accountID`. Another account starts a new model; the same account keeps its state.
+    public func show(_ timeline: TimelineViewModel, accountID: String) {
+        if self.accountID != accountID || model == nil {
+            model?.reset()
+            model = makeModel(accountID)
+            self.accountID = accountID
+            followed = nil
+        }
+        guard followed !== timeline else { return }
+        followed = timeline
+        model?.follow(timeline)
+    }
+
+    /// The library can no longer be shown, for example while access to it is restored. The area closes and shows
+    /// nothing until `show` follows the next library model.
+    public func hide() {
+        followed = nil
+        model?.reset()
+    }
+
+    /// Sign-out: the account's model ends.
+    public func end() {
+        hide()
+        model = nil
+        accountID = nil
     }
 }

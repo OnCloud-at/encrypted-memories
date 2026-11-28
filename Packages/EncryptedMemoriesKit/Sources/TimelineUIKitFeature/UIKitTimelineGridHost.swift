@@ -44,6 +44,14 @@
         /// Extra points reserved between the safe-area top and the first row while a search scope picker is
         /// presented above the grid. Zero on every surface that has no scope picker.
         private let scopeBarGap: CGFloat
+        /// The height of a host area above the first row, such as the On This Day memories. The rows move down by it.
+        private let topAccessoryHeight: CGFloat
+        /// How long the rows take to follow a change of `topAccessoryHeight`. Zero moves them at once.
+        private let topAccessoryAnimationDuration: TimeInterval
+        /// A photo to centre by its identity whenever `revealSignal` changes. The jump happens after this update
+        /// applied its items and its top area, so it lands on the final layout.
+        private let revealItem: PhotoUID?
+        private let revealSignal: Int
         /// A monotonically-bumped signal from the shell: whenever it changes, the grid scrolls to the newest
         /// photos. Drives the active Fotos-tab retap gesture that jumps to the newest photos without leaking scroll math
         /// out of the host. Compared against a `Coordinator`-remembered last value so a steady stream of identical
@@ -91,6 +99,10 @@
             /// presented above the grid. Pass `SquareTileGridEngine.standardOuterMargin` for the native gap; zero
             /// (the default) keeps every other surface unchanged.
             scopeBarGap: CGFloat = 0,
+            topAccessoryHeight: CGFloat = 0,
+            topAccessoryAnimationDuration: TimeInterval = 0,
+            revealItem: PhotoUID? = nil,
+            revealSignal: Int = 0,
             scrollToLatestSignal: Int = 0,
             scrollToTopSignal: Int = 0,
             proxy: GridProxy<PhotoUID>? = nil,
@@ -125,6 +137,10 @@
             self.uploadBadges = uploadBadges
             self.isActive = isActive
             self.scopeBarGap = scopeBarGap
+            self.topAccessoryHeight = topAccessoryHeight
+            self.topAccessoryAnimationDuration = topAccessoryAnimationDuration
+            self.revealItem = revealItem
+            self.revealSignal = revealSignal
             self.scrollToLatestSignal = scrollToLatestSignal
             self.scrollToTopSignal = scrollToTopSignal
             self.proxy = proxy
@@ -153,11 +169,13 @@
             var lastScrollToTopSignal: Int
             var lastRestoreScrollSignal: Int
             var lastContentTransitionSignal: Int
+            var lastRevealSignal: Int
 
             init(
                 initialScrollSignal: Int, initialTopSignal: Int, initialRestoreSignal: Int,
-                initialContentTransitionSignal: Int
+                initialContentTransitionSignal: Int, initialRevealSignal: Int
             ) {
+                lastRevealSignal = initialRevealSignal
                 lastScrollToLatestSignal = initialScrollSignal
                 lastScrollToTopSignal = initialTopSignal
                 lastRestoreScrollSignal = initialRestoreSignal
@@ -170,7 +188,8 @@
                 initialScrollSignal: scrollToLatestSignal,
                 initialTopSignal: scrollToTopSignal,
                 initialRestoreSignal: restoreScrollSignal,
-                initialContentTransitionSignal: contentTransitionSignal
+                initialContentTransitionSignal: contentTransitionSignal,
+                initialRevealSignal: revealSignal
             )
         }
 
@@ -204,6 +223,7 @@
                 showsScrollDateLabel, reduceMotion: prefersReducedMotion || accessibilityReduceMotion)
             view.setActive(isActive)
             view.setScopeBarGap(scopeBarGap)
+            view.setTopAccessoryHeight(topAccessoryHeight, animationDuration: 0)
             wireProxy(proxy, to: view)
             return view
         }
@@ -235,7 +255,20 @@
                 showsScrollDateLabel, reduceMotion: prefersReducedMotion || accessibilityReduceMotion)
             uiView.setActive(isActive)
             uiView.setScopeBarGap(scopeBarGap)
+            let reveals = revealSignal != context.coordinator.lastRevealSignal
+            // A jump replaces the viewport, so the rows do not travel with a closing area first.
+            uiView.setTopAccessoryHeight(
+                topAccessoryHeight,
+                animationDuration: reveals || prefersReducedMotion || accessibilityReduceMotion
+                    ? 0 : topAccessoryAnimationDuration)
             wireProxy(proxy, to: uiView)
+            if reveals {
+                context.coordinator.lastRevealSignal = revealSignal
+                if let revealItem {
+                    uiView.layoutIfNeeded()
+                    uiView.scrollToItem(revealItem)
+                }
+            }
             // A retap of the active Fotos tab bumps the signal and scrolls to the newest photos. Compare it with the
             // coordinator's last value so this fires once per retap, never on an unrelated update pass.
             if scrollToLatestSignal != context.coordinator.lastScrollToLatestSignal {
@@ -300,6 +333,12 @@
         /// overhang below the safe-area top plus `scopeBarGap`. Unlike the content inset, this one moves the
         /// rendered rows; see `updateScopeBarClearanceIfNeeded`.
         private var scopeBarClearance: CGFloat = 0
+        /// The space of a host area above the first row, such as the On This Day memories, and its move.
+        private var topAccessory = GridTopAccessoryMotion()
+        /// The part of the host area that the engine's layout origin holds now.
+        private var topAccessoryClearance: CGFloat = 0
+        /// The top padding of the engine's layout origin: the scope picker's clearance plus the host area.
+        private var engineTopInset: CGFloat { scopeBarClearance + topAccessoryClearance }
         #if DEBUG
             var insetFollowUpCount = 0
             var insetFollowUpPending: Bool { insetFollowUpScheduled }
@@ -1070,6 +1109,47 @@
             }
         }
 
+        /// Reserves `height` points above the first row for a host area that opens there, such as the On This Day
+        /// memories. Unlike the scope picker clearance, the scroll offset stays: the visible rows move down by the
+        /// height and keep their order, density and selection, and closing moves them back to the same place. A
+        /// duration above zero moves the rows over that time on the render loop.
+        public func setTopAccessoryHeight(_ height: CGFloat, animationDuration: TimeInterval) {
+            let animated = animationDuration > 0 && window != nil && isMetal3Capable
+            guard
+                topAccessory.move(
+                    to: height, duration: animated ? animationDuration : 0, now: CACurrentMediaTime())
+            else { return }
+            if topAccessory.isMoving {
+                requestRender()
+            } else {
+                applyTopAccessoryClearance(topAccessory.current)
+            }
+        }
+
+        private func applyTopAccessoryClearance(_ clearance: CGFloat) {
+            guard clearance != topAccessoryClearance else { return }
+            topAccessoryClearance = clearance
+            // The cached engine bakes the clearance into its layout; drop it so the next render rebuilds.
+            cachedEngine = nil
+            refreshContentSize()
+            if scrollView.contentOffset.y > maxContentOffsetY {
+                setHostContentOffsetY(maxContentOffsetY, animated: false)
+            }
+            requestRender()
+            invalidateAccessibilityElements()
+        }
+
+        /// One frame of the move of the host area, eased out like the area that opens above.
+        private func advanceTopAccessoryMotionIfNeeded() {
+            guard topAccessory.isMoving else { return }
+            applyTopAccessoryClearance(topAccessory.advance(to: CACurrentMediaTime()))
+        }
+
+        private func finishTopAccessoryMotion() {
+            topAccessory.finish()
+            applyTopAccessoryClearance(topAccessory.current)
+        }
+
         /// Bottom edge of a system search scope bar presented above this grid, in this view's coordinates, the space
         /// of `safeAreaInsets`. The scope bar hangs below the navigation bar without extending the safe area, so the
         /// safe area alone can't describe it. Like `visibleTabBarFrames` measures the real tab bar chrome, this
@@ -1432,6 +1512,7 @@
         /// timeline jump: one offset change without animation through the photos in between, so the density, the
         /// selection and the item set stay as they are. A photo that is not in the grid leaves the position untouched.
         public func scrollToItem(_ uid: PhotoUID) {
+            finishTopAccessoryMotion()
             guard window != nil, bounds.height > 0,
                 let index = itemIndexByUID[uid],
                 let context = currentGridContext(),
@@ -1582,7 +1663,7 @@
             var engine = SquareTileGridEngine(
                 sectionCounts: [items.count], profile: profile, fillOrder: fillOrder
             )
-            engine.topInset = scopeBarClearance
+            engine.topInset = engineTopInset
             let plan = engine.framePlan(
                 level: level,
                 viewportSize: lastLaidOutViewportSize,
@@ -1706,12 +1787,12 @@
         /// so the layout origin shift takes effect.
         func currentEngine(profile: GridLevelProfile) -> SquareTileGridEngine {
             if let cachedEngine, cachedEngineItemCount == items.count, cachedEngineProfileID == profile.id,
-                cachedEngineFillOrder == fillOrder, cachedEngine.topInset == scopeBarClearance
+                cachedEngineFillOrder == fillOrder, cachedEngine.topInset == engineTopInset
             {
                 return cachedEngine
             }
             var engine = SquareTileGridEngine(sectionCounts: [items.count], profile: profile, fillOrder: fillOrder)
-            engine.topInset = scopeBarClearance
+            engine.topInset = engineTopInset
             cachedEngine = engine
             cachedEngineItemCount = items.count
             cachedEngineProfileID = profile.id
@@ -1753,6 +1834,7 @@
             }
             activeDisplayFrame = frame
             advancePinchSettleIfNeeded()
+            advanceTopAccessoryMotionIfNeeded()
             let outcome = renderNow()
             activeDisplayFrame = nil
             let keepTicking = framePump.completeTick(outcome)
@@ -1787,7 +1869,7 @@
                 return .dragging
             }
             if pinchStartLevel != nil || zoomTransaction != nil || commitBridgeTransaction != nil
-                || gridTransition.isActive || overviewDissolve != nil || pinchSettling
+                || gridTransition.isActive || overviewDissolve != nil || pinchSettling || topAccessory.isMoving
             {
                 return .animating
             }

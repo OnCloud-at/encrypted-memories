@@ -73,7 +73,7 @@ final class MetalGridScrollHost: NSView {
     var topBarInset: CGFloat = 0 {
         didSet {
             guard abs(topBarInset - oldValue) > 0.5 else { return }
-            coordinator.topBarInset = topBarInset
+            coordinator.topBarInset = topBarInset + topAccessoryClearance
             scrollDateLabel?.setTopInset(topBarInset)
             guard !coordinator.presentationResizeActive, !coordinator.isSidebarResizing,
                 !coordinator.isZoomingLive, !coordinator.isCommitBridging
@@ -81,6 +81,41 @@ final class MetalGridScrollHost: NSView {
             applyContentSize(coordinator.contentSize())
         }
     }
+    /// The space of a host area above the first row, such as the On This Day memories, and its move.
+    private var topAccessory = GridTopAccessoryMotion()
+    /// The part of the host area that the engine's layout origin holds now, on top of `topBarInset`.
+    private var topAccessoryClearance: CGFloat = 0
+
+    /// Reserves `height` points above the first row for a host area that opens there. The scroll position stays, so
+    /// the visible rows move down by the height and keep their order, density and selection; closing moves them back
+    /// to the same place. A duration above zero moves the rows over that time on the display link.
+    func setTopAccessoryHeight(_ height: CGFloat, animationDuration: TimeInterval) {
+        let duration = window != nil ? animationDuration : 0
+        guard topAccessory.move(to: height, duration: duration, now: CACurrentMediaTime()) else { return }
+        // The area belongs to the place the person looks at: the rows move with it instead of re-pinning the newest.
+        stickToBottom = false
+        if topAccessory.isMoving {
+            wakeDisplayLink()
+        } else {
+            applyTopAccessoryClearance(topAccessory.current)
+        }
+    }
+
+    private func applyTopAccessoryClearance(_ clearance: CGFloat) {
+        guard clearance != topAccessoryClearance else { return }
+        topAccessoryClearance = clearance
+        let y = scrollView.contentView.bounds.origin.y
+        coordinator.topBarInset = topBarInset + clearance
+        applyContentSize(coordinator.contentSize())
+        scrollClip(toY: clampedScrollY(y))
+        requestFrame()
+    }
+
+    private func finishTopAccessoryMotion() {
+        topAccessory.finish()
+        applyTopAccessoryClearance(topAccessory.current)
+    }
+
     /// Extra leading space between the sidebar and the grid for normal levels (L0-L3); the
     /// dense square overviews (L4-L5) go edge-to-edge. The coordinator applies it only when a sidebar is present.
     nonisolated static let normalLevelLeadingGap: CGFloat = 16
@@ -933,6 +968,7 @@ final class MetalGridScrollHost: NSView {
 
     private func displayLinkHasActiveWork() -> Bool {
         framePump.shouldTick
+            || topAccessory.isMoving
             || coordinator.isCommitBridging
             || coordinator.isSidebarResizing
             || coordinator.isScrollRebasing
@@ -1091,6 +1127,7 @@ final class MetalGridScrollHost: NSView {
         // A zoom, pinch or sidebar transition can start without a clip change; a visible label leaves at once.
         if scrollDateLabel?.isShown == true { updateScrollDateLabelGate() }
         if coordinator.isCommitBridging { advanceCommitBridge() }
+        if topAccessory.isMoving { applyTopAccessoryClearance(topAccessory.advance(to: CACurrentMediaTime())) }
         if coordinator.isSidebarResizing {
             advanceSidebarResize()
         } else {
@@ -1531,6 +1568,8 @@ final class MetalGridScrollHost: NSView {
         scrollDateLabelJumpDepth += 1
         defer { scrollDateLabelJumpDepth -= 1 }
         stickToBottom = false
+        // A jump replaces the viewport, so a closing area settles first and the photo lands in the centre.
+        finishTopAccessoryMotion()
         guard let rect = coordinator.cellContentRect(forUID: uid) else { return }
         scrollWithPlaceholder(toY: rect.midY - scrollView.contentView.bounds.height / 2)
     }
