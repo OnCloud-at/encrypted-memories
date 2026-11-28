@@ -1,0 +1,105 @@
+import Foundation
+import PhotosCore
+
+/// The photos and videos of one earlier year whose capture day has the reference day's month and day.
+public struct OnThisDayStack: Identifiable, Equatable, Sendable {
+    /// Stable for the calendar day of this stack, for example `on-this-day-1-2025-11-28` (era, year, month, day).
+    public let id: String
+    /// Calendar years between this stack's day and the reference day. Always at least 1.
+    public let yearsAgo: Int
+    /// The local calendar day of the matching items in the calendar of the query.
+    public let dayInterval: DateInterval
+    /// The matching items in canonical timeline order (oldest first), with their library identity.
+    public let items: [PhotoItem]
+
+    public init(id: String, yearsAgo: Int, dayInterval: DateInterval, items: [PhotoItem]) {
+        self.id = id
+        self.yearsAgo = yearsAgo
+        self.dayInterval = dayInterval
+        self.items = items
+    }
+
+    public var videoCount: Int { items.lazy.filter(\.isVideo).count }
+    public var photoCount: Int { items.count - videoCount }
+}
+
+/// Selects the library items that were captured on the reference day's month and day in earlier calendar years.
+///
+/// Rules:
+/// - The calendar and its time zone decide the day of an item, exactly like the library's date grouping does.
+/// - Only earlier calendar years match. The reference year and every later date never match.
+/// - Years are counted by the calendar, so an era change (for example Heisei to Reiwa) keeps counting.
+/// - Matching is literal. February 29 matches only February 29 of an earlier leap year; on February 28 and March 1
+///   of other years those photos do not appear. A month or day that one year does not have produces no stack.
+/// - The capture date is used as the library shows it. No date, including the Unix epoch, gets a special rule.
+/// - Items keep their library identity: Live Photos, series and videos appear exactly as the library lists them.
+///
+/// The snapshot is in canonical order, which sorts by the whole capture second first. Each year therefore costs one
+/// binary search plus the matching items, never a scan of the whole library.
+public enum OnThisDayQuery {
+    public static func stacks(
+        in snapshot: TimelineSnapshot,
+        referenceDate: Date,
+        calendar: Calendar
+    ) -> [OnThisDayStack] {
+        let items = snapshot.items
+        guard let earliest = items.first?.captureTime else { return [] }
+        let referenceDay = calendar.startOfDay(for: referenceDate)
+        let wanted = calendar.dateComponents([.month, .day, .isLeapMonth], from: referenceDay)
+
+        var result: [OnThisDayStack] = []
+        var yearsAgo = 1
+        while let candidate = calendar.date(byAdding: .year, value: -yearsAgo, to: referenceDay),
+            let day = calendar.dateInterval(of: .day, for: candidate)
+        {
+            if day.end <= earliest { break }
+            let parts = calendar.dateComponents([.era, .year, .month, .day, .isLeapMonth], from: day.start)
+            // Adding years clamps a missing day (February 29 becomes February 28). Such a year has no match.
+            if parts.month == wanted.month, parts.day == wanted.day, parts.isLeapMonth == wanted.isLeapMonth {
+                let range = items.indices(capturedIn: day.start..<day.end)
+                if !range.isEmpty {
+                    result.append(
+                        OnThisDayStack(
+                            id: stackID(parts),
+                            yearsAgo: yearsAgo,
+                            dayInterval: day,
+                            items: Array(items[range])
+                        ))
+                }
+            }
+            yearsAgo += 1
+        }
+        return result
+    }
+
+    private static func stackID(_ parts: DateComponents) -> String {
+        let leap = parts.isLeapMonth == true ? "L" : ""
+        return "on-this-day-\(parts.era ?? 0)-\(parts.year ?? 0)-\(leap)\(parts.month ?? 0)-\(parts.day ?? 0)"
+    }
+}
+
+extension RandomAccessCollection where Element == PhotoItem {
+    /// The positions of the items captured in `range`. The collection must be sorted by capture second, as
+    /// `TimelineSnapshot.items` is. A bound on a whole second keeps the search exact under subsecond order.
+    func indices(capturedIn range: Range<Date>) -> Range<Index> {
+        let lower = partitionIndex { $0.captureTime >= range.lowerBound }
+        let upper = self[lower...].partitionIndex { $0.captureTime >= range.upperBound }
+        return lower..<upper
+    }
+
+    private func partitionIndex(where belongsToUpperPart: (PhotoItem) -> Bool) -> Index {
+        var low = startIndex
+        var count = self.count
+        while count > 0 {
+            let half = count / 2
+            let middle = index(low, offsetBy: half)
+            if belongsToUpperPart(self[middle]) {
+                count = half
+            } else {
+                low = index(after: middle)
+                count -= half + 1
+            }
+        }
+        return low
+    }
+}

@@ -1,0 +1,376 @@
+import Foundation
+import Observation
+import PhotosCore
+
+/// The library input of On This Day: the active account's Proton library and how complete it is.
+public struct OnThisDayLibrary: Sendable {
+    public let snapshot: TimelineSnapshot
+    public let authority: SourceInventoryAuthority
+    /// False while the library cannot be shown at all, for example after its first load failed with no items.
+    public let isAvailable: Bool
+
+    public init(snapshot: TimelineSnapshot, authority: SourceInventoryAuthority, isAvailable: Bool = true) {
+        self.snapshot = snapshot
+        self.authority = authority
+        self.isAvailable = isAvailable
+    }
+}
+
+/// What the memories area can show.
+public enum OnThisDayContent: Equatable, Sendable {
+    /// No library data: signed out, or the library could not load. Never a statement about the day.
+    case unavailable
+    /// The inventory is still loading. The stacks hold the matches known so far and may grow.
+    case loading([OnThisDayStack])
+    /// The inventory is complete. Empty stacks confirm a day without memories.
+    case ready([OnThisDayStack])
+
+    public var stacks: [OnThisDayStack] {
+        switch self {
+        case .unavailable: []
+        case .loading(let stacks), .ready(let stacks): stacks
+        }
+    }
+
+    public var isConfirmedEmpty: Bool {
+        if case .ready(let stacks) = self { return stacks.isEmpty }
+        return false
+    }
+}
+
+/// The shown card of a stack: a zero-based index and the number of cards ("2 of 8" is index 1, count 8).
+public struct OnThisDayPosition: Equatable, Sendable {
+    public let index: Int
+    public let count: Int
+
+    public init(index: Int, count: Int) {
+        self.index = index
+        self.count = count
+    }
+}
+
+/// The answer to "Show in Library".
+public enum OnThisDayReveal: Equatable, Sendable {
+    /// The area closed; the library shows this item by its stable identity.
+    case reveal(PhotoUID)
+    /// The item left the library. The area stays open and the library keeps its place.
+    case targetUnavailable
+}
+
+/// What an account saw of one day. One record per account; a new day replaces the old one.
+public struct OnThisDaySeenRecord: Codable, Equatable, Sendable {
+    public var dayID: String
+    public var seenUIDs: Set<PhotoUID>
+    /// The day on which the calendar control drew attention once.
+    public var attentionDayID: String?
+
+    public init(dayID: String, seenUIDs: Set<PhotoUID> = [], attentionDayID: String? = nil) {
+        self.dayID = dayID
+        self.seenUIDs = seenUIDs
+        self.attentionDayID = attentionDayID
+    }
+}
+
+/// Keeps the seen record. Sign-out clears the app's preferences and with them this record.
+public protocol OnThisDaySeenStoring: AnyObject {
+    func record(forAccount accountID: String) -> OnThisDaySeenRecord?
+    func save(_ record: OnThisDaySeenRecord, forAccount accountID: String)
+}
+
+/// The seen record in the app's preferences. It keeps only the newest account's record for the current day.
+public final class OnThisDayDefaultsSeenStore: OnThisDaySeenStoring {
+    static let key = "onThisDay.seen.v1"
+    private struct Stored: Codable {
+        let accountID: String
+        let record: OnThisDaySeenRecord
+    }
+
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public func record(forAccount accountID: String) -> OnThisDaySeenRecord? {
+        guard let data = defaults.data(forKey: Self.key),
+            let stored = try? JSONDecoder().decode(Stored.self, from: data),
+            stored.accountID == accountID
+        else { return nil }
+        return stored.record
+    }
+
+    public func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) {
+        guard let data = try? JSONEncoder().encode(Stored(accountID: accountID, record: record)) else { return }
+        defaults.set(data, forKey: Self.key)
+    }
+}
+
+/// Shared state of the On This Day memories area on every platform.
+///
+/// Hosts feed the library with `update(library:)`, open and close the area, and draw the stacks. The model decides
+/// which photos match, which card each stack shows, which video plays, and whether the calendar control shows its
+/// unseen marker.
+@MainActor
+@Observable
+public final class OnThisDayModel {
+    public private(set) var content: OnThisDayContent = .unavailable
+    public private(set) var isExpanded = false
+    /// The video that plays inside its card. Nil unless the person chose Play.
+    public private(set) var playingUID: PhotoUID?
+    /// True when the inventory is complete and today has matches that this account has not seen yet.
+    public private(set) var hasUnseenMemories = false
+
+    @ObservationIgnored private let accountID: String
+    @ObservationIgnored private let seenStore: OnThisDaySeenStoring
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let calendar: () -> Calendar
+    @ObservationIgnored private var library: OnThisDayLibrary?
+    /// The day the shown stacks belong to. It stays fixed while the area is open.
+    @ObservationIgnored private var referenceDate: Date?
+    @ObservationIgnored private var referenceDayID: String?
+    @ObservationIgnored private var referenceChangeIsPending = false
+    /// The shown card of each stack, by stack identity.
+    private var shownUIDs: [String: PhotoUID] = [:]
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+    public init(
+        accountID: String,
+        seenStore: OnThisDaySeenStoring = OnThisDayDefaultsSeenStore(),
+        now: @escaping () -> Date = Date.init,
+        calendar: @escaping () -> Calendar = { Calendar.current },
+        observesSystemChanges: Bool = true
+    ) {
+        self.accountID = accountID
+        self.seenStore = seenStore
+        self.now = now
+        self.calendar = calendar
+        if observesSystemChanges { observeSystemChanges() }
+    }
+
+    isolated deinit {
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    // MARK: Inputs
+
+    /// Takes the newest library. Deletions apply at once; the shown cards keep their photos.
+    public func update(library: OnThisDayLibrary) {
+        self.library = library
+        recompute()
+    }
+
+    /// The day, the time zone, the calendar or the scene activity changed. While the area is open the change waits
+    /// until it closes, so a stack that someone browses is not replaced.
+    public func referenceContextChanged() {
+        if isExpanded {
+            referenceChangeIsPending = true
+        } else {
+            recompute()
+        }
+    }
+
+    /// Playback stops when the scene loses activity.
+    public func sceneDidResignActive() {
+        playingUID = nil
+    }
+
+    /// Sign-out or another account: forget everything this account showed.
+    public func reset() {
+        library = nil
+        referenceDate = nil
+        referenceDayID = nil
+        referenceChangeIsPending = false
+        shownUIDs = [:]
+        playingUID = nil
+        isExpanded = false
+        hasUnseenMemories = false
+        content = .unavailable
+    }
+
+    // MARK: Area
+
+    public func open() {
+        guard !isExpanded else { return }
+        isExpanded = true
+        markShownAsSeen()
+    }
+
+    public func close() {
+        guard isExpanded else { return }
+        isExpanded = false
+        playingUID = nil
+        if referenceChangeIsPending {
+            referenceChangeIsPending = false
+            recompute()
+        }
+    }
+
+    public func toggle() {
+        isExpanded ? close() : open()
+    }
+
+    /// "Show in Library": closes the area when the item is still in the library.
+    public func reveal(_ uid: PhotoUID) -> OnThisDayReveal {
+        guard library?.snapshot.index(of: uid) != nil else { return .targetUnavailable }
+        close()
+        return .reveal(uid)
+    }
+
+    // MARK: Cards
+
+    public func position(in stackID: String) -> OnThisDayPosition? {
+        guard let stack = stack(stackID) else { return nil }
+        return OnThisDayPosition(index: shownIndex(in: stack), count: stack.items.count)
+    }
+
+    public func currentItem(in stackID: String) -> PhotoItem? {
+        guard let stack = stack(stackID) else { return nil }
+        return stack.items[shownIndex(in: stack)]
+    }
+
+    public func select(index: Int, in stackID: String) {
+        guard let stack = stack(stackID), stack.items.indices.contains(index) else { return }
+        let uid = stack.items[index].uid
+        guard shownUIDs[stackID] != uid else { return }
+        if playingUID == shownUID(in: stack) { playingUID = nil }
+        shownUIDs[stackID] = uid
+    }
+
+    public func showNext(in stackID: String) {
+        guard let position = position(in: stackID) else { return }
+        select(index: position.index + 1, in: stackID)
+    }
+
+    public func showPrevious(in stackID: String) {
+        guard let position = position(in: stackID) else { return }
+        select(index: position.index - 1, in: stackID)
+    }
+
+    /// Plays a video inside its card. Only the shown card of an open area can play, and only one video at a time.
+    @discardableResult
+    public func play(_ uid: PhotoUID) -> Bool {
+        guard isExpanded,
+            let stack = content.stacks.first(where: { shownUID(in: $0) == uid }),
+            stack.items[shownIndex(in: stack)].isVideo
+        else { return false }
+        playingUID = uid
+        return true
+    }
+
+    public func stopPlayback() {
+        playingUID = nil
+    }
+
+    /// True once per day while unseen matches exist. The host animates the calendar control when it returns true.
+    public func consumeAttentionBounce() -> Bool {
+        guard hasUnseenMemories, let dayID = referenceDayID else { return false }
+        var record = currentRecord(dayID: dayID)
+        guard record.attentionDayID != dayID else { return false }
+        record.attentionDayID = dayID
+        seenStore.save(record, forAccount: accountID)
+        return true
+    }
+
+    // MARK: Computation
+
+    private func recompute() {
+        guard let library, library.isAvailable else {
+            content = .unavailable
+            playingUID = nil
+            hasUnseenMemories = false
+            return
+        }
+        let calendar = calendar()
+        if !isExpanded || referenceDate == nil { referenceDate = now() }
+        let reference = referenceDate ?? now()
+        referenceDayID = Self.dayID(for: reference, calendar: calendar)
+        let stacks = OnThisDayQuery.stacks(in: library.snapshot, referenceDate: reference, calendar: calendar)
+        content = library.authority == .authoritative ? .ready(stacks) : .loading(stacks)
+        keepShownCards(in: stacks)
+        if let playingUID, !stacks.contains(where: { shownUID(in: $0) == playingUID }) {
+            self.playingUID = nil
+        }
+        if isExpanded { markShownAsSeen() }
+        refreshUnseenMarker()
+    }
+
+    /// Keeps each stack's shown photo. A deleted photo hands over to the photo that now sits at its old position.
+    private func keepShownCards(in stacks: [OnThisDayStack]) {
+        let previous = shownUIDs
+        var next: [String: PhotoUID] = [:]
+        for stack in stacks {
+            guard let uid = previous[stack.id] else { continue }
+            if stack.items.contains(where: { $0.uid == uid }) {
+                next[stack.id] = uid
+            } else if let oldStack = lastStacks.first(where: { $0.id == stack.id }),
+                let oldIndex = oldStack.items.firstIndex(where: { $0.uid == uid })
+            {
+                let survivors = oldStack.items[..<oldIndex].filter { item in stack.items.contains { $0.uid == item.uid } }
+                next[stack.id] = stack.items[min(survivors.count, stack.items.count - 1)].uid
+            }
+        }
+        shownUIDs = next
+        lastStacks = stacks
+    }
+
+    @ObservationIgnored private var lastStacks: [OnThisDayStack] = []
+
+    private func refreshUnseenMarker() {
+        guard case .ready(let stacks) = content, let dayID = referenceDayID else {
+            hasUnseenMemories = false
+            return
+        }
+        let seen = currentRecord(dayID: dayID).seenUIDs
+        hasUnseenMemories = stacks.contains { stack in stack.items.contains { !seen.contains($0.uid) } }
+    }
+
+    private func markShownAsSeen() {
+        guard let dayID = referenceDayID else { return }
+        var record = currentRecord(dayID: dayID)
+        let uids = content.stacks.flatMap { $0.items.map(\.uid) }
+        guard !Set(uids).isSubset(of: record.seenUIDs) else {
+            hasUnseenMemories = false
+            return
+        }
+        record.seenUIDs.formUnion(uids)
+        seenStore.save(record, forAccount: accountID)
+        hasUnseenMemories = false
+    }
+
+    private func currentRecord(dayID: String) -> OnThisDaySeenRecord {
+        if let record = seenStore.record(forAccount: accountID), record.dayID == dayID { return record }
+        return OnThisDaySeenRecord(dayID: dayID)
+    }
+
+    private func stack(_ id: String) -> OnThisDayStack? {
+        content.stacks.first { $0.id == id }
+    }
+
+    private func shownIndex(in stack: OnThisDayStack) -> Int {
+        guard let uid = shownUIDs[stack.id] else { return 0 }
+        return stack.items.firstIndex { $0.uid == uid } ?? 0
+    }
+
+    private func shownUID(in stack: OnThisDayStack) -> PhotoUID {
+        stack.items[shownIndex(in: stack)].uid
+    }
+
+    static func dayID(for date: Date, calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.era, .year, .month, .day, .isLeapMonth], from: date)
+        let leap = parts.isLeapMonth == true ? "L" : ""
+        return "\(calendar.identifier)-\(parts.era ?? 0)-\(parts.year ?? 0)-\(leap)\(parts.month ?? 0)-\(parts.day ?? 0)"
+    }
+
+    private func observeSystemChanges() {
+        let names: [Notification.Name] = [
+            .NSCalendarDayChanged, .NSSystemTimeZoneDidChange, NSLocale.currentLocaleDidChangeNotification,
+        ]
+        for name in names {
+            let token = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) {
+                [weak self] _ in
+                MainActor.assumeIsolated { self?.referenceContextChanged() }
+            }
+            observers.append(token)
+        }
+    }
+}
