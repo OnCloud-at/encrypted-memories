@@ -1,4 +1,6 @@
 import Foundation
+import MediaByteCache
+import MediaFeedCore
 import PhotosCore
 import Testing
 
@@ -240,6 +242,31 @@ import Testing
         #expect(world.model.isExpanded)
     }
 
+    // MARK: Library model
+
+    #if DEBUG
+        @Test func followingTheLibraryModelPicksUpItsInstalledWholeLibrary() async throws {
+            let world = World()
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let feed = ThumbnailFeedCore(cache: ThumbnailCache(rootDirectory: directory), loader: NoThumbnails())
+            let timeline = TimelineViewModel(repository: EmptyRepository(), feed: feed)
+            world.model.follow(timeline)
+            #expect(world.model.content == .loading([]))
+
+            let a = world.item("a", 2025)
+            timeline.installIsolatedWholeLibraryForTesting([
+                TimelineSection(id: "s", date: a.captureTime, title: "", items: [a])
+            ])
+            for _ in 0..<50 where world.model.content.stacks.isEmpty { await Task.yield() }
+
+            #expect(world.model.content == .ready(world.model.content.stacks))
+            #expect(world.model.content.stacks.flatMap(\.items).map(\.uid) == [a.uid])
+            #expect(world.model.hasUnseenMemories)
+            await feed.stopPrefetch()
+        }
+    #endif
+
     // MARK: Account lifecycle
 
     @Test func resetClearsTheFeatureStateForSignOutOrAnAccountChange() {
@@ -301,6 +328,10 @@ private final class World {
         OnThisDayLibrary(
             snapshot: TimelineSnapshot(orderedItems: items), authority: authority, isAvailable: isAvailable)
     }
+}
+
+private struct EmptyRepository: PhotosRepository {
+    func loadTimeline() async throws -> [TimelineSection] { [] }
 }
 
 private final class InMemorySeenStore: OnThisDaySeenStoring {

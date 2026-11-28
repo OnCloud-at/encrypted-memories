@@ -1,0 +1,74 @@
+import Foundation
+import Observation
+import PhotoViewerCore
+import PhotosCore
+
+/// Plays the one video that `OnThisDayModel.playingUID` names inside its card. It streams through the same provider
+/// and the same playback controller as the viewer, so no second player implementation exists.
+@MainActor
+@Observable
+public final class OnThisDayInlinePlayer {
+    public let playback = VideoPlaybackController()
+    public private(set) var uid: PhotoUID?
+
+    @ObservationIgnored private let streamer: (any VideoStreamProvider)?
+    @ObservationIgnored private var resolution: Task<Void, Never>?
+    @ObservationIgnored private var holdsAudioSession = false
+
+    public init(streamer: (any VideoStreamProvider)?) {
+        self.streamer = streamer
+    }
+
+    /// Starts, keeps or stops playback so it matches the model's choice.
+    public func follow(_ playingUID: PhotoUID?) {
+        guard playingUID != uid else { return }
+        stop()
+        guard let playingUID, let streamer else { return }
+        uid = playingUID
+        beginAudioSession()
+        playback.setResolving()
+        resolution = Task { [weak self] in
+            do {
+                let stream = try await streamer.makeStreamingAsset(for: playingUID)
+                guard let self, !Task.isCancelled, self.uid == playingUID else {
+                    stream.close()
+                    return
+                }
+                self.playback.playStreaming(asset: stream.asset, retaining: stream, uid: playingUID)
+            } catch {
+                guard let self, !Task.isCancelled, self.uid == playingUID else { return }
+                self.playback.fail(VideoPlaybackError.classify(error), uid: playingUID)
+            }
+        }
+    }
+
+    /// True when the attempt gave up. The card then shows its photo again; the viewer explains the failure.
+    public var hasFailed: Bool {
+        if case .failed = playback.state { return true }
+        return false
+    }
+
+    public func stop() {
+        resolution?.cancel()
+        resolution = nil
+        playback.reset()
+        uid = nil
+        endAudioSession()
+    }
+
+    private func beginAudioSession() {
+        #if os(iOS)
+            guard !holdsAudioSession else { return }
+            holdsAudioSession = true
+            VideoAudioSession.begin()
+        #endif
+    }
+
+    private func endAudioSession() {
+        #if os(iOS)
+            guard holdsAudioSession else { return }
+            holdsAudioSession = false
+            VideoAudioSession.end()
+        #endif
+    }
+}

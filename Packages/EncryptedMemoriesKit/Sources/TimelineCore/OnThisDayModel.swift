@@ -159,6 +159,32 @@ public final class OnThisDayModel {
         recompute()
     }
 
+    /// Follows the account's library model from now on: every new whole-library snapshot, a change of its
+    /// completeness, and a first load that failed with nothing to show. Both platforms call this once per account.
+    public func follow(_ timeline: TimelineViewModel) {
+        followedTimeline = timeline
+        observeFollowedTimeline()
+    }
+
+    @ObservationIgnored private weak var followedTimeline: TimelineViewModel?
+
+    private func observeFollowedTimeline() {
+        guard let timeline = followedTimeline else { return }
+        let library = withObservationTracking {
+            _ = timeline.wholeLibraryContentRevision
+            _ = timeline.wholeLibraryRevision
+            let snapshot = timeline.wholeLibraryTimeline
+            let failed = timeline.initialLibraryLoadState.failure != nil
+            return OnThisDayLibrary(
+                snapshot: snapshot,
+                authority: timeline.wholeLibraryInventoryAuthority,
+                isAvailable: !(failed && snapshot.isEmpty))
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.observeFollowedTimeline() }
+        }
+        update(library: library)
+    }
+
     /// The day, the time zone, the calendar or the scene activity changed. While the area is open the change waits
     /// until it closes, so a stack that someone browses is not replaced.
     public func referenceContextChanged() {
@@ -176,6 +202,7 @@ public final class OnThisDayModel {
 
     /// Sign-out or another account: forget everything this account showed.
     public func reset() {
+        followedTimeline = nil
         library = nil
         referenceDate = nil
         referenceDayID = nil

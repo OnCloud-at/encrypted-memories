@@ -23,7 +23,7 @@ EXPECTED_UNCLASSIFIED_MODULES = (
     'DesignSystemCore', 'DesignSystemUIKitAdapter', 'DeviceRootCore', 'GridCore',
     'LibraryRuntimeAppleAdapter', 'LibrarySourceRuntime', 'MLSearchBackgroundAppleAdapter',
     'MLSearchFeature', 'MapCore', 'MapFeature', 'MapUIKitAdapter', 'MediaCache',
-    'MediaCacheAppKitAdapter', 'MediaCacheCore', 'MediaCacheUIKitAdapter', 'MediaDecodingCore',
+    'MediaCacheAppKitAdapter', 'MediaCacheCore', 'MediaCacheUIKitAdapter', 'MediaDecodingCore', 'MemoriesFeature',
     'MetalGridComposeCore', 'MetalGridTextureAppKitAdapter', 'MetalGridTextureCore',
     'MetalGridTextureUIKitAdapter', 'MetalRenderingCore', 'PhotoViewerCore', 'PhotoViewerFeature',
     'PhotoViewerUIKitAdapter', 'PrivacyFeature', 'TimelineCore', 'TimelineFeature',

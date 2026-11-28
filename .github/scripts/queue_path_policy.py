@@ -56,6 +56,7 @@ UI_RELEVANT_MODULES = (
     "MediaDecodingCore",
     "MediaFeedCore",
     "MediaLocationCore",
+    "MemoriesFeature",
     "MetalGridComposeCore",
     "MetalGridTextureAppKitAdapter",
     "MetalGridTextureCore",

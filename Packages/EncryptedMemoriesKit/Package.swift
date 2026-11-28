@@ -53,6 +53,7 @@ let package = Package(
         .library(name: "PhotoViewerFeature", targets: ["PhotoViewerFeature"]),
         .library(name: "AlbumCore", targets: ["AlbumCore"]),
         .library(name: "AlbumsFeature", targets: ["AlbumsFeature"]),
+        .library(name: "MemoriesFeature", targets: ["MemoriesFeature"]),
         .library(name: "AlbumSyncCore", targets: ["AlbumSyncCore"]),
         .library(name: "AccountStateCore", targets: ["AccountStateCore"]),
         .library(name: "DeviceRootCore", targets: ["DeviceRootCore"]),
@@ -298,6 +299,10 @@ let package = Package(
         .target(name: "AlbumCore", dependencies: ["PhotosCore"], swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "AlbumsFeature", dependencies: ["AlbumCore", "DesignSystemCore", "PhotosCore", "TimelineCore"],
+            swiftSettings: disableDynamicActorIsolation),
+        .target(
+            name: "MemoriesFeature",
+            dependencies: ["DesignSystemCore", "GridCore", "MediaFeedCore", "PhotoViewerCore", "PhotosCore", "TimelineCore"],
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
             name: "AlbumsFeatureTests", dependencies: ["AlbumCore", "AlbumsFeature", "PhotosCore"],

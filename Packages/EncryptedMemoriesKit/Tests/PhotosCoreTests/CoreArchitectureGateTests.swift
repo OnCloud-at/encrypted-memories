@@ -215,6 +215,7 @@ final class CoreArchitectureGateTests: XCTestCase {
         "MediaCacheAppKitAdapter",
         "MediaCacheCore",
         "MediaCacheUIKitAdapter",
+        "MemoriesFeature",
         "MetalGridTextureAppKitAdapter",
         "MetalGridTextureUIKitAdapter",
         "PhotoViewerFeature",
