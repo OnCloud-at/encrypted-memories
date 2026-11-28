@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Behavior checks for the project rewrite of the separately installed upgrade test apps."""
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/upgrade-test'))
+import build_apps  # noqa: E402
+from journey import JourneyError  # noqa: E402
+from project_fixture import SHIPPING, WIDGET_TARGET, with_widget  # noqa: E402
+from xcodegen_project import embedded_extensions, load, release_settings  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+class UpgradeTestProjectTests(unittest.TestCase):
+    def rewrite(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            for relative in ['App/Info.plist', 'iOSApp/Info.plist']:
+                (source / relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(REPO / relative, source / relative)
+            (source / 'project.yml').write_text(text)
+            build_apps.test_project(source, REPO, 'iOS')
+            return load((source / 'project.yml').read_text())
+
+    def test_the_shipping_project_gets_the_test_app_identifier(self):
+        project = self.rewrite(SHIPPING)
+        for host in build_apps.APP_TARGETS:
+            self.assertEqual(release_settings(project, host)['PRODUCT_BUNDLE_IDENTIFIER'], build_apps.TEST_BUNDLE)
+
+    def test_an_embedded_widget_follows_the_test_app_identifier(self):
+        project = self.rewrite(with_widget())
+        self.assertEqual(embedded_extensions(project, 'EncryptedMemoriesMobile'), [WIDGET_TARGET])
+        self.assertEqual(release_settings(project, WIDGET_TARGET)['PRODUCT_BUNDLE_IDENTIFIER'],
+                         build_apps.TEST_BUNDLE + '.widget')
+        self.assertEqual(release_settings(project, 'EncryptedMemoriesMobile')['PRODUCT_BUNDLE_IDENTIFIER'],
+                         build_apps.TEST_BUNDLE)
+
+    def test_an_extension_outside_the_app_identifier_fails(self):
+        text = with_widget().replace(
+            'PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget', 'PRODUCT_BUNDLE_IDENTIFIER: example.widget')
+        with self.assertRaisesRegex(JourneyError, 'must start with at.oncloud.encryptedmemories.'):
+            self.rewrite(text)
+
+    def test_an_extension_that_both_apps_embed_is_rewritten_once(self):
+        anchor = '    platform: macOS\n'
+        text = with_widget()
+        self.assertEqual(text.count(anchor), 1)
+        text = text.replace(anchor, anchor + '    dependencies:\n      - target: EncryptedMemoriesMobileWidget\n')
+        project = self.rewrite(text)
+        for host in build_apps.APP_TARGETS:
+            self.assertEqual(embedded_extensions(project, host), [WIDGET_TARGET])
+        self.assertEqual(release_settings(project, WIDGET_TARGET)['PRODUCT_BUNDLE_IDENTIFIER'],
+                         build_apps.TEST_BUNDLE + '.widget')
+
+    def test_an_extension_that_does_not_follow_its_app_fails(self):
+        # A Release override keeps the iOS app on another identifier, so the rewritten widget is not below it.
+        anchor = ('        PRODUCT_NAME: EncryptedMemoriesMobile\n      configs:\n        Release:\n')
+        text = with_widget()
+        self.assertEqual(text.count(anchor), 1)
+        text = text.replace(anchor, anchor + '          PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.mobile\n')
+        with self.assertRaisesRegex(JourneyError, f'{WIDGET_TARGET} does not follow the test app bundle identifier'):
+            self.rewrite(text)
+
+    def test_an_extension_identifier_on_two_lines_fails(self):
+        text = with_widget().replace(
+            '        PROVISIONING_PROFILE_SPECIFIER: $(ENCRYPTED_MEMORIES_WIDGET_PROVISIONING_PROFILE_SPECIFIER)\n',
+            '        PROVISIONING_PROFILE_SPECIFIER: $(ENCRYPTED_MEMORIES_WIDGET_PROVISIONING_PROFILE_SPECIFIER)\n'
+            '        PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget\n')
+        with self.assertRaisesRegex(JourneyError, 'exactly one line'):
+            self.rewrite(text)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -560,6 +560,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/test_upgrade_metal.py
+          python3 .github/scripts/test_release_signing_steps.py
+          python3 .github/scripts/test_validate_apple_distribution.py
           python3 .github/scripts/test_upgrade_journey.py UpgradeJourneyTests.test_native_macos_settings_pane_retries_only_unacknowledged_clicks
       - if: always()
         run: bash ./scripts/report-build-storage.sh
