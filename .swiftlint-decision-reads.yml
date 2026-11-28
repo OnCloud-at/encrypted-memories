@@ -117,7 +117,7 @@ custom_rules:
     severity: error
   no_domain_error_decision_in_host:
     name: Host decision from an error type
-    included: &host_sources '^HOST_ROOT/(?:App|iOSApp)/'
+    included: &host_sources '^HOST_ROOT/(?:App|iOSApp|iOSWidget)/'
     regex: '(?:\bas(?:[?!]\s*|\s+)|\bis\s+|\b(?:catch|case)\s+(?:let\s+)?(?:\.\s*\w{1,64}\s*\(\s*)?)(?<!(?:^|[^:])//[^\n]{0,300})(?:\(\s*)?(?:any\s+)?(?:\w{1,64}\.){0,8}(?!(?:CancellationError|URLError|NSError|LocalizedError|CocoaError|DecodingError|EncodingError)\b)[A-Z]\w{0,64}(?:Error|Failure)\b|\bswitch\s+(?<!(?:^|[^:])//[^\n]{0,300})\(?\s*[\w.?!]{0,100}?(?:[eE]rr(?:or)?|[fF]ailure)\b'
     message: "A host does not decide from an error type; ask the core, which returns what the host draws."
     severity: error

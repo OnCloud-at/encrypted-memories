@@ -434,11 +434,16 @@ final class CoreArchitectureGateTests: XCTestCase {
         "ProtonDriveBackend",
     ]
 
-    /// Rule: an extension target may depend only on package products in this list. The list is
-    /// empty today because the apps ship no extension target yet. The first extension target
-    /// must widen this list ON PURPOSE: a module-name check alone is not enough,
-    /// because a product such as LibrarySourceRuntime transitively builds ProtonDriveBackend.
-    private static let extensionTargetAllowedProducts: [String] = []
+    /// Rule: an extension target may depend only on package products in this list. Each entry is
+    /// widened ON PURPOSE: a module-name check alone is not enough, because a product such as
+    /// LibrarySourceRuntime transitively builds ProtonDriveBackend. The package name itself is
+    /// listed because every package entry names it next to its product.
+    /// - PhotosCore: the iOS widget reads its texts from the package catalog; PhotosCore depends
+    ///   on no other module.
+    private static let extensionTargetAllowedProducts: [String] = [
+        "EncryptedMemoriesKit",
+        "PhotosCore",
+    ]
 
     /// The target `type:` spellings that mark an extension-family target, so a new XcodeGen
     /// spelling does not slip past the extension rules. XcodeGen lowercases these on parse, but
@@ -467,12 +472,13 @@ final class CoreArchitectureGateTests: XCTestCase {
         ),
     ]
 
-    /// The source trees the Proton gates scan for imports: the package sources and the two
-    /// shipped app trees. Entries are repo-relative directory prefixes with a trailing slash.
+    /// The source trees the Proton gates scan for imports: the package sources, the two
+    /// shipped app trees and the iOS widget extension. Entries are repo-relative directory prefixes with a trailing slash.
     private static let protonGateScannedRoots: [String] = [
         "Packages/EncryptedMemoriesKit/Sources/",
         "App/",
         "iOSApp/",
+        "iOSWidget/",
     ]
 
     /// Source trees the Proton gates deliberately do not scan: package and app test targets,
@@ -633,14 +639,36 @@ final class CoreArchitectureGateTests: XCTestCase {
         )
 
         XCTAssertTrue(project.contains("CODE_SIGN_ENTITLEMENTS: App/EncryptedMemories.entitlements"))
-        XCTAssertFalse(project.contains("CODE_SIGN_ENTITLEMENTS: iOSApp/EncryptedMemoriesMobile.entitlements"))
         XCTAssertTrue(macEntitlements.contains("<key>keychain-access-groups</key>"))
         XCTAssertTrue(macEntitlements.contains("$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)"))
-        XCTAssertFalse(
-            FileManager.default.fileExists(
-                atPath: repoRoot.appendingPathComponent("iOSApp/EncryptedMemoriesMobile.entitlements").path
+
+        // The iOS app and its widget hold exactly the one shared App Group and no Keychain group,
+        // so the default Keychain group stays the application identifier of the last release.
+        // An app group also acts as a Keychain access group but can never be the default one.
+        for (setting, path) in [
+            (
+                "CODE_SIGN_ENTITLEMENTS: iOSApp/EncryptedMemoriesMobile.entitlements",
+                "iOSApp/EncryptedMemoriesMobile.entitlements"
+            ),
+            (
+                "CODE_SIGN_ENTITLEMENTS: iOSWidget/EncryptedMemoriesMobileWidget.entitlements",
+                "iOSWidget/EncryptedMemoriesMobileWidget.entitlements"
+            ),
+        ] {
+            XCTAssertTrue(project.contains(setting), "project.yml must sign with \(path)")
+            let data = try Data(contentsOf: repoRoot.appendingPathComponent(path))
+            let plist = try XCTUnwrap(
+                PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                "\(path) must be a dictionary plist"
             )
-        )
+            XCTAssertEqual(
+                Set(plist.keys), ["com.apple.security.application-groups"], "\(path) holds only the App Group")
+            XCTAssertEqual(
+                plist["com.apple.security.application-groups"] as? [String],
+                ["group.at.oncloud.encryptedmemories"],
+                "\(path) shares exactly one App Group"
+            )
+        }
     }
 
     func testMetalRenderingCoreHasSeparatePackageBoundary() throws {
@@ -1543,8 +1571,8 @@ final class CoreArchitectureGateTests: XCTestCase {
     }
 
     /// Rule: extension-family targets in project.yml must not depend on ProtonDriveBackend or
-    /// ProtonAuth, and may not depend on any product outside `extensionTargetAllowedProducts` —
-    /// empty today, so the first extension target widens that list on purpose. The
+    /// ProtonAuth, and may not depend on any product outside `extensionTargetAllowedProducts`,
+    /// which each extension dependency widens on purpose. The
     /// extension family is every target whose `type:` value contains one of
     /// `extensionFamilyTypeMarkers`. When project.yml declares no extension target, this rule
     /// has no dependency to forbid and passes; the parse anchors below keep that pass from
@@ -2246,12 +2274,12 @@ final class CoreArchitectureGateTests: XCTestCase {
     }
 
     /// An extension-family target may depend only on the products in
-    /// `extensionTargetAllowedProducts` (empty today). A forbidden module, an unlisted product
+    /// `extensionTargetAllowedProducts`. A forbidden module, an unlisted product
     /// and an unreadable dependency shape each produce their own message.
     func testExtensionDependencySamplesReportEachViolationShape() {
         let block = """
             dependencies:
-                  - package: PhotosCore
+                  - package: UploadCore
                     products:
                       - LibrarySourceRuntime
                   - package: SomeKit
@@ -2264,11 +2292,11 @@ final class CoreArchitectureGateTests: XCTestCase {
             targetType: "app-extension",
             dependenciesBlock: block
         )
-        // Entry one contributes two violations: the unlisted package PhotosCore and the
+        // Entry one contributes two violations: the unlisted package UploadCore and the
         // unlisted product LibrarySourceRuntime. Every message names its own shape.
         XCTAssertEqual(violations.count, 5)
         let joined = violations.joined(separator: "\n")
-        XCTAssertTrue(joined.contains("PhotosCore"), "an unlisted package is named")
+        XCTAssertTrue(joined.contains("UploadCore"), "an unlisted package is named")
         XCTAssertTrue(joined.contains("LibrarySourceRuntime"), "an unlisted product is named")
         XCTAssertTrue(
             joined.contains("is not in extensionTargetAllowedProducts"),

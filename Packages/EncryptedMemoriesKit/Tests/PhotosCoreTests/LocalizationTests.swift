@@ -696,6 +696,7 @@ final class LocalizationTests: XCTestCase {
         let roots = [
             repoRoot.appendingPathComponent("App"),
             repoRoot.appendingPathComponent("iOSApp"),
+            repoRoot.appendingPathComponent("iOSWidget"),
             repoRoot.appendingPathComponent("Packages/EncryptedMemoriesKit/Sources"),
         ]
         let fm = FileManager.default

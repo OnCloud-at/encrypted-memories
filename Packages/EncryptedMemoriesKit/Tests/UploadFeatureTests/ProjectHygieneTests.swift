@@ -36,6 +36,30 @@ final class ProjectHygieneTests: XCTestCase {
         return String(tail[..<next])
     }
 
+    /// SwiftLint reads every source folder of the apps and the widget.
+    func testSwiftLintIncludesEverySourceFolderOfTheAppsAndTheWidget() throws {
+        let project = try String(contentsOf: repoRoot.appendingPathComponent("project.yml"), encoding: .utf8)
+        let lint = try String(contentsOf: repoRoot.appendingPathComponent(".swiftlint.yml"), encoding: .utf8)
+        let included = Set(
+            lint.components(separatedBy: "excluded:")[0].split(separator: "\n")
+                .filter { $0.hasPrefix("  - ") }.map { $0.dropFirst(4).trimmingCharacters(in: .whitespaces) })
+        var folders: [String] = []
+        for target in ["EncryptedMemories", "EncryptedMemoriesMobile", "EncryptedMemoriesMobileWidget"] {
+            let block = targetBlock(named: target, in: project)
+            guard let sources = block.components(separatedBy: "    sources:\n").dropFirst().first else {
+                XCTFail("\(target) has no sources")
+                continue
+            }
+            for line in sources.split(separator: "\n") {
+                guard line.hasPrefix("      - ") else { break }
+                let entry = line.dropFirst(8).trimmingCharacters(in: .whitespaces)
+                if !entry.contains("/"), !entry.contains(".") { folders.append(entry) }
+            }
+        }
+        XCTAssertTrue(folders.contains("iOSWidget"), "the widget target reads its sources from iOSWidget")
+        for folder in folders { XCTAssertTrue(included.contains(folder), "SwiftLint must include \(folder)") }
+    }
+
     func testFaceIDPurposeBelongsOnlyToTheMobileApp() throws {
         let project = try String(contentsOf: repoRoot.appendingPathComponent("project.yml"), encoding: .utf8)
         let mac = targetBlock(named: "EncryptedMemories", in: project)
@@ -160,6 +184,11 @@ final class ProjectHygieneTests: XCTestCase {
             "iOS/iPadOS and macOS must use the same universal-purchase bundle identifier"
         )
         XCTAssertTrue(project.contains("PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.tests"))
+        // An app extension's identifier must extend its app's identifier; the release signs it with its own profile.
+        XCTAssertTrue(
+            targetBlock(named: "EncryptedMemoriesMobileWidget", in: project)
+                .contains("PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget\n")
+        )
         XCTAssertFalse(
             project.contains("PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.marketing-ui-tests"),
             "The private marketing UI test target must not be present in the public project"
@@ -185,6 +214,7 @@ final class ProjectHygieneTests: XCTestCase {
         for target in [
             "EncryptedMemories",
             "EncryptedMemoriesMobile",
+            "EncryptedMemoriesMobileWidget",
             "EncryptedMemoriesMobileTests",
             "EncryptedMemoriesMobileUITests",
         ] {
@@ -431,6 +461,58 @@ final class ProjectHygieneTests: XCTestCase {
         }
     }
 
+    /// The iOS widget extension is its own bundle: the iOS app embeds it, it declares its own privacy manifest
+    /// and both languages of the package catalog, and it collects and tracks nothing. Its Release binary links
+    /// PhotosCore code that reads the app's own defaults and checks free space before a write, so it declares
+    /// those two reasons, as the app does.
+    func testWidgetExtensionShipsItsOwnPrivacyManifestAndLanguages() throws {
+        let project = try String(contentsOf: repoRoot.appendingPathComponent("project.yml"), encoding: .utf8)
+        let widget = targetBlock(named: "EncryptedMemoriesMobileWidget", in: project)
+        XCTAssertTrue(widget.contains("type: app-extension"))
+        XCTAssertTrue(widget.contains("      - iOSWidget\n"), "the widget compiles its own tree, with its manifest")
+        XCTAssertTrue(widget.contains("APPLICATION_EXTENSION_API_ONLY: YES"))
+        XCTAssertTrue(
+            targetBlock(named: "EncryptedMemoriesMobile", in: project).contains(
+                "      - target: EncryptedMemoriesMobileWidget\n"),
+            "the iOS app embeds the widget"
+        )
+
+        let info = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: try Data(contentsOf: repoRoot.appendingPathComponent("iOSWidget/Info.plist")),
+                format: nil
+            ) as? [String: Any]
+        )
+        let extensionInfo = try XCTUnwrap(info["NSExtension"] as? [String: Any])
+        XCTAssertEqual(extensionInfo["NSExtensionPointIdentifier"] as? String, "com.apple.widgetkit-extension")
+        XCTAssertEqual(info["CFBundleLocalizations"] as? [String], ["en", "de"])
+
+        let manifest = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: try Data(contentsOf: repoRoot.appendingPathComponent("iOSWidget/PrivacyInfo.xcprivacy")),
+                format: nil
+            ) as? [String: Any]
+        )
+        XCTAssertEqual(manifest["NSPrivacyTracking"] as? Bool, false)
+        XCTAssertEqual((manifest["NSPrivacyTrackingDomains"] as? [String])?.isEmpty, true)
+        XCTAssertEqual(
+            (manifest["NSPrivacyCollectedDataTypes"] as? [Any])?.isEmpty, true, "the widget collects nothing")
+        let apiTypes = try XCTUnwrap(manifest["NSPrivacyAccessedAPITypes"] as? [[String: Any]])
+        XCTAssertEqual(
+            Dictionary(
+                uniqueKeysWithValues: apiTypes.compactMap { entry -> (String, [String])? in
+                    guard let type = entry["NSPrivacyAccessedAPIType"] as? String,
+                        let reasons = entry["NSPrivacyAccessedAPITypeReasons"] as? [String]
+                    else { return nil }
+                    return (type, reasons)
+                }),
+            [
+                "NSPrivacyAccessedAPICategoryUserDefaults": ["CA92.1"],
+                "NSPrivacyAccessedAPICategoryDiskSpace": ["E174.1"],
+            ]
+        )
+    }
+
     func testPlatformAppsShipPrivacyManifestsForRequiredReasonAPIs() throws {
         let relativePath = "Shared/PrivacyInfo.xcprivacy"
         let data = try Data(contentsOf: repoRoot.appendingPathComponent(relativePath))
@@ -557,13 +639,17 @@ final class ProjectHygieneTests: XCTestCase {
         let patterns = (literal: try literalKeyPattern(), ternary: try ternaryKeyPattern())
         var literal = KeyScan()
         var ternary = KeyScan()
-        for root in ["App", "iOSApp", "Packages/EncryptedMemoriesKit/Sources"] {
+        let roots = ["App", "iOSApp", "iOSWidget", "Packages/EncryptedMemoriesKit/Sources"]
+        for root in roots {
+            var rootLiteral = KeyScan()
             for url in sourceFiles(in: repoRoot.appendingPathComponent(root)) where url.pathExtension == "swift" {
                 let text = try String(contentsOf: url, encoding: .utf8)
                 let label = url.lastPathComponent
-                literal.add(scanKeys(in: text, label: label, pattern: patterns.literal, known: known))
+                rootLiteral.add(scanKeys(in: text, label: label, pattern: patterns.literal, known: known))
                 ternary.add(scanKeys(in: text, label: label, pattern: patterns.ternary, known: known))
             }
+            XCTAssertGreaterThan(rootLiteral.checked, 0, "the scan must read the keys of \(root)")
+            literal.add(rootLiteral)
         }
         XCTAssertGreaterThan(literal.checked, 100, "the scan must find the literal keys")
         // The four ternary calls of today: AlbumActionCoordinator, UIKitTimelineGridHostAccessibility (two) and

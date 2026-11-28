@@ -1,6 +1,7 @@
 included:
   - App
   - iOSApp
+  - iOSWidget
   - iOSTests
   - Marketing/UITests
   - Packages/EncryptedMemoriesKit/Sources

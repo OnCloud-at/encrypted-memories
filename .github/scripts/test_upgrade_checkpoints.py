@@ -21,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 JOURNEY = ROOT / "scripts/upgrade-test/run_journey.py"
 # App sources that ship the probe calls. Tests and vendored code do not count.
-SOURCE_DIRECTORIES = ("Packages/EncryptedMemoriesKit/Sources", "iOSApp", "App")
+SOURCE_DIRECTORIES = ("Packages/EncryptedMemoriesKit/Sources", "iOSApp", "iOSWidget", "App")
 # Names that the gate reads without interrupting the old app at them: `session.loaded` and `network.denied` in
 # run_journey.py, `model.activated` and `query.encoded` as observation points of the smart search journey.
 OBSERVATION_NAMES = {"session.loaded", "network.denied", "model.activated", "query.encoded"}

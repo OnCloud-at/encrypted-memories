@@ -2,6 +2,7 @@
 """Behavior checks for the project rewrite of the separately installed upgrade test apps."""
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,26 @@ from project_fixture import SHIPPING, WIDGET_TARGET, with_widget  # noqa: E402
 from xcodegen_project import embedded_extensions, load, release_settings  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
+
+
+class WorkingCopyDigestTests(unittest.TestCase):
+    def test_a_change_below_every_app_source_root_makes_a_new_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            git = lambda *args: subprocess.run(['git', *args], cwd=repo, check=True, capture_output=True)
+            git('init', '-q')
+            for root in ['App', 'iOSApp', 'iOSWidget']:
+                (repo / root).mkdir()
+                (repo / root / 'Source.swift').write_text('let value = 1\n')
+            git('add', '.')
+            git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'base')
+            clean = build_apps.working_copy_digest(repo)
+            for root in ['App', 'iOSApp', 'iOSWidget']:
+                source = repo / root / 'Source.swift'
+                source.write_text('let value = 2\n')
+                self.assertNotEqual(build_apps.working_copy_digest(repo), clean, root)
+                source.write_text('let value = 1\n')
+            self.assertEqual(build_apps.working_copy_digest(repo), clean)
 
 
 class UpgradeTestProjectTests(unittest.TestCase):
