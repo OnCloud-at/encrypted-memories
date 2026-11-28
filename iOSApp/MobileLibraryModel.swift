@@ -239,8 +239,12 @@ final class MobileLibraryModel {
     /// until the next runtime has its own model.
     private var retainedTimeline: TimelineViewModel?
     private var shownTimeline: TimelineViewModel? { timeline ?? retainedTimeline }
-    /// On This Day of the signed-in account. It follows the shown timeline model and forgets the account on sign-out.
-    let onThisDay = OnThisDayAccountBinding()
+    /// The account that On This Day of every window belongs to; nil while signed out.
+    var onThisDayAccount: OnThisDayAccount? {
+        session.map { OnThisDayAccount.sealed(uid: $0.uid, keyPassword: $0.keyPassword) }
+    }
+    /// The library model that On This Day of every window follows.
+    var onThisDayTimeline: TimelineViewModel? { shownTimeline }
     /// Every replaced timeline model moves this past every revision it showed, so `timelineRevision` and `gridRevision`
     /// keep growing and one value never names two contents.
     private var revisionBase: UInt64 = 0
@@ -1411,7 +1415,6 @@ final class MobileLibraryModel {
         albumSync = nil
         albumCatalogRevision = 0
         retireTimeline(keepingItVisible: false)
-        onThisDay.end()
         favoriteState.reset(keepingFavorites: false)
         thumbnailFeed = nil
         searchSuggestions.reset()
@@ -1713,7 +1716,6 @@ final class MobileLibraryModel {
         retainedTimeline = nil
         timeline.setPendingPresentation(pendingPresentation)
         self.timeline = timeline
-        if let session { onThisDay.show(timeline, accountID: session.uid) }
         locationInventoryUIDs = []
         observePublications(of: timeline, loadGeneration: loadGeneration)
         timelineDidPublish(timeline, feed: feed)
@@ -1730,7 +1732,6 @@ final class MobileLibraryModel {
             endShowing(timeline)
             endShowing(retainedTimeline)
             retainedTimeline = nil
-            onThisDay.hide()
         }
         timeline = nil
         locationInventoryUIDs = []

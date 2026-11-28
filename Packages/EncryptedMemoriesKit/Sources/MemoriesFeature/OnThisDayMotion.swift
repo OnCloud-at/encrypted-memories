@@ -7,8 +7,9 @@ public enum OnThisDayMotion {
 
     /// How long the area takes to open and close. The library below moves its rows over the same time.
     public static let areaDuration: TimeInterval = 0.38
-    /// The spring that opens and closes the area. Reduce Motion replaces it with no animation.
-    public static let areaAnimation = Animation.smooth(duration: areaDuration, extraBounce: 0.04)
+    /// The curve that opens and closes the area: the ease-out cubic of `GridTopAccessoryMotion`, so the area and
+    /// the library rows below it move as one. Reduce Motion replaces it with no animation.
+    public static let areaAnimation = Animation.timingCurve(0.33, 1, 0.68, 1, duration: areaDuration)
     /// Space between the top bar and the area.
     public static let areaTopPadding: CGFloat = 8
     /// The largest share of the library's height that the area takes. Taller content, for example at the largest
@@ -70,4 +71,6 @@ public enum OnThisDayMotion {
     public static let revealHighlightLineWidth: CGFloat = 3
     /// The pause before the mark appears, so the library has drawn the revealed row.
     public static let revealHighlightDelay: Duration = .milliseconds(120)
+    /// How often the mark reads the tile's frame again, so it stays on the tile while the library moves.
+    public static let revealHighlightFollowInterval: Duration = .milliseconds(16)
 }

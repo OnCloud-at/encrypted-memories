@@ -307,6 +307,87 @@ import Testing
         #expect(stacks.map(\.yearsAgo) == [1, 2025])
     }
 
+    /// A capture time far in the past, for example a millisecond value stored as seconds, costs one jump over the
+    /// empty years, never a walk through them, in every calendar. The search ends and keeps the real memories.
+    @Test(arguments: [
+        (Calendar.Identifier.gregorian, -1e12), (.gregorian, -3.1e11), (.chinese, -1e12), (.japanese, -1e12),
+        (.chinese, -3.1e11), (.japanese, -3.1e11),
+    ])
+    func aCaptureTimeFarInThePastCostsAFewReads(_ identifier: Calendar.Identifier, seconds: Double) {
+        var calendar = Calendar(identifier: identifier)
+        calendar.timeZone = TimeZone(identifier: "Europe/Vienna")!
+        let reference = date(2026, 11, 28)
+        let lastYear = calendar.date(byAdding: .year, value: -1, to: reference)!
+        let items = [
+            PhotoItem(uid: uid("far"), captureTime: Date(timeIntervalSince1970: seconds), mediaType: "image/jpeg"),
+            PhotoItem(uid: uid("recent"), captureTime: lastYear, mediaType: "image/jpeg"),
+        ]
+        let counted = CountingItems(items)
+
+        let stacks = OnThisDayQuery.stacks(in: counted, referenceDate: reference, calendar: calendar)
+
+        #expect(stacks.first?.yearsAgo == 1)
+        #expect(stacks.first?.items.map(\.uid) == [uid("recent")])
+        #expect(counted.reads.count <= 64, "the search walked through the empty years")
+    }
+
+    @Test func theDistantPastEndsTheSearchWithoutAWalk() {
+        let calendar = vienna
+        let items = [
+            PhotoItem(uid: uid("past"), captureTime: .distantPast, mediaType: "image/jpeg"),
+            item("recent", 2025, 11, 28),
+        ]
+        let counted = CountingItems(items)
+
+        let stacks = OnThisDayQuery.stacks(in: counted, referenceDate: date(2026, 11, 28), calendar: calendar)
+
+        #expect(stacks.map(\.yearsAgo) == [1])
+        #expect(counted.reads.count <= 64)
+    }
+
+    /// Empty years between two memories are skipped, and no year that holds a match is skipped, also a photo taken
+    /// exactly at midnight, whose year the jump reaches without the usual one-year lag.
+    @Test func theJumpOverEmptyYearsKeepsEveryYearWithAMatch() {
+        let calendar = vienna
+        let items = sorted([
+            item("y1906", 1906, 11, 28), item("y1950-other", 1950, 3, 2), item("y1999", 1999, 11, 28),
+            item("y2000", 2000, 11, 28, hour: 0), item("y2025", 2025, 11, 28),
+        ])
+        let snapshot = TimelineSnapshot(orderedItems: items)
+
+        let stacks = OnThisDayQuery.stacks(in: snapshot, referenceDate: date(2026, 11, 28), calendar: calendar)
+
+        #expect(stacks.map(\.yearsAgo) == [1, 26, 27, 120])
+    }
+
+    /// The jump lands before a leap day that a common year's February 28 shows, after many empty years.
+    @Test func theJumpKeepsALeapDayAfterEmptyYears() {
+        let calendar = vienna
+        let items = sorted([item("leap-2000", 2000, 2, 29), item("y2024", 2024, 2, 28)])
+
+        let stacks = OnThisDayQuery.stacks(
+            in: TimelineSnapshot(orderedItems: items), referenceDate: date(2026, 2, 28), calendar: calendar)
+
+        #expect(stacks.map(\.yearsAgo) == [2, 26])
+        #expect(stacks.last?.items.map(\.uid) == [uid("leap-2000")])
+    }
+
+    /// The jump counts the years of the Hebrew calendar, with its leap months, and keeps every year with a match.
+    @Test func theJumpKeepsEveryYearInTheHebrewCalendar() throws {
+        var calendar = Calendar(identifier: .hebrew)
+        calendar.timeZone = TimeZone(identifier: "Europe/Vienna")!
+        let reference = date(2026, 11, 28)
+        let photos = try [1, 30, 31].map { years in
+            let day = try #require(calendar.date(byAdding: .year, value: -years, to: reference))
+            return PhotoItem(uid: uid("h\(years)"), captureTime: day, mediaType: "image/jpeg")
+        }
+
+        let stacks = OnThisDayQuery.stacks(
+            in: TimelineSnapshot(orderedItems: sorted(photos)), referenceDate: reference, calendar: calendar)
+
+        #expect(stacks.map(\.yearsAgo) == [1, 30, 31])
+    }
+
     @Test func anEmptyLibraryHasNoStacks() {
         #expect(
             OnThisDayQuery.stacks(in: TimelineSnapshot(), referenceDate: date(2026, 1, 1), calendar: vienna).isEmpty)

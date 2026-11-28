@@ -10,7 +10,7 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
         app = UITestApplication.make()
         app.launchArguments += [
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesOnThisDayFixture",
-            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+            "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
         ]
         app.launch()
@@ -66,5 +66,29 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
         // to its visible centre, and the closing area proves that the button took it.
         show.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertEqual(card.waitUntilGone(timeout: 10), .completed, "the area did not close")
+    }
+
+    /// While the capped area scrolls, a vertical drag on a card scrolls the area and keeps the card; the pager still
+    /// changes it.
+    func testAVerticalDragOnACardScrollsTheCappedArea() {
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let calendar = app.buttons["library.onThisDay"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 20), "the library has no On This Day button")
+        calendar.tap()
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '1 year ago, '"))
+            .firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "the area did not open")
+        let show = app.buttons["Show in Library"].firstMatch
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        let before = show.frame.minY
+
+        let middle = card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        middle.press(
+            forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: -120)), withVelocity: .slow,
+            thenHoldForDuration: 0.2)
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+
+        XCTAssertEqual(card.value as? String, "1 of 4", "the drag changed the card instead of scrolling the area")
+        XCTAssertLessThan(show.frame.minY, before - 20, "the drag did not scroll the area")
     }
 }

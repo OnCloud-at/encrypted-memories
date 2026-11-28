@@ -10,32 +10,45 @@ public struct OnThisDayCalendarButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let model: OnThisDayModel?
     private let isVisible: Bool
+    private let isAreaShown: Bool
     private let action: () -> Void
     @State private var bounces = 0
 
-    /// - Parameter isVisible: false while the host keeps the button in its bar but hides it, for example under the
-    ///   launch cover. The once-per-day bounce waits until the button shows.
-    public init(model: OnThisDayModel?, isVisible: Bool = true, action: @escaping () -> Void) {
+    /// - Parameters:
+    ///   - isVisible: false while the person cannot see the button, for example under the launch cover or in a
+    ///     window in the background. The once-per-day bounce waits until the button shows.
+    ///   - isAreaShown: the host shows the area now; the control is on exactly then.
+    public init(model: OnThisDayModel?, isVisible: Bool, isAreaShown: Bool, action: @escaping () -> Void) {
         self.model = model
         self.isVisible = isVisible
+        self.isAreaShown = isAreaShown
         self.action = action
     }
 
     public var body: some View {
         let hasUnseen = model?.hasUnseenMemories == true
-        Button(action: action) {
+        // A toggle in button style: the bar shows and announces "on" exactly while the area shows. A selected trait on
+        // a plain bar button does not reach VoiceOver.
+        Toggle(isOn: Binding(get: { isAreaShown }, set: { _ in action() })) {
             Label(OnThisDayText.title, systemImage: hasUnseen ? "calendar.badge" : "calendar")
                 .symbolEffect(.bounce, options: .nonRepeating, value: bounces)
         }
+        .toggleStyle(.button)
         .disabled(model == nil || model?.content == .unavailable)
         .help(OnThisDayText.title)
         .accessibilityValue(hasUnseen ? OnThisDayText.newMemories : "")
-        .accessibilityAddTraits(model?.isExpanded == true ? .isSelected : [])
-        .task(id: hasUnseen && isVisible) {
+        .task(id: BounceTrigger(hasUnseen: hasUnseen, isVisible: isVisible, dayID: model?.dayID)) {
             guard isVisible, OnThisDayMotion.attentionBounceIsEnabled, !reduceMotion,
                 model?.consumeAttentionBounce() == true
             else { return }
             bounces += 1
         }
     }
+}
+
+/// A new day with unseen memories asks for the bounce again, also while the app stays open across midnight.
+private struct BounceTrigger: Equatable {
+    let hasUnseen: Bool
+    let isVisible: Bool
+    let dayID: String?
 }

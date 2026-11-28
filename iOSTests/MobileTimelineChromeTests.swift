@@ -359,6 +359,7 @@ final class MobileTimelineChromeTests: XCTestCase {
             systemOverflowIsMounted(in: window),
             "no system overflow button while browsing: an empty overflow menu still shows the ellipsis")
         snapshot(window, "timeline-chrome-browsing")
+        XCTAssertTrue(isTrailingBarItem(labelled: selectLabel, in: window), "Select is not a trailing bar item")
 
         // Enter selection mode through the native Select item.
         try await activate(label: selectLabel, in: window)
@@ -393,6 +394,9 @@ final class MobileTimelineChromeTests: XCTestCase {
         } else {
             titleTolerance = 2.5
         }
+        // With or without a title, Done is a trailing bar item like Select, so the way out of selection mode is on the
+        // side where the way in was.
+        XCTAssertTrue(isTrailingBarItem(labelled: doneLabel, in: window), "Done is not a trailing bar item")
         // Selection mode never takes a title away: the calendar leaves the bar then, so a narrow bar that had no room
         // for the library title can show the selection title.
         if browsingTitle != nil {
@@ -436,6 +440,15 @@ final class MobileTimelineChromeTests: XCTestCase {
 
     @MainActor private func barItemLabels(in window: UIWindow) -> [String] {
         navigationBarItems(in: window).compactMap(label(of:))
+    }
+
+    /// Whether the bar item labelled `label` sits in the trailing part of a navigation bar.
+    @MainActor private func isTrailingBarItem(labelled label: String, in window: UIWindow) -> Bool {
+        guard let item = barItem(labelled: label, in: window) else { return false }
+        return descendants(window).compactMap { $0 as? UINavigationBar }.flatMap { $0.items ?? [] }.contains { bar in
+            let groups = bar.trailingItemGroups + [bar.pinnedTrailingGroup].compactMap { $0 }
+            return ((bar.rightBarButtonItems ?? []) + groups.flatMap(\.barButtonItems)).contains { $0 === item }
+        }
     }
 
     @MainActor private func barItem(labelled label: String, in window: UIWindow) -> UIBarButtonItem? {

@@ -37,15 +37,27 @@ public struct OnThisDayStack: Identifiable, Equatable, Sendable {
 /// - The capture date is used as the library shows it. No date, including the Unix epoch, gets a special rule.
 /// - Items keep their library identity: Live Photos, series and videos appear exactly as the library lists them.
 ///
-/// The snapshot is in canonical order, which sorts by the whole capture second first. Each year therefore costs one
-/// binary search plus the matching items, never a scan of the whole library.
+/// The snapshot is in canonical order, which sorts by the whole capture second first. The search visits only years
+/// that hold photos: after each year it jumps straight to the year of the latest photo before that day. A year costs
+/// a few binary searches plus its matching items, never a scan of the library, and a photo with a capture time far
+/// in the past (for example a millisecond value stored as seconds) costs one jump, not a walk through the years.
+/// Every step goes back at least one year, so the walk ends at the earliest photo; it also ends when the calendar stops
+/// moving backwards at the limit of its dates.
 public enum OnThisDayQuery {
     public static func stacks(
         in snapshot: TimelineSnapshot,
         referenceDate: Date,
         calendar: Calendar
     ) -> [OnThisDayStack] {
-        let items = snapshot.items
+        stacks(in: snapshot.items, referenceDate: referenceDate, calendar: calendar)
+    }
+
+    /// The search over any capture-sorted collection; tests count its reads.
+    static func stacks<Items: RandomAccessCollection>(
+        in items: Items,
+        referenceDate: Date,
+        calendar: Calendar
+    ) -> [OnThisDayStack] where Items.Element == PhotoItem {
         guard let earliest = items.first?.captureTime else { return [] }
         let referenceDay = calendar.startOfDay(for: referenceDate)
         let wanted = calendar.dateComponents([.month, .day, .isLeapMonth], from: referenceDay)
@@ -55,9 +67,13 @@ public enum OnThisDayQuery {
 
         var result: [OnThisDayStack] = []
         var yearsAgo = 1
+        var previousStart: Date?
         while let candidate = calendar.date(byAdding: .year, value: -yearsAgo, to: referenceDay),
             let day = calendar.dateInterval(of: .day, for: candidate)
         {
+            // At the limit of its dates the calendar clamps instead of moving earlier: that ends the search.
+            if let previousStart, day.start >= previousStart { break }
+            previousStart = day.start
             // On the last day of the reference month, the days that only this year's month has join this day.
             let monthEnd = endsItsMonth ? calendar.dateInterval(of: .month, for: day.start)?.end : nil
             let end = max(monthEnd ?? day.end, day.end)
@@ -77,7 +93,12 @@ public enum OnThisDayQuery {
                         ))
                 }
             }
-            yearsAgo += 1
+            // Years between this day and the latest earlier photo hold no photos at all: jump to that photo's year.
+            let firstOnOrAfter = items.indices(capturedIn: day.start..<day.start).lowerBound
+            guard firstOnOrAfter > items.startIndex else { break }
+            let latestEarlier = items[items.index(before: firstOnOrAfter)].captureTime
+            let elapsed = calendar.dateComponents([.year], from: latestEarlier, to: referenceDay).year ?? 0
+            yearsAgo = max(yearsAgo + 1, elapsed)
         }
         return result
     }

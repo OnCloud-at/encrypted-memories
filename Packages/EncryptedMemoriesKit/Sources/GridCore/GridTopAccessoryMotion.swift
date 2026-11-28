@@ -17,17 +17,32 @@ public struct GridTopAccessoryMotion: Equatable, Sendable {
     /// True while `current` moves towards `target`.
     public var isMoving: Bool { current != target }
 
-    /// Starts a move to `height` from the current height. A duration of zero takes the height at once. Returns false
-    /// when the target stays the same.
+    /// Starts a move to `height` from the current height. Only opening (from no space) and closing (to no space)
+    /// animate over `duration`; a new height of an area that stays open, for example after a rotation or a text size
+    /// change, applies at once. A new height during an opening redirects that move over its remaining time, so the
+    /// rows never start over; closing during an opening, or opening during a closing, takes the full duration like the
+    /// area itself. A duration of zero takes the height at once. Returns false when the target stays the same.
     /// `duration` and `now` are in seconds.
     public mutating func move(to height: CGFloat, duration: Double, now: Double) -> Bool {
         let height = max(0, height)
         guard height != target else { return false }
+        let moveDuration: Double
+        if isMoving, (target == 0) == (height == 0) {
+            advance(to: now)
+            moveDuration = max(0, start + self.duration - now)
+        } else if isMoving {
+            advance(to: now)
+            moveDuration = duration
+        } else if (current == 0) != (height == 0) {
+            moveDuration = duration
+        } else {
+            moveDuration = 0
+        }
         target = height
         from = current
         start = now
-        self.duration = duration
-        if duration <= 0 { current = height }
+        self.duration = moveDuration
+        if moveDuration <= 0 { current = height }
         return true
     }
 

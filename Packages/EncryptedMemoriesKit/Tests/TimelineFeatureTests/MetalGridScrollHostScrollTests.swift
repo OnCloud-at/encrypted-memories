@@ -173,6 +173,46 @@ struct MetalGridScrollHostScrollTests {
         fixture.expectClip(at: fixture.clipView.bounds.origin.y, "sidebar settle")
     }
 
+    /// The On This Day area takes real space above the first row: the rows move down by its height and keep the
+    /// scroll position, a resize of the open area applies at once, and closing returns the rows to their place.
+    @Test func aTopAreaMovesTheRowsDownAndClosingRestoresThem() throws {
+        let fixture = try Fixture()
+        let host = fixture.host
+        host.scrollToFlatIndex(1_500)
+        let y = fixture.clipView.bounds.origin.y
+        let before = try #require(host.coordinator.cellContentRect(forFlatIndex: 1_500))
+
+        host.setTopAccessoryHeight(120, animationDuration: 0)
+        let opened = try #require(host.coordinator.cellContentRect(forFlatIndex: 1_500))
+        #expect(abs(opened.minY - before.minY - 120) < 0.5)
+        #expect(opened.size == before.size)
+        #expect(abs(fixture.clipView.bounds.origin.y - y) < 0.5)
+
+        host.setTopAccessoryHeight(90, animationDuration: 0.38)
+        let resized = try #require(host.coordinator.cellContentRect(forFlatIndex: 1_500))
+        #expect(abs(resized.minY - before.minY - 90) < 0.5, "a resize of the open area must not animate")
+
+        host.setTopAccessoryHeight(0, animationDuration: 0)
+        let closed = try #require(host.coordinator.cellContentRect(forFlatIndex: 1_500))
+        #expect(closed == before)
+        #expect(abs(fixture.clipView.bounds.origin.y - y) < 0.5)
+    }
+
+    /// "Show in Library" jumps in the update that closes the area: the jump settles the closing move first, so the
+    /// photo ends in the centre of the final layout.
+    @Test func aJumpDuringTheClosingMoveLandsInTheCentre() throws {
+        let fixture = try Fixture()
+        let host = fixture.host
+        host.setTopAccessoryHeight(140, animationDuration: 0)
+        host.setTopAccessoryHeight(0, animationDuration: 0.38)
+
+        host.scrollToItem(Fixture.uid(900))
+
+        let rect = try #require(host.coordinator.cellContentRect(forFlatIndex: 900))
+        let clipHeight = fixture.clipView.bounds.height
+        fixture.expectClip(at: min(max(0, rect.midY - clipHeight / 2), fixture.maxScrollY), "jump while closing")
+    }
+
     // MARK: - Fixture
 
     @MainActor

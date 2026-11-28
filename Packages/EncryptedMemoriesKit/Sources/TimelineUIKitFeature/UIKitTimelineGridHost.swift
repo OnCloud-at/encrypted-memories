@@ -80,6 +80,7 @@
         private let onDragOutFailed: ((DragOutFailureKind) -> Void)?
         private let contextMenuActions: (([PhotoItem]) -> [PhotoContextMenuAction])?
         private let onContextMenuAction: ((PhotoContextMenuAction, [PhotoItem]) -> Void)?
+        private let onSystemPresentationChange: ((Bool) -> Void)?
 
         public init(
             items: [PhotoItem],
@@ -121,7 +122,8 @@
             dragOutProvider: (any OriginalFileProvider)? = nil,
             onDragOutFailed: ((DragOutFailureKind) -> Void)? = nil,
             contextMenuActions: (([PhotoItem]) -> [PhotoContextMenuAction])? = nil,
-            onContextMenuAction: ((PhotoContextMenuAction, [PhotoItem]) -> Void)? = nil
+            onContextMenuAction: ((PhotoContextMenuAction, [PhotoItem]) -> Void)? = nil,
+            onSystemPresentationChange: ((Bool) -> Void)? = nil
         ) {
             self.items = items
             self.contentRevision = contentRevision
@@ -160,6 +162,7 @@
             self.onDragOutFailed = onDragOutFailed
             self.contextMenuActions = contextMenuActions
             self.onContextMenuAction = onContextMenuAction
+            self.onSystemPresentationChange = onSystemPresentationChange
         }
 
         /// Remembers the last applied scroll-to-latest signal, so the representable acts only on a real change
@@ -202,6 +205,7 @@
             view.onDragOutFailed = onDragOutFailed
             view.contextMenuActions = allowsPhotoActions ? contextMenuActions : nil
             view.onContextMenuAction = allowsPhotoActions ? onContextMenuAction : nil
+            view.onSystemPresentationChange = onSystemPresentationChange
         }
 
         @MainActor
@@ -638,6 +642,9 @@
         public var onDragOutFailed: ((DragOutFailureKind) -> Void)?
         var contextMenuActions: (([PhotoItem]) -> [PhotoContextMenuAction])?
         var onContextMenuAction: ((PhotoContextMenuAction, [PhotoItem]) -> Void)?
+        /// Called on the main actor with true while the grid's context menu or its share sheet covers the screen,
+        /// and with false once both are gone.
+        public var onSystemPresentationChange: ((Bool) -> Void)?
 
         /// Retained drag-out machinery; owned by the host but implemented entirely in
         /// UIKitTimelineGridHostDrag.swift to keep this file focused on hosting duties.

@@ -53,9 +53,12 @@ public struct OnThisDayPosition: Equatable, Sendable {
 public enum OnThisDayReveal: Equatable, Sendable {
     /// The area closed; the library shows this item by its stable identity.
     case reveal(PhotoUID)
-    /// The item left the library, or the grid cannot place it. The area stays open, shows its notice, and the
-    /// library keeps its place.
+    /// The item left the library. The area stays open, shows "No longer in your library", and the library keeps its
+    /// place.
     case targetUnavailable
+    /// The item is still in the library, but the grid cannot place it. The area closes and the library keeps its
+    /// place; no text claims that the photo is gone.
+    case notPlaceable
 }
 
 /// The photo the existing viewer opens on, and the photos of its year that the viewer pages through.
@@ -71,20 +74,51 @@ public struct OnThisDayHostState: Equatable, Sendable {
     public var showsWholeLibrary: Bool
     public var isSelecting: Bool
     public var hasFilterOrSearch: Bool
+    /// The library shows its photo grid, not the years or months overview of the Mac.
+    public var showsPhotoGrid: Bool
 
-    public init(showsWholeLibrary: Bool, isSelecting: Bool = false, hasFilterOrSearch: Bool = false) {
+    public init(
+        showsWholeLibrary: Bool, isSelecting: Bool = false, hasFilterOrSearch: Bool = false,
+        showsPhotoGrid: Bool = true
+    ) {
         self.showsWholeLibrary = showsWholeLibrary
         self.isSelecting = isSelecting
         self.hasFilterOrSearch = hasFilterOrSearch
+        self.showsPhotoGrid = showsPhotoGrid
     }
 
     /// The area can show in this state.
-    public var allowsArea: Bool { showsWholeLibrary && !isSelecting && !hasFilterOrSearch }
+    public var allowsArea: Bool { showsWholeLibrary && !isSelecting && !hasFilterOrSearch && showsPhotoGrid }
+
+    /// The calendar control can open the area: it switches an overview back to the photo grid itself.
+    public var canOpenFromControl: Bool { showsWholeLibrary && !isSelecting && !hasFilterOrSearch }
 
     /// A link or a Shortcuts action opens the area: the host first ends selection mode, the filter and the search,
-    /// and only then opens. Returns what the host must end.
-    public var blockersToEndForRoute: (selection: Bool, filterOrSearch: Bool) {
-        (isSelecting, hasFilterOrSearch)
+    /// returns to the photo grid, and only then opens. Returns what the host must end.
+    public var blockersToEndForRoute: (selection: Bool, filterOrSearch: Bool, overview: Bool) {
+        (isSelecting, hasFilterOrSearch, !showsPhotoGrid)
+    }
+}
+
+/// The account that On This Day belongs to, and how to reach its sealed seen record.
+public struct OnThisDayAccount {
+    public let id: String
+    public let makeSeenStore: () -> OnThisDaySeenStoring
+
+    public init(id: String, makeSeenStore: @escaping () -> OnThisDaySeenStoring) {
+        self.id = id
+        self.makeSeenStore = makeSeenStore
+    }
+
+    /// The signed-in account with its seen record sealed in the account's library directory.
+    public static func sealed(
+        uid: String, keyPassword: String,
+        accountDirectory: URL? = nil
+    ) -> OnThisDayAccount {
+        let directory = accountDirectory ?? LibraryDatabaseLocation.accountDirectory(uid: uid)
+        return OnThisDayAccount(id: uid) {
+            OnThisDaySealedSeenStore(accountDirectory: directory, accountID: uid, keyPassword: keyPassword)
+        }
     }
 }
 
@@ -102,38 +136,45 @@ public struct OnThisDaySeenRecord: Codable, Equatable, Sendable {
     }
 }
 
-/// Keeps the seen record. Sign-out clears the app's preferences and with them this record.
+/// Keeps the seen record of one account.
 public protocol OnThisDaySeenStoring: AnyObject {
     func record(forAccount accountID: String) -> OnThisDaySeenRecord?
-    func save(_ record: OnThisDaySeenRecord, forAccount accountID: String)
+    /// Returns false when nothing was saved, for example after the account directory was purged.
+    @discardableResult
+    func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) -> Bool
 }
 
-/// The seen record in the app's preferences. It keeps only the newest account's record for the current day.
-public final class OnThisDayDefaultsSeenStore: OnThisDaySeenStoring {
-    /// The preferences key of the record. Sign-out removes it with the whole preference domain.
-    public static let defaultsKey = "onThisDay.seen.v1"
-    private struct Stored: Codable {
-        let accountID: String
-        let record: OnThisDaySeenRecord
-    }
+extension Notification.Name {
+    /// A seen record changed; the object is the account identifier. Every window's model of that account follows.
+    public static let onThisDaySeenRecordChanged = Notification.Name("OnThisDaySeenRecordChanged")
+}
 
-    private let defaults: UserDefaults
+/// The seen record sealed in the account directory: it holds photo identities, so it is encrypted with a key of the
+/// account and never kept in the app's preferences. Sign-out, account removal and the deletion of local data remove it
+/// with the account directory; a save after that purge writes nothing.
+public final class OnThisDaySealedSeenStore: OnThisDaySeenStoring {
+    public static let fileName = "on-this-day-seen.sealed"
+    private let accountID: String
+    private let file: AccountSealedFile
 
-    public init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
+    public init(accountDirectory: URL, accountID: String, keyPassword: String) {
+        self.accountID = accountID
+        file = AccountSealedFile(
+            directory: accountDirectory, name: Self.fileName, accountUID: accountID, keyPassword: keyPassword)
     }
 
     public func record(forAccount accountID: String) -> OnThisDaySeenRecord? {
-        guard let data = defaults.data(forKey: Self.defaultsKey),
-            let stored = try? JSONDecoder().decode(Stored.self, from: data),
-            stored.accountID == accountID
-        else { return nil }
-        return stored.record
+        guard accountID == self.accountID, let data = file.read() else { return nil }
+        return try? JSONDecoder().decode(OnThisDaySeenRecord.self, from: data)
     }
 
-    public func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) {
-        guard let data = try? JSONEncoder().encode(Stored(accountID: accountID, record: record)) else { return }
-        defaults.set(data, forKey: Self.defaultsKey)
+    @discardableResult
+    public func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) -> Bool {
+        guard accountID == self.accountID, let data = try? JSONEncoder().encode(record), file.write(data) else {
+            return false
+        }
+        NotificationCenter.default.post(name: .onThisDaySeenRecordChanged, object: accountID)
+        return true
     }
 }
 
@@ -155,6 +196,11 @@ public final class OnThisDayModel {
     public private(set) var targetUnavailableNotice = 0
     /// True while the notice shows.
     public private(set) var showsTargetUnavailable = false
+    /// True while something else covers the library: the viewer, a sheet, Settings or the app lock. Inline playback
+    /// stops then and cannot start.
+    public private(set) var isLibraryCovered = false
+    /// The day the shown memories belong to. The calendar control animates once for each new day.
+    public private(set) var dayID: String?
 
     @ObservationIgnored private let accountID: String
     @ObservationIgnored private let seenStore: OnThisDaySeenStoring
@@ -167,15 +213,18 @@ public final class OnThisDayModel {
     @ObservationIgnored private var referenceCalendar: Calendar?
     /// True while a host shows the area. Only then do the shown memories count as seen.
     @ObservationIgnored private var isPresented = false
-    @ObservationIgnored private var referenceDayID: String?
     @ObservationIgnored private var referenceChangeIsPending = false
+    /// The seen record this model last kept; it stands in for the stored one when a save failed.
+    @ObservationIgnored private var heldRecord: OnThisDaySeenRecord?
+    /// The stored seen record once read; nil until the next read.
+    @ObservationIgnored private var cachedStoredRecord: OnThisDaySeenRecord??
     /// The shown card of each stack, by stack identity.
     private var shownUIDs: [String: PhotoUID] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     public init(
         accountID: String,
-        seenStore: OnThisDaySeenStoring = OnThisDayDefaultsSeenStore(),
+        seenStore: OnThisDaySeenStoring,
         now: @escaping () -> Date = Date.init,
         calendar: @escaping () -> Calendar = { Calendar.current },
         observesSystemChanges: Bool = true
@@ -185,6 +234,7 @@ public final class OnThisDayModel {
         self.now = now
         self.calendar = calendar
         if observesSystemChanges { observeSystemChanges() }
+        observeSeenRecord()
     }
 
     isolated deinit {
@@ -243,6 +293,22 @@ public final class OnThisDayModel {
         playingUID = nil
     }
 
+    /// The scene is active again. A day that ended while the app was in the background no longer shows; while the
+    /// area is open the change waits until it closes.
+    public func sceneDidBecomeActive() {
+        if dayHasChanged { referenceContextChanged() }
+    }
+
+    /// Something else covers the library, or uncovers it again: the viewer from any path, a sheet, Settings or the
+    /// app lock. Inline playback stops while the library is covered and cannot start.
+    public func setLibraryCovered(_ covered: Bool) {
+        isLibraryCovered = covered
+        if covered { playingUID = nil }
+    }
+
+    /// The calendar of the shown memories; texts about them use it, too.
+    public var displayCalendar: Calendar { referenceCalendar ?? calendar() }
+
     /// Sign-out or another account: forget everything this account showed.
     public func reset() {
         followedTimeline = nil
@@ -252,8 +318,10 @@ public final class OnThisDayModel {
         referenceCalendar = nil
         isPresented = false
         showsTargetUnavailable = false
-        referenceDayID = nil
+        dayID = nil
         referenceChangeIsPending = false
+        heldRecord = nil
+        cachedStoredRecord = nil
         shownUIDs = [:]
         playingUID = nil
         isExpanded = false
@@ -263,9 +331,10 @@ public final class OnThisDayModel {
 
     // MARK: Area
 
-    /// Opens the area. The memories count as seen only once a host actually shows the area.
+    /// Opens the area. The memories count as seen only once a host actually shows the area. Without a library to
+    /// show, nothing opens.
     public func open() {
-        guard !isExpanded else { return }
+        guard !isExpanded, content != .unavailable else { return }
         isExpanded = true
         if isPresented { markShownAsSeen() }
     }
@@ -275,7 +344,7 @@ public final class OnThisDayModel {
         isExpanded = false
         playingUID = nil
         showsTargetUnavailable = false
-        if referenceChangeIsPending {
+        if referenceChangeIsPending || dayHasChanged {
             referenceChangeIsPending = false
             referenceCalendar = nil
             recompute()
@@ -293,17 +362,17 @@ public final class OnThisDayModel {
         isExpanded ? close() : open()
     }
 
-    /// "Show in Library": closes the area when the item is still in the library and the grid can place it.
-    /// Otherwise the area stays open and shows its notice.
+    /// "Show in Library": closes the area and reveals the item when the grid can place it. A photo that left the
+    /// library keeps the area open with its notice; a photo the grid cannot place closes the area silently.
     public func reveal(_ uid: PhotoUID, gridHoldsItem: Bool = true) -> OnThisDayReveal {
-        guard library?.snapshot.index(of: uid) != nil, gridHoldsItem else {
+        guard library?.snapshot.index(of: uid) != nil else {
             stopPlayback()
             targetUnavailableNotice &+= 1
             showsTargetUnavailable = true
             return .targetUnavailable
         }
         close()
-        return .reveal(uid)
+        return gridHoldsItem ? .reveal(uid) : .notPlaceable
     }
 
     /// Ends the notice that `notice` started. A later notice keeps showing.
@@ -353,7 +422,7 @@ public final class OnThisDayModel {
     /// Plays a video inside its card. Only the shown card of an open area can play, and only one video at a time.
     @discardableResult
     public func play(_ uid: PhotoUID) -> Bool {
-        guard isExpanded,
+        guard isExpanded, !isLibraryCovered,
             let stack = content.stacks.first(where: { shownUID(in: $0) == uid }),
             stack.items[shownIndex(in: stack)].isVideo
         else { return false }
@@ -367,11 +436,11 @@ public final class OnThisDayModel {
 
     /// True once per day while unseen matches exist. The host animates the calendar control when it returns true.
     public func consumeAttentionBounce() -> Bool {
-        guard hasUnseenMemories, let dayID = referenceDayID else { return false }
+        guard hasUnseenMemories, let dayID = dayID else { return false }
         var record = currentRecord(dayID: dayID)
         guard record.attentionDayID != dayID else { return false }
         record.attentionDayID = dayID
-        seenStore.save(record, forAccount: accountID)
+        keep(record)
         return true
     }
 
@@ -391,7 +460,8 @@ public final class OnThisDayModel {
         }
         let reference = referenceDate ?? now()
         let calendar = referenceCalendar ?? self.calendar()
-        referenceDayID = Self.dayID(for: reference, calendar: calendar)
+        let shownDay = Self.dayID(for: reference, calendar: calendar)
+        if dayID != shownDay { dayID = shownDay }
         let stacks = OnThisDayQuery.stacks(in: library.snapshot, referenceDate: reference, calendar: calendar)
         content = library.authority == .authoritative ? .ready(stacks) : .loading(stacks)
         keepShownCards(in: stacks)
@@ -425,7 +495,7 @@ public final class OnThisDayModel {
     @ObservationIgnored private var lastStacks: [OnThisDayStack] = []
 
     private func refreshUnseenMarker() {
-        guard case .ready(let stacks) = content, let dayID = referenceDayID else {
+        guard case .ready(let stacks) = content, let dayID = dayID else {
             hasUnseenMemories = false
             return
         }
@@ -434,7 +504,7 @@ public final class OnThisDayModel {
     }
 
     private func markShownAsSeen() {
-        guard let dayID = referenceDayID else { return }
+        guard let dayID = dayID else { return }
         var record = currentRecord(dayID: dayID)
         let uids = content.stacks.flatMap { $0.items.map(\.uid) }
         guard !Set(uids).isSubset(of: record.seenUIDs) else {
@@ -442,13 +512,37 @@ public final class OnThisDayModel {
             return
         }
         record.seenUIDs.formUnion(uids)
-        seenStore.save(record, forAccount: accountID)
+        keep(record)
         hasUnseenMemories = false
     }
 
+    /// The record of the shown day: the stored one, joined with what this model kept when the store could not take
+    /// it.
     private func currentRecord(dayID: String) -> OnThisDaySeenRecord {
-        if let record = seenStore.record(forAccount: accountID), record.dayID == dayID { return record }
-        return OnThisDaySeenRecord(dayID: dayID)
+        var record = OnThisDaySeenRecord(dayID: dayID)
+        for kept in [storedRecord, heldRecord] {
+            guard let kept, kept.dayID == dayID else { continue }
+            record.seenUIDs.formUnion(kept.seenUIDs)
+            record.attentionDayID = record.attentionDayID ?? kept.attentionDayID
+        }
+        return record
+    }
+
+    /// Keeps `record` for this model and saves it for the account. A failed save keeps the record in memory, so the
+    /// marker and the once-per-day bounce stay settled. A model that still shows a day that has ended never saves: it
+    /// would replace the record that another window keeps for today.
+    private func keep(_ record: OnThisDaySeenRecord) {
+        heldRecord = record
+        guard !dayHasChanged else { return }
+        if seenStore.save(record, forAccount: accountID) { cachedStoredRecord = .some(record) }
+    }
+
+    /// The stored record, read once and again after another window saved its record.
+    private var storedRecord: OnThisDaySeenRecord? {
+        if let cachedStoredRecord { return cachedStoredRecord }
+        let record = seenStore.record(forAccount: accountID)
+        cachedStoredRecord = .some(record)
+        return record
     }
 
     private func stack(_ id: String) -> OnThisDayStack? {
@@ -462,6 +556,33 @@ public final class OnThisDayModel {
 
     private func shownUID(in stack: OnThisDayStack) -> PhotoUID {
         stack.items[shownIndex(in: stack)].uid
+    }
+
+    /// True when today is no longer the day of the shown memories, or the calendar or its time zone changed.
+    private var dayHasChanged: Bool {
+        guard let dayID else { return false }
+        let current = calendar()
+        if let referenceCalendar,
+            referenceCalendar.identifier != current.identifier || referenceCalendar.timeZone != current.timeZone
+        {
+            return true
+        }
+        return Self.dayID(for: now(), calendar: current) != dayID
+    }
+
+    /// Another window of the same account saved its seen record; this window's marker follows.
+    private func observeSeenRecord() {
+        let token = NotificationCenter.default.addObserver(
+            forName: .onThisDaySeenRecordChanged, object: nil, queue: .main
+        ) { [weak self] note in
+            guard let accountID = note.object as? String else { return }
+            MainActor.assumeIsolated {
+                guard let self, accountID == self.accountID else { return }
+                self.cachedStoredRecord = nil
+                self.refreshUnseenMarker()
+            }
+        }
+        observers.append(token)
     }
 
     static func dayID(for date: Date, calendar: Calendar) -> String {
@@ -485,43 +606,61 @@ public final class OnThisDayModel {
     }
 }
 
-/// Keeps the On This Day model of the signed-in account and lets it follow the account's shown library model. Both
-/// platforms use it, so a new account, a retired library and a sign-out behave the same everywhere.
+/// Keeps the On This Day model of the signed-in account and lets it follow the account's shown library model. Each
+/// window owns one, so every window keeps its own open area and cards; the seen record is shared through the
+/// account's store. Both platforms use it, so a new account, a retired library and a sign-out behave the same
+/// everywhere.
 @MainActor
 @Observable
 public final class OnThisDayAccountBinding {
     public private(set) var model: OnThisDayModel?
     @ObservationIgnored private var accountID: String?
     @ObservationIgnored private weak var followed: TimelineViewModel?
-    @ObservationIgnored private let makeModel: (String) -> OnThisDayModel
+    @ObservationIgnored private let makeModel: (OnThisDayAccount) -> OnThisDayModel
 
-    public init(makeModel: @escaping (String) -> OnThisDayModel = { OnThisDayModel(accountID: $0) }) {
+    public init(
+        makeModel: @escaping (OnThisDayAccount) -> OnThisDayModel = {
+            OnThisDayModel(accountID: $0.id, seenStore: $0.makeSeenStore())
+        }
+    ) {
         self.makeModel = makeModel
     }
 
-    /// Shows the library of `accountID`. Another account starts a new model; the same account keeps its state.
-    public func show(_ timeline: TimelineViewModel, accountID: String) {
-        if self.accountID != accountID || model == nil {
+    /// The one input of a window: the signed-in account and the library model it shows. No account ends the model;
+    /// an account without a library to show, for example while access to it is restored, closes the area and shows
+    /// nothing until a library model follows again. Another account starts a new model; the same account keeps its
+    /// state.
+    public func follow(timeline: TimelineViewModel?, account: OnThisDayAccount?) {
+        guard let account else {
+            end()
+            return
+        }
+        if accountID != account.id || model == nil {
             model?.reset()
-            model = makeModel(accountID)
-            self.accountID = accountID
+            model = makeModel(account)
+            accountID = account.id
             followed = nil
+        }
+        guard let timeline else {
+            followed = nil
+            model?.reset()
+            return
         }
         guard followed !== timeline else { return }
         followed = timeline
         model?.follow(timeline)
     }
 
-    /// The library can no longer be shown, for example while access to it is restored. The area closes and shows
-    /// nothing until `show` follows the next library model.
-    public func hide() {
-        followed = nil
-        model?.reset()
+    /// Identifies one input of `follow`, so a host follows again exactly when the account or the library model
+    /// changes.
+    public static func inputID(timeline: TimelineViewModel?, account: OnThisDayAccount?) -> String {
+        let library = timeline.map { "\(ObjectIdentifier($0))" } ?? "none"
+        return "\(account?.id ?? "signed-out")|\(library)"
     }
 
-    /// Sign-out: the account's model ends.
-    public func end() {
-        hide()
+    private func end() {
+        followed = nil
+        model?.reset()
         model = nil
         accountID = nil
     }

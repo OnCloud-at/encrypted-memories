@@ -1,5 +1,6 @@
 import Observation
 import SwiftUI
+import TimelineCore
 import UIKit
 
 /// Per-window-scene UI context. It binds presentations and geometry reads to the window that initiated them.
@@ -16,6 +17,16 @@ final class MobileSceneContext {
     /// Settings is a scene-level presentation: the toolbar button and the keyboard command both open it over
     /// whichever tab this window shows.
     var settingsPresented = false
+
+    /// On This Day of this window: its own open area, cards and playback; the seen record is the account's.
+    let onThisDay: OnThisDayAccountBinding = {
+        #if DEBUG
+            if MobileUITestLaunch.isRequested {
+                return OnThisDayAccountBinding(makeModel: MobileUITestLaunch.makeOnThisDayModel)
+            }
+        #endif
+        return OnThisDayAccountBinding()
+    }()
 
     @ObservationIgnored private(set) weak var window: UIWindow?
     @ObservationIgnored var onWindowChange: ((UIWindow?) -> Void)?

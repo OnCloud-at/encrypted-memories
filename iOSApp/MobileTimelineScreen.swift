@@ -97,12 +97,10 @@ struct MobileTimelineScreen: View {
     /// The native toolbar keeps its slots mounted from frame one, but its content appears only after the
     /// launch cover has finished dissolving. This prevents both chrome-over-cover and title relocation.
     @State private var launchChromeVisible = false
-    /// The height of the open On This Day area. The grid reserves it above its first row.
-    @State private var onThisDayAreaHeight: CGFloat = 0
-    @State private var revealHighlight = OnThisDayRevealHighlight()
-    /// "Show in Library": the photo the grid jumps to once it shows the whole library again.
-    @State private var revealUID: PhotoUID?
-    @State private var revealSignal = 0
+    /// The height of the open On This Day area and the photo that "Show in Library" asks the grid for.
+    @State private var onThisDayPlacement = OnThisDayLibraryPlacement()
+    /// The grid's context menu or its share sheet covers the screen.
+    @State private var gridShowsSystemPresentation = false
 
     init(
         surface: MobileTimelineSurface = .library,
@@ -189,16 +187,17 @@ struct MobileTimelineScreen: View {
                 }
                 .onChange(of: searchText) { _, value in scheduleSearchCommit(value) }
                 .onChange(of: selection.isSelecting || refinement.isActive) { _, hidesArea in
-                    if hidesArea { model.onThisDay.model?.close() }
+                    // Only the library screen owns the area; the search screen's own selection leaves it alone.
+                    if hidesArea, surface == .library { sceneContext.onThisDay.model?.close() }
                 }
-                .onChange(of: model.onThisDay.model?.isExpanded == true) { _, isExpanded in
+                .onChange(of: sceneContext.onThisDay.model?.isExpanded == true) { _, isExpanded in
                     if isExpanded, surface == .library { endOnThisDayBlockers() }
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
-                        model.onThisDay.model?.referenceContextChanged()
+                        sceneContext.onThisDay.model?.sceneDidBecomeActive()
                     } else {
-                        model.onThisDay.model?.sceneDidResignActive()
+                        sceneContext.onThisDay.model?.sceneDidResignActive()
                     }
                 }
                 .onChange(of: activeSearchSuggestion) { _, suggestion in
@@ -275,11 +274,14 @@ struct MobileTimelineScreen: View {
         // room of the selection title.
         if surface == .library, !selection.isSelecting {
             ToolbarItem(placement: .topBarTrailing) {
-                OnThisDayCalendarButton(model: model.onThisDay.model, isVisible: launchChromeVisible) {
+                OnThisDayCalendarButton(
+                    model: sceneContext.onThisDay.model, isVisible: launchChromeVisible && scenePhase == .active,
+                    isAreaShown: showsOnThisDayArea
+                ) {
                     toggleOnThisDay()
                 }
                 // The area belongs to the whole library; a filter shows another list.
-                .disabled(refinement.isActive)
+                .disabled(!onThisDayHostState.canOpenFromControl)
                 .opacity(launchChromeVisible ? 1 : 0)
                 .allowsHitTesting(launchChromeVisible)
                 .accessibilityHidden(!launchChromeVisible)
@@ -549,10 +551,10 @@ struct MobileTimelineScreen: View {
                     uploadBadges: hasProjectionCriteria ? .empty : model.pendingPresentation.uploadBadges,
                     isActive: isActive && !showsSearchLanding,
                     scopeBarGap: showsSearchScopePicker ? scopeBarGap : 0,
-                    topAccessoryHeight: showsOnThisDayArea ? onThisDayAreaHeight : 0,
+                    topAccessoryHeight: onThisDayPlacement.gridTopAccessoryHeight(isShown: showsOnThisDayArea),
                     topAccessoryAnimationDuration: OnThisDayMotion.areaDuration,
-                    revealItem: revealUID,
-                    revealSignal: revealSignal,
+                    revealItem: onThisDayPlacement.revealUID,
+                    revealSignal: onThisDayPlacement.revealSignal,
                     scrollToLatestSignal: scrollToLatestSignal,
                     scrollToTopSignal: refinementTopPlacementSignal,
                     proxy: gridProxy,
@@ -577,7 +579,8 @@ struct MobileTimelineScreen: View {
                     contextMenuActions: { contextMenu.actions(for: $0, model: model) },
                     onContextMenuAction: { action, items in
                         contextMenu.perform(action, items: items, model: model, router: viewerRouter)
-                    }
+                    },
+                    onSystemPresentationChange: { gridShowsSystemPresentation = $0 }
                 )
                 // Extend the scroll surface below the floating navigation and tab bars. The UIKit grid keeps
                 // its safe-area content inset, so only the newest edge exposes protected space below the final
@@ -597,7 +600,7 @@ struct MobileTimelineScreen: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showsSearchLanding)
         // Paint status over the resolved content bounds so flexible overlays remain centered.
         .overlay { overlay }
-        .overlay { OnThisDayRevealHighlightView(highlight: revealHighlight) }
+        .overlay { OnThisDayRevealHighlightView(highlight: onThisDayPlacement.highlight) }
         .overlay(alignment: .top) { onThisDayArea }
         .overlay(alignment: .top) { TopFrostBar(height: topFrostHeight) }
         .task(id: verticalSizeClass) {
@@ -680,37 +683,44 @@ struct MobileTimelineScreen: View {
             hasFilterOrSearch: refinement.isActive)
     }
 
+    /// The viewer from any path, Settings or a sheet of this screen covers the library.
+    private var libraryIsCoveredByPresentation: Bool {
+        viewerRouter.presentation != nil || sceneContext.settingsPresented || showEmptyLibraryBackupSettings
+            || contextMenu.albumItems != nil || contextMenu.trashItems != nil || gridShowsSystemPresentation
+    }
+
     private var showsOnThisDayArea: Bool {
-        onThisDayHostState.allowsArea && model.onThisDay.model?.isExpanded == true
+        onThisDayHostState.allowsArea && sceneContext.onThisDay.model?.isExpanded == true
     }
 
     /// The memories area below the navigation bar. It takes real space: the grid moves its rows down by its height.
     @ViewBuilder private var onThisDayArea: some View {
-        if let onThisDay = model.onThisDay.model, let feed = model.thumbnailFeed {
+        // Only the library screen shows the area and reports what covers the library; the search screen never does.
+        if surface == .library, let onThisDay = sceneContext.onThisDay.model, let feed = model.thumbnailFeed {
             OnThisDayLibraryArea(
                 model: onThisDay,
                 isShown: showsOnThisDayArea,
+                isCoveredByPresentation: libraryIsCoveredByPresentation,
                 thumbnails: feed.feedCore,
                 streamer: model.backend,
-                gridHoldsItem: { gridProxy.containsItem?($0) ?? false },
-                onHeightChange: { onThisDayAreaHeight = $0 },
-                onOpen: { item, items in openOnThisDay(item, in: items) },
-                onReveal: revealInLibrary
+                placement: onThisDayPlacement,
+                gridProxy: gridProxy,
+                onOpen: { item, items in openOnThisDay(item, in: items) }
             )
         }
     }
 
     /// A link or a Shortcuts action opened the area: selection mode and a filter end first, so the area shows.
     private func endOnThisDayBlockers() {
-        guard model.onThisDay.model?.isExpanded == true else { return }
+        guard sceneContext.onThisDay.model?.isExpanded == true else { return }
         let blockers = onThisDayHostState.blockersToEndForRoute
         if blockers.selection { selection.finish(reduceMotion: reduceMotion) }
         if blockers.filterOrSearch { resetRefinement() }
     }
 
     private func toggleOnThisDay() {
-        guard let onThisDay = model.onThisDay.model else { return }
-        revealHighlight.clear()
+        guard let onThisDay = sceneContext.onThisDay.model else { return }
+        onThisDayPlacement.highlight.clear()
         OnThisDayMotion.withAreaAnimation(reduceMotion: reduceMotion) { onThisDay.toggle() }
     }
 
@@ -719,14 +729,6 @@ struct MobileTimelineScreen: View {
         guard let index = items.firstIndex(where: { $0.uid == item.uid }) else { return }
         viewerRouter.presentation = MobileViewerPresentation(
             index: index, items: items, context: ViewerCollectionContext(filter: .all))
-    }
-
-    /// The area has closed. The grid jumps to the photo by its identity in the same update that removes the area's
-    /// space, and the photo is marked briefly.
-    private func revealInLibrary(_ uid: PhotoUID) {
-        revealUID = uid
-        revealSignal &+= 1
-        revealHighlight.mark(uid, in: gridProxy)
     }
 
     private var emptyLibraryBackupAction: LibraryEmptyBackupAction? {

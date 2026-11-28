@@ -35,8 +35,10 @@ import os
         /// The one original that every fixture photo offers as the original of its edit.
         nonisolated static let editedOriginalUID = PhotoUID(volumeID: "fixture", nodeID: "edited-original")
 
+        nonisolated static let accountUID = "fixture-account"
+
         let session = ProtonSession(
-            uid: "fixture-account", accessToken: "fixture-access", refreshToken: "fixture-refresh",
+            uid: accountUID, accessToken: "fixture-access", refreshToken: "fixture-refresh",
             keyPassword: "fixture-key")
         let sections: [TimelineSection]
         let backend: MobileFixtureBackend
@@ -100,7 +102,8 @@ import os
                     TimelineSection(id: "fixture-\(name)", date: sectionDate, title: "Fixture \(name)", items: items))
             }
             if ProcessInfo.processInfo.arguments.contains(Self.onThisDayArgument) {
-                let memories = try Self.makeOnThisDayMemories(now: Date(), calendar: .current)
+                let memories = try Self.makeOnThisDayMemories(
+                    now: MobileUITestLaunch.fixtureToday ?? Date(), calendar: .current)
                 thumbnails.merge(memories.thumbnails) { first, _ in first }
                 sections.insert(memories.section, at: 0)
             }

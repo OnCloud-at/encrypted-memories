@@ -276,56 +276,111 @@ import Testing
             let second = TimelineViewModel(repository: EmptyRepository(), feed: feed)
             var made: [String] = []
             let binding = OnThisDayAccountBinding { account in
-                made.append(account)
-                return world.makeModel(account: account)
+                made.append(account.id)
+                return world.makeModel(account: account.id)
             }
-
-            binding.show(first, accountID: "a")
-            let model = try #require(binding.model)
-            model.openOnScreen()
-            binding.show(first, accountID: "a")
-            #expect(binding.model === model)
-            #expect(model.isExpanded)
-            #expect(made == ["a"])
-
-            // The library is retired: nothing shows until a library model is shown again, also the same one.
-            binding.hide()
-            #expect(binding.model === model)
-            #expect(model.content == .unavailable)
-            #expect(!model.isExpanded)
-
+            let a = World.account("a")
+            let b = World.account("b")
             let early = world.item("early", 2023)
             first.installIsolatedWholeLibraryForTesting([
                 TimelineSection(id: "s", date: early.captureTime, title: "", items: [early])
             ])
-            binding.show(first, accountID: "a")
+
+            binding.follow(timeline: first, account: a)
+            let model = try #require(binding.model)
+            for _ in 0..<50 where model.content.stacks.isEmpty { await Task.yield() }
+            model.openOnScreen()
+            binding.follow(timeline: first, account: a)
+            #expect(binding.model === model)
+            #expect(model.isExpanded)
+            #expect(made == ["a"])
+
+            // The library is retired: nothing shows until a library model follows again, also the same one.
+            binding.follow(timeline: nil, account: a)
+            #expect(binding.model === model)
+            #expect(model.content == .unavailable)
+            #expect(!model.isExpanded)
+
+            binding.follow(timeline: first, account: a)
             for _ in 0..<50 where model.content.stacks.isEmpty { await Task.yield() }
             #expect(model.content.stacks.flatMap(\.items).map(\.uid) == [early.uid])
-            binding.hide()
+            binding.follow(timeline: nil, account: a)
 
-            binding.show(second, accountID: "a")
-            let a = world.item("a", 2025)
+            binding.follow(timeline: second, account: a)
+            let shown = world.item("shown", 2025)
             second.installIsolatedWholeLibraryForTesting([
-                TimelineSection(id: "s", date: a.captureTime, title: "", items: [a])
+                TimelineSection(id: "s", date: shown.captureTime, title: "", items: [shown])
             ])
             for _ in 0..<50 where model.content.stacks.isEmpty { await Task.yield() }
-            #expect(model.content.stacks.flatMap(\.items).map(\.uid) == [a.uid])
+            #expect(model.content.stacks.flatMap(\.items).map(\.uid) == [shown.uid])
             // The retired library no longer feeds the model.
-            let b = world.item("b", 2024)
+            let retired = world.item("retired", 2024)
             first.installIsolatedWholeLibraryForTesting([
-                TimelineSection(id: "s", date: b.captureTime, title: "", items: [b])
+                TimelineSection(id: "s", date: retired.captureTime, title: "", items: [retired])
             ])
             for _ in 0..<20 { await Task.yield() }
-            #expect(model.content.stacks.flatMap(\.items).map(\.uid) == [a.uid])
+            #expect(model.content.stacks.flatMap(\.items).map(\.uid) == [shown.uid])
 
             // Another account starts a new model; the old one forgets what it showed.
-            binding.show(second, accountID: "b")
+            binding.follow(timeline: second, account: b)
             #expect(binding.model !== model)
             #expect(model.content == .unavailable)
             #expect(made == ["a", "b"])
 
-            binding.end()
+            // Sign-out ends the model.
+            binding.follow(timeline: second, account: nil)
             #expect(binding.model == nil)
+            #expect(
+                OnThisDayAccountBinding.inputID(timeline: second, account: a)
+                    != OnThisDayAccountBinding.inputID(timeline: first, account: a))
+            #expect(
+                OnThisDayAccountBinding.inputID(timeline: second, account: a)
+                    != OnThisDayAccountBinding.inputID(timeline: second, account: b))
+            await feed.stopPrefetch()
+        }
+
+        /// Two windows of one account: each keeps its own open area and cards, and a memory seen in one window
+        /// clears the marker of the other.
+        @Test func twoWindowsOfOneAccountKeepTheirOwnAreaAndShareTheSeenRecord() async throws {
+            let world = World()
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let feed = ThumbnailFeedCore(cache: ThumbnailCache(rootDirectory: directory), loader: NoThumbnails())
+            let timeline = TimelineViewModel(repository: EmptyRepository(), feed: feed)
+            let memories = [world.item("m0", 2025), world.item("m1", 2025, hour: 13)]
+            timeline.installIsolatedWholeLibraryForTesting([
+                TimelineSection(id: "s", date: memories[0].captureTime, title: "", items: memories)
+            ])
+            let account = OnThisDayAccount.sealed(uid: "a", keyPassword: "key", accountDirectory: directory)
+            let make: (OnThisDayAccount) -> OnThisDayModel = {
+                world.makeModel(account: $0.id, seenStore: $0.makeSeenStore())
+            }
+            let left = OnThisDayAccountBinding(makeModel: make)
+            let right = OnThisDayAccountBinding(makeModel: make)
+            left.follow(timeline: timeline, account: account)
+            right.follow(timeline: timeline, account: account)
+            let leftModel = try #require(left.model)
+            let rightModel = try #require(right.model)
+            for _ in 0..<50 where leftModel.content.stacks.isEmpty || rightModel.content.stacks.isEmpty {
+                await Task.yield()
+            }
+            for _ in 0..<50 where !leftModel.hasUnseenMemories || !rightModel.hasUnseenMemories {
+                await Task.yield()
+            }
+            #expect(leftModel.hasUnseenMemories)
+            #expect(rightModel.hasUnseenMemories)
+
+            leftModel.openOnScreen()
+            let stackID = try #require(leftModel.content.stacks.first?.id)
+            leftModel.showNext(in: stackID)
+
+            #expect(leftModel.isExpanded)
+            #expect(!rightModel.isExpanded)
+            #expect(leftModel.position(in: stackID)?.index == 1)
+            #expect(rightModel.position(in: stackID)?.index == 0)
+            #expect(!leftModel.hasUnseenMemories)
+            #expect(!rightModel.hasUnseenMemories, "the seen record of the account reaches every window")
             await feed.stopPrefetch()
         }
     #endif
@@ -370,6 +425,84 @@ import Testing
         world.model.update(
             library: world.library([a, world.item("b", 2024), world.item("c", 2023)], authority: .authoritative))
         #expect(world.model.hasUnseenMemories)
+    }
+
+    /// The account directory is gone, so nothing can be saved: the marker stays cleared and the bounce does not come
+    /// back while this model lives.
+    @Test func aFailedSaveKeepsTheMarkerSettledAndTheBounceOnce() {
+        let store = InMemorySeenStore()
+        store.failsToSave = true
+        let world = World(store: store)
+        world.model.update(library: world.library([world.item("a", 2025)], authority: .authoritative))
+        #expect(world.model.hasUnseenMemories)
+
+        #expect(world.model.consumeAttentionBounce())
+        #expect(!world.model.consumeAttentionBounce())
+        world.model.openOnScreen()
+        #expect(!world.model.hasUnseenMemories)
+
+        world.model.update(library: world.library([world.item("a", 2025)], authority: .authoritative))
+        #expect(!world.model.hasUnseenMemories)
+        #expect(!world.model.consumeAttentionBounce())
+    }
+
+    /// A window that keeps its area open across midnight still shows yesterday. It never saves that day over the
+    /// record that another window keeps for today.
+    @Test func aWindowOnAnEndedDayDoesNotReplaceTodaysRecord() {
+        let store = InMemorySeenStore()
+        let world = World(store: store)
+        let a = world.item("a", 2025)
+        let tomorrow = PhotoItem(
+            uid: world.uid("tomorrow"), captureTime: world.date(2025, 11, 29), mediaType: "image/jpeg")
+        world.model.update(library: world.library([a, tomorrow], authority: .authoritative))
+        world.model.openOnScreen()
+
+        world.clock.now = world.date(2026, 11, 29, hour: 10)
+        let other = world.makeModel(account: "account", seenStore: store)
+        other.update(library: world.library([a, tomorrow], authority: .authoritative))
+        #expect(other.consumeAttentionBounce())
+        let today = store.record(forAccount: "account")
+
+        // New photos reach the window that still shows yesterday.
+        world.model.update(
+            library: world.library([a, world.item("a2", 2024), tomorrow], authority: .authoritative))
+
+        #expect(store.record(forAccount: "account") == today)
+        #expect(!other.consumeAttentionBounce())
+    }
+
+    /// The app returns in another time zone on the same date: the stacks follow the new zone's day.
+    @Test func aTimeZoneChangeOnReturnRefreshesTheStacks() {
+        final class Zone {
+            var calendar: Calendar
+            init(calendar: Calendar) { self.calendar = calendar }
+        }
+        func calendar(_ identifier: String) -> Calendar {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: identifier)!
+            return calendar
+        }
+        let zone = Zone(calendar: calendar("Europe/Vienna"))
+        // 28 November 2026, 10:00 in Vienna and 18:00 in Tokyo.
+        let now = zone.calendar.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 10))!
+        let model = OnThisDayModel(
+            accountID: "account", seenStore: InMemorySeenStore(), now: { now }, calendar: { zone.calendar },
+            observesSystemChanges: false)
+        // 23:30 on 27 November 2025 in Vienna is already 28 November in Tokyo.
+        let late = PhotoItem(
+            uid: PhotoUID(volumeID: "v", nodeID: "late"),
+            captureTime: zone.calendar.date(
+                from: DateComponents(year: 2025, month: 11, day: 27, hour: 23, minute: 30))!,
+            mediaType: "image/jpeg")
+        model.update(
+            library: OnThisDayLibrary(
+                snapshot: TimelineSnapshot(orderedItems: [late]), authority: .authoritative, isAvailable: true))
+        #expect(model.content.stacks.isEmpty)
+
+        zone.calendar = calendar("Asia/Tokyo")
+        model.sceneDidBecomeActive()
+
+        #expect(model.content.stacks.flatMap(\.items).map(\.uid) == [late.uid])
     }
 
     @Test func aTimeZoneChangeWhileOpenKeepsTheDayAndItsCalendarUntilTheAreaCloses() {
@@ -428,16 +561,104 @@ import Testing
         #expect(!world.model.showsTargetUnavailable)
     }
 
-    @Test func aPhotoTheGridCannotPlaceGetsTheNoticeAndTheAreaStaysOpen() {
+    /// The photo is still in the library: no text may claim that it is gone. The area closes and the library keeps
+    /// its place.
+    @Test func aPhotoTheGridCannotPlaceClosesTheAreaSilently() {
         let world = World()
         let a = world.item("a", 2025)
         world.model.update(library: world.library([a], authority: .authoritative))
         world.model.openOnScreen()
+        let notices = world.model.targetUnavailableNotice
 
+        #expect(world.model.reveal(a.uid, gridHoldsItem: false) == .notPlaceable)
+
+        #expect(!world.model.isExpanded)
+        #expect(!world.model.showsTargetUnavailable)
+        #expect(world.model.targetUnavailableNotice == notices)
+    }
+
+    @Test func onlyAPhotoThatLeftTheLibraryShowsTheNotice() {
+        let world = World()
+        let a = world.item("a", 2025)
+        let b = world.item("b", 2025, hour: 13)
+        world.model.update(library: world.library([a, b], authority: .authoritative))
+        world.model.openOnScreen()
+        world.model.update(library: world.library([b], authority: .authoritative))
+
+        // Also when the grid could not place it: the photo left the library, and the notice says so.
         #expect(world.model.reveal(a.uid, gridHoldsItem: false) == .targetUnavailable)
 
         #expect(world.model.isExpanded)
         #expect(world.model.showsTargetUnavailable)
+    }
+
+    @Test func withoutALibraryTheAreaDoesNotOpen() {
+        let world = World()
+        world.model.open()
+        #expect(!world.model.isExpanded)
+
+        world.model.update(
+            library: world.library([world.item("a", 2025)], authority: .authoritative, isAvailable: false))
+        world.model.open()
+        #expect(!world.model.isExpanded)
+
+        world.model.update(library: world.library([world.item("a", 2025)], authority: .authoritative))
+        world.model.open()
+        #expect(world.model.isExpanded)
+    }
+
+    /// The viewer from any path, a sheet, Settings or the app lock covers the library: inline playback stops and
+    /// cannot start until the library shows again.
+    @Test func aCoveredLibraryStopsInlinePlaybackAndRefusesPlay() {
+        let world = World()
+        let video = PhotoItem(
+            uid: world.uid("v"), captureTime: world.date(2025, 11, 28), mediaType: "video/quicktime")
+        world.model.update(library: world.library([video], authority: .authoritative))
+        world.model.openOnScreen()
+        #expect(world.model.play(video.uid))
+
+        world.model.setLibraryCovered(true)
+        #expect(world.model.playingUID == nil)
+        #expect(!world.model.play(video.uid))
+        #expect(world.model.playingUID == nil)
+
+        world.model.setLibraryCovered(false)
+        #expect(world.model.play(video.uid))
+        #expect(world.model.playingUID == video.uid)
+    }
+
+    /// The app returns from the background on a later day: the new day shows at once when the area is closed, and
+    /// as soon as the open area closes.
+    @Test func aDayThatEndedInTheBackgroundIsReplacedOnReturn() {
+        let world = World()
+        world.model.update(
+            library: world.library(
+                [
+                    world.item("today", 2025),
+                    PhotoItem(
+                        uid: world.uid("tomorrow"), captureTime: world.date(2025, 11, 29), mediaType: "image/jpeg"),
+                ],
+                authority: .authoritative))
+        #expect(world.model.content.stacks.flatMap(\.items).map(\.uid) == [world.uid("today")])
+        let firstDay = world.model.dayID
+
+        world.clock.now = world.date(2026, 11, 29, hour: 10)
+        world.model.sceneDidBecomeActive()
+        #expect(world.model.content.stacks.flatMap(\.items).map(\.uid) == [world.uid("tomorrow")])
+        #expect(world.model.dayID != firstDay)
+
+        // Open across midnight without any notification: closing shows the new day.
+        world.model.openOnScreen()
+        world.clock.now = world.date(2026, 11, 30, hour: 10)
+        #expect(world.model.content.stacks.flatMap(\.items).map(\.uid) == [world.uid("tomorrow")])
+        world.model.close()
+        #expect(world.model.content.stacks.isEmpty)
+    }
+
+    @Test func theDisplayCalendarIsTheCalendarOfTheShownMemories() {
+        let world = World()
+        world.model.update(library: world.library([world.item("a", 2025)], authority: .authoritative))
+        #expect(world.model.displayCalendar.timeZone.identifier == "Europe/Vienna")
     }
 
     @Test func theViewerNeverHidesTheAreaAndOnlySelectionFiltersOrSearchDo() {
@@ -445,8 +666,21 @@ import Testing
         #expect(!OnThisDayHostState(showsWholeLibrary: false).allowsArea)
         #expect(!OnThisDayHostState(showsWholeLibrary: true, isSelecting: true).allowsArea)
         #expect(!OnThisDayHostState(showsWholeLibrary: true, hasFilterOrSearch: true).allowsArea)
-        let blocked = OnThisDayHostState(showsWholeLibrary: true, isSelecting: true, hasFilterOrSearch: true)
-        #expect(blocked.blockersToEndForRoute == (selection: true, filterOrSearch: true))
+        let blocked = OnThisDayHostState(
+            showsWholeLibrary: true, isSelecting: true, hasFilterOrSearch: true, showsPhotoGrid: false)
+        #expect(blocked.blockersToEndForRoute == (selection: true, filterOrSearch: true, overview: true))
+    }
+
+    /// Years and Months of the Mac show no photo grid: the area hides there, but the calendar control stays
+    /// enabled and returns to the photo grid itself.
+    @Test func anOverviewHidesTheAreaButTheControlStillOpensIt() {
+        let overview = OnThisDayHostState(showsWholeLibrary: true, showsPhotoGrid: false)
+        #expect(!overview.allowsArea)
+        #expect(overview.canOpenFromControl)
+        #expect(overview.blockersToEndForRoute == (selection: false, filterOrSearch: false, overview: true))
+        #expect(!OnThisDayHostState(showsWholeLibrary: true, isSelecting: true).canOpenFromControl)
+        #expect(!OnThisDayHostState(showsWholeLibrary: true, hasFilterOrSearch: true).canOpenFromControl)
+        #expect(!OnThisDayHostState(showsWholeLibrary: false).canOpenFromControl)
     }
 
     @Test func aDayChangeWhileTheViewerIsOpenOverTheAreaWaitsForTheAreaToClose() {
@@ -507,12 +741,16 @@ private final class World {
         clock.now = date(2026, 11, 28, hour: 10)
     }
 
-    func makeModel(account: String) -> OnThisDayModel {
+    func makeModel(account: String, seenStore: OnThisDaySeenStoring = InMemorySeenStore()) -> OnThisDayModel {
         let clock = clock
         let calendar = calendar
         return OnThisDayModel(
-            accountID: account, seenStore: InMemorySeenStore(), now: { clock.now }, calendar: { calendar },
+            accountID: account, seenStore: seenStore, now: { clock.now }, calendar: { calendar },
             observesSystemChanges: false)
+    }
+
+    static func account(_ id: String) -> OnThisDayAccount {
+        OnThisDayAccount(id: id) { InMemorySeenStore() }
     }
 
     func uid(_ id: String) -> PhotoUID { PhotoUID(volumeID: "v", nodeID: id) }
@@ -549,5 +787,10 @@ extension OnThisDayModel {
 private final class InMemorySeenStore: OnThisDaySeenStoring {
     private var records: [String: OnThisDaySeenRecord] = [:]
     func record(forAccount accountID: String) -> OnThisDaySeenRecord? { records[accountID] }
-    func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) { records[accountID] = record }
+    var failsToSave = false
+    func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) -> Bool {
+        guard !failsToSave else { return false }
+        records[accountID] = record
+        return true
+    }
 }

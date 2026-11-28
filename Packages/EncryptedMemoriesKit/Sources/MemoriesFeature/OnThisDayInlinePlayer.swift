@@ -11,16 +11,14 @@ public final class OnThisDayInlinePlayer {
     public let playback = VideoPlaybackController()
     public private(set) var uid: PhotoUID?
 
-    @ObservationIgnored private let streamer: (any VideoStreamProvider)?
     @ObservationIgnored private var resolution: Task<Void, Never>?
     @ObservationIgnored private var holdsAudioSession = false
 
-    public init(streamer: (any VideoStreamProvider)?) {
-        self.streamer = streamer
-    }
+    public init() {}
 
-    /// Starts, keeps or stops playback so it matches the model's choice.
-    public func follow(_ playingUID: PhotoUID?) {
+    /// Starts, keeps or stops playback so it matches the model's choice. A new video streams through the host's
+    /// provider at that moment, so a provider that arrives after the area appeared plays, too.
+    public func follow(_ playingUID: PhotoUID?, streamer: (any VideoStreamProvider)?) {
         guard playingUID != uid else { return }
         stop()
         guard let playingUID else { return }

@@ -10,7 +10,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         app = UITestApplication.make()
         app.launchArguments += [
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesOnThisDayFixture",
-            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+            "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         app.launch()
         XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
@@ -29,8 +29,11 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertEqual(threeYears.value as? String, "1 of 1")
         XCTAssertFalse(app.descendants(matching: .any)["No memories on this day"].exists)
 
+        // The calendar control reads as selected exactly while the area shows.
+        XCTAssertTrue(calendarButton.isSelected, "the calendar control is not selected while the area shows")
         calendarButton.tap()
         XCTAssertEqual(card(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
+        XCTAssertTrue(waitUntil { !self.calendarButton.isSelected }, "the calendar control stays selected")
     }
 
     func testAVerticalFlickBrowsesTheCardsOfOneYear() {
@@ -58,8 +61,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertTrue(waitForValue("4 of 4", of: stack), "the video card did not come to the front")
         XCTAssertTrue(stack.label.hasPrefix("1 year ago, Video, "), "VoiceOver must say that the card is a video")
 
-        // VoiceOver reaches Play as an action of the card; a touch hits the button at the card's bottom leading corner.
-        stack.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.86)).tap()
+        app.buttons["onThisDay.play.1"].firstMatch.tap()
         // The fixture cannot stream the video: the card stays in the area with its position, and Play never opens
         // the viewer.
         XCTAssertFalse(app.buttons["Close"].waitForExistence(timeout: 3), "Play must not open the viewer")
@@ -67,6 +69,22 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertEqual(stack.value as? String, "4 of 4")
         // A video that cannot stream does not stay in the playing state, so the card offers Play again, not Pause.
         XCTAssertTrue(waitUntil { stack.identifier == "onThisDay.card" }, "the card stays in the playing state")
+    }
+
+    func testThePagerBrowsesTheCardsOfOneYear() {
+        openArea()
+        let stack = card(yearsAgo: 1)
+        let next = app.buttons["onThisDay.next.1"].firstMatch
+        let previous = app.buttons["onThisDay.previous.1"].firstMatch
+        XCTAssertFalse(previous.isEnabled, "the first card has no previous card")
+
+        next.tap()
+        XCTAssertTrue(waitForValue("2 of 4", of: stack), "Next did not bring the next card")
+        previous.tap()
+        XCTAssertTrue(waitForValue("1 of 4", of: stack), "Previous did not bring the card back")
+        for _ in 0..<3 { next.tap() }
+        XCTAssertTrue(waitForValue("4 of 4", of: stack))
+        XCTAssertFalse(next.isEnabled, "the last card has no next card")
     }
 
     /// A link that arrives in selection mode ends it first, so the area shows its memories.
@@ -151,7 +169,8 @@ final class MobileOnThisDayUITests: XCTestCase {
     /// The grid's VoiceOver label of a fixture memory, written with the same formatter as the grid.
     private func gridLabel(forYearsAgo years: Int, hour: Int) -> String {
         let calendar = Calendar.current
-        let day = calendar.date(byAdding: .year, value: -years, to: calendar.startOfDay(for: Date()))!
+        let today = calendar.date(from: DateComponents(year: 2026, month: 11, day: 28))!
+        let day = calendar.date(byAdding: .year, value: -years, to: today)!
         let time = calendar.date(byAdding: .hour, value: hour, to: day)!
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US")
