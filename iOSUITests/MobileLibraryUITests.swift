@@ -210,6 +210,7 @@ final class MobileLibraryUITests: XCTestCase {
         let horizontalBars = app.tabBars.allElementsBoundByIndex.filter(\.exists).map(\.frame)
             .filter { barCoversContent($0, in: windowFrame) && $0.width > $0.height }
         let visibleBottom = horizontalBars.map(\.minY).min().map { min($0, windowFrame.maxY) } ?? windowFrame.maxY
+        // This wait checks the final rest position after the release; the probe assertion above checks the hold.
         // The elastic bounce returns within a second; a wrong resting offset never does. The bottom inset is the
         // safe area of the bar, which can differ from the reported bar frame by a few points, never by a row.
         let settled = XCTNSPredicateExpectation(

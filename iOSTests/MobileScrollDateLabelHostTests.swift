@@ -796,6 +796,46 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
         }
     }
 
+    /// A held thumb that the label did not accept changes no recognizer state: it begins, moves and ends while the
+    /// recognizer stays possible, so it keeps receiving the touches and never reports a gesture of its own.
+    func testAHoldWithoutTheLabelLeavesTheRecognizerPossible() throws {
+        let grid = try hostInWindow()
+        grid.setScrollDateLabelEnabled(false, reduceMotion: true)
+        let scroll = grid.scrollView
+        scroll.contentSize = CGSize(width: grid.bounds.width, height: grid.bounds.height * 20)
+        scroll.contentOffset.y = scroll.verticalOffsetRange.upperBound / 2
+        scroll.layoutIfNeeded()
+        let observer = grid.scrollDateLabel.indicatorDragObserver
+        func holdTheThumb() throws -> CGRect {
+            let indicator = try nativeIndicator(on: grid)
+            indicator.layer.removeAllAnimations()
+            indicator.alpha = 1
+            let thumb = try nativeThumb(on: grid)
+            observer.contactBegan(at: CGPoint(x: thumb.midX, y: thumb.midY), radius: 18)
+            XCTAssertTrue(observer.isHoldingThumb, "SETUP: the finger holds the thumb")
+            XCTAssertEqual(observer.state, .possible, "a hold without the label does not begin")
+            return thumb
+        }
+
+        let thumb = try holdTheThumb()
+        observer.contactMoved(at: CGPoint(x: thumb.midX, y: thumb.midY + 2), radius: 18)
+        XCTAssertTrue(observer.isHoldingThumb)
+        XCTAssertEqual(observer.state, .possible, "a move of the hold does not change")
+        // A separated movement ends the hold.
+        for distance in [CGFloat(100), 110] {
+            observer.contactMoved(at: CGPoint(x: thumb.midX, y: thumb.midY - distance), radius: 18)
+        }
+        XCTAssertFalse(observer.isHoldingThumb, "SETUP: the separated movement ended the hold")
+        XCTAssertEqual(observer.state, .possible, "the end of the hold is not a cancelled gesture")
+
+        // A thumb that moves away from the finger twice also ends the hold.
+        let held = try holdTheThumb()
+        observer.thumbDidLayout(held.offsetBy(dx: 0, dy: 400))
+        observer.thumbDidLayout(held.offsetBy(dx: 0, dy: 500))
+        XCTAssertFalse(observer.isHoldingThumb, "SETUP: the moved thumb ended the hold")
+        XCTAssertEqual(observer.state, .possible, "the end of the hold is not a cancelled gesture")
+    }
+
     func testAFingerRestingOnTheThumbStaysBoundWhenTheIndicatorFades() throws {
         let grid = try hostInWindow()
         grid.setScrollDateLabelEnabled(true, reduceMotion: true)
