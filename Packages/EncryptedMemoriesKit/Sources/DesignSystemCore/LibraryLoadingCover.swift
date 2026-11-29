@@ -59,6 +59,8 @@ public struct LibraryLoadingCover<Backdrop: View>: View {
                 // its native surface. Parent opacity would render UIKit material incorrectly.
                 backdrop(isPresented)
                     .ignoresSafeArea()
+                    // The material carries no information; its platform view must not appear to VoiceOver either.
+                    .accessibilityHidden(true)
             }
 
             if isPresented && showsLoadingContent {
@@ -85,11 +87,16 @@ public struct LibraryLoadingCover<Backdrop: View>: View {
             reduceMotion ? nil : .easeInOut(duration: LibraryLoadingCoverMetrics.fadeDuration),
             value: isPresented
         )
-        .allowsHitTesting(isPresented && showsLoadingContent)
-        .accessibilityHidden(!isPresented || !showsLoadingContent)
+        .allowsHitTesting(isShown)
+        // One element that names the loading, and only while the cover shows: a cover that has gone stays out of
+        // VoiceOver and out of the accessibility hit test of the content below it.
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
+        .accessibilityLabel(isShown ? accessibilityLabel : "")
+        .accessibilityHidden(!isShown)
     }
+
+    /// The cover shows its loading content.
+    private var isShown: Bool { isPresented && showsLoadingContent }
 }
 
 /// One set of loading-cover geometry and motion values for every Apple platform.

@@ -87,6 +87,22 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertFalse(next.isEnabled, "the last card has no next card")
     }
 
+    /// The area's controls respond while the activity pill shows, and no invisible loading cover remains for VoiceOver
+    /// once the library has loaded.
+    func testNothingInvisibleCoversTheArea() {
+        openArea()
+        let stack = card(yearsAgo: 1)
+        let hierarchy = XCTAttachment(string: app.debugDescription)
+        hierarchy.name = "on-this-day-hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+
+        app.buttons["onThisDay.next.1"].firstMatch.tap()
+        XCTAssertTrue(waitForValue("2 of 4", of: stack), "the Next button of the area did not respond")
+        XCTAssertFalse(
+            app.otherElements["Loading your library…"].exists, "the faded loading cover is still an element")
+    }
+
     /// A link that arrives in selection mode ends it first, so the area shows its memories.
     func testTheOnThisDayLinkEndsSelectionModeFirst() throws {
         let select = app.buttons["Select"]
