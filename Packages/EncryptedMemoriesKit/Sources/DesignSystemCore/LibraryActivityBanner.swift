@@ -158,20 +158,22 @@ public struct LibraryActivityBannerOverlay: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            transitionBanner
-                .padding(.bottom, bottomPadding)
-                .opacity(isPresented && !loadingCoverPresented ? 1 : 0)
-                .accessibilityHidden(!isPresented || loadingCoverPresented)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.leading, leadingObstructionInset)
-        .animation(
-            reduceMotion ? .easeInOut(duration: 0.12) : .easeInOut(duration: 0.22),
-            value: isPresented
-        )
-        .allowsHitTesting(false)
+        // The full-frame layer only places the pill at the bottom. It is no accessibility element and takes no touch, so
+        // VoiceOver and the accessibility hit test reach the content below it; only the pill itself is an element.
+        Color.clear
+            .accessibilityHidden(true)
+            .overlay(alignment: .bottom) {
+                transitionBanner
+                    .padding(.bottom, bottomPadding)
+                    .opacity(isPresented && !loadingCoverPresented ? 1 : 0)
+                    .accessibilityHidden(!isPresented || loadingCoverPresented)
+            }
+            .padding(.leading, leadingObstructionInset)
+            .animation(
+                reduceMotion ? .easeInOut(duration: 0.12) : .easeInOut(duration: 0.22),
+                value: isPresented
+            )
+            .allowsHitTesting(false)
     }
 
     @ViewBuilder private var transitionBanner: some View {
