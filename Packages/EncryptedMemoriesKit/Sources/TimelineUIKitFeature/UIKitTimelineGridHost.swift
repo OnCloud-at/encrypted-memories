@@ -2487,6 +2487,20 @@
         }
 
         public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            // UIKit maps a held native thumb onto the whole content and stretches the mapped offset past an end. In a
+            // long library a finger a few points past the end of the short track lifted the last row toward the top,
+            // above an empty area. A held thumb stops at the ends; an ordinary pan keeps its elastic stretch. The
+            // assignment calls this method again with the stopped offset; UIKit rounds it to a device pixel, so half a
+            // device pixel past an end counts as the end.
+            if scrollDateLabel.indicatorDragObserver.isHoldingThumb {
+                let range = self.scrollView.verticalOffsetRange
+                let offset = scrollView.contentOffset.y
+                let stopped = min(max(offset, range.lowerBound), range.upperBound)
+                if abs(stopped - offset) > 0.5 / max(traitCollection.displayScale, 1) {
+                    scrollView.contentOffset.y = stopped
+                    return
+                }
+            }
             if !scrollView.isScrollAnimating {
                 // No offset animation runs: a tap, a no-op status-bar tap or another jump ended it without a callback.
                 hostAnimatedScrollActive = false
