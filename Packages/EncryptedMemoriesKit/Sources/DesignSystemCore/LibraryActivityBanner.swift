@@ -70,6 +70,22 @@ public enum LibraryConnectivityBannerState: Equatable, Sendable {
     }
 }
 
+/// Decides whether the library activity pill shows, for macOS, iOS and iPadOS.
+public enum LibraryActivityBannerPresentation {
+    /// Connectivity messages and refresh messages show on every surface. The notice that the library updates (a launch
+    /// refresh or thumbnail work) shows only where the library grid is visible.
+    public static func isPresented(
+        connectivity: LibraryConnectivityBannerState,
+        hasRefreshMessage: Bool,
+        isRefreshingAtLaunch: Bool,
+        hasThumbnailWork: Bool,
+        showsLibrary: Bool
+    ) -> Bool {
+        if connectivity != .hidden || hasRefreshMessage { return true }
+        return showsLibrary && (isRefreshingAtLaunch || hasThumbnailWork)
+    }
+}
+
 /// One shared, non-interactive activity surface for the library grid on macOS, iOS and iPadOS.
 public struct LibraryActivityBanner: View {
     private let message: String

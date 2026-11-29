@@ -957,8 +957,6 @@ struct MainView: View {
             didRecentlyRestoreConnection: networkMonitor.didRecentlyRestoreConnection
         )
         let hasUploadMessage = libraryRefresh.message != nil
-        let backgroundVisible = backgroundLibraryActivityActive && viewerModel == nil && selection.hasTimeline
-        let connectivityVisible = connectivityState != .hidden
         let message: String
         let visualState: LibraryActivityBannerState
         switch connectivityState {
@@ -978,7 +976,11 @@ struct MainView: View {
             }
         }
         return LibraryActivityBannerOverlay(
-            isPresented: connectivityVisible || hasUploadMessage || backgroundVisible,
+            isPresented: LibraryActivityBannerPresentation.isPresented(
+                connectivity: connectivityState, hasRefreshMessage: hasUploadMessage,
+                isRefreshingAtLaunch: timelineModel.isRefreshingAtLaunch,
+                hasThumbnailWork: backgroundLibraryActivityActive,
+                showsLibrary: viewerModel == nil && selection.hasTimeline),
             message: message,
             state: visualState,
             leadingObstructionInset: leadingObstructionInset
