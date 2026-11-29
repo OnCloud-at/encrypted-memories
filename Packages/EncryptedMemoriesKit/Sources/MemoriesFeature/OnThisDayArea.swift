@@ -206,6 +206,9 @@ struct OnThisDayStackView: View {
         }
         .frame(width: stackWidth)
         .focusable()
+        // The arrow keys change the photo of the focused stack, but no focus ring frames the stack, its card, its
+        // title or its pager: the card itself shows the change. VoiceOver keeps its own cursor.
+        .focusEffectDisabled()
         .onKeyPress(.downArrow) {
             change(by: 1)
             return .handled
