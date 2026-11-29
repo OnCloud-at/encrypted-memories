@@ -1508,7 +1508,6 @@ struct MainView: View {
                 model: model,
                 isShown: showsOnThisDayArea,
                 cover: onThisDayCover,
-                insets: EdgeInsets(top: topBarInset, leading: leadingObstructionInset, bottom: 0, trailing: 0),
                 thumbnails: feed.feedCore,
                 streamer: backend,
                 placement: onThisDayPlacement,

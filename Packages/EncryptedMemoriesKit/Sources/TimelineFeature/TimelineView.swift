@@ -214,7 +214,7 @@ public struct TimelineView: View {
     }
 
     private var timelineSurfaceBackground: Color {
-        Color(nsColor: MetalGridPalette.background)
+        ProtonColor.librarySurface
     }
 
     private var emptyState: some View {

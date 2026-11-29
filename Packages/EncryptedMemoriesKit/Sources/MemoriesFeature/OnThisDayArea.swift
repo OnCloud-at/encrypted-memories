@@ -29,6 +29,7 @@ public struct OnThisDayArea: View {
     @State private var scrollStartStack: String?
     /// The active reserved regions of the year row, in the row's own coordinates.
     @State private var regions = ReservedRegionLayout.none
+    @Environment(\.onThisDayRowInsets) private var rowInsets
 
     /// - Parameters:
     ///   - streamer: streams a video that plays inside its card, through the viewer's playback controller.
@@ -68,6 +69,8 @@ public struct OnThisDayArea: View {
             .overlay(alignment: .bottom) {
                 if model.showsTargetUnavailable {
                     OnThisDayNotice(text: OnThisDayText.targetUnavailable)
+                        .padding(.leading, rowInsets.leading)
+                        .padding(.trailing, rowInsets.trailing)
                         .transition(.opacity)
                 }
             }
@@ -90,7 +93,7 @@ public struct OnThisDayArea: View {
 
     @ViewBuilder private var content: some View {
         // Across an active fold of iPhone Duo no stack and no text sits across the fold (see OnThisDayRowLayout).
-        let row = OnThisDayRowLayout(regions: regions)
+        let row = OnThisDayRowLayout(regions: regions, insets: rowInsets)
         switch model.content {
         case .unavailable:
             EmptyView()
@@ -98,12 +101,16 @@ public struct OnThisDayArea: View {
             ProgressView(OnThisDayText.loading)
                 .frame(maxWidth: row.messageWidth ?? .infinity, minHeight: 80)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, row.insets.leading)
+                .padding(.trailing, row.insets.trailing)
         case .ready(let stacks) where stacks.isEmpty:
             Text(OnThisDayText.noMemories)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: row.messageWidth ?? .infinity, minHeight: 80)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, row.insets.leading)
+                .padding(.trailing, row.insets.trailing)
         case .loading(let stacks), .ready(let stacks):
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: row.spacing) {
@@ -450,6 +457,14 @@ extension EnvironmentValues {
     @Entry var onThisDayAreaScrolls = false
     /// The widest a year stack may be, for example one half of the inner display of iPhone Duo.
     @Entry var onThisDayStackWidthLimit: CGFloat? = nil
+    /// What covers the year row at its edges, such as the floating sidebar of the Mac.
+    @Entry var onThisDayRowInsets = OnThisDayRowInsets()
+}
+
+/// What covers the year row at its leading and trailing edges. The row starts and ends inside it and scrolls under it.
+struct OnThisDayRowInsets: Equatable, Sendable {
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
 }
 
 /// How the year row lays out its stacks. Across an active vertical fold each stack takes the width of the part before
@@ -473,26 +488,32 @@ struct OnThisDayRowLayout: Equatable {
     let trailingMargin: CGFloat
     /// The width of the loading indicator and of the "no memories" text, or nil for the whole row.
     let messageWidth: CGFloat?
+    /// What covers the row at its edges; the margins start beside it, and the messages stay out of it.
+    let insets: OnThisDayRowInsets
 
-    init(regions: ReservedRegionLayout) {
+    /// - Parameters:
+    ///   - regions: the active reserved regions of the row, in its own coordinates.
+    ///   - insets: what covers the row at its edges, such as a sidebar. The row's parts are measured beside it.
+    init(regions: ReservedRegionLayout, insets: OnThisDayRowInsets = OnThisDayRowInsets()) {
+        self.insets = insets
         if let fold = regions.verticalFold {
-            let leading = fold.minX - regions.bounds.minX
-            let trailing = regions.bounds.maxX - fold.maxX
+            let leading = fold.minX - regions.bounds.minX - insets.leading
+            let trailing = regions.bounds.maxX - insets.trailing - fold.maxX
             stackFrameWidth = leading
             stackWidthLimit = min(leading, trailing)
             stackAlignment = trailing < leading ? .leading : .center
             spacing = fold.width
-            margin = 0
+            margin = insets.leading
             // The row can scroll until its last stack rests at the leading edge, like every other stack.
-            trailingMargin = regions.bounds.width - leading
+            trailingMargin = regions.bounds.width - insets.leading - leading
             messageWidth = leading
         } else {
             stackFrameWidth = nil
             stackWidthLimit = nil
             stackAlignment = .center
             spacing = OnThisDayMotion.stackSpacing
-            margin = OnThisDayMotion.rowMargin
-            trailingMargin = OnThisDayMotion.rowMargin
+            margin = OnThisDayMotion.rowMargin + insets.leading
+            trailingMargin = OnThisDayMotion.rowMargin + insets.trailing
             messageWidth = nil
         }
     }
