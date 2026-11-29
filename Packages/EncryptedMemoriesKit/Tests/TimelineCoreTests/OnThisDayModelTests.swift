@@ -780,6 +780,21 @@ import Testing
         #expect(world.model.isExpanded)
     }
 
+    /// The area's open state belongs to one launch: a new launch of the same account, with the same seen memories,
+    /// starts with the area closed, even when the area was open when the app quit.
+    @Test func aNewLaunchStartsWithTheAreaClosed() {
+        let store = InMemorySeenStore()
+        let world = World(store: store)
+        let library = world.library([world.item("a", 2025)], authority: .authoritative)
+        world.model.update(library: library)
+        world.model.openOnScreen()
+        #expect(world.model.isExpanded)
+
+        let relaunched = world.makeModel(account: "account", seenStore: store)
+        relaunched.update(library: library)
+        #expect(!relaunched.isExpanded)
+    }
+
     /// The viewer from any path, a sheet, Settings or the app lock covers the library: inline playback stops and
     /// cannot start until the library shows again.
     @Test func aCoveredLibraryStopsInlinePlaybackAndRefusesPlay() {

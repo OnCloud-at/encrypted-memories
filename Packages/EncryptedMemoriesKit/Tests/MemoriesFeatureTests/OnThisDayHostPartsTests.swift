@@ -175,6 +175,19 @@ private actor FailingStreamer: VideoStreamProvider {
         #expect(landscape.trailingMargin == trailing)
     }
 
+    /// A card under the floating sidebar counts only with the part beside it: half under the sidebar it is a strip of
+    /// the text zone, so a drag there scrolls the years.
+    @Test func aCardUnderTheSidebarCountsOnlyWithThePartBesideIt() {
+        let insets = OnThisDayRowInsets(leading: 220, trailing: 0)
+        let row = CGRect(x: 0, y: 0, width: 1200, height: 300)
+        #expect(insets.uncovered(row) == CGRect(x: 220, y: 0, width: 980, height: 300))
+        let half = OnThisDaySwipe.visibleShare(
+            of: CGRect(x: 146, y: 0, width: 148, height: 148), in: insets.uncovered(row))
+        #expect(half == 0.5)
+        #expect(OnThisDaySwipe.zone(cardVisibleShare: half) == .text)
+        #expect(OnThisDayRowInsets().uncovered(row) == row)
+    }
+
     /// Beside an inset the parts of a fold are measured from the inset, so each stack still fits its part.
     @Test func acrossAFoldBesideAnInsetEachStackTakesItsPart() {
         let row = OnThisDayRowLayout(

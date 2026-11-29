@@ -176,6 +176,7 @@ struct OnThisDayStackView: View {
     let onOpen: (PhotoUID, String) -> Void
     let onReveal: (PhotoUID) -> Void
     let onHaptic: (OnThisDayHaptic) -> Void
+    @Environment(\.onThisDayRowInsets) private var rowInsets
     @Environment(\.onThisDayCardLimit) private var cardLimit
     /// How far the shown card follows the finger while a horizontal drag on it lasts.
     @State private var dragOffset: CGFloat = 0
@@ -276,7 +277,8 @@ struct OnThisDayStackView: View {
         // Measured in the year row, scroll offset included, while the row scrolls.
         .onGeometryChange(for: Double.self) { proxy in
             let card = CGRect(origin: .zero, size: proxy.size)
-            return OnThisDaySwipe.visibleShare(of: card, in: proxy.bounds(of: .scrollView(axis: .horizontal)) ?? card)
+            let row = proxy.bounds(of: .scrollView(axis: .horizontal)).map(rowInsets.uncovered) ?? card
+            return OnThisDaySwipe.visibleShare(of: card, in: row)
         } action: {
             cardVisibleShare = $0
         }
@@ -468,6 +470,14 @@ extension EnvironmentValues {
 struct OnThisDayRowInsets: Equatable, Sendable {
     var leading: CGFloat = 0
     var trailing: CGFloat = 0
+
+    /// The part of the row's visible rectangle `visible` that nothing covers. A card counts as visible only there
+    /// (`OnThisDaySwipe.zone(cardVisibleShare:)`): a card under the sidebar is a strip, not a thumbnail zone.
+    func uncovered(_ visible: CGRect) -> CGRect {
+        CGRect(
+            x: visible.minX + leading, y: visible.minY,
+            width: max(0, visible.width - leading - trailing), height: visible.height)
+    }
 }
 
 /// How the year row lays out its stacks. Across an active vertical fold each stack takes the width of the part before
