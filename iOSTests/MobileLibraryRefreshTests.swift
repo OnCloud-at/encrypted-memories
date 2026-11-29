@@ -130,6 +130,55 @@ import TimelineCore
         await runtime.shutdown()
     }
 
+    #if DEBUG
+        @Test(.timeLimit(.minutes(1)))
+        func aSavedLibraryKeepsTheActivityPillUntilTheLaunchRefreshEnds() async throws {
+            let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
+            defer { fixture.removeCache() }
+            let saved = Array(fixture.sections.dropLast())
+            try #require(!saved.isEmpty, "SETUP: the saved library lacks the newest photos")
+            let read = HeldLibraryRead(
+                snapshot: TimelineLoadSnapshot(sections: fixture.sections, validationToken: "fixture"))
+            let backend = MobileFixtureBackend(
+                sections: fixture.sections, thumbnails: fixture.backend.thumbnails,
+                timelineLoader: { await read.load() },
+                cachedTimelineLoader: { CachedTimelineSnapshot(sections: saved, validationToken: "saved") })
+            let model = MobileLibraryModel()
+            fixture.install(
+                into: model, backend: backend, sections: [], thumbnailFeed: fixture.feed,
+                thumbnailCache: fixture.cache)
+            model.setApplicationActive(false)
+            let runtime = await installSourceRuntime(into: model, fixture: fixture)
+            let loading = Task { await model.loadIsolatedInitialTimelineForTesting(repository: backend) }
+            try #require(try await pollUntil(timeout: .seconds(10)) { await read.isHeld }, "SETUP: the listing is held")
+            #expect(Set(model.gridItems.map(\.uid)) == Set(saved.flatMap(\.items).map(\.uid)))
+            // The saved photos have their thumbnails: the thumbnail work ends, and only the launch refresh remains.
+            try #require(
+                try await pollUntil(timeout: .seconds(30)) { !model.isBackgroundLoading },
+                "SETUP: no thumbnail work holds the pill")
+            #expect(
+                try await pollUntil(timeout: .seconds(30)) { model.isRefreshingAtLaunch },
+                "A saved library on screen is not yet current")
+            #expect(!model.isBackgroundLoading)
+            #expect(await read.isHeld, "The listing still runs")
+            #expect(MobileTimelineSurface.library.presentsActivityBanner(connectivity: .hidden, library: model))
+            #expect(
+                !MobileTimelineSurface.search.presentsActivityBanner(connectivity: .hidden, library: model),
+                "The search surface does not show the library notice")
+
+            await read.release()
+            await loading.value
+            #expect(Set(model.gridItems.map(\.uid)) == Set(fixture.items.map(\.uid)))
+            #expect(!model.isRefreshingAtLaunch, "The launch refresh ends with the listing")
+            #expect(
+                try await pollUntil(timeout: .seconds(30)) {
+                    !MobileTimelineSurface.library.presentsActivityBanner(connectivity: .hidden, library: model)
+                }, "The pill ends when the library is current")
+            await runtime.shutdown()
+            await fixture.feed.stopPrefetch()
+        }
+    #endif
+
     private func install(
         _ fixture: MobileSignedInFixture, into model: MobileLibraryModel,
         timeline: @escaping @Sendable () async throws -> TimelineLoadSnapshot

@@ -24,10 +24,14 @@ enum MobileTimelineSurface: Equatable {
         }
     }
 
-    /// Whether the activity pill is shown. Connectivity messages belong to every surface; the notice that the
-    /// library is updating belongs to the library surface only.
-    func presentsActivityBanner(connectivity: LibraryConnectivityBannerState, libraryIsRefreshing: Bool) -> Bool {
-        connectivity != .hidden || (libraryIsRefreshing && self == .library)
+    /// Whether the activity pill shows on this surface, from the shared rule and the state of `library`.
+    @MainActor func presentsActivityBanner(
+        connectivity: LibraryConnectivityBannerState, library: MobileLibraryModel
+    ) -> Bool {
+        LibraryActivityBannerPresentation.isPresented(
+            connectivity: connectivity, hasRefreshMessage: false,
+            isRefreshingAtLaunch: library.isRefreshingAtLaunch, hasThumbnailWork: library.isBackgroundLoading,
+            showsLibrary: self == .library)
     }
 }
 
@@ -116,9 +120,6 @@ struct MobileTimelineScreen: View {
     private var selectionBusy: Bool { selection.isBusy }
 
     private var canSelect: Bool { model.loadState.isContentReady && !model.items.isEmpty }
-    private var backgroundLibraryActivityActive: Bool {
-        return model.isBackgroundLoading
-    }
     private var connectivityBannerState: LibraryConnectivityBannerState {
         .resolve(
             isOnline: networkMonitor.isOnline,
@@ -126,8 +127,7 @@ struct MobileTimelineScreen: View {
         )
     }
     private var libraryBannerIsPresented: Bool {
-        surface.presentsActivityBanner(
-            connectivity: connectivityBannerState, libraryIsRefreshing: backgroundLibraryActivityActive)
+        surface.presentsActivityBanner(connectivity: connectivityBannerState, library: model)
     }
     private var libraryBannerMessage: String {
         switch connectivityBannerState {

@@ -291,6 +291,8 @@ final class MobileLibraryModel {
     private(set) var thumbnailFeed: UIKitThumbnailFeed?
     /// Keep the launch activity pill until known missing thumbnails finish, as well as later new-asset batches.
     var isBackgroundLoading: Bool { isThumbnailPrefetchLoading || isNewAssetThumbnailLoading }
+    /// The library on screen is not confirmed as current yet; the shared timeline model decides it.
+    var isRefreshingAtLaunch: Bool { timeline?.isRefreshingAtLaunch == true }
     private var isThumbnailPrefetchLoading = false
     private var isNewAssetThumbnailLoading = false
     /// Automatic suggestion scans must wait for the library's startup and thumbnail work.

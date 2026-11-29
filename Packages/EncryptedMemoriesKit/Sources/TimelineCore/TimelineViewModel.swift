@@ -91,6 +91,20 @@ public final class TimelineViewModel {
     /// A terminal startup failure requires account-scope recovery instead of an ordinary retry against the same
     /// backend. The host reads this after the coalesced initial load completes.
     public private(set) var initialLoadFailureReason: TimelineRefreshFailureReason?
+    /// The library on screen is not confirmed as current: the first load runs, or All Photos shows the saved library
+    /// and nothing has confirmed the whole library since. A failed listing keeps it. It clears when a listing of the
+    /// whole library completes, when the check proves the saved library current, when a first load without a saved
+    /// library ends, when another route is shown, and when this model ends. Back on All Photos it holds again until
+    /// that listing completes. It turns on `launchRefreshActivityDelay` after that state began, so a quick check never
+    /// shows the pill. It ends only after the last caller that waits for the first load continued: that caller hands
+    /// the new photos to the thumbnail work without a gap.
+    public private(set) var isRefreshingAtLaunch = false
+    /// How long the library stays unconfirmed before the hosts show the pill.
+    public static let launchRefreshActivityDelay: Duration = .milliseconds(800)
+    @ObservationIgnored var launchRefreshActivityClock = TimelineRefreshClock.continuous
+    @ObservationIgnored private(set) var launchLoadWaiters = 0
+    @ObservationIgnored private var launchRefreshRetired = false
+    @ObservationIgnored private var launchRefreshActivityTask: Task<Void, Never>?
     @ObservationIgnored private var initialAuthoritativeAddedUIDs: [PhotoUID] = []
     private var provisionalProjection: TimelineContentProjection?
     private var provisionalRevision: UInt64 = 0
@@ -249,6 +263,7 @@ public final class TimelineViewModel {
         didSet {
             if (filter == .all) != (oldValue == .all) {
                 presentationItems = filter == .all ? allItems : Array(allItems.reversed())
+                updateLaunchRefreshActivity()
             }
         }
     }
@@ -410,6 +425,7 @@ public final class TimelineViewModel {
         wholeLibraryInventoryAuthority = authority
         wholeLibraryInventoryAuthorityRevision &+= 1
         wholeLibraryWriteCount &+= 1
+        updateLaunchRefreshActivity()
     }
 
     /// Whether `sections` flattens to exactly `items` (same `PhotoItem`s, same order) without allocating the
@@ -556,7 +572,7 @@ public final class TimelineViewModel {
         defer { if initialLibraryChangeToken == nil { initialLibraryChangeToken = "" } }
         guard filter.hasTimeline else { return }
         if let initialLoadTask {
-            await initialLoadTask.value
+            await waitForLaunchLoad(initialLoadTask)
             return
         }
         guard !initialLoadCompleted else { return }
@@ -565,17 +581,54 @@ public final class TimelineViewModel {
             await self.loadAll(force: false)
         }
         initialLoadTask = task
-        await task.value
+        await waitForLaunchLoad(task)
         initialLoadTask = nil
         initialLoadCompleted = true
     }
 
+    /// Waits for the first load. The library counts as unconfirmed until the last waiting caller continues.
+    private func waitForLaunchLoad(_ task: Task<Void, Never>) async {
+        launchLoadWaiters += 1
+        updateLaunchRefreshActivity()
+        await task.value
+        launchLoadWaiters -= 1
+        updateLaunchRefreshActivity()
+    }
+
+    /// The first load runs, or All Photos shows the saved library and waits for its confirmation.
+    private var libraryAwaitsConfirmation: Bool {
+        !launchRefreshRetired
+            && (launchLoadWaiters > 0 || (wholeLibraryInventoryAuthority == .cached && filter == .all))
+    }
+
+    /// Clears `isRefreshingAtLaunch` at once when the library is confirmed, and sets it after the delay otherwise.
+    private func updateLaunchRefreshActivity() {
+        guard libraryAwaitsConfirmation else {
+            launchRefreshActivityTask?.cancel()
+            launchRefreshActivityTask = nil
+            if isRefreshingAtLaunch { isRefreshingAtLaunch = false }
+            return
+        }
+        guard !isRefreshingAtLaunch, launchRefreshActivityTask == nil else { return }
+        let clock = launchRefreshActivityClock
+        launchRefreshActivityTask = Task { @MainActor [weak self] in
+            do { try await clock.sleep(Self.launchRefreshActivityDelay) } catch { return }
+            // The sleep can end just before a cancellation that a newer task follows; this task must not clear the
+            // newer one. Every change of the state that ends it cancels this task, so the state still holds here.
+            guard let self, !Task.isCancelled else { return }
+            self.launchRefreshActivityTask = nil
+            self.isRefreshingAtLaunch = true
+        }
+    }
+
     /// Cancels a running first load and a whole-library crawl start that has not reached the feed yet. A host that
     /// ends this model's runtime calls it, so a cancelled load publishes nothing and no late start restarts the crawl
-    /// on the retired account's feed.
+    /// on the retired account's feed. The retired model no longer reports a launch refresh.
     public func cancelLoadAndCrawlStart() {
         initialLoadTask?.cancel()
         prefetchStartTask?.cancel()
+        launchRefreshRetired = true
+        updateLaunchRefreshActivity()
     }
 
     /// Waits until the whole-library crawl that this model started has reached the feed. Without such a start it
