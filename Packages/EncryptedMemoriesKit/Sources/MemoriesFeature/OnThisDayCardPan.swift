@@ -28,7 +28,8 @@ struct OnThisDayCardSwipe: ViewModifier {
 
 #if os(iOS)
     import SwiftUI
-    import UIKit
+    // The subclass interface of UIKit, which lets the card's pan set its own state; it imports UIKit, too.
+    import UIKit.UIGestureRecognizerSubclass
 
     /// The one recognizer of the thumbnail zone on iOS. The scroll views around the card wait for it to fail
     /// (`UIGestureRecognizerDelegate.gestureRecognizer(_:shouldBeRequiredToFailBy:)`), so the year row's native pan
@@ -44,21 +45,20 @@ struct OnThisDayCardSwipe: ViewModifier {
             Coordinator(isThumbnailZone: isThumbnailZone, allowsVertical: allowsVertical)
         }
 
-        func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-            let pan = UIPanGestureRecognizer()
+        func makeUIGestureRecognizer(context: Context) -> OnThisDayCardPanRecognizer {
+            let pan = OnThisDayCardPanRecognizer()
             pan.maximumNumberOfTouches = 1
             pan.delegate = context.coordinator
             return pan
         }
 
-        func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        func updateUIGestureRecognizer(_ recognizer: OnThisDayCardPanRecognizer, context: Context) {
             context.coordinator.isThumbnailZone = isThumbnailZone
             context.coordinator.allowsVertical = allowsVertical
         }
 
-        func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-            let point = recognizer.translation(in: recognizer.view)
-            let translation = CGSize(width: point.x, height: point.y)
+        func handleUIGestureRecognizerAction(_ recognizer: OnThisDayCardPanRecognizer, context: Context) {
+            let translation = recognizer.travelled
             switch recognizer.state {
             case .changed: onChanged(translation)
             case .ended: onEnded(translation)
@@ -79,10 +79,11 @@ struct OnThisDayCardSwipe: ViewModifier {
             /// Decided when the touch begins: a card that only peeks in fails at once, so the row scrolls.
             func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
                 guard isThumbnailZone else { return false }
-                guard !allowsVertical, let pan = recognizer as? UIPanGestureRecognizer else { return true }
-                let moved = pan.translation(in: pan.view)
-                let direction = moved == .zero ? pan.velocity(in: pan.view) : moved
-                return OnThisDaySwipe.isHorizontal(CGSize(width: direction.x, height: direction.y))
+                guard !allowsVertical, let pan = recognizer as? OnThisDayCardPanRecognizer else { return true }
+                let moved = pan.travelled
+                guard moved == .zero else { return OnThisDaySwipe.isHorizontal(moved) }
+                let velocity = pan.velocity(in: pan.view)
+                return OnThisDaySwipe.isHorizontal(CGSize(width: velocity.x, height: velocity.y))
             }
 
             func gestureRecognizer(
@@ -90,6 +91,39 @@ struct OnThisDayCardSwipe: ViewModifier {
             ) -> Bool {
                 other.view is UIScrollView
             }
+        }
+    }
+
+    /// The pan of the thumbnail zone. It measures the drag from where the finger first touched the card: UIKit's own
+    /// translation starts only where the pan begins, so a quick flick would lose most of its way. A flick can even lift
+    /// the finger before the pan begins; then the pan ends with the flick's way, once the finger moved at least
+    /// `OnThisDayMotion.cardDragMinimumDistance`, the same distance that starts a drag on the Mac.
+    final class OnThisDayCardPanRecognizer: UIPanGestureRecognizer {
+        private var start: CGPoint?
+
+        /// The way of the finger since it touched the card.
+        var travelled: CGSize {
+            guard let start else { return .zero }
+            let now = location(in: view)
+            return CGSize(width: now.x - start.x, height: now.y - start.y)
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+            if start == nil, let touch = touches.first { start = touch.location(in: view) }
+            super.touchesBegan(touches, with: event)
+        }
+
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+            if state == .possible, hypot(travelled.width, travelled.height) >= OnThisDayMotion.cardDragMinimumDistance {
+                // The delegate still decides whether the flick may begin (its zone and direction).
+                state = .ended
+            }
+            super.touchesEnded(touches, with: event)
+        }
+
+        override func reset() {
+            super.reset()
+            start = nil
         }
     }
 #endif

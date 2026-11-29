@@ -24,12 +24,8 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
 
     func testAtTheLargestTextSizeInLandscapeShowInLibraryStaysReachable() {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let calendar = app.buttons["library.onThisDay"]
-        XCTAssertTrue(calendar.waitForExistence(timeout: 20), "the library has no On This Day button")
-        calendar.tap()
-        let card = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '1 year ago, '"))
-            .firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 10), "the area did not open")
+        openOnThisDayArea(in: app)
+        let card = app.onThisDayCard(yearsAgo: 1)
 
         let show = app.buttons["onThisDay.reveal.1"].firstMatch
         XCTAssertTrue(show.waitForExistence(timeout: 10))
@@ -72,12 +68,8 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
     /// changes it.
     func testAVerticalDragOnACardScrollsTheCappedArea() {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let calendar = app.buttons["library.onThisDay"]
-        XCTAssertTrue(calendar.waitForExistence(timeout: 20), "the library has no On This Day button")
-        calendar.tap()
-        let card = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '1 year ago, '"))
-            .firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 10), "the area did not open")
+        openOnThisDayArea(in: app)
+        let card = app.onThisDayCard(yearsAgo: 1)
         let show = app.buttons["onThisDay.reveal.1"].firstMatch
         XCTAssertTrue(show.waitForExistence(timeout: 10))
         let before = show.frame.minY

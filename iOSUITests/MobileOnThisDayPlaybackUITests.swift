@@ -35,21 +35,18 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
 
     /// The playing card keeps the size and place of the still card: the video fills it like the photo, no band.
     func testThePlayingCardHasTheFrameOfTheStillCard() {
-        let calendar = app.buttons["library.onThisDay"]
-        XCTAssertTrue(calendar.waitForExistence(timeout: 20))
-        calendar.tap()
-        let card = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '1 year ago, '"))
-            .firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 10), "the area did not open")
+        openOnThisDayArea(in: app)
+        let card = app.onThisDayCard(yearsAgo: 1)
         let next = app.buttons["onThisDay.next.1"].firstMatch
         for _ in 0..<3 { next.tap() }
         XCTAssertTrue(waitUntil { card.value as? String == "4 of 4" }, "the video card did not come to the front")
-        let still = card.frame
+        // The card comes to the front with a short animation; its frame counts once it rests.
+        let still = restingFrame(of: card)
 
         app.buttons["onThisDay.play.1"].firstMatch.tap()
         XCTAssertTrue(waitUntil { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
 
-        XCTAssertEqual(card.frame, still, "the playing card moved or changed its size")
+        XCTAssertEqual(restingFrame(of: card), still, "the playing card moved or changed its size")
     }
 
     func testPauseStopsTheVideoInItsCard() {
@@ -183,12 +180,8 @@ extension XCTestCase {
 
     /// Opens the area, brings the video card of one year ago to the front with the pager and taps Play.
     fileprivate func playCardVideo(in app: XCUIApplication) -> XCUIElement {
-        let calendar = app.buttons["library.onThisDay"]
-        XCTAssertTrue(calendar.waitForExistence(timeout: 20))
-        calendar.tap()
-        let card = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '1 year ago, '"))
-            .firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 10), "the area did not open")
+        openOnThisDayArea(in: app)
+        let card = app.onThisDayCard(yearsAgo: 1)
         let next = app.buttons["onThisDay.next.1"].firstMatch
         for _ in 0..<3 { next.tap() }
         XCTAssertTrue(waitUntil { card.value as? String == "4 of 4" }, "the video card did not come to the front")
@@ -198,12 +191,16 @@ extension XCTestCase {
         return card
     }
 
-    fileprivate func waitUntil(timeout: TimeInterval = 15, _ condition: @escaping () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
+    /// The element's frame once two reads 0.3 seconds apart agree.
+    fileprivate func restingFrame(of element: XCUIElement) -> CGRect {
+        var last = element.frame
+        let deadline = Date().addingTimeInterval(5)
         while Date() < deadline {
-            if condition() { return true }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+            let now = element.frame
+            if now == last { return now }
+            last = now
         }
-        return condition()
+        return last
     }
 }

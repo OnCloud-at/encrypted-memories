@@ -61,7 +61,8 @@ public enum OnThisDayMotion {
     public static let cardChangeAnimation = Animation.snappy(duration: 0.28)
     /// A vertical flick on the shown card longer than this changes the card (OnThisDaySwipe).
     public static let flickDistance: CGFloat = 36
-    /// A drag on the shown card starts after this distance; a shorter touch is a tap that opens the viewer.
+    /// A drag on the shown card starts after this distance; a shorter touch is a tap that opens the viewer. A quick
+    /// flick that lifts the finger before the drag begins counts from this distance, too.
     public static let cardDragMinimumDistance: CGFloat = 10
     /// The share of a horizontal drag that the shown card follows, as the only cue while the drag lasts.
     public static let cardDragFollowShare: CGFloat = 0.3
