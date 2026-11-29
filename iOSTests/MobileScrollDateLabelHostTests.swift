@@ -749,6 +749,53 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
         }
     }
 
+    /// UIKit maps the held native thumb onto the whole content and stretches the mapped offset past an end. In a long
+    /// library a finger a few points past the end of the short track lifted the last row toward the top (#1592). A
+    /// grid without the date label, such as an album, stops the same way.
+    func testAHeldThumbStopsTheViewportAtEitherEndWhileAPanStillStretches() throws {
+        for showsLabel in [true, false] {
+            for atTop in [true, false] {
+                let grid = try hostInWindow()
+                grid.setScrollDateLabelEnabled(showsLabel, reduceMotion: true)
+                let scroll = grid.scrollView
+                if showsLabel {
+                    try showLabel(on: grid)
+                } else {
+                    scroll.contentSize = CGSize(width: grid.bounds.width, height: grid.bounds.height * 20)
+                    scroll.layoutIfNeeded()
+                }
+                let range = scroll.verticalOffsetRange
+                let boundary = atTop ? range.lowerBound : range.upperBound
+                let stretched = boundary + (atTop ? -400 : 400)
+                scroll.contentOffset.y = stretched
+                XCTAssertEqual(scroll.contentOffset.y, stretched, "an ordinary pan keeps the native elastic stretch")
+
+                scroll.contentOffset.y = boundary
+                scroll.layoutIfNeeded()
+                let indicator = try nativeIndicator(on: grid)
+                indicator.layer.removeAllAnimations()
+                indicator.alpha = 1
+                let thumb = try nativeThumb(on: grid)
+                let observer = grid.scrollDateLabel.indicatorDragObserver
+                observer.contactBegan(at: CGPoint(x: thumb.midX, y: thumb.midY), radius: 18)
+                XCTAssertTrue(observer.isHoldingThumb, "SETUP: the finger holds the thumb, label: \(showsLabel)")
+                scroll.contentOffset.y = stretched
+                XCTAssertEqual(
+                    scroll.contentOffset.y, boundary, accuracy: 0.001,
+                    "a held thumb stops at the end, label: \(showsLabel), top: \(atTop)")
+                let middle = (range.lowerBound + range.upperBound) / 2
+                scroll.contentOffset.y = middle
+                XCTAssertEqual(
+                    scroll.contentOffset.y, middle, accuracy: 0.001,
+                    "inside the range the thumb moves the viewport as before")
+                observer.finishContact()
+                XCTAssertFalse(observer.isHoldingThumb)
+                scroll.contentOffset.y = stretched
+                XCTAssertEqual(scroll.contentOffset.y, stretched, "after the release a pan stretches again")
+            }
+        }
+    }
+
     func testAFingerRestingOnTheThumbStaysBoundWhenTheIndicatorFades() throws {
         let grid = try hostInWindow()
         grid.setScrollDateLabelEnabled(true, reduceMotion: true)

@@ -14,13 +14,19 @@ final class MobileLibraryUITests: XCTestCase {
             "-AppleLanguages", "(en)",
             "-AppleLocale", "en_US",
         ]
+        let dragsTheIndicatorToTheEnd = name.contains(
+            "testDraggingTheScrollIndicatorToTheEndLeavesTheLastRowAtTheBottom")
         if name.contains("testBriskSwipeShowsTheMonthBesideTheScrollIndicator")
             || name.contains("testNativeIndicatorGestureShowsTheLabelAndLeavesItAtTheUsualEdge")
+            || dragsTheIndicatorToTheEnd
         {
             app.launchArguments += ["-EncryptedMemoriesScrollDateLabelProbe"]
         }
         if name.contains("testLargeGridFixtureRetainsSelectionWhileDenseRowScrolls") {
             app.launchArguments += ["-EncryptedMemoriesLargeGridFixture", "-EncryptedMemoriesDenseGridSmoke"]
+        }
+        if dragsTheIndicatorToTheEnd {
+            app.launchArguments += ["-EncryptedMemoriesLargeGridFixture"]
         }
         app.launch()
     }
@@ -150,6 +156,70 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(wait(for: label, "value == 'visible 3 3' OR value == 'hidden 3 3'", timeout: 10))
         XCTAssertEqual(
             label.frame.maxX, normalRight, accuracy: 1, "normal scrolling leaves the label at the usual edge")
+    }
+
+    /// In a long library the native indicator maps its short track to thousands of points. Dragging the thumb to the
+    /// end, also past the end of its track, keeps the last row at the bottom of the visible grid while the finger
+    /// holds the thumb and after it lifts, never near the top above an empty area.
+    func testDraggingTheScrollIndicatorToTheEndLeavesTheLastRowAtTheBottom() throws {
+        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 90))
+        let window = app.windows.firstMatch
+        let thumb = app.descendants(matching: .any)["timeline.scrollIndicatorThumb"]
+        XCTAssertTrue(thumb.waitForExistence(timeout: 10))
+        let thumbX = thumb.frame.midX
+        let windowFrame = window.frame
+        XCTAssertGreaterThan(thumbX, windowFrame.midX, "the probe exposes the native thumb frame")
+        // The last grid element reports "<n> of <n>", with grouping separators; it can be a photo or a video.
+        let lastElement = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label MATCHES '(Photo|Video), .*' AND value MATCHES '([0-9,.]+) of \\\\1'")
+        ).firstMatch
+        let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        let middle = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: thumbX - windowFrame.minX, dy: windowFrame.height / 2))
+        let windowEdge = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: thumbX - windowFrame.minX, dy: windowFrame.height - 2))
+        func pressTheThumb(dragTo target: XCUICoordinate, hold: TimeInterval) {
+            // A slow scroll away from the end shows the native indicator; a shorter movement is a tap. No query sits
+            // between it and the press, because the indicator fades soon after a scroll. The press resolves the thumb
+            // frame when it starts.
+            start.press(
+                forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 60)),
+                withVelocity: XCUIGestureVelocity(200), thenHoldForDuration: 0.1)
+            thumb.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+                forDuration: 0.6, thenDragTo: target, withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: hold)
+        }
+        // A synthesized press can reach the thumb after the indicator faded, and then it scrolls the photos instead.
+        // Each attempt checks that the first scrub left the end and that the second one held the thumb.
+        var held = ""
+        for _ in 0..<3 {
+            pressTheThumb(dragTo: middle, hold: 0.2)
+            guard !lastElement.exists else { continue }
+            pressTheThumb(dragTo: windowEdge, hold: 0.3)
+            held = thumb.value as? String ?? ""
+            if held.hasPrefix("overscroll "), lastElement.exists { break }
+        }
+        // The probe reports the largest distance past either end while the finger held the thumb. UIKit maps the
+        // short track onto the whole library, so its elastic overscroll of a finger past the track end lifted the last
+        // row toward the top.
+        XCTAssertTrue(held.hasPrefix("overscroll "), "SETUP: the probe saw the held thumb, got '\(held)'")
+        XCTAssertTrue(lastElement.exists, "SETUP: the indicator drag must reach the last grid element")
+        XCTAssertLessThanOrEqual(
+            Int(held.dropFirst("overscroll ".count)) ?? .max, 1,
+            "a held thumb stops at the end of the library, got '\(held)'")
+
+        let horizontalBars = app.tabBars.allElementsBoundByIndex.filter(\.exists).map(\.frame)
+            .filter { barCoversContent($0, in: windowFrame) && $0.width > $0.height }
+        let visibleBottom = horizontalBars.map(\.minY).min().map { min($0, windowFrame.maxY) } ?? windowFrame.maxY
+        // The elastic bounce returns within a second; a wrong resting offset never does. The bottom inset is the
+        // safe area of the bar, which can differ from the reported bar frame by a few points, never by a row.
+        let settled = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                let frame = lastElement.frame
+                return !frame.isEmpty && abs(visibleBottom - frame.maxY) < frame.height
+            }, object: nil)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [settled], timeout: 5), .completed,
+            "the last row rests at the bottom of the visible grid (\(visibleBottom)), got \(lastElement.frame)")
     }
 
     func testAPhotoOpensInTheViewerAndClosesAgain() throws {

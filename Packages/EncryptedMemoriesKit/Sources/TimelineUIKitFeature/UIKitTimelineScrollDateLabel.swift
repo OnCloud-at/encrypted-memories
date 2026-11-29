@@ -74,6 +74,9 @@
 
         private func indicatorContact(at point: CGPoint, radius: CGFloat, began: Bool) -> Bool {
             guard isEnabled, let host, let nativeThumbRect = indicatorDragObserver.thumbRect else { return false }
+            #if DEBUG
+                if began { heldOverscroll = 0 }
+            #endif
             return controller.indicatorContact(
                 atX: point.x, radius: radius, normalRightX: labelTrailingX(in: host),
                 thumbLeftX: nativeThumbRect.minX, began: began)
@@ -149,9 +152,19 @@
             }()
             var testElements: [UIAccessibilityElement] { [testElement, thumbTestElement] }
 
+            /// The largest distance the viewport moved past either end while a finger held the thumb, since the last
+            /// thumb contact began. XCTest cannot read the screen during a held press, so the thumb element reports it
+            /// as its value afterwards.
+            private var heldOverscroll: CGFloat = 0
+
             private func noteThumbForTests() {
-                guard UIKitTimelineScrollDateLabelTesting.exposesLabel else { return }
+                guard UIKitTimelineScrollDateLabelTesting.exposesLabel, let scrollView else { return }
                 thumbTestElement.accessibilityFrameInContainerSpace = indicatorDragObserver.thumbRect ?? .zero
+                guard indicatorDragObserver.isHoldingThumb else { return }
+                let range = scrollView.verticalOffsetRange
+                let offset = scrollView.contentOffset.y
+                heldOverscroll = max(heldOverscroll, offset - range.upperBound, range.lowerBound - offset)
+                thumbTestElement.accessibilityValue = "overscroll \(Int(heldOverscroll.rounded()))"
             }
 
             private func notePlacementForTests() {
@@ -217,7 +230,13 @@
         var onEnded: (() -> Void)?
         private weak var scrollView: UIKitTimelineScrollView?
         private var contact = TimelineScrollDateLabelIndicatorContact()
+        /// The label follows only a contact that it accepted at touch-down, and the recognizer states report only that
+        /// contact. Any other held thumb, also on a grid without the label, leaves the recognizer possible, so it keeps
+        /// receiving the touches and the grid still knows that a finger holds the thumb.
+        private var labelFollowsContact = false
         var thumbRect: CGRect? { contact.thumbRect }
+        /// A finger holds the native thumb, also on a grid that shows no date label.
+        var isHoldingThumb: Bool { contact.isHeld }
 
         init() {
             super.init(target: nil, action: nil)
@@ -245,9 +264,9 @@
                     at: point, radius: radius, viewportRightX: host.bounds.maxX,
                     effectiveAlpha: scrollView.verticalIndicatorEffectiveAlpha)
             else { return }
-            guard onContact?(point, radius, true) == true else { return }
+            labelFollowsContact = onContact?(point, radius, true) == true
             contact.hold(at: point, radius: radius)
-            state = .began
+            if labelFollowsContact { state = .began }
         }
 
         private var clampedEnds: (top: Bool, bottom: Bool) {
@@ -256,33 +275,40 @@
 
         func contactMoved(at point: CGPoint, radius: CGFloat) {
             guard contact.isHeld else { return }
-            defer { state = contact.isHeld ? .changed : .cancelled }
+            let reportsState = labelFollowsContact
+            defer { if reportsState { state = contact.isHeld ? .changed : .cancelled } }
             let ends = clampedEnds
             guard contact.move(to: point, radius: radius, atTop: ends.top, atBottom: ends.bottom) else {
-                onEnded?()
+                endLabelContact()
                 return
             }
-            _ = onContact?(point, radius, false)
+            if labelFollowsContact { _ = onContact?(point, radius, false) }
         }
 
         /// Stores the one host-space geometry snapshot for presentation and contact. Fading does not end a hold.
         func thumbDidLayout(_ thumb: CGRect?) {
+            let reportsState = labelFollowsContact
             guard contact.thumbDidLayout(thumb, clampedEnds: clampedEnds) else {
-                onEnded?()
-                state = .cancelled
+                endLabelContact()
+                if reportsState { state = .cancelled }
                 return
             }
         }
 
         func finishContact() {
             guard contact.end() else { return }
-            onEnded?()
+            endLabelContact()
+        }
+
+        private func endLabelContact() {
+            if labelFollowsContact { onEnded?() }
+            labelFollowsContact = false
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
             super.touchesBegan(touches, with: event)
             guard event.allTouches?.count == 1, let touch = touches.first, touch.type == .direct else {
-                let wasDragging = contact.isHeld
+                let wasDragging = labelFollowsContact
                 finishContact()
                 state = wasDragging ? .cancelled : .failed
                 return
@@ -300,14 +326,14 @@
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
             super.touchesEnded(touches, with: event)
-            let wasDragging = contact.isHeld
+            let wasDragging = labelFollowsContact
             finishContact()
             state = wasDragging ? .ended : .failed
         }
 
         override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
             super.touchesCancelled(touches, with: event)
-            let wasDragging = contact.isHeld
+            let wasDragging = labelFollowsContact
             finishContact()
             state = wasDragging ? .cancelled : .failed
         }
