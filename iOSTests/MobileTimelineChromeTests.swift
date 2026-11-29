@@ -351,6 +351,10 @@ final class MobileTimelineChromeTests: XCTestCase {
         // German on iPhone 17); the selected Library tab still names the screen. A title that shows is never cut off.
         let browsingTitle = titleFrame(L10n.string("library.title"), in: window)
         assertTitleIsWhole(L10n.string("library.title"), in: window)
+        // Only a compact width can lack the room; a regular width, like iPad, always shows the title.
+        XCTAssertTrue(
+            browsingTitle != nil || window.traitCollection.horizontalSizeClass == .compact,
+            "a bar of regular width left the library title out")
         report.append("browsing: items=\(browsingLabels) title=\(browsingTitle.map { "\($0)" } ?? "left out")")
         XCTAssertNotNil(barItem(labelled: optionsLabel, in: window), "the options menu is a bar item while browsing")
         XCTAssertNil(barItem(labelled: appMoreLabel, in: window), "the bulk-action menu stays out of the browsing bar")

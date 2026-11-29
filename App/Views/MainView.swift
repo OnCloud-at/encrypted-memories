@@ -554,8 +554,10 @@ struct MainView: View {
         .onChange(of: onThisDayHostState.allowsArea) { _, allowsArea in
             if !allowsArea { onThisDay.model?.close() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            onThisDay.model?.sceneDidResignActive()
+        // A window that is no longer the key window stops its card video, also when another library window or another
+        // app comes to the front; a card video that starts in another window stops this one, too.
+        .onChange(of: windowAppearsActive) { _, isActive in
+            if !isActive { onThisDay.model?.sceneDidResignActive() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -1475,7 +1477,12 @@ struct MainView: View {
 
     private var onThisDayAccount: OnThisDayAccount? {
         guard case .signedIn(let session) = model.auth else { return nil }
-        return .sealed(uid: session.uid, keyPassword: session.keyPassword)
+        // The account directory of the backend policy that also holds the account's library.
+        let policy = ProtonDriveBackendPolicy.standard(
+            libraryDatabasePolicy: ProtonDriveBackendPolicy.desktopLibraryDatabasePolicy)
+        return .sealed(
+            uid: session.uid, keyPassword: session.keyPassword,
+            libraryBaseDirectory: policy.libraryDatabaseBaseDirectory)
     }
 
     /// What the library window shows, for the shared rule of when the area can show. The viewer is no reason: the
@@ -1536,11 +1543,11 @@ struct MainView: View {
             temporalMode = .allPhotos
             focusedTemporalYear = nil
         }
-        OnThisDayMotion.withAreaAnimation(reduceMotion: reduceMotion) { model.open() }
+        model.open()
     }
 
     private func closeOnThisDay() {
-        OnThisDayMotion.withAreaAnimation(reduceMotion: reduceMotion) { onThisDay.model?.close() }
+        onThisDay.model?.close()
     }
 
     /// The grid shows the whole library without a search, a suggestion, or a filter.

@@ -241,7 +241,14 @@ final class MobileLibraryModel {
     private var shownTimeline: TimelineViewModel? { timeline ?? retainedTimeline }
     /// The account that On This Day of every window belongs to; nil while signed out.
     var onThisDayAccount: OnThisDayAccount? {
-        session.map { OnThisDayAccount.sealed(uid: $0.uid, keyPassword: $0.keyPassword) }
+        // The account directory of the backend policy that also holds the account's library.
+        session.map {
+            OnThisDayAccount.sealed(
+                uid: $0.uid, keyPassword: $0.keyPassword,
+                libraryBaseDirectory: ProtonDriveBackendPolicy.standard(
+                    libraryDatabasePolicy: ProtonDriveBackendPolicy.mobileLibraryDatabasePolicy
+                ).libraryDatabaseBaseDirectory)
+        }
     }
     /// The library model that On This Day of every window follows.
     var onThisDayTimeline: TimelineViewModel? { shownTimeline }

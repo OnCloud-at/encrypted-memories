@@ -22,12 +22,19 @@ public struct AccountSealedFile: Sendable {
         context = Data("file=\(name)\u{1f}v=1".utf8)
     }
 
-    /// The content, or nil when the file is missing or does not open with this account's key.
-    public func read() -> Data? {
-        guard let blob = try? Data(contentsOf: url),
-            let box = try? AES.GCM.SealedBox(combined: blob)
-        else { return nil }
-        return try? AES.GCM.open(box, using: key, authenticating: context)
+    /// The content when the file opens with this account's key, `absent` only when no file exists, and `unknown` for
+    /// every other outcome: a read error, a file that iOS keeps locked before the first unlock, or a file that does not
+    /// open with this key. An unknown file is never taken for a missing one, so no caller writes over it unread.
+    public func read() -> StoreLookup<Data> {
+        StoreLookup {
+            let blob: Data
+            do {
+                blob = try Data(contentsOf: url)
+            } catch CocoaError.fileReadNoSuchFile {
+                return nil
+            }
+            return try AES.GCM.open(AES.GCM.SealedBox(combined: blob), using: key, authenticating: context)
+        }
     }
 
     /// Seals and writes `data`. A write never creates the account directory, so one that races a sign-out purge

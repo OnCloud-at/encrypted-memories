@@ -1,3 +1,4 @@
+import Foundation
 import PhotosCore
 import TimelineCore
 
@@ -21,6 +22,15 @@ enum OnThisDayText {
 
     static func yearsAgo(_ years: Int) -> String {
         L10n.string("onthisday.years_ago \(years)")
+    }
+
+    /// What VoiceOver reads for a card: its year, its kind and the photo's own capture day in the calendar and time
+    /// zone of the shown memories. On February 28 of a common year a leap-day photo says February 29.
+    static func card(_ item: PhotoItem, yearsAgo years: Int, calendar: Calendar) -> String {
+        var style = Date.FormatStyle.dateTime.day().month(.wide).year()
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return "\(yearsAgo(years)), \(kind(of: item)), \(item.captureTime.formatted(style))"
     }
 
     static func position(_ position: OnThisDayPosition) -> String {

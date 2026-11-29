@@ -311,7 +311,8 @@ import Testing
     /// empty years, never a walk through them, in every calendar. The search ends and keeps the real memories.
     @Test(arguments: [
         (Calendar.Identifier.gregorian, -1e12), (.gregorian, -3.1e11), (.chinese, -1e12), (.japanese, -1e12),
-        (.chinese, -3.1e11), (.japanese, -3.1e11),
+        (.chinese, -3.1e11), (.japanese, -3.1e11), (.gregorian, -9.2e18), (.hebrew, -3.1e11), (.buddhist, -1e12),
+        (.islamicUmmAlQura, -1e12), (.persian, -1e12), (.indian, -1e12), (.coptic, -1e12), (.republicOfChina, -1e12),
     ])
     func aCaptureTimeFarInThePastCostsAFewReads(_ identifier: Calendar.Identifier, seconds: Double) {
         var calendar = Calendar(identifier: identifier)
@@ -425,8 +426,14 @@ import Testing
     // MARK: Fixtures
 
     /// The library items behind a collection that counts how many items a search reads.
+    ///
+    /// A search that does not end would hang the test run: Swift Testing's time limit cannot stop a synchronous loop,
+    /// because it waits for the test to return. Past `readLimit` reads the collection therefore records a failure and
+    /// answers with an item from the far future, which ends every year search at once. A search that never ends is a
+    /// failed test, not a hang.
     private struct CountingItems: RandomAccessCollection {
         final class Reads { var count = 0 }
+        static let readLimit = 10_000
         let base: [PhotoItem]
         let reads = Reads()
         init(_ base: [PhotoItem]) { self.base = base }
@@ -434,6 +441,12 @@ import Testing
         var endIndex: Int { base.endIndex }
         subscript(position: Int) -> PhotoItem {
             reads.count += 1
+            guard reads.count <= Self.readLimit else {
+                if reads.count == Self.readLimit + 1 {
+                    Issue.record("the year search did not end within \(Self.readLimit) reads")
+                }
+                return PhotoItem(uid: base[position].uid, captureTime: .distantFuture, mediaType: "image/jpeg")
+            }
             return base[position]
         }
     }

@@ -45,10 +45,12 @@ public final class OnThisDayInlinePlayer {
         }
     }
 
-    /// True when the attempt gave up. The card then shows its photo again; the viewer explains the failure.
-    public var hasFailed: Bool {
-        if case .failed = playback.state { return true }
-        return false
+    /// The video whose attempt is over: it played to its end, or it gave up. Its card then shows the photo and Play
+    /// again; the viewer explains a failure.
+    public var finishedUID: PhotoUID? {
+        guard let uid else { return nil }
+        if case .failed = playback.state { return uid }
+        return playback.hasPlayedToEnd ? uid : nil
     }
 
     public func stop() {

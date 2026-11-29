@@ -1,4 +1,5 @@
 import AVKit
+import GridCore
 import MediaFeedCore
 import PhotosCore
 import SwiftUI
@@ -21,8 +22,8 @@ public struct OnThisDayArea: View {
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let onReveal: (PhotoUID) -> Void
     @State private var noticeTimer: Task<Void, Never>?
-    /// The active vertical fold of the inner display of iPhone Duo inside the year row, in the row's coordinates.
-    @State private var fold: CGRect?
+    /// The active reserved regions of the year row, in the row's own coordinates.
+    @State private var regions = ReservedRegionLayout.none
 
     /// - Parameters:
     ///   - streamer: streams a video that plays inside its card, through the viewer's playback controller.
@@ -59,7 +60,8 @@ public struct OnThisDayArea: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.showsTargetUnavailable)
             .onChange(of: model.targetUnavailableNotice) { _, notice in showNotice(notice) }
             .onChange(of: model.playingUID) { _, uid in player?.follow(uid, streamer: streamer) }
-            .onChange(of: player?.hasFailed == true) { _, failed in if failed { model.stopPlayback() } }
+            // A video that ended or gave up returns its card to Play.
+            .onChange(of: player?.finishedUID) { _, uid in if let uid { model.playbackFinished(uid) } }
             .onAppear {
                 if player == nil { player = OnThisDayInlinePlayer() }
                 model.presentationChanged(isPresented: true)
@@ -86,7 +88,7 @@ public struct OnThisDayArea: View {
                 .frame(maxWidth: .infinity, minHeight: 80)
         case .loading(let stacks), .ready(let stacks):
             // Across an active fold of iPhone Duo no stack sits across the fold (see OnThisDayRowLayout).
-            let row = OnThisDayRowLayout(fold: fold)
+            let row = OnThisDayRowLayout(regions: regions)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: row.spacing) {
                     ForEach(stacks) { stack in
@@ -94,8 +96,8 @@ public struct OnThisDayArea: View {
                             stack: stack, model: model, thumbnails: thumbnails, player: player,
                             onOpen: openViewer, onReveal: reveal
                         )
-                        .environment(\.onThisDayStackWidthLimit, row.stackFrameWidth)
-                        .frame(width: row.stackFrameWidth)
+                        .environment(\.onThisDayStackWidthLimit, row.stackWidthLimit)
+                        .frame(width: row.stackFrameWidth, alignment: row.stackAlignment)
                     }
                 }
                 .scrollTargetLayout()
@@ -103,10 +105,10 @@ public struct OnThisDayArea: View {
             .scrollTargetBehavior(.viewAligned)
             .contentMargins(.horizontal, row.margin, for: .scrollContent)
             .scrollIndicators(.hidden)
-            .onGeometryChange(for: CGRect?.self) {
-                $0.onThisDayActiveFold
+            .onGeometryChange(for: ReservedRegionLayout.self) {
+                $0.onThisDayDivisions
             } action: {
-                fold = $0
+                regions = $0
             }
             // A horizontal scroll view takes every height it is offered; the area keeps the height of its stacks.
             .fixedSize(horizontal: false, vertical: true)
@@ -341,13 +343,8 @@ struct OnThisDayStackView: View {
         OnThisDayMotion.cardBehindRotationDegrees * Double(depth) * (depth.isMultiple(of: 2) ? -1 : 1)
     }
 
-    /// The date in the calendar and time zone of the shown memories, like their stacks.
     private var accessibilityLabel: String {
-        var style = Date.FormatStyle.dateTime.day().month(.wide).year()
-        style.calendar = model.displayCalendar
-        style.timeZone = model.displayCalendar.timeZone
-        let day = stack.dayInterval.start.formatted(style)
-        return "\(OnThisDayText.yearsAgo(stack.yearsAgo)), \(OnThisDayText.kind(of: current)), \(day)"
+        OnThisDayText.card(current, yearsAgo: stack.yearsAgo, calendar: model.displayCalendar)
     }
 }
 
@@ -358,7 +355,9 @@ struct OnThisDayNotice: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let half = geometry.onThisDayHalfBesideFold
+            let half = geometry.onThisDayDivisions.verticalFold.map {
+                CGRect(x: 0, y: 0, width: $0.minX, height: geometry.size.height)
+            }
             Text(text)
                 .font(.footnote)
                 .padding(.horizontal, 14)
@@ -373,24 +372,18 @@ struct OnThisDayNotice: View {
 }
 
 extension GeometryProxy {
-    /// The first active vertical fold inside this view, in its own coordinates, or nil without one.
-    fileprivate var onThisDayActiveFold: CGRect? {
+    /// The active divisions inside this view, in its own coordinates: Apple's reserved region frames use the coordinates
+    /// of the view that reads them, with (0, 0) at its top-leading corner.
+    fileprivate var onThisDayDivisions: ReservedRegionLayout {
         #if os(iOS) && canImport(SwiftUI, _version: 8.0.85)
             if #available(iOS 27.1, *) {
-                let bounds = CGRect(origin: .zero, size: size)
-                let fold = reservedRegions(kind: .division)
-                    .filter { $0.isActive && $0.frame.height > $0.frame.width && bounds.intersects($0.frame) }
-                    .map(\.frame)
-                    .min { $0.minX < $1.minX }
-                if let fold, fold.minX > bounds.minX { return fold }
+                return ReservedRegionLayout(
+                    areas: reservedRegions(kind: .division).map {
+                        ReservedRegionArea(frame: $0.frame, isActive: $0.isActive, isDivision: true)
+                    }, bounds: CGRect(origin: .zero, size: size))
             }
         #endif
-        return nil
-    }
-
-    /// The leading part of this view that ends at an active vertical fold, or nil without one.
-    fileprivate var onThisDayHalfBesideFold: CGRect? {
-        onThisDayActiveFold.map { CGRect(x: 0, y: 0, width: $0.minX, height: size.height) }
+        return .none
     }
 }
 
@@ -403,22 +396,35 @@ extension EnvironmentValues {
     @Entry var onThisDayStackWidthLimit: CGFloat? = nil
 }
 
-/// How the year row lays out its stacks. Across an active fold each stack takes the half before the fold and the gap
-/// between two stacks lies on the fold, so no card, label or control sits across it ("Preparing your app for iPhone
-/// Duo": keep content out of the division region). Without a fold the row keeps its margins and spacing.
+/// How the year row lays out its stacks. Across an active vertical fold each stack takes the width of the part before
+/// the fold and the gap between two stacks lies on the fold, so no card, label or control sits across it ("Preparing
+/// your app for iPhone Duo": keep content out of the division region). The two parts can differ in width: a stack
+/// never grows wider than the narrower part, so it also fits the part after the fold. Without a fold the row keeps its
+/// margins and spacing.
 struct OnThisDayRowLayout: Equatable {
     /// The width of each stack's frame, or nil for the stack's own width.
     let stackFrameWidth: CGFloat?
+    /// The widest a stack may be.
+    let stackWidthLimit: CGFloat?
+    /// Where a narrower stack sits in its frame: at the leading edge when the part after the fold is narrower, so the
+    /// stack there ends inside the view.
+    let stackAlignment: Alignment
     let spacing: CGFloat
     let margin: CGFloat
 
-    init(fold: CGRect?) {
-        if let fold {
-            stackFrameWidth = fold.minX
+    init(regions: ReservedRegionLayout) {
+        if let fold = regions.verticalFold {
+            let leading = fold.minX - regions.bounds.minX
+            let trailing = regions.bounds.maxX - fold.maxX
+            stackFrameWidth = leading
+            stackWidthLimit = min(leading, trailing)
+            stackAlignment = trailing < leading ? .leading : .center
             spacing = fold.width
             margin = 0
         } else {
             stackFrameWidth = nil
+            stackWidthLimit = nil
+            stackAlignment = .center
             spacing = OnThisDayMotion.stackSpacing
             margin = OnThisDayMotion.rowMargin
         }

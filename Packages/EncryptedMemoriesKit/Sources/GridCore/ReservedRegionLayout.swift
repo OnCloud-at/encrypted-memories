@@ -49,6 +49,12 @@ public struct ReservedRegionLayout: Equatable, Sendable {
         divisions.first { $0.width >= $0.height && isCrossingBand($0) }
     }
 
+    /// A view-spanning vertical division: the fold of iPhone Duo partly open like a book. It splits the view into a
+    /// leading and a trailing part that can differ in width.
+    public var verticalFold: CGRect? {
+        divisions.first { $0.height > $0.width && isCrossingBand($0) && $0.minX > bounds.minX && $0.maxX < bounds.maxX }
+    }
+
     /// Whether `rect` stays clear of every active region.
     public func isClear(_ rect: CGRect) -> Bool {
         !exclusions.contains { $0.intersects(rect) }

@@ -338,7 +338,6 @@ private struct MobileMainTabView: View {
     /// The smart collections pushed in the Collections tab, so a route can open one.
     @State private var collectionsPath: [PhotoTag] = []
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var searchText = ""
     @State private var searchActivity: LibraryRuntimeActivityRegistration?
     @State private var networkMonitor = NetworkMonitor.shared
@@ -389,7 +388,7 @@ private struct MobileMainTabView: View {
                 libraryReady: !libraryModel.loadState.isLoading && !libraryModel.isRecoveringScope
                     && (sceneContext.onThisDay.model != nil || libraryModel.onThisDayAccount == nil),
                 presentationBlocked: viewerRouter.presentation != nil
-                    || sceneContext.window?.rootViewController?.presentedViewController != nil
+                    || sceneContext.presentsOverContent
                     || blockedByAppLock
             )
             if let route {
@@ -412,7 +411,7 @@ private struct MobileMainTabView: View {
             selection = .photos
             if let onThisDay = sceneContext.onThisDay.model {
                 // The library screen ends selection mode and a filter first, then shows the area.
-                OnThisDayMotion.withAreaAnimation(reduceMotion: reduceMotion) { onThisDay.open() }
+                onThisDay.open()
             }
         case .collection(let tag):
             selection = .collections

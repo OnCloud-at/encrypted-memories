@@ -30,6 +30,8 @@ public final class VideoPlaybackController {
     public private(set) var state: VideoViewerState = .idle
     /// The single AVPlayer (streaming or local file). `nil` for images / before a video is attached.
     public private(set) var player: AVPlayer?
+    /// True once the attached video played to its end, until it plays again or another video attaches.
+    public private(set) var hasPlayedToEnd = false
 
     /// Retains the streaming asset + its resource-loader delegate for as long as the player lives
     /// (AVFoundation holds the resource-loader delegate weakly).
@@ -100,6 +102,7 @@ public final class VideoPlaybackController {
 
     private func attach(_ item: AVPlayerItem, uid: PhotoUID, initial: VideoViewerState) {
         hasStartedPlayback = false
+        hasPlayedToEnd = false
         attachedPlayerCount += 1
         let player = AVPlayer(playerItem: item)
         VideoPlaybackTuning.configure(player: player, item: item, isStreaming: isStreaming)
@@ -217,6 +220,7 @@ public final class VideoPlaybackController {
             startWatchdogIfNeeded(uid: uid, identity: identity)
         case .playing:
             hasStartedPlayback = true
+            if hasPlayedToEnd { hasPlayedToEnd = false }
             cancelWatchdog()
             transition(.playing)
         case .paused:
@@ -251,6 +255,7 @@ public final class VideoPlaybackController {
     private func onEnded(uid: PhotoUID, identity: VideoPlaybackAttachmentIdentity) {
         guard isCurrent(uid: uid, identity: identity) else { return }
         cancelWatchdog()
+        hasPlayedToEnd = true
         transition(.ready)
     }
 
@@ -308,6 +313,7 @@ public final class VideoPlaybackController {
 
     /// Full teardown: stops the player, removes observers, clears state owner.
     public func teardown() {
+        hasPlayedToEnd = false
         attachmentGeneration &+= 1
         attachmentIdentity = nil
         cancelWatchdog()

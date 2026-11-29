@@ -55,6 +55,8 @@ targets:
       - Packages/EncryptedMemoriesKit/Tests/DesignSystemCoreTests/RenderedInk.swift
       - App/MacAppProtection.swift
       - macOSTests/MacAppProtectionTests.swift
+      - App/Views/WindowSheetReader.swift
+      - macOSTests/WindowSheetReaderTests.swift
     dependencies:
       - {package: EncryptedMemoriesKit, product: DesignSystemCore}
       - {package: EncryptedMemoriesKit, product: MapFeature}

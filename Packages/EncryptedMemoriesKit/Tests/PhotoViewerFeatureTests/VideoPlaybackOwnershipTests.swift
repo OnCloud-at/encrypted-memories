@@ -54,6 +54,30 @@ struct VideoPlaybackOwnershipTests {
         #expect(owner.closeCount == 0)
     }
 
+    /// The end of the video is its own signal: a native pause also returns to ready, but only the end reports that the
+    /// video played to its end. A new attachment and a teardown clear it.
+    @Test @MainActor func theEndOfTheVideoIsReportedUntilAnotherVideoAttaches() async throws {
+        let controller = VideoPlaybackController(runtimeState: LibraryRuntimeState())
+        let uid = PhotoUID(volumeID: "test", nodeID: "end")
+        let stream = heldStream(owner: HeldVideoLoader())
+        controller.playStreaming(asset: stream.asset, retaining: stream, uid: uid)
+        defer { controller.teardown() }
+        let item = try #require(controller.player?.currentItem)
+        #expect(!controller.hasPlayedToEnd)
+
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item)
+        for _ in 0..<100 where !controller.hasPlayedToEnd { await Task.yield() }
+
+        #expect(controller.hasPlayedToEnd)
+        #expect(controller.state == .ready)
+        let next = heldStream(owner: HeldVideoLoader())
+        controller.playStreaming(asset: next.asset, retaining: next, uid: uid)
+        #expect(!controller.hasPlayedToEnd)
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!controller.hasPlayedToEnd, "the end of an earlier video ended the current one")
+    }
+
     @Test @MainActor func teardownClosesItsAssetWhileAnotherPlayerStaysActive() {
         let runtime = LibraryRuntimeState()
         let initial = runtime.snapshot().activeVideoPlaybackCount

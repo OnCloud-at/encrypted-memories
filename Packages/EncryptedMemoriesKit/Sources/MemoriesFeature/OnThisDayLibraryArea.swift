@@ -58,8 +58,9 @@ public struct OnThisDayLibraryArea: View {
     public var body: some View {
         // No reader view covers the library: the frame only measures it, so touches and VoiceOver reach the library
         // and the bars everywhere outside the area.
+        let showsArea = isShown && model.content != .unavailable
         VStack(spacing: 0) {
-            if isShown, model.content != .unavailable {
+            if showsArea {
                 let available = max(0, libraryHeight - insets.top - insets.bottom)
                 capped(maxHeight: available * OnThisDayMotion.areaMaxHeightFraction)
                     .padding(.top, OnThisDayMotion.areaTopPadding)
@@ -67,6 +68,9 @@ public struct OnThisDayLibraryArea: View {
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
+        // Every way the area opens or closes moves it with the rows below: the calendar control, a link, selection
+        // mode, a filter, the overview and Show in Library. The grid moves its rows over the same time and curve.
+        .animation(OnThisDayMotion.areaAnimation(reduceMotion: reduceMotion), value: showsArea)
         .onGeometryChange(for: CGFloat.self) {
             $0.size.height
         } action: {

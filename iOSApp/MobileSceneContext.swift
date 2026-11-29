@@ -36,6 +36,14 @@ final class MobileSceneContext {
         onWindowChange?(window)
     }
 
+    /// A sheet, an alert, a dialog, a full-screen cover or system UI covers this window's content. SwiftUI presents each
+    /// of them as a view controller over the root (`UIViewController.presentedViewController`: "The view controller that
+    /// is presented by this view controller, or one of its ancestors in the view controller hierarchy."). UIKit posts no
+    /// notification for a presentation, so a caller that follows it reads it again.
+    var presentsOverContent: Bool {
+        window?.rootViewController?.presentedViewController != nil
+    }
+
     /// The view controller that presents UIKit-hosted system UI (for example the limited-library picker)
     /// inside this scene, above any sheet the scene already shows.
     var topmostPresenter: UIViewController? {

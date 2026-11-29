@@ -110,71 +110,13 @@ public struct OnThisDayAccount {
         self.makeSeenStore = makeSeenStore
     }
 
-    /// The signed-in account with its seen record sealed in the account's library directory.
-    public static func sealed(
-        uid: String, keyPassword: String,
-        accountDirectory: URL? = nil
-    ) -> OnThisDayAccount {
-        let directory = accountDirectory ?? LibraryDatabaseLocation.accountDirectory(uid: uid)
+    /// The signed-in account with its seen record sealed in the account's library directory below
+    /// `libraryBaseDirectory`, the base directory of the backend policy that also holds the account's library.
+    public static func sealed(uid: String, keyPassword: String, libraryBaseDirectory: URL) -> OnThisDayAccount {
+        let directory = LibraryDatabaseLocation.accountDirectory(uid: uid, in: libraryBaseDirectory)
         return OnThisDayAccount(id: uid) {
             OnThisDaySealedSeenStore(accountDirectory: directory, accountID: uid, keyPassword: keyPassword)
         }
-    }
-}
-
-/// What an account saw of one day. One record per account; a new day replaces the old one.
-public struct OnThisDaySeenRecord: Codable, Equatable, Sendable {
-    public var dayID: String
-    public var seenUIDs: Set<PhotoUID>
-    /// The day on which the calendar control drew attention once.
-    public var attentionDayID: String?
-
-    public init(dayID: String, seenUIDs: Set<PhotoUID> = [], attentionDayID: String? = nil) {
-        self.dayID = dayID
-        self.seenUIDs = seenUIDs
-        self.attentionDayID = attentionDayID
-    }
-}
-
-/// Keeps the seen record of one account.
-public protocol OnThisDaySeenStoring: AnyObject {
-    func record(forAccount accountID: String) -> OnThisDaySeenRecord?
-    /// Returns false when nothing was saved, for example after the account directory was purged.
-    @discardableResult
-    func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) -> Bool
-}
-
-extension Notification.Name {
-    /// A seen record changed; the object is the account identifier. Every window's model of that account follows.
-    public static let onThisDaySeenRecordChanged = Notification.Name("OnThisDaySeenRecordChanged")
-}
-
-/// The seen record sealed in the account directory: it holds photo identities, so it is encrypted with a key of the
-/// account and never kept in the app's preferences. Sign-out, account removal and the deletion of local data remove it
-/// with the account directory; a save after that purge writes nothing.
-public final class OnThisDaySealedSeenStore: OnThisDaySeenStoring {
-    public static let fileName = "on-this-day-seen.sealed"
-    private let accountID: String
-    private let file: AccountSealedFile
-
-    public init(accountDirectory: URL, accountID: String, keyPassword: String) {
-        self.accountID = accountID
-        file = AccountSealedFile(
-            directory: accountDirectory, name: Self.fileName, accountUID: accountID, keyPassword: keyPassword)
-    }
-
-    public func record(forAccount accountID: String) -> OnThisDaySeenRecord? {
-        guard accountID == self.accountID, let data = file.read() else { return nil }
-        return try? JSONDecoder().decode(OnThisDaySeenRecord.self, from: data)
-    }
-
-    @discardableResult
-    public func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) -> Bool {
-        guard accountID == self.accountID, let data = try? JSONEncoder().encode(record), file.write(data) else {
-            return false
-        }
-        NotificationCenter.default.post(name: .onThisDaySeenRecordChanged, object: accountID)
-        return true
     }
 }
 
@@ -214,10 +156,12 @@ public final class OnThisDayModel {
     /// True while a host shows the area. Only then do the shown memories count as seen.
     @ObservationIgnored private var isPresented = false
     @ObservationIgnored private var referenceChangeIsPending = false
-    /// The seen record this model last kept; it stands in for the stored one when a save failed.
+    /// The seen record this model last kept; it stands in for the stored one when a save failed or the stored one
+    /// could not be read.
     @ObservationIgnored private var heldRecord: OnThisDaySeenRecord?
-    /// The stored seen record once read; nil until the next read.
-    @ObservationIgnored private var cachedStoredRecord: OnThisDaySeenRecord??
+    /// The stored seen record once read completely, found or absent; nil until the next read. A failed read is never
+    /// kept, so the next use reads again.
+    @ObservationIgnored private var cachedStoredRecord: StoreLookup<OnThisDaySeenRecord>?
     /// The shown card of each stack, by stack identity.
     private var shownUIDs: [String: PhotoUID] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -235,6 +179,7 @@ public final class OnThisDayModel {
         self.calendar = calendar
         if observesSystemChanges { observeSystemChanges() }
         observeSeenRecord()
+        observeInlinePlayback()
     }
 
     isolated deinit {
@@ -419,7 +364,8 @@ public final class OnThisDayModel {
         select(index: position.index - 1, in: stackID)
     }
 
-    /// Plays a video inside its card. Only the shown card of an open area can play, and only one video at a time.
+    /// Plays a video inside its card. Only the shown card of an open area can play, and only one video in the whole
+    /// app at a time: a card video that starts in one window stops the card video of every other window.
     @discardableResult
     public func play(_ uid: PhotoUID) -> Bool {
         guard isExpanded, !isLibraryCovered,
@@ -427,11 +373,18 @@ public final class OnThisDayModel {
             stack.items[shownIndex(in: stack)].isVideo
         else { return false }
         playingUID = uid
+        NotificationCenter.default.post(name: Self.inlinePlaybackStarted, object: self)
         return true
     }
 
     public func stopPlayback() {
         playingUID = nil
+    }
+
+    /// The video of a card played to its end or gave up: its card shows the photo and Play again. A late report for a
+    /// video that no longer plays changes nothing.
+    public func playbackFinished(_ uid: PhotoUID) {
+        if playingUID == uid { playingUID = nil }
     }
 
     /// True once per day while unseen matches exist. The host animates the calendar control when it returns true.
@@ -463,6 +416,8 @@ public final class OnThisDayModel {
         let shownDay = Self.dayID(for: reference, calendar: calendar)
         if dayID != shownDay { dayID = shownDay }
         let stacks = OnThisDayQuery.stacks(in: library.snapshot, referenceDate: reference, calendar: calendar)
+        // Each sync step of the library recomputes. An equal value notifies no observer (the Observable macro compares
+        // Equatable values), so an unchanged result leaves the control and the area alone.
         content = library.authority == .authoritative ? .ready(stacks) : .loading(stacks)
         keepShownCards(in: stacks)
         if let playingUID, !stacks.contains(where: { shownUID(in: $0) == playingUID }) {
@@ -530,19 +485,28 @@ public final class OnThisDayModel {
 
     /// Keeps `record` for this model and saves it for the account. A failed save keeps the record in memory, so the
     /// marker and the once-per-day bounce stay settled. A model that still shows a day that has ended never saves: it
-    /// would replace the record that another window keeps for today.
+    /// would replace the record that another window keeps for today. A stored record that could not be read is never
+    /// written over: this model keeps its record in memory and reads again at the next use.
     private func keep(_ record: OnThisDaySeenRecord) {
         heldRecord = record
         guard !dayHasChanged else { return }
-        if seenStore.save(record, forAccount: accountID) { cachedStoredRecord = .some(record) }
+        if case .unknown = storedLookup { return }
+        if seenStore.save(record, forAccount: accountID) { cachedStoredRecord = .found(record) }
     }
 
-    /// The stored record, read once and again after another window saved its record.
+    /// The stored record; nil when none is stored or the read failed.
     private var storedRecord: OnThisDaySeenRecord? {
+        if case .found(let record) = storedLookup { return record }
+        return nil
+    }
+
+    /// The stored record, read once and again after another window saved its record or after a failed read.
+    private var storedLookup: StoreLookup<OnThisDaySeenRecord> {
         if let cachedStoredRecord { return cachedStoredRecord }
-        let record = seenStore.record(forAccount: accountID)
-        cachedStoredRecord = .some(record)
-        return record
+        let lookup = seenStore.record(forAccount: accountID)
+        if case .unknown = lookup { return lookup }
+        cachedStoredRecord = lookup
+        return lookup
     }
 
     private func stack(_ id: String) -> OnThisDayStack? {
@@ -580,6 +544,23 @@ public final class OnThisDayModel {
                 guard let self, accountID == self.accountID else { return }
                 self.cachedStoredRecord = nil
                 self.refreshUnseenMarker()
+            }
+        }
+        observers.append(token)
+    }
+
+    /// A card video started in another window.
+    private static let inlinePlaybackStarted = Notification.Name("OnThisDayInlinePlaybackStarted")
+
+    /// Every model posts and observes on the main actor, so the other window's video stops before `play` returns.
+    private func observeInlinePlayback() {
+        let token = NotificationCenter.default.addObserver(
+            forName: Self.inlinePlaybackStarted, object: nil, queue: nil
+        ) { [weak self] note in
+            let starter = (note.object as AnyObject?).map(ObjectIdentifier.init)
+            MainActor.assumeIsolated {
+                guard let self, starter != ObjectIdentifier(self) else { return }
+                self.playingUID = nil
             }
         }
         observers.append(token)

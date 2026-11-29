@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import GridCore
 import PhotosCore
+import SwiftUI
 import Testing
 
 @testable import MemoriesFeature
@@ -13,7 +14,7 @@ import Testing
 
         player.follow(uid("video"), streamer: nil)
 
-        #expect(player.hasFailed)
+        #expect(player.finishedUID == uid("video"))
         #expect(player.uid == uid("video"))
     }
 
@@ -26,7 +27,7 @@ import Testing
 
         player.follow(uid("video"), streamer: streamer)
 
-        #expect(!player.hasFailed)
+        #expect(player.finishedUID == nil)
         #expect(player.playback.state == .resolving)
         for _ in 0..<100 where await streamer.requests.isEmpty { await Task.yield() }
         #expect(await streamer.requests == [uid("video")])
@@ -41,9 +42,9 @@ import Testing
 
         player.follow(uid("video"), streamer: failing)
         player.follow(uid("video"), streamer: failing)
-        for _ in 0..<200 where !player.hasFailed { await Task.yield() }
+        for _ in 0..<200 where player.finishedUID == nil { await Task.yield() }
 
-        #expect(player.hasFailed)
+        #expect(player.finishedUID == uid("video"))
         #expect(await failing.requests == 1)
     }
 }
@@ -151,18 +152,41 @@ private actor FailingStreamer: VideoStreamProvider {
 
 @Suite struct OnThisDayRowLayoutTests {
     @Test func withoutAFoldTheRowKeepsItsMarginsAndSpacing() {
-        let row = OnThisDayRowLayout(fold: nil)
+        let row = OnThisDayRowLayout(regions: .none)
         #expect(row.stackFrameWidth == nil)
+        #expect(row.stackWidthLimit == nil)
         #expect(row.spacing == OnThisDayMotion.stackSpacing)
         #expect(row.margin == OnThisDayMotion.rowMargin)
     }
 
-    /// Each stack takes the half before the fold and the gap between two stacks is the fold itself.
+    /// Each stack takes the part before the fold and the gap between two stacks is the fold itself.
     @Test func acrossAFoldEachStackTakesOneHalf() {
-        let row = OnThisDayRowLayout(fold: CGRect(x: 410, y: 0, width: 24, height: 300))
+        let row = OnThisDayRowLayout(regions: book(width: 844, fold: CGRect(x: 410, y: 0, width: 24, height: 300)))
         #expect(row.stackFrameWidth == 410)
+        #expect(row.stackWidthLimit == 410)
+        #expect(row.stackAlignment == .center)
         #expect(row.spacing == 24)
         #expect(row.margin == 0)
+    }
+
+    /// The parts beside the fold can differ in width. A stack fits the narrower part and starts at the leading edge
+    /// of its frame, so the stack after the fold ends inside the row; the gap stays on the fold.
+    @Test func unequalPartsKeepEveryStackInsideItsPart() {
+        let fold = CGRect(x: 430, y: 0, width: 24, height: 300)
+        let narrowAfter = OnThisDayRowLayout(regions: book(width: 844, fold: fold))
+        #expect(narrowAfter.stackFrameWidth == 430)
+        #expect(narrowAfter.stackWidthLimit == 390)
+        #expect(narrowAfter.stackAlignment == .leading)
+        #expect(narrowAfter.spacing == 24)
+        // The second stack's frame starts after the fold; its content of at most 390 points ends at the row's edge.
+        let secondStart = 430 + narrowAfter.spacing
+        #expect(secondStart == fold.maxX)
+        #expect(secondStart + (narrowAfter.stackWidthLimit ?? 0) <= 844)
+
+        let wideAfter = OnThisDayRowLayout(regions: book(width: 900, fold: fold))
+        #expect(wideAfter.stackFrameWidth == 430)
+        #expect(wideAfter.stackWidthLimit == 430)
+        #expect(wideAfter.stackAlignment == .center)
     }
 
     /// At the largest text sizes the texts need more room than one half: the stack stays inside its half and the
@@ -173,5 +197,31 @@ private actor FailingStreamer: VideoStreamProvider {
         let cards: CGFloat = 148 + 2 * 7 * 2
         #expect(OnThisDayRowLayout.stackWidth(side: 148, textWidth: 120, limit: 410) == cards)
         #expect(OnThisDayRowLayout.stackWidth(side: 148, textWidth: 520, limit: nil) == 520)
+    }
+}
+
+private func book(width: CGFloat, fold: CGRect) -> ReservedRegionLayout {
+    ReservedRegionLayout(
+        areas: [ReservedRegionArea(frame: fold, isActive: true, isDivision: true)],
+        bounds: CGRect(x: 0, y: 0, width: width, height: 300))
+}
+
+@Suite struct OnThisDayCardTextTests {
+    /// On February 28 of a common year the stack of a leap year also holds its February 29: VoiceOver names the
+    /// photo's own day, not the first day of the stack.
+    @Test func aLeapDayPhotoNamesItsOwnDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Vienna"))
+        let leapDay = try #require(calendar.date(from: DateComponents(year: 2024, month: 2, day: 29, hour: 12)))
+        let stackStart = try #require(calendar.date(from: DateComponents(year: 2024, month: 2, day: 28)))
+        let item = PhotoItem(uid: uid("leap"), captureTime: leapDay, mediaType: "image/jpeg")
+        var style = Date.FormatStyle.dateTime.day().month(.wide).year()
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+
+        let text = OnThisDayText.card(item, yearsAgo: 2, calendar: calendar)
+
+        #expect(text.hasSuffix(leapDay.formatted(style)))
+        #expect(!text.contains(stackStart.formatted(style)))
     }
 }

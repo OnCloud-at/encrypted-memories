@@ -307,7 +307,11 @@ let package = Package(
             ],
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
-            name: "MemoriesFeatureTests", dependencies: ["GridCore", "MemoriesFeature", "PhotosCore"],
+            name: "MemoriesFeatureTests",
+            dependencies: [
+                "DesignSystemCore", "GridCore", "MediaByteCache", "MediaFeedCore", "MemoriesFeature", "PhotosCore",
+                "TimelineCore",
+            ],
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
             name: "AlbumsFeatureTests", dependencies: ["AlbumCore", "AlbumsFeature", "PhotosCore"],

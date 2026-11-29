@@ -101,6 +101,8 @@ struct MobileTimelineScreen: View {
     @State private var onThisDayPlacement = OnThisDayLibraryPlacement()
     /// The grid's context menu or its share sheet covers the screen.
     @State private var gridShowsSystemPresentation = false
+    /// A sheet, an alert, a dialog or a cover of this window covers the library, as last read from UIKit.
+    @State private var windowPresentsOverLibrary = false
 
     init(
         surface: MobileTimelineSurface = .library,
@@ -193,6 +195,7 @@ struct MobileTimelineScreen: View {
                 .onChange(of: sceneContext.onThisDay.model?.isExpanded == true) { _, isExpanded in
                     if isExpanded, surface == .library { endOnThisDayBlockers() }
                 }
+                .task(id: sceneContext.onThisDay.model?.playingUID) { await followWindowPresentations() }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         sceneContext.onThisDay.model?.sceneDidBecomeActive()
@@ -683,10 +686,23 @@ struct MobileTimelineScreen: View {
             hasFilterOrSearch: refinement.isActive)
     }
 
-    /// The viewer from any path, Settings or a sheet of this screen covers the library.
+    /// Anything that this window presents over the library covers it: every sheet, alert, dialog and cover, read from
+    /// UIKit like the route gate does, and the grid's context menu and share sheet. The viewer counts from the moment
+    /// it is asked for, so the card video stops before the viewer starts its own player.
     private var libraryIsCoveredByPresentation: Bool {
-        viewerRouter.presentation != nil || sceneContext.settingsPresented || showEmptyLibraryBackupSettings
-            || contextMenu.albumItems != nil || contextMenu.trashItems != nil || gridShowsSystemPresentation
+        viewerRouter.presentation != nil || gridShowsSystemPresentation || windowPresentsOverLibrary
+    }
+
+    /// UIKit posts no notification for a presentation. While a card video plays, and until a presentation that
+    /// stopped it ends, the screen reads the window's presentations again every 100 ms.
+    private func followWindowPresentations() async {
+        guard surface == .library else { return }
+        while !Task.isCancelled {
+            let presents = sceneContext.presentsOverContent
+            if windowPresentsOverLibrary != presents { windowPresentsOverLibrary = presents }
+            guard presents || sceneContext.onThisDay.model?.playingUID != nil else { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     private var showsOnThisDayArea: Bool {
@@ -721,7 +737,7 @@ struct MobileTimelineScreen: View {
     private func toggleOnThisDay() {
         guard let onThisDay = sceneContext.onThisDay.model else { return }
         onThisDayPlacement.highlight.clear()
-        OnThisDayMotion.withAreaAnimation(reduceMotion: reduceMotion) { onThisDay.toggle() }
+        onThisDay.toggle()
     }
 
     /// Opens the existing viewer on a memory; it pages through the photos of that year.

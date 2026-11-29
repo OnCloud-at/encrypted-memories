@@ -1,6 +1,7 @@
 import Foundation
 import MediaByteCache
 import MediaFeedCore
+import Observation
 import PhotosCore
 import Testing
 
@@ -219,6 +220,66 @@ import Testing
         #expect(world.model.playingUID == nil)
     }
 
+    /// A video that plays to its end returns its card to the photo with Play; a late report of an earlier video
+    /// leaves the video that plays now alone.
+    @Test func aVideoThatEndsReturnsItsCardToPlay() {
+        let world = World()
+        let first = PhotoItem(
+            uid: world.uid("first"), captureTime: world.date(2025, 11, 28, hour: 8), mediaType: "video/mp4")
+        let second = PhotoItem(
+            uid: world.uid("second"), captureTime: world.date(2024, 11, 28, hour: 8), mediaType: "video/mp4")
+        world.model.update(library: world.library([second, first], authority: .authoritative))
+        world.model.openOnScreen()
+        #expect(world.model.play(first.uid))
+
+        world.model.playbackFinished(first.uid)
+        #expect(world.model.playingUID == nil)
+
+        #expect(world.model.play(second.uid))
+        world.model.playbackFinished(first.uid)
+        #expect(world.model.playingUID == second.uid)
+        #expect(world.model.play(first.uid))
+        #expect(world.model.playingUID == first.uid)
+    }
+
+    /// Two windows never play two card videos at once: a card video that starts in one window stops the other.
+    @Test func aCardVideoThatStartsInOneWindowStopsTheOtherWindow() {
+        let world = World()
+        let video = PhotoItem(
+            uid: world.uid("video"), captureTime: world.date(2025, 11, 28, hour: 8), mediaType: "video/mp4")
+        let other = world.makeModel(account: "account")
+        for model in [world.model, other] {
+            model.update(library: world.library([video], authority: .authoritative))
+            model.openOnScreen()
+        }
+        #expect(world.model.play(video.uid))
+
+        #expect(other.play(video.uid))
+
+        #expect(world.model.playingUID == nil)
+        #expect(other.playingUID == video.uid)
+    }
+
+    /// Each sync step of the library feeds the model again. An unchanged result changes no observed value, so the
+    /// calendar control and the area do not draw again. The Observable macro compares Equatable values itself.
+    @Test func anUnchangedLibraryChangesNoObservedValue() {
+        let world = World()
+        let items = [world.item("a", 2025), world.item("b", 2024)]
+        world.model.update(library: world.library(items, authority: .authoritative))
+        #expect(world.model.hasUnseenMemories)
+        let changes = ChangeCounter()
+        withObservationTracking {
+            _ = world.model.content
+            _ = world.model.hasUnseenMemories
+        } onChange: {
+            changes.count += 1
+        }
+
+        world.model.update(library: world.library(items, authority: .authoritative))
+
+        #expect(changes.count == 0)
+    }
+
     // MARK: Show in Library
 
     @Test func revealClosesTheAreaForAPhotoThatIsStillInTheLibrary() {
@@ -352,7 +413,8 @@ import Testing
             timeline.installIsolatedWholeLibraryForTesting([
                 TimelineSection(id: "s", date: memories[0].captureTime, title: "", items: memories)
             ])
-            let account = OnThisDayAccount.sealed(uid: "a", keyPassword: "key", accountDirectory: directory)
+            LibraryDatabaseLocation.prepareAccountDirectory(uid: "a", in: directory)
+            let account = OnThisDayAccount.sealed(uid: "a", keyPassword: "key", libraryBaseDirectory: directory)
             let make: (OnThisDayAccount) -> OnThisDayModel = {
                 world.makeModel(account: $0.id, seenStore: $0.makeSeenStore())
             }
@@ -444,6 +506,37 @@ import Testing
         world.model.update(library: world.library([world.item("a", 2025)], authority: .authoritative))
         #expect(!world.model.hasUnseenMemories)
         #expect(!world.model.consumeAttentionBounce())
+    }
+
+    /// A stored record that cannot be read is never taken for no record: nothing is written over it, the marker and
+    /// the bounce settle in memory, and the next use reads again and keeps what the file held.
+    @Test func aFailedReadNeverWritesOverTheStoredRecord() {
+        let store = InMemorySeenStore()
+        let world = World(store: store)
+        let a = world.item("a", 2025)
+        let b = world.item("b", 2024)
+        let dayID = OnThisDayModel.dayID(for: world.clock.now, calendar: world.calendar)
+        let stored = OnThisDaySeenRecord(dayID: dayID, seenUIDs: [a.uid])
+        store.records["account"] = stored
+        store.failsToRead = true
+        world.model.update(library: world.library([a, b], authority: .authoritative))
+
+        #expect(world.model.consumeAttentionBounce())
+        world.model.openOnScreen()
+
+        #expect(store.saves == 0)
+        #expect(store.records["account"] == stored)
+        #expect(!world.model.hasUnseenMemories)
+        #expect(!world.model.consumeAttentionBounce())
+
+        store.failsToRead = false
+        world.model.close()
+        world.model.openOnScreen()
+        world.model.update(
+            library: world.library([a, b, world.item("c", 2023)], authority: .authoritative))
+        #expect(store.saves == 1)
+        #expect(store.records["account"]?.seenUIDs == [a.uid, b.uid, world.uid("c")])
+        #expect(store.records["account"]?.attentionDayID == dayID)
     }
 
     /// A window that keeps its area open across midnight still shows yesterday. It never saves that day over the
@@ -772,6 +865,10 @@ private final class World {
     }
 }
 
+private final class ChangeCounter: @unchecked Sendable {
+    var count = 0
+}
+
 private struct EmptyRepository: PhotosRepository {
     func loadTimeline() async throws -> [TimelineSection] { [] }
 }
@@ -785,12 +882,19 @@ extension OnThisDayModel {
 }
 
 private final class InMemorySeenStore: OnThisDaySeenStoring {
-    private var records: [String: OnThisDaySeenRecord] = [:]
-    func record(forAccount accountID: String) -> OnThisDaySeenRecord? { records[accountID] }
+    var records: [String: OnThisDaySeenRecord] = [:]
     var failsToSave = false
+    /// The read fails, for example on a file that iOS keeps locked before the first unlock.
+    var failsToRead = false
+    private(set) var saves = 0
+    func record(forAccount accountID: String) -> StoreLookup<OnThisDaySeenRecord> {
+        guard !failsToRead else { return .unknown }
+        return records[accountID].map { .found($0) } ?? .absent
+    }
     func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) -> Bool {
         guard !failsToSave else { return false }
         records[accountID] = record
+        saves += 1
         return true
     }
 }

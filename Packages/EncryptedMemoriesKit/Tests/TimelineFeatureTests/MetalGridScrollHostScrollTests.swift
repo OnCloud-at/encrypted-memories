@@ -213,6 +213,26 @@ struct MetalGridScrollHostScrollTests {
         fixture.expectClip(at: min(max(0, rect.midY - clipHeight / 2), fixture.maxScrollY), "jump while closing")
     }
 
+    /// A grid at the newest edge returns to the newest edge when the area closes. A jump while the area is open ends
+    /// that: the grid then keeps the place the person went to.
+    @Test func closingTheAreaRestoresTheNewestEdgeUnlessThePersonMoved() throws {
+        let fixture = try Fixture()
+        let host = fixture.host
+        host.scrollToBottom()
+        fixture.expectClip(at: fixture.maxScrollY, "newest edge")
+
+        host.setTopAccessoryHeight(120, animationDuration: 0)
+        host.setTopAccessoryHeight(0, animationDuration: 0)
+        fixture.expectClip(at: fixture.maxScrollY, "the newest edge after closing")
+
+        host.setTopAccessoryHeight(120, animationDuration: 0)
+        host.scrollToItem(Fixture.uid(900))
+        let moved = fixture.clipView.bounds.origin.y
+        host.setTopAccessoryHeight(0, animationDuration: 0)
+        #expect(fixture.clipView.bounds.origin.y < fixture.maxScrollY - 1, "the grid went back to the newest edge")
+        #expect(abs(fixture.clipView.bounds.origin.y - moved) < 120.5)
+    }
+
     // MARK: - Fixture
 
     @MainActor

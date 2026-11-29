@@ -25,6 +25,8 @@ import os
         nonisolated static let videoNodeID = "zeta-video"
         /// With this launch argument every fixture video streams a short grey clip, so a UI test can play it.
         nonisolated static let playableVideoArgument = "-EncryptedMemoriesPlayableVideoFixture"
+        /// Together with `playableVideoArgument`: the clip lasts 3 seconds, so a UI test sees a video end.
+        nonisolated static let shortPlayableVideoArgument = "-EncryptedMemoriesShortPlayableVideoFixture"
         /// With this launch argument the library also holds photos of today's month and day in earlier years.
         nonisolated static let onThisDayArgument = "-EncryptedMemoriesOnThisDayFixture"
         /// The On This Day memories: three photos and one video one year ago, one photo three years ago.
@@ -1030,13 +1032,15 @@ import os
 
         func url() async throws -> URL {
             if let written { return written }
-            let url = try await Self.make()
+            let short = ProcessInfo.processInfo.arguments.contains(MobileSignedInFixture.shortPlayableVideoArgument)
+            let url = try await Self.make(seconds: short ? 3 : 60)
             written = url
             return url
         }
 
-        /// A 60-second grey 160 x 160 H.264 clip in the temporary directory. The caller removes it when done.
-        static func make() async throws -> URL {
+        /// A grey 160 x 160 H.264 clip of `seconds` seconds in the temporary directory. The caller removes it when
+        /// done.
+        static func make(seconds: Int = 60) async throws -> URL {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
             let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
             defer { if writer.status == .writing { writer.cancelWriting() } }
@@ -1062,7 +1066,7 @@ import os
                 memset(address, 128, CVPixelBufferGetDataSize(frame))
             }
             CVPixelBufferUnlockBaseAddress(frame, [])
-            for index in 0..<60 {
+            for index in 0..<seconds {
                 let deadline = ContinuousClock.now.advanced(by: .seconds(5))
                 while !input.isReadyForMoreMediaData, writer.status == .writing, ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(10))

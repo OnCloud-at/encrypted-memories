@@ -18,10 +18,9 @@ public enum OnThisDayMotion {
     /// How long "No longer in your library" stays.
     public static let noticeDuration: Duration = .seconds(3)
 
-    /// Runs `change` with the area's opening and closing animation, or without one under Reduce Motion.
-    @MainActor
-    public static func withAreaAnimation(reduceMotion: Bool, _ change: () -> Void) {
-        withAnimation(reduceMotion ? nil : areaAnimation, change)
+    /// The animation of every opening and closing of the area, or none under Reduce Motion.
+    public static func areaAnimation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : areaAnimation
     }
     /// Space between the area and the first row of the library.
     public static let areaBottomPadding: CGFloat = 12
