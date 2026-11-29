@@ -64,14 +64,20 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
         XCTAssertEqual(card.waitUntilGone(timeout: 10), .completed, "the area did not close")
     }
 
-    /// While the capped area scrolls, a vertical drag on a card scrolls the area and keeps the card; the pager still
-    /// changes it.
-    func testAVerticalDragOnACardScrollsTheCappedArea() {
+    /// A vertical drag on a card follows the area's cap. While the capped area scrolls, the drag scrolls the area and
+    /// keeps the card; the pager still changes it. While the area shows all of its content, a vertical flick changes
+    /// the card, as at every text size. The test reads which case the layout shows and checks that half of the rule:
+    /// iPhone 17 shows the capped area, the outer display of iPhone Duo shows all of it.
+    func testAVerticalDragOnACardFollowsTheCapOfTheArea() {
         XCUIDevice.shared.orientation = .landscapeLeft
         openOnThisDayArea(in: app)
         let card = app.onThisDayCard(yearsAgo: 1)
         let show = app.buttons["onThisDay.reveal.1"].firstMatch
         XCTAssertTrue(show.waitForExistence(timeout: 10))
+        let scrolls = app.descendants(matching: .any)["onThisDay.area.scrolls"]
+        let fits = app.descendants(matching: .any)["onThisDay.area"]
+        XCTAssertTrue(waitUntil { scrolls.exists || fits.exists }, "the area shows neither of its states")
+        let capped = scrolls.exists
         let before = show.frame.minY
 
         let middle = card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
@@ -80,7 +86,11 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
             thenHoldForDuration: 0.2)
         RunLoop.current.run(until: Date().addingTimeInterval(1))
 
-        XCTAssertEqual(card.value as? String, "1 of 4", "the drag changed the card instead of scrolling the area")
-        XCTAssertLessThan(show.frame.minY, before - 20, "the drag did not scroll the area")
+        if capped {
+            XCTAssertEqual(card.value as? String, "1 of 4", "the drag changed the card instead of scrolling the area")
+            XCTAssertLessThan(show.frame.minY, before - 20, "the drag did not scroll the area")
+        } else {
+            XCTAssertEqual(card.value as? String, "2 of 4", "a vertical flick on the card of the uncapped area kept it")
+        }
     }
 }

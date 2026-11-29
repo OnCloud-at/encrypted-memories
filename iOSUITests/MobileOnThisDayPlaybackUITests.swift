@@ -111,7 +111,10 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
     func testLeavingTheAppStopsTheCardVideo() {
         let card = playCardVideo(in: app)
 
-        XCUIDevice.shared.press(.home)
+        // Another app comes to the front. The Home button does not leave the app on every simulator, iPhone Duo among
+        // them, so the test opens Settings and waits until the app runs in the background.
+        XCUIApplication(bundleIdentifier: "com.apple.Preferences").activate()
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10), "the app did not go to the background")
         app.activate()
 
         XCTAssertTrue(card.waitForExistence(timeout: 10), "the area must stay open after the return")

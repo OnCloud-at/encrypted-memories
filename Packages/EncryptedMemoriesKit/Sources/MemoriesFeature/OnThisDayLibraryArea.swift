@@ -119,6 +119,8 @@ public struct OnThisDayLibraryArea: View {
         .scrollBounceBehavior(.basedOnSize)
         .scrollIndicators(contentHeight > maxHeight ? .automatic : .hidden)
         .frame(height: min(contentHeight, maxHeight))
+        // A test-only handle on whether the area is capped and scrolls; VoiceOver does not read identifiers.
+        .accessibilityIdentifier(contentHeight > maxHeight ? "onThisDay.area.scrolls" : "onThisDay.area")
     }
 
     private var area: some View {

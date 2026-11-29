@@ -181,7 +181,8 @@ final class MobileOnThisDayUITests: XCTestCase {
     }
 }
 
-/// At a large text size the stacks are wide, so the next year peeks in at the edge of the row. A drag on that thin strip
+/// At a large text size the stacks are wide, so the next year peeks in at the edge of the row, on iPhone 17 and on
+/// the wider outer display of iPhone Duo alike. A drag on that thin strip
 /// scrolls the years; a drag on a fully visible card changes its photo.
 final class MobileOnThisDayPeekUITests: XCTestCase {
     private var app: XCUIApplication!
@@ -193,7 +194,7 @@ final class MobileOnThisDayPeekUITests: XCTestCase {
             "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesOnThisDayFixture",
             "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             "-EncryptedMemoriesOnThisDayManyYearsFixture",
-            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL",
         ]
         app.launch()
         XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
@@ -205,12 +206,17 @@ final class MobileOnThisDayPeekUITests: XCTestCase {
         openOnThisDayArea(in: app)
         let first = app.onThisDayCard(yearsAgo: 1)
         let window = app.windows.firstMatch.frame
-        // The card of a later year that shows less than 60 % of its width at the trailing edge, the share below which a
-        // card belongs to the text zone (OnThisDaySwipe.minimumVisibleShare).
+        // The part of the row that nothing covers ends where the library's grid ends: on the outer display of iPhone Duo
+        // a column of bar buttons covers the trailing edge, and the app counts a card only beside it.
+        let photos = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
+        let uncoveredMaxX = min(window.maxX, photos.allElementsBoundByIndex.map(\.frame.maxX).max() ?? window.maxX)
+        // The card of a later year that shows less than 60 % of its width beside that edge, the share below which a
+        // card belongs to the text zone (OnThisDaySwipe.minimumVisibleShare). Measured at this text size: 0.36 on iPhone 17,
+        // 0.22 on iPhone Duo.
         let cards = app.descendants(matching: .any).matching(identifier: "onThisDay.card").allElementsBoundByIndex
         let peeking = cards.first { card in
             let frame = card.frame
-            let shown = max(0, min(window.maxX, frame.maxX) - max(window.minX, frame.minX)) / frame.width
+            let shown = max(0, min(uncoveredMaxX, frame.maxX) - max(window.minX, frame.minX)) / frame.width
             return frame.minX > window.minX && shown > 0.05 && shown < 0.6
         }
         guard let peeking else {
@@ -222,7 +228,7 @@ final class MobileOnThisDayPeekUITests: XCTestCase {
         XCTAssertTrue(waitUntil { first.value as? String == "2 of 4" }, "a drag on a visible card kept its photo")
 
         let strip = app.coordinate(withNormalizedOffset: .zero).withOffset(
-            CGVector(dx: (max(card.minX, window.minX) + window.maxX) / 2, dy: card.midY))
+            CGVector(dx: (max(card.minX, window.minX) + uncoveredMaxX) / 2, dy: card.midY))
         strip.press(
             forDuration: 0.02, thenDragTo: strip.withOffset(CGVector(dx: -window.width * 0.5, dy: 4)),
             withVelocity: .default, thenHoldForDuration: 0)
