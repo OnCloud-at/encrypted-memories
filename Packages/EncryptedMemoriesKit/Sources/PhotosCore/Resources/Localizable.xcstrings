@@ -7766,6 +7766,14 @@
           }
         }
       }
+    },
+    "onthisday.control_of_year %@ %@": {
+      "comment": "VoiceOver name of a control of one On This Day stack: the control's name, then the stack's year, for example Play, 1 year ago.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%1$@, %2$@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%1$@, %2$@" } }
+      }
     }
   },
   "version": "1.0"

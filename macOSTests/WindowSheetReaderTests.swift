@@ -80,6 +80,17 @@ final class WindowMenuReaderTests: XCTestCase {
         XCTAssertEqual(reports.values.last, false, "the end of the context menu was not reported")
     }
 
+    func testAMenuWhileAnotherWindowIsKeyIsNotReported() async throws {
+        let (window, reports) = try showKeyWindow()
+        defer { window.close() }
+        (window.contentView as? WindowSheetReader.ReaderView)?.isKeyWindow = { _ in false }
+
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu(title: "Context"))
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertEqual(reports.values, [], "a menu of another window covered this one")
+    }
+
     func testAMenuOfTheMenuBarIsNotReported() async throws {
         let mainMenu = NSMenu(title: "Main")
         let file = NSMenu(title: "File")
@@ -104,9 +115,9 @@ final class WindowMenuReaderTests: XCTestCase {
         let reports = Reports()
         let reader = WindowSheetReader.ReaderView()
         reader.onMenuChange = { reports.values.append($0) }
+        // A test host cannot make a window key; the reader asks its window through this one seam.
+        reader.isKeyWindow = { $0 === window }
         window.contentView = reader
-        window.makeKeyAndOrderFront(nil)
-        try XCTSkipUnless(window.isKeyWindow, "this test host cannot make a window key")
         return (window, reports)
     }
 

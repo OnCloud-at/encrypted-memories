@@ -57,8 +57,15 @@ public enum OnThisDayMotion {
     public static let playbackVisibleFraction: Double = 0.5
     /// The animation of the next card moving to the front.
     public static let cardChangeAnimation = Animation.snappy(duration: 0.28)
-    /// A vertical flick on the shown card longer than this changes the card. Horizontal drags scroll the years.
+    /// A vertical flick on the shown card longer than this changes the card (OnThisDaySwipe).
     public static let flickDistance: CGFloat = 36
+    /// A drag on the shown card starts after this distance; a shorter touch is a tap that opens the viewer.
+    public static let cardDragMinimumDistance: CGFloat = 10
+    /// The share of a horizontal drag that the shown card follows, as the only cue while the drag lasts.
+    public static let cardDragFollowShare: CGFloat = 0.3
+    /// The thumbnail zone reaches this far beyond the card, so a real finger finds it every time. It stays clear of the
+    /// year's title below the card.
+    public static let cardTouchSlop: CGFloat = 6
 
     // MARK: Calendar control
 

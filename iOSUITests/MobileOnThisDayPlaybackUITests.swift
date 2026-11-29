@@ -45,7 +45,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
     /// The viewer opened from a grid tile covers the library as well: the card video stops before it opens.
     func testOpeningAPhotoOfTheGridStopsTheCardVideo() throws {
         let card = playCardVideo(in: app)
-        let areaBottom = app.buttons["Show in Library"].firstMatch.frame.maxY
+        let areaBottom = app.buttons["onThisDay.reveal.1"].firstMatch.frame.maxY
         let window = app.windows.firstMatch.frame
         let photos = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
         let tile = try XCTUnwrap(
@@ -106,7 +106,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
     /// The context menu of a grid photo covers the library as well.
     func testTheContextMenuOfAGridPhotoStopsTheCardVideo() throws {
         let card = playCardVideo(in: app)
-        let areaBottom = app.buttons["Show in Library"].firstMatch.frame.maxY
+        let areaBottom = app.buttons["onThisDay.reveal.1"].firstMatch.frame.maxY
         let window = app.windows.firstMatch.frame
         let photos = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
         let tile = try XCTUnwrap(

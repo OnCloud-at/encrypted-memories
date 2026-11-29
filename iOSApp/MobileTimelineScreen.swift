@@ -103,6 +103,8 @@ struct MobileTimelineScreen: View {
     @State private var gridShowsSystemPresentation = false
     /// A sheet, an alert, a dialog or a cover of this window covers the library, as last read from UIKit.
     @State private var windowPresentsOverLibrary = false
+    /// Plays the feedback of On This Day's haptic events.
+    @State private var onThisDayHaptics = MobileOnThisDayHaptics()
 
     init(
         surface: MobileTimelineSurface = .library,
@@ -723,7 +725,8 @@ struct MobileTimelineScreen: View {
                 streamer: model.backend,
                 placement: onThisDayPlacement,
                 gridProxy: gridProxy,
-                onOpen: { item, items in openOnThisDay(item, in: items) }
+                onOpen: { item, items in openOnThisDay(item, in: items) },
+                onHaptic: { onThisDayHaptics.play($0) }
             )
         }
     }

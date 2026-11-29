@@ -289,6 +289,25 @@ import Testing
         #expect(world.model.playingUID == nil)
     }
 
+    /// The viewer opens on the third card of a stack and closes: the stack still shows the third card.
+    @Test func aStackKeepsItsCardWhileTheViewerOpensAndCloses() throws {
+        let world = World()
+        let items = (0..<4).map { world.item("p\($0)", 2025, hour: 8 + $0) }
+        world.model.update(library: world.library(items, authority: .authoritative))
+        world.model.openOnScreen()
+        let stack = try #require(world.model.content.stacks.first).id
+        world.model.select(index: 2, in: stack)
+        let shown = try #require(world.model.currentItem(in: stack))
+
+        _ = world.model.viewerRequest(for: shown.uid, in: stack)
+        world.model.presentationChanged(isPresented: false)
+        world.model.presentationChanged(isPresented: true)
+        world.model.update(library: world.library(items, authority: .authoritative))
+
+        #expect(world.model.position(in: stack) == OnThisDayPosition(index: 2, count: 4))
+        #expect(world.model.currentItem(in: stack)?.uid == shown.uid)
+    }
+
     /// Two windows never play two card videos at once: a card video that starts in one window stops the other.
     @Test func aCardVideoThatStartsInOneWindowStopsTheOtherWindow() {
         let world = World()

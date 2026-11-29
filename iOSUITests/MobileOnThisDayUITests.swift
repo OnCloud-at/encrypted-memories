@@ -103,6 +103,68 @@ final class MobileOnThisDayUITests: XCTestCase {
             app.otherElements["Loading your library…"].exists, "the faded loading cover is still an element")
     }
 
+    /// Every horizontal swipe that starts on a card changes its photo, whatever its speed, length or start point on the
+    /// card: to the left the next photo, to the right the previous one. The viewer then closes onto the same card.
+    func testEveryHorizontalSwipeOnACardChangesItsPhoto() {
+        openArea()
+        let stack = card(yearsAgo: 1)
+        let speeds: [XCUIGestureVelocity] = [
+            .slow, .default, .fast, XCUIGestureVelocity(600), XCUIGestureVelocity(3_000),
+        ]
+        let starts: [CGFloat] = [0.5, 0.2, 0.8, 0.5, 0.35]
+        let lengths: [CGFloat] = [40, 90, 160, 260, 60]
+        var index = 1
+        for attempt in 0..<20 {
+            // Up to the last photo and back, so every swipe has a photo to show.
+            let toNext = (attempt / 3).isMultiple(of: 2)
+            let from = stack.coordinate(withNormalizedOffset: CGVector(dx: starts[attempt % 5], dy: 0.5))
+            let length = lengths[attempt % 5]
+            from.press(
+                forDuration: 0.02, thenDragTo: from.withOffset(CGVector(dx: toNext ? -length : length, dy: 6)),
+                withVelocity: speeds[attempt % 5], thenHoldForDuration: 0)
+            index = min(max(index + (toNext ? 1 : -1), 1), 4)
+            XCTAssertTrue(
+                waitForValue("\(index) of 4", of: stack), "swipe \(attempt + 1) on the card did not change the photo")
+        }
+
+        stack.tap()
+        let close = app.buttons["Close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer did not open")
+        close.tap()
+        XCTAssertTrue(waitForValue("\(index) of 4", of: stack), "the stack lost its card while the viewer was open")
+    }
+
+    /// Every horizontal swipe that starts on a year's text, or in the gap between the stacks, scrolls the year row,
+    /// whatever its speed; it never changes a photo.
+    func testEveryHorizontalSwipeOnTheTextScrollsTheYears() {
+        openArea()
+        let first = card(yearsAgo: 1)
+        let later = card(yearsAgo: 3)
+        let window = app.windows.firstMatch.frame
+        let speeds: [XCUIGestureVelocity] = [.slow, .default, .fast, XCUIGestureVelocity(800)]
+        for attempt in 0..<20 {
+            let toLater = attempt.isMultiple(of: 2)
+            let shown = toLater ? first : later
+            let start: XCUICoordinate
+            switch attempt % 4 {
+            case 0:
+                start = app.buttons["onThisDay.reveal.\(toLater ? 1 : 3)"].firstMatch.coordinate(
+                    withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            case 1: start = shown.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.13))
+            case 2: start = shown.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1.35))
+            default: start = shown.coordinate(withNormalizedOffset: CGVector(dx: 1.12, dy: 0.5))
+            }
+            start.press(
+                forDuration: 0.02, thenDragTo: start.withOffset(CGVector(dx: toLater ? -220 : 220, dy: 8)),
+                withVelocity: speeds[attempt % 4], thenHoldForDuration: 0)
+            let target = toLater ? later : first
+            XCTAssertTrue(
+                waitUntil { target.exists && target.frame.minX >= 0 && target.frame.minX < window.midX },
+                "swipe \(attempt + 1) on the text did not scroll the years")
+            XCTAssertEqual(first.value as? String, "1 of 4", "swipe \(attempt + 1) on the text changed a photo")
+        }
+    }
+
     /// A link that arrives in selection mode ends it first, so the area shows its memories.
     func testTheOnThisDayLinkEndsSelectionModeFirst() throws {
         let select = app.buttons["Select"]
@@ -119,7 +181,7 @@ final class MobileOnThisDayUITests: XCTestCase {
     func testShowInLibraryClosesTheAreaAndRevealsThePhoto() {
         openArea()
 
-        app.buttons["Show in Library"].firstMatch.tap()
+        app.buttons["onThisDay.reveal.1"].firstMatch.tap()
 
         XCTAssertEqual(card(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
         let revealed = app.descendants(matching: .any)[gridLabel(forYearsAgo: 1, hour: 9)]

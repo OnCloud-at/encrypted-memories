@@ -1,4 +1,5 @@
 import AVKit
+import DesignSystemCore
 import GridCore
 import MediaFeedCore
 import PhotosCore
@@ -7,10 +8,10 @@ import TimelineCore
 
 /// The expandable On This Day area above the library, shared by iPhone, iPad, iPhone Duo and Mac.
 ///
-/// Years scroll horizontally, and the next year stays partly visible so neighbouring years compare at a glance. The
-/// cards of one year change only through their own controls: the pager below the stack, a vertical flick on the shown
-/// card, the up and down arrow keys, or the VoiceOver adjustable action. No gesture is shared with the year row or
-/// with the library below.
+/// Years scroll horizontally, and the next year stays partly visible so neighbouring years compare at a glance. A drag
+/// that starts on a card changes its photos, a drag that starts on a year's text scrolls the years (OnThisDaySwipe); the
+/// pager, the arrow keys and the VoiceOver adjustable action change the photos, too. No gesture is shared with the
+/// library below.
 public struct OnThisDayArea: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let model: OnThisDayModel
@@ -21,7 +22,12 @@ public struct OnThisDayArea: View {
     private let gridHoldsItem: (PhotoUID) -> Bool
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let onReveal: (PhotoUID) -> Void
+    private let onHaptic: (OnThisDayHaptic) -> Void
     @State private var noticeTimer: Task<Void, Never>?
+    /// The stack that the year row shows at its leading edge.
+    @State private var rowPosition = ScrollPosition(idType: String.self)
+    /// The stack at the leading edge when a person started to scroll the year row.
+    @State private var scrollStartStack: String?
     /// The active reserved regions of the year row, in the row's own coordinates.
     @State private var regions = ReservedRegionLayout.none
 
@@ -31,13 +37,15 @@ public struct OnThisDayArea: View {
     ///   - onOpen: opens the existing full-size viewer on an item, paging through its stack. Inline playback has
     ///     already stopped.
     ///   - onReveal: shows the item in the library. The area has already closed.
+    ///   - onHaptic: plays the feedback for a change that a person made; a host without haptics ignores it.
     init(
         model: OnThisDayModel,
         thumbnails: ThumbnailFeedCore,
         streamer: (any VideoStreamProvider)?,
         gridHoldsItem: @escaping (PhotoUID) -> Bool,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
-        onReveal: @escaping (PhotoUID) -> Void
+        onReveal: @escaping (PhotoUID) -> Void,
+        onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in }
     ) {
         self.model = model
         self.thumbnails = thumbnails
@@ -45,6 +53,7 @@ public struct OnThisDayArea: View {
         self.gridHoldsItem = gridHoldsItem
         self.onOpen = onOpen
         self.onReveal = onReveal
+        self.onHaptic = onHaptic
     }
 
     public var body: some View {
@@ -52,7 +61,7 @@ public struct OnThisDayArea: View {
             .frame(maxWidth: .infinity)
             // The fold is read on the row itself, so every branch keeps its content on one side of it.
             .onGeometryChange(for: ReservedRegionLayout.self) {
-                $0.onThisDayDivisions
+                $0.activeDivisions
             } action: {
                 regions = $0
             }
@@ -102,7 +111,7 @@ public struct OnThisDayArea: View {
                     ForEach(stacks) { stack in
                         OnThisDayStackView(
                             stack: stack, model: model, thumbnails: thumbnails, player: player,
-                            onOpen: openViewer, onReveal: reveal
+                            onOpen: openViewer, onReveal: reveal, onHaptic: onHaptic
                         )
                         .environment(\.onThisDayStackWidthLimit, row.stackWidthLimit)
                         .frame(width: row.stackFrameWidth, alignment: row.stackAlignment)
@@ -111,6 +120,16 @@ public struct OnThisDayArea: View {
                 .scrollTargetLayout()
             }
             .scrollTargetBehavior(.viewAligned)
+            .scrollPosition($rowPosition)
+            // A person's own scroll that comes to rest on another year gives its feedback.
+            .onScrollPhaseChange { old, new in
+                if new == .interacting { scrollStartStack = rowPosition.viewID(type: String.self) }
+                guard new == .idle, old != .idle,
+                    let haptic = OnThisDayHaptic.forYearsScroll(
+                        from: scrollStartStack, to: rowPosition.viewID(type: String.self))
+                else { return }
+                onHaptic(haptic)
+            }
             .contentMargins(.leading, row.margin, for: .scrollContent)
             .contentMargins(.trailing, row.trailingMargin, for: .scrollContent)
             .scrollIndicators(.hidden)
@@ -141,7 +160,7 @@ public struct OnThisDayArea: View {
     }
 }
 
-/// One year: its offset card stack, its label, its pager and its Show in Library action.
+/// One year: its offset card stack, its title that shows the photo in the library, and its pager.
 struct OnThisDayStackView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let stack: OnThisDayStack
@@ -150,11 +169,14 @@ struct OnThisDayStackView: View {
     let player: OnThisDayInlinePlayer?
     let onOpen: (PhotoUID, String) -> Void
     let onReveal: (PhotoUID) -> Void
+    let onHaptic: (OnThisDayHaptic) -> Void
     @Environment(\.onThisDayCardLimit) private var cardLimit
+    /// How far the shown card follows the finger while a horizontal drag on it lasts.
+    @State private var dragOffset: CGFloat = 0
     @Environment(\.onThisDayAreaScrolls) private var areaScrolls
     @Environment(\.onThisDayStackWidthLimit) private var stackWidthLimit
     @ScaledMetric(relativeTo: .body) private var scaledSide = OnThisDayMotion.cardSide
-    /// The width the label, the pager and Show in Library need at the current text size.
+    /// The width the title and the pager need at the current text size.
     @ScaledMetric(relativeTo: .headline) private var textWidth = OnThisDayMotion.stackTextWidth
     private var side: CGFloat { min(scaledSide, cardLimit) }
     private var stackWidth: CGFloat {
@@ -171,13 +193,8 @@ struct OnThisDayStackView: View {
     var body: some View {
         VStack(spacing: 8) {
             cards
-            Text(OnThisDayText.yearsAgo(stack.yearsAgo))
-                .font(.headline)
-                .accessibilityHidden(true)
+            title
             pager
-            Button(OnThisDayText.showInLibrary) { onReveal(current.uid) }
-                .buttonStyle(.glass)
-                .controlSize(.small)
         }
         .frame(width: stackWidth)
         .focusable()
@@ -207,6 +224,7 @@ struct OnThisDayStackView: View {
                     .accessibilityHidden(true)
             }
             shownCard
+                .offset(x: dragOffset)
                 .id(current.uid)
                 .transition(
                     reduceMotion
@@ -246,20 +264,15 @@ struct OnThisDayStackView: View {
                 OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
             }
         }
+        // The thumbnail zone, a little larger than the card, belongs to one recognizer of its own (OnThisDaySwipe).
+        .padding(OnThisDayMotion.cardTouchSlop)
         .contentShape(.rect(cornerRadius: OnThisDayMotion.cardCornerRadius))
+        .padding(-OnThisDayMotion.cardTouchSlop)
         .onTapGesture { onOpen(current.uid, stack.id) }
-        // While the area scrolls vertically, a vertical drag on a card scrolls the area; the pager, the arrow keys
-        // and VoiceOver still change the card.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 16).onEnded { value in
-                let vertical = value.translation.height
-                guard abs(vertical) > OnThisDayMotion.flickDistance,
-                    abs(vertical) > abs(value.translation.width)
-                else { return }
-                change(by: vertical < 0 ? 1 : -1)
-            },
-            isEnabled: !areaScrolls
-        )
+        .modifier(OnThisDayCardSwipe(allowsVertical: !areaScrolls, onChanged: follow, onEnded: finishSwipe))
+        .contextMenu {
+            Button(OnThisDayText.showInLibrary, systemImage: "photo.on.rectangle") { onReveal(current.uid) }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(OnThisDayText.position(position))
@@ -288,11 +301,44 @@ struct OnThisDayStackView: View {
         }
         .buttonStyle(.glass)
         .controlSize(.small)
-        .accessibilityLabel(isPlaying ? OnThisDayText.pause : OnThisDayText.play)
+        .accessibilityLabel(OnThisDayText.control(isPlaying ? OnThisDayText.pause : OnThisDayText.play, of: stack))
         .accessibilityIdentifier("onThisDay.\(isPlaying ? "pause" : "play").\(stack.yearsAgo)")
     }
 
-    // MARK: Pager
+    private func follow(_ translation: CGSize) {
+        dragOffset =
+            OnThisDaySwipe.isHorizontal(translation) ? translation.width * OnThisDayMotion.cardDragFollowShare : 0
+    }
+
+    private func finishSwipe(_ translation: CGSize) {
+        withAnimation(reduceMotion ? nil : OnThisDayMotion.cardChangeAnimation) { dragOffset = 0 }
+        if case .photo(let step) = OnThisDaySwipe.action(zone: .thumbnail, translation: translation) {
+            change(by: step)
+        }
+    }
+
+    // MARK: Title and pager
+
+    /// The year is the control that shows the shown photo in the library; a small chevron marks it.
+    private var title: some View {
+        Button {
+            onReveal(current.uid)
+        } label: {
+            HStack(spacing: 4) {
+                Text(OnThisDayText.yearsAgo(stack.yearsAgo))
+                Image(systemName: "chevron.forward")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.headline)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(OnThisDayText.control(OnThisDayText.showInLibrary, of: stack))
+        .accessibilityIdentifier("onThisDay.reveal.\(stack.yearsAgo)")
+        #if os(macOS)
+            .pointerStyle(.link)
+        #endif
+    }
 
     private var pager: some View {
         HStack(spacing: 4) {
@@ -302,6 +348,7 @@ struct OnThisDayStackView: View {
                 Label(OnThisDayText.previous, systemImage: "chevron.backward")
                     .labelStyle(.iconOnly)
             }
+            .accessibilityLabel(OnThisDayText.control(OnThisDayText.previous, of: stack))
             .disabled(position.index == 0)
             .accessibilityIdentifier("onThisDay.previous.\(stack.yearsAgo)")
             // The card reads the position as its value.
@@ -316,6 +363,7 @@ struct OnThisDayStackView: View {
                 Label(OnThisDayText.next, systemImage: "chevron.forward")
                     .labelStyle(.iconOnly)
             }
+            .accessibilityLabel(OnThisDayText.control(OnThisDayText.next, of: stack))
             .disabled(position.index + 1 >= position.count)
             .accessibilityIdentifier("onThisDay.next.\(stack.yearsAgo)")
         }
@@ -326,7 +374,13 @@ struct OnThisDayStackView: View {
 
     // MARK: Actions
 
+    /// A person changes the shown photo: with the pager, a swipe or flick, the arrow keys or VoiceOver.
     private func change(by step: Int) {
+        if let haptic = OnThisDayHaptic.forPhotoRequest(
+            shown: position.index, requested: position.index + step, count: position.count)
+        {
+            onHaptic(haptic)
+        }
         withAnimation(reduceMotion ? nil : OnThisDayMotion.cardChangeAnimation) {
             step > 0 ? model.showNext(in: stack.id) : model.showPrevious(in: stack.id)
         }
@@ -363,7 +417,7 @@ struct OnThisDayNotice: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let half = geometry.onThisDayDivisions.verticalFold.map {
+            let half = geometry.activeDivisions.verticalFold.map {
                 CGRect(x: 0, y: 0, width: $0.minX, height: geometry.size.height)
             }
             Text(text)
@@ -376,22 +430,6 @@ struct OnThisDayNotice: View {
                 .accessibilityAddTraits(.updatesFrequently)
         }
         .frame(height: 44)
-    }
-}
-
-extension GeometryProxy {
-    /// The active divisions inside this view, in its own coordinates: Apple's reserved region frames use the coordinates
-    /// of the view that reads them, with (0, 0) at its top-leading corner.
-    var onThisDayDivisions: ReservedRegionLayout {
-        #if os(iOS) && canImport(SwiftUI, _version: 8.0.85)
-            if #available(iOS 27.1, *) {
-                return ReservedRegionLayout(
-                    areas: reservedRegions(kind: .division).map {
-                        ReservedRegionArea(frame: $0.frame, isActive: $0.isActive, isDivision: true)
-                    }, bounds: CGRect(origin: .zero, size: size))
-            }
-        #endif
-        return .none
     }
 }
 

@@ -28,6 +28,8 @@ struct WindowSheetReader: NSViewRepresentable {
         private var observers: [NSObjectProtocol] = []
         /// The menus and popovers of this window that are open now; a submenu opens inside its menu.
         private var openMenus = 0
+        /// Whether this window is the key window; menus and popovers open in the key window.
+        var isKeyWindow: (NSWindow?) -> Bool = { $0?.isKeyWindow == true }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -92,7 +94,7 @@ struct WindowSheetReader: NSViewRepresentable {
         /// Menus and popovers open in the key window; one that opens while another window is key does not cover this
         /// window.
         private func coverBegan() {
-            guard window?.isKeyWindow == true else { return }
+            guard isKeyWindow(window) else { return }
             openMenus += 1
             if openMenus == 1 { onMenuChange?(true) }
         }

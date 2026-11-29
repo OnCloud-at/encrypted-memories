@@ -31,7 +31,7 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10), "the area did not open")
 
-        let show = app.buttons["Show in Library"].firstMatch
+        let show = app.buttons["onThisDay.reveal.1"].firstMatch
         XCTAssertTrue(show.waitForExistence(timeout: 10))
         // The area keeps at most 60 % of the library's height, so the library stays visible below it.
         XCTAssertTrue(app.firstPhoto.exists, "the library is not visible below the area")
@@ -78,7 +78,7 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
         let card = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '1 year ago, '"))
             .firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10), "the area did not open")
-        let show = app.buttons["Show in Library"].firstMatch
+        let show = app.buttons["onThisDay.reveal.1"].firstMatch
         XCTAssertTrue(show.waitForExistence(timeout: 10))
         let before = show.frame.minY
 

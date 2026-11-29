@@ -33,6 +33,12 @@ enum OnThisDayText {
         return "\(yearsAgo(years)), \(kind(of: item)), \(item.captureTime.formatted(style))"
     }
 
+    /// The name of a stack's control for VoiceOver: the control and the year of its stack, so the controls of two years
+    /// are told apart.
+    static func control(_ control: String, of stack: OnThisDayStack) -> String {
+        L10n.string("onthisday.control_of_year \(control) \(yearsAgo(stack.yearsAgo))")
+    }
+
     static func position(_ position: OnThisDayPosition) -> String {
         L10n.string("a11y.grid.position \(position.index + 1) \(position.count)")
     }

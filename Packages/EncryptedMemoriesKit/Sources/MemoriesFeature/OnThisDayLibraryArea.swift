@@ -23,6 +23,7 @@ public struct OnThisDayLibraryArea: View {
     private let placement: OnThisDayLibraryPlacement
     private let gridProxy: GridProxy<PhotoUID>
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
+    private let onHaptic: (OnThisDayHaptic) -> Void
     /// The area's own height; the visible height is this height up to the cap.
     @State private var contentHeight: CGFloat = 0
     /// The height of the library that the overlay covers, and the top of an active horizontal fold in it.
@@ -42,7 +43,8 @@ public struct OnThisDayLibraryArea: View {
         streamer: (any VideoStreamProvider)?,
         placement: OnThisDayLibraryPlacement,
         gridProxy: GridProxy<PhotoUID>,
-        onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void
+        onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
+        onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in }
     ) {
         self.model = model
         self.isShown = isShown
@@ -53,6 +55,7 @@ public struct OnThisDayLibraryArea: View {
         self.placement = placement
         self.gridProxy = gridProxy
         self.onOpen = onOpen
+        self.onHaptic = onHaptic
     }
 
     public var body: some View {
@@ -80,7 +83,7 @@ public struct OnThisDayLibraryArea: View {
         .padding(.trailing, insets.trailing)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onGeometryChange(for: OnThisDayAreaBounds.self) {
-            OnThisDayAreaBounds(height: $0.size.height, foldTop: $0.onThisDayDivisions.horizontalFold?.minY)
+            OnThisDayAreaBounds(height: $0.size.height, foldTop: $0.activeDivisions.horizontalFold?.minY)
         } action: {
             library = $0
         }
@@ -121,7 +124,8 @@ public struct OnThisDayLibraryArea: View {
             model: model, thumbnails: thumbnails, streamer: streamer,
             gridHoldsItem: { [gridProxy] in gridProxy.containsItem?($0) ?? false },
             onOpen: onOpen,
-            onReveal: { [placement, gridProxy] in placement.reveal($0, in: gridProxy) })
+            onReveal: { [placement, gridProxy] in placement.reveal($0, in: gridProxy) },
+            onHaptic: onHaptic)
     }
 }
 
