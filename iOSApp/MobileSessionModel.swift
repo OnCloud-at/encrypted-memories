@@ -1,4 +1,6 @@
+import Combine
 import MediaByteCache
+import MemoriesFeature
 import PhotosCore
 import ProtonAuth
 import ProtonDriveBackend
@@ -16,6 +18,35 @@ final class MobileSessionModel: ObservableObject {
     @Published private(set) var isSigningOut = false
     @Published private(set) var statusText = MobileSessionModel.signInPrompt
     @Published private(set) var errorText: String?
+    /// The settled state of the session, set once per change. A reader that combines the single properties above sees
+    /// a change in steps, for example an unreadable session as a sign-out first.
+    @Published private(set) var authState = AuthState(state: .signedOut(error: nil), readsSavedSession: false)
+
+    /// A state of the authentication controller and whether it comes from reading the saved session at a start. Only
+    /// that read can find a session that stays but cannot be read; a failed sign-in or sign-out is no such session.
+    struct AuthState: Equatable {
+        let state: ProtonAuthState
+        let readsSavedSession: Bool
+    }
+
+    /// The widget account of each settled state, one value per change.
+    var widgetAccounts: AnyPublisher<OnThisDayWidgetExporter.Account, Never> {
+        $authState.map(Self.widgetAccount(of:)).removeDuplicates().eraseToAnyPublisher()
+    }
+
+    /// The account that the On This Day widget follows in `auth`; `OnThisDayWidgetExporter.account` decides.
+    static func widgetAccount(of auth: AuthState) -> OnThisDayWidgetExporter.Account {
+        var isSigningIn = false
+        var readFailed = false
+        switch auth.state {
+        case .checking, .signedIn: break
+        case .authenticating: isSigningIn = true
+        case .signedOut(let error): readFailed = auth.readsSavedSession && error != nil
+        }
+        return OnThisDayWidgetExporter.account(
+            signedInID: auth.state.session?.uid, isCheckingSession: auth.state == .checking, isSigningIn: isSigningIn,
+            savedSessionUnreadable: readFailed)
+    }
 
     /// After the first unlock since a restart, a background window on a locked device can read the session.
     let sessionStore: SessionKeychainStore
@@ -51,6 +82,7 @@ final class MobileSessionModel: ObservableObject {
         authController = authentication.controller
         startupCleanup = authentication.cleanup
         isCheckingSession = true
+        authState = AuthState(state: .checking, readsSavedSession: false)
         statusText = L10n.string("auth.checking_session")
         protectedDataObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.protectedDataDidBecomeAvailableNotification,
@@ -85,12 +117,13 @@ final class MobileSessionModel: ObservableObject {
 
     #if DEBUG
         /// Test seam, absent from release builds: a signed-out model around its own store. It begins no startup
-        /// cleanup and observes no unlock, so a test never touches the process's saved session.
-        init(isolatedStore: SessionKeychainStore) {
+        /// cleanup and observes no unlock, so a test never touches the process's saved session. `startupCleanup`
+        /// replaces the cleanup, for example with one that already succeeded.
+        init(isolatedStore: SessionKeychainStore, startupCleanup: ProtonAuthStartupCleanup? = nil) {
             sessionStore = isolatedStore
             let authentication = AuthenticationFactory().make(store: isolatedStore)
             authController = authentication.controller
-            startupCleanup = authentication.cleanup
+            self.startupCleanup = startupCleanup ?? authentication.cleanup
         }
     #endif
 
@@ -117,11 +150,10 @@ final class MobileSessionModel: ObservableObject {
     private func beginStartupCleanup(plaintextPurgeSucceeded: Bool? = nil, signInAfterCleanup: Bool = false) {
         guard !startupCleanup.isRunning else { return }
         #if DEBUG
-            // UI tests run on the offline fixture account. A saved real account must never start behind it.
-            guard !MobileUITestLaunch.isRequested else {
-                isCheckingSession = false
-                return
-            }
+            // UI tests run on the offline fixture account. A saved real account must never start behind it. The app
+            // keeps checking until the fixture installs its account, as a start that reads a saved session does, so a
+            // link that started the app waits for the account as it does at a real start.
+            guard !MobileUITestLaunch.isRequested else { return }
         #endif
         apply(.checking)
         // The cleanup reads no session and deletes only transient files or an armed sign-out purge, so it also runs
@@ -198,7 +230,8 @@ final class MobileSessionModel: ObservableObject {
         }
     }
 
-    private func apply(_ state: ProtonAuthState) {
+    /// `readsSavedSession`: the state comes from reading the saved session.
+    private func apply(_ state: ProtonAuthState, readsSavedSession: Bool = false) {
         webAuthenticationSession.follow(state)
         switch state {
         case .checking:
@@ -229,6 +262,7 @@ final class MobileSessionModel: ObservableObject {
             errorText = nil
             statusText = String(localized: "auth.signed_in")
         }
+        authState = AuthState(state: state, readsSavedSession: readsSavedSession)
     }
 
     /// Before the first unlock since a restart the session item cannot be read. The bootstrap then keeps the checking
@@ -239,7 +273,7 @@ final class MobileSessionModel: ObservableObject {
         apply(
             startupCleanup.startupState(signInFailed: L10n.string("auth.sign_in_failed")) {
                 authController.bootstrap()
-            })
+            }, readsSavedSession: true)
     }
 }
 
@@ -255,6 +289,19 @@ final class MobileSessionModel: ObservableObject {
             errorText = nil
             self.session = session
             statusText = session == nil ? Self.signInPrompt : ""
+            authState = AuthState(
+                state: session.map { .signedIn($0) } ?? .signedOut(error: nil), readsSavedSession: false)
+        }
+
+        /// Applies `state` as the authentication controller would; `readsSavedSession` as the start's read of the
+        /// saved session does. Debug builds only.
+        func applyForTesting(_ state: ProtonAuthState, readsSavedSession: Bool = false) {
+            apply(state, readsSavedSession: readsSavedSession)
+        }
+
+        /// Reads the saved session as a start does. Debug builds only.
+        func bootstrapForTesting() {
+            bootstrapSessionIfNeeded()
         }
     }
 #endif

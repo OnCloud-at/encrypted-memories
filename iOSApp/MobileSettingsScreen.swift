@@ -10,9 +10,15 @@ import ProtonDriveBackend
 import SwiftUI
 import TimelineCore
 
+/// A Settings page that a route opens.
+enum MobileSettingsPage: Hashable {
+    case privacy
+}
+
 /// Account, library status, cache and sign-out settings for the mobile app.
 struct MobileSettingsScreen: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(MobileSceneContext.self) private var sceneContext
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var sessionModel: MobileSessionModel
     /// Settings reads lightweight state from the `@Observable` model, so a large timeline snapshot does not
@@ -34,7 +40,8 @@ struct MobileSettingsScreen: View {
     }
 
     var body: some View {
-        NavigationStack {
+        @Bindable var sceneContext = sceneContext
+        NavigationStack(path: $sceneContext.settingsPath) {
             List {
                 accountSection
                 tipJarSection
@@ -87,7 +94,16 @@ struct MobileSettingsScreen: View {
                 Text(String(localized: "settings.clear_cache_message"))
             }
             .sheet(isPresented: $showsBugReport) { MobileBugReportSheet() }
+            .navigationDestination(for: MobileSettingsPage.self) { page in
+                switch page {
+                case .privacy:
+                    Form { PrivacySettingsContent(gate: MobileAppProtection.gate) }
+                        .navigationTitle(L10n.string("settings.privacy_tab"))
+                }
+            }
         }
+        .onAppear { sceneContext.settingsVisible = true }
+        .onDisappear { sceneContext.settingsVisible = false }
     }
 
     // MARK: - Sections
@@ -201,10 +217,7 @@ struct MobileSettingsScreen: View {
 
     private var privacySection: some View {
         Section {
-            NavigationLink {
-                Form { PrivacySettingsContent(gate: MobileAppProtection.gate) }
-                    .navigationTitle(L10n.string("settings.privacy_tab"))
-            } label: {
+            NavigationLink(value: MobileSettingsPage.privacy) {
                 Label(L10n.string("settings.privacy_tab"), systemImage: "hand.raised")
             }
         }

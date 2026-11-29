@@ -32,6 +32,13 @@ final class AppSettingsDefaultTests: XCTestCase {
             expected: true, read: MapAndPlacesPolicy.isEnabled)
     }
 
+    func testUnsetWidgetsStayOffAndPreserveSavedValues() throws {
+        try assertPreference(
+            key: AppSettingsKey.widgetsEnabled,
+            fallback: AppSettingsDefault.widgetsEnabled,
+            expected: false, read: WidgetConsentPolicy.isEnabled)
+    }
+
     private func assertPreference(
         key: String, fallback: Bool, expected: Bool, read: (UserDefaults) -> Bool,
         file: StaticString = #filePath, line: UInt = #line

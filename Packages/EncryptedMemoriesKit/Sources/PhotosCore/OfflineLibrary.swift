@@ -41,6 +41,8 @@ public enum AppSettingsKey {
         "EncryptedMemories.keepDisplayAwakeDuringForegroundBackup"
     /// Lets the backup upload on cellular data and Personal Hotspot. Viewing and downloading are not affected.
     public static let backupUsesMobileData = "EncryptedMemories.backupUsesMobileData"
+    /// Lets the app's widgets keep sealed copies of photos on this device. Stored on this device only.
+    public static let widgetsEnabled = "EncryptedMemories.widgetsEnabled"
 }
 
 /// Fallbacks for preferences with no stored value, including on existing installations.
@@ -67,6 +69,8 @@ public enum AppSettingsDefault {
     public static let keepDisplayAwakeDuringForegroundBackup = false
     /// Wait for Wi-Fi on expensive networks unless cellular backup is explicitly enabled.
     public static let backupUsesMobileData = false
+    /// Widgets store and show no photo until the person turns them on on this device.
+    public static let widgetsEnabled = false
 }
 
 /// One preference gate for every backup upload on an expensive network.
@@ -76,6 +80,16 @@ public enum BackupMobileDataPolicy {
             return AppSettingsDefault.backupUsesMobileData
         }
         return defaults.bool(forKey: AppSettingsKey.backupUsesMobileData)
+    }
+}
+
+/// One preference gate for the sealed copies that the app's widgets show.
+public enum WidgetConsentPolicy {
+    public static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
+        guard defaults.object(forKey: AppSettingsKey.widgetsEnabled) != nil else {
+            return AppSettingsDefault.widgetsEnabled
+        }
+        return defaults.bool(forKey: AppSettingsKey.widgetsEnabled)
     }
 }
 

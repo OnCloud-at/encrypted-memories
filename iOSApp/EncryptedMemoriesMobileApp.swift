@@ -381,6 +381,8 @@ private struct MobileMainTabView: View {
             // A link that another window received is that window's to open.
             if case .window(let target) = pending.target, target != sceneContext.id { return }
             let blockedByAppLock = !MobileAppProtection.gate.admits(.app)
+            // While Settings is the one presentation, the privacy settings open in it instead of after it closes.
+            let settingsTakesRoute = pending.route == .privacySettings && sceneContext.presentsOnlySettings
             let route = AppRoutes.inbox.open(
                 window: sceneContext.id,
                 isActiveWindow: scenePhase == .active && sceneContext.window?.isKeyWindow == true,
@@ -388,7 +390,7 @@ private struct MobileMainTabView: View {
                 libraryReady: !libraryModel.loadState.isLoading && !libraryModel.isRecoveringScope
                     && (sceneContext.onThisDay.model != nil || libraryModel.onThisDayAccount == nil),
                 presentationBlocked: viewerRouter.presentation != nil
-                    || sceneContext.presentsOverContent
+                    || (sceneContext.presentsOverContent && !settingsTakesRoute)
                     || blockedByAppLock
             )
             if let route {
@@ -407,15 +409,17 @@ private struct MobileMainTabView: View {
         switch route {
         case .library:
             selection = .photos
-        case .onThisDay:
+        case .onThisDay, .onThisDayPhoto:
             selection = .photos
-            if let onThisDay = sceneContext.onThisDay.model {
-                // The library screen ends selection mode and a filter first, then shows the area.
-                onThisDay.open()
-            }
+            // The library screen ends selection mode and a filter first, then shows the area.
+            sceneContext.onThisDay.model?.open(for: route)
         case .collection(let tag):
             selection = .collections
             collectionsPath = [tag]
+        case .privacySettings:
+            // Settings opens on its privacy page over the tab this window shows.
+            sceneContext.settingsPath = [.privacy]
+            sceneContext.settingsPresented = true
         }
     }
 
@@ -502,7 +506,11 @@ private struct MobileMainTabView: View {
             // The continued backup question, asked only while nothing covers the root (#1108).
             .continuedBackupPrompt(controller: libraryModel.photoBackup)
             // Settings is a scene-level presentation so the toolbar button and the command open it over any tab.
-            .sheet(isPresented: $sceneContext.settingsPresented) {
+            // Settings opens on its first page again, unless a route opened Settings again while it closed.
+            .sheet(
+                isPresented: $sceneContext.settingsPresented,
+                onDismiss: { if !sceneContext.settingsPresented { sceneContext.settingsPath = [] } }
+            ) {
                 MobileSettingsScreen(showsDismissButton: true)
             }
             .fullScreenCover(

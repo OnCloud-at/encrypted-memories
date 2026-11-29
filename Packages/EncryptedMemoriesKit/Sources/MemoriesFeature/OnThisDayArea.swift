@@ -188,7 +188,7 @@ public struct OnThisDayArea: View {
     }
 
     private func reveal(_ uid: PhotoUID) {
-        if case .reveal(let uid) = model.reveal(uid, gridHoldsItem: gridHoldsItem(uid)) { onReveal(uid) }
+        OnThisDayShowInLibrary.perform(uid, model: model, gridHoldsItem: gridHoldsItem, onReveal: onReveal)
     }
 
     /// Announces the notice to VoiceOver and ends it after a while. A newer notice replaces the timer.

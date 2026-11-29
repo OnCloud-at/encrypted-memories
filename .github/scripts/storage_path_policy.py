@@ -29,16 +29,20 @@ import sys
 SOURCE_ROOT = 'Packages/EncryptedMemoriesKit/Sources/'
 PROTECTED_MODULES = (
     'AccountStateCore', 'AlbumSyncCore', 'AppleSecurityCore', 'DeviceRootAppleAdapter', 'MLSearchAppleAdapter',
-    'MLSearchCore', 'MediaByteCache', 'MediaFeedCore', 'MediaLocationCore',
-    'PhotoLibraryBackupAdapter', 'PhotosCore', 'ProtonAuth', 'ProtonDriveBackend', 'UploadCore',
+    'MLSearchCore', 'MediaByteCache', 'MediaFeedCore', 'MediaLocationCore', 'OnThisDayWidgetCore',
+    'OnThisDayWidgetWriter', 'PhotoLibraryBackupAdapter', 'PhotosCore', 'ProtonAuth', 'ProtonDriveBackend', 'UploadCore',
 )
-PROTECTED_PREFIXES = tuple(f'{SOURCE_ROOT}{module}/' for module in PROTECTED_MODULES)
+# Single files that hold storage rules inside a module that is otherwise unclassified.
+PROTECTED_FILES = (
+    f'{SOURCE_ROOT}MemoriesFeature/OnThisDayWidgetExporter.swift',  # widget folder delete and owner marker
+)
+PROTECTED_PREFIXES = tuple(f'{SOURCE_ROOT}{module}/' for module in PROTECTED_MODULES) + PROTECTED_FILES
 TEST_ROOT = 'Packages/EncryptedMemoriesKit/Tests/'
 NEUTRAL_TEST_TARGETS = (
     'AccountStateCoreTests', 'AlbumSyncCoreTests', 'AppleSecurityCoreTests', 'DeviceRootAppleAdapterTests',
     'MLSearchAppleAdapterTests', 'MLSearchCoreTests', 'MediaByteCacheTests', 'MediaFeedCoreTests',
-    'MediaLocationCoreTests', 'PhotosCoreTests', 'ProtonAuthTests', 'ProtonDriveBackendTests',
-    'UploadFeatureTests', 'UpgradeFixtureTests',
+    'MediaLocationCoreTests', 'OnThisDayWidgetCoreTests', 'PhotosCoreTests', 'ProtonAuthTests',
+    'ProtonDriveBackendTests', 'UploadFeatureTests', 'UpgradeFixtureTests',
 )
 NEUTRAL_TEST_PREFIXES = tuple(f'{TEST_ROOT}{target}/' for target in NEUTRAL_TEST_TARGETS)
 SAFE_PREFIXES = ('Wiki/', 'site/')

@@ -42,6 +42,51 @@ final class AppRouteInboxTests: XCTestCase {
         )
     }
 
+    /// A widget link that arrives while the app is locked waits; it opens only after the unlock.
+    func testAWidgetLinkWaitsBehindTheAppLock() {
+        let inbox = AppRouteInbox()
+        inbox.update(session: .usable)
+        let route = AppRoute.onThisDayPhoto(token: "0123456789abcdefABCD-_")
+        inbox.receive(route, for: .activeWindow)
+        XCTAssertNil(open(inbox, presentationBlocked: true))
+        XCTAssertEqual(inbox.pending?.route, route)
+        XCTAssertEqual(open(inbox), route)
+    }
+
+    /// The privacy settings link of a widget that is off, received at a cold start: it waits for the saved session,
+    /// then behind the App Lock, and opens once after the unlock.
+    func testThePrivacySettingsLinkWaitsForTheSessionAndTheUnlockThenOpensOnce() {
+        let inbox = AppRouteInbox()
+        let window = UUID()
+        inbox.receive(.privacySettings, for: .window(window))
+        XCTAssertNil(open(inbox, window: window), "the saved session is restored first")
+        inbox.update(session: .usable)
+        XCTAssertNil(open(inbox, window: window, presentationBlocked: true), "the App Lock covers the app")
+        XCTAssertNil(open(inbox, window: window, presentationBlocked: true))
+        XCTAssertEqual(inbox.pending?.route, .privacySettings, "the link is not lost behind the App Lock")
+        XCTAssertEqual(open(inbox, window: window), .privacySettings)
+        XCTAssertNil(open(inbox, window: window), "the link opens once")
+        XCTAssertNil(inbox.pending)
+    }
+
+    /// Without a signed-in account the privacy settings link opens nothing: the app shows its sign-in, and the link
+    /// does not open Settings after a later sign-in.
+    func testThePrivacySettingsLinkOpensNothingWithoutAnAccount() {
+        let signedOut = AppRouteInbox()
+        signedOut.update(session: .signedOut)
+        signedOut.receive(.privacySettings, for: .activeWindow)
+        XCTAssertNil(signedOut.pending)
+        signedOut.update(session: .usable)
+        XCTAssertNil(open(signedOut))
+
+        let restoredSignedOut = AppRouteInbox()
+        restoredSignedOut.receive(.privacySettings, for: .activeWindow)
+        restoredSignedOut.update(session: .signedOut)
+        XCTAssertNil(restoredSignedOut.pending, "a restore that ends signed out drops the link")
+        restoredSignedOut.update(session: .usable)
+        XCTAssertNil(open(restoredSignedOut))
+    }
+
     func testRouteDuringSessionRestoreThatEndsSignedInOpensOnce() {
         let inbox = AppRouteInbox()
         XCTAssertEqual(inbox.session, .restoring)

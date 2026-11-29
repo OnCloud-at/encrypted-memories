@@ -730,13 +730,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
 
     /// A Smart Search window on a locked device reads these files after the first unlock since a restart. They hold
     /// signed public catalog data only.
-    private static var cacheWritingOptions: Data.WritingOptions {
-        #if os(iOS)
-            [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-        #else
-            .atomic
-        #endif
-    }
+    private static var cacheWritingOptions: Data.WritingOptions { DeviceFileWriting.afterFirstUnlockOptions }
 
     /// Catalog files written before 1.2.0 have "complete unless open", which a locked device cannot open again. Once
     /// per process and per pair of cache directories, while the files can be changed, they move to the class of new

@@ -928,6 +928,16 @@ final class MobileLibraryModel {
     /// The cache whose size Settings shows. An account reload replaces it, which restarts the Settings observation.
     var diskCaches: ThumbnailCacheGroup { ThumbnailCacheGroup(thumbnailCache.map { [$0] } ?? []) }
 
+    /// The bytes of a thumbnail from the encrypted thumbnail cache of the signed-in account; nil when it is not
+    /// cached. It never starts a download.
+    func cachedThumbnailData(for uid: PhotoUID) async -> Data? {
+        await thumbnailCache?.data(for: uid)
+    }
+
+    /// The library model that this model shows and the account it belongs to; between the teardown of one account and
+    /// the start of the next, the model shows no library of either.
+    var shownLibrary: (timeline: TimelineViewModel?, accountID: String?) { (timeline, session?.uid) }
+
     /// Clears the thumbnail cache and restarts prefetch. The feed keeps decoded thumbnails, and only the
     /// cache-owned directory is removed.
     func clearCache() async {

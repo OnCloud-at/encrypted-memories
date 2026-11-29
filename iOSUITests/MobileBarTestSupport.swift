@@ -54,6 +54,13 @@ extension XCUIApplication {
 
     /// Opens a row of the Collections list, which may need scrolling first, with `tapOnScreen(_:)`.
     func openCollectionsRow(_ row: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        scrollIntoView(row)
+        tapOnScreen(row, file: file, line: line)
+    }
+
+    /// Scrolls a list until `row` exists and lies on screen clear of every bar, with at most six swipes. A SwiftUI list
+    /// creates a row only near the visible area, so a row below it does not exist until the list scrolls.
+    func scrollIntoView(_ row: XCUIElement) {
         for _ in 0..<6 {
             guard row.waitForExistence(timeout: 3) else {
                 swipeUp()
@@ -62,7 +69,6 @@ extension XCUIApplication {
             if liesOnScreenClearOfBars(row.frame) { break }
             if row.frame.midY > windows.firstMatch.frame.midY { swipeUp() } else { swipeDown() }
         }
-        tapOnScreen(row, file: file, line: line)
     }
 
     /// Taps an element at its centre after checking that it lies fully in the window and clear of every bar, the

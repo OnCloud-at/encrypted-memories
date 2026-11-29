@@ -17,6 +17,11 @@ final class MobileSceneContext {
     /// Settings is a scene-level presentation: the toolbar button and the keyboard command both open it over
     /// whichever tab this window shows.
     var settingsPresented = false
+    /// The pages pushed in Settings, so a route can open a page; empty again when Settings closes.
+    var settingsPath: [MobileSettingsPage] = []
+    /// Settings shows in this window. `settingsPresented` only asks for it: SwiftUI shows no second sheet while
+    /// another one is up, so the request alone does not mean that Settings is on screen.
+    var settingsVisible = false
 
     /// On This Day of this window: its own open area, cards and playback; the seen record is the account's.
     let onThisDay: OnThisDayAccountBinding = {
@@ -42,6 +47,24 @@ final class MobileSceneContext {
     /// notification for a presentation, so a caller that follows it reads it again.
     var presentsOverContent: Bool {
         window?.rootViewController?.presentedViewController != nil
+    }
+
+    /// Settings is the one presentation over this window's content and nothing is presented over it, so a route can
+    /// open one of its pages in place.
+    var presentsOnlySettings: Bool {
+        var depth = 0
+        var presenter = window?.rootViewController
+        while let presented = presenter?.presentedViewController {
+            depth += 1
+            presenter = presented
+        }
+        return Self.presentsOnlySettings(settingsVisible: settingsVisible, presentationDepth: depth)
+    }
+
+    /// The rule of `presentsOnlySettings`: Settings shows, not only requested, and it is the one view controller
+    /// presented over the root.
+    nonisolated static func presentsOnlySettings(settingsVisible: Bool, presentationDepth: Int) -> Bool {
+        settingsVisible && presentationDepth == 1
     }
 
     /// The view controller that presents UIKit-hosted system UI (for example the limited-library picker)

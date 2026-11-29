@@ -4,9 +4,9 @@ import TimelineCore
 
 /// Every visible and spoken text of On This Day, so iPhone, iPad and Mac say the same.
 enum OnThisDayText {
-    static var title: String { L10n.string("onthisday.title") }
+    static var title: String { OnThisDayCopy.title }
     static var newMemories: String { L10n.string("onthisday.new_memories_a11y") }
-    static var noMemories: String { L10n.string("onthisday.no_memories") }
+    static var noMemories: String { OnThisDayCopy.noMemories }
     static var targetUnavailable: String { L10n.string("onthisday.target_unavailable") }
     static var showInLibrary: String { L10n.string("onthisday.show_in_library") }
     static var play: String { L10n.string("onthisday.play") }
@@ -29,7 +29,7 @@ enum OnThisDayText {
     }
 
     static func yearsAgo(_ years: Int) -> String {
-        L10n.string("onthisday.years_ago \(years)")
+        OnThisDayCopy.yearsAgo(years)
     }
 
     /// What VoiceOver reads for a card: its year, its kind and the photo's own capture day in the calendar and time
