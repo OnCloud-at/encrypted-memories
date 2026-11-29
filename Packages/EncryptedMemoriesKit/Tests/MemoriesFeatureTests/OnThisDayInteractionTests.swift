@@ -40,6 +40,27 @@ import Testing
         #expect(OnThisDaySwipe.action(zone: .thumbnail, translation: .zero) == .none)
     }
 
+    /// A card is a thumbnail zone only while at least 60 % of its width shows; the strip of a stack that peeks in at
+    /// an edge belongs to the text zone.
+    @Test(arguments: [
+        (1.0, OnThisDaySwipe.Zone.thumbnail), (0.6, .thumbnail), (0.59, .text), (0.2, .text), (0.0, .text),
+    ])
+    func onlyAMostlyVisibleCardIsAThumbnailZone(share: Double, expected: OnThisDaySwipe.Zone) {
+        #expect(OnThisDaySwipe.zone(cardVisibleShare: share) == expected)
+    }
+
+    /// The visible share is the part of the card's width inside the row's visible rectangle.
+    @Test func theVisibleShareIsThePartOfTheCardInsideTheRow() {
+        let row = CGRect(x: 0, y: 0, width: 402, height: 300)
+        let whole = OnThisDaySwipe.visibleShare(of: CGRect(x: 20, y: 0, width: 148, height: 148), in: row)
+        let strip = OnThisDaySwipe.visibleShare(of: CGRect(x: 365, y: 0, width: 148, height: 148), in: row)
+        let gone = OnThisDaySwipe.visibleShare(of: CGRect(x: 420, y: 0, width: 148, height: 148), in: row)
+        #expect(whole == 1)
+        #expect(abs(strip - 37.0 / 148.0) < 0.0001)
+        #expect(gone == 0)
+        #expect(OnThisDaySwipe.zone(cardVisibleShare: strip) == .text)
+    }
+
     /// The tolerance sits at 35 degrees off the horizontal.
     @Test func theToleranceIs35Degrees() {
         let inside = CGSize(width: 100, height: 100 * tan(34 * Double.pi / 180))

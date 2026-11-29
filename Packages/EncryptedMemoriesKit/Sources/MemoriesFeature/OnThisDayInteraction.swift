@@ -2,7 +2,8 @@ import CoreGraphics
 import Foundation
 
 /// Where a drag starts in a year stack decides what it does, for iPhone, iPad, iPhone Duo and a mouse on the Mac:
-/// - on the shown card (the thumbnail zone) a horizontal drag always changes the photo, at any speed and length: to the
+/// - on the shown card (the thumbnail zone, while at least `minimumVisibleShare` of it shows) a horizontal drag always
+///   changes the photo, at any speed and length: to the
 ///   left the next photo, to the right the previous one; a vertical flick longer than `OnThisDayMotion.flickDistance`
 ///   changes it, too (up the next one);
 /// - on the year's title, its counter row and the gaps around the cards (the text zone) a horizontal drag always
@@ -25,6 +26,22 @@ public enum OnThisDaySwipe: Equatable, Sendable {
 
     /// A drag counts as horizontal up to this angle, in degrees, off the horizontal; a real finger drags diagonally.
     public static let horizontalToleranceDegrees: Double = 35
+    /// A card is a thumbnail zone only while at least this share of its width shows in the year row. The thin strip of a
+    /// stack that peeks in at an edge belongs to the text zone, so a drag there scrolls the years.
+    public static let minimumVisibleShare: Double = 0.6
+
+    /// The zone of a card of which `visibleShare` of its width shows in the year row.
+    public static func zone(cardVisibleShare visibleShare: Double) -> Zone {
+        visibleShare >= minimumVisibleShare ? .thumbnail : .text
+    }
+
+    /// The share of `card`'s width that lies inside `visible`, both in one coordinate space.
+    public static func visibleShare(of card: CGRect, in visible: CGRect) -> Double {
+        guard card.width > 0 else { return 0 }
+        let overlap = card.intersection(visible)
+        guard !overlap.isNull else { return 0 }
+        return Double(overlap.width / card.width)
+    }
 
     /// Whether a drag that moved by `translation` counts as horizontal.
     public static func isHorizontal(_ translation: CGSize) -> Bool {

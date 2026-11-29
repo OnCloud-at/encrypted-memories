@@ -270,3 +270,59 @@ final class MobileOnThisDayUITests: XCTestCase {
         return condition()
     }
 }
+
+/// At a large text size the stacks are wide, so the next year peeks in at the edge of the row. A drag on that thin strip
+/// scrolls the years; a drag on a fully visible card changes its photo.
+final class MobileOnThisDayPeekUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = UITestApplication.make()
+        app.launchArguments += [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesOnThisDayFixture",
+            "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM",
+        ]
+        app.launch()
+        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
+    }
+
+    override func tearDown() { app.terminate() }
+
+    func testADragOnAPeekingCardScrollsTheYears() throws {
+        let calendar = app.buttons["library.onThisDay"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 20))
+        calendar.tap()
+        let first = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '1 year ago, '"))
+            .firstMatch
+        let peeking = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '3 years ago, '"))
+            .firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10), "the area did not open")
+        let window = app.windows.firstMatch.frame
+        let card = peeking.frame
+        let shown = max(0, min(window.maxX, card.maxX) - max(window.minX, card.minX)) / card.width
+        try XCTSkipUnless(peeking.exists && shown > 0.05 && shown < 0.55, "this layout shows no peeking card")
+        // A drag on the fully visible card changes its photo.
+        first.swipeLeft(velocity: .slow)
+        XCTAssertTrue(waitUntil { first.value as? String == "2 of 4" }, "a drag on a visible card kept its photo")
+
+        let strip = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: (max(card.minX, window.minX) + window.maxX) / 2, dy: card.midY))
+        strip.press(
+            forDuration: 0.02, thenDragTo: strip.withOffset(CGVector(dx: -window.width * 0.5, dy: 4)),
+            withVelocity: .default, thenHoldForDuration: 0)
+
+        XCTAssertTrue(waitUntil { peeking.frame.minX < card.minX - 40 }, "a drag on the peeking strip did not scroll")
+        XCTAssertEqual(first.value as? String, "2 of 4", "a drag on the peeking strip changed a photo")
+    }
+
+    private func waitUntil(timeout: TimeInterval = 10, _ condition: @escaping () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        return condition()
+    }
+}

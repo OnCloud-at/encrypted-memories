@@ -172,6 +172,8 @@ struct OnThisDayStackView: View {
     @Environment(\.onThisDayCardLimit) private var cardLimit
     /// How far the shown card follows the finger while a horizontal drag on it lasts.
     @State private var dragOffset: CGFloat = 0
+    /// The share of the shown card's width that the year row shows; it decides the card's zone (OnThisDaySwipe).
+    @State private var cardVisibleShare: Double = 1
     @Environment(\.onThisDayAreaScrolls) private var areaScrolls
     @Environment(\.onThisDayStackWidthLimit) private var stackWidthLimit
     @ScaledMetric(relativeTo: .body) private var scaledSide = OnThisDayMotion.cardSide
@@ -261,12 +263,23 @@ struct OnThisDayStackView: View {
                 OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
             }
         }
+        // Measured in the year row, scroll offset included, while the row scrolls.
+        .onGeometryChange(for: Double.self) { proxy in
+            let card = CGRect(origin: .zero, size: proxy.size)
+            return OnThisDaySwipe.visibleShare(of: card, in: proxy.bounds(of: .scrollView(axis: .horizontal)) ?? card)
+        } action: {
+            cardVisibleShare = $0
+        }
         // The thumbnail zone, a little larger than the card, belongs to one recognizer of its own (OnThisDaySwipe).
         .padding(OnThisDayMotion.cardTouchSlop)
         .contentShape(OnThisDayMotion.cardShape)
         .padding(-OnThisDayMotion.cardTouchSlop)
         .onTapGesture { onOpen(current.uid, stack.id) }
-        .modifier(OnThisDayCardSwipe(allowsVertical: !areaScrolls, onChanged: follow, onEnded: finishSwipe))
+        .modifier(
+            OnThisDayCardSwipe(
+                isThumbnailZone: OnThisDaySwipe.zone(cardVisibleShare: cardVisibleShare) == .thumbnail,
+                allowsVertical: !areaScrolls, onChanged: follow, onEnded: finishSwipe)
+        )
         .contextMenu {
             Button(OnThisDayText.showInLibrary, systemImage: "photo.on.rectangle") { onReveal(current.uid) }
         }
