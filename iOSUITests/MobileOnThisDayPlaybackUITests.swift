@@ -79,6 +79,30 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         XCTAssertEqual(card.identifier, "onThisDay.card", "the card video kept playing under Settings")
     }
 
+    /// Another tab hides the library: the card video stops, and the card offers Play when the library returns.
+    func testAnotherTabStopsTheCardVideo() {
+        let card = playCardVideo(in: app)
+
+        app.tab(titled: "Collections").tap()
+        app.tab(titled: "Library").tap()
+
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "the area must stay open after the tab switch")
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { card.identifier == "onThisDay.card" }, "the card video played in a hidden tab")
+    }
+
+    /// The app leaves the foreground: the card video stops, and the card offers Play when the app returns.
+    func testLeavingTheAppStopsTheCardVideo() {
+        let card = playCardVideo(in: app)
+
+        XCUIDevice.shared.press(.home)
+        app.activate()
+
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "the area must stay open after the return")
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { card.identifier == "onThisDay.card" }, "the card video played in the background")
+    }
+
     /// The context menu of a grid photo covers the library as well.
     func testTheContextMenuOfAGridPhotoStopsTheCardVideo() throws {
         let card = playCardVideo(in: app)

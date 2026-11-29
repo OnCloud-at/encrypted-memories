@@ -50,6 +50,12 @@ public struct OnThisDayArea: View {
     public var body: some View {
         content
             .frame(maxWidth: .infinity)
+            // The fold is read on the row itself, so every branch keeps its content on one side of it.
+            .onGeometryChange(for: ReservedRegionLayout.self) {
+                $0.onThisDayDivisions
+            } action: {
+                regions = $0
+            }
             .padding(.bottom, OnThisDayMotion.areaBottomPadding)
             .overlay(alignment: .bottom) {
                 if model.showsTargetUnavailable {
@@ -75,20 +81,22 @@ public struct OnThisDayArea: View {
     }
 
     @ViewBuilder private var content: some View {
+        // Across an active fold of iPhone Duo no stack and no text sits across the fold (see OnThisDayRowLayout).
+        let row = OnThisDayRowLayout(regions: regions)
         switch model.content {
         case .unavailable:
             EmptyView()
         case .loading(let stacks) where stacks.isEmpty:
             ProgressView(OnThisDayText.loading)
-                .frame(maxWidth: .infinity, minHeight: 80)
+                .frame(maxWidth: row.messageWidth ?? .infinity, minHeight: 80)
+                .frame(maxWidth: .infinity, alignment: .leading)
         case .ready(let stacks) where stacks.isEmpty:
             Text(OnThisDayText.noMemories)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, minHeight: 80)
+                .frame(maxWidth: row.messageWidth ?? .infinity, minHeight: 80)
+                .frame(maxWidth: .infinity, alignment: .leading)
         case .loading(let stacks), .ready(let stacks):
-            // Across an active fold of iPhone Duo no stack sits across the fold (see OnThisDayRowLayout).
-            let row = OnThisDayRowLayout(regions: regions)
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: row.spacing) {
                     ForEach(stacks) { stack in
@@ -103,13 +111,9 @@ public struct OnThisDayArea: View {
                 .scrollTargetLayout()
             }
             .scrollTargetBehavior(.viewAligned)
-            .contentMargins(.horizontal, row.margin, for: .scrollContent)
+            .contentMargins(.leading, row.margin, for: .scrollContent)
+            .contentMargins(.trailing, row.trailingMargin, for: .scrollContent)
             .scrollIndicators(.hidden)
-            .onGeometryChange(for: ReservedRegionLayout.self) {
-                $0.onThisDayDivisions
-            } action: {
-                regions = $0
-            }
             // A horizontal scroll view takes every height it is offered; the area keeps the height of its stacks.
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -223,6 +227,10 @@ struct OnThisDayStackView: View {
                 playbackButton(isPlaying: isPlaying)
                     .padding(8)
             }
+        }
+        // A card that scrolls out of the year row, or out of the area that scrolls at large text, stops its video.
+        .onScrollVisibilityChange(threshold: OnThisDayMotion.playbackVisibleFraction) { isVisible in
+            model.cardVisibilityChanged(in: stack.id, isVisible: isVisible)
         }
     }
 
@@ -374,7 +382,7 @@ struct OnThisDayNotice: View {
 extension GeometryProxy {
     /// The active divisions inside this view, in its own coordinates: Apple's reserved region frames use the coordinates
     /// of the view that reads them, with (0, 0) at its top-leading corner.
-    fileprivate var onThisDayDivisions: ReservedRegionLayout {
+    var onThisDayDivisions: ReservedRegionLayout {
         #if os(iOS) && canImport(SwiftUI, _version: 8.0.85)
             if #available(iOS 27.1, *) {
                 return ReservedRegionLayout(
@@ -397,10 +405,11 @@ extension EnvironmentValues {
 }
 
 /// How the year row lays out its stacks. Across an active vertical fold each stack takes the width of the part before
-/// the fold and the gap between two stacks lies on the fold, so no card, label or control sits across it ("Preparing
-/// your app for iPhone Duo": keep content out of the division region). The two parts can differ in width: a stack
-/// never grows wider than the narrower part, so it also fits the part after the fold. Without a fold the row keeps its
-/// margins and spacing.
+/// the fold and the gap between two stacks lies on the fold, so no card, label or control sits across it (Apple's
+/// `ReservedRegion`: "keep each view entirely on one side of the division"). The two parts can differ in width: a stack
+/// never grows wider than the narrower part, so it also fits the part after the fold. The row ends with the room of
+/// the part after the fold, so its last stack, too, comes to rest at the leading edge. The loading indicator and the
+/// "no memories" text take the part before the fold. Without a fold the row keeps its margins and spacing.
 struct OnThisDayRowLayout: Equatable {
     /// The width of each stack's frame, or nil for the stack's own width.
     let stackFrameWidth: CGFloat?
@@ -410,7 +419,12 @@ struct OnThisDayRowLayout: Equatable {
     /// stack there ends inside the view.
     let stackAlignment: Alignment
     let spacing: CGFloat
+    /// The margin before the first stack.
     let margin: CGFloat
+    /// The margin after the last stack.
+    let trailingMargin: CGFloat
+    /// The width of the loading indicator and of the "no memories" text, or nil for the whole row.
+    let messageWidth: CGFloat?
 
     init(regions: ReservedRegionLayout) {
         if let fold = regions.verticalFold {
@@ -421,12 +435,17 @@ struct OnThisDayRowLayout: Equatable {
             stackAlignment = trailing < leading ? .leading : .center
             spacing = fold.width
             margin = 0
+            // The row can scroll until its last stack rests at the leading edge, like every other stack.
+            trailingMargin = regions.bounds.width - leading
+            messageWidth = leading
         } else {
             stackFrameWidth = nil
             stackWidthLimit = nil
             stackAlignment = .center
             spacing = OnThisDayMotion.stackSpacing
             margin = OnThisDayMotion.rowMargin
+            trailingMargin = OnThisDayMotion.rowMargin
+            messageWidth = nil
         }
     }
 

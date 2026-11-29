@@ -16,7 +16,7 @@ public struct OnThisDayLibraryArea: View {
     @Environment(\.protectedContentIsCovered) private var isProtectedCoverShown
     private let model: OnThisDayModel
     private let isShown: Bool
-    private let isCoveredByPresentation: Bool
+    private let cover: OnThisDayLibraryCover
     private let insets: EdgeInsets
     private let thumbnails: ThumbnailFeedCore
     private let streamer: (any VideoStreamProvider)?
@@ -25,18 +25,18 @@ public struct OnThisDayLibraryArea: View {
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     /// The area's own height; the visible height is this height up to the cap.
     @State private var contentHeight: CGFloat = 0
-    /// The height of the library that the overlay covers.
-    @State private var libraryHeight: CGFloat = 0
+    /// The height of the library that the overlay covers, and the top of an active horizontal fold in it.
+    @State private var library = OnThisDayAreaBounds(height: 0, foldTop: nil)
 
     /// - Parameters:
     ///   - isShown: whether the host shows the area now (`OnThisDayHostState.allowsArea` and the model is open).
-    ///   - isCoveredByPresentation: something the host presents covers the library: the viewer from any path, a
-    ///     sheet or Settings. Together with the app lock it is the one input that stops inline playback.
+    ///   - cover: what covers the library on this host. Together with the app lock and the privacy cover it is the one
+    ///     input that stops inline playback.
     ///   - insets: the space of the host's bars and sidebar that the overlay covers.
     public init(
         model: OnThisDayModel,
         isShown: Bool,
-        isCoveredByPresentation: Bool,
+        cover: OnThisDayLibraryCover,
         insets: EdgeInsets = EdgeInsets(),
         thumbnails: ThumbnailFeedCore,
         streamer: (any VideoStreamProvider)?,
@@ -46,7 +46,7 @@ public struct OnThisDayLibraryArea: View {
     ) {
         self.model = model
         self.isShown = isShown
-        self.isCoveredByPresentation = isCoveredByPresentation
+        self.cover = cover
         self.insets = insets
         self.thumbnails = thumbnails
         self.streamer = streamer
@@ -61,8 +61,7 @@ public struct OnThisDayLibraryArea: View {
         let showsArea = isShown && model.content != .unavailable
         VStack(spacing: 0) {
             if showsArea {
-                let available = max(0, libraryHeight - insets.top - insets.bottom)
-                capped(maxHeight: available * OnThisDayMotion.areaMaxHeightFraction)
+                capped(maxHeight: library.areaMaxHeight(insets: insets))
                     .padding(.top, OnThisDayMotion.areaTopPadding)
                     .background(ProtonColor.backgroundNorm)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
@@ -80,10 +79,10 @@ public struct OnThisDayLibraryArea: View {
         .padding(.leading, insets.leading)
         .padding(.trailing, insets.trailing)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .onGeometryChange(for: CGFloat.self) {
-            $0.size.height
+        .onGeometryChange(for: OnThisDayAreaBounds.self) {
+            OnThisDayAreaBounds(height: $0.size.height, foldTop: $0.onThisDayDivisions.horizontalFold?.minY)
         } action: {
-            libraryHeight = $0
+            library = $0
         }
         // A new model, for example of another account, takes the current state at once.
         .onChange(of: coverInput, initial: true) { _, input in
@@ -92,7 +91,9 @@ public struct OnThisDayLibraryArea: View {
     }
 
     private var coverInput: CoverInput {
-        CoverInput(model: model, covered: isCoveredByPresentation || isProtectedCoverShown)
+        var cover = cover
+        cover.protectedCoverShows = cover.protectedCoverShows || isProtectedCoverShown
+        return CoverInput(model: model, covered: cover.isCovered)
     }
 
     /// The area at its own height up to the cap; above the cap it scrolls vertically. One area instance in every
@@ -131,5 +132,21 @@ private struct CoverInput: Equatable {
 
     static func == (lhs: CoverInput, rhs: CoverInput) -> Bool {
         lhs.model === rhs.model && lhs.covered == rhs.covered
+    }
+}
+
+/// The library below the area: its height and, on iPhone Duo in tabletop, the top of the horizontal fold, both in the
+/// coordinates of the overlay.
+struct OnThisDayAreaBounds: Equatable {
+    let height: CGFloat
+    let foldTop: CGFloat?
+
+    /// The tallest the area may be: a share of the library, and on iPhone Duo in tabletop never past the top of the
+    /// fold, so its cards and controls stay above it (Apple's `ReservedRegion`: with a horizontal division, content
+    /// stacks above and below the fold). Taller content scrolls inside the area.
+    func areaMaxHeight(insets: EdgeInsets) -> CGFloat {
+        let share = max(0, height - insets.top - insets.bottom) * OnThisDayMotion.areaMaxHeightFraction
+        guard let foldTop else { return share }
+        return max(0, min(share, foldTop - insets.top - OnThisDayMotion.areaTopPadding))
     }
 }

@@ -189,6 +189,58 @@ private actor FailingStreamer: VideoStreamProvider {
         #expect(wideAfter.stackAlignment == .center)
     }
 
+    /// Every place where the year row comes to rest keeps every stack off the fold, also the last one when the part
+    /// after the fold is narrower. The row rests at the leading edge of a stack (view-aligned paging) or at its end.
+    @Test(arguments: [844, 900] as [CGFloat], [1, 2, 3, 5])
+    func everyRestPositionKeepsEveryStackOffTheFold(width: CGFloat, stacks: Int) {
+        let fold = CGRect(x: 430, y: 0, width: 24, height: 300)
+        let row = OnThisDayRowLayout(regions: book(width: width, fold: fold))
+        let slot = row.stackFrameWidth ?? 0
+        let step = slot + row.spacing
+        let content = row.margin + CGFloat(stacks) * slot + CGFloat(stacks - 1) * row.spacing + row.trailingMargin
+        let end = max(0, content - width)
+        let rests = (0..<stacks).map { min(CGFloat($0) * step, end) } + [end]
+        for rest in rests {
+            for index in 0..<stacks {
+                let start = row.margin + CGFloat(index) * step - rest
+                let stack = CGRect(x: start, y: 0, width: row.stackWidthLimit ?? slot, height: 10)
+                #expect(!stack.intersects(fold), "stack \(index) at rest \(rest) lies across the fold")
+            }
+        }
+    }
+
+    /// The example of a row 844 points wide with the fold at 430 to 454: without room after the last stack the row
+    /// came to rest with the second stack at 414, across the fold.
+    @Test func theLastStackRestsAtTheLeadingEdge() {
+        let row = OnThisDayRowLayout(regions: book(width: 844, fold: CGRect(x: 430, y: 0, width: 24, height: 300)))
+        let expected: CGFloat = 414
+        #expect(row.trailingMargin == expected)
+        let content: CGFloat = 2 * 430 + 24 + row.trailingMargin
+        let lastRest: CGFloat = 430 + 24
+        #expect(content - 844 == lastRest)
+    }
+
+    /// The loading indicator and the "no memories" text take the part before the fold; without a fold the whole row.
+    @Test func theMessagesTakeThePartBeforeTheFold() {
+        let folded = OnThisDayRowLayout(regions: book(width: 844, fold: CGRect(x: 430, y: 0, width: 24, height: 300)))
+        let expected: CGFloat = 430
+        #expect(folded.messageWidth == expected)
+        #expect(OnThisDayRowLayout(regions: .none).messageWidth == nil)
+    }
+
+    /// In tabletop the area ends above the fold, so its cards and controls stay above it; without a fold it takes its
+    /// share of the library.
+    @Test func inTabletopTheAreaEndsAboveTheFold() {
+        let insets = EdgeInsets(top: 50, leading: 0, bottom: 0, trailing: 0)
+        let open = OnThisDayAreaBounds(height: 900, foldTop: nil).areaMaxHeight(insets: insets)
+        let share: CGFloat = 850 * OnThisDayMotion.areaMaxHeightFraction
+        #expect(open == share)
+        let tabletop = OnThisDayAreaBounds(height: 900, foldTop: 420).areaMaxHeight(insets: insets)
+        let aboveFold: CGFloat = 420 - 50 - OnThisDayMotion.areaTopPadding
+        #expect(tabletop == aboveFold)
+        #expect(50 + OnThisDayMotion.areaTopPadding + tabletop <= 420)
+    }
+
     /// At the largest text sizes the texts need more room than one half: the stack stays inside its half and the
     /// texts wrap.
     @Test func aStackNeverGrowsWiderThanItsHalf() {

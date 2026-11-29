@@ -199,8 +199,9 @@ import Testing
 
         world.model.showPrevious(in: stackID)
         #expect(world.model.play(video.uid))
-        world.model.sceneDidResignActive()
+        world.model.setLibraryCovered(OnThisDayLibraryCover(sceneIsInactive: true).isCovered)
         #expect(world.model.playingUID == nil)
+        world.model.setLibraryCovered(OnThisDayLibraryCover().isCovered)
 
         #expect(world.model.play(video.uid))
         world.model.close()
@@ -240,6 +241,52 @@ import Testing
         #expect(world.model.playingUID == second.uid)
         #expect(world.model.play(first.uid))
         #expect(world.model.playingUID == first.uid)
+    }
+
+    /// Each thing that covers the library is enough on its own; nothing covers it without one.
+    @Test(arguments: [
+        OnThisDayLibraryCover(viewerShows: true), OnThisDayLibraryCover(presentationShows: true),
+        OnThisDayLibraryCover(menuShows: true), OnThisDayLibraryCover(protectedCoverShows: true),
+        OnThisDayLibraryCover(sceneIsInactive: true), OnThisDayLibraryCover(libraryIsHidden: true),
+    ])
+    func everyCoverTermStopsTheCardVideo(_ cover: OnThisDayLibraryCover) {
+        #expect(!OnThisDayLibraryCover().isCovered)
+        #expect(cover.isCovered)
+        let world = World()
+        let video = PhotoItem(
+            uid: world.uid("video"), captureTime: world.date(2025, 11, 28, hour: 8), mediaType: "video/mp4")
+        world.model.update(library: world.library([video], authority: .authoritative))
+        world.model.openOnScreen()
+        #expect(world.model.play(video.uid))
+
+        world.model.setLibraryCovered(cover.isCovered)
+
+        #expect(world.model.playingUID == nil)
+        #expect(!world.model.play(video.uid))
+    }
+
+    /// A card that scrolls out of the visible year row stops its video; a card that scrolls into view starts nothing,
+    /// and another stack's card leaves the video alone.
+    @Test func aCardThatScrollsOutOfViewStopsItsVideo() throws {
+        let world = World()
+        let video = PhotoItem(
+            uid: world.uid("video"), captureTime: world.date(2025, 11, 28, hour: 8), mediaType: "video/mp4")
+        let other = world.item("other", 2024)
+        world.model.update(library: world.library([other, video], authority: .authoritative))
+        world.model.openOnScreen()
+        let stacks = world.model.content.stacks
+        let videoStack = try #require(stacks.first { $0.items.contains { $0.uid == video.uid } }).id
+        let otherStack = try #require(stacks.first { $0.items.contains { $0.uid == other.uid } }).id
+        #expect(world.model.play(video.uid))
+
+        world.model.cardVisibilityChanged(in: otherStack, isVisible: false)
+        #expect(world.model.playingUID == video.uid)
+        world.model.cardVisibilityChanged(in: videoStack, isVisible: true)
+        #expect(world.model.playingUID == video.uid)
+        world.model.cardVisibilityChanged(in: videoStack, isVisible: false)
+        #expect(world.model.playingUID == nil)
+        world.model.cardVisibilityChanged(in: videoStack, isVisible: true)
+        #expect(world.model.playingUID == nil)
     }
 
     /// Two windows never play two card videos at once: a card video that starts in one window stops the other.

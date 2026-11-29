@@ -47,7 +47,7 @@
 
             var body: some View {
                 OnThisDayLibraryArea(
-                    model: model, isShown: true, isCoveredByPresentation: presentation,
+                    model: model, isShown: true, cover: OnThisDayLibraryCover(presentationShows: presentation),
                     thumbnails: fixture.feed, streamer: nil, placement: fixture.placement,
                     gridProxy: fixture.proxy, onOpen: { _, _ in }
                 )

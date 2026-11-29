@@ -84,7 +84,8 @@ public struct OpenLibraryIntent: AppIntent {
     }
 }
 
-/// Opens the library with the memories of this day from earlier years. It only navigates; it never changes data.
+/// Opens the library with the memories of this day from earlier years. It changes no photo and no setting; the
+/// memories that it shows count as seen, as when the calendar control opens them.
 public struct ShowOnThisDayIntent: AppIntent {
     public static let title = LocalizedStringResource("Show On This Day", table: "AppIntents")
     public static let description = IntentDescription(

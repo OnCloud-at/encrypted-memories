@@ -53,6 +53,8 @@ public enum OnThisDayMotion {
     public static let cardBehindRotationDegrees: Double = 2.5
     public static let cardBehindScaleStep: CGFloat = 0.035
     public static let cardBehindOpacityStep: Double = 0.18
+    /// The share of a playing card that must stay visible; a card that scrolls further out stops its video.
+    public static let playbackVisibleFraction: Double = 0.5
     /// The animation of the next card moving to the front.
     public static let cardChangeAnimation = Animation.snappy(duration: 0.28)
     /// A vertical flick on the shown card longer than this changes the card. Horizontal drags scroll the years.
