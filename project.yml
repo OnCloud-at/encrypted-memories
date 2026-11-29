@@ -55,6 +55,8 @@ targets:
       - Packages/EncryptedMemoriesKit/Tests/DesignSystemCoreTests/RenderedInk.swift
       - App/MacAppProtection.swift
       - macOSTests/MacAppProtectionTests.swift
+      - App/Views/WindowSheetReader.swift
+      - macOSTests/WindowSheetReaderTests.swift
     dependencies:
       - {package: EncryptedMemoriesKit, product: DesignSystemCore}
       - {package: EncryptedMemoriesKit, product: MapFeature}
@@ -113,6 +115,8 @@ targets:
         product: PhotoViewerFeature
       - package: EncryptedMemoriesKit
         product: AlbumsFeature
+      - package: EncryptedMemoriesKit
+        product: MemoriesFeature
       - package: EncryptedMemoriesKit
         product: AlbumCore
       - package: EncryptedMemoriesKit
@@ -215,6 +219,8 @@ targets:
         product: MetalGridTextureUIKitAdapter
       - package: EncryptedMemoriesKit
         product: AlbumsFeature
+      - package: EncryptedMemoriesKit
+        product: MemoriesFeature
       - package: EncryptedMemoriesKit
         product: AlbumCore
       - package: EncryptedMemoriesKit

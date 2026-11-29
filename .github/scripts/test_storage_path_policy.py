@@ -23,7 +23,7 @@ EXPECTED_UNCLASSIFIED_MODULES = (
     'DesignSystemCore', 'DesignSystemUIKitAdapter', 'DeviceRootCore', 'GridCore',
     'LibraryRuntimeAppleAdapter', 'LibrarySourceRuntime', 'MLSearchBackgroundAppleAdapter',
     'MLSearchFeature', 'MapCore', 'MapFeature', 'MapUIKitAdapter', 'MediaCache',
-    'MediaCacheAppKitAdapter', 'MediaCacheCore', 'MediaCacheUIKitAdapter', 'MediaDecodingCore',
+    'MediaCacheAppKitAdapter', 'MediaCacheCore', 'MediaCacheUIKitAdapter', 'MediaDecodingCore', 'MemoriesFeature',
     'MetalGridComposeCore', 'MetalGridTextureAppKitAdapter', 'MetalGridTextureCore',
     'MetalGridTextureUIKitAdapter', 'MetalRenderingCore', 'PhotoViewerCore', 'PhotoViewerFeature',
     'PhotoViewerUIKitAdapter', 'PrivacyFeature', 'TimelineCore', 'TimelineFeature',
@@ -65,6 +65,15 @@ class StoragePathPolicyTests(unittest.TestCase):
 
     def test_complete_known_storage_change_is_match(self):
         self.assertEqual('MATCH', self.evaluate([page([item(STORAGE)])])['status'])
+
+    def test_the_on_this_day_seen_store_and_its_tests_are_storage_paths(self):
+        # The seen record of On This Day is a sealed file of the account, so its store lives in a protected module and
+        # its tests in a neutral test target; a change to either labels the pull request.
+        store = 'Packages/EncryptedMemoriesKit/Sources/PhotosCore/OnThisDaySeenStore.swift'
+        tests = 'Packages/EncryptedMemoriesKit/Tests/PhotosCoreTests/OnThisDaySealedSeenStoreTests.swift'
+        self.assertEqual('MATCH', self.evaluate([page([item(store)])])['status'])
+        self.assertEqual('MATCH', self.evaluate([page([item(store), item(tests)])], snapshot(2), snapshot(2),
+                                                snapshot(2))['status'])
 
     def test_the_result_states_whether_a_protected_path_was_established(self):
         # True and False only for a complete, well-formed read; None when the input cannot be trusted.

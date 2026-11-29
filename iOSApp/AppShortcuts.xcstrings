@@ -18,6 +18,23 @@
         }
       }
     },
+    "Show On This Day in ${applicationName}": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show On This Day in ${applicationName}"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zeige An diesem Tag in ${applicationName}"
+          }
+        }
+      }
+    },
     "Show my library in ${applicationName}": {
       "extractionState": "manual",
       "localizations": {

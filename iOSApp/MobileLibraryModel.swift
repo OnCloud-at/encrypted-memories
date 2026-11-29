@@ -232,6 +232,11 @@ final class MobileLibraryModel {
         case purgeFailed
     }
 
+    /// The one backend policy of the iOS app: the backend, the scope recovery and On This Day use the same caches and
+    /// the same library directory.
+    static let backendPolicy = ProtonDriveBackendPolicy.standard(
+        libraryDatabasePolicy: ProtonDriveBackendPolicy.mobileLibraryDatabasePolicy)
+
     /// The shared timeline model of the current account runtime. It loads, refreshes, trashes and restores the whole
     /// library; this model wires it to the account and keeps the iOS presentation.
     private(set) var timeline: TimelineViewModel?
@@ -239,6 +244,17 @@ final class MobileLibraryModel {
     /// until the next runtime has its own model.
     private var retainedTimeline: TimelineViewModel?
     private var shownTimeline: TimelineViewModel? { timeline ?? retainedTimeline }
+    /// The account that On This Day of every window belongs to; nil while signed out.
+    var onThisDayAccount: OnThisDayAccount? {
+        // The account directory of the backend policy that also holds the account's library.
+        session.map {
+            OnThisDayAccount.sealed(
+                uid: $0.uid, keyPassword: $0.keyPassword,
+                libraryBaseDirectory: Self.backendPolicy.libraryDatabaseBaseDirectory)
+        }
+    }
+    /// The library model that On This Day of every window follows.
+    var onThisDayTimeline: TimelineViewModel? { shownTimeline }
     /// Every replaced timeline model moves this past every revision it showed, so `timelineRevision` and `gridRevision`
     /// keep growing and one value never names two contents.
     private var revisionBase: UInt64 = 0
@@ -954,9 +970,7 @@ final class MobileLibraryModel {
         let activeOriginalsCache = originalsCache
         let locationStore = locationStore
         let locationIndex = locationIndex
-        let policy = ProtonDriveBackendPolicy.standard(
-            libraryDatabasePolicy: ProtonDriveBackendPolicy.mobileLibraryDatabasePolicy
-        )
+        let policy = Self.backendPolicy
 
         let driver = MobileScopeRecoveryDriver(
             isCurrent: { [weak self] in
@@ -1561,9 +1575,7 @@ final class MobileLibraryModel {
                 let client = try await ProtonDriveBackendFactory.makeFacade(
                     session: session,
                     store: store,
-                    policy: .standard(
-                        libraryDatabasePolicy: ProtonDriveBackendPolicy.mobileLibraryDatabasePolicy
-                    )
+                    policy: Self.backendPolicy
                 )
                 guard !Task.isCancelled,
                     loadGeneration == self.loadToken,

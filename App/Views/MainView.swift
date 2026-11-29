@@ -12,6 +12,7 @@ import MapFeature
 import MediaByteCache
 import MediaCache
 import MediaLocationCore
+import MemoriesFeature
 import PhotoLibraryBackupAdapter
 import PhotoViewerFeature
 import PhotosCore
@@ -29,6 +30,7 @@ struct MainView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openSettings) private var openSettings
     @Environment(\.undoManager) private var undoManager
+    @Environment(\.scenePhase) private var scenePhase
 
     let model: AppModel
     let facade: ProtonClientFacade
@@ -42,6 +44,9 @@ struct MainView: View {
     @State private var revertFailedAfterViewerClosed = false
     /// Set when the viewer opens: only a viewer of the whole library without search or filter follows replacements.
     @State private var viewerFollowsReplacements = false
+    /// The viewer opened from somewhere other than a grid tile, for example an On This Day card: it opens and
+    /// closes without a zoom from or into a grid cell.
+    @State private var viewerHasNoGridSource = false
     @State private var level: Int = 3  // 0 is largest; 5 is the densest overview.
     @State private var temporalMode: TimelineTemporalMode = .allPhotos
     /// Library filters of the Mediathek, shared with iPhone and iPad through `LibraryRefinementMenuContent`.
@@ -67,6 +72,13 @@ struct MainView: View {
     @State private var selection: PhotoFilter = .all
     /// Identifies this window for the shared route inbox.
     @State private var routeWindow = UUID()
+    /// On This Day of the signed-in account in this window.
+    @State private var onThisDay = OnThisDayAccountBinding()
+    @Environment(\.appearsActive) private var windowAppearsActive
+    /// The window shows an alert, a dialog or a sheet over the library.
+    @State private var windowShowsSheet = false
+    /// The height of the open On This Day area and the photo that "Show in Library" asks the grid for.
+    @State private var onThisDayPlacement = OnThisDayLibraryPlacement()
     @State private var mapClusterPresentation: MapClusterPresentation?
     /// The Duplicates route of this account. Nil while the account cannot merge duplicates.
     @State private var duplicates: ExactDuplicatesModel?
@@ -215,12 +227,15 @@ struct MainView: View {
             let route = AppRoutes.inbox.open(
                 window: routeWindow,
                 isActiveWindow: true,
-                libraryReady: !timelineModel.initialLibraryLoadState.isLoading,
+                // On This Day of this window must exist before its route opens, so the route is never lost.
+                libraryReady: !timelineModel.initialLibraryLoadState.isLoading
+                    && (onThisDay.model != nil || onThisDayAccount == nil),
                 presentationBlocked: viewerModel != nil || duplicateViewerGroup != nil
                     || libraryWindow?.attachedSheet != nil || NSApp.modalWindow != nil || blockedByAppLock
             )
             if let route {
                 selection = route.photoFilter
+                if route == .onThisDay { openOnThisDay() }
                 return
             }
             if blockedByAppLock {
@@ -531,7 +546,26 @@ struct MainView: View {
             }
         )
         .coordinateSpace(name: "root")
+        .background(WindowSheetReader { windowShowsSheet = $0 })
         .task(id: AppRoutes.inbox.pending) { await openPendingRoute() }
+        .task(id: OnThisDayAccountBinding.inputID(timeline: timelineModel, account: onThisDayAccount)) {
+            onThisDay.follow(timeline: timelineModel, account: onThisDayAccount)
+        }
+        .onChange(of: onThisDayHostState.allowsArea) { _, allowsArea in
+            if !allowsArea { onThisDay.model?.close() }
+        }
+        // A window that is no longer the key window stops its card video, also when another library window or another
+        // app comes to the front; a card video that starts in another window stops this one, too.
+        .onChange(of: windowAppearsActive) { _, isActive in
+            if !isActive { onThisDay.model?.sceneDidResignActive() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                onThisDay.model?.sceneDidBecomeActive()
+            } else {
+                onThisDay.model?.sceneDidResignActive()
+            }
+        }
         .animation(Self.sidebarAnimation, value: sidebarOpen)
         .sheet(isPresented: $showCreateAlbum) {
             AlbumCreationSheet(
@@ -758,11 +792,22 @@ struct MainView: View {
                         openPhoto(item, items, proxy: nil, followsReplacements: showsUnfilteredLibrary)
                     }
                 )
+                .environment(
+                    \.gridTopAccessory,
+                    GridTopAccessory(
+                        height: onThisDayPlacement.gridTopAccessoryHeight(isShown: showsOnThisDayArea),
+                        animationDuration: reduceMotion ? 0 : OnThisDayMotion.areaDuration,
+                        revealItem: onThisDayPlacement.revealUID, revealSignal: onThisDayPlacement.revealSignal)
+                )
                 .transition(.opacity)
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: temporalMode)
         .ignoresSafeArea(.container, edges: [.top, .leading])
+        .overlay {
+            OnThisDayRevealHighlightView(highlight: onThisDayPlacement.highlight)
+        }
+        .overlay(alignment: .top) { onThisDayArea }
         .overlay(alignment: .top) {
             if viewerModel == nil {
                 TopFrostBar(height: topBarInset + 12)
@@ -1086,12 +1131,16 @@ struct MainView: View {
     }
 
     private func openPhoto(
-        _ item: PhotoItem, _ items: [PhotoItem], proxy: GridProxy<PhotoUID>? = nil, followsReplacements: Bool = false
+        _ item: PhotoItem, _ items: [PhotoItem], proxy: GridProxy<PhotoUID>? = nil, followsReplacements: Bool = false,
+        zoomsFromGrid: Bool = true
     ) {
         viewerFollowsReplacements = followsReplacements
+        viewerHasNoGridSource = !zoomsFromGrid
         // Need the cell's on-screen frame and a thumbnail to fly; otherwise just open directly.
         let sourceProxy = proxy ?? activeGridProxy
-        guard let cell = sourceProxy.windowFrameForItem?(item.uid), let img = feed.memoryImage(for: item.uid) else {
+        guard zoomsFromGrid, let cell = sourceProxy.windowFrameForItem?(item.uid),
+            let img = feed.memoryImage(for: item.uid)
+        else {
             viewerModel = makeViewer(item, items)
             return
         }
@@ -1160,7 +1209,8 @@ struct MainView: View {
 
     private func viewerReturnTarget(for vm: PhotoViewerModel) -> (item: PhotoItem, cell: CGRect)? {
         // The Duplicates list covers the grid, so a viewer opened from it closes without a zoom into a hidden cell.
-        guard viewerGroup(of: vm) == nil else { return nil }
+        // A viewer that did not open from a grid tile closes without a zoom, too.
+        guard viewerGroup(of: vm) == nil, !viewerHasNoGridSource else { return nil }
         let preferredProxy = activeGridProxy
         for item in vm.gridReturnCandidates {
             if let cell = preferredProxy.windowFrameForItem?(item.uid) { return (item, cell) }
@@ -1421,6 +1471,81 @@ struct MainView: View {
     /// Filters apply to the Mediathek only; albums and smart collections keep their own contents.
     private var activeRefinement: TimelineRefinement {
         selection == .all ? refinement : .all
+    }
+
+    // MARK: On This Day
+
+    private var onThisDayAccount: OnThisDayAccount? {
+        guard case .signedIn(let session) = model.auth else { return nil }
+        // The account directory of the backend policy that also holds the account's library.
+        return .sealed(
+            uid: session.uid, keyPassword: session.keyPassword,
+            libraryBaseDirectory: AppModel.backendPolicy.libraryDatabaseBaseDirectory)
+    }
+
+    /// What the library window shows, for the shared rule of when the area can show. The viewer is no reason: the
+    /// area stays open under it, like on iPhone and iPad.
+    private var onThisDayHostState: OnThisDayHostState {
+        OnThisDayHostState(
+            showsWholeLibrary: selection == .all,
+            isSelecting: selectionMode,
+            hasFilterOrSearch: !committedSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || committedSuggestionMatches != nil || activeRefinement.isActive,
+            showsPhotoGrid: temporalMode == .allPhotos)
+    }
+
+    private var showsOnThisDayArea: Bool {
+        onThisDayHostState.allowsArea && onThisDay.model?.isExpanded == true
+    }
+
+    /// The viewer, or any alert, dialog or sheet of this window, covers the library. The Settings window is a window
+    /// of its own and leaves the library visible.
+    private var libraryIsCoveredByPresentation: Bool {
+        viewerModel != nil || duplicateViewerGroup != nil || windowShowsSheet
+    }
+
+    /// The memories area below the toolbar and beside the sidebar. It takes real space: the rows move down by it.
+    @ViewBuilder private var onThisDayArea: some View {
+        if let model = onThisDay.model {
+            OnThisDayLibraryArea(
+                model: model,
+                isShown: showsOnThisDayArea,
+                isCoveredByPresentation: libraryIsCoveredByPresentation,
+                insets: EdgeInsets(top: topBarInset, leading: leadingObstructionInset, bottom: 0, trailing: 0),
+                thumbnails: feed.feedCore,
+                streamer: backend,
+                placement: onThisDayPlacement,
+                gridProxy: gridProxy,
+                onOpen: { item, items in openPhoto(item, items, proxy: nil, zoomsFromGrid: false) }
+            )
+        }
+    }
+
+    private func toggleOnThisDay() {
+        guard let model = onThisDay.model else { return }
+        if model.isExpanded { closeOnThisDay() } else { openOnThisDay() }
+    }
+
+    /// Opens the area. A link or a Shortcuts action can arrive in selection mode or with a filter or a search: those
+    /// end first, so the area shows and its memories count as seen only when they are on screen.
+    private func openOnThisDay() {
+        guard let model = onThisDay.model else { return }
+        onThisDayPlacement.highlight.clear()
+        let blockers = onThisDayHostState.blockersToEndForRoute
+        if blockers.selection { endSelection() }
+        if blockers.filterOrSearch {
+            clearUnavailableSuggestionSearch()
+            applyRefinement(.all)
+        }
+        if blockers.overview {
+            temporalMode = .allPhotos
+            focusedTemporalYear = nil
+        }
+        model.open()
+    }
+
+    private func closeOnThisDay() {
+        onThisDay.model?.close()
     }
 
     /// The grid shows the whole library without a search, a suggestion, or a filter.
@@ -1817,6 +1942,7 @@ struct MainView: View {
         guard let opened = opened({ found[$0] }) else { return }
         let viewer = makeViewer(opened.items[opened.index], opened.items, allowsVisibleDuplicateThumbnails: asGroup)
         viewerFollowsReplacements = false
+        viewerHasNoGridSource = false
         zoom = nil
         viewerModel = viewer
         duplicateViewerGroup = asGroup ? DuplicateViewerGroup(viewer: viewer) : nil
@@ -2667,6 +2793,14 @@ struct MainView: View {
         ToolbarItem(placement: .principal) { aspectSquareToggleButton }
         if selection == .all {
             ToolbarItem(placement: .principal) { libraryFilterMenu }
+            ToolbarItem(placement: .principal) {
+                OnThisDayCalendarButton(
+                    model: onThisDay.model, isVisible: windowAppearsActive, isAreaShown: showsOnThisDayArea
+                ) { toggleOnThisDay() }
+                // From Years or Months the button opens the area and returns to the photo grid itself.
+                .disabled(!onThisDayHostState.canOpenFromControl)
+                .accessibilityIdentifier("library.onThisDay")
+            }
         }
     }
 

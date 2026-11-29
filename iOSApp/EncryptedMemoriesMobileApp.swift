@@ -8,6 +8,7 @@ import MLSearchBackgroundAppleAdapter
 import MLSearchCore
 import MLSearchFeature
 import MapUIKitAdapter
+import MemoriesFeature
 import Metal
 import PhotoLibraryBackupAdapter
 import PhotosCore
@@ -86,6 +87,12 @@ private struct MobileSupportedAppRoot: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
+    /// This window's On This Day follows the account and its shown library model.
+    private var onThisDayInputID: String {
+        OnThisDayAccountBinding.inputID(
+            timeline: runtime.libraryModel.onThisDayTimeline, account: runtime.libraryModel.onThisDayAccount)
+    }
+
     var body: some View {
         MobileRootView()
             .environmentObject(runtime.sessionModel)
@@ -97,6 +104,10 @@ private struct MobileSupportedAppRoot: View {
                 ).isCovered
             )
             .mobileSceneWindowAnchor(sceneContext)
+            .task(id: onThisDayInputID) {
+                sceneContext.onThisDay.follow(
+                    timeline: runtime.libraryModel.onThisDayTimeline, account: runtime.libraryModel.onThisDayAccount)
+            }
             .onAppear {
                 sceneContext.onWindowChange = { window in
                     if let window {
@@ -373,9 +384,11 @@ private struct MobileMainTabView: View {
             let route = AppRoutes.inbox.open(
                 window: sceneContext.id,
                 isActiveWindow: scenePhase == .active && sceneContext.window?.isKeyWindow == true,
-                libraryReady: !libraryModel.loadState.isLoading && !libraryModel.isRecoveringScope,
+                // On This Day of this window must exist before its route opens, so the route is never lost.
+                libraryReady: !libraryModel.loadState.isLoading && !libraryModel.isRecoveringScope
+                    && (sceneContext.onThisDay.model != nil || libraryModel.onThisDayAccount == nil),
                 presentationBlocked: viewerRouter.presentation != nil
-                    || sceneContext.window?.rootViewController?.presentedViewController != nil
+                    || sceneContext.presentsOverContent
                     || blockedByAppLock
             )
             if let route {
@@ -394,6 +407,12 @@ private struct MobileMainTabView: View {
         switch route {
         case .library:
             selection = .photos
+        case .onThisDay:
+            selection = .photos
+            if let onThisDay = sceneContext.onThisDay.model {
+                // The library screen ends selection mode and a filter first, then shows the area.
+                onThisDay.open()
+            }
         case .collection(let tag):
             selection = .collections
             collectionsPath = [tag]

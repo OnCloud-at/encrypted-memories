@@ -104,6 +104,24 @@ import Testing
                 == CGRect(x: 191, y: 258, width: 22, height: 22))
     }
 
+    /// The book pose: a division that runs from top to bottom inside the view is the vertical fold, also when the two
+    /// parts beside it differ in width. A horizontal division, an inactive one and an occlusion are not.
+    @Test func onlyAnActiveViewSpanningVerticalDivisionIsTheVerticalFold() {
+        let bounds = CGRect(x: 0, y: 0, width: 900, height: 300)
+        let fold = CGRect(x: 500, y: -10, width: 24, height: 320)
+        let division = { (frame: CGRect, active: Bool) in
+            ReservedRegionLayout(
+                areas: [ReservedRegionArea(frame: frame, isActive: active, isDivision: true)], bounds: bounds)
+        }
+        #expect(division(fold, true).verticalFold == fold)
+        #expect(division(fold, false).verticalFold == nil)
+        #expect(division(CGRect(x: 0, y: 140, width: 900, height: 24), true).verticalFold == nil)
+        #expect(division(CGRect(x: 500, y: 0, width: 24, height: 120), true).verticalFold == nil)
+        #expect(division(CGRect(x: -12, y: 0, width: 24, height: 300), true).verticalFold == nil)
+        let occlusion = ReservedRegionLayout(areas: [ReservedRegionArea(frame: fold, isActive: true)], bounds: bounds)
+        #expect(occlusion.verticalFold == nil)
+    }
+
     @Test func tabletopCentersTheWholeLoadingBlockAboveTheFold() {
         let bounds = CGRect(x: 0, y: 0, width: 669, height: 951)
         let fold = CGRect(x: 0, y: 455, width: 669, height: 40)

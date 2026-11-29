@@ -10,6 +10,7 @@ final class AppRouteURLTests: XCTestCase {
 
     func testParsesEveryRoute() {
         XCTAssertEqual(route("encryptedmemories://library"), .library)
+        XCTAssertEqual(route("encryptedmemories://onthisday"), .onThisDay)
         XCTAssertEqual(route("encryptedmemories://collection/favorites"), .collection(.favorites))
     }
 
@@ -17,6 +18,8 @@ final class AppRouteURLTests: XCTestCase {
         XCTAssertEqual(route("EncryptedMemories://library"), .library)
         XCTAssertNil(route("encryptedmemories://Library"))
         XCTAssertNil(route("encryptedmemories://LIBRARY"))
+        XCTAssertNil(route("encryptedmemories://OnThisDay"))
+        XCTAssertNil(route("encryptedmemories://on-this-day"))
         XCTAssertNil(route("encryptedmemories://collection/Favorites"))
         XCTAssertNil(route("encryptedmemories://Collection/favorites"))
     }
@@ -35,12 +38,13 @@ final class AppRouteURLTests: XCTestCase {
     }
 
     func testFormatsLinksThatParseBack() {
-        let routes = [AppRoute.library] + PhotoTag.allCases.map(AppRoute.collection)
+        let routes = [AppRoute.library, .onThisDay] + PhotoTag.allCases.map(AppRoute.collection)
         for route in routes {
             let url = AppRouteURL.url(for: route)
             XCTAssertEqual(AppRouteURL.route(from: url), route, url.absoluteString)
         }
         XCTAssertEqual(AppRouteURL.url(for: .library).absoluteString, "encryptedmemories://library")
+        XCTAssertEqual(AppRouteURL.url(for: .onThisDay).absoluteString, "encryptedmemories://onthisday")
         XCTAssertEqual(
             AppRouteURL.url(for: .collection(.livePhotos)).absoluteString,
             "encryptedmemories://collection/live-photos"
@@ -59,7 +63,7 @@ final class AppRouteURLTests: XCTestCase {
 
     func testIgnoresUnknownRoutes() {
         for host in [
-            "onthisday", "search", "trash", "map", "duplicates", "settings", "delete", "upload", "share", "album",
+            "search", "trash", "map", "duplicates", "settings", "delete", "upload", "share", "album",
         ] {
             XCTAssertNil(route("encryptedmemories://\(host)"), host)
         }
@@ -91,6 +95,7 @@ final class AppRouteURLTests: XCTestCase {
             "encryptedmemories://collection/favorites/", "encryptedmemories://collection/favorites/x",
             "encryptedmemories://collection//favorites", "encryptedmemories://collection/../library",
             "encryptedmemories://library/..", "encryptedmemories://../library", "encryptedmemories://./library",
+            "encryptedmemories://onthisday/", "encryptedmemories://onthisday/2025", "encryptedmemories://onthisday?d=1",
         ] {
             XCTAssertNil(route(text), text)
         }
@@ -115,6 +120,7 @@ final class AppRouteURLTests: XCTestCase {
 
     func testResolvesTheLibraryFilter() {
         XCTAssertEqual(AppRoute.library.photoFilter, .all)
+        XCTAssertEqual(AppRoute.onThisDay.photoFilter, .all)
         for tag in PhotoTag.allCases {
             XCTAssertEqual(AppRoute.collection(tag).photoFilter, .tag(tag))
         }

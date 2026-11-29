@@ -658,18 +658,6 @@ extension TimelineSearchDiscovery {
 
     /// Binary search over items sorted by capture time.
     private static func itemsCaptured(in range: Range<Date>, sortedItems: [PhotoItem]) -> [PhotoItem] {
-        var low = 0
-        var high = sortedItems.count
-        while low < high {
-            let mid = (low + high) / 2
-            if sortedItems[mid].captureTime < range.lowerBound { low = mid + 1 } else { high = mid }
-        }
-        var result: [PhotoItem] = []
-        var index = low
-        while index < sortedItems.count, sortedItems[index].captureTime < range.upperBound {
-            result.append(sortedItems[index])
-            index += 1
-        }
-        return result
+        Array(sortedItems[sortedItems.indices(capturedIn: range)])
     }
 }

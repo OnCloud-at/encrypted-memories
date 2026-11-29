@@ -329,6 +329,21 @@
 
         /// The pressed photo anchors the preview, even when the action carries multiple selected items.
         private var contextMenuPreviewItem: PhotoItem?
+        /// The context menu and the share sheet that the grid shows; while any of them is up, it covers the screen.
+        private var systemPresentations = 0 {
+            didSet {
+                guard (oldValue > 0) != (systemPresentations > 0) else { return }
+                host?.onSystemPresentationChange?(systemPresentations > 0)
+            }
+        }
+
+        func contextMenuInteraction(
+            _ interaction: UIContextMenuInteraction,
+            willDisplayMenuFor configuration: UIContextMenuConfiguration,
+            animator: (any UIContextMenuInteractionAnimating)?
+        ) {
+            systemPresentations += 1
+        }
 
         func contextMenuInteraction(
             _ interaction: UIContextMenuInteraction,
@@ -404,6 +419,11 @@
                 self?.contextMenuPreviewItem = nil
             }
             if animator == nil { contextMenuPreviewItem = nil }
+            endSystemPresentation()
+        }
+
+        private func endSystemPresentation() {
+            systemPresentations = max(0, systemPresentations - 1)
         }
 
         private func makeTargetedPreview(for item: PhotoItem) -> UITargetedDragPreview? {
@@ -506,10 +526,12 @@
             }
             // UIKit owns the presented controller. Capture only its staging lifetime here, never
             // activityVC itself: a controller retaining its own completion block forms a cycle.
-            activityVC.completionWithItemsHandler = { _, _, _, _ in
+            activityVC.completionWithItemsHandler = { [weak self] _, _, _, _ in
                 action.finishAfterDeliveryGrace()
+                MainActor.assumeIsolated { self?.endSystemPresentation() }
             }
             beginActionStaging(action: action, items: files.map(\.item))
+            systemPresentations += 1
             presenter.present(activityVC, animated: true)
         }
 

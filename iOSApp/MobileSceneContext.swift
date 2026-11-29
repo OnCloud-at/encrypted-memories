@@ -1,5 +1,6 @@
 import Observation
 import SwiftUI
+import TimelineCore
 import UIKit
 
 /// Per-window-scene UI context. It binds presentations and geometry reads to the window that initiated them.
@@ -17,12 +18,30 @@ final class MobileSceneContext {
     /// whichever tab this window shows.
     var settingsPresented = false
 
+    /// On This Day of this window: its own open area, cards and playback; the seen record is the account's.
+    let onThisDay: OnThisDayAccountBinding = {
+        #if DEBUG
+            if MobileUITestLaunch.isRequested {
+                return OnThisDayAccountBinding(makeModel: MobileUITestLaunch.makeOnThisDayModel)
+            }
+        #endif
+        return OnThisDayAccountBinding()
+    }()
+
     @ObservationIgnored private(set) weak var window: UIWindow?
     @ObservationIgnored var onWindowChange: ((UIWindow?) -> Void)?
 
     func attach(window: UIWindow?) {
         self.window = window
         onWindowChange?(window)
+    }
+
+    /// A sheet, an alert, a dialog, a full-screen cover or system UI covers this window's content. SwiftUI presents each
+    /// of them as a view controller over the root (`UIViewController.presentedViewController`: "The view controller that
+    /// is presented by this view controller, or one of its ancestors in the view controller hierarchy."). UIKit posts no
+    /// notification for a presentation, so a caller that follows it reads it again.
+    var presentsOverContent: Bool {
+        window?.rootViewController?.presentedViewController != nil
     }
 
     /// The view controller that presents UIKit-hosted system UI (for example the limited-library picker)

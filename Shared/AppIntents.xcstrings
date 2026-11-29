@@ -103,6 +103,23 @@
         }
       }
     },
+    "On This Day": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On This Day"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An diesem Tag"
+          }
+        }
+      }
+    },
     "Open Collection": {
       "extractionState": "manual",
       "localizations": {
@@ -167,6 +184,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Öffnet die Mediathek."
+          }
+        }
+      }
+    },
+    "Opens the memories of this day from earlier years.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opens the memories of this day from earlier years."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öffnet die Erinnerungen an diesen Tag aus früheren Jahren."
           }
         }
       }
@@ -269,6 +303,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Selfies"
+          }
+        }
+      }
+    },
+    "Show On This Day": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show On This Day"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "An diesem Tag anzeigen"
           }
         }
       }

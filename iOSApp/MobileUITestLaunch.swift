@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SwiftUI
+import TimelineCore
 
 #if DEBUG
     import TimelineUIKitFeature
@@ -15,6 +16,42 @@ import SwiftUI
         /// With this argument the session model skips the saved account, so no real account service starts.
         nonisolated static var isRequested: Bool {
             ProcessInfo.processInfo.arguments.contains(fixtureArgument)
+        }
+
+        /// A fixed day for On This Day, `-EncryptedMemoriesFixtureToday 2026-11-28`: the fixture memories and the area
+        /// use the same day, also when a test runs across midnight. Noon of that day in the current calendar.
+        nonisolated static var fixtureToday: Date? {
+            guard isRequested else { return nil }
+            return fixtureToday(arguments: ProcessInfo.processInfo.arguments)
+        }
+
+        /// The day that `arguments` set, or nil without the argument. A malformed day stops the fixture with a clear
+        /// message instead of running on the real date.
+        nonisolated static func fixtureToday(arguments: [String], calendar: Calendar = .current) -> Date? {
+            guard let index = arguments.firstIndex(of: "-EncryptedMemoriesFixtureToday") else { return nil }
+            guard arguments.indices.contains(index + 1), let day = fixtureDay(arguments[index + 1], calendar: calendar)
+            else {
+                preconditionFailure("-EncryptedMemoriesFixtureToday needs a valid day as YYYY-MM-DD")
+            }
+            return day
+        }
+
+        /// Noon of `text` (YYYY-MM-DD) in `calendar`, or nil when the text is not a valid day.
+        nonisolated static func fixtureDay(_ text: String, calendar: Calendar = .current) -> Date? {
+            let parts = text.split(separator: "-", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts.map(\.count) == [4, 2, 2] else { return nil }
+            let numbers = parts.compactMap { Int($0) }
+            guard numbers.count == 3 else { return nil }
+            var components = DateComponents(year: numbers[0], month: numbers[1], day: numbers[2], hour: 12)
+            components.calendar = calendar
+            guard components.isValidDate(in: calendar) else { return nil }
+            return calendar.date(from: components)
+        }
+
+        /// On This Day of the fixture account, on the fixed day when a test sets one.
+        static func makeOnThisDayModel(_ account: OnThisDayAccount) -> OnThisDayModel {
+            OnThisDayModel(
+                accountID: account.id, seenStore: account.makeSeenStore(), now: { fixtureToday ?? Date() })
         }
 
         /// Only the existing offline launch path admits the longer library.
@@ -101,6 +138,10 @@ import SwiftUI
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.removeLocationWhenSharing)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.mapAndPlacesEnabled)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.backupUsesMobileData)
+                // The fixture account starts without a seen record, in an account directory that holds it.
+                let account = LibraryDatabaseLocation.prepareAccountDirectory(uid: MobileSignedInFixture.accountUID)
+                try? FileManager.default.removeItem(
+                    at: account.appendingPathComponent(OnThisDaySealedSeenStore.fileName))
             }
             for await isChecking in runtime.sessionModel.$isCheckingSession.values where !isChecking {
                 break

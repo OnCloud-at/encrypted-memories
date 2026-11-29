@@ -19,6 +19,12 @@ final class AppRouteIntentsTests: XCTestCase {
         XCTAssertEqual(Self.inbox.pending?.target, .activeWindow)
     }
 
+    func testShowOnThisDayPostsOnlyTheOnThisDayRouteForTheActiveWindow() async throws {
+        _ = try await ShowOnThisDayIntent().perform()
+        XCTAssertEqual(Self.inbox.pending?.route, .onThisDay)
+        XCTAssertEqual(Self.inbox.pending?.target, .activeWindow)
+    }
+
     func testOpenCollectionPostsTheMatchingCollectionRoute() async throws {
         for collection in AppRouteCollection.allCases {
             _ = try await OpenCollectionIntent(target: collection).perform()
@@ -31,6 +37,7 @@ final class AppRouteIntentsTests: XCTestCase {
         Self.inbox.update(session: .signedOut)
         _ = try await OpenLibraryIntent().perform()
         _ = try await OpenCollectionIntent(target: .favorites).perform()
+        _ = try await ShowOnThisDayIntent().perform()
         XCTAssertNil(Self.inbox.pending)
     }
 
@@ -79,7 +86,10 @@ final class AppRouteIntentsCatalogTests: XCTestCase {
 
     private var intentResources: [LocalizedStringResource] {
         var resources = [
-            OpenLibraryIntent.title, OpenCollectionIntent.title, AppRouteCollection.typeDisplayRepresentation.name,
+            OpenLibraryIntent.title, OpenCollectionIntent.title, ShowOnThisDayIntent.title,
+            LocalizedStringResource("On This Day", table: "AppIntents"),
+            LocalizedStringResource("Opens the memories of this day from earlier years.", table: "AppIntents"),
+            AppRouteCollection.typeDisplayRepresentation.name,
         ]
         for representation in AppRouteCollection.caseDisplayRepresentations.values {
             resources.append(representation.title)

@@ -12,6 +12,12 @@ struct MobileAppShortcuts: AppShortcutsProvider {
             systemImageName: "photo.on.rectangle.angled"
         )
         AppShortcut(
+            intent: ShowOnThisDayIntent(),
+            phrases: ["Show On This Day in \(.applicationName)"],
+            shortTitle: LocalizedStringResource("On This Day", table: "AppIntents"),
+            systemImageName: "calendar"
+        )
+        AppShortcut(
             intent: OpenCollectionIntent(),
             phrases: ["Show \(\.$target) in \(.applicationName)"],
             shortTitle: LocalizedStringResource("Open Collection", table: "AppIntents"),

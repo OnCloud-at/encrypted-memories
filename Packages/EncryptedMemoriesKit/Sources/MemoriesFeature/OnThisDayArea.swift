@@ -1,0 +1,439 @@
+import AVKit
+import GridCore
+import MediaFeedCore
+import PhotosCore
+import SwiftUI
+import TimelineCore
+
+/// The expandable On This Day area above the library, shared by iPhone, iPad, iPhone Duo and Mac.
+///
+/// Years scroll horizontally, and the next year stays partly visible so neighbouring years compare at a glance. The
+/// cards of one year change only through their own controls: the pager below the stack, a vertical flick on the shown
+/// card, the up and down arrow keys, or the VoiceOver adjustable action. No gesture is shared with the year row or
+/// with the library below.
+public struct OnThisDayArea: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let model: OnThisDayModel
+    private let thumbnails: ThumbnailFeedCore
+    private let streamer: (any VideoStreamProvider)?
+    /// Created once when the area appears; a new view value of the area keeps it.
+    @State private var player: OnThisDayInlinePlayer?
+    private let gridHoldsItem: (PhotoUID) -> Bool
+    private let onOpen: (PhotoItem, [PhotoItem]) -> Void
+    private let onReveal: (PhotoUID) -> Void
+    @State private var noticeTimer: Task<Void, Never>?
+    /// The active reserved regions of the year row, in the row's own coordinates.
+    @State private var regions = ReservedRegionLayout.none
+
+    /// - Parameters:
+    ///   - streamer: streams a video that plays inside its card, through the viewer's playback controller.
+    ///   - gridHoldsItem: whether the library grid can place the item for "Show in Library".
+    ///   - onOpen: opens the existing full-size viewer on an item, paging through its stack. Inline playback has
+    ///     already stopped.
+    ///   - onReveal: shows the item in the library. The area has already closed.
+    init(
+        model: OnThisDayModel,
+        thumbnails: ThumbnailFeedCore,
+        streamer: (any VideoStreamProvider)?,
+        gridHoldsItem: @escaping (PhotoUID) -> Bool,
+        onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
+        onReveal: @escaping (PhotoUID) -> Void
+    ) {
+        self.model = model
+        self.thumbnails = thumbnails
+        self.streamer = streamer
+        self.gridHoldsItem = gridHoldsItem
+        self.onOpen = onOpen
+        self.onReveal = onReveal
+    }
+
+    public var body: some View {
+        content
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, OnThisDayMotion.areaBottomPadding)
+            .overlay(alignment: .bottom) {
+                if model.showsTargetUnavailable {
+                    OnThisDayNotice(text: OnThisDayText.targetUnavailable)
+                        .transition(.opacity)
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.showsTargetUnavailable)
+            .onChange(of: model.targetUnavailableNotice) { _, notice in showNotice(notice) }
+            .onChange(of: model.playingUID) { _, uid in player?.follow(uid, streamer: streamer) }
+            // A video that ended or gave up returns its card to Play.
+            .onChange(of: player?.finishedUID) { _, uid in if let uid { model.playbackFinished(uid) } }
+            .onAppear {
+                if player == nil { player = OnThisDayInlinePlayer() }
+                model.presentationChanged(isPresented: true)
+            }
+            .onDisappear {
+                model.presentationChanged(isPresented: false)
+                model.stopPlayback()
+                player?.stop()
+                noticeTimer?.cancel()
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.content {
+        case .unavailable:
+            EmptyView()
+        case .loading(let stacks) where stacks.isEmpty:
+            ProgressView(OnThisDayText.loading)
+                .frame(maxWidth: .infinity, minHeight: 80)
+        case .ready(let stacks) where stacks.isEmpty:
+            Text(OnThisDayText.noMemories)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 80)
+        case .loading(let stacks), .ready(let stacks):
+            // Across an active fold of iPhone Duo no stack sits across the fold (see OnThisDayRowLayout).
+            let row = OnThisDayRowLayout(regions: regions)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: row.spacing) {
+                    ForEach(stacks) { stack in
+                        OnThisDayStackView(
+                            stack: stack, model: model, thumbnails: thumbnails, player: player,
+                            onOpen: openViewer, onReveal: reveal
+                        )
+                        .environment(\.onThisDayStackWidthLimit, row.stackWidthLimit)
+                        .frame(width: row.stackFrameWidth, alignment: row.stackAlignment)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .contentMargins(.horizontal, row.margin, for: .scrollContent)
+            .scrollIndicators(.hidden)
+            .onGeometryChange(for: ReservedRegionLayout.self) {
+                $0.onThisDayDivisions
+            } action: {
+                regions = $0
+            }
+            // A horizontal scroll view takes every height it is offered; the area keeps the height of its stacks.
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Every way into the viewer goes through the model, which stops inline playback first.
+    private func openViewer(_ uid: PhotoUID, in stackID: String) {
+        guard let request = model.viewerRequest(for: uid, in: stackID) else { return }
+        onOpen(request.item, request.items)
+    }
+
+    private func reveal(_ uid: PhotoUID) {
+        if case .reveal(let uid) = model.reveal(uid, gridHoldsItem: gridHoldsItem(uid)) { onReveal(uid) }
+    }
+
+    /// Announces the notice to VoiceOver and ends it after a while. A newer notice replaces the timer.
+    private func showNotice(_ notice: Int) {
+        AccessibilityNotification.Announcement(OnThisDayText.targetUnavailable).post()
+        noticeTimer?.cancel()
+        noticeTimer = Task {
+            try? await Task.sleep(for: OnThisDayMotion.noticeDuration)
+            guard !Task.isCancelled else { return }
+            model.hideTargetUnavailable(notice: notice)
+        }
+    }
+}
+
+/// One year: its offset card stack, its label, its pager and its Show in Library action.
+struct OnThisDayStackView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let stack: OnThisDayStack
+    let model: OnThisDayModel
+    let thumbnails: ThumbnailFeedCore
+    let player: OnThisDayInlinePlayer?
+    let onOpen: (PhotoUID, String) -> Void
+    let onReveal: (PhotoUID) -> Void
+    @Environment(\.onThisDayCardLimit) private var cardLimit
+    @Environment(\.onThisDayAreaScrolls) private var areaScrolls
+    @Environment(\.onThisDayStackWidthLimit) private var stackWidthLimit
+    @ScaledMetric(relativeTo: .body) private var scaledSide = OnThisDayMotion.cardSide
+    /// The width the label, the pager and Show in Library need at the current text size.
+    @ScaledMetric(relativeTo: .headline) private var textWidth = OnThisDayMotion.stackTextWidth
+    private var side: CGFloat { min(scaledSide, cardLimit) }
+    private var stackWidth: CGFloat {
+        OnThisDayRowLayout.stackWidth(side: side, textWidth: textWidth, limit: stackWidthLimit)
+    }
+
+    private var position: OnThisDayPosition {
+        model.position(in: stack.id) ?? OnThisDayPosition(index: 0, count: stack.items.count)
+    }
+
+    /// The shown card. A stack that a removal animation still draws can hold fewer cards than the model's position.
+    private var current: PhotoItem { stack.items[min(position.index, stack.items.count - 1)] }
+
+    var body: some View {
+        VStack(spacing: 8) {
+            cards
+            Text(OnThisDayText.yearsAgo(stack.yearsAgo))
+                .font(.headline)
+                .accessibilityHidden(true)
+            pager
+            Button(OnThisDayText.showInLibrary) { onReveal(current.uid) }
+                .buttonStyle(.glass)
+                .controlSize(.small)
+        }
+        .frame(width: stackWidth)
+        .focusable()
+        .onKeyPress(.downArrow) {
+            change(by: 1)
+            return .handled
+        }
+        .onKeyPress(.upArrow) {
+            change(by: -1)
+            return .handled
+        }
+    }
+
+    // MARK: Cards
+
+    private var cards: some View {
+        ZStack {
+            ForEach(behindCards.reversed(), id: \.item.uid) { card in
+                OnThisDayCardImage(uid: card.item.uid, thumbnails: thumbnails, side: side)
+                    .scaleEffect(1 - OnThisDayMotion.cardBehindScaleStep * CGFloat(card.depth))
+                    .rotationEffect(.degrees(rotation(depth: card.depth)))
+                    .offset(
+                        x: OnThisDayMotion.cardBehindOffset.width * CGFloat(card.depth),
+                        y: OnThisDayMotion.cardBehindOffset.height * CGFloat(card.depth)
+                    )
+                    .opacity(1 - OnThisDayMotion.cardBehindOpacityStep * Double(card.depth))
+                    .accessibilityHidden(true)
+            }
+            shownCard
+                .id(current.uid)
+                .transition(
+                    reduceMotion
+                        ? .opacity
+                        : .asymmetric(
+                            insertion: .scale(scale: 0.94).combined(with: .opacity),
+                            removal: .move(edge: .top).combined(with: .opacity)))
+        }
+        .padding(.top, abs(OnThisDayMotion.cardBehindOffset.height) * CGFloat(OnThisDayMotion.visibleCardsBehind))
+    }
+
+    @ViewBuilder private var shownCard: some View {
+        let isPlaying = model.playingUID == current.uid
+        ZStack(alignment: .bottomLeading) {
+            card(isPlaying: isPlaying)
+            // Play and Pause are their own control, also for VoiceOver and Switch Control.
+            if current.isVideo {
+                playbackButton(isPlaying: isPlaying)
+                    .padding(8)
+            }
+        }
+    }
+
+    @ViewBuilder private func card(isPlaying: Bool) -> some View {
+        Group {
+            if isPlaying, let avPlayer = player?.playback.player {
+                // The card only shows the video: its own Pause button pauses, and a tap opens the viewer.
+                VideoPlayer(player: avPlayer)
+                    .frame(width: side, height: side)
+                    .clipShape(.rect(cornerRadius: OnThisDayMotion.cardCornerRadius))
+                    .allowsHitTesting(false)
+            } else {
+                OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
+            }
+        }
+        .contentShape(.rect(cornerRadius: OnThisDayMotion.cardCornerRadius))
+        .onTapGesture { onOpen(current.uid, stack.id) }
+        // While the area scrolls vertically, a vertical drag on a card scrolls the area; the pager, the arrow keys
+        // and VoiceOver still change the card.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16).onEnded { value in
+                let vertical = value.translation.height
+                guard abs(vertical) > OnThisDayMotion.flickDistance,
+                    abs(vertical) > abs(value.translation.width)
+                else { return }
+                change(by: vertical < 0 ? 1 : -1)
+            },
+            isEnabled: !areaScrolls
+        )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(OnThisDayText.position(position))
+        // A test-only handle on the playback state; VoiceOver reads the label, value and actions.
+        .accessibilityIdentifier(isPlaying ? "onThisDay.card.playing" : "onThisDay.card")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { onOpen(current.uid, stack.id) }
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: change(by: 1)
+            case .decrement: change(by: -1)
+            @unknown default: break
+            }
+        }
+        .accessibilityAction(named: OnThisDayText.showInLibrary) { onReveal(current.uid) }
+    }
+
+    private func playbackButton(isPlaying: Bool) -> some View {
+        Button(action: togglePlayback) {
+            if isPlaying {
+                Label(OnThisDayText.pause, systemImage: "pause.fill")
+                    .labelStyle(.iconOnly)
+            } else {
+                Label(OnThisDayText.play, systemImage: "play.fill")
+            }
+        }
+        .buttonStyle(.glass)
+        .controlSize(.small)
+        .accessibilityLabel(isPlaying ? OnThisDayText.pause : OnThisDayText.play)
+        .accessibilityIdentifier("onThisDay.\(isPlaying ? "pause" : "play").\(stack.yearsAgo)")
+    }
+
+    // MARK: Pager
+
+    private var pager: some View {
+        HStack(spacing: 4) {
+            Button {
+                change(by: -1)
+            } label: {
+                Label(OnThisDayText.previous, systemImage: "chevron.backward")
+                    .labelStyle(.iconOnly)
+            }
+            .disabled(position.index == 0)
+            .accessibilityIdentifier("onThisDay.previous.\(stack.yearsAgo)")
+            // The card reads the position as its value.
+            Text(OnThisDayText.position(position))
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .contentTransition(.numericText())
+                .accessibilityHidden(true)
+            Button {
+                change(by: 1)
+            } label: {
+                Label(OnThisDayText.next, systemImage: "chevron.forward")
+                    .labelStyle(.iconOnly)
+            }
+            .disabled(position.index + 1 >= position.count)
+            .accessibilityIdentifier("onThisDay.next.\(stack.yearsAgo)")
+        }
+        .buttonStyle(.borderless)
+        .opacity(stack.items.count > 1 ? 1 : 0)
+        .accessibilityHidden(stack.items.count <= 1)
+    }
+
+    // MARK: Actions
+
+    private func change(by step: Int) {
+        withAnimation(reduceMotion ? nil : OnThisDayMotion.cardChangeAnimation) {
+            step > 0 ? model.showNext(in: stack.id) : model.showPrevious(in: stack.id)
+        }
+    }
+
+    private func togglePlayback() {
+        if model.playingUID == current.uid {
+            model.stopPlayback()
+        } else {
+            model.play(current.uid)
+        }
+    }
+
+    private var behindCards: [(item: PhotoItem, depth: Int)] {
+        let start = position.index + 1
+        let end = min(stack.items.count, start + OnThisDayMotion.visibleCardsBehind)
+        guard start < end else { return [] }
+        return (start..<end).map { (stack.items[$0], $0 - position.index) }
+    }
+
+    private func rotation(depth: Int) -> Double {
+        OnThisDayMotion.cardBehindRotationDegrees * Double(depth) * (depth.isMultiple(of: 2) ? -1 : 1)
+    }
+
+    private var accessibilityLabel: String {
+        OnThisDayText.card(current, yearsAgo: stack.yearsAgo, calendar: model.displayCalendar)
+    }
+}
+
+/// A short notice at the bottom of the area. It does not scroll with the stacks, so on the inner display of iPhone
+/// Duo it moves into the half beside an active fold instead of sitting across it.
+struct OnThisDayNotice: View {
+    let text: String
+
+    var body: some View {
+        GeometryReader { geometry in
+            let half = geometry.onThisDayDivisions.verticalFold.map {
+                CGRect(x: 0, y: 0, width: $0.minX, height: geometry.size.height)
+            }
+            Text(text)
+                .font(.footnote)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .glassEffect(in: .capsule)
+                .frame(maxWidth: half?.width ?? .infinity, maxHeight: .infinity, alignment: .bottom)
+                .offset(x: half?.minX ?? 0)
+                .accessibilityAddTraits(.updatesFrequently)
+        }
+        .frame(height: 44)
+    }
+}
+
+extension GeometryProxy {
+    /// The active divisions inside this view, in its own coordinates: Apple's reserved region frames use the coordinates
+    /// of the view that reads them, with (0, 0) at its top-leading corner.
+    fileprivate var onThisDayDivisions: ReservedRegionLayout {
+        #if os(iOS) && canImport(SwiftUI, _version: 8.0.85)
+            if #available(iOS 27.1, *) {
+                return ReservedRegionLayout(
+                    areas: reservedRegions(kind: .division).map {
+                        ReservedRegionArea(frame: $0.frame, isActive: $0.isActive, isDivision: true)
+                    }, bounds: CGRect(origin: .zero, size: size))
+            }
+        #endif
+        return .none
+    }
+}
+
+extension EnvironmentValues {
+    /// The largest card side that fits the area where a host shows it.
+    @Entry var onThisDayCardLimit: CGFloat = OnThisDayMotion.cardSideLimit
+    /// The area is taller than its cap and scrolls vertically.
+    @Entry var onThisDayAreaScrolls = false
+    /// The widest a year stack may be, for example one half of the inner display of iPhone Duo.
+    @Entry var onThisDayStackWidthLimit: CGFloat? = nil
+}
+
+/// How the year row lays out its stacks. Across an active vertical fold each stack takes the width of the part before
+/// the fold and the gap between two stacks lies on the fold, so no card, label or control sits across it ("Preparing
+/// your app for iPhone Duo": keep content out of the division region). The two parts can differ in width: a stack
+/// never grows wider than the narrower part, so it also fits the part after the fold. Without a fold the row keeps its
+/// margins and spacing.
+struct OnThisDayRowLayout: Equatable {
+    /// The width of each stack's frame, or nil for the stack's own width.
+    let stackFrameWidth: CGFloat?
+    /// The widest a stack may be.
+    let stackWidthLimit: CGFloat?
+    /// Where a narrower stack sits in its frame: at the leading edge when the part after the fold is narrower, so the
+    /// stack there ends inside the view.
+    let stackAlignment: Alignment
+    let spacing: CGFloat
+    let margin: CGFloat
+
+    init(regions: ReservedRegionLayout) {
+        if let fold = regions.verticalFold {
+            let leading = fold.minX - regions.bounds.minX
+            let trailing = regions.bounds.maxX - fold.maxX
+            stackFrameWidth = leading
+            stackWidthLimit = min(leading, trailing)
+            stackAlignment = trailing < leading ? .leading : .center
+            spacing = fold.width
+            margin = 0
+        } else {
+            stackFrameWidth = nil
+            stackWidthLimit = nil
+            stackAlignment = .center
+            spacing = OnThisDayMotion.stackSpacing
+            margin = OnThisDayMotion.rowMargin
+        }
+    }
+
+    /// The stack's width: the card with the cards behind it, or the room its texts need at the current text size,
+    /// never wider than `limit`. Texts wrap inside.
+    static func stackWidth(side: CGFloat, textWidth: CGFloat, limit: CGFloat?) -> CGFloat {
+        let cards = side + 2 * abs(OnThisDayMotion.cardBehindOffset.width) * CGFloat(OnThisDayMotion.visibleCardsBehind)
+        return min(max(cards, textWidth), limit ?? .infinity)
+    }
+}

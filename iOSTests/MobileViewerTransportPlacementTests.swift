@@ -21,7 +21,7 @@ final class MobileViewerTransportPlacementTests: XCTestCase {
     }
 
     @MainActor private func verifyTransport(playing: Bool) async throws {
-        let clip = try await makeTransportClip()
+        let clip = try await MobileFixturePlayableClip.make()
         defer { try? FileManager.default.removeItem(at: clip) }
         let fixture = try await MobileSignedInFixture(itemsPerSection: 2, includesVideo: true)
         defer { fixture.removeCache() }
@@ -253,47 +253,7 @@ private final class TransportStreamLifetime: VideoStreamLifetime, @unchecked Sen
     func close() { lock.withLock { closes += 1 } }
 }
 
-private enum TransportProbeFailure: Error { case timeout, writerUnavailable, writerFailed }
-
-@MainActor private func makeTransportClip() async throws -> URL {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
-    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-    defer { if writer.status == .writing { writer.cancelWriting() } }
-    let input = AVAssetWriterInput(
-        mediaType: .video,
-        outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 160])
-    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-        assetWriterInput: input,
-        sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 160,
-        ])
-    writer.add(input)
-    guard writer.startWriting() else { throw TransportProbeFailure.writerFailed }
-    writer.startSession(atSourceTime: .zero)
-    let pool = try XCTUnwrap(adaptor.pixelBufferPool)
-    var buffer: CVPixelBuffer?
-    XCTAssertEqual(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer), kCVReturnSuccess)
-    let frame = try XCTUnwrap(buffer)
-    CVPixelBufferLockBaseAddress(frame, [])
-    if let address = CVPixelBufferGetBaseAddress(frame) { memset(address, 128, CVPixelBufferGetDataSize(frame)) }
-    CVPixelBufferUnlockBaseAddress(frame, [])
-    for index in 0..<60 {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !input.isReadyForMoreMediaData, writer.status == .writing, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        try Task.checkCancellation()
-        guard input.isReadyForMoreMediaData else { throw TransportProbeFailure.writerUnavailable }
-        guard adaptor.append(frame, withPresentationTime: CMTime(value: Int64(index), timescale: 1)) else {
-            throw TransportProbeFailure.writerFailed
-        }
-    }
-    input.markAsFinished()
-    await writer.finishWriting()
-    guard writer.status == .completed else { throw TransportProbeFailure.writerFailed }
-    return url
-}
+private enum TransportProbeFailure: Error { case timeout }
 
 private actor TransportLoadGate {
     private var released = false

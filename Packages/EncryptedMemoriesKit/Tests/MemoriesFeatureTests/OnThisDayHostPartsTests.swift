@@ -1,0 +1,227 @@
+import CoreGraphics
+import Foundation
+import GridCore
+import PhotosCore
+import SwiftUI
+import Testing
+
+@testable import MemoriesFeature
+
+@MainActor
+@Suite struct OnThisDayInlinePlayerTests {
+    @Test func withoutAStreamProviderTheAttemptFailsAtOnce() {
+        let player = OnThisDayInlinePlayer()
+
+        player.follow(uid("video"), streamer: nil)
+
+        #expect(player.finishedUID == uid("video"))
+        #expect(player.uid == uid("video"))
+    }
+
+    /// The provider is read when a video starts, so one that arrives after the area appeared plays.
+    @Test func aProviderThatArrivesLaterIsUsedForTheNextVideo() async {
+        let player = OnThisDayInlinePlayer()
+        player.follow(uid("video"), streamer: nil)
+        player.follow(nil, streamer: nil)
+        let streamer = WaitingStreamer()
+
+        player.follow(uid("video"), streamer: streamer)
+
+        #expect(player.finishedUID == nil)
+        #expect(player.playback.state == .resolving)
+        for _ in 0..<100 where await streamer.requests.isEmpty { await Task.yield() }
+        #expect(await streamer.requests == [uid("video")])
+        player.stop()
+        #expect(player.playback.state == .idle)
+        #expect(player.uid == nil)
+    }
+
+    @Test func theSameVideoKeepsItsAttemptAndAFailedStreamEndsIt() async {
+        let player = OnThisDayInlinePlayer()
+        let failing = FailingStreamer()
+
+        player.follow(uid("video"), streamer: failing)
+        player.follow(uid("video"), streamer: failing)
+        for _ in 0..<200 where player.finishedUID == nil { await Task.yield() }
+
+        #expect(player.finishedUID == uid("video"))
+        #expect(await failing.requests == 1)
+    }
+}
+
+@MainActor
+@Suite struct OnThisDayRevealHighlightTests {
+    /// The ring reads the tile's frame again while it shows, so it stays on the tile when the library scrolls,
+    /// resizes or rotates, and it ends once the tile leaves the screen.
+    @Test func theRingFollowsTheTileAndEndsWhenTheTileLeaves() async throws {
+        let proxy = GridProxy<PhotoUID>()
+        let tile = TileFrame(CGRect(x: 10, y: 100, width: 80, height: 80))
+        proxy.windowFrameForItem = { _ in tile.frame }
+        let highlight = OnThisDayRevealHighlight()
+
+        highlight.mark(uid("photo"), in: proxy)
+        #expect(try await eventually { highlight.frame == CGRect(x: 10, y: 100, width: 80, height: 80) })
+
+        tile.frame = CGRect(x: 10, y: 40, width: 80, height: 80)
+        #expect(try await eventually { highlight.frame == CGRect(x: 10, y: 40, width: 80, height: 80) })
+
+        tile.frame = nil
+        #expect(try await eventually { highlight.frame == nil })
+    }
+
+    @Test func clearEndsTheMarkAtOnce() async throws {
+        let proxy = GridProxy<PhotoUID>()
+        proxy.windowFrameForItem = { _ in CGRect(x: 0, y: 0, width: 10, height: 10) }
+        let highlight = OnThisDayRevealHighlight()
+        highlight.mark(uid("photo"), in: proxy)
+        #expect(try await eventually { highlight.frame != nil })
+
+        highlight.clear()
+
+        #expect(highlight.frame == nil)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(highlight.frame == nil)
+    }
+}
+
+@MainActor
+@Suite struct OnThisDayLibraryPlacementTests {
+    @Test func theGridKeepsTheAreaHeightOnlyWhileTheAreaShows() {
+        let placement = OnThisDayLibraryPlacement()
+        placement.areaHeight = 180
+
+        #expect(placement.gridTopAccessoryHeight(isShown: true) == 180)
+        #expect(placement.gridTopAccessoryHeight(isShown: false) == 0)
+    }
+
+    @Test func everyRevealAsksTheGridAgainAlsoForTheSamePhoto() {
+        let placement = OnThisDayLibraryPlacement()
+        let proxy = GridProxy<PhotoUID>()
+
+        placement.reveal(uid("photo"), in: proxy)
+        let first = placement.revealSignal
+        placement.reveal(uid("photo"), in: proxy)
+
+        #expect(placement.revealUID == uid("photo"))
+        #expect(placement.revealSignal == first + 1)
+    }
+}
+
+// MARK: - Fixtures
+
+private func uid(_ id: String) -> PhotoUID { PhotoUID(volumeID: "v", nodeID: id) }
+
+@MainActor
+private func eventually(
+    timeout: Duration = .seconds(3), _ condition: @MainActor () -> Bool
+) async throws -> Bool {
+    let clock = ContinuousClock()
+    let end = clock.now.advanced(by: timeout)
+    while clock.now < end {
+        if condition() { return true }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    return condition()
+}
+
+@MainActor
+private final class TileFrame {
+    var frame: CGRect?
+    init(_ frame: CGRect?) { self.frame = frame }
+}
+
+private actor WaitingStreamer: VideoStreamProvider {
+    private(set) var requests: [PhotoUID] = []
+
+    func makeStreamingAsset(for uid: PhotoUID) async throws -> StreamingVideoAsset {
+        requests.append(uid)
+        try await Task.sleep(for: .seconds(60))
+        throw CancellationError()
+    }
+}
+
+private actor FailingStreamer: VideoStreamProvider {
+    struct Unavailable: Error {}
+    private(set) var requests = 0
+
+    func makeStreamingAsset(for uid: PhotoUID) async throws -> StreamingVideoAsset {
+        requests += 1
+        throw Unavailable()
+    }
+}
+
+@Suite struct OnThisDayRowLayoutTests {
+    @Test func withoutAFoldTheRowKeepsItsMarginsAndSpacing() {
+        let row = OnThisDayRowLayout(regions: .none)
+        #expect(row.stackFrameWidth == nil)
+        #expect(row.stackWidthLimit == nil)
+        #expect(row.spacing == OnThisDayMotion.stackSpacing)
+        #expect(row.margin == OnThisDayMotion.rowMargin)
+    }
+
+    /// Each stack takes the part before the fold and the gap between two stacks is the fold itself.
+    @Test func acrossAFoldEachStackTakesOneHalf() {
+        let row = OnThisDayRowLayout(regions: book(width: 844, fold: CGRect(x: 410, y: 0, width: 24, height: 300)))
+        #expect(row.stackFrameWidth == 410)
+        #expect(row.stackWidthLimit == 410)
+        #expect(row.stackAlignment == .center)
+        #expect(row.spacing == 24)
+        #expect(row.margin == 0)
+    }
+
+    /// The parts beside the fold can differ in width. A stack fits the narrower part and starts at the leading edge
+    /// of its frame, so the stack after the fold ends inside the row; the gap stays on the fold.
+    @Test func unequalPartsKeepEveryStackInsideItsPart() {
+        let fold = CGRect(x: 430, y: 0, width: 24, height: 300)
+        let narrowAfter = OnThisDayRowLayout(regions: book(width: 844, fold: fold))
+        #expect(narrowAfter.stackFrameWidth == 430)
+        #expect(narrowAfter.stackWidthLimit == 390)
+        #expect(narrowAfter.stackAlignment == .leading)
+        #expect(narrowAfter.spacing == 24)
+        // The second stack's frame starts after the fold; its content of at most 390 points ends at the row's edge.
+        let secondStart = 430 + narrowAfter.spacing
+        #expect(secondStart == fold.maxX)
+        #expect(secondStart + (narrowAfter.stackWidthLimit ?? 0) <= 844)
+
+        let wideAfter = OnThisDayRowLayout(regions: book(width: 900, fold: fold))
+        #expect(wideAfter.stackFrameWidth == 430)
+        #expect(wideAfter.stackWidthLimit == 430)
+        #expect(wideAfter.stackAlignment == .center)
+    }
+
+    /// At the largest text sizes the texts need more room than one half: the stack stays inside its half and the
+    /// texts wrap.
+    @Test func aStackNeverGrowsWiderThanItsHalf() {
+        #expect(OnThisDayRowLayout.stackWidth(side: 148, textWidth: 520, limit: 410) == 410)
+        // The card and the two cards behind it, 7 points apart.
+        let cards: CGFloat = 148 + 2 * 7 * 2
+        #expect(OnThisDayRowLayout.stackWidth(side: 148, textWidth: 120, limit: 410) == cards)
+        #expect(OnThisDayRowLayout.stackWidth(side: 148, textWidth: 520, limit: nil) == 520)
+    }
+}
+
+private func book(width: CGFloat, fold: CGRect) -> ReservedRegionLayout {
+    ReservedRegionLayout(
+        areas: [ReservedRegionArea(frame: fold, isActive: true, isDivision: true)],
+        bounds: CGRect(x: 0, y: 0, width: width, height: 300))
+}
+
+@Suite struct OnThisDayCardTextTests {
+    /// On February 28 of a common year the stack of a leap year also holds its February 29: VoiceOver names the
+    /// photo's own day, not the first day of the stack.
+    @Test func aLeapDayPhotoNamesItsOwnDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Vienna"))
+        let leapDay = try #require(calendar.date(from: DateComponents(year: 2024, month: 2, day: 29, hour: 12)))
+        let stackStart = try #require(calendar.date(from: DateComponents(year: 2024, month: 2, day: 28)))
+        let item = PhotoItem(uid: uid("leap"), captureTime: leapDay, mediaType: "image/jpeg")
+        var style = Date.FormatStyle.dateTime.day().month(.wide).year()
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+
+        let text = OnThisDayText.card(item, yearsAgo: 2, calendar: calendar)
+
+        #expect(text.hasSuffix(leapDay.formatted(style)))
+        #expect(!text.contains(stackStart.formatted(style)))
+    }
+}
