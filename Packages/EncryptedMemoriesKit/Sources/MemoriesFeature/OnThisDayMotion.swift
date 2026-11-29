@@ -45,6 +45,8 @@ public enum OnThisDayMotion {
     /// with Dynamic Type, so large text wraps by words, not by syllables.
     public static let stackTextWidth: CGFloat = 120
     public static let cardCornerRadius: CGFloat = 14
+    /// The one shape of a card: its photo, its playing video and its touch area.
+    static let cardShape = RoundedRectangle(cornerRadius: cardCornerRadius)
     /// Cards drawn behind the shown card. More photos stay in the count, not in the drawing.
     public static let visibleCardsBehind = 2
     /// Offset of each card behind the shown one.

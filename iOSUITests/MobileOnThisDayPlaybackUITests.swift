@@ -33,6 +33,25 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         XCTAssertEqual(card.identifier, "onThisDay.card", "the card video kept playing under the viewer")
     }
 
+    /// The playing card keeps the size and place of the still card: the video fills it like the photo, no band.
+    func testThePlayingCardHasTheFrameOfTheStillCard() {
+        let calendar = app.buttons["library.onThisDay"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 20))
+        calendar.tap()
+        let card = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '1 year ago, '"))
+            .firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10), "the area did not open")
+        let next = app.buttons["onThisDay.next.1"].firstMatch
+        for _ in 0..<3 { next.tap() }
+        XCTAssertTrue(waitUntil { card.value as? String == "4 of 4" }, "the video card did not come to the front")
+        let still = card.frame
+
+        app.buttons["onThisDay.play.1"].firstMatch.tap()
+        XCTAssertTrue(waitUntil { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
+
+        XCTAssertEqual(card.frame, still, "the playing card moved or changed its size")
+    }
+
     func testPauseStopsTheVideoInItsCard() {
         let card = playCardVideo(in: app)
 

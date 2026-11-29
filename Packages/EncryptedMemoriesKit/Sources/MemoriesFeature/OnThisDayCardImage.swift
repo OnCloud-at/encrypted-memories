@@ -23,7 +23,7 @@ struct OnThisDayCardImage: View {
             }
         }
         .frame(width: side, height: side)
-        .clipShape(.rect(cornerRadius: OnThisDayMotion.cardCornerRadius))
+        .clipShape(OnThisDayMotion.cardShape)
         .task(id: uid) {
             if let cached = thumbnails.memoryDecoded(for: uid)?.image {
                 image = cached

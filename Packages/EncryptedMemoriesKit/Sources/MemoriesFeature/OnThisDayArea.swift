@@ -1,4 +1,3 @@
-import AVKit
 import DesignSystemCore
 import GridCore
 import MediaFeedCore
@@ -255,18 +254,16 @@ struct OnThisDayStackView: View {
     @ViewBuilder private func card(isPlaying: Bool) -> some View {
         Group {
             if isPlaying, let avPlayer = player?.playback.player {
-                // The card only shows the video: its own Pause button pauses, and a tap opens the viewer.
-                VideoPlayer(player: avPlayer)
-                    .frame(width: side, height: side)
-                    .clipShape(.rect(cornerRadius: OnThisDayMotion.cardCornerRadius))
-                    .allowsHitTesting(false)
+                // The card only shows the video, filled like its photo: its own Pause button pauses, and a tap opens
+                // the viewer.
+                OnThisDayCardVideo(player: avPlayer, side: side)
             } else {
                 OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
             }
         }
         // The thumbnail zone, a little larger than the card, belongs to one recognizer of its own (OnThisDaySwipe).
         .padding(OnThisDayMotion.cardTouchSlop)
-        .contentShape(.rect(cornerRadius: OnThisDayMotion.cardCornerRadius))
+        .contentShape(OnThisDayMotion.cardShape)
         .padding(-OnThisDayMotion.cardTouchSlop)
         .onTapGesture { onOpen(current.uid, stack.id) }
         .modifier(OnThisDayCardSwipe(allowsVertical: !areaScrolls, onChanged: follow, onEnded: finishSwipe))
