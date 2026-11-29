@@ -21,6 +21,23 @@ struct AppleKeychainStoreTests {
         #expect(query[kSecAttrAccessGroup as String] == nil)
     }
 
+    @Test func anItemWithAnAccessGroupReadsAddsAndDeletesOnlyInThatGroup() throws {
+        let security = MemorySecurityItemClient()
+        let store = SystemAppleKeychainStore(security: security)
+        let item = AppleKeychainItem(
+            service: "at.oncloud.encryptedmemories.widget", account: "on-this-day",
+            accessibility: .afterFirstUnlockThisDeviceOnly, accessGroup: "group.at.oncloud.encryptedmemories")
+
+        _ = try store.dataOrInsert(Data("key".utf8), for: item)
+        try store.removeData(for: item)
+
+        let read = try #require(security.lastReadQuery)
+        #expect(read[kSecAttrAccessGroup as String] as? String == "group.at.oncloud.encryptedmemories")
+        #expect(security.lastAddAttributes?[kSecAttrAccessGroup as String] as? String == item.accessGroup)
+        #expect(security.deleteQueries.last?[kSecAttrAccessGroup as String] as? String == item.accessGroup)
+        #expect(read[kSecUseDataProtectionKeychain as String] as? Bool == true)
+    }
+
     @Test func protectedItemUpdatesWithoutDeleteAndAdd() throws {
         let security = MemorySecurityItemClient()
         let store = SystemAppleKeychainStore(security: security)
@@ -138,9 +155,11 @@ private final class MemorySecurityItemClient: SecurityItemCalling, @unchecked Se
     private var adds = 0
     private var deletes = 0
     private var readQuery: [String: Any]?
+    private var addAttributes: [String: Any]?
     private var deletions: [[String: Any]] = []
 
     var lastReadQuery: [String: Any]? { lock.withLock { readQuery } }
+    var lastAddAttributes: [String: Any]? { lock.withLock { addAttributes } }
     var deleteQueries: [[String: Any]] { lock.withLock { deletions } }
 
     var addCount: Int { lock.withLock { adds } }
@@ -161,6 +180,7 @@ private final class MemorySecurityItemClient: SecurityItemCalling, @unchecked Se
 
     func add(_ attributes: [String: Any]) -> OSStatus {
         lock.withLock {
+            addAttributes = attributes
             guard let key = key(from: attributes), let data = attributes[kSecValueData as String] as? Data else {
                 return errSecParam
             }

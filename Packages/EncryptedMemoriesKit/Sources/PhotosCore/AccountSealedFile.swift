@@ -42,11 +42,6 @@ public struct AccountSealedFile: Sendable {
     @discardableResult
     public func write(_ data: Data) -> Bool {
         guard let sealed = try? AES.GCM.seal(data, using: key, authenticating: context).combined else { return false }
-        #if os(iOS)
-            let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-        #else
-            let options: Data.WritingOptions = [.atomic]
-        #endif
-        return (try? sealed.write(to: url, options: options)) != nil
+        return (try? sealed.write(to: url, options: DeviceFileWriting.afterFirstUnlockOptions)) != nil
     }
 }

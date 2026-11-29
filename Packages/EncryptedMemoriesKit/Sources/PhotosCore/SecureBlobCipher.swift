@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
-import PhotosCore
 
-/// Authenticated encryption for a single cache blob (one thumbnail/preview) using CryptoKit AES-GCM.
+/// Authenticated encryption for a single cache blob (one thumbnail/preview, or one sealed file of the On This Day
+/// widget) using CryptoKit AES-GCM.
 ///
 /// Every blob is sealed with a FRESH random 96-bit nonce (CryptoKit's default when no nonce is supplied)
 /// and bound to Associated Authenticated Data (AAD) describing its cache namespace, version, account,

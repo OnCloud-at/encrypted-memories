@@ -225,6 +225,10 @@ targets:
       - package: EncryptedMemoriesKit
         product: MemoriesFeature
       - package: EncryptedMemoriesKit
+        product: OnThisDayWidgetCore
+      - package: EncryptedMemoriesKit
+        product: OnThisDayWidgetWriter
+      - package: EncryptedMemoriesKit
         product: AlbumCore
       - package: EncryptedMemoriesKit
         product: AlbumSyncCore
@@ -289,6 +293,8 @@ targets:
     dependencies:
       - package: EncryptedMemoriesKit
         product: PhotosCore
+      - package: EncryptedMemoriesKit
+        product: OnThisDayWidgetCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget
@@ -315,6 +321,8 @@ targets:
       - iOSTests
       - Packages/EncryptedMemoriesKit/Tests/PhotosCoreTests/AppSettingsDefaultTests.swift
       - Packages/EncryptedMemoriesKit/Tests/DesignSystemCoreTests/PlaybackFailedCardFrame.swift
+      - Packages/EncryptedMemoriesKit/Tests/KeychainTestSupport/MemoryKeychainStore.swift
+      - Packages/EncryptedMemoriesKit/Tests/KeychainTestSupport/Recorder.swift
     dependencies:
       - target: EncryptedMemoriesMobile
     settings:

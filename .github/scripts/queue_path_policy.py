@@ -62,6 +62,8 @@ UI_RELEVANT_MODULES = (
     "MetalGridTextureCore",
     "MetalGridTextureUIKitAdapter",
     "MetalRenderingCore",
+    "OnThisDayWidgetCore",
+    "OnThisDayWidgetWriter",
     "PhotoLibraryBackupAdapter",
     "PhotoViewerCore",
     "PhotoViewerFeature",

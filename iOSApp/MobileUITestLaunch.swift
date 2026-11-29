@@ -128,7 +128,8 @@ import TimelineCore
             isRequested && ProcessInfo.processInfo.arguments.contains("-EncryptedMemoriesDarkAppearance") ? .dark : nil
         }
 
-        /// Waits for the session check at launch, so it cannot replace the fixture session afterward.
+        /// Installs the fixture account. The session model skips the saved account in a UI test and keeps checking
+        /// until then, so nothing replaces the fixture session afterward.
         static func installFixtureIfRequested(into runtime: MobileAccountRuntime) async {
             guard isRequested, fixture == nil else { return }
             UIKitTimelineScrollDateLabelTesting.exposesLabel = ProcessInfo.processInfo.arguments.contains(
@@ -139,6 +140,7 @@ import TimelineCore
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.removeLocationWhenSharing)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.mapAndPlacesEnabled)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.backupUsesMobileData)
+                UserDefaults.standard.removeObject(forKey: AppSettingsKey.widgetsEnabled)
                 // The fixture account starts without a seen record and without hidden memories, in an account
                 // directory that holds them.
                 let account = LibraryDatabaseLocation.prepareAccountDirectory(uid: MobileSignedInFixture.accountUID)
@@ -146,17 +148,18 @@ import TimelineCore
                     try? FileManager.default.removeItem(at: account.appendingPathComponent(name))
                 }
             }
-            for await isChecking in runtime.sessionModel.$isCheckingSession.values where !isChecking {
-                break
-            }
-            guard fixture == nil,
+            guard
                 let installed = try? await MobileSignedInFixture(
                     runtime: runtime,
                     itemsPerSection: libraryLoadScenario == nil || libraryLoadScenario == "later"
                         ? (usesLargeGridFixture ? 600 : 36) : 0,
                     includesVideo: libraryLoadScenario == nil
                 )
-            else { return }
+            else {
+                // Without its fixture the test sees the sign-in screen, as at a start without a saved session.
+                runtime.sessionModel.installIsolatedSession(nil)
+                return
+            }
             fixture = installed
             installed.install()
         }

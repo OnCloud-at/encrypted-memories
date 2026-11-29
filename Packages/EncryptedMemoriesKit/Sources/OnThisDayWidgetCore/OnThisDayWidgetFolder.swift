@@ -1,0 +1,119 @@
+import AppleSecurityCore
+import CryptoKit
+import Foundation
+import PhotosCore
+
+/// The sealed widget folder in the App Group container, as the widget reads it: its layout, its key and its cipher.
+/// The app's writer (`OnThisDayWidgetStore` in OnThisDayWidgetWriter) uses the same layout.
+///
+/// Every file is ciphertext of the thumbnail cache's cipher under a key derived from a random key that only this
+/// device keeps, in the Keychain with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, shared with the widget
+/// through the App Group. The cipher binds each file to its name, so a file renamed or copied under another name does
+/// not open.
+public struct OnThisDayWidgetFolder: Sendable {
+    /// Reads one file; tests count the reads.
+    public typealias FileReader = @Sendable (URL) throws -> Data
+
+    public static let manifestName = "manifest.sealed"
+    public static let keyItem = AppleKeychainItem(
+        service: OnThisDayWidgetLocation.keychainService, account: "on-this-day",
+        accessibility: .afterFirstUnlockThisDeviceOnly, accessGroup: OnThisDayWidgetLocation.appGroupIdentifier)
+
+    /// The folder; nil where the process has no App Group, then nothing is read.
+    public let url: URL?
+    public let keychain: any AppleKeychainStoring
+    private let readFile: FileReader
+
+    public init(
+        url: URL? = OnThisDayWidgetLocation.folder(),
+        keychain: any AppleKeychainStoring = SystemAppleKeychainStore(),
+        readFile: @escaping FileReader = { try Data(contentsOf: $0) }
+    ) {
+        self.url = url
+        self.keychain = keychain
+        self.readFile = readFile
+    }
+
+    /// What the widget shows at `now` in `timeZone`, and the end of the stored day.
+    ///
+    /// - No key and no manifest: `.off`. A Keychain or a manifest that cannot be read yet (before the first unlock
+    ///   after a restart): `.locked`. A key without a manifest, a manifest without a key, a manifest that does not open,
+    ///   and the "preparing" manifest: `.preparing`. Neither is ever `.off`.
+    /// - `includePhotos` false reads the manifest only and no photo file: the Lock Screen families get the years.
+    public func read(
+        now: Date, timeZone: TimeZone = .current, includePhotos: Bool = true
+    ) -> (content: OnThisDayWidgetContent, validUntil: Date?) {
+        guard let url else { return (.off, nil) }
+        let manifestURL = url.appendingPathComponent(Self.manifestName)
+        let keys: Keys
+        do {
+            guard let stored = try storedKeys() else {
+                // No key: the widget is off, unless a manifest is still there, which a delete in progress removes.
+                return (FileManager.default.fileExists(atPath: manifestURL.path) ? .preparing : .off, nil)
+            }
+            keys = stored
+        } catch {
+            return (.locked, nil)
+        }
+        let blob: Data
+        do {
+            blob = try readFile(manifestURL)
+        } catch {
+            // A manifest that exists but cannot be read yet is protected until the first unlock; a missing one means
+            // the widget was turned on and the app has not written yet.
+            return (FileManager.default.fileExists(atPath: manifestURL.path) ? .locked : .preparing, nil)
+        }
+        guard let plain = Self.open(blob, name: Self.manifestName, keys: keys),
+            let manifest = try? JSONDecoder().decode(OnThisDayWidgetManifest.self, from: plain)
+        else { return (.preparing, nil) }
+        if manifest.isPreparing { return (.preparing, nil) }
+        guard manifest.isValid(at: now, timeZone: timeZone) else { return (.openApp, nil) }
+        guard manifest.hasMemories else { return (.noMemories, manifest.validUntil) }
+        let photos = manifest.photos.compactMap { entry -> OnThisDayWidgetPhoto? in
+            guard includePhotos else { return OnThisDayWidgetPhoto(yearsAgo: entry.yearsAgo, jpeg: nil) }
+            guard let blob = try? readFile(url.appendingPathComponent(entry.fileName)),
+                let jpeg = Self.open(blob, name: entry.fileName, keys: keys)
+            else { return nil }
+            return OnThisDayWidgetPhoto(yearsAgo: entry.yearsAgo, jpeg: jpeg, linkToken: entry.linkToken)
+        }
+        return (photos.isEmpty ? .openApp : .photos(photos), manifest.validUntil)
+    }
+
+    /// The two keys derived from the stored widget key with HKDF-SHA256: one seals the files, the other makes the link
+    /// tokens, so no key serves two algorithms. Deleting the stored key makes both unusable.
+    public struct Keys: Sendable {
+        let seal: SymmetricKey
+        let link: SymmetricKey
+
+        public init(widgetKey: SymmetricKey) {
+            seal = Self.derive(from: widgetKey, label: "seal")
+            link = Self.derive(from: widgetKey, label: "link")
+        }
+
+        private static func derive(from key: SymmetricKey, label: String) -> SymmetricKey {
+            HKDF<SHA256>.deriveKey(inputKeyMaterial: key, info: Data(label.utf8), outputByteCount: 32)
+        }
+    }
+
+    /// The keys of the stored widget key; nil when there is none. Throws when the Keychain cannot answer, for example
+    /// before the first unlock after a restart.
+    public func storedKeys() throws -> Keys? {
+        try keychain.data(for: Self.keyItem).map { Keys(widgetKey: SymmetricKey(data: $0)) }
+    }
+
+    // MARK: Cipher
+
+    private static func cipher(_ key: SymmetricKey) -> SecureBlobCipher {
+        SecureBlobCipher(key: key, namespace: "on-this-day-widget", accountUID: "device", derivative: "widget")
+    }
+
+    private static func fileUID(_ name: String) -> PhotoUID { PhotoUID(volumeID: "widget", nodeID: name) }
+
+    public static func seal(_ data: Data, name: String, keys: Keys) throws -> Data {
+        try cipher(keys.seal).seal(data, uid: fileUID(name))
+    }
+
+    public static func open(_ blob: Data, name: String, keys: Keys) -> Data? {
+        cipher(keys.seal).open(blob, uid: fileUID(name))
+    }
+}

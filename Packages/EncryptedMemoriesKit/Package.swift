@@ -54,6 +54,8 @@ let package = Package(
         .library(name: "AlbumCore", targets: ["AlbumCore"]),
         .library(name: "AlbumsFeature", targets: ["AlbumsFeature"]),
         .library(name: "MemoriesFeature", targets: ["MemoriesFeature"]),
+        .library(name: "OnThisDayWidgetCore", targets: ["OnThisDayWidgetCore"]),
+        .library(name: "OnThisDayWidgetWriter", targets: ["OnThisDayWidgetWriter"]),
         .library(name: "AlbumSyncCore", targets: ["AlbumSyncCore"]),
         .library(name: "AccountStateCore", targets: ["AccountStateCore"]),
         .library(name: "DeviceRootCore", targets: ["DeviceRootCore"]),
@@ -132,7 +134,8 @@ let package = Package(
             name: "ProtonAuth", dependencies: ["AppleSecurityCore", "PhotosCore"],
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
-            name: "ProtonAuthTests", dependencies: ["AppleSecurityCore", "PhotosCore", "ProtonAuth"],
+            name: "ProtonAuthTests",
+            dependencies: ["AppleSecurityCore", "KeychainTestSupport", "PhotosCore", "ProtonAuth"],
             swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "ProtonDriveBackend",
@@ -156,7 +159,7 @@ let package = Package(
             name: "ProtonDriveBackendTests",
             dependencies: [
                 "ProtonDriveBackend", "ProtonAuth", "PhotosCore", "AlbumSyncCore", "DeviceRootCore", "UploadCore",
-                "UploadTestSupport",
+                "UploadTestSupport", "KeychainTestSupport",
                 "SQLiteTestSupport",
                 .product(name: "ProtonDriveSDK", package: "ProtonDriveSDK"),
                 .product(name: "ProtonCoreCryptoGoInterface", package: "protoncore_ios"),
@@ -304,15 +307,35 @@ let package = Package(
         .target(
             name: "MemoriesFeature",
             dependencies: [
-                "DesignSystemCore", "GridCore", "MediaFeedCore", "PhotoViewerCore", "PhotosCore", "TimelineCore",
+                "DesignSystemCore", "GridCore", "MediaByteCache", "MediaFeedCore", "OnThisDayWidgetCore",
+                "OnThisDayWidgetWriter", "PhotoViewerCore", "PhotosCore", "TimelineCore",
             ],
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
             name: "MemoriesFeatureTests",
             dependencies: [
-                "DesignSystemCore", "GridCore", "MediaByteCache", "MediaFeedCore", "MemoriesFeature", "PhotosCore",
-                "TimelineCore",
+                "DesignSystemCore", "GridCore", "KeychainTestSupport", "MediaByteCache", "MediaFeedCore",
+                "MemoriesFeature", "OnThisDayWidgetCore", "OnThisDayWidgetWriter", "PhotosCore", "TimelineCore",
             ],
+            swiftSettings: disableDynamicActorIsolation),
+        .target(
+            name: "OnThisDayWidgetCore", dependencies: ["AppleSecurityCore", "PhotosCore"],
+            swiftSettings: disableDynamicActorIsolation),
+        .target(
+            name: "OnThisDayWidgetWriter",
+            dependencies: [
+                "AppleSecurityCore", "MediaByteCache", "MediaDecodingCore", "OnThisDayWidgetCore", "PhotosCore",
+            ],
+            swiftSettings: disableDynamicActorIsolation),
+        .testTarget(
+            name: "OnThisDayWidgetCoreTests",
+            dependencies: [
+                "AppleSecurityCore", "KeychainTestSupport", "OnThisDayWidgetCore", "OnThisDayWidgetWriter",
+                "PhotosCore",
+            ],
+            swiftSettings: disableDynamicActorIsolation),
+        .target(
+            name: "KeychainTestSupport", dependencies: ["AppleSecurityCore"], path: "Tests/KeychainTestSupport",
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
             name: "AlbumsFeatureTests", dependencies: ["AlbumCore", "AlbumsFeature", "PhotosCore"],

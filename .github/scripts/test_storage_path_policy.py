@@ -75,6 +75,13 @@ class StoragePathPolicyTests(unittest.TestCase):
         self.assertEqual('MATCH', self.evaluate([page([item(store), item(tests)])], snapshot(2), snapshot(2),
                                                 snapshot(2))['status'])
 
+    def test_the_widget_exporter_is_a_storage_path_in_an_unclassified_module(self):
+        # It deletes the widget folder and keeps its owner marker, although MemoriesFeature holds no store itself.
+        exporter = 'Packages/EncryptedMemoriesKit/Sources/MemoriesFeature/OnThisDayWidgetExporter.swift'
+        self.assertEqual('MATCH', self.evaluate([page([item(exporter)])])['status'])
+        sibling = 'Packages/EncryptedMemoriesKit/Sources/MemoriesFeature/OnThisDayArea.swift'
+        self.assertEqual('UNKNOWN', self.evaluate([page([item(sibling)])])['status'])
+
     def test_the_result_states_whether_a_protected_path_was_established(self):
         # True and False only for a complete, well-formed read; None when the input cannot be trusted.
         other = 'App/Views/Other.swift'

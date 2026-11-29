@@ -2,11 +2,15 @@ import Combine
 import Foundation
 import LibraryRuntimeAppleAdapter
 import MLSearchBackgroundAppleAdapter
+import MemoriesFeature
 import Observation
+import OnThisDayWidgetCore
+import OnThisDayWidgetWriter
 import PhotosCore
 import ProtonDriveBackend
 import TimelineCore
 import UIKit
+import WidgetKit
 
 /// The process-wide owner of the signed-in account: one session model, one library model, one runtime.
 ///
@@ -33,10 +37,21 @@ final class MobileAccountRuntime {
     private var wasSigningOut = false
     private let connectedScenes: @MainActor () -> Set<UIScene>
     private let smartSearchForegroundChanged: @MainActor (Bool) -> Void
+    /// The On This Day widget folder of this device; nil in an isolated runtime, which never touches the App Group.
+    private let widgetExporter: OnThisDayWidgetExporter?
+    private var widgetAccount: OnThisDayWidgetExporter.Account = .unknown
+    private var widgetSubscription: AnyCancellable?
 
     private init() {
         sessionModel = MobileSessionModel()
-        libraryModel = MobileLibraryModel()
+        let libraryModel = MobileLibraryModel()
+        self.libraryModel = libraryModel
+        widgetExporter = OnThisDayWidgetExporter(
+            store: OnThisDayWidgetStore(),
+            thumbnail: { [weak libraryModel] uid in await libraryModel?.cachedThumbnailData(for: uid) },
+            reloadTimelines: {
+                for kind in OnThisDayWidgetLocation.widgetKinds { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
+            })
         connectedScenes = { UIApplication.shared.connectedScenes }
         smartSearchForegroundChanged = {
             AppleSmartSearchBackgroundCoordinator.shared.applicationStateChanged(isForeground: $0)
@@ -49,12 +64,14 @@ final class MobileAccountRuntime {
         connectedScenes: @escaping @MainActor () -> Set<UIScene> = { UIApplication.shared.connectedScenes },
         smartSearchForegroundChanged: @escaping @MainActor (Bool) -> Void = {
             AppleSmartSearchBackgroundCoordinator.shared.applicationStateChanged(isForeground: $0)
-        }
+        },
+        widgetExporter: OnThisDayWidgetExporter? = nil
     ) {
         self.sessionModel = sessionModel
         self.libraryModel = libraryModel
         self.connectedScenes = connectedScenes
         self.smartSearchForegroundChanged = smartSearchForegroundChanged
+        self.widgetExporter = widgetExporter
     }
 
     /// Idempotent. The first scene root starts the account; later scenes (including simultaneous state
@@ -78,6 +95,27 @@ final class MobileAccountRuntime {
             passIsRunning: libraryModel.photoBackup?.isSyncing ?? false)
         observeLibrarySignals()
         installSceneObservers()
+        followWidgetAccount()
+    }
+
+    // MARK: - On This Day widget
+
+    /// The widget folder follows the account; `OnThisDayWidgetExporter.account` decides which state the session is in.
+    private func followWidgetAccount() {
+        guard widgetExporter != nil else { return }
+        // One value per settled session state: the single session properties change in steps.
+        widgetSubscription = sessionModel.widgetAccounts.sink { [weak self] account in
+            guard let self else { return }
+            self.widgetAccount = account
+            self.followWidgetLibrary()
+        }
+    }
+
+    private func followWidgetLibrary() {
+        let library = libraryModel.shownLibrary
+        widgetExporter?.follow(
+            account: widgetAccount, library: library.timeline, ofAccount: library.accountID,
+            hiddenMemoriesOf: libraryModel.onThisDayAccount)
     }
 
     /// The device log of each start call: a scene or a background window, with the scenes that iOS has connected.
@@ -126,6 +164,7 @@ final class MobileAccountRuntime {
                 controller: EncryptedMemoriesMobileApp.currentPhotoBackup()
             )
             DuplicatesMergeBackgroundGrace.shared.applicationDidBecomeActive(model: libraryModel.duplicates)
+            widgetExporter?.sceneDidBecomeActive()
             // Foregrounding reopens the background-indexing gate promptly.
             libraryModel.smartSearch?.noteConditionsChanged()
             Task {
@@ -193,6 +232,7 @@ final class MobileAccountRuntime {
     private func observeLibrarySignals() {
         withObservationTracking {
             _ = libraryModel.isSigningOut
+            _ = libraryModel.timeline
             _ = libraryModel.photoBackup?.uploadedLibraryMutationRevision
             _ = libraryModel.photoBackup?.isSyncing
             _ = libraryModel.facade?.uploadCoordinator.completedUploadRevision
@@ -211,6 +251,7 @@ final class MobileAccountRuntime {
             sessionModel.completeSignOutPresentation()
         }
         wasSigningOut = signingOut
+        followWidgetLibrary()
 
         let outcome = uploadSignals.observe(
             backupRevision: libraryModel.photoBackup?.uploadedLibraryMutationRevision,

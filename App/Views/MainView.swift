@@ -236,8 +236,16 @@ struct MainView: View {
                     || libraryWindow?.attachedSheet != nil || NSApp.modalWindow != nil || blockedByAppLock
             )
             if let route {
-                selection = route.photoFilter
-                if route == .onThisDay { openOnThisDay() }
+                // The Mac app has no widget; a route that shows no library, such as the privacy settings link of the
+                // iOS widget, changes nothing here.
+                if let filter = route.photoFilter { selection = filter }
+                switch route {
+                case .onThisDay, .onThisDayPhoto:
+                    // The Mac keeps no widget key, so a link to a photo keeps the area open, as on a device without
+                    // the key.
+                    openOnThisDay(for: route)
+                case .library, .collection, .privacySettings: break
+                }
                 return
             }
             if blockedByAppLock {
@@ -1521,7 +1529,7 @@ struct MainView: View {
 
     /// Opens the area. A link or a Shortcuts action can arrive in selection mode or with a filter or a search: those
     /// end first, so the area shows and its memories count as seen only when they are on screen.
-    private func openOnThisDay() {
+    private func openOnThisDay(for route: AppRoute = .onThisDay) {
         guard let model = onThisDay.model else { return }
         onThisDayPlacement.highlight.clear()
         let blockers = onThisDayHostState.blockersToEndForRoute
@@ -1534,7 +1542,7 @@ struct MainView: View {
             temporalMode = .allPhotos
             focusedTemporalYear = nil
         }
-        model.open()
+        model.open(for: route)
     }
 
     private func closeOnThisDay() {

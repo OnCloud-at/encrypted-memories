@@ -98,7 +98,18 @@ public struct OnThisDayLibraryArea: View {
         .onChange(of: coverInput, initial: true) { _, input in
             input.model.setLibraryCovered(input.covered)
         }
+        // A widget link to a photo takes the same "Show in Library" step as the area's own button. SwiftUI cancels the
+        // wait when the area leaves the screen, starts its task again or a newer link arrives; a start again takes the
+        // same link.
+        .task(id: model.linkRequestSignal) {
+            guard let uid = await OnThisDayWidgetRoute.takePendingPhoto(in: model) else { return }
+            OnThisDayShowInLibrary.perform(uid, model: model, gridHoldsItem: gridHoldsItem, onReveal: revealInGrid)
+        }
     }
+
+    private func gridHoldsItem(_ uid: PhotoUID) -> Bool { gridProxy.containsItem?(uid) ?? false }
+
+    private func revealInGrid(_ uid: PhotoUID) { placement.reveal(uid, in: gridProxy) }
 
     private var coverInput: CoverInput {
         let cover = cover.adding(protectedCoverShows: isProtectedCoverShown, cardMenuShows: cardMenuShows)
@@ -131,9 +142,9 @@ public struct OnThisDayLibraryArea: View {
     private var area: some View {
         OnThisDayArea(
             model: model, thumbnails: thumbnails, streamer: streamer,
-            gridHoldsItem: { [gridProxy] in gridProxy.containsItem?($0) ?? false },
+            gridHoldsItem: gridHoldsItem,
             onOpen: onOpen,
-            onReveal: { [placement, gridProxy] in placement.reveal($0, in: gridProxy) },
+            onReveal: revealInGrid,
             onHaptic: onHaptic,
             onCardMenu: { cardMenuShows = $0 },
             onHidden: onHidden)

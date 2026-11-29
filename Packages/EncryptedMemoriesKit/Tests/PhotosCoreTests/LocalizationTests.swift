@@ -143,6 +143,35 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The Widgets switch and the widget's off state. The footer never calls the copies encrypted: they are stored
+    /// outside the end-to-end encryption of the library.
+    func testWidgetCopyUsesItsEnglishAndGermanText() throws {
+        let texts: [(String, String, String)] = [
+            ("settings.privacy_widgets", "Widgets", "Widgets"),
+            (
+                "settings.privacy_widgets_footer",
+                "Widgets show photos from your library, also while the app is locked. For this, small copies of these "
+                    + "photos are stored on this device outside the end-to-end encryption of your library. They are "
+                    + "deleted when you turn this off.",
+                "Widgets zeigen Fotos aus deiner Mediathek, auch während die App gesperrt ist. Dafür werden kleine "
+                    + "Kopien dieser Fotos auf diesem Gerät außerhalb der Ende-zu-Ende-Verschlüsselung deiner Mediathek "
+                    + "gespeichert. Sie werden gelöscht, wenn du das ausschaltest."
+            ),
+            (
+                "settings.privacy_widgets_app_lock", "Widgets show their photos even while the app is locked.",
+                "Widgets zeigen ihre Fotos auch, während die App gesperrt ist."
+            ),
+            (
+                "widget.off", "Turn on widgets in the app's privacy settings.",
+                "Schalte Widgets in den Datenschutz-Einstellungen der App ein."
+            ),
+        ]
+        for (key, english, german) in texts {
+            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
+            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
+        }
+    }
+
     func testExcludedIncludeFailureCopyUsesTheApprovedEnglishAndGermanText() throws {
         let texts: [(String, String, String)] = [
             ("backup.excluded_include_failed", "Couldn’t back up this photo again.", "Wieder sichern nicht möglich.")
