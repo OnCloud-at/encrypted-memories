@@ -1478,11 +1478,9 @@ struct MainView: View {
     private var onThisDayAccount: OnThisDayAccount? {
         guard case .signedIn(let session) = model.auth else { return nil }
         // The account directory of the backend policy that also holds the account's library.
-        let policy = ProtonDriveBackendPolicy.standard(
-            libraryDatabasePolicy: ProtonDriveBackendPolicy.desktopLibraryDatabasePolicy)
         return .sealed(
             uid: session.uid, keyPassword: session.keyPassword,
-            libraryBaseDirectory: policy.libraryDatabaseBaseDirectory)
+            libraryBaseDirectory: AppModel.backendPolicy.libraryDatabaseBaseDirectory)
     }
 
     /// What the library window shows, for the shared rule of when the area can show. The viewer is no reason: the

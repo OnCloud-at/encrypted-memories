@@ -68,3 +68,103 @@ public final class OnThisDaySealedSeenStore: OnThisDaySeenStoring {
         return true
     }
 }
+
+/// Keeps the seen record of one account between its sealed store and one window: each save is one read of the
+/// stored record, one merge with it and one write, so a write never replaces what another window or an earlier
+/// launch stored. It never writes over a stored record that could not be read: the record then stays in memory, and
+/// the store is read again after `unknownRetryInterval`, after another window saved, or when the app returns to the
+/// foreground. A file that reads but never opens stays unknown until sign-out removes it with the account.
+public final class OnThisDaySeenRecordKeeper {
+    /// How long a failed read stands before the next use reads the store again.
+    public static let unknownRetryInterval: TimeInterval = 60
+
+    private let accountID: String
+    private let store: OnThisDaySeenStoring
+    private let now: () -> Date
+    private var lookup: StoreLookup<OnThisDaySeenRecord>?
+    private var unknownSince: Date?
+    /// What this window last kept; it stands in for the stored record while a save or a read fails.
+    private var held: OnThisDaySeenRecord?
+    /// True while this keeper writes. The store tells every window of the account before `save` returns, this one too;
+    /// that notice must not start another save.
+    private var isSaving = false
+
+    public init(accountID: String, store: OnThisDaySeenStoring, now: @escaping () -> Date = Date.init) {
+        self.accountID = accountID
+        self.store = store
+        self.now = now
+    }
+
+    /// The record of `dayID`: the stored record of that day joined with what this window kept.
+    public func record(dayID: String) -> OnThisDaySeenRecord {
+        var record = OnThisDaySeenRecord(dayID: dayID)
+        if case .found(let stored) = storedLookup { record.join(stored) }
+        if let held { record.join(held) }
+        return record
+    }
+
+    /// Keeps `record` for this window and, when `saves` is true, saves it joined with the stored record of its day.
+    /// Nothing is written while the stored record is unknown, or when the store already holds the joined record.
+    public func keep(_ record: OnThisDaySeenRecord, saves: Bool) {
+        held = record
+        guard saves, !isSaving else { return }
+        var joined = record
+        switch storedLookup {
+        case .unknown:
+            return
+        case .found(let stored):
+            joined.join(stored)
+            held = joined
+            if stored == joined { return }
+        case .absent:
+            break
+        }
+        isSaving = true
+        let saved = store.save(joined, forAccount: accountID)
+        isSaving = false
+        if saved {
+            lookup = .found(joined)
+            unknownSince = nil
+        }
+    }
+
+    /// Saves what this window kept for `dayID` and the store does not hold yet, for example once a failed read
+    /// recovers.
+    public func saveKept(dayID: String, saves: Bool) {
+        guard let held, held.dayID == dayID else { return }
+        keep(held, saves: saves)
+    }
+
+    /// The stored record may have changed: another window saved it, or the app returned to the foreground.
+    public func readAgain() {
+        lookup = nil
+        unknownSince = nil
+    }
+
+    /// Sign-out or another account: forget the record.
+    public func reset() {
+        readAgain()
+        held = nil
+    }
+
+    private var storedLookup: StoreLookup<OnThisDaySeenRecord> {
+        if let lookup {
+            guard case .unknown = lookup, let unknownSince,
+                now().timeIntervalSince(unknownSince) >= Self.unknownRetryInterval
+            else { return lookup }
+        }
+        let fresh = store.record(forAccount: accountID)
+        lookup = fresh
+        if case .unknown = fresh { unknownSince = now() } else { unknownSince = nil }
+        return fresh
+    }
+}
+
+extension OnThisDaySeenRecord {
+    /// Adds what `other` saw of the same day. A record of another day adds nothing.
+    mutating func join(_ other: OnThisDaySeenRecord) {
+        guard other.dayID == dayID else { return }
+        seenUIDs.formUnion(other.seenUIDs)
+        attentionDayID = attentionDayID ?? other.attentionDayID
+    }
+}

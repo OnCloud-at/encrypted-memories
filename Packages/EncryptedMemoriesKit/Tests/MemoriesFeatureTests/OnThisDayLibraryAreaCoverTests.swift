@@ -22,19 +22,19 @@
             let first = fixture.makeModel()
 
             fixture.show(Harness(model: first, presentation: true, protected: false, fixture: fixture))
-            #expect(first.isLibraryCovered)
+            #expect(fixture.settles { first.isLibraryCovered })
 
             fixture.show(Harness(model: first, presentation: false, protected: false, fixture: fixture))
-            #expect(!first.isLibraryCovered)
+            #expect(fixture.settles { !first.isLibraryCovered })
 
             // The app lock or the privacy cover hides the library, too.
             fixture.show(Harness(model: first, presentation: false, protected: true, fixture: fixture))
-            #expect(first.isLibraryCovered)
+            #expect(fixture.settles { first.isLibraryCovered })
 
             // Another account's model takes the state that holds now, before anything else changes.
             let second = fixture.makeModel()
             fixture.show(Harness(model: second, presentation: false, protected: true, fixture: fixture))
-            #expect(second.isLibraryCovered)
+            #expect(fixture.settles { second.isLibraryCovered })
         }
 
         // MARK: Fixture
@@ -79,7 +79,7 @@
                 OnThisDayModel(accountID: UUID().uuidString, seenStore: NoSeenRecord(), observesSystemChanges: false)
             }
 
-            /// Shows `harness` and lets SwiftUI run its updates.
+            /// Shows `harness`; SwiftUI applies it with its next updates.
             func show(_ harness: Harness) {
                 if let host {
                     host.rootView = harness
@@ -89,10 +89,16 @@
                     window.contentView = host
                     self.host = host
                 }
-                for _ in 0..<5 {
+            }
+
+            /// Lets SwiftUI run its updates until `condition` holds, for at most 3 seconds.
+            func settles(_ condition: () -> Bool) -> Bool {
+                let deadline = Date().addingTimeInterval(3)
+                while !condition(), Date() < deadline {
                     host?.layoutSubtreeIfNeeded()
                     RunLoop.main.run(until: Date().addingTimeInterval(0.02))
                 }
+                return condition()
             }
 
             func close() {

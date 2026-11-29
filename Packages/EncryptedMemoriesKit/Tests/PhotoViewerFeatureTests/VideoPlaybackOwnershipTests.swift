@@ -55,12 +55,11 @@ struct VideoPlaybackOwnershipTests {
     }
 
     /// The end of the video is its own signal: a native pause also returns to ready, but only the end reports that the
-    /// video played to its end. A new attachment and a teardown clear it.
-    @Test @MainActor func theEndOfTheVideoIsReportedUntilAnotherVideoAttaches() async throws {
+    /// video played to its end. A reset clears it, so the next video starts without it.
+    @Test @MainActor func theEndOfTheVideoIsReportedUntilTheControllerResets() async throws {
         let controller = VideoPlaybackController(runtimeState: LibraryRuntimeState())
-        let uid = PhotoUID(volumeID: "test", nodeID: "end")
         let stream = heldStream(owner: HeldVideoLoader())
-        controller.playStreaming(asset: stream.asset, retaining: stream, uid: uid)
+        controller.playStreaming(asset: stream.asset, retaining: stream, uid: PhotoUID(volumeID: "test", nodeID: "end"))
         defer { controller.teardown() }
         let item = try #require(controller.player?.currentItem)
         #expect(!controller.hasPlayedToEnd)
@@ -70,12 +69,26 @@ struct VideoPlaybackOwnershipTests {
 
         #expect(controller.hasPlayedToEnd)
         #expect(controller.state == .ready)
-        let next = heldStream(owner: HeldVideoLoader())
-        controller.playStreaming(asset: next.asset, retaining: next, uid: uid)
+        controller.reset()
         #expect(!controller.hasPlayedToEnd)
-        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item)
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(!controller.hasPlayedToEnd, "the end of an earlier video ended the current one")
+    }
+
+    /// The end of the earlier video arrives after the next video attached: it does not end the next video.
+    @Test @MainActor func anEndThatArrivesAfterTheNextVideoAttachedIsIgnored() async throws {
+        let controller = VideoPlaybackController(runtimeState: LibraryRuntimeState())
+        let uid = PhotoUID(volumeID: "test", nodeID: "late-end")
+        let first = heldStream(owner: HeldVideoLoader())
+        controller.playStreaming(asset: first.asset, retaining: first, uid: uid)
+        defer { controller.teardown() }
+        let firstItem = try #require(controller.player?.currentItem)
+
+        // The observer of the first item hands the end to the main actor; the next video attaches before it arrives.
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: firstItem)
+        let second = heldStream(owner: HeldVideoLoader())
+        controller.playStreaming(asset: second.asset, retaining: second, uid: uid)
+        try await Task.sleep(for: .milliseconds(100))
+
+        #expect(!controller.hasPlayedToEnd, "the end of the earlier video ended the next one")
     }
 
     @Test @MainActor func teardownClosesItsAssetWhileAnotherPlayerStaysActive() {

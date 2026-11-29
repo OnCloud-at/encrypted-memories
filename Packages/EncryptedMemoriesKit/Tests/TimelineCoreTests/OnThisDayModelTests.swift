@@ -529,14 +529,28 @@ import Testing
         #expect(!world.model.hasUnseenMemories)
         #expect(!world.model.consumeAttentionBounce())
 
+        // The file can be read again when the app returns to the foreground: what the window kept reaches the store,
+        // so another window or the next launch does not show a and b as new again.
         store.failsToRead = false
-        world.model.close()
-        world.model.openOnScreen()
-        world.model.update(
-            library: world.library([a, b, world.item("c", 2023)], authority: .authoritative))
+        world.model.sceneDidBecomeActive()
         #expect(store.saves == 1)
-        #expect(store.records["account"]?.seenUIDs == [a.uid, b.uid, world.uid("c")])
+        #expect(store.records["account"]?.seenUIDs == [a.uid, b.uid])
         #expect(store.records["account"]?.attentionDayID == dayID)
+    }
+
+    /// The seen record lives in the account directory below the library base directory that the host passes, the
+    /// directory of the account's library.
+    @Test func theSeenRecordLivesInTheAccountsLibraryDirectory() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let directory = LibraryDatabaseLocation.prepareAccountDirectory(uid: "a", in: base)
+        let account = OnThisDayAccount.sealed(uid: "a", keyPassword: "key", libraryBaseDirectory: base)
+
+        #expect(account.makeSeenStore().save(OnThisDaySeenRecord(dayID: "d"), forAccount: "a"))
+
+        #expect(directory == LibraryDatabaseLocation.accountDirectory(uid: "a", in: base))
+        let file = directory.appendingPathComponent(OnThisDaySealedSeenStore.fileName)
+        #expect(FileManager.default.fileExists(atPath: file.path))
     }
 
     /// A window that keeps its area open across midnight still shows yesterday. It never saves that day over the

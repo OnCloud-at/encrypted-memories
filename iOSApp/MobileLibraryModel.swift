@@ -232,6 +232,11 @@ final class MobileLibraryModel {
         case purgeFailed
     }
 
+    /// The one backend policy of the iOS app: the backend, the scope recovery and On This Day use the same caches and
+    /// the same library directory.
+    static let backendPolicy = ProtonDriveBackendPolicy.standard(
+        libraryDatabasePolicy: ProtonDriveBackendPolicy.mobileLibraryDatabasePolicy)
+
     /// The shared timeline model of the current account runtime. It loads, refreshes, trashes and restores the whole
     /// library; this model wires it to the account and keeps the iOS presentation.
     private(set) var timeline: TimelineViewModel?
@@ -245,9 +250,7 @@ final class MobileLibraryModel {
         session.map {
             OnThisDayAccount.sealed(
                 uid: $0.uid, keyPassword: $0.keyPassword,
-                libraryBaseDirectory: ProtonDriveBackendPolicy.standard(
-                    libraryDatabasePolicy: ProtonDriveBackendPolicy.mobileLibraryDatabasePolicy
-                ).libraryDatabaseBaseDirectory)
+                libraryBaseDirectory: Self.backendPolicy.libraryDatabaseBaseDirectory)
         }
     }
     /// The library model that On This Day of every window follows.
@@ -967,9 +970,7 @@ final class MobileLibraryModel {
         let activeOriginalsCache = originalsCache
         let locationStore = locationStore
         let locationIndex = locationIndex
-        let policy = ProtonDriveBackendPolicy.standard(
-            libraryDatabasePolicy: ProtonDriveBackendPolicy.mobileLibraryDatabasePolicy
-        )
+        let policy = Self.backendPolicy
 
         let driver = MobileScopeRecoveryDriver(
             isCurrent: { [weak self] in
@@ -1574,9 +1575,7 @@ final class MobileLibraryModel {
                 let client = try await ProtonDriveBackendFactory.makeFacade(
                     session: session,
                     store: store,
-                    policy: .standard(
-                        libraryDatabasePolicy: ProtonDriveBackendPolicy.mobileLibraryDatabasePolicy
-                    )
+                    policy: Self.backendPolicy
                 )
                 guard !Task.isCancelled,
                     loadGeneration == self.loadToken,

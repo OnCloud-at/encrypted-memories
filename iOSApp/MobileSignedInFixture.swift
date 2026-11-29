@@ -25,7 +25,7 @@ import os
         nonisolated static let videoNodeID = "zeta-video"
         /// With this launch argument every fixture video streams a short grey clip, so a UI test can play it.
         nonisolated static let playableVideoArgument = "-EncryptedMemoriesPlayableVideoFixture"
-        /// Together with `playableVideoArgument`: the clip lasts 3 seconds, so a UI test sees a video end.
+        /// Together with `playableVideoArgument`: the clip lasts 8 seconds, so a UI test sees a video play and end.
         nonisolated static let shortPlayableVideoArgument = "-EncryptedMemoriesShortPlayableVideoFixture"
         /// With this launch argument the library also holds photos of today's month and day in earlier years.
         nonisolated static let onThisDayArgument = "-EncryptedMemoriesOnThisDayFixture"
@@ -1033,7 +1033,7 @@ import os
         func url() async throws -> URL {
             if let written { return written }
             let short = ProcessInfo.processInfo.arguments.contains(MobileSignedInFixture.shortPlayableVideoArgument)
-            let url = try await Self.make(seconds: short ? 3 : 60)
+            let url = try await Self.make(seconds: short ? 8 : 60)
             written = url
             return url
         }

@@ -76,6 +76,11 @@ final class AppModel {
         case purgeFailed
     }
 
+    /// The one backend policy of the Mac app: the backend, the scope recovery and On This Day use the same caches and
+    /// the same library directory.
+    static let backendPolicy = ProtonDriveBackendPolicy.standard(
+        libraryDatabasePolicy: ProtonDriveBackendPolicy.desktopLibraryDatabasePolicy)
+
     enum AuthState: Equatable {
         case checking
         case signingOut
@@ -384,9 +389,7 @@ final class AppModel {
         else { return }
 
         let active = captureAndCancelTransientOwners(signingOut: false)
-        let policy = ProtonDriveBackendPolicy.standard(
-            libraryDatabasePolicy: ProtonDriveBackendPolicy.desktopLibraryDatabasePolicy
-        )
+        let policy = Self.backendPolicy
 
         backupController = nil
         photoBackupScheduler.invalidate()
@@ -560,7 +563,7 @@ final class AppModel {
                 let client = try await ProtonDriveBackendFactory.makeFacade(
                     session: session,
                     store: sessionStore,
-                    policy: .standard(libraryDatabasePolicy: ProtonDriveBackendPolicy.desktopLibraryDatabasePolicy)
+                    policy: Self.backendPolicy
                 )
                 guard !Task.isCancelled else {
                     await client.shutdown()

@@ -145,7 +145,8 @@ public final class OnThisDayModel {
     public private(set) var dayID: String?
 
     @ObservationIgnored private let accountID: String
-    @ObservationIgnored private let seenStore: OnThisDaySeenStoring
+    /// The seen record of the account: one read, one merge and one save at a time (PhotosCore).
+    @ObservationIgnored private let seen: OnThisDaySeenRecordKeeper
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let calendar: () -> Calendar
     @ObservationIgnored private var library: OnThisDayLibrary?
@@ -156,12 +157,6 @@ public final class OnThisDayModel {
     /// True while a host shows the area. Only then do the shown memories count as seen.
     @ObservationIgnored private var isPresented = false
     @ObservationIgnored private var referenceChangeIsPending = false
-    /// The seen record this model last kept; it stands in for the stored one when a save failed or the stored one
-    /// could not be read.
-    @ObservationIgnored private var heldRecord: OnThisDaySeenRecord?
-    /// The stored seen record once read completely, found or absent; nil until the next read. A failed read is never
-    /// kept, so the next use reads again.
-    @ObservationIgnored private var cachedStoredRecord: StoreLookup<OnThisDaySeenRecord>?
     /// The shown card of each stack, by stack identity.
     private var shownUIDs: [String: PhotoUID] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
@@ -174,7 +169,7 @@ public final class OnThisDayModel {
         observesSystemChanges: Bool = true
     ) {
         self.accountID = accountID
-        self.seenStore = seenStore
+        seen = OnThisDaySeenRecordKeeper(accountID: accountID, store: seenStore, now: now)
         self.now = now
         self.calendar = calendar
         if observesSystemChanges { observeSystemChanges() }
@@ -241,7 +236,13 @@ public final class OnThisDayModel {
     /// The scene is active again. A day that ended while the app was in the background no longer shows; while the
     /// area is open the change waits until it closes.
     public func sceneDidBecomeActive() {
-        if dayHasChanged { referenceContextChanged() }
+        // A seen record that could not be read is read again now.
+        seen.readAgain()
+        if dayHasChanged {
+            referenceContextChanged()
+        } else {
+            refreshUnseenMarker()
+        }
     }
 
     /// Something else covers the library, or uncovers it again: the viewer from any path, a sheet, Settings or the
@@ -265,8 +266,7 @@ public final class OnThisDayModel {
         showsTargetUnavailable = false
         dayID = nil
         referenceChangeIsPending = false
-        heldRecord = nil
-        cachedStoredRecord = nil
+        seen.reset()
         shownUIDs = [:]
         playingUID = nil
         isExpanded = false
@@ -390,7 +390,7 @@ public final class OnThisDayModel {
     /// True once per day while unseen matches exist. The host animates the calendar control when it returns true.
     public func consumeAttentionBounce() -> Bool {
         guard hasUnseenMemories, let dayID = dayID else { return false }
-        var record = currentRecord(dayID: dayID)
+        var record = seen.record(dayID: dayID)
         guard record.attentionDayID != dayID else { return false }
         record.attentionDayID = dayID
         keep(record)
@@ -454,59 +454,26 @@ public final class OnThisDayModel {
             hasUnseenMemories = false
             return
         }
-        let seen = currentRecord(dayID: dayID).seenUIDs
-        hasUnseenMemories = stacks.contains { stack in stack.items.contains { !seen.contains($0.uid) } }
+        // What this window kept while a read or a save failed reaches the store as soon as it can.
+        seen.saveKept(dayID: dayID, saves: !dayHasChanged)
+        let seenUIDs = seen.record(dayID: dayID).seenUIDs
+        hasUnseenMemories = stacks.contains { stack in stack.items.contains { !seenUIDs.contains($0.uid) } }
     }
 
     private func markShownAsSeen() {
         guard let dayID = dayID else { return }
-        var record = currentRecord(dayID: dayID)
-        let uids = content.stacks.flatMap { $0.items.map(\.uid) }
-        guard !Set(uids).isSubset(of: record.seenUIDs) else {
-            hasUnseenMemories = false
-            return
-        }
-        record.seenUIDs.formUnion(uids)
+        var record = seen.record(dayID: dayID)
+        record.seenUIDs.formUnion(content.stacks.flatMap { $0.items.map(\.uid) })
+        // The keeper saves only what the store does not hold yet.
         keep(record)
         hasUnseenMemories = false
     }
 
-    /// The record of the shown day: the stored one, joined with what this model kept when the store could not take
-    /// it.
-    private func currentRecord(dayID: String) -> OnThisDaySeenRecord {
-        var record = OnThisDaySeenRecord(dayID: dayID)
-        for kept in [storedRecord, heldRecord] {
-            guard let kept, kept.dayID == dayID else { continue }
-            record.seenUIDs.formUnion(kept.seenUIDs)
-            record.attentionDayID = record.attentionDayID ?? kept.attentionDayID
-        }
-        return record
-    }
-
-    /// Keeps `record` for this model and saves it for the account. A failed save keeps the record in memory, so the
-    /// marker and the once-per-day bounce stay settled. A model that still shows a day that has ended never saves: it
-    /// would replace the record that another window keeps for today. A stored record that could not be read is never
-    /// written over: this model keeps its record in memory and reads again at the next use.
+    /// Keeps `record` for this window and saves it for the account. A failed save keeps it in memory, so the marker
+    /// and the once-per-day bounce stay settled. A window that still shows a day that has ended never saves: it would
+    /// replace the record that another window keeps for today.
     private func keep(_ record: OnThisDaySeenRecord) {
-        heldRecord = record
-        guard !dayHasChanged else { return }
-        if case .unknown = storedLookup { return }
-        if seenStore.save(record, forAccount: accountID) { cachedStoredRecord = .found(record) }
-    }
-
-    /// The stored record; nil when none is stored or the read failed.
-    private var storedRecord: OnThisDaySeenRecord? {
-        if case .found(let record) = storedLookup { return record }
-        return nil
-    }
-
-    /// The stored record, read once and again after another window saved its record or after a failed read.
-    private var storedLookup: StoreLookup<OnThisDaySeenRecord> {
-        if let cachedStoredRecord { return cachedStoredRecord }
-        let lookup = seenStore.record(forAccount: accountID)
-        if case .unknown = lookup { return lookup }
-        cachedStoredRecord = lookup
-        return lookup
+        seen.keep(record, saves: !dayHasChanged)
     }
 
     private func stack(_ id: String) -> OnThisDayStack? {
@@ -542,7 +509,7 @@ public final class OnThisDayModel {
             guard let accountID = note.object as? String else { return }
             MainActor.assumeIsolated {
                 guard let self, accountID == self.accountID else { return }
-                self.cachedStoredRecord = nil
+                self.seen.readAgain()
                 self.refreshUnseenMarker()
             }
         }

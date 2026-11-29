@@ -99,7 +99,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
     }
 }
 
-/// The fixture video lasts 3 seconds here, so the test sees it end.
+/// The fixture video lasts 8 seconds here: long enough to be seen playing on a loaded machine, short enough to end.
 final class MobileOnThisDayVideoEndUITests: XCTestCase {
     private var app: XCUIApplication!
 
@@ -116,7 +116,7 @@ final class MobileOnThisDayVideoEndUITests: XCTestCase {
         let card = playCardVideo(in: app)
 
         XCTAssertTrue(
-            waitUntil(timeout: 20) { card.identifier == "onThisDay.card" },
+            waitUntil(timeout: 45) { card.identifier == "onThisDay.card" },
             "the card kept playing after the video ended")
         XCTAssertTrue(app.buttons["onThisDay.play.1"].waitForExistence(timeout: 5), "the card does not offer Play")
         XCTAssertFalse(app.buttons["onThisDay.pause.1"].exists, "the card still offers Pause")
