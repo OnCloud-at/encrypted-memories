@@ -466,6 +466,18 @@ Both regressions require published metadata even when the source is an untagged 
 Both macOS installations use one temporary self-signed identity, without release credentials.
 Only the synthetic macOS session persists outside the Data Protection Keychain.
 Production Keychain access groups must match the last supported stable release.
+The check (`.github/scripts/keychain_entitlements.py`) builds each app's ordered group list as Apple does:
+the `keychain-access-groups` entries, the application identifier, then the app groups. The new list must start
+with the whole previous list; only app groups may follow. The default group and every group of saved items stay.
+Each signed bundle has its own App Store profile: the app and every app extension that it embeds. The release reads
+the extensions from `project.yml` (`.github/scripts/xcodegen_project.py`). Each extension target reads its profile
+from its own `PROVISIONING_PROFILE_SPECIFIER` build setting, and `extension_profiles` of the build matrix names
+its profile. The distribution check validates the profile, signature and app groups of every `PlugIns/*.appex`.
+An app extension shares Keychain items with its app only through an app group and never declares
+`keychain-access-groups`. Its entitlements file holds only `com.apple.security.application-groups` on iOS; on macOS
+it also holds `com.apple.security.app-sandbox`, which must be true. Any other entitlement, network access included,
+needs a new entry in `EXTENSION_ENTITLEMENTS`. The signed extension holds exactly the app groups of its app. The
+check refuses every signed bundle with `get-task-allow` set to true.
 
 macOS-Keychain-Persistenz über das Update wird nicht im Prüfbau geprüft; abgedeckt durch iOS-Simulator und Entitlement-Vergleich.
 

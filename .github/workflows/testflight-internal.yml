@@ -230,6 +230,8 @@ jobs:
             destination: generic/platform=iOS
             profile_platform: ios
             profile_name: Encrypted Memories iOS App Store
+            # One App Store profile per embedded app extension, keyed by its bundle identifier.
+            extension_profiles: '{"at.oncloud.encryptedmemories.widget": "Encrypted Memories iOS Widget App Store"}'
             profile_app_identifier_key: application-identifier
             profile_expected_platform: iOS
           - platform: macOS
@@ -240,6 +242,7 @@ jobs:
             destination: generic/platform=macOS
             profile_platform: macos
             profile_name: Encrypted Memories macOS App Store
+            extension_profiles: '{}'
             profile_app_identifier_key: com.apple.application-identifier
             profile_expected_platform: OSX
     steps:
@@ -503,10 +506,12 @@ jobs:
           APP_STORE_CONNECT_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY_BASE64 }}
           APPLE_DEVELOPER_TEAM_ID: ${{ vars.APPLE_DEVELOPER_TEAM_ID }}
           DISTRIBUTION_SHA1: ${{ steps.signing-identities.outputs.distribution_sha1 }}
+          EXTENSION_PROFILES: ${{ matrix.extension_profiles }}
           PROFILE_APP_IDENTIFIER_KEY: ${{ matrix.profile_app_identifier_key }}
           PROFILE_EXPECTED_PLATFORM: ${{ matrix.profile_expected_platform }}
           PROFILE_NAME: ${{ matrix.profile_name }}
           PROFILE_PLATFORM: ${{ matrix.profile_platform }}
+          SIGNED_TARGET: ${{ matrix.scheme }}
           FASTLANE_DISABLE_COLORS: "1"
           FASTLANE_HIDE_TIMESTAMP: "1"
           FASTLANE_SKIP_UPDATE_CHECK: "1"
@@ -528,8 +533,6 @@ jobs:
               "Set $secret_name in the testflight-internal environment and re-run the workflow."
           done
           api_key_path="$RUNNER_TEMP/app-store-connect-api-key.json"
-          profile_output="$RUNNER_TEMP/provisioning-profile"
-          mkdir -p "$profile_output"
           if ! ruby -rbase64 -rjson -ropenssl -e '
             key = Base64.strict_decode64(ENV.fetch("APP_STORE_CONNECT_PRIVATE_KEY_BASE64"))
             OpenSSL::PKey.read(key)
@@ -570,34 +573,20 @@ jobs:
               "Install a fastlane version in the supported range on the xcode-27 runner."
           fi
           echo "Using compatible fastlane $actual_fastlane_version."
-          if ! retry_command 3 15 "fastlane provisioning profile request" -- fastlane sigh \
-            --api_key_path "$api_key_path" \
-            --app_identifier at.oncloud.encryptedmemories \
-            --force \
-            --team_id "$APPLE_DEVELOPER_TEAM_ID" \
-            --platform "$PROFILE_PLATFORM" \
-            --provisioning_name "$PROFILE_NAME" \
-            --output_path "$profile_output"; then
-            release_fail credentials \
-              "fastlane could not create or download provisioning profile '$PROFILE_NAME'." \
-              "Renew the profile and verify APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_PRIVATE_KEY_BASE64, and APPLE_DEVELOPER_TEAM_ID."
-          fi
-
-          shopt -s nullglob
-          profiles=("$profile_output"/*)
-          [[ "${#profiles[@]}" -eq 1 ]] || release_fail signing \
-            "Checked downloaded provisioning profiles; actual count was ${#profiles[@]}; expected exactly 1." \
-            "Renew the named provisioning profile and remove stale profiles from the App Store Connect account."
-          profile_plist="$RUNNER_TEMP/provisioning-profile.plist"
-          if ! security cms -D -i "${profiles[0]}" > "$profile_plist" 2>"$RUNNER_TEMP/profile-decode.log"; then
-            release_fail signing \
-              "The downloaded provisioning profile could not be decoded: $(tail -20 "$RUNNER_TEMP/profile-decode.log")" \
-              "Renew the named provisioning profile and retry the workflow."
-          fi
-          if ! plutil -lint "$profile_plist" >/dev/null 2>"$RUNNER_TEMP/profile-lint.log"; then
-            release_fail signing \
-              "The downloaded provisioning profile plist was invalid: $(tail -20 "$RUNNER_TEMP/profile-lint.log")" \
-              "Renew the named provisioning profile and retry the workflow."
+          # Each signed bundle needs its own App Store profile: the app and every app extension that it embeds.
+          # Release tags older than the project reader embed no extension and sign only the app.
+          if [[ -f .github/scripts/xcodegen_project.py ]]; then
+            if ! signed_bundles="$(python3 .github/scripts/xcodegen_project.py signing-profiles "$SIGNED_TARGET" \
+              --app-bundle at.oncloud.encryptedmemories \
+              --app-profile "$PROFILE_NAME" \
+              --extension-profiles "$EXTENSION_PROFILES" 2>"$RUNNER_TEMP/signed-bundles.log")"; then
+              release_fail configuration \
+                "The signed bundles of $SIGNED_TARGET could not be read: $(tail -20 "$RUNNER_TEMP/signed-bundles.log")" \
+                "Give every embedded app extension a bundle identifier below the app, its own profile setting, and a profile name in extension_profiles of the build matrix."
+            fi
+          else
+            signed_bundles="$(jq -cn --arg target "$SIGNED_TARGET" --arg profile "$PROFILE_NAME" \
+              '[{target: $target, bundle: "at.oncloud.encryptedmemories", setting: "ENCRYPTED_MEMORIES_PROVISIONING_PROFILE_SPECIFIER", profile: $profile}]')"
           fi
 
           read_profile_value() {
@@ -610,72 +599,127 @@ jobs:
             fi
             printf '%s' "$output"
           }
-          actual_name="$(read_profile_value "profile name" "Renew the named provisioning profile." plutil -extract Name raw -o - "$profile_plist")"
-          actual_team="$(read_profile_value "profile team" "Renew the provisioning profile for the configured Apple team." plutil -extract TeamIdentifier.0 raw -o - "$profile_plist")"
-          actual_app_identifier="$(read_profile_value "profile application identifier" "Renew the profile for the configured bundle identifier." \
-            /usr/libexec/PlistBuddy -c "Print :Entitlements:$PROFILE_APP_IDENTIFIER_KEY" "$profile_plist")"
-          expiration="$(read_profile_value "profile expiration" "Renew the named provisioning profile." plutil -extract ExpirationDate raw -o - "$profile_plist")"
-          xcode_managed="$(plutil -extract IsXcodeManaged raw -o - "$profile_plist" 2>/dev/null || true)"
-          platforms="$(read_profile_value "profile platforms" "Renew the provisioning profile for the required platform." plutil -extract Platform json -o - "$profile_plist")"
 
-          [[ "$actual_name" == "$PROFILE_NAME" ]] || release_fail signing \
-            "Checked provisioning profile name; actual value was '$actual_name'; expected '$PROFILE_NAME'." \
-            "Renew and select the named provisioning profile."
-          [[ "$actual_team" == "$APPLE_DEVELOPER_TEAM_ID" ]] || release_fail signing \
-            "Checked provisioning profile team; actual value was '$actual_team'; expected '$APPLE_DEVELOPER_TEAM_ID'." \
-            "Renew the profile for the configured Apple team."
-          [[ "$actual_app_identifier" == "$APPLE_DEVELOPER_TEAM_ID.at.oncloud.encryptedmemories" ]] || release_fail signing \
-            "Checked provisioning profile application identifier; actual value was '$actual_app_identifier'; expected '$APPLE_DEVELOPER_TEAM_ID.at.oncloud.encryptedmemories'." \
-            "Renew the profile for at.oncloud.encryptedmemories."
-          [[ "$xcode_managed" != "true" ]] || {
-            release_fail signing \
-              "Checked IsXcodeManaged; actual value was true; expected false for manual signing." \
-              "Create a non-Xcode-managed App Store provisioning profile."
-          }
-          if ! jq -e --arg platform "$PROFILE_EXPECTED_PLATFORM" \
-            'index($platform) != null' <<< "$platforms" >/dev/null; then
-            release_fail signing \
-              "Checked provisioning profile platforms; actual value was '$platforms'; expected '$PROFILE_EXPECTED_PLATFORM'." \
-              "Renew the provisioning profile for the required platform."
-          fi
-          expiration_epoch="$(ruby -rtime -e 'puts Time.parse(ARGV.fetch(0)).to_i' "$expiration")"
-          now_epoch="$(date +%s)"
-          if (( expiration_epoch <= now_epoch )); then
-            release_fail credentials \
-              "Provisioning profile '$PROFILE_NAME' expired on $expiration." \
-              "Renew the provisioning profile and update the App Store Connect profile configuration."
-          elif (( expiration_epoch <= now_epoch + 14 * 86400 )); then
-            echo "::warning title=Provisioning profile expires soon::Profile '$PROFILE_NAME' expires on $expiration; renew it within 14 days."
-          fi
-
-          profile_certificate="$RUNNER_TEMP/provisioning-profile-certificate.der"
-          profile_certificate_count=0
-          profile_certificate_matches=0
-          while profile_certificate_data="$(
-            plutil -extract "DeveloperCertificates.$profile_certificate_count" \
-              raw -o - "$profile_plist" 2>/dev/null
-          )"; do
-            printf '%s' "$profile_certificate_data" \
-              | base64 --decode > "$profile_certificate"
-            profile_certificate_sha1="$(
-              openssl x509 -inform DER -in "$profile_certificate" -noout -fingerprint -sha1 \
-                | awk -F= '{ print $2 }' \
-                | tr -d ':'
-            )"
-            if [[ "$profile_certificate_sha1" == "$DISTRIBUTION_SHA1" ]]; then
-              profile_certificate_matches="$((profile_certificate_matches + 1))"
+          install_profile() {
+            local bundle="$1" expected_name="$2" index="$3"
+            local profile_output="$RUNNER_TEMP/provisioning-profile-$index"
+            local profile_plist="$RUNNER_TEMP/provisioning-profile-$index.plist"
+            mkdir -p "$profile_output"
+            if ! retry_command 3 15 "fastlane provisioning profile request" -- fastlane sigh \
+              --api_key_path "$api_key_path" \
+              --app_identifier "$bundle" \
+              --force \
+              --team_id "$APPLE_DEVELOPER_TEAM_ID" \
+              --platform "$PROFILE_PLATFORM" \
+              --provisioning_name "$expected_name" \
+              --output_path "$profile_output"; then
+              release_fail credentials \
+                "fastlane could not create or download provisioning profile '$expected_name' for $bundle." \
+                "Register $bundle, renew the profile and verify APP_STORE_CONNECT_ISSUER_ID, APP_STORE_CONNECT_KEY_ID, APP_STORE_CONNECT_PRIVATE_KEY_BASE64, and APPLE_DEVELOPER_TEAM_ID."
             fi
-            profile_certificate_count="$((profile_certificate_count + 1))"
-          done
-          (( profile_certificate_count > 0 )) || release_fail signing \
-            "Checked provisioning profile DeveloperCertificates; actual count was 0; expected at least 1." \
-            "Renew the provisioning profile with the distribution certificate."
-          (( profile_certificate_matches == 1 )) || release_fail signing \
-            "Checked provisioning profile certificate matches; actual count was $profile_certificate_matches; expected exactly 1." \
-            "Renew the profile and export the matching distribution certificate again."
 
-          echo "name=$actual_name" >> "$GITHUB_OUTPUT"
-          echo "Installed $actual_name, valid until $expiration."
+            shopt -s nullglob
+            local downloaded_profiles=("$profile_output"/*)
+            [[ "${#downloaded_profiles[@]}" -eq 1 ]] || release_fail signing \
+              "Checked downloaded provisioning profiles for $bundle; actual count was ${#downloaded_profiles[@]}; expected exactly 1." \
+              "Renew the named provisioning profile and remove stale profiles from the App Store Connect account."
+            if ! security cms -D -i "${downloaded_profiles[0]}" > "$profile_plist" 2>"$RUNNER_TEMP/profile-decode.log"; then
+              release_fail signing \
+                "The downloaded provisioning profile for $bundle could not be decoded: $(tail -20 "$RUNNER_TEMP/profile-decode.log")" \
+                "Renew the named provisioning profile and retry the workflow."
+            fi
+            if ! plutil -lint "$profile_plist" >/dev/null 2>"$RUNNER_TEMP/profile-lint.log"; then
+              release_fail signing \
+                "The downloaded provisioning profile plist for $bundle was invalid: $(tail -20 "$RUNNER_TEMP/profile-lint.log")" \
+                "Renew the named provisioning profile and retry the workflow."
+            fi
+
+            local actual_name actual_team actual_app_identifier expiration xcode_managed platforms
+            actual_name="$(read_profile_value "profile name" "Renew the named provisioning profile." plutil -extract Name raw -o - "$profile_plist")"
+            actual_team="$(read_profile_value "profile team" "Renew the provisioning profile for the configured Apple team." plutil -extract TeamIdentifier.0 raw -o - "$profile_plist")"
+            actual_app_identifier="$(read_profile_value "profile application identifier" "Renew the profile for the configured bundle identifier." \
+              /usr/libexec/PlistBuddy -c "Print :Entitlements:$PROFILE_APP_IDENTIFIER_KEY" "$profile_plist")"
+            expiration="$(read_profile_value "profile expiration" "Renew the named provisioning profile." plutil -extract ExpirationDate raw -o - "$profile_plist")"
+            xcode_managed="$(plutil -extract IsXcodeManaged raw -o - "$profile_plist" 2>/dev/null || true)"
+            platforms="$(read_profile_value "profile platforms" "Renew the provisioning profile for the required platform." plutil -extract Platform json -o - "$profile_plist")"
+
+            [[ "$actual_name" == "$expected_name" ]] || release_fail signing \
+              "Checked provisioning profile name; actual value was '$actual_name'; expected '$expected_name'." \
+              "Renew and select the named provisioning profile."
+            [[ "$actual_team" == "$APPLE_DEVELOPER_TEAM_ID" ]] || release_fail signing \
+              "Checked provisioning profile team of '$expected_name'; actual value was '$actual_team'; expected '$APPLE_DEVELOPER_TEAM_ID'." \
+              "Renew the profile for the configured Apple team."
+            [[ "$actual_app_identifier" == "$APPLE_DEVELOPER_TEAM_ID.$bundle" ]] || release_fail signing \
+              "Checked provisioning profile application identifier of '$expected_name'; actual value was '$actual_app_identifier'; expected '$APPLE_DEVELOPER_TEAM_ID.$bundle'." \
+              "Renew the profile for $bundle."
+            [[ "$xcode_managed" != "true" ]] || {
+              release_fail signing \
+                "Checked IsXcodeManaged of '$expected_name'; actual value was true; expected false for manual signing." \
+                "Create a non-Xcode-managed App Store provisioning profile."
+            }
+            if ! jq -e --arg platform "$PROFILE_EXPECTED_PLATFORM" \
+              'index($platform) != null' <<< "$platforms" >/dev/null; then
+              release_fail signing \
+                "Checked provisioning profile platforms of '$expected_name'; actual value was '$platforms'; expected '$PROFILE_EXPECTED_PLATFORM'." \
+                "Renew the provisioning profile for the required platform."
+            fi
+            local expiration_epoch now_epoch
+            expiration_epoch="$(ruby -rtime -e 'puts Time.parse(ARGV.fetch(0)).to_i' "$expiration")"
+            now_epoch="$(date +%s)"
+            if (( expiration_epoch <= now_epoch )); then
+              release_fail credentials \
+                "Provisioning profile '$expected_name' expired on $expiration." \
+                "Renew the provisioning profile and update the App Store Connect profile configuration."
+            elif (( expiration_epoch <= now_epoch + 14 * 86400 )); then
+              echo "::warning title=Provisioning profile expires soon::Profile '$expected_name' expires on $expiration; renew it within 14 days."
+            fi
+
+            local profile_certificate="$RUNNER_TEMP/provisioning-profile-certificate.der"
+            local profile_certificate_count=0
+            local profile_certificate_matches=0
+            local profile_certificate_data profile_certificate_sha1
+            while profile_certificate_data="$(
+              plutil -extract "DeveloperCertificates.$profile_certificate_count" \
+                raw -o - "$profile_plist" 2>/dev/null
+            )"; do
+              printf '%s' "$profile_certificate_data" \
+                | base64 --decode > "$profile_certificate"
+              profile_certificate_sha1="$(
+                openssl x509 -inform DER -in "$profile_certificate" -noout -fingerprint -sha1 \
+                  | awk -F= '{ print $2 }' \
+                  | tr -d ':'
+              )"
+              if [[ "$profile_certificate_sha1" == "$DISTRIBUTION_SHA1" ]]; then
+                profile_certificate_matches="$((profile_certificate_matches + 1))"
+              fi
+              profile_certificate_count="$((profile_certificate_count + 1))"
+            done
+            (( profile_certificate_count > 0 )) || release_fail signing \
+              "Checked DeveloperCertificates of '$expected_name'; actual count was 0; expected at least 1." \
+              "Renew the provisioning profile with the distribution certificate."
+            (( profile_certificate_matches == 1 )) || release_fail signing \
+              "Checked certificate matches of '$expected_name'; actual count was $profile_certificate_matches; expected exactly 1." \
+              "Renew the profile and export the matching distribution certificate again."
+            echo "Installed $actual_name for $bundle, valid until $expiration."
+          }
+
+          profiles='{}'
+          profile_settings='{}'
+          bundle_count="$(jq length <<< "$signed_bundles")"
+          for (( index = 0; index < bundle_count; index++ )); do
+            bundle="$(jq -r ".[$index].bundle" <<< "$signed_bundles")"
+            setting="$(jq -r ".[$index].setting" <<< "$signed_bundles")"
+            name="$(jq -r ".[$index].profile" <<< "$signed_bundles")"
+            install_profile "$bundle" "$name" "$index"
+            profiles="$(jq -c --arg bundle "$bundle" --arg name "$name" '. + {($bundle): $name}' <<< "$profiles")"
+            profile_settings="$(jq -c --arg setting "$setting" --arg name "$name" '. + {($setting): $name}' <<< "$profile_settings")"
+          done
+
+          {
+            echo "name=$PROFILE_NAME"
+            echo "profiles=$profiles"
+            echo "settings=$profile_settings"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/prepare-apple-build
         id: apple-build
@@ -689,6 +733,7 @@ jobs:
           DISTRIBUTION_SHA1: ${{ steps.signing-identities.outputs.distribution_sha1 }}
           INSTALLER_SHA1: ${{ steps.signing-identities.outputs.installer_sha1 }}
           PROFILE_NAME: ${{ steps.profile.outputs.name }}
+          SIGNED_PROFILES: ${{ steps.profile.outputs.profiles }}
         run: |
           set -euo pipefail
           # The helper is absent before checkout and in release tags older than the helper.
@@ -698,19 +743,22 @@ jobs:
             release_fail() { echo "::error title=Apple release failed ($1)::$2 Remediation: $3"; exit 1; }
             retry_command() { while [[ "$1" != "--" ]]; do shift; done; shift; "$@"; }
           fi
-          for signing_value in APPLE_DEVELOPER_TEAM_ID DISTRIBUTION_SHA1 PROFILE_NAME; do
+          for signing_value in APPLE_DEVELOPER_TEAM_ID DISTRIBUTION_SHA1 PROFILE_NAME SIGNED_PROFILES; do
             [[ -n "${!signing_value:-}" ]] || release_fail signing \
               "Signing value $signing_value was empty." \
               "Import the signing assets and provisioning profile before creating export options."
           done
+          jq -e --arg name "$PROFILE_NAME" '.["at.oncloud.encryptedmemories"] == $name' <<< "$SIGNED_PROFILES" >/dev/null \
+            || release_fail signing \
+              "The installed profiles did not name '$PROFILE_NAME' for at.oncloud.encryptedmemories." \
+              "Install the app profile before creating export options."
           options="$RUNNER_TEMP/ExportOptions-${{ matrix.script_platform }}.plist"
           plutil -create xml1 "$options"
           plutil -insert destination -string export "$options"
           plutil -insert manageAppVersionAndBuildNumber -bool false "$options"
           plutil -insert method -string app-store-connect "$options"
-          plutil -insert provisioningProfiles -xml \
-            "<dict><key>at.oncloud.encryptedmemories</key><string>$PROFILE_NAME</string></dict>" \
-            "$options"
+          # One entry for the app and one for each embedded app extension.
+          plutil -insert provisioningProfiles -json "$SIGNED_PROFILES" "$options"
           plutil -insert signingCertificate -string "$DISTRIBUTION_SHA1" "$options"
           plutil -insert signingStyle -string manual "$options"
           plutil -insert stripSwiftSymbols -bool true "$options"
@@ -735,7 +783,7 @@ jobs:
           APPLE_RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           APPLE_BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
           DISTRIBUTION_SHA1: ${{ steps.signing-identities.outputs.distribution_sha1 }}
-          PROFILE_NAME: ${{ steps.profile.outputs.name }}
+          PROFILE_SETTINGS: ${{ steps.profile.outputs.settings }}
           SOURCE_PACKAGES_PATH: ${{ steps.apple-build.outputs.source-packages-path }}
           PACKAGE_CACHE_PATH: ${{ steps.apple-build.outputs.package-cache-path }}
         run: |
@@ -747,6 +795,15 @@ jobs:
             release_fail() { echo "::error title=Apple release failed ($1)::$2 Remediation: $3"; exit 1; }
             retry_command() { while [[ "$1" != "--" ]]; do shift; done; shift; "$@"; }
           fi
+          # Each signed target reads its profile from its own build setting, so no profile applies to another bundle.
+          profile_specifiers=()
+          while IFS=$'\t' read -r setting name; do
+            profile_specifiers+=("$setting=$name")
+          done < <(jq -r 'to_entries[] | [.key, .value] | @tsv' <<< "$PROFILE_SETTINGS")
+          jq -e 'has("ENCRYPTED_MEMORIES_PROVISIONING_PROFILE_SPECIFIER")' <<< "$PROFILE_SETTINGS" >/dev/null \
+            || release_fail signing \
+              "The installed profiles did not name the app profile setting." \
+              "Install the app profile before archiving."
           archive_path="$RUNNER_TEMP/EncryptedMemories-${{ matrix.script_platform }}.xcarchive"
           derived_data="$RUNNER_TEMP/DerivedData-${{ matrix.script_platform }}.noindex"
           result_bundle="$RUNNER_TEMP/EncryptedMemories-${{ matrix.script_platform }}.xcresult"
@@ -773,7 +830,7 @@ jobs:
             ENCRYPTED_MEMORIES_PROTON_CHANNEL="${{ needs.prepare.outputs.prerelease == 'true' && 'beta' || 'stable' }}" \
             ENCRYPTED_MEMORIES_CODE_SIGN_STYLE=Manual \
             ENCRYPTED_MEMORIES_CODE_SIGN_IDENTITY="$DISTRIBUTION_SHA1" \
-            ENCRYPTED_MEMORIES_PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            "${profile_specifiers[@]}" \
             COMPILER_INDEX_STORE_ENABLE=NO \
             2>&1 | tee "$log_path"; then
             archive_cause="$(tail -20 "$log_path" 2>/dev/null || true)"
@@ -818,6 +875,7 @@ jobs:
         if: steps.build.outputs.exists != 'true'
         env:
           APPLE_DEVELOPER_TEAM_ID: ${{ vars.APPLE_DEVELOPER_TEAM_ID }}
+          SIGNED_PROFILES: ${{ steps.profile.outputs.profiles }}
         run: |
           bash .github/scripts/validate_apple_distribution.sh \
             "${{ matrix.script_platform }}" \

@@ -12,15 +12,22 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import sys
 from urllib.parse import quote
 
 from journey import JourneyError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / '.github/scripts'))
+from xcodegen_project import ProjectError, bundle_identifier, embedded_extensions, load  # noqa: E402
 
 PAYLOAD = [
     'ProtonAuth/UpgradeTestSessionFile.swift', 'PhotosCore/UpgradeTestProbe.swift', 'ProtonDriveBackend/UpgradeTestBackend.swift',
     'PhotoLibraryBackupAdapter/UpgradeTestPhotoLibrary.swift', 'MLSearchAppleAdapter/UpgradeTestSmartSearch.swift',
 ]
 FLAG = 'ENCRYPTED_MEMORIES_UPGRADE_TEST'
+SHIPPING_BUNDLE = 'at.oncloud.encryptedmemories'
+TEST_BUNDLE = SHIPPING_BUNDLE + '.upgrade-test'
+APP_TARGETS = ['EncryptedMemories', 'EncryptedMemoriesMobile']
 
 
 @dataclass(frozen=True)
@@ -90,7 +97,7 @@ def verify_bundle_metadata(app, platform, release, stage):
 
 
 def harness_digest(automation):
-    files = [automation / name for name in ['scripts/upgrade-test/build_apps.py',
+    files = [automation / name for name in ['scripts/upgrade-test/build_apps.py', '.github/scripts/xcodegen_project.py',
              '.github/scripts/release_identity.rb', '.github/scripts/release_build_number.rb']]
     files += list((automation / 'scripts/upgrade-test/overlays').rglob('*'))
     files += [automation / 'Packages/EncryptedMemoriesKit/Sources' / name for name in PAYLOAD]
@@ -533,13 +540,43 @@ def apply_overlay(source, automation, tag, sha):
                            f'Pin the named files to the commit whose bytes they must keep: {listed}')
 
 
+def follow_test_bundle_identifier(text):
+    """Give each embedded app extension the test app's identifier as its prefix.
+
+    An app extension's bundle identifier must start with its app's identifier, so the extensions of
+    the separately installed test app move with it, for example to `<test app>.widget`. An extension that both
+    apps embed is rewritten once.
+    """
+    try:
+        project = load(text)
+        extensions = []
+        for host in APP_TARGETS:
+            extensions += [name for name in embedded_extensions(project, host) if name not in extensions]
+        for name in extensions:
+            identifier = bundle_identifier(project, name)
+            if not identifier.startswith(SHIPPING_BUNDLE + '.'):
+                raise JourneyError(f'{name} bundle identifier {identifier} must start with {SHIPPING_BUNDLE}.')
+            line = f'PRODUCT_BUNDLE_IDENTIFIER: {identifier}\n'
+            if text.count(line) != 1:
+                raise JourneyError(f'{name} must declare its bundle identifier on exactly one line')
+            text = text.replace(line, f'PRODUCT_BUNDLE_IDENTIFIER: {TEST_BUNDLE}{identifier[len(SHIPPING_BUNDLE):]}\n')
+        project = load(text)
+        for host in APP_TARGETS:
+            for name in embedded_extensions(project, host):
+                if not bundle_identifier(project, name).startswith(bundle_identifier(project, host) + '.'):
+                    raise JourneyError(f'{name} does not follow the test app bundle identifier')
+    except (ProjectError, ValueError, subprocess.CalledProcessError) as error:
+        raise JourneyError(f'The test project cannot be configured: {error}') from error
+    return text
+
+
 def test_project(source, automation, platform):
     project = source / 'project.yml'
     text = project.read_text()
     shipping_id = 'PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories\n'
     if text.count(shipping_id) != 2 or FLAG in text:
         raise JourneyError('The source must retain the ordinary archive configuration')
-    text = text.replace(shipping_id, 'PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.upgrade-test\n')
+    text = follow_test_bundle_identifier(text.replace(shipping_id, f'PRODUCT_BUNDLE_IDENTIFIER: {TEST_BUNDLE}\n'))
     ui = source / 'UpgradeUITests'
     ui.mkdir()
     shutil.copytree(automation / 'scripts/upgrade-test/UITests', ui, dirs_exist_ok=True)
