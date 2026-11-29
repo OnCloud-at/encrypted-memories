@@ -6,6 +6,8 @@ import SwiftUI
 struct OnThisDayCardSwipe: ViewModifier {
     /// The card is a thumbnail zone now; a card that only peeks in at an edge is not, and a drag on it scrolls the row.
     let isThumbnailZone: Bool
+    /// The side of the card; only a touch on it starts the card's drag (`OnThisDaySwipe.startsOnCard`).
+    let cardSide: CGFloat
     let allowsVertical: Bool
     let onChanged: (CGSize) -> Void
     let onEnded: (CGSize) -> Void
@@ -14,13 +16,17 @@ struct OnThisDayCardSwipe: ViewModifier {
         #if os(iOS)
             content.gesture(
                 OnThisDayCardPan(
-                    isThumbnailZone: isThumbnailZone, allowsVertical: allowsVertical, onChanged: onChanged,
-                    onEnded: onEnded))
+                    isThumbnailZone: isThumbnailZone, cardSide: cardSide, allowsVertical: allowsVertical,
+                    onChanged: onChanged, onEnded: onEnded))
         #else
             content.gesture(
                 DragGesture(minimumDistance: OnThisDayMotion.cardDragMinimumDistance)
-                    .onChanged { onChanged($0.translation) }
-                    .onEnded { onEnded($0.translation) },
+                    .onChanged {
+                        if OnThisDaySwipe.startsOnCard($0.startLocation, side: cardSide) { onChanged($0.translation) }
+                    }
+                    .onEnded {
+                        if OnThisDaySwipe.startsOnCard($0.startLocation, side: cardSide) { onEnded($0.translation) }
+                    },
                 isEnabled: isThumbnailZone)
         #endif
     }
@@ -37,12 +43,15 @@ struct OnThisDayCardSwipe: ViewModifier {
     /// only when `allowsVertical` is true; otherwise it fails, and the vertical drag scrolls the area.
     struct OnThisDayCardPan: UIGestureRecognizerRepresentable {
         let isThumbnailZone: Bool
+        let cardSide: CGFloat
         let allowsVertical: Bool
         let onChanged: (CGSize) -> Void
         let onEnded: (CGSize) -> Void
 
         func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
-            Coordinator(isThumbnailZone: isThumbnailZone, allowsVertical: allowsVertical)
+            Coordinator(
+                isThumbnailZone: isThumbnailZone, cardSide: cardSide, allowsVertical: allowsVertical,
+                converter: converter)
         }
 
         func makeUIGestureRecognizer(context: Context) -> OnThisDayCardPanRecognizer {
@@ -54,6 +63,7 @@ struct OnThisDayCardSwipe: ViewModifier {
 
         func updateUIGestureRecognizer(_ recognizer: OnThisDayCardPanRecognizer, context: Context) {
             context.coordinator.isThumbnailZone = isThumbnailZone
+            context.coordinator.cardSide = cardSide
             context.coordinator.allowsVertical = allowsVertical
         }
 
@@ -69,11 +79,26 @@ struct OnThisDayCardSwipe: ViewModifier {
 
         final class Coordinator: NSObject, UIGestureRecognizerDelegate {
             var isThumbnailZone: Bool
+            var cardSide: CGFloat
             var allowsVertical: Bool
+            /// Converts a touch into the card's own coordinates.
+            private let converter: UIGestureRecognizerRepresentableCoordinateSpaceConverter
 
-            init(isThumbnailZone: Bool, allowsVertical: Bool) {
+            init(
+                isThumbnailZone: Bool, cardSide: CGFloat, allowsVertical: Bool,
+                converter: UIGestureRecognizerRepresentableCoordinateSpaceConverter
+            ) {
                 self.isThumbnailZone = isThumbnailZone
+                self.cardSide = cardSide
                 self.allowsVertical = allowsVertical
+                self.converter = converter
+            }
+
+            /// Only a touch on the card itself: SwiftUI also hands this recognizer a touch near the card, and the scroll
+            /// views would then wait for it (`shouldBeRequiredToFailBy`) instead of scrolling the years.
+            func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+                let point = converter.convert(globalPoint: touch.location(in: nil))
+                return OnThisDaySwipe.startsOnCard(point, side: cardSide)
             }
 
             /// Decided when the touch begins: a card that only peeks in fails at once, so the row scrolls.

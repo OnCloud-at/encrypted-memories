@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 /// Where a drag starts in a year stack decides what it does, for iPhone, iPad, iPhone Duo and a mouse on the Mac:
 /// - on the shown card (the thumbnail zone, while at least `minimumVisibleShare` of it shows) a horizontal drag always
@@ -33,6 +34,16 @@ public enum OnThisDaySwipe: Equatable, Sendable {
     /// The zone of a card of which `visibleShare` of its width shows in the year row.
     public static func zone(cardVisibleShare visibleShare: Double) -> Zone {
         visibleShare >= minimumVisibleShare ? .thumbnail : .text
+    }
+
+    /// Whether a touch at `point`, in the shown card's own coordinates, starts on a card of side `side`: on its shape
+    /// grown by `OnThisDayMotion.cardTouchSlop`, the thumbnail zone. SwiftUI also hands a touch near a gesture to it, so
+    /// the card's recognizer asks this first; a touch beside the card, in the gap or on the year's text, belongs to the
+    /// text zone and scrolls the years.
+    public static func startsOnCard(_ point: CGPoint, side: CGFloat) -> Bool {
+        let slop = OnThisDayMotion.cardTouchSlop
+        let zone = CGRect(x: 0, y: 0, width: side, height: side).insetBy(dx: -slop, dy: -slop)
+        return OnThisDayMotion.cardShape.path(in: zone).contains(point)
     }
 
     /// The share of `card`'s width that lies inside `visible`, both in one coordinate space.

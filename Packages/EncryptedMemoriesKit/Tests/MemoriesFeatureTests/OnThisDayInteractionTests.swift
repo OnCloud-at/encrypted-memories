@@ -49,6 +49,20 @@ import Testing
         #expect(OnThisDaySwipe.zone(cardVisibleShare: share) == expected)
     }
 
+    /// Only a touch on the card, or within its touch slop, starts the card's drag. A touch beside it, in the gap to the
+    /// next stack, on the year's text below it or just outside a rounded corner, belongs to the text zone.
+    @Test func onlyATouchOnTheCardStartsItsDrag() {
+        let side: CGFloat = 148
+        let slop = OnThisDayMotion.cardTouchSlop
+        #expect(OnThisDaySwipe.startsOnCard(CGPoint(x: 74, y: 74), side: side))
+        #expect(OnThisDaySwipe.startsOnCard(CGPoint(x: side + slop - 1, y: 74), side: side))
+        #expect(OnThisDaySwipe.startsOnCard(CGPoint(x: 74, y: -slop + 1), side: side))
+        #expect(!OnThisDaySwipe.startsOnCard(CGPoint(x: side + slop + 1, y: 74), side: side))
+        #expect(!OnThisDaySwipe.startsOnCard(CGPoint(x: side + 31, y: 74), side: side))
+        #expect(!OnThisDaySwipe.startsOnCard(CGPoint(x: 74, y: side + 20), side: side))
+        #expect(!OnThisDaySwipe.startsOnCard(CGPoint(x: -slop + 1, y: -slop + 1), side: side))
+    }
+
     /// The visible share is the part of the card's width inside the row's visible rectangle.
     @Test func theVisibleShareIsThePartOfTheCardInsideTheRow() {
         let row = CGRect(x: 0, y: 0, width: 402, height: 300)

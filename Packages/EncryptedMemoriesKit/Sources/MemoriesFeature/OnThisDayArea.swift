@@ -290,7 +290,7 @@ struct OnThisDayStackView: View {
         .modifier(
             OnThisDayCardSwipe(
                 isThumbnailZone: OnThisDaySwipe.zone(cardVisibleShare: cardVisibleShare) == .thumbnail,
-                allowsVertical: !areaScrolls, onChanged: follow, onEnded: finishSwipe)
+                cardSide: side, allowsVertical: !areaScrolls, onChanged: follow, onEnded: finishSwipe)
         )
         .contextMenu {
             Button(OnThisDayText.showInLibrary, systemImage: "photo.on.rectangle") { onReveal(current.uid) }
