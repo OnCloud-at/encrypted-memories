@@ -130,6 +130,8 @@ validate_app_signing() {
   local label="$3"
   local suffix="$4"
   local expected_name="$5"
+  # An app extension shares Keychain items only through its app groups, so only the app holds keychain groups.
+  local is_extension="${6:-false}"
   local checked_profile="$checked_app/embedded.mobileprovision"
   local app_identifier_key="application-identifier"
   local profile_plist="$RUNNER_TEMP/profile-$suffix.plist"
@@ -200,7 +202,7 @@ validate_app_signing() {
   local app_group_count
   app_group_count="$(assert_groups_allowed "$label" com.apple.security.application-groups \
     "$entitlements_plist" "$profile_plist")"
-  if [[ "$platform" == "macos" ]]; then
+  if [[ "$platform" == "macos" && "$is_extension" != true ]]; then
     local keychain_group_count
     keychain_group_count="$(assert_groups_allowed "$label" keychain-access-groups "$entitlements_plist" "$profile_plist")"
     (( keychain_group_count > 0 )) || release_fail signing \
@@ -234,7 +236,7 @@ validate_extensions() {
     assert_nonempty "$label profile for $extension_identifier" "$extension_profile" \
       "Install an App Store profile for $extension_identifier before archiving."
     validate_app_signing "$extension" "$extension_identifier" "$label $extension_identifier" \
-      "$suffix-$found" "$extension_profile"
+      "$suffix-$found" "$extension_profile" true
     extension_entitlements="$RUNNER_TEMP/entitlements-$suffix-$found.plist"
     if /usr/libexec/PlistBuddy -c 'Print :keychain-access-groups' "$extension_entitlements" >/dev/null 2>&1; then
       release_fail signing \

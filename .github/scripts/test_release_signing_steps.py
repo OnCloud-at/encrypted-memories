@@ -16,7 +16,7 @@ import tempfile
 import unittest
 
 from project_fixture import APP, SHIPPING, WIDGET, with_widget
-from xcodegen_project import load
+from xcodegen_project import bundle_identifier, embedded_extensions, load
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / '.github/workflows/testflight-internal.yml'
@@ -124,6 +124,21 @@ class ReleaseSigningStepTests(unittest.TestCase):
         self.profile_fixture(APP, APP_PROFILE)
         self.profile_fixture(WIDGET, WIDGET_PROFILE)
         return self.run_step('profile')
+
+    def test_the_release_matrix_names_a_profile_for_each_embedded_extension_of_each_app(self):
+        # The widget of each platform has the same bundle identifier and its own App Store profile.
+        project = load((REPO / 'project.yml').read_text())
+        expected = {
+            'EncryptedMemoriesMobile': {WIDGET: WIDGET_PROFILE},
+            'EncryptedMemories': {WIDGET: 'Encrypted Memories macOS Widget App Store'},
+        }
+        entries = load(WORKFLOW.read_text())['jobs']['build']['strategy']['matrix']['include']
+        for entry in entries:
+            with self.subTest(platform=entry['platform']):
+                profiles = json.loads(entry['extension_profiles'])
+                self.assertEqual(profiles, expected[entry['scheme']])
+                bundles = [bundle_identifier(project, name) for name in embedded_extensions(project, entry['scheme'])]
+                self.assertEqual(sorted(bundles), sorted(profiles))
 
     def test_an_embedded_widget_gets_its_own_profile_and_build_setting(self):
         result = self.install_profiles(widget=True)

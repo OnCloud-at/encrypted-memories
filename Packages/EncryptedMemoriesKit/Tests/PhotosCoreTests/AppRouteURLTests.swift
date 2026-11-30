@@ -30,7 +30,7 @@ final class AppRouteURLTests: XCTestCase {
         }
     }
 
-    /// The privacy settings show no library: the Mac app, which has no widget, changes nothing for this route.
+    /// The privacy settings show no library: the window keeps what it shows and opens the settings over it.
     func testThePrivacySettingsRouteShowsNoLibrary() {
         XCTAssertNil(AppRoute.privacySettings.photoFilter)
     }

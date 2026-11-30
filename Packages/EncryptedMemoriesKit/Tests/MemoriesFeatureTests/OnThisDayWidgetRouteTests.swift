@@ -124,13 +124,19 @@ import TimelineCore
         #expect(await open(photo.uid, in: model, key: key, folder: folder) == nil)
     }
 
-    /// A device without a widget folder, as the Mac, never reads a key: the area.
-    @Test func withoutAWidgetFolderTheLinkKeepsTheArea() async throws {
+    /// A link reads only the key: it finds its photo without ever looking up the folder in the group container.
+    @Test func aLinkNeverLooksUpTheGroupContainer() async throws {
         let photo = item("a", 2025)
         let model = model([photo])
         let (_, key) = try folder()
-        let noFolder = OnThisDayWidgetFolder(url: nil, keychain: keychain)
-        #expect(await open(photo.uid, in: model, key: key, folder: noFolder) == nil)
+        let lookups = Recorder<URL?>()
+        let folder = OnThisDayWidgetFolder(
+            resolvingURL: {
+                lookups.append(nil)
+                return nil
+            }, keychain: keychain)
+        #expect(await open(photo.uid, in: model, key: key, folder: folder) == photo.uid)
+        #expect(lookups.count == 0)
     }
 
     /// A library that is still loading after a start: the link waits for the day, then keeps the area when the time

@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 /// The index of the widget folder: the day it is valid for and one entry per stored photo. It holds no photo name, no
 /// account identifier and no Proton identifier; the day and the number of years together reveal the capture day.
@@ -106,4 +107,13 @@ public enum OnThisDayWidgetLimits {
     public static let maxPixelSize = 600
     /// All sealed files of the folder together, manifest included, in bytes; also while a write runs.
     public static let maxFolderBytes = 1_500_000
+}
+
+extension OnThisDayWidgetPhoto {
+    /// The opened JPEG as an image, the same on iOS and macOS; nil when no file was read or it does not decode.
+    public var image: CGImage? {
+        jpeg.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) }.flatMap {
+            CGImageSourceCreateImageAtIndex($0, 0, nil)
+        }
+    }
 }

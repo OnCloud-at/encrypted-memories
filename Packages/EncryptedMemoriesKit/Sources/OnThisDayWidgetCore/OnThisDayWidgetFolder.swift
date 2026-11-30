@@ -19,17 +19,28 @@ public struct OnThisDayWidgetFolder: Sendable {
         service: OnThisDayWidgetLocation.keychainService, account: "on-this-day",
         accessibility: .afterFirstUnlockThisDeviceOnly, accessGroup: OnThisDayWidgetLocation.appGroupIdentifier)
 
-    /// The folder; nil where the process has no App Group, then nothing is read.
-    public let url: URL?
+    /// The folder; nil where the process has no App Group, then nothing is read. It is found at each use, never when
+    /// the folder value is made, so a process looks up the group container only when it reads or writes the folder.
+    public var url: URL? { resolveURL() }
     public let keychain: any AppleKeychainStoring
+    private let resolveURL: @Sendable () -> URL?
     private let readFile: FileReader
 
     public init(
-        url: URL? = OnThisDayWidgetLocation.folder(),
+        url: URL?,
         keychain: any AppleKeychainStoring = SystemAppleKeychainStore(),
         readFile: @escaping FileReader = { try Data(contentsOf: $0) }
     ) {
-        self.url = url
+        self.init(resolvingURL: { url }, keychain: keychain, readFile: readFile)
+    }
+
+    /// The folder that `resolvingURL` finds at each use; by default the folder in this process's App Group container.
+    public init(
+        resolvingURL: @escaping @Sendable () -> URL? = { OnThisDayWidgetLocation.folder() },
+        keychain: any AppleKeychainStoring = SystemAppleKeychainStore(),
+        readFile: @escaping FileReader = { try Data(contentsOf: $0) }
+    ) {
+        self.resolveURL = resolvingURL
         self.keychain = keychain
         self.readFile = readFile
     }

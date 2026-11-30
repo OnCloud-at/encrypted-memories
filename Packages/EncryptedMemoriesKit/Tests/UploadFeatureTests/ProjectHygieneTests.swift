@@ -185,10 +185,11 @@ final class ProjectHygieneTests: XCTestCase {
         )
         XCTAssertTrue(project.contains("PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.tests"))
         // An app extension's identifier must extend its app's identifier; the release signs it with its own profile.
-        XCTAssertTrue(
-            targetBlock(named: "EncryptedMemoriesMobileWidget", in: project)
-                .contains("PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget\n")
-        )
+        for widget in ["EncryptedMemoriesMobileWidget", "EncryptedMemoriesWidget"] {
+            XCTAssertTrue(
+                targetBlock(named: widget, in: project)
+                    .contains("PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget\n"), widget)
+        }
         XCTAssertFalse(
             project.contains("PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.marketing-ui-tests"),
             "The private marketing UI test target must not be present in the public project"
@@ -215,6 +216,7 @@ final class ProjectHygieneTests: XCTestCase {
             "EncryptedMemories",
             "EncryptedMemoriesMobile",
             "EncryptedMemoriesMobileWidget",
+            "EncryptedMemoriesWidget",
             "EncryptedMemoriesMobileTests",
             "EncryptedMemoriesMobileUITests",
         ] {
@@ -461,9 +463,9 @@ final class ProjectHygieneTests: XCTestCase {
         }
     }
 
-    /// The iOS widget extension is its own bundle: the iOS app embeds it, it declares its own privacy manifest
-    /// and both languages of the package catalog, and it collects and tracks nothing. Its Release binary links
-    /// PhotosCore code that reads the app's own defaults and checks free space before a write, so it declares
+    /// The widget extension is its own bundle on iOS and macOS: each app embeds it, it declares its own privacy
+    /// manifest and both languages of the package catalog, and it collects and tracks nothing. Its Release binary
+    /// links PhotosCore code that reads the app's own defaults and checks free space before a write, so it declares
     /// those two reasons, as the app does.
     func testWidgetExtensionShipsItsOwnPrivacyManifestAndLanguages() throws {
         let project = try String(contentsOf: repoRoot.appendingPathComponent("project.yml"), encoding: .utf8)
@@ -475,6 +477,18 @@ final class ProjectHygieneTests: XCTestCase {
             targetBlock(named: "EncryptedMemoriesMobile", in: project).contains(
                 "      - target: EncryptedMemoriesMobileWidget\n"),
             "the iOS app embeds the widget"
+        )
+        // The macOS widget compiles the same widget source with the same manifest and Info.plist.
+        let macWidget = targetBlock(named: "EncryptedMemoriesWidget", in: project)
+        XCTAssertTrue(macWidget.contains("type: app-extension"))
+        XCTAssertTrue(macWidget.contains("platform: macOS"))
+        XCTAssertTrue(macWidget.contains("      - iOSWidget/OnThisDayWidget.swift\n"))
+        XCTAssertTrue(macWidget.contains("      - iOSWidget/PrivacyInfo.xcprivacy\n"))
+        XCTAssertTrue(macWidget.contains("INFOPLIST_FILE: iOSWidget/Info.plist"))
+        XCTAssertTrue(macWidget.contains("APPLICATION_EXTENSION_API_ONLY: YES"))
+        XCTAssertTrue(
+            targetBlock(named: "EncryptedMemories", in: project).contains("      - target: EncryptedMemoriesWidget\n"),
+            "the macOS app embeds the widget"
         )
 
         let info = try XCTUnwrap(

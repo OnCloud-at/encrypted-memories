@@ -1,4 +1,5 @@
 import Foundation
+import MemoriesFeature
 import OnThisDayWidgetCore
 import OnThisDayWidgetWriter
 import PhotosCore
@@ -41,10 +42,46 @@ final class MobileOnThisDayWidgetStoreTests: XCTestCase {
         }
     }
 
-    /// The app has an App Group, so its local-data purge removes the widget folder by default, at sign-out too.
-    func testTheDefaultLocalDataRootsHoldTheWidgetFolder() throws {
-        let folder = try XCTUnwrap(OnThisDayWidgetLocation.folder(), "the app must have its App Group container")
-        XCTAssertTrue(BackupLocalDataPurge.localDataRoots().contains(folder))
+    /// The sign-out route on the app's own App Group folder: the store writes the folder after the owner mark, as the
+    /// exporter does; the sign-out request wipes the preferences but keeps the mark; the default purge roots then hold
+    /// the App Group folder; the purge removes it; and the signed-out exporter deletes the key and the mark, so the
+    /// widget shows its off state.
+    @MainActor
+    func testTheSignOutPurgeRemovesTheWidgetFolderOfTheAppGroup() async throws {
+        let folderURL = try XCTUnwrap(OnThisDayWidgetLocation.folder(), "the app must have its App Group container")
+        defer { try? FileManager.default.removeItem(at: folderURL) }
+        let suite = "widget-sign-out-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let keychain = MemoryKeychainStore()
+        let store = OnThisDayWidgetStore(folder: OnThisDayWidgetFolder(url: folderURL, keychain: keychain))
+        defaults.set("owner", forKey: OnThisDayWidgetLocation.ownerDefaultsKey)
+        let day = DateInterval(start: Calendar.current.startOfDay(for: .now), duration: 86_400)
+        XCTAssertTrue(
+            store.write(
+                day: day, timeZone: .current, hasMemories: true,
+                photos: [
+                    .init(yearsAgo: 1, uid: PhotoUID(volumeID: "v", nodeID: "a"), jpeg: Data(repeating: 1, count: 500))
+                ],
+                generation: store.newWriteGeneration()))
+
+        BackupLocalDataPurge.requestPurgeOnSignOut(defaults: defaults, persistentDomainName: suite)
+        let roots = BackupLocalDataPurge.localDataRoots(
+            widgetFolder: OnThisDayWidgetLocation.writtenFolder(defaults: defaults))
+        XCTAssertTrue(roots.contains(folderURL), "the purge finds the App Group folder after the wipe")
+        XCTAssertTrue(BackupLocalDataPurge.purgeAllLocalAccountData(roots: [folderURL]).succeeded)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folderURL.path))
+
+        let exporter = OnThisDayWidgetExporter(
+            store: store, defaults: defaults, thumbnail: { _ in nil }, reloadTimelines: {},
+            observesSystemChanges: false)
+        exporter.follow(timeline: nil, account: .signedOut)
+        for _ in 0..<200 where defaults.string(forKey: OnThisDayWidgetLocation.ownerDefaultsKey) != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(defaults.string(forKey: OnThisDayWidgetLocation.ownerDefaultsKey))
+        XCTAssertTrue(keychain.storedItems.isEmpty)
+        XCTAssertEqual(store.folder.read(now: .now).content, .off)
     }
 
     /// Only the Home Screen families draw a photo; the Lock Screen families never do.

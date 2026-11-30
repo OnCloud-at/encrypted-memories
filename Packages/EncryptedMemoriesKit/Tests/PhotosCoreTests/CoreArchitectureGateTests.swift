@@ -673,6 +673,25 @@ final class CoreArchitectureGateTests: XCTestCase {
                 "\(path) shares exactly one App Group"
             )
         }
+
+        // The macOS app keeps its own Keychain group first and shares the same App Group with its widget; the
+        // widget runs in the App Sandbox and holds only the App Group, no Keychain group.
+        let macApp = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: Data(contentsOf: repoRoot.appendingPathComponent("App/EncryptedMemories.entitlements")),
+                options: [], format: nil) as? [String: Any])
+        XCTAssertEqual(
+            macApp["com.apple.security.application-groups"] as? [String], ["group.at.oncloud.encryptedmemories"])
+        XCTAssertTrue(project.contains("CODE_SIGN_ENTITLEMENTS: App/EncryptedMemoriesWidget.entitlements"))
+        let macWidget = try XCTUnwrap(
+            PropertyListSerialization.propertyList(
+                from: Data(contentsOf: repoRoot.appendingPathComponent("App/EncryptedMemoriesWidget.entitlements")),
+                options: [], format: nil) as? [String: Any])
+        XCTAssertEqual(
+            Set(macWidget.keys), ["com.apple.security.app-sandbox", "com.apple.security.application-groups"])
+        XCTAssertEqual(macWidget["com.apple.security.app-sandbox"] as? Bool, true)
+        XCTAssertEqual(
+            macWidget["com.apple.security.application-groups"] as? [String], ["group.at.oncloud.encryptedmemories"])
     }
 
     /// The iOS widget links OnThisDayWidgetCore. It may depend only on AppleSecurityCore and PhotosCore, so the

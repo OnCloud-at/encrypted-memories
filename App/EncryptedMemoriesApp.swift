@@ -51,8 +51,6 @@ struct EncryptedMemoriesApp: App {
             .background(WindowConfigurator())
             .background { TipJarCelebrationWindowOverlay() }
             .macAppProtection()
-            // The library window is the only window that opens links; the delegate shows it for every route.
-            .onOpenURL { url in AppRoutes.receive(url, for: .activeWindow) }
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 model?.smartSearch?.noteConditionsChanged()
@@ -164,21 +162,20 @@ final class EncryptedMemoriesAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Every link or Shortcuts action shows the library window, also after Command-W only hid it, and also when the
+    /// route is dropped or the link names none, so the activated app never stays without a window. A link that
+    /// launches the app can arrive before this point; the inbox shows the window for it once.
     func applicationDidFinishLaunching(_ notification: Notification) {
-        showLibraryForRoutes()
+        AppRoutes.inbox.onEveryArrival { Self.showLibraryWindow() }
     }
 
-    /// Every link or Shortcuts action shows the library window, also after Command-W only hid it, and also when the
-    /// route is dropped or the link names none, so the activated app never stays without a window.
+    /// Every link reaches the app here, also a widget click while the app runs. SwiftUI calls `onOpenURL` of a
+    /// `Window` scene only for the link that launches the app, so the library window does not take links itself;
+    /// the delegate shows it for every route.
     @MainActor
-    private func showLibraryForRoutes() {
-        withObservationTracking {
-            _ = AppRoutes.inbox.arrivals
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                Self.showLibraryWindow()
-                self?.showLibraryForRoutes()
-            }
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls {
+            AppRoutes.receive(url, for: .activeWindow)
         }
     }
 

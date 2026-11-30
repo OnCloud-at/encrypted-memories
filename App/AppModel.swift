@@ -8,6 +8,8 @@ import MLSearchFeature
 import MapFeature
 import MediaByteCache
 import MediaFeedCore
+import MemoriesFeature
+import OnThisDayWidgetWriter
 import PhotoLibraryBackupAdapter
 import PhotosCore
 import ProtonAuth
@@ -122,14 +124,31 @@ final class AppModel {
     /// backend policy that also holds the account's library. Library windows and Settings use it.
     var onThisDayAccount: OnThisDayAccount? {
         guard case .signedIn(let session) = auth else { return nil }
-        return .sealed(
+        return Self.onThisDayAccount(of: session)
+    }
+
+    private static func onThisDayAccount(of session: ProtonSession) -> OnThisDayAccount {
+        .sealed(
             uid: session.uid, keyPassword: session.keyPassword,
-            libraryBaseDirectory: Self.backendPolicy.libraryDatabaseBaseDirectory)
+            libraryBaseDirectory: backendPolicy.libraryDatabaseBaseDirectory)
     }
     /// The hidden memories of the signed-in account for Settings, built once per account.
     @ObservationIgnored let onThisDayHiddenMemories = OnThisDayHiddenMemoriesSlot()
     /// The thumbnails of the library window that appeared last; Settings shows hidden memories with them.
     @ObservationIgnored weak var libraryWindowThumbnails: ThumbnailFeedCore?
+    /// The settled authentication state, as on iOS: the On This Day widget follows it, never `auth`, whose sign-out
+    /// steps are presentation.
+    @ObservationIgnored private var authSnapshot = ProtonAuthSnapshot(state: .checking) {
+        didSet { if authSnapshot != oldValue { followWidget() } }
+    }
+    /// The On This Day widget folder of this Mac; the rules live in the shared exporter.
+    @ObservationIgnored let widgetExporter = OnThisDayWidgetExporter(
+        store: OnThisDayWidgetStore(),
+        thumbnail: { uid in await OfflineLibraryManager.shared.cache.data(for: uid) })
+    /// The library model that the library window shows, and its account.
+    @ObservationIgnored private weak var widgetTimeline: TimelineViewModel?
+    @ObservationIgnored private var widgetTimelineAccount: String?
+    @ObservationIgnored private var activationObserver: NSObjectProtocol?
     private(set) var backend: BackendState = .idle
     /// High-level client composition (uploads + albums), built alongside the backend.
     private(set) var facade: ProtonClientFacade? {
@@ -221,6 +240,23 @@ final class AppModel {
     /// Called by the main UI once the timeline has settled (loaded / empty / failed) so the launch veil fades.
     func markLibraryReady() { libraryReady = true }
 
+    // MARK: On This Day widget
+
+    /// The library window shows `timeline` for `accountID`; the widget follows that library while it belongs to the
+    /// signed-in account.
+    func showWidgetLibrary(_ timeline: TimelineViewModel?, ofAccount accountID: String?) {
+        widgetTimeline = timeline
+        widgetTimelineAccount = accountID
+        followWidget()
+    }
+
+    /// The hidden memories come from the settled session too, so a sign-out in progress keeps them.
+    private func followWidget() {
+        widgetExporter.follow(
+            account: OnThisDayWidgetExporter.account(of: authSnapshot), library: widgetTimeline,
+            ofAccount: widgetTimelineAccount, hiddenMemoriesOf: authSnapshot.state.session.map(Self.onThisDayAccount))
+    }
+
     private let sessionStore: SessionKeychainStore
     private let authController: ProtonAuthController
     /// The startup and sign-in guard shared with iOS: no session starts before the sign-out purge and cleanup ended.
@@ -252,12 +288,18 @@ final class AppModel {
         )
         // Prepare the Proton runtime before any crypto runs.
         ProtonRuntime.prepareProcess()
+        activationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.widgetExporter.sceneDidBecomeActive() }
+        }
         beginStartupCleanup(plaintextPurgeSucceeded: startupPlaintextPurgeSucceeded)
     }
 
     private func beginStartupCleanup(plaintextPurgeSucceeded: Bool? = nil, signInAfterCleanup: Bool = false) {
         guard !startupCleanup.isRunning else { return }
         auth = .checking
+        authSnapshot = ProtonAuthSnapshot(state: .checking)
         startupCleanup.begin(plaintextPurgeSucceeded: plaintextPurgeSucceeded) { [weak self] succeeded in
             guard let self else { return }
             if succeeded, signInAfterCleanup {
@@ -275,10 +317,13 @@ final class AppModel {
         guard !didBootstrap else { return }
         didBootstrap = true
         guard startupCleanup.succeeded else {
-            auth = .signedOut(error: L10n.string("auth.sign_in_failed"))
+            // The start reports a sign-in failure from its read of the saved session; the session stays.
+            apply(
+                .signedOut(error: L10n.string("auth.sign_in_failed")), prepareBackendOnSignedIn: false,
+                readsSavedSession: true)
             return
         }
-        apply(authController.bootstrap(), prepareBackendOnSignedIn: true)
+        apply(authController.bootstrap(), prepareBackendOnSignedIn: true, readsSavedSession: true)
     }
 
     func signIn() {
@@ -329,6 +374,8 @@ final class AppModel {
         let purgeClaim = BackupLocalDataPurge.claimSignOutPurge()
         pendingSignOutPurgeClaim = purgeClaim
         let signedOutState = authController.signOut()
+        // The widget follows the sign-out at once, as on iOS; the window shows the teardown until it ends.
+        authSnapshot = ProtonAuthSnapshot(state: signedOutState)
         let active = captureAndCancelTransientOwners(signingOut: true)
         backupController = nil
         photoBackupScheduler.invalidate()
@@ -672,8 +719,10 @@ final class AppModel {
         ).replaced
     }
 
-    private func apply(_ state: ProtonAuthState, prepareBackendOnSignedIn: Bool) {
+    /// `readsSavedSession`: the state comes from reading the saved session at a start.
+    private func apply(_ state: ProtonAuthState, prepareBackendOnSignedIn: Bool, readsSavedSession: Bool = false) {
         webAuthenticationSession.follow(state)
+        defer { authSnapshot = ProtonAuthSnapshot(state: state, readsSavedSession: readsSavedSession) }
         switch state {
         case .checking:
             auth = .checking

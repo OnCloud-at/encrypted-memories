@@ -63,6 +63,24 @@ public final class AppRouteInbox {
         arrivals &+= 1
     }
 
+    /// Calls `arrived` for every later arrival, and once right away when a link or an action arrived before the watch
+    /// started: a link that launches the app can arrive before the platform starts watching.
+    public func onEveryArrival(_ arrived: @escaping @MainActor () -> Void) {
+        if arrivals > 0 { arrived() }
+        watchArrivals(arrived)
+    }
+
+    private func watchArrivals(_ arrived: @escaping @MainActor () -> Void) {
+        withObservationTracking {
+            _ = arrivals
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                arrived()
+                self?.watchArrivals(arrived)
+            }
+        }
+    }
+
     public func update(session: AppRouteSessionState) {
         self.session = session
         if session == .signedOut { pending = nil }

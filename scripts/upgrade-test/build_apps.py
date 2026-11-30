@@ -560,20 +560,25 @@ def follow_test_bundle_identifier(text):
 
     An app extension's bundle identifier must start with its app's identifier, so the extensions of
     the separately installed test app move with it, for example to `<test app>.widget`. An extension that both
-    apps embed is rewritten once.
+    apps embed is rewritten once; extensions of the two apps that share one identifier, such as the widget of each
+    platform, are each rewritten, and each one declares that identifier on exactly one line.
     """
     try:
         project = load(text)
         extensions = []
         for host in APP_TARGETS:
             extensions += [name for name in embedded_extensions(project, host) if name not in extensions]
+        targets_by_identifier = {}
         for name in extensions:
             identifier = bundle_identifier(project, name)
             if not identifier.startswith(SHIPPING_BUNDLE + '.'):
                 raise JourneyError(f'{name} bundle identifier {identifier} must start with {SHIPPING_BUNDLE}.')
+            targets_by_identifier.setdefault(identifier, []).append(name)
+        for identifier, names in targets_by_identifier.items():
             line = f'PRODUCT_BUNDLE_IDENTIFIER: {identifier}\n'
-            if text.count(line) != 1:
-                raise JourneyError(f'{name} must declare its bundle identifier on exactly one line')
+            if text.count(line) != len(names):
+                raise JourneyError(f'{", ".join(names)} must each declare the bundle identifier {identifier} on '
+                                   'exactly one line')
             text = text.replace(line, f'PRODUCT_BUNDLE_IDENTIFIER: {TEST_BUNDLE}{identifier[len(SHIPPING_BUNDLE):]}\n')
         project = load(text)
         for host in APP_TARGETS:

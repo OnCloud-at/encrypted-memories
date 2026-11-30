@@ -1566,7 +1566,7 @@ final class MobileAccountOwnerAdapterTests: XCTestCase {
         XCTAssertEqual(model.scopePresentationRevision, revision &+ 1)
 
         // The hosted test owns this synthetic account and marker; it never opens a network backend.
-        let root = try XCTUnwrap(BackupLocalDataPurge.localDataRoots().first)
+        let root = try XCTUnwrap(BackupLocalDataPurge.localDataRoots(widgetFolder: nil).first)
         let marker = root.appendingPathComponent("owner-join-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data([1]).write(to: marker)
@@ -1625,7 +1625,7 @@ final class MobileAccountOwnerAdapterTests: XCTestCase {
         XCTAssertFalse(configuredWhileClosing, "the load opens no store before the retired pair is closed")
         model.configure(session: session, store: SessionKeychainStore())
 
-        let root = try XCTUnwrap(BackupLocalDataPurge.localDataRoots().first)
+        let root = try XCTUnwrap(BackupLocalDataPurge.localDataRoots(widgetFolder: nil).first)
         let marker = root.appendingPathComponent("owner-join-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data([1]).write(to: marker)
@@ -1731,7 +1731,7 @@ final class MobileAccountOwnerAdapterTests: XCTestCase {
         }
 
         // The hosted test owns this synthetic account and marker; it never opens a network backend.
-        let root = try XCTUnwrap(BackupLocalDataPurge.localDataRoots().first)
+        let root = try XCTUnwrap(BackupLocalDataPurge.localDataRoots(widgetFolder: nil).first)
         let marker = root.appendingPathComponent("owner-join-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try Data([1]).write(to: marker)

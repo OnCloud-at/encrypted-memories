@@ -242,7 +242,8 @@ jobs:
             destination: generic/platform=macOS
             profile_platform: macos
             profile_name: Encrypted Memories macOS App Store
-            extension_profiles: '{}'
+            # One App Store profile per embedded app extension, keyed by its bundle identifier.
+            extension_profiles: '{"at.oncloud.encryptedmemories.widget": "Encrypted Memories macOS Widget App Store"}'
             profile_app_identifier_key: com.apple.application-identifier
             profile_expected_platform: OSX
     steps:

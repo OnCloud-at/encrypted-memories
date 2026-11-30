@@ -386,7 +386,7 @@ final class BackupLocalDataPurgeTests: XCTestCase {
     }
 
     /// The sealed copies of the On This Day widget are a root of the local-data purge, so sign-out and a deletion of
-    /// the local data remove them. A process without an App Group adds no root.
+    /// the local data remove them. A process that wrote no folder adds no root.
     func testTheLocalDataPurgeRemovesTheOnThisDayWidgetFolder() throws {
         let parent = FileManager.default.temporaryDirectory
             .appendingPathComponent("widget-purge-\(UUID().uuidString)", isDirectory: true)
@@ -400,13 +400,107 @@ final class BackupLocalDataPurgeTests: XCTestCase {
         XCTAssertEqual(BackupLocalDataPurge.localDataRoots(widgetFolder: nil).count, roots.count - 1)
         XCTAssertTrue(BackupLocalDataPurge.purgeAllLocalAccountData(roots: roots.filter { $0 == folder }).succeeded)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
-        #if os(macOS)
-            XCTAssertNil(OnThisDayWidgetLocation.folder(), "the macOS app never touches a group container")
-        #endif
     }
 
+    /// The purge reaches into the group container only while the app may have written a folder there: the owner mark
+    /// is set before the first file and removed after a delete that left none. Without the mark the container is not
+    /// even looked up.
+    func testTheWidgetFolderIsAPurgeRootOnlyWhileItsOwnerMarkIsSet() throws {
+        let suite = "widget-written-folder-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+        var lookups = 0
+        let lookUp = { () -> URL? in
+            lookups += 1
+            return folder
+        }
+        XCTAssertNil(OnThisDayWidgetLocation.writtenFolder(defaults: defaults, folder: lookUp), "nothing written")
+        XCTAssertEqual(lookups, 0, "without the mark the container is not looked up")
+        defaults.set("owner", forKey: OnThisDayWidgetLocation.ownerDefaultsKey)
+        XCTAssertEqual(OnThisDayWidgetLocation.writtenFolder(defaults: defaults, folder: lookUp), folder)
+        XCTAssertEqual(lookups, 1)
+        defaults.removeObject(forKey: OnThisDayWidgetLocation.ownerDefaultsKey)
+        XCTAssertNil(OnThisDayWidgetLocation.writtenFolder(defaults: defaults, folder: lookUp))
+    }
+
+    /// The sign-out request, the reset from the iOS Settings and the purge that a crash left armed all keep the owner
+    /// mark through the wipe of the preferences, so the purge finds the widget folder and deletes it.
+    func testEverySignOutPurgeKeepsTheWidgetOwnerMarkAndDeletesTheFolder() throws {
+        for path in ["sign-out", "settings reset", "after a crash"] {
+            let suite = "widget-purge-mark-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data("sealed".utf8).write(to: folder.appendingPathComponent("manifest.sealed"))
+            defaults.set("owner", forKey: OnThisDayWidgetLocation.ownerDefaultsKey)
+            defaults.set(true, forKey: AppSettingsKey.widgetsEnabled)
+
+            if path == "settings reset" {
+                defaults.set(true, forKey: BackupLocalDataPurge.resetOnNextLaunchKey)
+                XCTAssertTrue(
+                    BackupLocalDataPurge.prepareRequestedResetForLaunch(
+                        defaults: defaults, persistentDomainName: suite))
+            } else {
+                BackupLocalDataPurge.requestPurgeOnSignOut(defaults: defaults, persistentDomainName: suite)
+            }
+            XCTAssertNil(defaults.object(forKey: AppSettingsKey.widgetsEnabled), "\(path): the preferences are wiped")
+            XCTAssertEqual(defaults.string(forKey: OnThisDayWidgetLocation.ownerDefaultsKey), "owner", path)
+            XCTAssertTrue(BackupLocalDataPurge.isPurgePending(defaults: defaults), path)
+            if path == "after a crash" {
+                // The process claims the purge and ends before it performs it: the folder, the mark and the pending
+                // purge stay, and the next launch claims the purge again below.
+                _ = try XCTUnwrap(
+                    BackupLocalDataPurge.claimSignOutPurge(defaults: defaults, roots: nil, widgetFolder: { folder }),
+                    path)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path), path)
+                XCTAssertTrue(BackupLocalDataPurge.isPurgePending(defaults: defaults), path)
+                XCTAssertEqual(defaults.string(forKey: OnThisDayWidgetLocation.ownerDefaultsKey), "owner", path)
+            }
+            // The claim finds the folder through the mark in the same preferences (compared only, never deleted here).
+            let claimed = try XCTUnwrap(
+                BackupLocalDataPurge.claimSignOutPurge(defaults: defaults, roots: nil, widgetFolder: { folder }), path)
+            XCTAssertTrue(claimed.roots.contains(folder), "\(path): the claimed roots hold the widget folder")
+
+            let written = try XCTUnwrap(
+                OnThisDayWidgetLocation.writtenFolder(defaults: defaults, folder: { folder }), path)
+            // Only the widget root: the other roots are this machine's real folders.
+            let roots = BackupLocalDataPurge.localDataRoots(widgetFolder: written).filter { $0 == folder }
+            XCTAssertEqual(roots, [folder], path)
+            XCTAssertTrue(BackupLocalDataPurge.purgeIfSignOutRequested(defaults: defaults, roots: roots), path)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path), path)
+            XCTAssertFalse(BackupLocalDataPurge.isPurgePending(defaults: defaults), path)
+        }
+    }
+
+    #if DEBUG
+        /// A first write that sets the owner mark while the sign-out wipes the preferences keeps its mark: the mark waits
+        /// for the wipe, so the purge and the next delete still find the folder.
+        func testAMarkSetDuringTheSignOutWipeIsKept() throws {
+            let suite = "widget-mark-race-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let marked = DispatchGroup()
+            OnThisDayWidgetLocation.afterOwnerMarkReadForTesting = {
+                marked.enter()
+                Thread.detachNewThread {
+                    OnThisDayWidgetLocation.setOwnerMark("owner", defaults: defaults)
+                    marked.leave()
+                }
+                // Gives the other thread time to set the mark here, between the read and the wipe.
+                _ = marked.wait(timeout: .now() + 0.3)
+            }
+            defer { OnThisDayWidgetLocation.afterOwnerMarkReadForTesting = nil }
+            BackupLocalDataPurge.requestPurgeOnSignOut(defaults: defaults, persistentDomainName: suite)
+            XCTAssertEqual(marked.wait(timeout: .now() + 5), .success)
+            XCTAssertEqual(defaults.string(forKey: OnThisDayWidgetLocation.ownerDefaultsKey), "owner")
+        }
+    #endif
+
     func testSignOutRemovesTheRelatedFileStagingFolder() throws {
-        let roots = BackupLocalDataPurge.localDataRoots()
+        let roots = BackupLocalDataPurge.localDataRoots(widgetFolder: nil)
         XCTAssertTrue(roots.contains(BackupLocalDataPurge.relatedFileStagingDirectory()))
         let parent = FileManager.default.temporaryDirectory
             .appendingPathComponent("related-staging-purge-\(UUID().uuidString)", isDirectory: true)

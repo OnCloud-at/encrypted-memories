@@ -366,7 +366,7 @@ final class BackgroundWindowLedgerTests: XCTestCase {
 
     func testTheFileLivesInTheLocalDataThatSignOutRemoves() throws {
         let file = try XCTUnwrap(BackgroundWindowLedger.defaultFileURL)
-        let roots = BackupLocalDataPurge.localDataRoots()
+        let roots = BackupLocalDataPurge.localDataRoots(widgetFolder: nil)
         XCTAssertTrue(
             roots.contains { file.standardizedFileURL.path.hasPrefix($0.standardizedFileURL.path + "/") },
             "\(file.lastPathComponent) must be inside a sign-out root")

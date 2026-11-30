@@ -238,3 +238,24 @@ import WidgetKit
         return CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
     }
 }
+
+/// The widget decodes the opened JPEG the same way on iOS and macOS.
+@Suite struct OnThisDayWidgetPhotoImageTests {
+    @Test func anOpenedJPEGDecodesAndAnythingElseDoesNot() throws {
+        let context = try #require(
+            CGContext(
+                data: nil, width: 8, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(red: 1, green: 0.5, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 8, height: 4))
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
+        #expect(CGImageDestinationFinalize(destination))
+
+        let image = try #require(OnThisDayWidgetPhoto(yearsAgo: 1, jpeg: data as Data).image)
+        #expect(image.width == 8 && image.height == 4)
+        #expect(OnThisDayWidgetPhoto(yearsAgo: 1, jpeg: Data("not a jpeg".utf8)).image == nil)
+        #expect(OnThisDayWidgetPhoto(yearsAgo: 1, jpeg: nil).image == nil, "a photo whose file was not read")
+    }
+}

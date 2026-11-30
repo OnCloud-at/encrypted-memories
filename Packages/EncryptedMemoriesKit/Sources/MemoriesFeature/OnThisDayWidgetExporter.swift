@@ -5,6 +5,7 @@ import OnThisDayWidgetCore
 import OnThisDayWidgetWriter
 import PhotosCore
 import TimelineCore
+import WidgetKit
 
 /// Keeps the On This Day widget folder in step with the signed-in account's On This Day memories on this device.
 ///
@@ -23,9 +24,11 @@ import TimelineCore
 /// could not follow), when nobody is signed in, and before another account writes. A delete that fails is tried again at
 /// the next update.
 ///
-/// The owner marker (a hash of the account in the app's preferences) is removed only after a successful delete, with
-/// two exceptions that stay safe: the explicit sign-out wipes the whole preferences domain while its purge deletes the
-/// key and the folder, and a purge that fails stays armed and runs again before the next account opens.
+/// The owner marker (a hash of the account in the app's preferences) is set before the first file and removed only
+/// after a successful delete. The explicit sign-out keeps it through the wipe of the preferences domain, so its purge
+/// finds and deletes the folder, also after a crash, and the delete at the next update removes it. Without the marker
+/// the app wrote no folder, so a delete and the purge never open the group container; the first write after the switch
+/// went on looks the folder up before it sets the marker.
 @MainActor
 public final class OnThisDayWidgetExporter {
     /// The bytes of the thumbnail that the app already shows, from the encrypted thumbnail cache only; nil when it is
@@ -47,15 +50,18 @@ public final class OnThisDayWidgetExporter {
         case signedIn(id: String)
     }
 
-    /// The account state of the app's session: a session is signed in; a session check or a sign-in in progress is
-    /// unknown; a saved session that stays but could not be read at a start keeps the switch; otherwise, also after a
-    /// failed sign-in or sign-out, nobody is signed in.
-    public static func account(
-        signedInID: String?, isCheckingSession: Bool, isSigningIn: Bool, savedSessionUnreadable: Bool
-    ) -> Account {
-        if let signedInID { return .signedIn(id: signedInID) }
-        if isCheckingSession || isSigningIn { return .unknown }
-        return savedSessionUnreadable ? .sessionUnreadable : .signedOut
+    /// Reloads the timelines of every On This Day widget of this app.
+    public nonisolated static func reloadWidgetTimelines() {
+        for kind in OnThisDayWidgetLocation.widgetKinds { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
+    }
+
+    /// The account state of one settled session state, which both apps publish: a session is signed in; a session
+    /// check or a sign-in in progress is unknown; a saved session that stays but could not be read at a start keeps the
+    /// switch; otherwise, also after a failed sign-in or sign-out, nobody is signed in.
+    public static func account(of session: some SessionStateFacts) -> Account {
+        if let signedInID = session.signedInID { return .signedIn(id: signedInID) }
+        if session.isCheckingSession || session.isSigningIn { return .unknown }
+        return session.savedSessionUnreadable ? .sessionUnreadable : .signedOut
     }
 
     /// How often a card whose thumbnail is not cached is tried again, and how long the exporter waits before each try.
@@ -107,7 +113,7 @@ public final class OnThisDayWidgetExporter {
         store: OnThisDayWidgetStore,
         defaults: UserDefaults = .standard,
         thumbnail: @escaping CachedThumbnail,
-        reloadTimelines: @escaping () -> Void,
+        reloadTimelines: @escaping () -> Void = OnThisDayWidgetExporter.reloadWidgetTimelines,
         now: @escaping () -> Date = Date.init,
         calendar: @escaping () -> Calendar = { Calendar.current },
         observesSystemChanges: Bool = true,
@@ -512,7 +518,7 @@ public final class OnThisDayWidgetExporter {
     // MARK: Owner
 
     /// The account that the folder was written for, as a hash: the app's preferences never hold the identifier.
-    nonisolated static let ownerKey = "EncryptedMemories.onThisDayWidgetOwner"
+    nonisolated static let ownerKey = OnThisDayWidgetLocation.ownerDefaultsKey
     /// The account that turned the switch on, as a hash. A delete of the folder keeps it; another account, or a switch
     /// that no signed-in account turned on, finds the switch off and decides itself.
     nonisolated static let consentOwnerKey = "EncryptedMemories.widgetsConsentOwner"
@@ -538,8 +544,10 @@ private final class Worker: @unchecked Sendable {
     }
 
     func erase(forOwnerChange: Bool) -> EraseResult {
-        let hadContent = store.hasContent()
-        let erased = store.erase()
+        // Without an owner mark the app wrote no folder, so the delete leaves the group container alone.
+        let folderMayExist = defaults.string(forKey: OnThisDayWidgetExporter.ownerKey) != nil
+        let hadContent = store.hasContent(includingFolder: folderMayExist)
+        let erased = store.erase(includingFolder: folderMayExist)
         if erased {
             defaults.removeObject(forKey: OnThisDayWidgetExporter.ownerKey)
             storedContent = nil
@@ -552,7 +560,7 @@ private final class Worker: @unchecked Sendable {
 
     /// The owner comes before any file: after a crash during a write, another account still deletes the folder.
     private func markOwner(_ ownerID: String) {
-        defaults.set(ownerID, forKey: OnThisDayWidgetExporter.ownerKey)
+        OnThisDayWidgetLocation.setOwnerMark(ownerID, defaults: defaults)
     }
 
     /// The first write after the switch went on: it looks the folder up before it sets the owner mark, because the

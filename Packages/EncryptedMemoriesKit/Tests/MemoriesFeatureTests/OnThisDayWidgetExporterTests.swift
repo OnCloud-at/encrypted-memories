@@ -197,6 +197,81 @@ import TimelineCore
         }
 
         /// A delete that fails keeps the owner, reloads the widget once, and is tried again at the next update.
+        /// Without an owner mark the app wrote no folder, so a delete deletes the key and leaves the group container
+        /// alone; with the mark it deletes the folder too and then removes the mark.
+        @Test func aDeleteReachesIntoTheGroupContainerOnlyWithAnOwnerMark() async throws {
+            let world = try World(enabled: false)
+            await world.exporter.settle()
+            try FileManager.default.createDirectory(at: world.folder, withIntermediateDirectories: true)
+            try world.keychain.setData(Data(repeating: 1, count: 32), for: OnThisDayWidgetFolder.keyItem)
+            world.exporter.follow(timeline: nil, account: .signedOut)
+            await world.exporter.settle()
+            #expect(world.keychain.storedItems.isEmpty, "the key goes")
+            #expect(FileManager.default.fileExists(atPath: world.folder.path), "the group container is not touched")
+
+            world.defaults.set("owner", forKey: OnThisDayWidgetExporter.ownerKey)
+            _ = world.relaunch(account: nil)
+            world.exporter.follow(timeline: nil, account: .signedOut)
+            await world.exporter.settle()
+            #expect(!FileManager.default.fileExists(atPath: world.folder.path), "a marked folder goes")
+            #expect(world.defaults.string(forKey: OnThisDayWidgetExporter.ownerKey) == nil)
+        }
+
+        /// While the switch is off and nothing was written, the app never looks up the group container, also not for
+        /// the delete at a signed-out start.
+        @Test func withoutAnOwnerMarkTheGroupContainerIsNeverLookedUp() async throws {
+            let world = try World(enabled: false)
+            world.exporter.follow(timeline: nil, account: .signedOut)
+            await world.exporter.settle()
+            world.exporter.follow(timeline: nil, account: .sessionUnreadable)
+            await world.exporter.settle()
+            #expect(world.folderLookups.count == 0)
+        }
+
+        /// The explicit sign-out wipes the preferences but keeps the owner mark, so its purge deletes the folder, and
+        /// the delete of the signed-out exporter removes the mark: the widget then shows its off state. "They are
+        /// deleted when you turn this off" holds for the switch and for the sign-out.
+        @Test func theSignOutPurgeDeletesTheWidgetFolderAndTheWidgetShowsOff() async throws {
+            let world = try World(enabled: true)
+            await world.show([world.item("a", 2025)])
+            #expect(world.storedYears() == [1])
+            BackupLocalDataPurge.requestPurgeOnSignOut(defaults: world.defaults, persistentDomainName: world.suiteName)
+            #expect(world.defaults.string(forKey: OnThisDayWidgetExporter.ownerKey) != nil, "the wipe keeps the mark")
+            let written = try #require(
+                OnThisDayWidgetLocation.writtenFolder(defaults: world.defaults, folder: { world.folder }))
+            let claim = try #require(BackupLocalDataPurge.claimSignOutPurge(defaults: world.defaults, roots: [written]))
+            #expect(claim.perform(defaults: world.defaults).succeeded)
+            #expect(!FileManager.default.fileExists(atPath: world.folder.path))
+            world.exporter.follow(timeline: nil, account: .signedOut)
+            await world.exporter.settle()
+            #expect(world.defaults.string(forKey: OnThisDayWidgetExporter.ownerKey) == nil)
+            #expect(world.keychain.storedItems.isEmpty)
+            #expect(world.store.folder.read(now: world.clock.now).content == .off)
+        }
+
+        /// Turning the switch off deletes the folder and the key: the widget shows its off state.
+        @Test func turningTheSwitchOffLeavesTheWidgetOff() async throws {
+            let world = try World(enabled: true)
+            await world.show([world.item("a", 2025)])
+            world.defaults.set(false, forKey: AppSettingsKey.widgetsEnabled)
+            await world.settle { !FileManager.default.fileExists(atPath: world.folder.path) }
+            await world.exporter.settle()
+            #expect(world.store.folder.read(now: world.clock.now).content == .off)
+        }
+
+        /// Without an owner mark and without a key, a folder in the group container counts as nothing stored: the
+        /// delete neither opens the container nor reloads the widget for it.
+        @Test func anUnmarkedFolderCountsAsNothingStored() async throws {
+            let world = try World(enabled: false)
+            await world.exporter.settle()
+            try FileManager.default.createDirectory(at: world.folder, withIntermediateDirectories: true)
+            let reloads = world.reloads
+            world.exporter.follow(timeline: nil, account: .sessionUnreadable)
+            await world.exporter.settle()
+            #expect(world.reloads == reloads, "nothing was removed")
+            #expect(FileManager.default.fileExists(atPath: world.folder.path), "the group container is not touched")
+        }
+
         @Test func aFailedDeleteIsTriedAgain() async throws {
             let world = try World(enabled: true)
             await world.show([world.item("a", 2025)])
@@ -585,10 +660,17 @@ import TimelineCore
         /// signed in.
         @Test func theSessionMapsToTheAccountState() {
             typealias Account = OnThisDayWidgetExporter.Account
+            struct Session: SessionStateFacts {
+                let signedInID: String?
+                let isCheckingSession: Bool
+                let isSigningIn: Bool
+                let savedSessionUnreadable: Bool
+            }
             func account(_ id: String?, checking: Bool, signingIn: Bool, unreadable: Bool) -> Account {
                 OnThisDayWidgetExporter.account(
-                    signedInID: id, isCheckingSession: checking, isSigningIn: signingIn,
-                    savedSessionUnreadable: unreadable)
+                    of: Session(
+                        signedInID: id, isCheckingSession: checking, isSigningIn: signingIn,
+                        savedSessionUnreadable: unreadable))
             }
             #expect(account("a", checking: true, signingIn: true, unreadable: true) == .signedIn(id: "a"))
             #expect(account(nil, checking: true, signingIn: false, unreadable: true) == .unknown)
@@ -880,6 +962,9 @@ import TimelineCore
             let consentOwnerKey = OnThisDayWidgetExporter.consentOwnerKey
             let root: URL
             let folder: URL
+            let suiteName = "OnThisDayWidgetExporterTests.\(UUID().uuidString)"
+            /// Each lookup of the folder in the group container.
+            let folderLookups = Recorder<String>()
             let keychain = MemoryKeychainStore()
             let thumbnails = Thumbnails()
             let writes: Recorder<String>
@@ -909,20 +994,25 @@ import TimelineCore
                 failing.value = failingWrites
                 self.writes = writes
                 self.failingWrites = failing
+                let lookups = folderLookups
+                let url = folder
                 store = OnThisDayWidgetStore(
-                    folder: OnThisDayWidgetFolder(url: folder, keychain: keychain),
+                    folder: OnThisDayWidgetFolder(
+                        resolvingURL: {
+                            lookups.append("lookup")
+                            return url
+                        }, keychain: keychain),
                     writeFile: { data, url, options in
                         if failing.value { throw CocoaError(.fileWriteOutOfSpace) }
                         writes.append(url.lastPathComponent)
                         try data.write(to: url, options: options)
                     })
-                let suite = "OnThisDayWidgetExporterTests.\(UUID().uuidString)"
                 defaults = try #require(
                     stickySwitch
-                        ? StickySwitchDefaults(suiteName: suite)
+                        ? StickySwitchDefaults(suiteName: suiteName)
                         : lockablePreferences
-                            ? LockedPreferences(suiteName: suite, locked: preferencesLocked)
-                            : UserDefaults(suiteName: suite))
+                            ? LockedPreferences(suiteName: suiteName, locked: preferencesLocked)
+                            : UserDefaults(suiteName: suiteName))
                 defaults.set(enabled, forKey: AppSettingsKey.widgetsEnabled)
                 if enabled {
                     defaults.set(
