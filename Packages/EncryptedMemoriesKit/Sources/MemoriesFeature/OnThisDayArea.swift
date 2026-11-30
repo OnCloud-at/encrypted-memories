@@ -103,15 +103,14 @@ public struct OnThisDayArea: View {
         case .unavailable:
             EmptyView()
         case .loading(let stacks) where stacks.isEmpty:
-            ProgressView(OnThisDayText.loading)
+            // The memories come from the library as it arrives; nothing is computed elsewhere.
+            ProgressView(OnThisDayText.loadingMemories)
                 .frame(maxWidth: row.messageWidth ?? .infinity, minHeight: 80)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, row.insets.leading)
                 .padding(.trailing, row.insets.trailing)
         case .ready(let stacks) where stacks.isEmpty:
-            Text(OnThisDayText.noMemories)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+            emptyDay
                 .frame(maxWidth: row.messageWidth ?? .infinity, minHeight: 80)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, row.insets.leading)
@@ -147,6 +146,25 @@ public struct OnThisDayArea: View {
             // A horizontal scroll view takes every height it is offered; the area keeps the height of its stacks.
             .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// A complete library without memories today: when the next ones come, or that they need photos from an earlier
+    /// year.
+    private var emptyDay: some View {
+        VStack(spacing: 4) {
+            if model.nextMemory == .noEarlierPhotos {
+                Text(OnThisDayText.noEarlierPhotos)
+            } else {
+                Text(OnThisDayText.noMemories)
+                if case .day(let day) = model.nextMemory {
+                    Text(OnThisDayText.nextMemories(on: day, calendar: model.displayCalendar))
+                }
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+        .accessibilityElement(children: .combine)
     }
 
     /// Every way into the viewer goes through the model, which stops inline playback first.

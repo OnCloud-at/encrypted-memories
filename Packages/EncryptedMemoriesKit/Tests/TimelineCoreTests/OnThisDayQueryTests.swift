@@ -423,6 +423,116 @@ import Testing
         #expect(counted.reads.count <= bound)
     }
 
+    // MARK: The next day with memories
+
+    /// On a day without memories the next day with memories is the first later day that has photos from an earlier
+    /// year: the day itself, at its start, in the calendar of the query. Today never counts.
+    @Test func theNextDayWithMemoriesIsTheFirstLaterDayWithEarlierPhotos() {
+        let items = sorted([item("a", 2024, 12, 3), item("b", 2025, 11, 28, hour: 23), item("c", 2023, 12, 10)])
+        let next = OnThisDayQuery.nextMemoryDay(
+            after: date(2026, 11, 28), in: TimelineSnapshot(orderedItems: items), calendar: vienna)
+        #expect(next == vienna.startOfDay(for: date(2026, 12, 3)))
+    }
+
+    /// The search crosses into the next year, and a photo from earlier this year is a memory on its day next year.
+    @Test func theSearchCrossesTheYearAndCountsThisYearsPhotosNextYear() {
+        let january = TimelineSnapshot(orderedItems: [item("a", 2025, 1, 4)])
+        #expect(
+            OnThisDayQuery.nextMemoryDay(after: date(2026, 12, 30), in: january, calendar: vienna)
+                == vienna.startOfDay(for: date(2027, 1, 4)))
+        let thisYear = TimelineSnapshot(orderedItems: [item("a", 2026, 10, 1)])
+        #expect(
+            OnThisDayQuery.nextMemoryDay(after: date(2026, 11, 28), in: thisYear, calendar: vienna)
+                == vienna.startOfDay(for: date(2027, 10, 1)))
+    }
+
+    /// The day rule stays: a library with only a February 29 shows it on February 28 of a common year and on February
+    /// 29 of a leap year.
+    @Test func aLeapDayIsTheNextMemoryOnTheDayThatShowsIt() {
+        let leap = TimelineSnapshot(orderedItems: [item("leap", 2024, 2, 29)])
+        #expect(
+            OnThisDayQuery.nextMemoryDay(after: date(2027, 1, 10), in: leap, calendar: vienna)
+                == vienna.startOfDay(for: date(2027, 2, 28)))
+        #expect(
+            OnThisDayQuery.nextMemoryDay(after: date(2028, 1, 10), in: leap, calendar: vienna)
+                == vienna.startOfDay(for: date(2028, 2, 29)))
+    }
+
+    /// Without a photo from an earlier year there is no next memory: an empty library, or one with only photos dated
+    /// after the reference day.
+    @Test func withoutEarlierPhotosThereIsNoNextMemory() {
+        let empty = TimelineSnapshot()
+        #expect(OnThisDayQuery.nextMemoryDay(after: date(2026, 11, 28), in: empty, calendar: vienna) == nil)
+        let future = TimelineSnapshot(orderedItems: sorted([item("a", 2028, 3, 1), item("b", 2029, 5, 5)]))
+        #expect(OnThisDayQuery.nextMemoryDay(after: date(2026, 11, 28), in: future, calendar: vienna) == nil)
+    }
+
+    /// Only a photo taken on or before the shown day can be a memory within the next year. A photo later on the
+    /// shown day counts, too: it is a memory on that day next year.
+    @Test func onlyAPhotoOnOrBeforeTheShownDayCanBeTheNextMemory() {
+        let shown = date(2026, 11, 28)
+        #expect(!OnThisDayQuery.hasPhotos(through: shown, in: TimelineSnapshot(), calendar: vienna))
+        let later = TimelineSnapshot(orderedItems: [item("tomorrow", 2026, 11, 29, hour: 0)])
+        #expect(!OnThisDayQuery.hasPhotos(through: shown, in: later, calendar: vienna))
+        let tonight = TimelineSnapshot(orderedItems: [item("tonight", 2026, 11, 28, hour: 23)])
+        #expect(OnThisDayQuery.hasPhotos(through: shown, in: tonight, calendar: vienna))
+        #expect(
+            OnThisDayQuery.nextMemoryDay(after: shown, in: tonight, calendar: vienna)
+                == vienna.startOfDay(for: date(2027, 11, 28)))
+    }
+
+    /// A lunisolar leap year can put the next memory beyond the search: 5784 is a Hebrew leap year of 383 days, so
+    /// Tishrei 1 comes 382 days after Tishrei 2 5784 (17 September 2023). The photo of Tishrei 1 5783 (26 September
+    /// 2022) is still an earlier photo.
+    @Test func aHebrewLeapYearCanPutTheNextMemoryBeyondTheSearch() throws {
+        var hebrew = Calendar(identifier: .hebrew)
+        hebrew.timeZone = TimeZone(identifier: "Europe/Vienna")!
+        let shown = date(2023, 9, 17)
+        let photo = item("tishrei-1", 2022, 9, 26)
+        let nextTishrei1 = date(2024, 10, 3)
+        let snapshot = TimelineSnapshot(orderedItems: [photo])
+        let shownParts = hebrew.dateComponents([.year, .month, .day], from: shown)
+        let photoParts = hebrew.dateComponents([.year, .month, .day], from: photo.captureTime)
+        #expect([shownParts.year, shownParts.month, shownParts.day] == [5784, 1, 2])
+        #expect([photoParts.year, photoParts.month, photoParts.day] == [5783, 1, 1])
+        #expect(
+            try #require(vienna.dateComponents([.day], from: shown, to: nextTishrei1).day)
+                > OnThisDayQuery.nextMemorySearchDays)
+        #expect(!OnThisDayQuery.stacks(in: snapshot, referenceDate: nextTishrei1, calendar: hebrew).isEmpty)
+
+        #expect(OnThisDayQuery.nextMemoryDay(after: shown, in: snapshot, calendar: hebrew) == nil)
+        #expect(OnThisDayQuery.hasPhotos(through: shown, in: snapshot, calendar: hebrew))
+    }
+
+    /// A photo of a Chinese leap month is no memory in the years without that leap month, so no day of the search
+    /// finds it. It is still an earlier photo.
+    @Test func aChineseLeapMonthPhotoIsAnEarlierPhotoWithoutANextMemory() {
+        var chinese = Calendar(identifier: .chinese)
+        chinese.timeZone = TimeZone(identifier: "Europe/Vienna")!
+        let shown = date(2024, 5, 1)
+        let photo = item("leap-month", 2023, 4, 1)
+        let snapshot = TimelineSnapshot(orderedItems: [photo])
+        #expect(chinese.dateComponents([.month, .isLeapMonth], from: photo.captureTime).isLeapMonth == true)
+
+        #expect(OnThisDayQuery.nextMemoryDay(after: shown, in: snapshot, calendar: chinese) == nil)
+        #expect(OnThisDayQuery.hasPhotos(through: shown, in: snapshot, calendar: chinese))
+    }
+
+    /// The search is bounded: at most `nextMemorySearchDays` days, each with the per-day search of a few probes, never
+    /// a scan of the library. Here every photo was taken on the day before the reference day, so the search walks
+    /// almost a whole year before it finds that day again.
+    @Test func theSearchForTheNextMemoryIsBounded() {
+        let items = sorted((0..<100).map { index in item("p\(index)", 2025, 11, 27, hour: index % 24) })
+        let counted = CountingItems(items)
+
+        let next = OnThisDayQuery.nextMemoryDay(after: date(2026, 11, 28), in: counted, calendar: vienna)
+
+        #expect(next == vienna.startOfDay(for: date(2027, 11, 27)))
+        #expect(OnThisDayQuery.nextMemorySearchDays == 366)
+        let perDay = 2 * (Int(log2(Double(items.count)).rounded(.up)) + 1)
+        #expect(counted.reads.count <= OnThisDayQuery.nextMemorySearchDays * perDay)
+    }
+
     // MARK: Fixtures
 
     /// The library items behind a collection that counts how many items a search reads.

@@ -103,6 +103,50 @@ public enum OnThisDayQuery {
         return result
     }
 
+    /// How many days after the reference day the search for the next memory looks at most. A Gregorian year fits,
+    /// February 29 included. The longer leap years of a lunisolar calendar (383 to 385 days) and its leap months can
+    /// put the next memory beyond it.
+    public static let nextMemorySearchDays = 366
+
+    /// True when `snapshot` holds a photo taken on or before the day of `referenceDate`, in `calendar`. Only then does
+    /// the model search for the next memory; without such a photo it says that memories need a photo from an earlier
+    /// year. With one, `nextMemoryDay` can still find no day, for example after a leap month or across the longer leap
+    /// year of a lunisolar calendar. Reads only the earliest photo.
+    public static func hasPhotos(
+        through referenceDate: Date, in snapshot: TimelineSnapshot, calendar: Calendar
+    ) -> Bool {
+        guard let earliest = snapshot.items.first?.captureTime,
+            let day = calendar.dateInterval(of: .day, for: referenceDate)
+        else { return false }
+        return earliest < day.end
+    }
+
+    /// The start of the first day after `referenceDate` that has memories under the rules of `stacks`, in `calendar`,
+    /// or nil when no day of the next `nextMemorySearchDays` has one. Nil does not mean that the library has no
+    /// earlier photo: `hasPhotos(through:in:calendar:)` decides that. Each day costs the per-day search of `stacks`, a
+    /// few probes per year that holds photos; the search stops at the first match, and ends early when its task is
+    /// cancelled.
+    public static func nextMemoryDay(
+        after referenceDate: Date, in snapshot: TimelineSnapshot, calendar: Calendar
+    ) -> Date? {
+        nextMemoryDay(after: referenceDate, in: snapshot.items, calendar: calendar)
+    }
+
+    static func nextMemoryDay<Items: RandomAccessCollection>(
+        after referenceDate: Date, in items: Items, calendar: Calendar
+    ) -> Date? where Items.Element == PhotoItem {
+        let referenceDay = calendar.startOfDay(for: referenceDate)
+        for offset in 1...nextMemorySearchDays {
+            guard !Task.isCancelled, let day = calendar.date(byAdding: .day, value: offset, to: referenceDay) else {
+                return nil
+            }
+            if !stacks(in: items, referenceDate: day, calendar: calendar).isEmpty {
+                return calendar.startOfDay(for: day)
+            }
+        }
+        return nil
+    }
+
     private static func stackID(_ parts: DateComponents) -> String {
         let leap = parts.isLeapMonth == true ? "L" : ""
         return "on-this-day-\(parts.era ?? 0)-\(parts.year ?? 0)-\(leap)\(parts.month ?? 0)-\(parts.day ?? 0)"
