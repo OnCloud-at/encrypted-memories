@@ -51,7 +51,8 @@ import TimelineCore
         /// On This Day of the fixture account, on the fixed day when a test sets one.
         static func makeOnThisDayModel(_ account: OnThisDayAccount) -> OnThisDayModel {
             OnThisDayModel(
-                accountID: account.id, seenStore: account.makeSeenStore(), now: { fixtureToday ?? Date() })
+                accountID: account.id, seenStore: account.makeSeenStore(), hiddenStore: account.makeHiddenStore(),
+                now: { fixtureToday ?? Date() })
         }
 
         /// Only the existing offline launch path admits the longer library.
@@ -138,10 +139,12 @@ import TimelineCore
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.removeLocationWhenSharing)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.mapAndPlacesEnabled)
                 UserDefaults.standard.removeObject(forKey: AppSettingsKey.backupUsesMobileData)
-                // The fixture account starts without a seen record, in an account directory that holds it.
+                // The fixture account starts without a seen record and without hidden memories, in an account
+                // directory that holds them.
                 let account = LibraryDatabaseLocation.prepareAccountDirectory(uid: MobileSignedInFixture.accountUID)
-                try? FileManager.default.removeItem(
-                    at: account.appendingPathComponent(OnThisDaySealedSeenStore.fileName))
+                for name in [OnThisDaySealedSeenStore.fileName, OnThisDaySealedHiddenStore.fileName] {
+                    try? FileManager.default.removeItem(at: account.appendingPathComponent(name))
+                }
             }
             for await isChecking in runtime.sessionModel.$isCheckingSession.values where !isChecking {
                 break

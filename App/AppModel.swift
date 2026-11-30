@@ -103,7 +103,33 @@ final class AppModel {
     /// Native Settings navigation; no persisted preference or account behavior.
     var selectedSettingsTab: MacSettingsTabs.Tab.ID = .account
 
-    private(set) var auth: AuthState = .checking
+    private(set) var auth: AuthState = .checking {
+        didSet {
+            // Every way out of an account (sign-out, a forced sign-out, an expired session or another account) ends
+            // what Settings kept of it.
+            if onThisDayHiddenMemories.accountChanged(from: Self.signedInUID(oldValue), to: Self.signedInUID(auth)) {
+                libraryWindowThumbnails = nil
+            }
+        }
+    }
+
+    private static func signedInUID(_ state: AuthState) -> String? {
+        guard case .signedIn(let session) = state else { return nil }
+        return session.uid
+    }
+
+    /// The signed-in account for On This Day: its seen record and hidden memories live in the account directory of the
+    /// backend policy that also holds the account's library. Library windows and Settings use it.
+    var onThisDayAccount: OnThisDayAccount? {
+        guard case .signedIn(let session) = auth else { return nil }
+        return .sealed(
+            uid: session.uid, keyPassword: session.keyPassword,
+            libraryBaseDirectory: Self.backendPolicy.libraryDatabaseBaseDirectory)
+    }
+    /// The hidden memories of the signed-in account for Settings, built once per account.
+    @ObservationIgnored let onThisDayHiddenMemories = OnThisDayHiddenMemoriesSlot()
+    /// The thumbnails of the library window that appeared last; Settings shows hidden memories with them.
+    @ObservationIgnored weak var libraryWindowThumbnails: ThumbnailFeedCore?
     private(set) var backend: BackendState = .idle
     /// High-level client composition (uploads + albums), built alongside the backend.
     private(set) var facade: ProtonClientFacade? {

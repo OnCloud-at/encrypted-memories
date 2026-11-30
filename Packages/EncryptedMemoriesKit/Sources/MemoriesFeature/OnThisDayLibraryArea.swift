@@ -24,6 +24,7 @@ public struct OnThisDayLibraryArea: View {
     private let gridProxy: GridProxy<PhotoUID>
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let onHaptic: (OnThisDayHaptic) -> Void
+    private let onHidden: (UndoNoticeContent) -> Void
     /// The area's own height; the visible height is this height up to the cap.
     @State private var contentHeight: CGFloat = 0
     /// Where the area sits in the library that the overlay covers; nil until the library is measured.
@@ -35,6 +36,7 @@ public struct OnThisDayLibraryArea: View {
     ///   - isShown: whether the host shows the area now (`OnThisDayHostState.allowsArea` and the model is open).
     ///   - cover: what covers the library on this host. Together with the app lock and the privacy cover it is the one
     ///     input that stops inline playback.
+    ///   - onHidden: shows the undo notice of a memory that a person just hid, in the host's undo notice.
     public init(
         model: OnThisDayModel,
         isShown: Bool,
@@ -44,7 +46,8 @@ public struct OnThisDayLibraryArea: View {
         placement: OnThisDayLibraryPlacement,
         gridProxy: GridProxy<PhotoUID>,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
-        onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in }
+        onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in },
+        onHidden: @escaping (UndoNoticeContent) -> Void
     ) {
         self.model = model
         self.isShown = isShown
@@ -55,6 +58,7 @@ public struct OnThisDayLibraryArea: View {
         self.gridProxy = gridProxy
         self.onOpen = onOpen
         self.onHaptic = onHaptic
+        self.onHidden = onHidden
     }
 
     public var body: some View {
@@ -131,7 +135,8 @@ public struct OnThisDayLibraryArea: View {
             onOpen: onOpen,
             onReveal: { [placement, gridProxy] in placement.reveal($0, in: gridProxy) },
             onHaptic: onHaptic,
-            onCardMenu: { cardMenuShows = $0 })
+            onCardMenu: { cardMenuShows = $0 },
+            onHidden: onHidden)
     }
 }
 

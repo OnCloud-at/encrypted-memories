@@ -425,6 +425,32 @@ import Testing
 
     // MARK: The next day with memories
 
+    /// A hidden photo never matches; a year whose photos are all hidden produces no stack, and the next memory and
+    /// the earlier photos leave hidden photos out, too.
+    @Test func hiddenPhotosNeverMatch() {
+        let kept = item("kept", 2025, 11, 28, hour: 9)
+        let hidden = item("hidden", 2025, 11, 28, hour: 12)
+        let hiddenYear = item("hidden-year", 2024, 11, 28)
+        let snapshot = TimelineSnapshot(orderedItems: sorted([kept, hidden, hiddenYear]))
+        let excluded: Set = [hidden.uid, hiddenYear.uid]
+
+        let stacks = OnThisDayQuery.stacks(
+            in: snapshot, referenceDate: date(2026, 11, 28), calendar: vienna, excluding: excluded)
+
+        #expect(stacks.map(\.yearsAgo) == [1])
+        #expect(stacks.first?.items.map(\.uid) == [kept.uid])
+        #expect(OnThisDayQuery.stacks(in: snapshot, referenceDate: date(2026, 11, 28), calendar: vienna).count == 2)
+        let onlyHidden = TimelineSnapshot(orderedItems: [hiddenYear])
+        #expect(
+            OnThisDayQuery.nextMemoryDay(
+                after: date(2026, 11, 20), in: onlyHidden, calendar: vienna, excluding: [hiddenYear.uid]) == nil)
+        #expect(
+            !OnThisDayQuery.hasPhotos(
+                through: date(2026, 11, 20), in: onlyHidden, calendar: vienna, excluding: [hiddenYear.uid]))
+        #expect(
+            OnThisDayQuery.hasPhotos(through: date(2026, 11, 20), in: snapshot, calendar: vienna, excluding: excluded))
+    }
+
     /// On a day without memories the next day with memories is the first later day that has photos from an earlier
     /// year: the day itself, at its start, in the calendar of the query. Today never counts.
     @Test func theNextDayWithMemoriesIsTheFirstLaterDayWithEarlierPhotos() {

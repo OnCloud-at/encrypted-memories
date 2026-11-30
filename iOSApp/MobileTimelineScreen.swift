@@ -726,7 +726,8 @@ struct MobileTimelineScreen: View {
                 placement: onThisDayPlacement,
                 gridProxy: gridProxy,
                 onOpen: { item, items in openOnThisDay(item, in: items) },
-                onHaptic: { onThisDayHaptics.play($0) }
+                onHaptic: { onThisDayHaptics.play($0) },
+                onHidden: { model.undoNotice = $0 }
             )
         }
     }

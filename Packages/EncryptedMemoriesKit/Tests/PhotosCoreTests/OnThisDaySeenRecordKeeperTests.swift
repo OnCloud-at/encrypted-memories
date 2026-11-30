@@ -48,6 +48,21 @@ import Testing
         #expect(store.saves == 1, "a record that the store holds already is saved again")
     }
 
+    /// Sign-out or another account forgets what the window kept: a later recovered read saves none of it.
+    @Test func aResetForgetsWhatTheWindowKept() {
+        let store = ScriptedStore()
+        store.failsToRead = true
+        let keeper = OnThisDaySeenRecordKeeper(accountID: "a", store: store)
+        keeper.keep(OnThisDaySeenRecord(dayID: day, seenUIDs: [uid("a")]), saves: true)
+
+        keeper.reset()
+        store.failsToRead = false
+        keeper.saveKept(dayID: day, saves: true)
+
+        #expect(store.saves == 0)
+        #expect(keeper.record(dayID: day).seenUIDs.isEmpty)
+    }
+
     /// A failed read stands for a while: every library step does not read and decrypt the file again. After the retry
     /// interval, or when asked to, the keeper reads again.
     @Test func aFailedReadIsReadAgainOnlyAfterTheRetryInterval() {
@@ -157,7 +172,7 @@ private final class Clock {
     var now = Date(timeIntervalSince1970: 1_800_000_000)
 }
 
-private final class ScriptedStore: OnThisDaySeenStoring {
+private final class ScriptedStore: SealedRecordStoring {
     var stored: OnThisDaySeenRecord?
     var failsToRead = false
     private(set) var reads = 0

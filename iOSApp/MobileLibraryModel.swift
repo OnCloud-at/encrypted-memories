@@ -253,6 +253,8 @@ final class MobileLibraryModel {
                 libraryBaseDirectory: Self.backendPolicy.libraryDatabaseBaseDirectory)
         }
     }
+    /// The hidden memories of the signed-in account for Settings, built once per account.
+    @ObservationIgnored let onThisDayHiddenMemories = OnThisDayHiddenMemoriesSlot()
     /// The library model that On This Day of every window follows.
     var onThisDayTimeline: TimelineViewModel? { shownTimeline }
     /// Every replaced timeline model moves this past every revision it showed, so `timelineRevision` and `gridRevision`
@@ -443,7 +445,13 @@ final class MobileLibraryModel {
 
     private var configuredUID: String?
     private var store: SessionKeychainStore?
-    private var session: ProtonSession?
+    private var session: ProtonSession? {
+        didSet {
+            // Every way out of an account (sign-out, a forced sign-out, an expired session or another account) ends
+            // what Settings kept of it.
+            onThisDayHiddenMemories.accountChanged(from: oldValue?.uid, to: session?.uid)
+        }
+    }
     private var cacheContext: LocalMediaCacheContext?
     private var loadTask: Task<Void, Never>?
     /// The close of a retired pending grid pair does not stop when a newer load cancels the load that waits for it.

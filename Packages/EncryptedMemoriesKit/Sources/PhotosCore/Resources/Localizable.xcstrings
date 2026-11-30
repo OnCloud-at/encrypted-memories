@@ -7729,6 +7729,62 @@
         "de": { "stringUnit": { "state": "translated", "value": "Deine Erinnerungen werden zusammengestellt, während die Mediathek lädt …" } }
       }
     },
+    "onthisday.hide_memory": {
+      "comment": "The item in the context menu of an On This Day card, and its VoiceOver action, that hides the shown photo from On This Day. The photo stays in the library.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hide Memory" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Erinnerung ausblenden" } }
+      }
+    },
+    "onthisday.memory_hidden": {
+      "comment": "The undo notice right after a person hid a memory from On This Day.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Memory hidden" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Erinnerung ausgeblendet" } }
+      }
+    },
+    "onthisday.hidden_memories": {
+      "comment": "The section header in the On This Day settings that lists the hidden memories.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hidden Memories" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ausgeblendete Erinnerungen" } }
+      }
+    },
+    "onthisday.no_hidden_memories": {
+      "comment": "The empty state of the hidden memories in the On This Day settings.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No hidden memories" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Keine ausgeblendeten Erinnerungen" } }
+      }
+    },
+    "onthisday.show_again": {
+      "comment": "The button of one hidden memory in the On This Day settings that shows the photo in On This Day again.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show Again" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wieder anzeigen" } }
+      }
+    },
+    "onthisday.show_all_again": {
+      "comment": "The button in the On This Day settings that shows every hidden memory again.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Show All Again" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alle wieder anzeigen" } }
+      }
+    },
+    "onthisday.hidden_footer": {
+      "comment": "The footer of the hidden memories in the On This Day settings.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Hidden photos stay in your library. They only no longer appear in On This Day." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ausgeblendete Fotos bleiben in deiner Mediathek. Sie erscheinen nur nicht mehr in „An diesem Tag“." } }
+      }
+    },
     "onthisday.play": {
       "comment": "Button on a video card in the On This Day area, and its VoiceOver action. It plays the video inside the card.",
       "extractionState": "manual",

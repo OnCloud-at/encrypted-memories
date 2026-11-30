@@ -23,6 +23,7 @@ public struct OnThisDayArea: View {
     private let onReveal: (PhotoUID) -> Void
     private let onHaptic: (OnThisDayHaptic) -> Void
     private let onCardMenu: (Bool) -> Void
+    private let onHidden: (UndoNoticeContent) -> Void
     @State private var noticeTimer: Task<Void, Never>?
     /// The stack that the year row shows at its leading edge.
     @State private var rowPosition = ScrollPosition(idType: String.self)
@@ -40,6 +41,7 @@ public struct OnThisDayArea: View {
     ///   - onReveal: shows the item in the library. The area has already closed.
     ///   - onHaptic: plays the feedback for a change that a person made; a host without haptics ignores it.
     ///   - onCardMenu: whether the context menu of one of the cards shows; it covers the library like any menu.
+    ///   - onHidden: shows the undo notice of a memory that a person just hid.
     init(
         model: OnThisDayModel,
         thumbnails: ThumbnailFeedCore,
@@ -48,7 +50,8 @@ public struct OnThisDayArea: View {
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
         onReveal: @escaping (PhotoUID) -> Void,
         onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in },
-        onCardMenu: @escaping (Bool) -> Void = { _ in }
+        onCardMenu: @escaping (Bool) -> Void = { _ in },
+        onHidden: @escaping (UndoNoticeContent) -> Void = { _ in }
     ) {
         self.model = model
         self.thumbnails = thumbnails
@@ -58,6 +61,7 @@ public struct OnThisDayArea: View {
         self.onReveal = onReveal
         self.onHaptic = onHaptic
         self.onCardMenu = onCardMenu
+        self.onHidden = onHidden
     }
 
     public var body: some View {
@@ -121,7 +125,8 @@ public struct OnThisDayArea: View {
                     ForEach(stacks) { stack in
                         OnThisDayStackView(
                             stack: stack, model: model, thumbnails: thumbnails, player: player,
-                            onOpen: openViewer, onReveal: reveal, onHaptic: onHaptic, onCardMenu: onCardMenu
+                            onOpen: openViewer, onReveal: reveal, onHide: hide, onHaptic: onHaptic,
+                            onCardMenu: onCardMenu
                         )
                         .environment(\.onThisDayStackWidthLimit, row.stackWidthLimit)
                         .frame(width: row.stackFrameWidth, alignment: row.stackAlignment)
@@ -173,6 +178,15 @@ public struct OnThisDayArea: View {
         onOpen(request.item, request.items)
     }
 
+    /// Hides the photo from On This Day and offers its undo, which shows it again on its card.
+    private func hide(_ uid: PhotoUID, in stackID: String) {
+        guard let hidden = model.hide(uid, in: stackID) else { return }
+        onHidden(
+            UndoNoticeContent(message: OnThisDayText.memoryHidden, systemImage: "eye.slash") { [model] in
+                model.undoHide(hidden)
+            })
+    }
+
     private func reveal(_ uid: PhotoUID) {
         if case .reveal(let uid) = model.reveal(uid, gridHoldsItem: gridHoldsItem(uid)) { onReveal(uid) }
     }
@@ -198,6 +212,7 @@ struct OnThisDayStackView: View {
     let player: OnThisDayInlinePlayer?
     let onOpen: (PhotoUID, String) -> Void
     let onReveal: (PhotoUID) -> Void
+    let onHide: (PhotoUID, String) -> Void
     let onHaptic: (OnThisDayHaptic) -> Void
     let onCardMenu: (Bool) -> Void
     @Environment(\.onThisDayRowInsets) private var rowInsets
@@ -327,6 +342,7 @@ struct OnThisDayStackView: View {
             Button(OnThisDayText.showInLibrary, systemImage: "photo.on.rectangle") { onReveal(current.uid) }
                 .onAppear { onCardMenu(true) }
                 .onDisappear { onCardMenu(false) }
+            Button(OnThisDayText.hideMemory, systemImage: "eye.slash") { onHide(current.uid, stack.id) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
@@ -343,6 +359,7 @@ struct OnThisDayStackView: View {
             }
         }
         .accessibilityAction(named: OnThisDayText.showInLibrary) { onReveal(current.uid) }
+        .accessibilityAction(named: OnThisDayText.hideMemory) { onHide(current.uid, stack.id) }
     }
 
     private func playbackButton(isPlaying: Bool) -> some View {

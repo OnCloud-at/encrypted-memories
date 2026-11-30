@@ -2,6 +2,7 @@ import DesignSystemCore
 import Foundation
 import MLSearchCore
 import MediaByteCache
+import MemoriesFeature
 import PhotoLibraryBackupAdapter
 import PhotosCore
 import PrivacyFeature
@@ -139,7 +140,8 @@ struct MobileSettingsScreen: View {
         let smartSearch = libraryModel.smartSearch
         let photoBackup = libraryModel.photoBackup
         let albumSync = libraryModel.albumSync
-        if smartSearch != nil || photoBackup != nil || albumSync != nil {
+        let hiddenMemories = libraryModel.onThisDayHiddenMemories.memories(for: libraryModel.onThisDayAccount)
+        if smartSearch != nil || photoBackup != nil || albumSync != nil || hiddenMemories != nil {
             Section(String(localized: "settings.section_features")) {
                 if let smartSearch {
                     NavigationLink {
@@ -177,6 +179,17 @@ struct MobileSettingsScreen: View {
                         }
                         .accessibilityIdentifier("albumsync.settings")
                     }
+                }
+                if let hiddenMemories {
+                    NavigationLink {
+                        OnThisDayHiddenMemoriesSettings(
+                            memories: hiddenMemories, thumbnails: libraryModel.thumbnailFeed?.feedCore
+                        )
+                        .navigationTitle(L10n.string("onthisday.title"))
+                    } label: {
+                        Label(L10n.string("onthisday.title"), systemImage: "calendar")
+                    }
+                    .accessibilityIdentifier("onThisDay.settings")
                 }
             }
         }

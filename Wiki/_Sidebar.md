@@ -8,6 +8,7 @@
 
 - [[Sign In|Sign-In]]
 - [[Library]]
+- [[On This Day|On-This-Day]]
 - [[Collections]]
 - [[Albums]]
 - [[Map]]
