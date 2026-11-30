@@ -80,6 +80,24 @@ final class WindowMenuReaderTests: XCTestCase {
         XCTAssertEqual(reports.values.last, false, "the end of the context menu was not reported")
     }
 
+    /// Each end belongs to its own menu: the end of a menu that opened in another window, or that never opened here,
+    /// does not end the menu of this window.
+    func testOnlyTheEndOfThisWindowsMenuEndsIt() async throws {
+        let (window, reports) = try showKeyWindow()
+        defer { window.close() }
+        let menu = NSMenu(title: "Context")
+
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        try await waitUntil { reports.values.last == true }
+        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: NSMenu(title: "Elsewhere"))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(reports.values, [true], "the end of another menu ended this window's menu")
+
+        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        try await waitUntil { reports.values.last == false }
+        XCTAssertEqual(reports.values, [true, false], "the end of this window's menu was not reported")
+    }
+
     func testAMenuWhileAnotherWindowIsKeyIsNotReported() async throws {
         let (window, reports) = try showKeyWindow()
         defer { window.close() }

@@ -2,8 +2,9 @@ import MemoriesFeature
 import UIKit
 
 /// Plays the system feedback for an On This Day haptic event. When an event fires is the shared rule of
-/// `OnThisDayHaptic`; this adapter only chooses the feedback: a light impact for a new photo, a softer one for the end of
-/// a stack and for a flick that lands on another year. The system's haptics setting decides whether anything is felt.
+/// `OnThisDayHaptic`; this adapter only chooses the feedback: a light impact for a new photo, a softer one for the end
+/// of a stack and for a flick that lands on another year. The system's haptics setting decides whether anything is
+/// felt.
 @MainActor
 final class MobileOnThisDayHaptics {
     /// Plays one impact; tests replace it.

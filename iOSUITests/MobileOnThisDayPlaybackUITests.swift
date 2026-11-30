@@ -39,12 +39,14 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         let card = app.onThisDayCard(yearsAgo: 1)
         let next = app.buttons["onThisDay.next.1"].firstMatch
         for _ in 0..<3 { next.tap() }
-        XCTAssertTrue(waitUntil { card.value as? String == "4 of 4" }, "the video card did not come to the front")
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { card.value as? String == "4 of 4" }, "the video card did not come to the front")
         // The card comes to the front with a short animation; its frame counts once it rests.
         let still = restingFrame(of: card)
 
         app.buttons["onThisDay.play.1"].firstMatch.tap()
-        XCTAssertTrue(waitUntil { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
 
         XCTAssertEqual(restingFrame(of: card), still, "the playing card moved or changed its size")
     }
@@ -54,7 +56,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
 
         app.buttons["onThisDay.pause.1"].tap()
 
-        XCTAssertTrue(waitUntil { card.identifier == "onThisDay.card" }, "Pause did not stop the video")
+        XCTAssertTrue(waitUntil(timeout: 15) { card.identifier == "onThisDay.card" }, "Pause did not stop the video")
         XCTAssertTrue(app.buttons["onThisDay.play.1"].waitForExistence(timeout: 5), "the card does not offer Play")
     }
 
@@ -122,6 +124,20 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
             waitUntil(timeout: 5) { card.identifier == "onThisDay.card" }, "the card video played in the background")
     }
 
+    /// The context menu of the playing card covers the library, too: the card's video stops while the menu shows.
+    func testTheContextMenuOfThePlayingCardStopsItsVideo() {
+        let card = playCardVideo(in: app)
+
+        card.press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Show in Library"].waitForExistence(timeout: 10), "the card's menu did not open")
+        XCTAssertTrue(
+            waitUntil(timeout: 5) { card.identifier == "onThisDay.card" }, "the card video plays under its own menu")
+
+        // Away from the menu: the menu closes and the card stays still.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
+        XCTAssertTrue(app.buttons["Show in Library"].waitUntilGone(timeout: 10) == .completed, "the menu stayed")
+    }
+
     /// The context menu of a grid photo covers the library as well.
     func testTheContextMenuOfAGridPhotoStopsTheCardVideo() throws {
         let card = playCardVideo(in: app)
@@ -187,10 +203,12 @@ extension XCTestCase {
         let card = app.onThisDayCard(yearsAgo: 1)
         let next = app.buttons["onThisDay.next.1"].firstMatch
         for _ in 0..<3 { next.tap() }
-        XCTAssertTrue(waitUntil { card.value as? String == "4 of 4" }, "the video card did not come to the front")
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { card.value as? String == "4 of 4" }, "the video card did not come to the front")
 
         app.buttons["onThisDay.play.1"].firstMatch.tap()
-        XCTAssertTrue(waitUntil { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
         return card
     }
 

@@ -6,8 +6,8 @@
 
     @testable import MemoriesFeature
 
-    /// A card's video fills the card like its photo: aspect fill, in the card's own square, so nothing moves when the card
-    /// starts to play. The player layer applies a rotated track's transform itself.
+    /// A card's video fills the card like its photo: aspect fill, in the card's own square, so nothing moves when the
+    /// card starts to play. The player layer applies a rotated track's transform itself.
     @MainActor
     @Suite struct OnThisDayCardVideoTests {
         @Test func theVideoFillsTheSquareCardWithoutLetterboxing() throws {

@@ -66,9 +66,12 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
 
     /// A vertical drag on a card follows the area's cap. While the capped area scrolls, the drag scrolls the area and
     /// keeps the card; the pager still changes it. While the area shows all of its content, a vertical flick changes
-    /// the card, as at every text size. The test reads which case the layout shows and checks that half of the rule:
-    /// iPhone 17 shows the capped area, the outer display of iPhone Duo shows all of it.
+    /// the card, as at every text size. Each device of the local UI gate shows one case at this text size, measured:
+    /// iPhone 17 caps the area; the outer display of iPhone Duo, since the year title replaced the Show in Library row,
+    /// shows all of it.
     func testAVerticalDragOnACardFollowsTheCapOfTheArea() {
+        let device = ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] ?? ""
+        let expectsCap = !device.contains("Duo")
         XCUIDevice.shared.orientation = .landscapeLeft
         openOnThisDayArea(in: app)
         let card = app.onThisDayCard(yearsAgo: 1)
@@ -78,6 +81,7 @@ final class MobileOnThisDayLargeTextUITests: XCTestCase {
         let fits = app.descendants(matching: .any)["onThisDay.area"]
         XCTAssertTrue(waitUntil { scrolls.exists || fits.exists }, "the area shows neither of its states")
         let capped = scrolls.exists
+        XCTAssertEqual(capped, expectsCap, "the area on \(device) is \(capped ? "" : "not ")capped")
         let before = show.frame.minY
 
         let middle = card.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))

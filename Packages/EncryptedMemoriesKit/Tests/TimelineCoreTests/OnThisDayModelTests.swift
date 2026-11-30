@@ -243,6 +243,18 @@ import Testing
         #expect(world.model.playingUID == first.uid)
     }
 
+    /// The area adds what only it knows to the host's cover: the app lock or the privacy cover, and the context menu
+    /// of one of its cards. Each covers the library on its own and keeps what the host reported.
+    @Test func theAreaAddsTheAppLockAndTheMenuOfACardToTheHostsCover() {
+        let none = OnThisDayLibraryCover()
+        #expect(!none.adding(protectedCoverShows: false, cardMenuShows: false).isCovered)
+        #expect(none.adding(protectedCoverShows: false, cardMenuShows: true).menuShows)
+        #expect(none.adding(protectedCoverShows: false, cardMenuShows: true).isCovered)
+        #expect(none.adding(protectedCoverShows: true, cardMenuShows: false).protectedCoverShows)
+        let host = OnThisDayLibraryCover(viewerShows: true, menuShows: true)
+        #expect(host.adding(protectedCoverShows: false, cardMenuShows: false) == host)
+    }
+
     /// Each thing that covers the library is enough on its own; nothing covers it without one.
     @Test(arguments: [
         OnThisDayLibraryCover(viewerShows: true), OnThisDayLibraryCover(presentationShows: true),

@@ -18,13 +18,24 @@ final class MobileOnThisDayUITests: XCTestCase {
 
     override func tearDown() { app.terminate() }
 
+    /// VoiceOver names each control of a stack with the stack's year.
+    func testEveryControlOfAStackNamesItsYear() {
+        openOnThisDayArea(in: app)
+        XCTAssertEqual(app.buttons["onThisDay.reveal.1"].firstMatch.label, "Show in Library, 1 year ago")
+        XCTAssertEqual(app.buttons["onThisDay.next.1"].firstMatch.label, "Next photo, 1 year ago")
+        XCTAssertEqual(app.buttons["onThisDay.previous.1"].firstMatch.label, "Previous photo, 1 year ago")
+        let next = app.buttons["onThisDay.next.1"].firstMatch
+        for _ in 0..<3 { next.tap() }
+        XCTAssertTrue(waitForValue("4 of 4", of: app.onThisDayCard(yearsAgo: 1)), "the video card did not show")
+        XCTAssertEqual(app.buttons["onThisDay.play.1"].firstMatch.label, "Play, 1 year ago")
+    }
+
     func testTheCalendarOpensOneStackPerEarlierYearAndClosesAgain() {
         openOnThisDayArea(in: app)
 
         XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).exists)
         XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).value as? String, "1 of 4")
         let threeYears = app.onThisDayCard(yearsAgo: 3)
-        if !threeYears.exists { app.onThisDayCard(yearsAgo: 1).swipeLeft() }
         XCTAssertTrue(threeYears.waitForExistence(timeout: 5), "the stack of three years ago is missing")
         XCTAssertEqual(threeYears.value as? String, "1 of 1")
         XCTAssertFalse(app.descendants(matching: .any)["No memories on this day"].exists)
@@ -206,13 +217,13 @@ final class MobileOnThisDayPeekUITests: XCTestCase {
         openOnThisDayArea(in: app)
         let first = app.onThisDayCard(yearsAgo: 1)
         let window = app.windows.firstMatch.frame
-        // The part of the row that nothing covers ends where the library's grid ends: on the outer display of iPhone Duo
-        // a column of bar buttons covers the trailing edge, and the app counts a card only beside it.
+        // The part of the row that nothing covers ends where the library's grid ends: on the outer display of iPhone
+        // Duo a column of bar buttons covers the trailing edge, and the app counts a card only beside it.
         let photos = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
         let uncoveredMaxX = min(window.maxX, photos.allElementsBoundByIndex.map(\.frame.maxX).max() ?? window.maxX)
         // The card of a later year that shows less than 60 % of its width beside that edge, the share below which a
-        // card belongs to the text zone (OnThisDaySwipe.minimumVisibleShare). Measured at this text size: 0.36 on iPhone 17,
-        // 0.22 on iPhone Duo.
+        // card belongs to the text zone (OnThisDaySwipe.minimumVisibleShare). Measured at this text size: 0.36 on
+        // iPhone 17, 0.22 on iPhone Duo.
         let cards = app.descendants(matching: .any).matching(identifier: "onThisDay.card").allElementsBoundByIndex
         let peeking = cards.first { card in
             let frame = card.frame

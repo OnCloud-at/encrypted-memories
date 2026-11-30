@@ -26,8 +26,9 @@ struct WindowSheetReader: NSViewRepresentable {
         var onChange: ((Bool) -> Void)?
         var onMenuChange: ((Bool) -> Void)?
         private var observers: [NSObjectProtocol] = []
-        /// The menus and popovers of this window that are open now; a submenu opens inside its menu.
-        private var openMenus = 0
+        /// The menus and popovers that opened in this window and are open now; a submenu opens inside its menu. The end
+        /// of a menu or popover that did not open here, for example in another window, changes nothing.
+        private var openMenus: Set<ObjectIdentifier> = []
         /// Whether this window is the key window; menus and popovers open in the key window.
         var isKeyWindow: (NSWindow?) -> Bool = { $0?.isKeyWindow == true }
 
@@ -60,12 +61,14 @@ struct WindowSheetReader: NSViewRepresentable {
                 MainActor.assumeIsolated { self?.menuEnded(menu) }
             }
             let popoverShow = center.addObserver(forName: NSPopover.willShowNotification, object: nil, queue: .main) {
-                [weak self] _ in
-                MainActor.assumeIsolated { self?.coverBegan() }
+                [weak self] note in
+                let popover = note.object.map { ObjectIdentifier($0 as AnyObject) }
+                MainActor.assumeIsolated { self?.coverBegan(popover) }
             }
             let popoverClose = center.addObserver(forName: NSPopover.didCloseNotification, object: nil, queue: .main) {
-                [weak self] _ in
-                MainActor.assumeIsolated { self?.coverEnded() }
+                [weak self] note in
+                let popover = note.object.map { ObjectIdentifier($0 as AnyObject) }
+                MainActor.assumeIsolated { self?.coverEnded(popover) }
             }
             observers = [begin, end, menuBegin, menuEnd, popoverShow, popoverClose]
             onChange?(window.attachedSheet != nil)
@@ -83,33 +86,33 @@ struct WindowSheetReader: NSViewRepresentable {
 
         private func menuBegan(_ menu: NSMenu?) {
             guard !Self.belongsToMenuBar(menu, mainMenu: NSApp.mainMenu) else { return }
-            coverBegan()
+            coverBegan(menu.map(ObjectIdentifier.init))
         }
 
         private func menuEnded(_ menu: NSMenu?) {
             guard !Self.belongsToMenuBar(menu, mainMenu: NSApp.mainMenu) else { return }
-            coverEnded()
+            coverEnded(menu.map(ObjectIdentifier.init))
         }
 
         /// Menus and popovers open in the key window; one that opens while another window is key does not cover this
         /// window.
-        private func coverBegan() {
-            guard isKeyWindow(window) else { return }
-            openMenus += 1
-            if openMenus == 1 { onMenuChange?(true) }
+        private func coverBegan(_ cover: ObjectIdentifier?) {
+            guard isKeyWindow(window), let cover else { return }
+            let wasOpen = !openMenus.isEmpty
+            openMenus.insert(cover)
+            if !wasOpen { onMenuChange?(true) }
         }
 
-        private func coverEnded() {
-            guard openMenus > 0 else { return }
-            openMenus -= 1
-            if openMenus == 0 { onMenuChange?(false) }
+        private func coverEnded(_ cover: ObjectIdentifier?) {
+            guard let cover, openMenus.remove(cover) != nil else { return }
+            if openMenus.isEmpty { onMenuChange?(false) }
         }
 
         private func removeObservers() {
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             observers = []
-            if openMenus > 0 {
-                openMenus = 0
+            if !openMenus.isEmpty {
+                openMenus = []
                 onMenuChange?(false)
             }
         }

@@ -1,8 +1,10 @@
 import SwiftUI
 
 /// The one recognizer for a drag that starts on a card. On iOS it is a pan that the scroll views wait for, so the year
-/// row's native pan never starts on a thumbnail; while the area scrolls vertically at large text, a vertical drag on the
-/// card goes to the area. On the Mac a mouse drag does not scroll, so a plain drag gesture serves.
+/// row's native pan never starts on a thumbnail; while the area scrolls vertically at large text, a drag that the area
+/// takes as vertical (`OnThisDaySwipe.scrollsVertically`) goes to the area. On the Mac a mouse drag never scrolls the
+/// row or the area, a trackpad scroll does and is not a drag, so a plain drag gesture serves and needs no vertical
+/// exception: `OnThisDaySwipe.action` already leaves a vertical drag alone while the area scrolls.
 struct OnThisDayCardSwipe: ViewModifier {
     /// The card is a thumbnail zone now; a card that only peeks in at an edge is not, and a drag on it scrolls the row.
     let isThumbnailZone: Bool
@@ -11,6 +13,9 @@ struct OnThisDayCardSwipe: ViewModifier {
     let allowsVertical: Bool
     let onChanged: (CGSize) -> Void
     let onEnded: (CGSize) -> Void
+    /// The way of a mouse drag while it lasts; it returns to zero when the drag ends or is cancelled, and so does the
+    /// card's offset.
+    @GestureState private var mouseDrag = CGSize.zero
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -19,28 +24,33 @@ struct OnThisDayCardSwipe: ViewModifier {
                     isThumbnailZone: isThumbnailZone, cardSide: cardSide, allowsVertical: allowsVertical,
                     onChanged: onChanged, onEnded: onEnded))
         #else
-            content.gesture(
-                DragGesture(minimumDistance: OnThisDayMotion.cardDragMinimumDistance)
-                    .onChanged {
-                        if OnThisDaySwipe.startsOnCard($0.startLocation, side: cardSide) { onChanged($0.translation) }
-                    }
-                    .onEnded {
-                        if OnThisDaySwipe.startsOnCard($0.startLocation, side: cardSide) { onEnded($0.translation) }
-                    },
-                isEnabled: isThumbnailZone)
+            content
+                .gesture(
+                    DragGesture(minimumDistance: OnThisDayMotion.cardDragMinimumDistance)
+                        .updating($mouseDrag) { value, drag, _ in
+                            if OnThisDaySwipe.startsOnCard(value.startLocation, side: cardSide) {
+                                drag = value.translation
+                            }
+                        }
+                        .onEnded {
+                            if OnThisDaySwipe.startsOnCard($0.startLocation, side: cardSide) { onEnded($0.translation) }
+                        },
+                    isEnabled: isThumbnailZone
+                )
+                .onChange(of: mouseDrag) { _, drag in onChanged(drag) }
         #endif
     }
 }
 
 #if os(iOS)
-    import SwiftUI
     // The subclass interface of UIKit, which lets the card's pan set its own state; it imports UIKit, too.
     import UIKit.UIGestureRecognizerSubclass
 
     /// The one recognizer of the thumbnail zone on iOS. The scroll views around the card wait for it to fail
     /// (`UIGestureRecognizerDelegate.gestureRecognizer(_:shouldBeRequiredToFailBy:)`), so the year row's native pan
-    /// never starts on a thumbnail. It begins for a horizontal drag (OnThisDaySwipe.isHorizontal), and for a vertical one
-    /// only when `allowsVertical` is true; otherwise it fails, and the vertical drag scrolls the area.
+    /// never starts on a thumbnail. While the area scrolls vertically (`allowsVertical` false) it fails for a drag that
+    /// the area takes as vertical (OnThisDaySwipe.scrollsVertically), so the area scrolls; every other drag stays on
+    /// the card.
     struct OnThisDayCardPan: UIGestureRecognizerRepresentable {
         let isThumbnailZone: Bool
         let cardSide: CGFloat
@@ -94,21 +104,23 @@ struct OnThisDayCardSwipe: ViewModifier {
                 self.converter = converter
             }
 
-            /// Only a touch on the card itself: SwiftUI also hands this recognizer a touch near the card, and the scroll
-            /// views would then wait for it (`shouldBeRequiredToFailBy`) instead of scrolling the years.
+            /// Only a touch on a card of the thumbnail zone: SwiftUI also hands this recognizer a touch near the card,
+            /// and the scroll views would then wait for it (`shouldBeRequiredToFailBy`) instead of scrolling the years.
+            /// A card that only peeks in at an edge receives no touch at all, so the row scrolls at once.
             func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+                guard isThumbnailZone else { return false }
                 let point = converter.convert(globalPoint: touch.location(in: nil))
                 return OnThisDaySwipe.startsOnCard(point, side: cardSide)
             }
 
-            /// Decided when the touch begins: a card that only peeks in fails at once, so the row scrolls.
+            /// Asked once the finger moved far enough for a pan: while the area scrolls vertically, a drag that the
+            /// area takes as vertical is left to it.
             func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
-                guard isThumbnailZone else { return false }
                 guard !allowsVertical, let pan = recognizer as? OnThisDayCardPanRecognizer else { return true }
                 let moved = pan.travelled
-                guard moved == .zero else { return OnThisDaySwipe.isHorizontal(moved) }
+                guard moved == .zero else { return !OnThisDaySwipe.scrollsVertically(moved) }
                 let velocity = pan.velocity(in: pan.view)
-                return OnThisDaySwipe.isHorizontal(CGSize(width: velocity.x, height: velocity.y))
+                return !OnThisDaySwipe.scrollsVertically(CGSize(width: velocity.x, height: velocity.y))
             }
 
             func gestureRecognizer(

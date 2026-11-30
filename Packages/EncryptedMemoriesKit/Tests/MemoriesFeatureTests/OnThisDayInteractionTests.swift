@@ -3,7 +3,7 @@ import Testing
 
 @testable import MemoriesFeature
 
-/// Where a drag starts decides what it does: on a card it changes the photo, on a year's text it scrolls the years.
+/// What a drag on the shown card does; a drag on the year's text belongs to the year row's own scroll view.
 @Suite struct OnThisDaySwipeTests {
     /// On the thumbnail every horizontal drag changes the photo, at any length: to the left the next one, to the right
     /// the previous one; a diagonal drag up to 35 degrees counts as horizontal.
@@ -15,29 +15,37 @@ import Testing
         (CGSize(width: -100, height: 70), .photo(step: 1)),
     ])
     func aHorizontalDragOnTheThumbnailChangesThePhoto(translation: CGSize, expected: OnThisDaySwipe) {
-        #expect(OnThisDaySwipe.action(zone: .thumbnail, translation: translation) == expected)
+        #expect(OnThisDaySwipe.action(translation: translation, areaScrolls: false) == expected)
+        #expect(OnThisDaySwipe.action(translation: translation, areaScrolls: true) == expected)
     }
 
-    /// On the text zone every horizontal drag scrolls the year row, also a diagonal one.
-    @Test(arguments: [
-        CGSize(width: -12, height: 0), CGSize(width: 600, height: 30), CGSize(width: -100, height: 70),
-    ])
-    func aHorizontalDragOnTheTextScrollsTheYears(translation: CGSize) {
-        #expect(OnThisDaySwipe.action(zone: .text, translation: translation) == .scrollYears)
-    }
-
-    /// Steeper than 35 degrees a drag is vertical: on the thumbnail a long one changes the photo (up the next one), a
-    /// short one nothing; on the text nothing.
+    /// Steeper than 35 degrees a drag is vertical: on the card of an area that shows all of its content a long one
+    /// changes the photo (up the next one), a short one nothing.
     @Test func aVerticalDragFollowsTheFlickRule() {
-        let up = OnThisDaySwipe.action(zone: .thumbnail, translation: CGSize(width: 10, height: -50))
-        let down = OnThisDaySwipe.action(zone: .thumbnail, translation: CGSize(width: -10, height: 50))
-        let short = OnThisDaySwipe.action(zone: .thumbnail, translation: CGSize(width: 5, height: 20))
-        let onText = OnThisDaySwipe.action(zone: .text, translation: CGSize(width: 10, height: -80))
+        let up = OnThisDaySwipe.action(translation: CGSize(width: 10, height: -50), areaScrolls: false)
+        let down = OnThisDaySwipe.action(translation: CGSize(width: -10, height: 50), areaScrolls: false)
+        let short = OnThisDaySwipe.action(translation: CGSize(width: 5, height: 20), areaScrolls: false)
         #expect(up == .photo(step: 1))
         #expect(down == .photo(step: -1))
         #expect(short == .none)
-        #expect(onText == .none)
-        #expect(OnThisDaySwipe.action(zone: .thumbnail, translation: .zero) == .none)
+        #expect(OnThisDaySwipe.action(translation: .zero, areaScrolls: false) == .none)
+        #expect(OnThisDaySwipe.action(translation: .zero, areaScrolls: true) == .none)
+    }
+
+    /// While the area is capped and scrolls vertically, the card keeps every drag up to 45 degrees off the horizontal
+    /// and changes the photo by its horizontal direction; only a drag that the area takes as vertical scrolls the area.
+    /// The recognizer asks the same rule (`scrollsVertically`), so the card and the area never both act.
+    /// The heights put the drags just inside 35 degrees, at 40, at exactly 45 and at 60 degrees.
+    @Test(arguments: [(35.0, 69.9, true), (40.0, 83.9, true), (45.0, 100.0, true), (60.0, 173.2, false)])
+    func inTheCappedAreaTheCardKeepsEveryDragThatTheAreaDoesNotTake(
+        degrees: Double, height: Double, staysOnCard: Bool
+    ) {
+        let drag = CGSize(width: -100, height: height)
+        #expect(OnThisDaySwipe.scrollsVertically(drag) == !staysOnCard)
+        #expect(OnThisDaySwipe.action(translation: drag, areaScrolls: true) == (staysOnCard ? .photo(step: 1) : .none))
+        // Where the area shows all of its content, the 35-degree rule stays: steeper drags follow the flick rule.
+        let unCapped = OnThisDaySwipe.action(translation: drag, areaScrolls: false)
+        #expect(unCapped == (degrees <= 35 ? .photo(step: 1) : .photo(step: -1)))
     }
 
     /// A card is a thumbnail zone only while at least 60 % of its width shows; the strip of a stack that peeks in at
@@ -75,6 +83,38 @@ import Testing
         #expect(OnThisDaySwipe.zone(cardVisibleShare: strip) == .text)
     }
 
+    /// One measure decides the card's zone and its video: the part of the card inside the row beside what covers it,
+    /// and inside the area while it scrolls vertically. Half under a sidebar the card is a strip and its video stops;
+    /// half out of the capped area at the top it keeps its zone, and its video stops below half of its area.
+    @Test func oneMeasureDecidesTheZoneAndTheVideo() {
+        let card = CGRect(x: 0, y: 0, width: 148, height: 148)
+        let none = OnThisDayRowInsets()
+        let row = CGRect(x: -20, y: -50, width: 402, height: 400)
+        let seen = OnThisDayCardVisibility(card: card, row: row, area: nil, insets: none)
+        #expect(seen.zone == .thumbnail)
+        #expect(seen.keepsVideo)
+
+        let sidebar = OnThisDayRowInsets(leading: 100, trailing: 0)
+        let underSidebar = OnThisDayCardVisibility(card: card, row: row, area: nil, insets: sidebar)
+        #expect(underSidebar.zone == .text)
+        #expect(!underSidebar.keepsVideo)
+
+        let mostlyAbove = OnThisDayCardVisibility(
+            card: card, row: row, area: CGRect(x: -20, y: 100, width: 402, height: 300), insets: none)
+        #expect(mostlyAbove.zone == .thumbnail)
+        #expect(!mostlyAbove.keepsVideo)
+
+        let halfShown = OnThisDayCardVisibility(
+            card: card, row: CGRect(x: 74, y: -50, width: 402, height: 400), area: nil, insets: none)
+        #expect(halfShown.zone == .text)
+        #expect(halfShown.keepsVideo)
+
+        let gone = OnThisDayCardVisibility(
+            card: card, row: CGRect(x: 400, y: 0, width: 402, height: 400), area: nil, insets: none)
+        #expect(gone.zone == .text)
+        #expect(!gone.keepsVideo)
+    }
+
     /// The tolerance sits at 35 degrees off the horizontal.
     @Test func theToleranceIs35Degrees() {
         let inside = CGSize(width: 100, height: 100 * tan(34 * Double.pi / 180))
@@ -98,6 +138,7 @@ import Testing
         #expect(OnThisDayHaptic.forYearsScroll(from: "a", to: "b") == .yearsScrolledToStack)
         #expect(OnThisDayHaptic.forYearsScroll(from: "a", to: "a") == nil)
         #expect(OnThisDayHaptic.forYearsScroll(from: "a", to: nil) == nil)
-        #expect(OnThisDayHaptic.forYearsScroll(from: nil, to: "b") == .yearsScrolledToStack)
+        // Without a known start, for example a scroll that did not start with a person's touch, nothing plays.
+        #expect(OnThisDayHaptic.forYearsScroll(from: nil, to: "b") == nil)
     }
 }

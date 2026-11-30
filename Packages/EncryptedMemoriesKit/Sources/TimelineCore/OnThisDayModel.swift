@@ -131,6 +131,15 @@ public struct OnThisDayLibraryCover: Equatable, Sendable {
     public var isCovered: Bool {
         viewerShows || presentationShows || menuShows || protectedCoverShows || sceneIsInactive || libraryIsHidden
     }
+
+    /// This cover with what the area itself knows: the app lock or the privacy cover, and the context menu of one of
+    /// its cards. The host cannot see the card's own menu, so the area adds it on every platform.
+    public func adding(protectedCoverShows: Bool, cardMenuShows: Bool) -> OnThisDayLibraryCover {
+        var cover = self
+        cover.protectedCoverShows = cover.protectedCoverShows || protectedCoverShows
+        cover.menuShows = cover.menuShows || cardMenuShows
+        return cover
+    }
 }
 
 /// The account that On This Day belongs to, and how to reach its sealed seen record.

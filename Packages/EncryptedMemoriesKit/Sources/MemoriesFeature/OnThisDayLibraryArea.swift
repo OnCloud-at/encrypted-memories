@@ -6,11 +6,11 @@ import SwiftUI
 import TimelineCore
 
 /// The On This Day area as the library hosts place it: below the top bar, across the library's whole width, with its
-/// year row starting beside a sidebar (`OnThisDayAreaFrame`), on the library's surface, at most `OnThisDayMotion.areaMaxHeightFraction` of
-/// the library's height, with its own vertical scrolling when its content is taller. Place it as a top-aligned overlay
-/// over the library grid, with no insets of its own: it reads the bars and the sidebar from the library's safe area.
-/// It keeps its height in `placement`, so the grid moves its rows down by it, and "Show in Library" asks the grid
-/// behind `gridProxy` for the photo. Without library data it takes no space at all.
+/// year row starting beside a sidebar (`OnThisDayAreaFrame`), on the library's surface, at most
+/// `OnThisDayMotion.areaMaxHeightFraction` of the library's height, with its own vertical scrolling when its content is
+/// taller. Place it as a top-aligned overlay over the library grid, with no insets of its own: it reads the bars and
+/// the sidebar from the library's safe area. It keeps its height in `placement`, so the grid moves its rows down by it,
+/// and "Show in Library" asks the grid behind `gridProxy` for the photo. Without library data it takes no space at all.
 public struct OnThisDayLibraryArea: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The app lock or the privacy cover hides the library.
@@ -28,6 +28,8 @@ public struct OnThisDayLibraryArea: View {
     @State private var contentHeight: CGFloat = 0
     /// Where the area sits in the library that the overlay covers; nil until the library is measured.
     @State private var frame: OnThisDayAreaFrame?
+    /// The context menu of one of the area's cards shows.
+    @State private var cardMenuShows = false
 
     /// - Parameters:
     ///   - isShown: whether the host shows the area now (`OnThisDayHostState.allowsArea` and the model is open).
@@ -95,8 +97,7 @@ public struct OnThisDayLibraryArea: View {
     }
 
     private var coverInput: CoverInput {
-        var cover = cover
-        cover.protectedCoverShows = cover.protectedCoverShows || isProtectedCoverShown
+        let cover = cover.adding(protectedCoverShows: isProtectedCoverShown, cardMenuShows: cardMenuShows)
         return CoverInput(model: model, covered: cover.isCovered)
     }
 
@@ -129,7 +130,8 @@ public struct OnThisDayLibraryArea: View {
             gridHoldsItem: { [gridProxy] in gridProxy.containsItem?($0) ?? false },
             onOpen: onOpen,
             onReveal: { [placement, gridProxy] in placement.reveal($0, in: gridProxy) },
-            onHaptic: onHaptic)
+            onHaptic: onHaptic,
+            onCardMenu: { cardMenuShows = $0 })
     }
 }
 

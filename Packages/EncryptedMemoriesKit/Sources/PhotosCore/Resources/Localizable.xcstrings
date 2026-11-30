@@ -7714,7 +7714,7 @@
       }
     },
     "onthisday.show_in_library": {
-      "comment": "Button and VoiceOver action under an On This Day stack. It shows the current photo in the library.",
+      "comment": "Shows the current photo of an On This Day stack in the library: an item of the card's context menu, a VoiceOver action of the card, and the name of the year title's action.",
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Show in Library" } },

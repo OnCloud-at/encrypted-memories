@@ -23,7 +23,7 @@ extension XCTestCase {
     }
 
     /// Whether `condition` holds within `timeout` seconds; it is checked every 0.2 seconds.
-    func waitUntil(timeout: TimeInterval = 15, _ condition: @escaping () -> Bool) -> Bool {
+    func waitUntil(timeout: TimeInterval = 10, _ condition: @escaping () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }

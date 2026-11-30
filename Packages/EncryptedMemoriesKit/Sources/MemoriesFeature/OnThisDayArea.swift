@@ -8,8 +8,8 @@ import TimelineCore
 /// The expandable On This Day area above the library, shared by iPhone, iPad, iPhone Duo and Mac.
 ///
 /// Years scroll horizontally, and the next year stays partly visible so neighbouring years compare at a glance. A drag
-/// that starts on a card changes its photos, a drag that starts on a year's text scrolls the years (OnThisDaySwipe); the
-/// pager, the arrow keys and the VoiceOver adjustable action change the photos, too. No gesture is shared with the
+/// that starts on a card changes its photos, a drag that starts on a year's text scrolls the years (OnThisDaySwipe);
+/// the pager, the arrow keys and the VoiceOver adjustable action change the photos, too. No gesture is shared with the
 /// library below.
 public struct OnThisDayArea: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -22,6 +22,7 @@ public struct OnThisDayArea: View {
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let onReveal: (PhotoUID) -> Void
     private let onHaptic: (OnThisDayHaptic) -> Void
+    private let onCardMenu: (Bool) -> Void
     @State private var noticeTimer: Task<Void, Never>?
     /// The stack that the year row shows at its leading edge.
     @State private var rowPosition = ScrollPosition(idType: String.self)
@@ -38,6 +39,7 @@ public struct OnThisDayArea: View {
     ///     already stopped.
     ///   - onReveal: shows the item in the library. The area has already closed.
     ///   - onHaptic: plays the feedback for a change that a person made; a host without haptics ignores it.
+    ///   - onCardMenu: whether the context menu of one of the cards shows; it covers the library like any menu.
     init(
         model: OnThisDayModel,
         thumbnails: ThumbnailFeedCore,
@@ -45,7 +47,8 @@ public struct OnThisDayArea: View {
         gridHoldsItem: @escaping (PhotoUID) -> Bool,
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
         onReveal: @escaping (PhotoUID) -> Void,
-        onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in }
+        onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in },
+        onCardMenu: @escaping (Bool) -> Void = { _ in }
     ) {
         self.model = model
         self.thumbnails = thumbnails
@@ -54,6 +57,7 @@ public struct OnThisDayArea: View {
         self.onOpen = onOpen
         self.onReveal = onReveal
         self.onHaptic = onHaptic
+        self.onCardMenu = onCardMenu
     }
 
     public var body: some View {
@@ -117,7 +121,7 @@ public struct OnThisDayArea: View {
                     ForEach(stacks) { stack in
                         OnThisDayStackView(
                             stack: stack, model: model, thumbnails: thumbnails, player: player,
-                            onOpen: openViewer, onReveal: reveal, onHaptic: onHaptic
+                            onOpen: openViewer, onReveal: reveal, onHaptic: onHaptic, onCardMenu: onCardMenu
                         )
                         .environment(\.onThisDayStackWidthLimit, row.stackWidthLimit)
                         .frame(width: row.stackFrameWidth, alignment: row.stackAlignment)
@@ -129,12 +133,12 @@ public struct OnThisDayArea: View {
             .scrollPosition($rowPosition)
             // A person's own scroll that comes to rest on another year gives its feedback.
             .onScrollPhaseChange { old, new in
-                if new == .interacting { scrollStartStack = rowPosition.viewID(type: String.self) }
-                guard new == .idle, old != .idle,
-                    let haptic = OnThisDayHaptic.forYearsScroll(
-                        from: scrollStartStack, to: rowPosition.viewID(type: String.self))
-                else { return }
-                onHaptic(haptic)
+                // The row starts at its first stack until a scroll moves it.
+                let resting = rowPosition.viewID(type: String.self) ?? stacks.first?.id
+                if new == .interacting, scrollStartStack == nil { scrollStartStack = resting }
+                guard new == .idle, old != .idle else { return }
+                defer { scrollStartStack = nil }
+                if let haptic = OnThisDayHaptic.forYearsScroll(from: scrollStartStack, to: resting) { onHaptic(haptic) }
             }
             .contentMargins(.leading, row.margin, for: .scrollContent)
             .contentMargins(.trailing, row.trailingMargin, for: .scrollContent)
@@ -176,12 +180,13 @@ struct OnThisDayStackView: View {
     let onOpen: (PhotoUID, String) -> Void
     let onReveal: (PhotoUID) -> Void
     let onHaptic: (OnThisDayHaptic) -> Void
+    let onCardMenu: (Bool) -> Void
     @Environment(\.onThisDayRowInsets) private var rowInsets
     @Environment(\.onThisDayCardLimit) private var cardLimit
     /// How far the shown card follows the finger while a horizontal drag on it lasts.
     @State private var dragOffset: CGFloat = 0
-    /// The share of the shown card's width that the year row shows; it decides the card's zone (OnThisDaySwipe).
-    @State private var cardVisibleShare: Double = 1
+    /// The card's zone from the share of it that the year row shows (OnThisDayCardVisibility).
+    @State private var cardZone = OnThisDaySwipe.Zone.thumbnail
     @Environment(\.onThisDayAreaScrolls) private var areaScrolls
     @Environment(\.onThisDayStackWidthLimit) private var stackWidthLimit
     @ScaledMetric(relativeTo: .body) private var scaledSide = OnThisDayMotion.cardSide
@@ -206,9 +211,12 @@ struct OnThisDayStackView: View {
             pager
         }
         .frame(width: stackWidth)
+        // A drag that a new card ends, for example when the library changes, leaves no offset behind.
+        .onChange(of: current.uid) { dragOffset = 0 }
         .focusable()
-        // The arrow keys change the photo of the focused stack, but no focus ring frames the stack, its card, its
-        // title or its pager: the card itself shows the change. VoiceOver keeps its own cursor.
+        // The arrow keys change the photo of the focused stack, and no focus ring frames the stack: the card itself
+        // shows the change. Its title and pager buttons keep their own ring for keyboard navigation. VoiceOver keeps
+        // its own cursor.
         .focusEffectDisabled()
         .onKeyPress(.downArrow) {
             change(by: 1)
@@ -258,10 +266,6 @@ struct OnThisDayStackView: View {
                     .padding(8)
             }
         }
-        // A card that scrolls out of the year row, or out of the area that scrolls at large text, stops its video.
-        .onScrollVisibilityChange(threshold: OnThisDayMotion.playbackVisibleFraction) { isVisible in
-            model.cardVisibilityChanged(in: stack.id, isVisible: isVisible)
-        }
     }
 
     @ViewBuilder private func card(isPlaying: Bool) -> some View {
@@ -274,13 +278,15 @@ struct OnThisDayStackView: View {
                 OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
             }
         }
-        // Measured in the year row, scroll offset included, while the row scrolls.
-        .onGeometryChange(for: Double.self) { proxy in
-            let card = CGRect(origin: .zero, size: proxy.size)
-            let row = proxy.bounds(of: .scrollView(axis: .horizontal)).map(rowInsets.uncovered) ?? card
-            return OnThisDaySwipe.visibleShare(of: card, in: row)
-        } action: {
-            cardVisibleShare = $0
+        // Measured in the year row and in the area, scroll offsets included, while they scroll. A card that leaves the
+        // view, or slides under a sidebar, becomes a strip of the text zone and stops its video.
+        .onGeometryChange(for: OnThisDayCardVisibility.self) { proxy in
+            OnThisDayCardVisibility(
+                card: CGRect(origin: .zero, size: proxy.size), row: proxy.bounds(of: .scrollView(axis: .horizontal)),
+                area: proxy.bounds(of: .scrollView(axis: .vertical)), insets: rowInsets)
+        } action: { visibility in
+            cardZone = visibility.zone
+            model.cardVisibilityChanged(in: stack.id, isVisible: visibility.keepsVideo)
         }
         // The thumbnail zone, a little larger than the card, belongs to one recognizer of its own (OnThisDaySwipe).
         .padding(OnThisDayMotion.cardTouchSlop)
@@ -289,11 +295,17 @@ struct OnThisDayStackView: View {
         .onTapGesture { onOpen(current.uid, stack.id) }
         .modifier(
             OnThisDayCardSwipe(
-                isThumbnailZone: OnThisDaySwipe.zone(cardVisibleShare: cardVisibleShare) == .thumbnail,
-                cardSide: side, allowsVertical: !areaScrolls, onChanged: follow, onEnded: finishSwipe)
+                isThumbnailZone: cardZone == .thumbnail, cardSide: side, allowsVertical: !areaScrolls,
+                onChanged: follow, onEnded: finishSwipe)
         )
         .contextMenu {
             Button(OnThisDayText.showInLibrary, systemImage: "photo.on.rectangle") { onReveal(current.uid) }
+        } preview: {
+            // The preview shows while the menu shows, on iPhone and iPad; the Mac reports its menus itself.
+            OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
+                .clipShape(OnThisDayMotion.cardShape)
+                .onAppear { onCardMenu(true) }
+                .onDisappear { onCardMenu(false) }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
@@ -323,18 +335,20 @@ struct OnThisDayStackView: View {
         }
         .buttonStyle(.glass)
         .controlSize(.small)
+        .focusEffectDisabled(false)
         .accessibilityLabel(OnThisDayText.control(isPlaying ? OnThisDayText.pause : OnThisDayText.play, of: stack))
         .accessibilityIdentifier("onThisDay.\(isPlaying ? "pause" : "play").\(stack.yearsAgo)")
     }
 
     private func follow(_ translation: CGSize) {
         dragOffset =
-            OnThisDaySwipe.isHorizontal(translation) ? translation.width * OnThisDayMotion.cardDragFollowShare : 0
+            OnThisDaySwipe.movesSideways(translation, areaScrolls: areaScrolls)
+            ? translation.width * OnThisDayMotion.cardDragFollowShare : 0
     }
 
     private func finishSwipe(_ translation: CGSize) {
         withAnimation(reduceMotion ? nil : OnThisDayMotion.cardChangeAnimation) { dragOffset = 0 }
-        if case .photo(let step) = OnThisDaySwipe.action(zone: .thumbnail, translation: translation) {
+        if case .photo(let step) = OnThisDaySwipe.action(translation: translation, areaScrolls: areaScrolls) {
             change(by: step)
         }
     }
@@ -355,6 +369,7 @@ struct OnThisDayStackView: View {
             .font(.headline)
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled(false)
         .accessibilityLabel(OnThisDayText.control(OnThisDayText.showInLibrary, of: stack))
         .accessibilityIdentifier("onThisDay.reveal.\(stack.yearsAgo)")
         #if os(macOS)
@@ -390,6 +405,7 @@ struct OnThisDayStackView: View {
             .accessibilityIdentifier("onThisDay.next.\(stack.yearsAgo)")
         }
         .buttonStyle(.borderless)
+        .focusEffectDisabled(false)
         .opacity(stack.items.count > 1 ? 1 : 0)
         .accessibilityHidden(stack.items.count <= 1)
     }
@@ -510,8 +526,8 @@ struct OnThisDayRowLayout: Equatable {
     init(regions: ReservedRegionLayout, insets: OnThisDayRowInsets = OnThisDayRowInsets()) {
         self.insets = insets
         if let fold = regions.verticalFold {
-            let leading = fold.minX - regions.bounds.minX - insets.leading
-            let trailing = regions.bounds.maxX - insets.trailing - fold.maxX
+            let leading = max(0, fold.minX - regions.bounds.minX - insets.leading)
+            let trailing = max(0, regions.bounds.maxX - insets.trailing - fold.maxX)
             stackFrameWidth = leading
             stackWidthLimit = min(leading, trailing)
             stackAlignment = trailing < leading ? .leading : .center
