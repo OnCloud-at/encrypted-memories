@@ -121,7 +121,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         select.tap()
         XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10), "selection mode did not start")
 
-        try openLink("encryptedmemories://onthisday")
+        try app.openThroughTheSystem("encryptedmemories://onthisday")
 
         XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not show the area")
         XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 10), "selection mode did not end")
@@ -163,20 +163,12 @@ final class MobileOnThisDayUITests: XCTestCase {
     }
 
     func testTheOnThisDayLinkOpensTheArea() throws {
-        try openLink("encryptedmemories://onthisday")
+        try app.openThroughTheSystem("encryptedmemories://onthisday")
 
         XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not open On This Day")
     }
 
     // MARK: Helpers
-
-    private func openLink(_ link: String) throws {
-        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: link)))
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let confirm = springboard.buttons["Open"]
-        if confirm.waitForExistence(timeout: 2) { confirm.tap() }
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-    }
 
     /// The grid's VoiceOver label of a fixture memory, written with the same formatter as the grid.
     private func gridLabel(forYearsAgo years: Int, hour: Int) -> String {
@@ -349,5 +341,47 @@ final class MobileOnThisDaySwipeUITests: XCTestCase {
         return cards.filter { $0.frame.midX > window.minX && $0.frame.midX < window.maxX }
             .min { $0.frame.minX < $1.frame.minX }
             .flatMap { Int($0.label.prefix { $0.isNumber }) }
+    }
+}
+
+/// What the On This Day area says when it has nothing to show, on the offline fixture library: its photos were all
+/// taken on the 12th of January to June 2026.
+final class MobileOnThisDayEmptyUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func tearDown() { app?.terminate() }
+
+    private func launch(today: String) {
+        continueAfterFailure = false
+        app = UITestApplication.make()
+        app.launchArguments += [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesFixtureToday", today,
+            "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+        ]
+        app.launch()
+    }
+
+    private func openArea() {
+        let button = app.onThisDayButton
+        XCTAssertTrue(button.waitForExistence(timeout: 60), "the library has no On This Day button")
+        XCTAssertTrue(waitUntil { button.isEnabled }, "the On This Day button stays disabled")
+        button.tap()
+    }
+
+    /// A day without memories names the next day that has some: the 12th of January in the next year.
+    func testADayWithoutMemoriesNamesTheNextDayWithMemories() {
+        launch(today: "2026-11-28")
+        openArea()
+        XCTAssertTrue(app.staticTexts["No memories on this day"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Next memories on January 12"].waitForExistence(timeout: 10))
+    }
+
+    /// Before every photo of the library there is no photo from an earlier year: one sentence says when memories come.
+    func testALibraryWithoutEarlierPhotosSaysWhenMemoriesAppear() {
+        launch(today: "2025-11-28")
+        openArea()
+        let sentence = app.staticTexts["Memories appear here once your library has photos from an earlier year."]
+        XCTAssertTrue(sentence.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["No memories on this day"].exists)
     }
 }

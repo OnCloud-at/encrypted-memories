@@ -16,13 +16,13 @@ final class MobileAppRouteUITests: XCTestCase {
     override func tearDown() { app.terminate() }
 
     func testACollectionLinkOpensTheCollection() throws {
-        try open("encryptedmemories://collection/favorites")
+        try app.openThroughTheSystem("encryptedmemories://collection/favorites")
         XCTAssertTrue(app.navigationBars["Favorites"].waitForExistence(timeout: 20), "Favorites did not open")
     }
 
     func testALibraryLinkReturnsToTheLibrary() throws {
         openCollectionsTab()
-        try open("encryptedmemories://library")
+        try app.openThroughTheSystem("encryptedmemories://library")
         XCTAssertEqual(
             app.navigationBars["Collections"].waitUntilGone(timeout: 20), .completed, "the library did not open")
         XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 10))
@@ -33,7 +33,7 @@ final class MobileAppRouteUITests: XCTestCase {
         app.openRecentlyDeleted()
         XCTAssertTrue(app.navigationBars["Recently Deleted"].waitForExistence(timeout: 10))
 
-        try open("encryptedmemories://collection/videos")
+        try app.openThroughTheSystem("encryptedmemories://collection/videos")
         XCTAssertTrue(app.navigationBars["Videos"].waitForExistence(timeout: 20), "Videos did not open")
     }
 
@@ -43,7 +43,7 @@ final class MobileAppRouteUITests: XCTestCase {
             "encryptedmemories://settings", "encryptedmemories://album/x", "encryptedmemories://collection/Favorites",
             "encryptedmemories://collection/favorites?x=1", "encryptedmemories:library",
         ] {
-            try open(link)
+            try app.openThroughTheSystem(link)
             XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 5), link)
             XCTAssertFalse(app.navigationBars["Favorites"].exists, link)
             XCTAssertEqual(app.alerts.count, 0, link)
@@ -57,7 +57,7 @@ final class MobileAppRouteUITests: XCTestCase {
         let done = app.buttons["Done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 10))
 
-        try open("encryptedmemories://collection/favorites")
+        try app.openThroughTheSystem("encryptedmemories://collection/favorites")
         XCTAssertTrue(done.waitForExistence(timeout: 5), "the link must not close Settings")
         XCTAssertFalse(app.navigationBars["Favorites"].exists, "the link opened behind Settings")
 
@@ -71,22 +71,12 @@ final class MobileAppRouteUITests: XCTestCase {
         let close = app.buttons["Close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer did not open")
 
-        try open("encryptedmemories://collection/favorites")
+        try app.openThroughTheSystem("encryptedmemories://collection/favorites")
         XCTAssertTrue(close.waitForExistence(timeout: 5), "the link must not close the viewer")
         XCTAssertFalse(app.navigationBars["Favorites"].exists, "the link opened behind the viewer")
 
         close.tap()
         XCTAssertTrue(app.navigationBars["Favorites"].waitForExistence(timeout: 20), "Favorites did not open after")
-    }
-
-    /// Opens `link` through the system, like another app does, so the running app receives it. (`app.open(_:)`
-    /// launches the app anew and would lose its state.) The system may ask once whether to open the app.
-    private func open(_ link: String) throws {
-        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: link)))
-        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let confirm = springboard.buttons["Open"]
-        if confirm.waitForExistence(timeout: 2) { confirm.tap() }
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
     }
 
     private func openCollectionsTab() {

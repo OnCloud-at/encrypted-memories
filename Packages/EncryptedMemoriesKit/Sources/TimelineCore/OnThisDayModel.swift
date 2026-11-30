@@ -100,6 +100,19 @@ public struct OnThisDayHostState: Equatable, Sendable {
     }
 }
 
+/// When the next memories come, for a day without memories in a complete library.
+public enum OnThisDayNextMemory: Equatable, Sendable {
+    /// The search for the next day runs.
+    case searching
+    /// The start of the next day with memories, in the calendar of the shown day.
+    case day(Date)
+    /// The library has a photo from on or before the shown day, but no day of `OnThisDayQuery.nextMemorySearchDays`
+    /// has memories, for example after a leap month of a lunisolar calendar.
+    case beyondSearch
+    /// The library has no photo from on or before the shown day (`OnThisDayQuery.hasPhotos(through:in:calendar:)`).
+    case noEarlierPhotos
+}
+
 /// What covers the library for On This Day, on every platform. While anything covers it, a card video stops and
 /// cannot start. The hosts only report what they see; this type decides.
 public struct OnThisDayLibraryCover: Equatable, Sendable {
@@ -183,6 +196,18 @@ public final class OnThisDayModel {
     /// True while something else covers the library: the viewer, a sheet, Settings or the app lock. Inline playback
     /// stops then and cannot start.
     public private(set) var isLibraryCovered = false
+    /// When the next memories come; nil unless the library is complete and the shown day has no memories.
+    public private(set) var nextMemory: OnThisDayNextMemory?
+    /// The search for `nextMemory`; a newer library or day replaces it. Tests await it.
+    @ObservationIgnored private(set) var nextMemorySearch: Task<Void, Never>?
+    /// Finds the next day with memories off the main actor; tests replace it to hold a search.
+    @ObservationIgnored var findNextMemoryDay: @Sendable (TimelineSnapshot, Date, Calendar) -> Date? = {
+        OnThisDayQuery.nextMemoryDay(after: $1, in: $0, calendar: $2)
+    }
+    /// Counts the searches; only the newest one may answer.
+    @ObservationIgnored private var nextMemoryGeneration = 0
+    /// The shown day of the current answer. Until a new search answers for the same day, its answer stays.
+    @ObservationIgnored private var nextMemoryDayID: String?
     /// The stacks whose shown card shows too little to play its video (`cardVisibilityChanged`). The Play button of
     /// such a card is off.
     private var stacksOutOfView: Set<String> = []
@@ -223,6 +248,7 @@ public final class OnThisDayModel {
     }
 
     isolated deinit {
+        nextMemorySearch?.cancel()
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
     }
 
@@ -326,6 +352,9 @@ public final class OnThisDayModel {
         seen.reset()
         shownUIDs = [:]
         stacksOutOfView = []
+        endNextMemorySearch()
+        nextMemory = nil
+        nextMemoryDayID = nil
         playingUID = nil
         isExpanded = false
         hasUnseenMemories = false
@@ -459,6 +488,9 @@ public final class OnThisDayModel {
 
     private func recompute() {
         guard let library, library.isAvailable else {
+            endNextMemorySearch()
+            nextMemory = nil
+            nextMemoryDayID = nil
             content = .unavailable
             playingUID = nil
             hasUnseenMemories = false
@@ -477,12 +509,52 @@ public final class OnThisDayModel {
         // Each sync step of the library recomputes. An equal value notifies no observer (the Observable macro compares
         // Equatable values), so an unchanged result leaves the control and the area alone.
         content = library.authority == .authoritative ? .ready(stacks) : .loading(stacks)
+        searchNextMemory(in: library.snapshot, after: reference, calendar: calendar)
         keepShownCards(in: stacks)
         if let playingUID, !stacks.contains(where: { shownUID(in: $0) == playingUID }) {
             self.playingUID = nil
         }
         if isExpanded, isPresented { markShownAsSeen() }
         refreshUnseenMarker()
+    }
+
+    /// Decides the next memories when the complete library has none on the shown day; any other state ends the search.
+    /// Without a photo on or before the shown day the answer comes at once with the empty day. Otherwise the search
+    /// runs off the main actor, and an answer that a newer library or day replaced never shows.
+    private func searchNextMemory(in snapshot: TimelineSnapshot, after reference: Date, calendar: Calendar) {
+        endNextMemorySearch()
+        guard content.isConfirmedEmpty else {
+            if nextMemory != nil { nextMemory = nil }
+            nextMemoryDayID = nil
+            return
+        }
+        let sameDay = nextMemoryDayID == dayID
+        nextMemoryDayID = dayID
+        guard OnThisDayQuery.hasPhotos(through: reference, in: snapshot, calendar: calendar) else {
+            if nextMemory != .noEarlierPhotos { nextMemory = .noEarlierPhotos }
+            return
+        }
+        // A newer library of the same day keeps the current answer until its own search answers, so the text does not
+        // flicker; another day, or a library that had no earlier photo, starts over.
+        if !sameDay || nextMemory == nil || nextMemory == .noEarlierPhotos { nextMemory = .searching }
+        let generation = nextMemoryGeneration
+        let find = findNextMemoryDay
+        nextMemorySearch = Task.detached(priority: .utility) { [weak self] in
+            let day = find(snapshot, reference, calendar)
+            // The generation decides: a replaced or cancelled search never answers.
+            await self?.showNextMemory(day.map(OnThisDayNextMemory.day) ?? .beyondSearch, generation: generation)
+        }
+    }
+
+    private func showNextMemory(_ next: OnThisDayNextMemory, generation: Int) {
+        guard generation == nextMemoryGeneration, nextMemory != next else { return }
+        nextMemory = next
+    }
+
+    private func endNextMemorySearch() {
+        nextMemorySearch?.cancel()
+        nextMemorySearch = nil
+        nextMemoryGeneration &+= 1
     }
 
     /// Keeps each stack's shown photo. A deleted photo hands over to the photo that now sits at its old position.

@@ -7705,6 +7705,30 @@
         "de": { "stringUnit": { "state": "translated", "value": "Keine Erinnerungen an diesem Tag" } }
       }
     },
+    "onthisday.next_memories %@": {
+      "comment": "Second line under \"No memories on this day\" in the On This Day area: the next day that has memories. %@ is the month and day without the year, for example \"December 3\" / \"3. Dezember\".",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Next memories on %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nächste Erinnerungen am %@" } }
+      }
+    },
+    "onthisday.no_earlier_photos": {
+      "comment": "The On This Day area of a complete library that has no photo from an earlier year.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Memories appear here once your library has photos from an earlier year." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Erinnerungen erscheinen hier, sobald deine Mediathek Fotos aus einem früheren Jahr enthält." } }
+      }
+    },
+    "onthisday.loading_memories": {
+      "comment": "Shown in the On This Day area while the library still loads and no memory of today has turned up yet. The memories come from the library itself as it arrives.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Putting your memories together while the library loads …" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Deine Erinnerungen werden zusammengestellt, während die Mediathek lädt …" } }
+      }
+    },
     "onthisday.play": {
       "comment": "Button on a video card in the On This Day area, and its VoiceOver action. It plays the video inside the card.",
       "extractionState": "manual",

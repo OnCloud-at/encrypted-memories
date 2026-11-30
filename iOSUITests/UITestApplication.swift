@@ -18,6 +18,16 @@ enum UITestApplication {
 }
 
 extension XCUIApplication {
+    /// Opens `link` through the system, like another app does, so this running app receives it. (`open(_:)` launches
+    /// the app anew and would lose its state.) The system may ask once whether to open the app.
+    func openThroughTheSystem(_ link: String) throws {
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: link)))
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let confirm = springboard.buttons["Open"]
+        if confirm.waitForExistence(timeout: 2) { confirm.tap() }
+        XCTAssertTrue(wait(for: .runningForeground, timeout: 10))
+    }
+
     /// Turns the device and waits up to `timeout` seconds until the window has the shape of `orientation`: wider than
     /// tall for a landscape orientation, otherwise taller. The window decides, not the device: a display that keeps
     /// its portrait window has no landscape layout. Returns whether the window turned.

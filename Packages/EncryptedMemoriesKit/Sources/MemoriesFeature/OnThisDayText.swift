@@ -11,7 +11,8 @@ enum OnThisDayText {
     static var showInLibrary: String { L10n.string("onthisday.show_in_library") }
     static var play: String { L10n.string("onthisday.play") }
     static var pause: String { L10n.string("viewer.video_pause_a11y") }
-    static var loading: String { L10n.string("loading.content") }
+    static var loadingMemories: String { L10n.string("onthisday.loading_memories") }
+    static var noEarlierPhotos: String { L10n.string("onthisday.no_earlier_photos") }
     static var previous: String { L10n.string("a11y.previous_photo") }
     static var next: String { L10n.string("a11y.next_photo") }
 
@@ -37,6 +38,15 @@ enum OnThisDayText {
     /// are told apart.
     static func control(_ control: String, of stack: OnThisDayStack) -> String {
         L10n.string("onthisday.control_of_year \(control) \(yearsAgo(stack.yearsAgo))")
+    }
+
+    /// When the next memories come: the day without its year, in the calendar and time zone of the shown memories,
+    /// for example "Next memories on December 3".
+    static func nextMemories(on day: Date, calendar: Calendar) -> String {
+        var style = Date.FormatStyle.dateTime.month(.wide).day()
+        style.calendar = calendar
+        style.timeZone = calendar.timeZone
+        return L10n.string("onthisday.next_memories \(day.formatted(style))")
     }
 
     static func position(_ position: OnThisDayPosition) -> String {

@@ -243,6 +243,145 @@ import Testing
         #expect(world.model.playingUID == first.uid)
     }
 
+    /// A complete library without memories today names the next day that has some; it keeps no answer while the
+    /// library still loads or while today has memories, and says when the library has no photo from an earlier year.
+    @Test func aDayWithoutMemoriesNamesTheNextDayWithMemories() async throws {
+        let world = World()
+        let december = PhotoItem(
+            uid: world.uid("d"), captureTime: world.date(2025, 12, 3), mediaType: "image/jpeg")
+
+        world.model.update(library: world.library([december], authority: .hydrating))
+        #expect(world.model.nextMemory == nil)
+
+        world.model.update(library: world.library([december], authority: .authoritative))
+        #expect(world.model.content.isConfirmedEmpty)
+        await world.model.nextMemorySearch?.value
+        #expect(world.model.nextMemory == .day(world.calendar.startOfDay(for: world.date(2026, 12, 3))))
+
+        world.model.update(library: world.library([december, world.item("today", 2025)], authority: .authoritative))
+        #expect(world.model.nextMemory == nil)
+
+        world.model.update(library: world.library([], authority: .authoritative))
+        #expect(world.model.nextMemory == .noEarlierPhotos)
+    }
+
+    /// A library whose photos all lie after the shown day says at once that the memories need an earlier photo: no
+    /// search runs, also when the same library arrives again.
+    @Test func onlyLaterPhotosMeanNoEarlierPhotos() {
+        let world = World()
+        let later = (1...6).map { month in
+            PhotoItem(uid: world.uid("m\(month)"), captureTime: world.date(2027, month, 12), mediaType: "image/jpeg")
+        }
+        for _ in 0..<5 {
+            world.model.update(library: world.library(later, authority: .authoritative))
+            #expect(world.model.nextMemory == .noEarlierPhotos)
+            #expect(world.model.nextMemorySearch == nil)
+        }
+    }
+
+    /// The empty day never swaps its text while a search runs: without an earlier photo the sentence shows with the
+    /// empty day, with one the day says "No memories on this day" until the next day arrives, and a newer library of
+    /// the same day keeps that answer until its own search answers. Another day starts over.
+    @Test func theEmptyDayKeepsItsTextWhileTheSearchRuns() async throws {
+        let world = World()
+        let gate = SearchGate()
+        world.model.findNextMemoryDay = { snapshot, reference, calendar in
+            gate.hold()
+            return OnThisDayQuery.nextMemoryDay(after: reference, in: snapshot, calendar: calendar)
+        }
+        let december = PhotoItem(uid: world.uid("d"), captureTime: world.date(2025, 12, 3), mediaType: "image/jpeg")
+        let first = PhotoItem(uid: world.uid("f"), captureTime: world.date(2025, 12, 1), mediaType: "image/jpeg")
+
+        world.model.update(library: world.library([], authority: .authoritative))
+        #expect(world.model.nextMemory == .noEarlierPhotos)
+
+        world.model.update(library: world.library([december], authority: .authoritative))
+        #expect(world.model.nextMemory == .searching)
+        gate.release()
+        await world.model.nextMemorySearch?.value
+        #expect(world.model.nextMemory == .day(world.calendar.startOfDay(for: world.date(2026, 12, 3))))
+
+        world.model.update(library: world.library([first, december], authority: .authoritative))
+        #expect(world.model.nextMemory == .day(world.calendar.startOfDay(for: world.date(2026, 12, 3))))
+        gate.release()
+        await world.model.nextMemorySearch?.value
+        #expect(world.model.nextMemory == .day(world.calendar.startOfDay(for: world.date(2026, 12, 1))))
+
+        // Another day starts over.
+        world.clock.now = world.date(2026, 11, 29, hour: 10)
+        world.model.update(library: world.library([first, december], authority: .authoritative))
+        #expect(world.model.nextMemory == .searching)
+        gate.release()
+        await world.model.nextMemorySearch?.value
+        #expect(world.model.nextMemory == .day(world.calendar.startOfDay(for: world.date(2026, 12, 1))))
+        #expect(gate.unreleasedSearches == 0)
+    }
+
+    /// Only the newest search answers: the search for a replaced library, held until the newer one has answered,
+    /// changes nothing when it ends.
+    @Test func aNewLibraryReplacesTheSearchForTheEarlierOne() async throws {
+        let world = World()
+        let gate = SearchGate()
+        world.model.findNextMemoryDay = { snapshot, reference, calendar in
+            if snapshot.items.count == 1 { gate.hold() }
+            return OnThisDayQuery.nextMemoryDay(after: reference, in: snapshot, calendar: calendar)
+        }
+        let early = PhotoItem(uid: world.uid("e"), captureTime: world.date(2025, 12, 1), mediaType: "image/jpeg")
+        let late = PhotoItem(uid: world.uid("l"), captureTime: world.date(2025, 12, 20), mediaType: "image/jpeg")
+        let firstDecember = OnThisDayNextMemory.day(world.calendar.startOfDay(for: world.date(2026, 12, 1)))
+
+        world.model.update(library: world.library([late], authority: .authoritative))
+        let replaced = try #require(world.model.nextMemorySearch)
+        world.model.update(library: world.library([early, late], authority: .authoritative))
+        let newest = try #require(world.model.nextMemorySearch)
+        await newest.value
+        #expect(world.model.nextMemory == firstDecember)
+
+        gate.release()
+        await replaced.value
+        #expect(world.model.nextMemory == firstDecember)
+        #expect(gate.unreleasedSearches == 0)
+    }
+
+    /// An earlier photo whose next memory lies beyond the search shows only "No memories on this day", never the
+    /// sentence about earlier photos. Hebrew: Tishrei 2 5784 is 382 days before the next Tishrei 1 of the photo from
+    /// Tishrei 1 5783. Chinese: the photo is from leap month 2 of 2023, which the next years lack.
+    @Test(arguments: [Calendar.Identifier.hebrew, .chinese])
+    func anEarlierPhotoBeyondTheSearchShowsNoNextDay(_ identifier: Calendar.Identifier) async throws {
+        let world = World(shownCalendar: identifier)
+        let isHebrew = identifier == .hebrew
+        world.clock.now = isHebrew ? world.date(2023, 9, 17, hour: 10) : world.date(2024, 5, 1, hour: 10)
+        let photo = PhotoItem(
+            uid: world.uid("p"), captureTime: isHebrew ? world.date(2022, 9, 26) : world.date(2023, 4, 1),
+            mediaType: "image/jpeg")
+
+        world.model.update(library: world.library([photo], authority: .authoritative))
+        #expect(world.model.content.isConfirmedEmpty)
+        #expect(world.model.nextMemory == .searching)
+        await world.model.nextMemorySearch?.value
+        #expect(world.model.nextMemory == .beyondSearch)
+    }
+
+    /// A model that goes away cancels its search.
+    @Test func aModelThatGoesAwayCancelsItsSearch() async throws {
+        let world = World()
+        let gate = SearchGate()
+        var model: OnThisDayModel? = world.makeModel(account: "other")
+        model?.findNextMemoryDay = { snapshot, reference, calendar in
+            gate.hold()
+            return OnThisDayQuery.nextMemoryDay(after: reference, in: snapshot, calendar: calendar)
+        }
+        let december = PhotoItem(uid: world.uid("d"), captureTime: world.date(2025, 12, 3), mediaType: "image/jpeg")
+        model?.update(library: world.library([december], authority: .authoritative))
+        let search = try #require(model?.nextMemorySearch)
+
+        model = nil
+        gate.release()
+        await search.value
+        #expect(gate.cancelledSearches == 1)
+        #expect(gate.unreleasedSearches == 0)
+    }
+
     /// A card that shows less than half of itself cannot start its video; once it shows again, Play starts it. A new
     /// account or library forgets what was out of view.
     @Test func aCardThatShowsTooLittleCannotStartItsVideo() throws {
@@ -951,16 +1090,22 @@ private final class World {
     let model: OnThisDayModel
     let calendar: Calendar
 
-    init(store: InMemorySeenStore = InMemorySeenStore(), account: String = "account") {
+    /// `calendar` builds the dates of the tests; `shownCalendar` is the calendar of the model's shown day.
+    init(
+        store: InMemorySeenStore = InMemorySeenStore(), account: String = "account",
+        shownCalendar: Calendar.Identifier = .gregorian
+    ) {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Vienna")!
         self.calendar = calendar
+        var shown = Calendar(identifier: shownCalendar)
+        shown.timeZone = calendar.timeZone
         let clock = clock
         model = OnThisDayModel(
             accountID: account,
             seenStore: store,
             now: { clock.now },
-            calendar: { calendar },
+            calendar: { shown },
             observesSystemChanges: false
         )
         clock.now = date(2026, 11, 28, hour: 10)
@@ -999,6 +1144,27 @@ private final class World {
 
 private final class ChangeCounter: @unchecked Sendable {
     var count = 0
+}
+
+/// Holds each search for the next memory until the test releases it, and counts the searches that were cancelled by
+/// then. A search that no release reaches goes on after 30 seconds and counts as unreleased, so a wrong model fails
+/// its test instead of hanging the run.
+private final class SearchGate: @unchecked Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var cancelled = 0
+    private var unreleased = 0
+
+    var cancelledSearches: Int { lock.withLock { cancelled } }
+    var unreleasedSearches: Int { lock.withLock { unreleased } }
+
+    /// Blocks the calling search until `release()`, at most 30 seconds.
+    func hold() {
+        if semaphore.wait(timeout: .now() + .seconds(30)) == .timedOut { lock.withLock { unreleased += 1 } }
+        if Task.isCancelled { lock.withLock { cancelled += 1 } }
+    }
+
+    func release() { semaphore.signal() }
 }
 
 private struct EmptyRepository: PhotosRepository {
