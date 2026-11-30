@@ -159,6 +159,48 @@ private actor FailingStreamer: VideoStreamProvider {
         #expect(row.margin == OnThisDayMotion.rowMargin)
     }
 
+    /// The floating sidebar of the Mac covers the start of the row: the first stack starts beside it, with the row's
+    /// own margin, and the row scrolls every stack out from under it. A closed sidebar covers nothing.
+    @Test func theFirstStackStartsBesideTheSidebar() {
+        let open = OnThisDayRowLayout(regions: .none, insets: OnThisDayRowInsets(leading: 220, trailing: 0))
+        let besideSidebar: CGFloat = 220 + OnThisDayMotion.rowMargin
+        #expect(open.margin == besideSidebar)
+        #expect(open.trailingMargin == OnThisDayMotion.rowMargin)
+        #expect(open.spacing == OnThisDayMotion.stackSpacing)
+        let closed = OnThisDayRowLayout(regions: .none, insets: OnThisDayRowInsets())
+        #expect(closed.margin == OnThisDayMotion.rowMargin)
+        // iPhone in landscape: the side insets on both edges.
+        let landscape = OnThisDayRowLayout(regions: .none, insets: OnThisDayRowInsets(leading: 62, trailing: 62))
+        let trailing: CGFloat = 62 + OnThisDayMotion.rowMargin
+        #expect(landscape.trailingMargin == trailing)
+    }
+
+    /// A card under the floating sidebar counts only with the part beside it: half under the sidebar it is a strip of
+    /// the text zone, so a drag there scrolls the years.
+    @Test func aCardUnderTheSidebarCountsOnlyWithThePartBesideIt() {
+        let insets = OnThisDayRowInsets(leading: 220, trailing: 0)
+        let row = CGRect(x: 0, y: 0, width: 1200, height: 300)
+        #expect(insets.uncovered(row) == CGRect(x: 220, y: 0, width: 980, height: 300))
+        let half = OnThisDaySwipe.visibleShare(
+            of: CGRect(x: 146, y: 0, width: 148, height: 148), in: insets.uncovered(row))
+        #expect(half == 0.5)
+        #expect(OnThisDaySwipe.zone(cardVisibleShare: half) == .text)
+        #expect(OnThisDayRowInsets().uncovered(row) == row)
+    }
+
+    /// Beside an inset the parts of a fold are measured from the inset, so each stack still fits its part.
+    @Test func acrossAFoldBesideAnInsetEachStackTakesItsPart() {
+        let row = OnThisDayRowLayout(
+            regions: book(width: 900, fold: CGRect(x: 450, y: 0, width: 24, height: 300)),
+            insets: OnThisDayRowInsets(leading: 40, trailing: 0))
+        #expect(row.margin == 40)
+        #expect(row.stackFrameWidth == 410)
+        #expect(row.stackWidthLimit == 410)
+        #expect(row.messageWidth == 410)
+        // The row can scroll until its last stack rests at the leading edge, beside the inset.
+        #expect(row.trailingMargin == 450)
+    }
+
     /// Each stack takes the part before the fold and the gap between two stacks is the fold itself.
     @Test func acrossAFoldEachStackTakesOneHalf() {
         let row = OnThisDayRowLayout(regions: book(width: 844, fold: CGRect(x: 410, y: 0, width: 24, height: 300)))
@@ -187,6 +229,84 @@ private actor FailingStreamer: VideoStreamProvider {
         #expect(wideAfter.stackFrameWidth == 430)
         #expect(wideAfter.stackWidthLimit == 430)
         #expect(wideAfter.stackAlignment == .center)
+    }
+
+    /// Every place where the year row comes to rest keeps every stack off the fold, also the last one when the part
+    /// after the fold is narrower. The row rests at the leading edge of a stack (view-aligned paging) or at its end.
+    @Test(arguments: [844, 900] as [CGFloat], [1, 2, 3, 5])
+    func everyRestPositionKeepsEveryStackOffTheFold(width: CGFloat, stacks: Int) {
+        let fold = CGRect(x: 430, y: 0, width: 24, height: 300)
+        let row = OnThisDayRowLayout(regions: book(width: width, fold: fold))
+        let slot = row.stackFrameWidth ?? 0
+        let step = slot + row.spacing
+        let content = row.margin + CGFloat(stacks) * slot + CGFloat(stacks - 1) * row.spacing + row.trailingMargin
+        let end = max(0, content - width)
+        let rests = (0..<stacks).map { min(CGFloat($0) * step, end) } + [end]
+        for rest in rests {
+            for index in 0..<stacks {
+                let start = row.margin + CGFloat(index) * step - rest
+                let stack = CGRect(x: start, y: 0, width: row.stackWidthLimit ?? slot, height: 10)
+                #expect(!stack.intersects(fold), "stack \(index) at rest \(rest) lies across the fold")
+            }
+        }
+    }
+
+    /// The example of a row 844 points wide with the fold at 430 to 454: without room after the last stack the row
+    /// came to rest with the second stack at 414, across the fold.
+    @Test func theLastStackRestsAtTheLeadingEdge() {
+        let row = OnThisDayRowLayout(regions: book(width: 844, fold: CGRect(x: 430, y: 0, width: 24, height: 300)))
+        let expected: CGFloat = 414
+        #expect(row.trailingMargin == expected)
+        let content: CGFloat = 2 * 430 + 24 + row.trailingMargin
+        let lastRest: CGFloat = 430 + 24
+        #expect(content - 844 == lastRest)
+    }
+
+    /// The loading indicator and the "no memories" text take the part before the fold; without a fold the whole row.
+    @Test func theMessagesTakeThePartBeforeTheFold() {
+        let folded = OnThisDayRowLayout(regions: book(width: 844, fold: CGRect(x: 430, y: 0, width: 24, height: 300)))
+        let expected: CGFloat = 430
+        #expect(folded.messageWidth == expected)
+        #expect(OnThisDayRowLayout(regions: .none).messageWidth == nil)
+    }
+
+    /// In tabletop the area ends above the fold, so its cards and controls stay above it; without a fold it takes its
+    /// share of the library between its bars.
+    @Test func inTabletopTheAreaEndsAboveTheFold() {
+        let library = CGSize(width: 900, height: 810)
+        let safeArea = EdgeInsets(top: 50, leading: 0, bottom: 40, trailing: 0)
+        let open = OnThisDayAreaFrame(unobstructed: library, safeArea: safeArea, foldTop: nil).maxHeight
+        let share: CGFloat = 810 * OnThisDayMotion.areaMaxHeightFraction
+        #expect(open == share)
+        let tabletop = OnThisDayAreaFrame(unobstructed: library, safeArea: safeArea, foldTop: 370).maxHeight
+        let aboveFold: CGFloat = 370 - OnThisDayMotion.areaTopPadding
+        #expect(tabletop == aboveFold)
+        #expect(OnThisDayMotion.areaTopPadding + tabletop <= 370)
+    }
+
+    /// One rule places the area on every platform: right below the top bar, so the bar never covers a card, and with
+    /// its year row beside the sidebar, each counted once. The rows below start where the area ends: the grid starts
+    /// them below the top bar and moves them down by the area's height.
+    @Test(arguments: [
+        // The Mac with its toolbar and the floating sidebar open, as macOS reports them, and with the sidebar closed.
+        (EdgeInsets(top: 52, leading: 220, bottom: 0, trailing: 0), OnThisDayRowInsets(leading: 220, trailing: 0)),
+        (EdgeInsets(top: 52, leading: 0, bottom: 0, trailing: 0), OnThisDayRowInsets()),
+        // iPhone with its navigation bar and tab bar, and in landscape with the side insets.
+        (EdgeInsets(top: 116, leading: 0, bottom: 83, trailing: 0), OnThisDayRowInsets()),
+        (EdgeInsets(top: 68, leading: 62, bottom: 69, trailing: 62), OnThisDayRowInsets(leading: 62, trailing: 62)),
+    ])
+    @MainActor func theAreaSitsBelowTheBarAndItsRowBesideTheSidebar(
+        safeArea: EdgeInsets, rowInsets: OnThisDayRowInsets
+    ) {
+        let frame = OnThisDayAreaFrame(
+            unobstructed: CGSize(width: 980, height: 800), safeArea: safeArea, foldTop: nil)
+        #expect(frame.top == safeArea.top)
+        #expect(frame.rowInsets == rowInsets)
+
+        let placement = OnThisDayLibraryPlacement()
+        placement.areaHeight = 180
+        let firstRowTop = safeArea.top + placement.gridTopAccessoryHeight(isShown: true)
+        #expect(firstRowTop == frame.top + placement.areaHeight)
     }
 
     /// At the largest text sizes the texts need more room than one half: the stack stays inside its half and the

@@ -18,27 +18,38 @@ final class MobileOnThisDayUITests: XCTestCase {
 
     override func tearDown() { app.terminate() }
 
-    func testTheCalendarOpensOneStackPerEarlierYearAndClosesAgain() {
-        openArea()
+    /// VoiceOver names each control of a stack with the stack's year.
+    func testEveryControlOfAStackNamesItsYear() {
+        openOnThisDayArea(in: app)
+        XCTAssertEqual(app.buttons["onThisDay.reveal.1"].firstMatch.label, "Show in Library, 1 year ago")
+        XCTAssertEqual(app.buttons["onThisDay.next.1"].firstMatch.label, "Next photo, 1 year ago")
+        XCTAssertEqual(app.buttons["onThisDay.previous.1"].firstMatch.label, "Previous photo, 1 year ago")
+        let next = app.buttons["onThisDay.next.1"].firstMatch
+        for _ in 0..<3 { next.tap() }
+        XCTAssertTrue(waitForValue("4 of 4", of: app.onThisDayCard(yearsAgo: 1)), "the video card did not show")
+        XCTAssertEqual(app.buttons["onThisDay.play.1"].firstMatch.label, "Play, 1 year ago")
+    }
 
-        XCTAssertTrue(card(yearsAgo: 1).exists)
-        XCTAssertEqual(card(yearsAgo: 1).value as? String, "1 of 4")
-        let threeYears = card(yearsAgo: 3)
-        if !threeYears.exists { card(yearsAgo: 1).swipeLeft() }
+    func testTheCalendarOpensOneStackPerEarlierYearAndClosesAgain() {
+        openOnThisDayArea(in: app)
+
+        XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).exists)
+        XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).value as? String, "1 of 4")
+        let threeYears = app.onThisDayCard(yearsAgo: 3)
         XCTAssertTrue(threeYears.waitForExistence(timeout: 5), "the stack of three years ago is missing")
         XCTAssertEqual(threeYears.value as? String, "1 of 1")
         XCTAssertFalse(app.descendants(matching: .any)["No memories on this day"].exists)
 
         // The calendar control reads as selected exactly while the area shows.
-        XCTAssertTrue(calendarButton.isSelected, "the calendar control is not selected while the area shows")
-        calendarButton.tap()
-        XCTAssertEqual(card(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
-        XCTAssertTrue(waitUntil { !self.calendarButton.isSelected }, "the calendar control stays selected")
+        XCTAssertTrue(app.onThisDayButton.isSelected, "the calendar control is not selected while the area shows")
+        app.onThisDayButton.tap()
+        XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
+        XCTAssertTrue(waitUntil { !self.app.onThisDayButton.isSelected }, "the calendar control stays selected")
     }
 
     func testAVerticalFlickBrowsesTheCardsOfOneYear() {
-        openArea()
-        let stack = card(yearsAgo: 1)
+        openOnThisDayArea(in: app)
+        let stack = app.onThisDayCard(yearsAgo: 1)
 
         stack.swipeUp()
         XCTAssertTrue(waitForValue("2 of 4", of: stack), "the next card did not come to the front")
@@ -47,16 +58,16 @@ final class MobileOnThisDayUITests: XCTestCase {
     }
 
     func testTappingAMemoryOpensTheViewer() {
-        openArea()
+        openOnThisDayArea(in: app)
 
-        card(yearsAgo: 1).tap()
+        app.onThisDayCard(yearsAgo: 1).tap()
 
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10), "the viewer did not open")
     }
 
     func testAVideoMemoryPlaysOnlyAfterPlay() {
-        openArea()
-        let stack = card(yearsAgo: 1)
+        openOnThisDayArea(in: app)
+        let stack = app.onThisDayCard(yearsAgo: 1)
         for _ in 0..<3 { stack.swipeUp() }
         XCTAssertTrue(waitForValue("4 of 4", of: stack), "the video card did not come to the front")
         XCTAssertTrue(stack.label.hasPrefix("1 year ago, Video, "), "VoiceOver must say that the card is a video")
@@ -72,8 +83,8 @@ final class MobileOnThisDayUITests: XCTestCase {
     }
 
     func testThePagerBrowsesTheCardsOfOneYear() {
-        openArea()
-        let stack = card(yearsAgo: 1)
+        openOnThisDayArea(in: app)
+        let stack = app.onThisDayCard(yearsAgo: 1)
         let next = app.buttons["onThisDay.next.1"].firstMatch
         let previous = app.buttons["onThisDay.previous.1"].firstMatch
         XCTAssertFalse(previous.isEnabled, "the first card has no previous card")
@@ -90,8 +101,8 @@ final class MobileOnThisDayUITests: XCTestCase {
     /// The area's controls respond while the activity pill shows, and no invisible loading cover remains for VoiceOver
     /// once the library has loaded.
     func testNothingInvisibleCoversTheArea() {
-        openArea()
-        let stack = card(yearsAgo: 1)
+        openOnThisDayArea(in: app)
+        let stack = app.onThisDayCard(yearsAgo: 1)
         let hierarchy = XCTAttachment(string: app.debugDescription)
         hierarchy.name = "on-this-day-hierarchy"
         hierarchy.lifetime = .keepAlways
@@ -112,16 +123,16 @@ final class MobileOnThisDayUITests: XCTestCase {
 
         try openLink("encryptedmemories://onthisday")
 
-        XCTAssertTrue(card(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not show the area")
+        XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not show the area")
         XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 10), "selection mode did not end")
     }
 
     func testShowInLibraryClosesTheAreaAndRevealsThePhoto() {
-        openArea()
+        openOnThisDayArea(in: app)
 
-        app.buttons["Show in Library"].firstMatch.tap()
+        app.buttons["onThisDay.reveal.1"].firstMatch.tap()
 
-        XCTAssertEqual(card(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
+        XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
         let revealed = app.descendants(matching: .any)[gridLabel(forYearsAgo: 1, hour: 9)]
         XCTAssertTrue(revealed.waitForExistence(timeout: 10), "the revealed photo is not in the grid")
         // The memories are the oldest photos of the fixture, so the jump stops at the oldest edge: the photo is fully
@@ -137,14 +148,14 @@ final class MobileOnThisDayUITests: XCTestCase {
         let label = photo.label
         let before = photo.frame
 
-        openArea()
+        openOnThisDayArea(in: app)
         let moved = app.descendants(matching: .any)[label].firstMatch
         XCTAssertTrue(waitUntil { moved.frame.minY > before.minY + 40 }, "the library did not move down for the area")
         // The area keeps the height of its stacks; the library stays visible below it.
         let window = app.windows.firstMatch.frame
         XCTAssertLessThan(moved.frame.minY - before.minY, window.height / 2, "the area covers the library")
-        calendarButton.tap()
-        XCTAssertEqual(card(yearsAgo: 1).waitUntilGone(timeout: 10), .completed)
+        app.onThisDayButton.tap()
+        XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).waitUntilGone(timeout: 10), .completed)
 
         let after = app.descendants(matching: .any)[label].firstMatch
         XCTAssertTrue(waitUntil { abs(after.frame.minY - before.minY) < 1 }, "the library did not return")
@@ -154,7 +165,7 @@ final class MobileOnThisDayUITests: XCTestCase {
     func testTheOnThisDayLinkOpensTheArea() throws {
         try openLink("encryptedmemories://onthisday")
 
-        XCTAssertTrue(card(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not open On This Day")
+        XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not open On This Day")
     }
 
     // MARK: Helpers
@@ -165,21 +176,6 @@ final class MobileOnThisDayUITests: XCTestCase {
         let confirm = springboard.buttons["Open"]
         if confirm.waitForExistence(timeout: 2) { confirm.tap() }
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
-    }
-
-    private var calendarButton: XCUIElement { app.buttons["library.onThisDay"] }
-
-    private func openArea() {
-        XCTAssertTrue(calendarButton.waitForExistence(timeout: 20), "the library has no On This Day button")
-        XCTAssertTrue(waitUntil { self.calendarButton.isEnabled }, "the On This Day button stays disabled")
-        calendarButton.tap()
-        XCTAssertTrue(card(yearsAgo: 1).waitForExistence(timeout: 10), "the area did not open")
-    }
-
-    /// The shown card of a year: VoiceOver reads "1 year ago, <day>" and its position as the value.
-    private func card(yearsAgo: Int) -> XCUIElement {
-        let prefix = yearsAgo == 1 ? "1 year ago, " : "\(yearsAgo) years ago, "
-        return app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
     }
 
     /// The grid's VoiceOver label of a fixture memory, written with the same formatter as the grid.
@@ -194,17 +190,164 @@ final class MobileOnThisDayUITests: XCTestCase {
         formatter.timeStyle = .short
         return "Photo, \(formatter.string(from: time))"
     }
+}
 
-    private func waitForValue(_ value: String, of element: XCUIElement) -> Bool {
-        waitUntil { element.value as? String == value }
+/// At a large text size the stacks are wide, so the next year peeks in at the edge of the row, on iPhone 17 and on
+/// the wider outer display of iPhone Duo alike. A drag on that thin strip
+/// scrolls the years; a drag on a fully visible card changes its photo.
+final class MobileOnThisDayPeekUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = UITestApplication.make()
+        app.launchArguments += [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesOnThisDayFixture",
+            "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+            "-EncryptedMemoriesOnThisDayManyYearsFixture",
+            "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL",
+        ]
+        app.launch()
+        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
     }
 
-    private func waitUntil(timeout: TimeInterval = 10, _ condition: @escaping () -> Bool) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if condition() { return true }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+    override func tearDown() { app.terminate() }
+
+    func testADragOnAPeekingCardScrollsTheYears() {
+        openOnThisDayArea(in: app)
+        let first = app.onThisDayCard(yearsAgo: 1)
+        let window = app.windows.firstMatch.frame
+        // The part of the row that nothing covers ends where the library's grid ends: on the outer display of iPhone
+        // Duo a column of bar buttons covers the trailing edge, and the app counts a card only beside it.
+        let photos = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
+        let uncoveredMaxX = min(window.maxX, photos.allElementsBoundByIndex.map(\.frame.maxX).max() ?? window.maxX)
+        // The card of a later year that shows less than 60 % of its width beside that edge, the share below which a
+        // card belongs to the text zone (OnThisDaySwipe.minimumVisibleShare). Measured at this text size: 0.36 on
+        // iPhone 17, 0.22 on iPhone Duo.
+        let cards = app.descendants(matching: .any).matching(identifier: "onThisDay.card").allElementsBoundByIndex
+        let peeking = cards.first { card in
+            let frame = card.frame
+            let shown = max(0, min(uncoveredMaxX, frame.maxX) - max(window.minX, frame.minX)) / frame.width
+            return frame.minX > window.minX && shown > 0.05 && shown < 0.6
         }
-        return condition()
+        guard let peeking else {
+            return XCTFail("the year row shows no card that peeks in at its edge")
+        }
+        let card = peeking.frame
+        // A drag on the fully visible card changes its photo.
+        first.swipeLeft(velocity: .slow)
+        XCTAssertTrue(waitUntil { first.value as? String == "2 of 4" }, "a drag on a visible card kept its photo")
+
+        let strip = app.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: (max(card.minX, window.minX) + uncoveredMaxX) / 2, dy: card.midY))
+        strip.press(
+            forDuration: 0.02, thenDragTo: strip.withOffset(CGVector(dx: -window.width * 0.5, dy: 4)),
+            withVelocity: .default, thenHoldForDuration: 0)
+
+        XCTAssertTrue(waitUntil { peeking.frame.minX < card.minX - 40 }, "a drag on the peeking strip did not scroll")
+        XCTAssertEqual(first.value as? String, "2 of 4", "a drag on the peeking strip changed a photo")
+    }
+}
+
+/// The swipe rules of a year stack, 20 swipes for each zone, on the fixture with memories in six years, so the year row
+/// scrolls on every iPhone.
+final class MobileOnThisDaySwipeUITests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = UITestApplication.make()
+        app.launchArguments += [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesOnThisDayFixture",
+            "-EncryptedMemoriesOnThisDayManyYearsFixture",
+            "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
+        ]
+        app.launch()
+        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
+    }
+
+    override func tearDown() { app.terminate() }
+
+    /// Every horizontal swipe that starts on a card changes its photo, whatever its speed, length or start point on the
+    /// card: to the left the next photo, to the right the previous one. The viewer then closes onto the same card.
+    func testEveryHorizontalSwipeOnACardChangesItsPhoto() {
+        openOnThisDayArea(in: app)
+        let stack = app.onThisDayCard(yearsAgo: 1)
+        let speeds: [XCUIGestureVelocity] = [
+            .slow, .default, .fast, XCUIGestureVelocity(600), XCUIGestureVelocity(3_000),
+        ]
+        let starts: [CGFloat] = [0.5, 0.2, 0.8, 0.5, 0.35]
+        let lengths: [CGFloat] = [40, 90, 160, 260, 60]
+        var index = 1
+        for attempt in 0..<20 {
+            // Up to the last photo and back, so every swipe has a photo to show.
+            let toNext = (attempt / 3).isMultiple(of: 2)
+            let from = stack.coordinate(withNormalizedOffset: CGVector(dx: starts[attempt % 5], dy: 0.5))
+            let length = lengths[attempt % 5]
+            from.press(
+                forDuration: 0.02, thenDragTo: from.withOffset(CGVector(dx: toNext ? -length : length, dy: 6)),
+                withVelocity: speeds[attempt % 5], thenHoldForDuration: 0)
+            index = min(max(index + (toNext ? 1 : -1), 1), 4)
+            XCTAssertTrue(
+                waitForValue("\(index) of 4", of: stack), "swipe \(attempt + 1) on the card did not change the photo")
+        }
+
+        stack.tap()
+        let close = app.buttons["Close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer did not open")
+        close.tap()
+        XCTAssertTrue(waitForValue("\(index) of 4", of: stack), "the stack lost its card while the viewer was open")
+    }
+
+    /// Every horizontal swipe that starts in the gap between two stacks, at the height of the titles, of the counters
+    /// or of the cards, scrolls the year row, whatever its speed; it never changes a photo. The gaps belong to the text
+    /// zone (OnThisDaySwipe). A drag that starts on a stack's title or counter is not part of this test: XCUITest does
+    /// not scroll the row from there, also when the stack has no gesture, focus or key handler at all, while the same
+    /// drag from the gap does. That start stays a manual check on a device.
+    func testEveryHorizontalSwipeInTheGapScrollsTheYears() {
+        openOnThisDayArea(in: app)
+        let speeds: [XCUIGestureVelocity] = [.slow, .default, .fast, XCUIGestureVelocity(800)]
+        for attempt in 0..<20 {
+            let toLater = attempt.isMultiple(of: 2)
+            guard let leading = leadingYear() else { return XCTFail("the year row shows no stack") }
+            let shown = app.onThisDayCard(yearsAgo: leading).frame
+            let title = app.buttons["onThisDay.reveal.\(leading)"].firstMatch.frame
+            guard let next = cardFrames().map(\.minX).filter({ $0 > shown.maxX }).min() else {
+                return XCTFail("no stack follows the stack of \(leading) years ago")
+            }
+            // Halfway between the cards behind the shown card and the next card: no card and no touch slop there.
+            let gapX = (shown.maxX + 14 + next) / 2
+            let heights = [title.midY, title.maxY + 22, shown.midY, shown.minY + shown.height * 0.25]
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: gapX, dy: heights[attempt % 4]))
+            start.press(
+                forDuration: 0.02, thenDragTo: start.withOffset(CGVector(dx: toLater ? -220 : 220, dy: 8)),
+                withVelocity: speeds[attempt % 4], thenHoldForDuration: 0)
+            XCTAssertTrue(
+                waitUntil {
+                    guard let now = self.leadingYear() else { return false }
+                    return toLater ? now > leading : now < leading
+                }, "swipe \(attempt + 1) in the gap did not scroll the years")
+            // Every stack still shows its first photo; the stack of one year ago can be off screen.
+            for card in cards {
+                XCTAssertTrue(
+                    (card.value as? String)?.hasPrefix("1 of ") == true, "swipe \(attempt + 1) changed a photo")
+            }
+        }
+    }
+
+    private var cards: [XCUIElement] {
+        app.descendants(matching: .any).matching(identifier: "onThisDay.card").allElementsBoundByIndex
+            .filter(\.exists)
+    }
+
+    private func cardFrames() -> [CGRect] { cards.map(\.frame) }
+
+    /// The year of the first stack whose card shows at least half of its width: where the year row rests.
+    private func leadingYear() -> Int? {
+        let window = app.windows.firstMatch.frame
+        return cards.filter { $0.frame.midX > window.minX && $0.frame.midX < window.maxX }
+            .min { $0.frame.minX < $1.frame.minX }
+            .flatMap { Int($0.label.prefix { $0.isNumber }) }
     }
 }

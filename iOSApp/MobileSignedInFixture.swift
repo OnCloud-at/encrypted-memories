@@ -34,6 +34,13 @@ import os
             ("memory-1y-0", 1, 9, false), ("memory-1y-1", 1, 10, false), ("memory-1y-2", 1, 11, false),
             ("memory-1y-video", 1, 12, true), ("memory-3y-0", 3, 12, false),
         ]
+        /// Together with `onThisDayArgument`: one photo more in each of four other years, so the year row scrolls on
+        /// every iPhone and a later year peeks in at its edge.
+        nonisolated static let onThisDayManyYearsArgument = "-EncryptedMemoriesOnThisDayManyYearsFixture"
+        nonisolated static let onThisDayMoreYears: [(nodeID: String, yearsAgo: Int, hour: Int, isVideo: Bool)] = [
+            ("memory-2y-0", 2, 12, false), ("memory-4y-0", 4, 12, false), ("memory-5y-0", 5, 12, false),
+            ("memory-7y-0", 7, 12, false),
+        ]
         /// The one original that every fixture photo offers as the original of its edit.
         nonisolated static let editedOriginalUID = PhotoUID(volumeID: "fixture", nodeID: "edited-original")
 
@@ -132,7 +139,8 @@ import os
             let today = calendar.startOfDay(for: now)
             var thumbnails: [PhotoUID: Data] = [:]
             var items: [PhotoItem] = []
-            for (index, memory) in onThisDayMemories.enumerated() {
+            let manyYears = ProcessInfo.processInfo.arguments.contains(onThisDayManyYearsArgument)
+            for (index, memory) in (onThisDayMemories + (manyYears ? onThisDayMoreYears : [])).enumerated() {
                 guard let day = calendar.date(byAdding: .year, value: -memory.yearsAgo, to: today),
                     let time = calendar.date(byAdding: .hour, value: memory.hour, to: day)
                 else { throw MobileFixtureError.bitmap }

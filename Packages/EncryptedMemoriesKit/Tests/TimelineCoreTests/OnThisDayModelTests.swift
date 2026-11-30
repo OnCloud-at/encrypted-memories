@@ -199,8 +199,9 @@ import Testing
 
         world.model.showPrevious(in: stackID)
         #expect(world.model.play(video.uid))
-        world.model.sceneDidResignActive()
+        world.model.setLibraryCovered(OnThisDayLibraryCover(sceneIsInactive: true).isCovered)
         #expect(world.model.playingUID == nil)
+        world.model.setLibraryCovered(OnThisDayLibraryCover().isCovered)
 
         #expect(world.model.play(video.uid))
         world.model.close()
@@ -240,6 +241,108 @@ import Testing
         #expect(world.model.playingUID == second.uid)
         #expect(world.model.play(first.uid))
         #expect(world.model.playingUID == first.uid)
+    }
+
+    /// A card that shows less than half of itself cannot start its video; once it shows again, Play starts it. A new
+    /// account or library forgets what was out of view.
+    @Test func aCardThatShowsTooLittleCannotStartItsVideo() throws {
+        let world = World()
+        let video = PhotoItem(
+            uid: world.uid("v"), captureTime: world.date(2025, 11, 28), mediaType: "video/quicktime")
+        world.model.update(library: world.library([video], authority: .authoritative))
+        world.model.openOnScreen()
+        let stack = try #require(world.model.content.stacks.first)
+
+        world.model.cardVisibilityChanged(in: stack.id, isVisible: false)
+        #expect(!world.model.canPlay(in: stack.id))
+        #expect(!world.model.play(video.uid))
+        #expect(world.model.playingUID == nil)
+
+        world.model.cardVisibilityChanged(in: stack.id, isVisible: true)
+        #expect(world.model.canPlay(in: stack.id))
+        #expect(world.model.play(video.uid))
+
+        world.model.cardVisibilityChanged(in: stack.id, isVisible: false)
+        #expect(world.model.playingUID == nil)
+        world.model.reset()
+        #expect(world.model.canPlay(in: stack.id))
+    }
+
+    /// The area adds what only it knows to the host's cover: the app lock or the privacy cover, and the context menu
+    /// of one of its cards. Each covers the library on its own and keeps what the host reported.
+    @Test func theAreaAddsTheAppLockAndTheMenuOfACardToTheHostsCover() {
+        let none = OnThisDayLibraryCover()
+        #expect(!none.adding(protectedCoverShows: false, cardMenuShows: false).isCovered)
+        #expect(none.adding(protectedCoverShows: false, cardMenuShows: true).menuShows)
+        #expect(none.adding(protectedCoverShows: false, cardMenuShows: true).isCovered)
+        #expect(none.adding(protectedCoverShows: true, cardMenuShows: false).protectedCoverShows)
+        let host = OnThisDayLibraryCover(viewerShows: true, menuShows: true)
+        #expect(host.adding(protectedCoverShows: false, cardMenuShows: false) == host)
+    }
+
+    /// Each thing that covers the library is enough on its own; nothing covers it without one.
+    @Test(arguments: [
+        OnThisDayLibraryCover(viewerShows: true), OnThisDayLibraryCover(presentationShows: true),
+        OnThisDayLibraryCover(menuShows: true), OnThisDayLibraryCover(protectedCoverShows: true),
+        OnThisDayLibraryCover(sceneIsInactive: true), OnThisDayLibraryCover(libraryIsHidden: true),
+    ])
+    func everyCoverTermStopsTheCardVideo(_ cover: OnThisDayLibraryCover) {
+        #expect(!OnThisDayLibraryCover().isCovered)
+        #expect(cover.isCovered)
+        let world = World()
+        let video = PhotoItem(
+            uid: world.uid("video"), captureTime: world.date(2025, 11, 28, hour: 8), mediaType: "video/mp4")
+        world.model.update(library: world.library([video], authority: .authoritative))
+        world.model.openOnScreen()
+        #expect(world.model.play(video.uid))
+
+        world.model.setLibraryCovered(cover.isCovered)
+
+        #expect(world.model.playingUID == nil)
+        #expect(!world.model.play(video.uid))
+    }
+
+    /// A card that scrolls out of the visible year row stops its video; a card that scrolls into view starts nothing,
+    /// and another stack's card leaves the video alone.
+    @Test func aCardThatScrollsOutOfViewStopsItsVideo() throws {
+        let world = World()
+        let video = PhotoItem(
+            uid: world.uid("video"), captureTime: world.date(2025, 11, 28, hour: 8), mediaType: "video/mp4")
+        let other = world.item("other", 2024)
+        world.model.update(library: world.library([other, video], authority: .authoritative))
+        world.model.openOnScreen()
+        let stacks = world.model.content.stacks
+        let videoStack = try #require(stacks.first { $0.items.contains { $0.uid == video.uid } }).id
+        let otherStack = try #require(stacks.first { $0.items.contains { $0.uid == other.uid } }).id
+        #expect(world.model.play(video.uid))
+
+        world.model.cardVisibilityChanged(in: otherStack, isVisible: false)
+        #expect(world.model.playingUID == video.uid)
+        world.model.cardVisibilityChanged(in: videoStack, isVisible: true)
+        #expect(world.model.playingUID == video.uid)
+        world.model.cardVisibilityChanged(in: videoStack, isVisible: false)
+        #expect(world.model.playingUID == nil)
+        world.model.cardVisibilityChanged(in: videoStack, isVisible: true)
+        #expect(world.model.playingUID == nil)
+    }
+
+    /// The viewer opens on the third card of a stack and closes: the stack still shows the third card.
+    @Test func aStackKeepsItsCardWhileTheViewerOpensAndCloses() throws {
+        let world = World()
+        let items = (0..<4).map { world.item("p\($0)", 2025, hour: 8 + $0) }
+        world.model.update(library: world.library(items, authority: .authoritative))
+        world.model.openOnScreen()
+        let stack = try #require(world.model.content.stacks.first).id
+        world.model.select(index: 2, in: stack)
+        let shown = try #require(world.model.currentItem(in: stack))
+
+        _ = world.model.viewerRequest(for: shown.uid, in: stack)
+        world.model.presentationChanged(isPresented: false)
+        world.model.presentationChanged(isPresented: true)
+        world.model.update(library: world.library(items, authority: .authoritative))
+
+        #expect(world.model.position(in: stack) == OnThisDayPosition(index: 2, count: 4))
+        #expect(world.model.currentItem(in: stack)?.uid == shown.uid)
     }
 
     /// Two windows never play two card videos at once: a card video that starts in one window stops the other.
@@ -712,6 +815,21 @@ import Testing
         world.model.update(library: world.library([world.item("a", 2025)], authority: .authoritative))
         world.model.open()
         #expect(world.model.isExpanded)
+    }
+
+    /// The area's open state belongs to one launch: a new launch of the same account, with the same seen memories,
+    /// starts with the area closed, even when the area was open when the app quit.
+    @Test func aNewLaunchStartsWithTheAreaClosed() {
+        let store = InMemorySeenStore()
+        let world = World(store: store)
+        let library = world.library([world.item("a", 2025)], authority: .authoritative)
+        world.model.update(library: library)
+        world.model.openOnScreen()
+        #expect(world.model.isExpanded)
+
+        let relaunched = world.makeModel(account: "account", seenStore: store)
+        relaunched.update(library: library)
+        #expect(!relaunched.isExpanded)
     }
 
     /// The viewer from any path, a sheet, Settings or the app lock covers the library: inline playback stops and

@@ -77,6 +77,8 @@ struct MainView: View {
     @Environment(\.appearsActive) private var windowAppearsActive
     /// The window shows an alert, a dialog or a sheet over the library.
     @State private var windowShowsSheet = false
+    /// A context menu, a pull-down menu or a popover of this window is open.
+    @State private var windowShowsMenu = false
     /// The height of the open On This Day area and the photo that "Show in Library" asks the grid for.
     @State private var onThisDayPlacement = OnThisDayLibraryPlacement()
     @State private var mapClusterPresentation: MapClusterPresentation?
@@ -546,7 +548,9 @@ struct MainView: View {
             }
         )
         .coordinateSpace(name: "root")
-        .background(WindowSheetReader { windowShowsSheet = $0 })
+        .background(
+            WindowSheetReader(onChange: { windowShowsSheet = $0 }, onMenuChange: { windowShowsMenu = $0 })
+        )
         .task(id: AppRoutes.inbox.pending) { await openPendingRoute() }
         .task(id: OnThisDayAccountBinding.inputID(timeline: timelineModel, account: onThisDayAccount)) {
             onThisDay.follow(timeline: timelineModel, account: onThisDayAccount)
@@ -554,17 +558,8 @@ struct MainView: View {
         .onChange(of: onThisDayHostState.allowsArea) { _, allowsArea in
             if !allowsArea { onThisDay.model?.close() }
         }
-        // A window that is no longer the key window stops its card video, also when another library window or another
-        // app comes to the front; a card video that starts in another window stops this one, too.
-        .onChange(of: windowAppearsActive) { _, isActive in
-            if !isActive { onThisDay.model?.sceneDidResignActive() }
-        }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                onThisDay.model?.sceneDidBecomeActive()
-            } else {
-                onThisDay.model?.sceneDidResignActive()
-            }
+            if phase == .active { onThisDay.model?.sceneDidBecomeActive() }
         }
         .animation(Self.sidebarAnimation, value: sidebarOpen)
         .sheet(isPresented: $showCreateAlbum) {
@@ -1498,10 +1493,12 @@ struct MainView: View {
         onThisDayHostState.allowsArea && onThisDay.model?.isExpanded == true
     }
 
-    /// The viewer, or any alert, dialog or sheet of this window, covers the library. The Settings window is a window
-    /// of its own and leaves the library visible.
-    private var libraryIsCoveredByPresentation: Bool {
-        viewerModel != nil || duplicateViewerGroup != nil || windowShowsSheet
+    /// What covers the library of this window, for the shared rule of `OnThisDayLibraryCover`. A window that is no
+    /// longer the key window counts, too: another library window, another app or the Settings window came to the front.
+    private var onThisDayCover: OnThisDayLibraryCover {
+        OnThisDayLibraryCover(
+            viewerShows: viewerModel != nil || duplicateViewerGroup != nil, presentationShows: windowShowsSheet,
+            menuShows: windowShowsMenu, sceneIsInactive: !windowAppearsActive || scenePhase != .active)
     }
 
     /// The memories area below the toolbar and beside the sidebar. It takes real space: the rows move down by it.
@@ -1510,8 +1507,7 @@ struct MainView: View {
             OnThisDayLibraryArea(
                 model: model,
                 isShown: showsOnThisDayArea,
-                isCoveredByPresentation: libraryIsCoveredByPresentation,
-                insets: EdgeInsets(top: topBarInset, leading: leadingObstructionInset, bottom: 0, trailing: 0),
+                cover: onThisDayCover,
                 thumbnails: feed.feedCore,
                 streamer: backend,
                 placement: onThisDayPlacement,

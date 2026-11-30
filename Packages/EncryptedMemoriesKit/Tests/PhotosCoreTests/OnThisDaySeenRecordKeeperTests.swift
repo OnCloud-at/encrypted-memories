@@ -108,6 +108,32 @@ import Testing
         #expect(store.saves == 1)
     }
 
+    /// Another window saves a larger record while this window saves, and its notice reaches this window inside the
+    /// save. This window then keeps no copy of its own write: its next save joins what the other window stored.
+    @Test func aSaveOfAnotherWindowDuringThisSaveIsKept() {
+        let store = ScriptedStore()
+        let keeper = OnThisDaySeenRecordKeeper(accountID: "a", store: store)
+        store.onSave = { [day] in
+            guard var stored = store.stored, !stored.seenUIDs.contains(PhotoUID(volumeID: "v", nodeID: "b")) else {
+                return
+            }
+            stored.seenUIDs.insert(PhotoUID(volumeID: "v", nodeID: "b"))
+            store.stored = stored
+            #expect(stored.dayID == day)
+            keeper.readAgain()
+        }
+        keeper.keep(OnThisDaySeenRecord(dayID: day, seenUIDs: [uid("a")]), saves: true)
+
+        keeper.keep(OnThisDaySeenRecord(dayID: day, seenUIDs: [uid("a"), uid("c")]), saves: true)
+
+        // The second save itself carries the other window's photo: it joined the record that the store holds now, not
+        // the copy of the first save. (The scripted store adds "b" again after each save, so its contents alone would
+        // not show a stale copy.)
+        #expect(store.savedRecords.last?.seenUIDs == [uid("a"), uid("b"), uid("c")])
+        #expect(store.stored?.seenUIDs == [uid("a"), uid("b"), uid("c")])
+        #expect(keeper.record(dayID: day).seenUIDs == [uid("a"), uid("b"), uid("c")])
+    }
+
     /// A save that fails, for example after the purge removed the directory, leaves the record unsaved: the next use
     /// saves it.
     @Test func aFailedSaveIsSavedAtTheNextUse() {
@@ -147,8 +173,12 @@ private final class ScriptedStore: OnThisDaySeenStoring {
     /// Runs inside `save`, like the notice that the sealed store posts to every window.
     var onSave: (() -> Void)?
 
+    /// Every record that a save received, in order.
+    private(set) var savedRecords: [OnThisDaySeenRecord] = []
+
     func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) -> Bool {
         guard !failsToSave else { return false }
+        savedRecords.append(record)
         stored = record
         saves += 1
         // A notice that saves again would repeat without end; three saves are enough to fail the test.

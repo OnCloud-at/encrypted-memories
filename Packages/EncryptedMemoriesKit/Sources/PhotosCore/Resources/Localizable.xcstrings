@@ -7714,7 +7714,7 @@
       }
     },
     "onthisday.show_in_library": {
-      "comment": "Button and VoiceOver action under an On This Day stack. It shows the current photo in the library.",
+      "comment": "Shows the current photo of an On This Day stack in the library: an item of the card's context menu, a VoiceOver action of the card, and the name of the year title's action.",
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Show in Library" } },
@@ -7765,6 +7765,14 @@
             }
           }
         }
+      }
+    },
+    "onthisday.control_of_year %@ %@": {
+      "comment": "VoiceOver name of a control of one On This Day stack: the control's name, then the stack's year, for example Play, 1 year ago.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "%1$@, %2$@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "%1$@, %2$@" } }
       }
     }
   },

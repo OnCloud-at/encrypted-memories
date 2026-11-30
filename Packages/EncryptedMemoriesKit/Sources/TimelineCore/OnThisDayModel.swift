@@ -100,6 +100,48 @@ public struct OnThisDayHostState: Equatable, Sendable {
     }
 }
 
+/// What covers the library for On This Day, on every platform. While anything covers it, a card video stops and
+/// cannot start. The hosts only report what they see; this type decides.
+public struct OnThisDayLibraryCover: Equatable, Sendable {
+    /// The viewer, from any path, from the moment it is asked for.
+    public var viewerShows: Bool
+    /// A sheet, an alert, a dialog or a cover over the library.
+    public var presentationShows: Bool
+    /// A menu or a popover over the library, such as the grid's context menu or its share sheet.
+    public var menuShows: Bool
+    /// The app lock or the privacy cover.
+    public var protectedCoverShows: Bool
+    /// The scene or the window is not active: another app, another window or the system covers it.
+    public var sceneIsInactive: Bool
+    /// The library is not the shown screen, for example another tab.
+    public var libraryIsHidden: Bool
+
+    public init(
+        viewerShows: Bool = false, presentationShows: Bool = false, menuShows: Bool = false,
+        protectedCoverShows: Bool = false, sceneIsInactive: Bool = false, libraryIsHidden: Bool = false
+    ) {
+        self.viewerShows = viewerShows
+        self.presentationShows = presentationShows
+        self.menuShows = menuShows
+        self.protectedCoverShows = protectedCoverShows
+        self.sceneIsInactive = sceneIsInactive
+        self.libraryIsHidden = libraryIsHidden
+    }
+
+    public var isCovered: Bool {
+        viewerShows || presentationShows || menuShows || protectedCoverShows || sceneIsInactive || libraryIsHidden
+    }
+
+    /// This cover with what the area itself knows: the app lock or the privacy cover, and the context menu of one of
+    /// its cards. The host cannot see the card's own menu, so the area adds it on every platform.
+    public func adding(protectedCoverShows: Bool, cardMenuShows: Bool) -> OnThisDayLibraryCover {
+        var cover = self
+        cover.protectedCoverShows = cover.protectedCoverShows || protectedCoverShows
+        cover.menuShows = cover.menuShows || cardMenuShows
+        return cover
+    }
+}
+
 /// The account that On This Day belongs to, and how to reach its sealed seen record.
 public struct OnThisDayAccount {
     public let id: String
@@ -141,6 +183,9 @@ public final class OnThisDayModel {
     /// True while something else covers the library: the viewer, a sheet, Settings or the app lock. Inline playback
     /// stops then and cannot start.
     public private(set) var isLibraryCovered = false
+    /// The stacks whose shown card shows too little to play its video (`cardVisibilityChanged`). The Play button of
+    /// such a card is off.
+    private var stacksOutOfView: Set<String> = []
     /// The day the shown memories belong to. The calendar control animates once for each new day.
     public private(set) var dayID: String?
 
@@ -228,11 +273,6 @@ public final class OnThisDayModel {
         }
     }
 
-    /// Playback stops when the scene loses activity.
-    public func sceneDidResignActive() {
-        playingUID = nil
-    }
-
     /// The scene is active again. A day that ended while the app was in the background no longer shows; while the
     /// area is open the change waits until it closes.
     public func sceneDidBecomeActive() {
@@ -245,12 +285,29 @@ public final class OnThisDayModel {
         }
     }
 
-    /// Something else covers the library, or uncovers it again: the viewer from any path, a sheet, Settings or the
-    /// app lock. Inline playback stops while the library is covered and cannot start.
+    /// Something else covers the library, or uncovers it again (`OnThisDayLibraryCover`). Inline playback stops while
+    /// the library is covered and cannot start.
     public func setLibraryCovered(_ covered: Bool) {
         isLibraryCovered = covered
         if covered { playingUID = nil }
     }
+
+    /// The shown card of a stack scrolled into or out of view, in the year row or in the area that scrolls at large
+    /// text. A card that leaves the view stops its video and cannot start it until it shows again; a card that comes
+    /// into view starts nothing.
+    public func cardVisibilityChanged(in stackID: String, isVisible: Bool) {
+        // Only a real change reaches the views that read it.
+        if isVisible {
+            if stacksOutOfView.contains(stackID) { stacksOutOfView.remove(stackID) }
+            return
+        }
+        if !stacksOutOfView.contains(stackID) { stacksOutOfView.insert(stackID) }
+        guard let playingUID, let stack = stack(stackID), shownUID(in: stack) == playingUID else { return }
+        self.playingUID = nil
+    }
+
+    /// Whether the shown card of `stackID` shows enough of itself to play its video.
+    public func canPlay(in stackID: String) -> Bool { !stacksOutOfView.contains(stackID) }
 
     /// The calendar of the shown memories; texts about them use it, too.
     public var displayCalendar: Calendar { referenceCalendar ?? calendar() }
@@ -268,6 +325,7 @@ public final class OnThisDayModel {
         referenceChangeIsPending = false
         seen.reset()
         shownUIDs = [:]
+        stacksOutOfView = []
         playingUID = nil
         isExpanded = false
         hasUnseenMemories = false
@@ -370,7 +428,7 @@ public final class OnThisDayModel {
     public func play(_ uid: PhotoUID) -> Bool {
         guard isExpanded, !isLibraryCovered,
             let stack = content.stacks.first(where: { shownUID(in: $0) == uid }),
-            stack.items[shownIndex(in: stack)].isVideo
+            stack.items[shownIndex(in: stack)].isVideo, canPlay(in: stack.id)
         else { return false }
         playingUID = uid
         NotificationCenter.default.post(name: Self.inlinePlaybackStarted, object: self)

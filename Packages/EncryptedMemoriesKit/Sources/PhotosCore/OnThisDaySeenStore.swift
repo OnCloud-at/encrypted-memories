@@ -88,6 +88,9 @@ public final class OnThisDaySeenRecordKeeper {
     /// True while this keeper writes. The store tells every window of the account before `save` returns, this one too;
     /// that notice must not start another save.
     private var isSaving = false
+    /// Counts the notices that the stored record may have changed. Another window can save while this one saves; then
+    /// the store holds more than this window wrote, and the next use reads it.
+    private var readAgainCount = 0
 
     public init(accountID: String, store: OnThisDaySeenStoring, now: @escaping () -> Date = Date.init) {
         self.accountID = accountID
@@ -120,9 +123,10 @@ public final class OnThisDaySeenRecordKeeper {
             break
         }
         isSaving = true
+        let noticesBefore = readAgainCount
         let saved = store.save(joined, forAccount: accountID)
         isSaving = false
-        if saved {
+        if saved, readAgainCount == noticesBefore {
             lookup = .found(joined)
             unknownSince = nil
         }
@@ -139,6 +143,7 @@ public final class OnThisDaySeenRecordKeeper {
     public func readAgain() {
         lookup = nil
         unknownSince = nil
+        readAgainCount &+= 1
     }
 
     /// Sign-out or another account: forget the record.

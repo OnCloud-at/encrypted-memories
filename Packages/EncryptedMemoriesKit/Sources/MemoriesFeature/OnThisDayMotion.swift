@@ -45,6 +45,8 @@ public enum OnThisDayMotion {
     /// with Dynamic Type, so large text wraps by words, not by syllables.
     public static let stackTextWidth: CGFloat = 120
     public static let cardCornerRadius: CGFloat = 14
+    /// The one shape of a card: its photo, its playing video and its touch area.
+    static let cardShape = RoundedRectangle(cornerRadius: cardCornerRadius)
     /// Cards drawn behind the shown card. More photos stay in the count, not in the drawing.
     public static let visibleCardsBehind = 2
     /// Offset of each card behind the shown one.
@@ -53,10 +55,20 @@ public enum OnThisDayMotion {
     public static let cardBehindRotationDegrees: Double = 2.5
     public static let cardBehindScaleStep: CGFloat = 0.035
     public static let cardBehindOpacityStep: Double = 0.18
+    /// The share of a playing card that must stay visible; a card that scrolls further out stops its video.
+    public static let playbackVisibleFraction: Double = 0.5
     /// The animation of the next card moving to the front.
     public static let cardChangeAnimation = Animation.snappy(duration: 0.28)
-    /// A vertical flick on the shown card longer than this changes the card. Horizontal drags scroll the years.
+    /// A vertical flick on the shown card longer than this changes the card (OnThisDaySwipe).
     public static let flickDistance: CGFloat = 36
+    /// A drag on the shown card starts after this distance; a shorter touch is a tap that opens the viewer. A quick
+    /// flick that lifts the finger before the drag begins counts from this distance, too.
+    public static let cardDragMinimumDistance: CGFloat = 10
+    /// The share of a horizontal drag that the shown card follows, as the only cue while the drag lasts.
+    public static let cardDragFollowShare: CGFloat = 0.3
+    /// The thumbnail zone reaches this far beyond the card, so a real finger finds it every time. It stays clear of the
+    /// year's title below the card.
+    public static let cardTouchSlop: CGFloat = 6
 
     // MARK: Calendar control
 

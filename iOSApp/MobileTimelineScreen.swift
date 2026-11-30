@@ -103,6 +103,8 @@ struct MobileTimelineScreen: View {
     @State private var gridShowsSystemPresentation = false
     /// A sheet, an alert, a dialog or a cover of this window covers the library, as last read from UIKit.
     @State private var windowPresentsOverLibrary = false
+    /// Plays the feedback of On This Day's haptic events.
+    @State private var onThisDayHaptics = MobileOnThisDayHaptics()
 
     init(
         surface: MobileTimelineSurface = .library,
@@ -197,11 +199,7 @@ struct MobileTimelineScreen: View {
                 }
                 .task(id: sceneContext.onThisDay.model?.playingUID) { await followWindowPresentations() }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
-                        sceneContext.onThisDay.model?.sceneDidBecomeActive()
-                    } else {
-                        sceneContext.onThisDay.model?.sceneDidResignActive()
-                    }
+                    if phase == .active { sceneContext.onThisDay.model?.sceneDidBecomeActive() }
                 }
                 .onChange(of: activeSearchSuggestion) { _, suggestion in
                     // The search tab replaces the selected suggestion with its current version after a library
@@ -689,18 +687,24 @@ struct MobileTimelineScreen: View {
     /// Anything that this window presents over the library covers it: every sheet, alert, dialog and cover, read from
     /// UIKit like the route gate does, and the grid's context menu and share sheet. The viewer counts from the moment
     /// it is asked for, so the card video stops before the viewer starts its own player.
-    private var libraryIsCoveredByPresentation: Bool {
-        viewerRouter.presentation != nil || gridShowsSystemPresentation || windowPresentsOverLibrary
+    /// A hidden tab and a scene that is not active count, too: the shared rule of `OnThisDayLibraryCover` decides.
+    private var onThisDayCover: OnThisDayLibraryCover {
+        OnThisDayLibraryCover(
+            viewerShows: viewerRouter.presentation != nil, presentationShows: windowPresentsOverLibrary,
+            menuShows: gridShowsSystemPresentation, sceneIsInactive: scenePhase != .active, libraryIsHidden: !isActive)
     }
 
-    /// UIKit posts no notification for a presentation. While a card video plays, and until a presentation that
-    /// stopped it ends, the screen reads the window's presentations again every 100 ms.
+    /// UIKit posts no notification for a presentation. Only while a card video plays does the screen read the window's
+    /// presentations, every 100 ms; a presentation stops the video and ends the reading. Without a playing video
+    /// nothing can stop, so the screen keeps no presentation state then.
     private func followWindowPresentations() async {
-        guard surface == .library else { return }
-        while !Task.isCancelled {
+        guard surface == .library, sceneContext.onThisDay.model?.playingUID != nil else {
+            windowPresentsOverLibrary = false
+            return
+        }
+        while !Task.isCancelled, sceneContext.onThisDay.model?.playingUID != nil {
             let presents = sceneContext.presentsOverContent
             if windowPresentsOverLibrary != presents { windowPresentsOverLibrary = presents }
-            guard presents || sceneContext.onThisDay.model?.playingUID != nil else { return }
             try? await Task.sleep(for: .milliseconds(100))
         }
     }
@@ -716,12 +720,13 @@ struct MobileTimelineScreen: View {
             OnThisDayLibraryArea(
                 model: onThisDay,
                 isShown: showsOnThisDayArea,
-                isCoveredByPresentation: libraryIsCoveredByPresentation,
+                cover: onThisDayCover,
                 thumbnails: feed.feedCore,
                 streamer: model.backend,
                 placement: onThisDayPlacement,
                 gridProxy: gridProxy,
-                onOpen: { item, items in openOnThisDay(item, in: items) }
+                onOpen: { item, items in openOnThisDay(item, in: items) },
+                onHaptic: { onThisDayHaptics.play($0) }
             )
         }
     }

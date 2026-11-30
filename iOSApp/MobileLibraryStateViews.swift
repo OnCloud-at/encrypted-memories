@@ -42,17 +42,7 @@ struct MobileLibraryLoadingView: View {
 
 extension GeometryProxy {
     var mobileCenteredContentBounds: CGRect? {
-        #if canImport(SwiftUI, _version: 8.0.85)
-            if #available(iOS 27.1, *) {
-                return ReservedRegionLayout(
-                    areas: reservedRegions(kind: .division).map {
-                        ReservedRegionArea(frame: $0.frame, isActive: $0.isActive, isDivision: true)
-                    }, bounds: CGRect(origin: .zero, size: size)
-                )
-                .centeredLoadingBounds
-            }
-        #endif
-        return nil
+        activeDivisions.centeredLoadingBounds
     }
 }
 
