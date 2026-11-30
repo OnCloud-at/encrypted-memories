@@ -4,8 +4,10 @@ import SwiftUI
 
 /// Where a drag starts in a year stack decides what it does, for iPhone, iPad, iPhone Duo and a mouse on the Mac:
 /// - on the shown card (the thumbnail zone, while at least `minimumVisibleShare` of it shows) a horizontal drag always
-///   changes the photo, at any speed and length: to the left the next photo, to the right the previous one; a
-///   vertical flick longer than `OnThisDayMotion.flickDistance` changes it, too (up the next one);
+///   changes the photo, at any speed and length: to the left the next photo, to the right the previous one. A drag
+///   counts as horizontal up to 45 degrees off the horizontal (`scrollsVertically`). A steeper flick longer than
+///   `OnThisDayMotion.flickDistance` changes the photo, too (up the next one), except while the area is capped and
+///   scrolls vertically: then the area takes it;
 /// - on the year's title, its counter row and the gaps around the cards (the text zone) the year row's own scroll view
 ///   takes the drag and scrolls the years.
 /// The zones do not overlap, and each has one recognizer, so no two gestures compete for a touch. A two-finger trackpad
@@ -22,8 +24,6 @@ public enum OnThisDaySwipe: Equatable, Sendable {
     /// Nothing changes.
     case none
 
-    /// A drag counts as horizontal up to this angle, in degrees, off the horizontal; a real finger drags diagonally.
-    public static let horizontalToleranceDegrees: Double = 35
     /// A card is a thumbnail zone only while at least this share of its width shows in the year row. The thin strip of
     /// a stack that peeks in at an edge belongs to the text zone, so a drag there scrolls the years.
     public static let minimumVisibleShare: Double = 0.6
@@ -51,32 +51,23 @@ public enum OnThisDaySwipe: Equatable, Sendable {
         return Double(overlap.width / card.width)
     }
 
-    /// Whether a drag that moved by `translation` counts as horizontal.
-    public static func isHorizontal(_ translation: CGSize) -> Bool {
-        let dx = abs(Double(translation.width))
-        let dy = abs(Double(translation.height))
-        guard dx > 0 || dy > 0 else { return false }
-        return atan2(dy, dx) * 180 / .pi <= horizontalToleranceDegrees
-    }
-
-    /// Whether a scroll view takes a drag that moved by `translation` as vertical: steeper than 45 degrees. While the
-    /// area is capped and scrolls vertically, the card leaves such a drag to the area and keeps every other one.
+    /// Whether a drag that moved by `translation` is vertical: steeper than 45 degrees, the angle at which a scroll view
+    /// takes a drag as vertical. One rule for the card in every mode: up to 45 degrees the horizontal direction changes
+    /// the photo; a steeper drag is a vertical flick, or, while the area is capped and scrolls vertically, the area's.
     public static func scrollsVertically(_ translation: CGSize) -> Bool {
         abs(translation.height) > abs(translation.width)
     }
 
     /// Whether a drag on the shown card that moved by `translation` changes the photo by its horizontal direction, and
-    /// the card follows it: up to `horizontalToleranceDegrees` off the horizontal, and while the area scrolls
-    /// vertically every drag that the area leaves to the card.
-    public static func movesSideways(_ translation: CGSize, areaScrolls: Bool) -> Bool {
-        guard translation.width != 0 else { return false }
-        return areaScrolls ? !scrollsVertically(translation) : isHorizontal(translation)
+    /// the card follows it: every drag up to 45 degrees off the horizontal.
+    public static func movesSideways(_ translation: CGSize) -> Bool {
+        translation.width != 0 && !scrollsVertically(translation)
     }
 
     /// What a drag that started on the shown card and moved by `translation` does. While the area scrolls vertically
     /// (`areaScrolls`), a vertical drag belongs to the area and never reaches the card.
     public static func action(translation: CGSize, areaScrolls: Bool) -> OnThisDaySwipe {
-        if movesSideways(translation, areaScrolls: areaScrolls) {
+        if movesSideways(translation) {
             // To the left shows what follows.
             return .photo(step: translation.width < 0 ? 1 : -1)
         }
@@ -112,9 +103,11 @@ public enum OnThisDayHaptic: Equatable, Sendable {
 }
 
 /// How much of the shown card a person sees: the part inside the year row beside what covers it
-/// (`OnThisDayRowInsets`), and inside the area while it scrolls vertically. This one measure decides the card's zone
-/// (the share of its width, `OnThisDaySwipe.zone(cardVisibleShare:)`) and whether its video keeps playing (the share of
-/// its area, both axes, at least `OnThisDayMotion.playbackVisibleFraction`).
+/// (`OnThisDayRowInsets`), and inside the area while it scrolls vertically. One visible rectangle, two thresholds: the
+/// share of the card's width inside it decides the card's zone (at least `OnThisDaySwipe.minimumVisibleShare`, 0.6),
+/// and the share of the card's area inside it decides whether its video keeps playing (at least
+/// `OnThisDayMotion.playbackVisibleFraction`, 0.5). The two can differ: half shown at the side, the card is a strip that
+/// keeps its video; mostly out of the capped area at the top, it keeps its zone and stops its video.
 struct OnThisDayCardVisibility: Equatable {
     let zone: OnThisDaySwipe.Zone
     let keepsVideo: Bool

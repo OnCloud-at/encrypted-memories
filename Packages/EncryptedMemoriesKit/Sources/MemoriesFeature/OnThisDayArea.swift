@@ -88,6 +88,7 @@ public struct OnThisDayArea: View {
                 model.presentationChanged(isPresented: true)
             }
             .onDisappear {
+                onCardMenu(false)
                 model.presentationChanged(isPresented: false)
                 model.stopPlayback()
                 player?.stop()
@@ -253,6 +254,18 @@ struct OnThisDayStackView: View {
                             insertion: .scale(scale: 0.94).combined(with: .opacity),
                             removal: .move(edge: .top).combined(with: .opacity)))
         }
+        // Measured in the year row and in the area, scroll offsets included, while they scroll. The stack of cards has
+        // the shown card's rectangle and stays while a card changes, so a card on its way out never reports for the
+        // new one. A card that leaves the view, or slides under a sidebar, becomes a strip of the text zone and stops
+        // its video.
+        .onGeometryChange(for: OnThisDayCardVisibility.self) { proxy in
+            OnThisDayCardVisibility(
+                card: CGRect(origin: .zero, size: proxy.size), row: proxy.bounds(of: .scrollView(axis: .horizontal)),
+                area: proxy.bounds(of: .scrollView(axis: .vertical)), insets: rowInsets)
+        } action: { visibility in
+            cardZone = visibility.zone
+            model.cardVisibilityChanged(in: stack.id, isVisible: visibility.keepsVideo)
+        }
         .padding(.top, abs(OnThisDayMotion.cardBehindOffset.height) * CGFloat(OnThisDayMotion.visibleCardsBehind))
     }
 
@@ -278,16 +291,6 @@ struct OnThisDayStackView: View {
                 OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
             }
         }
-        // Measured in the year row and in the area, scroll offsets included, while they scroll. A card that leaves the
-        // view, or slides under a sidebar, becomes a strip of the text zone and stops its video.
-        .onGeometryChange(for: OnThisDayCardVisibility.self) { proxy in
-            OnThisDayCardVisibility(
-                card: CGRect(origin: .zero, size: proxy.size), row: proxy.bounds(of: .scrollView(axis: .horizontal)),
-                area: proxy.bounds(of: .scrollView(axis: .vertical)), insets: rowInsets)
-        } action: { visibility in
-            cardZone = visibility.zone
-            model.cardVisibilityChanged(in: stack.id, isVisible: visibility.keepsVideo)
-        }
         // The thumbnail zone, a little larger than the card, belongs to one recognizer of its own (OnThisDaySwipe).
         .padding(OnThisDayMotion.cardTouchSlop)
         .contentShape(OnThisDayMotion.cardShape)
@@ -299,11 +302,11 @@ struct OnThisDayStackView: View {
                 onChanged: follow, onEnded: finishSwipe)
         )
         .contextMenu {
+            // The menu's content appears while the menu shows, in every style of it: with its preview after a long
+            // press, and compact after a secondary click with a pointer. The iOS library also reads the window's
+            // presentations, which covers the long-press menu; the compact menu may present no view controller there,
+            // which no test can show, so the card reports its own menu, too.
             Button(OnThisDayText.showInLibrary, systemImage: "photo.on.rectangle") { onReveal(current.uid) }
-        } preview: {
-            // The preview shows while the menu shows, on iPhone and iPad; the Mac reports its menus itself.
-            OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
-                .clipShape(OnThisDayMotion.cardShape)
                 .onAppear { onCardMenu(true) }
                 .onDisappear { onCardMenu(false) }
         }
@@ -336,19 +339,23 @@ struct OnThisDayStackView: View {
         .buttonStyle(.glass)
         .controlSize(.small)
         .focusEffectDisabled(false)
+        // A card that shows less than half of itself, or a library that something covers, cannot start a video; Pause
+        // stays available.
+        .disabled(!isPlaying && (!model.canPlay(in: stack.id) || model.isLibraryCovered))
         .accessibilityLabel(OnThisDayText.control(isPlaying ? OnThisDayText.pause : OnThisDayText.play, of: stack))
         .accessibilityIdentifier("onThisDay.\(isPlaying ? "pause" : "play").\(stack.yearsAgo)")
     }
 
     private func follow(_ translation: CGSize) {
         dragOffset =
-            OnThisDaySwipe.movesSideways(translation, areaScrolls: areaScrolls)
+            OnThisDaySwipe.movesSideways(translation)
             ? translation.width * OnThisDayMotion.cardDragFollowShare : 0
     }
 
     private func finishSwipe(_ translation: CGSize) {
         withAnimation(reduceMotion ? nil : OnThisDayMotion.cardChangeAnimation) { dragOffset = 0 }
-        if case .photo(let step) = OnThisDaySwipe.action(translation: translation, areaScrolls: areaScrolls) {
+        let areaTakesDrag = OnThisDayCardSwipe.areaTakesVerticalDrags(areaScrolls: areaScrolls)
+        if case .photo(let step) = OnThisDaySwipe.action(translation: translation, areaScrolls: areaTakesDrag) {
             change(by: step)
         }
     }

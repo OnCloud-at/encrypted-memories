@@ -183,6 +183,9 @@ public final class OnThisDayModel {
     /// True while something else covers the library: the viewer, a sheet, Settings or the app lock. Inline playback
     /// stops then and cannot start.
     public private(set) var isLibraryCovered = false
+    /// The stacks whose shown card shows too little to play its video (`cardVisibilityChanged`). The Play button of
+    /// such a card is off.
+    private var stacksOutOfView: Set<String> = []
     /// The day the shown memories belong to. The calendar control animates once for each new day.
     public private(set) var dayID: String?
 
@@ -290,13 +293,21 @@ public final class OnThisDayModel {
     }
 
     /// The shown card of a stack scrolled into or out of view, in the year row or in the area that scrolls at large
-    /// text. A card that leaves the view stops its video; a card that comes into view starts nothing.
+    /// text. A card that leaves the view stops its video and cannot start it until it shows again; a card that comes
+    /// into view starts nothing.
     public func cardVisibilityChanged(in stackID: String, isVisible: Bool) {
-        guard !isVisible, let playingUID, let stack = stack(stackID), shownUID(in: stack) == playingUID else {
+        // Only a real change reaches the views that read it.
+        if isVisible {
+            if stacksOutOfView.contains(stackID) { stacksOutOfView.remove(stackID) }
             return
         }
+        if !stacksOutOfView.contains(stackID) { stacksOutOfView.insert(stackID) }
+        guard let playingUID, let stack = stack(stackID), shownUID(in: stack) == playingUID else { return }
         self.playingUID = nil
     }
+
+    /// Whether the shown card of `stackID` shows enough of itself to play its video.
+    public func canPlay(in stackID: String) -> Bool { !stacksOutOfView.contains(stackID) }
 
     /// The calendar of the shown memories; texts about them use it, too.
     public var displayCalendar: Calendar { referenceCalendar ?? calendar() }
@@ -314,6 +325,7 @@ public final class OnThisDayModel {
         referenceChangeIsPending = false
         seen.reset()
         shownUIDs = [:]
+        stacksOutOfView = []
         playingUID = nil
         isExpanded = false
         hasUnseenMemories = false
@@ -416,7 +428,7 @@ public final class OnThisDayModel {
     public func play(_ uid: PhotoUID) -> Bool {
         guard isExpanded, !isLibraryCovered,
             let stack = content.stacks.first(where: { shownUID(in: $0) == uid }),
-            stack.items[shownIndex(in: stack)].isVideo
+            stack.items[shownIndex(in: stack)].isVideo, canPlay(in: stack.id)
         else { return false }
         playingUID = uid
         NotificationCenter.default.post(name: Self.inlinePlaybackStarted, object: self)

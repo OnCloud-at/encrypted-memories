@@ -6,7 +6,7 @@ import Testing
 /// What a drag on the shown card does; a drag on the year's text belongs to the year row's own scroll view.
 @Suite struct OnThisDaySwipeTests {
     /// On the thumbnail every horizontal drag changes the photo, at any length: to the left the next one, to the right
-    /// the previous one; a diagonal drag up to 35 degrees counts as horizontal.
+    /// the previous one; a diagonal drag up to 45 degrees counts as horizontal.
     @Test(arguments: [
         (CGSize(width: -12, height: 0), OnThisDaySwipe.photo(step: 1)),
         (CGSize(width: -900, height: 40), .photo(step: 1)),
@@ -19,7 +19,7 @@ import Testing
         #expect(OnThisDaySwipe.action(translation: translation, areaScrolls: true) == expected)
     }
 
-    /// Steeper than 35 degrees a drag is vertical: on the card of an area that shows all of its content a long one
+    /// Steeper than 45 degrees a drag is vertical: on the card of an area that shows all of its content a long one
     /// changes the photo (up the next one), a short one nothing.
     @Test func aVerticalDragFollowsTheFlickRule() {
         let up = OnThisDaySwipe.action(translation: CGSize(width: 10, height: -50), areaScrolls: false)
@@ -32,20 +32,32 @@ import Testing
         #expect(OnThisDaySwipe.action(translation: .zero, areaScrolls: true) == .none)
     }
 
-    /// While the area is capped and scrolls vertically, the card keeps every drag up to 45 degrees off the horizontal
-    /// and changes the photo by its horizontal direction; only a drag that the area takes as vertical scrolls the area.
-    /// The recognizer asks the same rule (`scrollsVertically`), so the card and the area never both act.
-    /// The heights put the drags just inside 35 degrees, at 40, at exactly 45 and at 60 degrees.
-    @Test(arguments: [(35.0, 69.9, true), (40.0, 83.9, true), (45.0, 100.0, true), (60.0, 173.2, false)])
-    func inTheCappedAreaTheCardKeepsEveryDragThatTheAreaDoesNotTake(
-        degrees: Double, height: Double, staysOnCard: Bool
-    ) {
+    /// One rule decides the axis in both modes: up to 45 degrees off the horizontal the horizontal direction changes
+    /// the photo, so a drag down and to the left shows the next photo whether the area is capped or not. Steeper than
+    /// 45 degrees the drag is a vertical flick (down: the previous photo) where the area shows all of its content, and
+    /// it belongs to the area while the area is capped. The recognizer asks the same rule (`scrollsVertically`), so
+    /// the card and the area never both act. The heights put the drags just inside 35 degrees, at 40, at exactly 45,
+    /// just beyond 45 and at 60 degrees.
+    @Test(arguments: [
+        (69.9, true), (83.9, true), (100.0, true), (103.6, false), (173.2, false),
+    ])
+    func oneRuleDecidesTheAxisWhetherTheAreaIsCappedOrNot(height: Double, sideways: Bool) {
         let drag = CGSize(width: -100, height: height)
-        #expect(OnThisDaySwipe.scrollsVertically(drag) == !staysOnCard)
-        #expect(OnThisDaySwipe.action(translation: drag, areaScrolls: true) == (staysOnCard ? .photo(step: 1) : .none))
-        // Where the area shows all of its content, the 35-degree rule stays: steeper drags follow the flick rule.
-        let unCapped = OnThisDaySwipe.action(translation: drag, areaScrolls: false)
-        #expect(unCapped == (degrees <= 35 ? .photo(step: 1) : .photo(step: -1)))
+        #expect(OnThisDaySwipe.scrollsVertically(drag) == !sideways)
+        #expect(OnThisDaySwipe.movesSideways(drag) == sideways)
+        #expect(OnThisDaySwipe.action(translation: drag, areaScrolls: true) == (sideways ? .photo(step: 1) : .none))
+        #expect(OnThisDaySwipe.action(translation: drag, areaScrolls: false) == .photo(step: sideways ? 1 : -1))
+    }
+
+    /// On the Mac a mouse drag never scrolls the area, so a vertical drag on a card flicks the photo in both states of
+    /// the area; on iPhone and iPad the capped area takes it.
+    @Test func onlyIOSLeavesAVerticalDragToTheCappedArea() {
+        #if os(iOS)
+            #expect(OnThisDayCardSwipe.areaTakesVerticalDrags(areaScrolls: true))
+        #else
+            #expect(!OnThisDayCardSwipe.areaTakesVerticalDrags(areaScrolls: true))
+        #endif
+        #expect(!OnThisDayCardSwipe.areaTakesVerticalDrags(areaScrolls: false))
     }
 
     /// A card is a thumbnail zone only while at least 60 % of its width shows; the strip of a stack that peeks in at
@@ -113,14 +125,6 @@ import Testing
             card: card, row: CGRect(x: 400, y: 0, width: 402, height: 400), area: nil, insets: none)
         #expect(gone.zone == .text)
         #expect(!gone.keepsVideo)
-    }
-
-    /// The tolerance sits at 35 degrees off the horizontal.
-    @Test func theToleranceIs35Degrees() {
-        let inside = CGSize(width: 100, height: 100 * tan(34 * Double.pi / 180))
-        let outside = CGSize(width: 100, height: 100 * tan(36 * Double.pi / 180))
-        #expect(OnThisDaySwipe.isHorizontal(inside))
-        #expect(!OnThisDaySwipe.isHorizontal(outside))
     }
 }
 

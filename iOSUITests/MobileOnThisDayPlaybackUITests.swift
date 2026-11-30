@@ -133,9 +133,34 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         XCTAssertTrue(
             waitUntil(timeout: 5) { card.identifier == "onThisDay.card" }, "the card video plays under its own menu")
 
-        // Away from the menu: the menu closes and the card stays still.
+        // Away from the menu: the menu closes, the card stays still, and Play starts it again: the closed menu no
+        // longer covers the library.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)).tap()
         XCTAssertTrue(app.buttons["Show in Library"].waitUntilGone(timeout: 10) == .completed, "the menu stayed")
+        // Play is off while the closing menu still covers the library, and comes back once it no longer does.
+        let play = app.buttons["onThisDay.play.1"].firstMatch
+        XCTAssertTrue(waitUntil { play.isEnabled }, "Play stayed off after the menu closed")
+        play.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { card.identifier == "onThisDay.card.playing" },
+            "Play did not start the video after the menu closed")
+    }
+
+    /// Play right after a new card came to the front starts its video, and the video keeps playing: the card on its
+    /// way out does not report for the new one.
+    func testPlayRightAfterACardChangeKeepsPlaying() {
+        openOnThisDayArea(in: app)
+        let card = app.onThisDayCard(yearsAgo: 1)
+        let next = app.buttons["onThisDay.next.1"].firstMatch
+        for _ in 0..<2 { next.tap() }
+        XCTAssertTrue(waitUntil(timeout: 15) { card.value as? String == "3 of 4" }, "the pager did not move")
+
+        next.tap()
+        app.buttons["onThisDay.play.1"].firstMatch.tap()
+        XCTAssertTrue(
+            waitUntil(timeout: 15) { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        XCTAssertEqual(card.identifier, "onThisDay.card.playing", "the new card's video stopped right after it started")
     }
 
     /// The context menu of a grid photo covers the library as well.

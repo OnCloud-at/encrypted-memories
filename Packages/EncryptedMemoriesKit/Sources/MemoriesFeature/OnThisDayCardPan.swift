@@ -3,8 +3,8 @@ import SwiftUI
 /// The one recognizer for a drag that starts on a card. On iOS it is a pan that the scroll views wait for, so the year
 /// row's native pan never starts on a thumbnail; while the area scrolls vertically at large text, a drag that the area
 /// takes as vertical (`OnThisDaySwipe.scrollsVertically`) goes to the area. On the Mac a mouse drag never scrolls the
-/// row or the area, a trackpad scroll does and is not a drag, so a plain drag gesture serves and needs no vertical
-/// exception: `OnThisDaySwipe.action` already leaves a vertical drag alone while the area scrolls.
+/// row or the area (a trackpad scroll does, and it is not a drag), so a plain drag gesture serves, and every drag on
+/// the card follows the rules of an area that does not scroll (`areaTakesVerticalDrags`).
 struct OnThisDayCardSwipe: ViewModifier {
     /// The card is a thumbnail zone now; a card that only peeks in at an edge is not, and a drag on it scrolls the row.
     let isThumbnailZone: Bool
@@ -13,6 +13,16 @@ struct OnThisDayCardSwipe: ViewModifier {
     let allowsVertical: Bool
     let onChanged: (CGSize) -> Void
     let onEnded: (CGSize) -> Void
+    /// Whether the area, while it scrolls vertically (`areaScrolls`), takes a vertical drag that starts on a card. On
+    /// iOS it does; on the Mac a mouse drag never scrolls the area, so the card keeps it as a vertical flick.
+    static func areaTakesVerticalDrags(areaScrolls: Bool) -> Bool {
+        #if os(iOS)
+            areaScrolls
+        #else
+            false
+        #endif
+    }
+
     /// The way of a mouse drag while it lasts; it returns to zero when the drag ends or is cancelled, and so does the
     /// card's offset.
     @GestureState private var mouseDrag = CGSize.zero

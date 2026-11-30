@@ -243,6 +243,31 @@ import Testing
         #expect(world.model.playingUID == first.uid)
     }
 
+    /// A card that shows less than half of itself cannot start its video; once it shows again, Play starts it. A new
+    /// account or library forgets what was out of view.
+    @Test func aCardThatShowsTooLittleCannotStartItsVideo() throws {
+        let world = World()
+        let video = PhotoItem(
+            uid: world.uid("v"), captureTime: world.date(2025, 11, 28), mediaType: "video/quicktime")
+        world.model.update(library: world.library([video], authority: .authoritative))
+        world.model.openOnScreen()
+        let stack = try #require(world.model.content.stacks.first)
+
+        world.model.cardVisibilityChanged(in: stack.id, isVisible: false)
+        #expect(!world.model.canPlay(in: stack.id))
+        #expect(!world.model.play(video.uid))
+        #expect(world.model.playingUID == nil)
+
+        world.model.cardVisibilityChanged(in: stack.id, isVisible: true)
+        #expect(world.model.canPlay(in: stack.id))
+        #expect(world.model.play(video.uid))
+
+        world.model.cardVisibilityChanged(in: stack.id, isVisible: false)
+        #expect(world.model.playingUID == nil)
+        world.model.reset()
+        #expect(world.model.canPlay(in: stack.id))
+    }
+
     /// The area adds what only it knows to the host's cover: the app lock or the privacy cover, and the context menu
     /// of one of its cards. Each covers the library on its own and keeps what the host reported.
     @Test func theAreaAddsTheAppLockAndTheMenuOfACardToTheHostsCover() {
