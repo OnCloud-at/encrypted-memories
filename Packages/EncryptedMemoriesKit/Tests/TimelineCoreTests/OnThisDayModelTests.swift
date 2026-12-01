@@ -285,9 +285,9 @@ import Testing
     @Test func theEmptyDayKeepsItsTextWhileTheSearchRuns() async throws {
         let world = World()
         let gate = SearchGate()
-        world.model.findNextMemoryDay = { snapshot, reference, calendar in
+        world.model.findNextMemoryDay = { snapshot, reference, calendar, hidden in
             gate.hold()
-            return OnThisDayQuery.nextMemoryDay(after: reference, in: snapshot, calendar: calendar)
+            return OnThisDayQuery.nextMemoryDay(after: reference, in: snapshot, calendar: calendar, excluding: hidden)
         }
         let december = PhotoItem(uid: world.uid("d"), captureTime: world.date(2025, 12, 3), mediaType: "image/jpeg")
         let first = PhotoItem(uid: world.uid("f"), captureTime: world.date(2025, 12, 1), mediaType: "image/jpeg")
@@ -322,9 +322,9 @@ import Testing
     @Test func aNewLibraryReplacesTheSearchForTheEarlierOne() async throws {
         let world = World()
         let gate = SearchGate()
-        world.model.findNextMemoryDay = { snapshot, reference, calendar in
+        world.model.findNextMemoryDay = { snapshot, reference, calendar, hidden in
             if snapshot.items.count == 1 { gate.hold() }
-            return OnThisDayQuery.nextMemoryDay(after: reference, in: snapshot, calendar: calendar)
+            return OnThisDayQuery.nextMemoryDay(after: reference, in: snapshot, calendar: calendar, excluding: hidden)
         }
         let early = PhotoItem(uid: world.uid("e"), captureTime: world.date(2025, 12, 1), mediaType: "image/jpeg")
         let late = PhotoItem(uid: world.uid("l"), captureTime: world.date(2025, 12, 20), mediaType: "image/jpeg")
@@ -367,9 +367,9 @@ import Testing
         let world = World()
         let gate = SearchGate()
         var model: OnThisDayModel? = world.makeModel(account: "other")
-        model?.findNextMemoryDay = { snapshot, reference, calendar in
+        model?.findNextMemoryDay = { snapshot, reference, calendar, hidden in
             gate.hold()
-            return OnThisDayQuery.nextMemoryDay(after: reference, in: snapshot, calendar: calendar)
+            return OnThisDayQuery.nextMemoryDay(after: reference, in: snapshot, calendar: calendar, excluding: hidden)
         }
         let december = PhotoItem(uid: world.uid("d"), captureTime: world.date(2025, 12, 3), mediaType: "image/jpeg")
         model?.update(library: world.library([december], authority: .authoritative))
@@ -380,6 +380,434 @@ import Testing
         await search.value
         #expect(gate.cancelledSearches == 1)
         #expect(gate.unreleasedSearches == 0)
+    }
+
+    // MARK: Hidden memories
+
+    /// A hidden photo leaves its stack at once and the shown card hands over to its neighbour; the photo stays in the
+    /// library. Undo shows it again on the same card.
+    @Test func aHiddenPhotoLeavesItsStackAndUndoPutsItBackOnItsCard() throws {
+        let world = World()
+        let morning = world.item("morning", 2025, hour: 9)
+        let noon = world.item("noon", 2025, hour: 12)
+        let older = world.item("older", 2024)
+        world.model.update(library: world.library([older, morning, noon], authority: .authoritative))
+        world.model.openOnScreen()
+        let stack = try #require(world.model.content.stacks.first { $0.yearsAgo == 1 })
+        world.model.select(index: 1, in: stack.id)
+        #expect(world.model.currentItem(in: stack.id)?.uid == noon.uid)
+
+        let hidden = try #require(world.model.hide(noon.uid, in: stack.id))
+
+        #expect(world.model.content.stacks.first { $0.id == stack.id }?.items.map(\.uid) == [morning.uid])
+        #expect(world.model.currentItem(in: stack.id)?.uid == morning.uid)
+        #expect(world.model.hiddenMemories.hiddenUIDs == [noon.uid])
+        #expect(world.hiddenStore.records["account"]?.hiddenUIDs == [noon.uid])
+
+        world.model.undoHide(hidden)
+
+        #expect(world.model.content.stacks.first { $0.id == stack.id }?.items.map(\.uid) == [morning.uid, noon.uid])
+        #expect(world.model.currentItem(in: stack.id)?.uid == noon.uid)
+        #expect(world.hiddenStore.records["account"]?.hiddenUIDs == [])
+    }
+
+    /// A stack whose photos are all hidden leaves the area; with every memory hidden the day has none. The unseen
+    /// marker counts only photos that are not hidden, and hiding keeps what was seen.
+    @Test func aStackOfHiddenPhotosLeavesAndTheMarkerCountsOnlyShownPhotos() throws {
+        let world = World()
+        let lastYear = world.item("last-year", 2025)
+        let twoYears = world.item("two-years", 2024)
+        world.model.update(library: world.library([twoYears, lastYear], authority: .authoritative))
+        #expect(world.model.hasUnseenMemories)
+        let stack = try #require(world.model.content.stacks.first { $0.yearsAgo == 2 })
+
+        world.model.hide(twoYears.uid, in: stack.id)
+        #expect(world.model.content.stacks.map(\.yearsAgo) == [1])
+        world.model.openOnScreen()
+        world.model.close()
+        #expect(!world.model.hasUnseenMemories)
+
+        let remaining = try #require(world.model.content.stacks.first)
+        world.model.hide(lastYear.uid, in: remaining.id)
+        #expect(world.model.content == .ready([]))
+        #expect(!world.model.hasUnseenMemories)
+        // Shown again, the photo that was seen before it was hidden stays seen.
+        world.model.hiddenMemories.showAgain(lastYear.uid)
+        #expect(world.model.content.stacks.map(\.yearsAgo) == [1])
+        #expect(!world.model.hasUnseenMemories)
+    }
+
+    /// Hidden memories that cannot be read are never taken for none: the area shows no memory, no marker and no next
+    /// day, and nothing is written. Once they read, the memories return.
+    @Test func hiddenMemoriesThatCannotBeReadShowNothingAndWriteNothing() {
+        let hiddenStore = InMemoryHiddenStore()
+        hiddenStore.failsToRead = true
+        let world = World(hiddenStore: hiddenStore)
+        let match = world.item("match", 2025)
+
+        world.model.update(library: world.library([match], authority: .authoritative))
+
+        #expect(world.model.content == .loading([]))
+        #expect(!world.model.hasUnseenMemories)
+        #expect(world.model.nextMemory == nil)
+        #expect(world.model.hiddenMemories.isUnknown)
+        #expect(hiddenStore.saves == 0)
+
+        hiddenStore.failsToRead = false
+        world.model.sceneDidBecomeActive()
+        #expect(world.model.content.stacks.flatMap(\.items).map(\.uid) == [match.uid])
+        #expect(world.model.hasUnseenMemories)
+    }
+
+    /// A photo hidden while the record cannot be read stays hidden in this window. Once the record reads, the hide
+    /// applies on top of it, also over the photo's older history there, and is saved.
+    @Test func aHideWhileTheRecordCannotBeReadIsSavedOnceItReads() throws {
+        let hiddenStore = InMemoryHiddenStore()
+        let world = World(hiddenStore: hiddenStore)
+        let first = world.item("first", 2025)
+        let second = world.item("second", 2024)
+        // `first` was hidden and shown again an hour before.
+        let earlier = world.clock.now.addingTimeInterval(-3600)
+        var stored = OnThisDayHiddenSet()
+        stored.hide(first.uid, capturedAt: first.captureTime, at: earlier)
+        stored.showAgain(first.uid, at: earlier.addingTimeInterval(1))
+        hiddenStore.records["account"] = stored
+        world.model.update(library: world.library([second, first], authority: .authoritative))
+        #expect(world.model.content.stacks.map(\.yearsAgo) == [1, 2])
+
+        hiddenStore.failsToRead = true
+        world.model.sceneDidBecomeActive()
+        world.model.hiddenMemories.hide(first)
+        #expect(hiddenStore.saves == 0)
+        #expect(world.model.hiddenMemories.isUnknown)
+        #expect(world.model.content == .loading([]))
+
+        hiddenStore.failsToRead = false
+        world.model.sceneDidBecomeActive()
+        #expect(hiddenStore.records["account"]?.hiddenUIDs == [first.uid])
+        #expect(hiddenStore.records["account"]?.acts[first.uid]?.actedAt == world.clock.now)
+        #expect(world.model.content.stacks.map(\.yearsAgo) == [2])
+    }
+
+    /// A hide that could not be written stays in this window and is written with the next chance, here the return to
+    /// the foreground.
+    @Test func aHideThatCouldNotBeWrittenIsWrittenLater() throws {
+        let hiddenStore = InMemoryHiddenStore()
+        let world = World(hiddenStore: hiddenStore)
+        let match = world.item("match", 2025)
+        world.model.update(library: world.library([match], authority: .authoritative))
+        let stack = try #require(world.model.content.stacks.first)
+
+        hiddenStore.failsToSave = true
+        world.model.hide(match.uid, in: stack.id)
+        #expect(hiddenStore.saves == 0)
+        #expect(world.model.content == .ready([]))
+
+        hiddenStore.failsToSave = false
+        world.model.sceneDidBecomeActive()
+        #expect(hiddenStore.records["account"]?.hiddenUIDs == [match.uid])
+    }
+
+    /// Sign-out forgets a hide that was never saved.
+    @Test func aSignOutForgetsAHideThatWasNeverSaved() throws {
+        let hiddenStore = InMemoryHiddenStore()
+        let world = World(hiddenStore: hiddenStore)
+        let match = world.item("match", 2025)
+        world.model.update(library: world.library([match], authority: .authoritative))
+        hiddenStore.failsToRead = true
+        world.model.sceneDidBecomeActive()
+        world.model.hiddenMemories.hide(match)
+
+        world.model.reset()
+        hiddenStore.failsToRead = false
+        world.model.hiddenMemories.readAgain()
+
+        #expect(hiddenStore.saves == 0)
+        #expect(world.model.hiddenMemories.hiddenUIDs.isEmpty)
+    }
+
+    /// A stack that nobody browsed keeps its card, too: Show Again from Settings puts the photo back in its place
+    /// before the card, and only Undo puts it on the card.
+    @Test func showAgainFromSettingsKeepsTheCardOfAStackNobodyBrowsed() throws {
+        let world = World()
+        let morning = world.item("morning", 2025, hour: 9)
+        let noon = world.item("noon", 2025, hour: 12)
+        let evening = world.item("evening", 2025, hour: 18)
+        world.model.update(library: world.library([morning, noon, evening], authority: .authoritative))
+        let stack = try #require(world.model.content.stacks.first)
+        #expect(world.model.currentItem(in: stack.id)?.uid == morning.uid)
+
+        world.model.hide(morning.uid, in: stack.id)
+        #expect(world.model.currentItem(in: stack.id)?.uid == noon.uid)
+        world.model.hiddenMemories.showAgain(morning.uid)
+
+        #expect(world.model.currentItem(in: stack.id)?.uid == noon.uid)
+        #expect(world.model.position(in: stack.id) == OnThisDayPosition(index: 1, count: 3))
+    }
+
+    /// Settings builds the hidden memories of an account once, however often its page is drawn; another account
+    /// builds new ones, and no account drops them.
+    @Test func settingsBuildsTheHiddenMemoriesOncePerAccount() {
+        var builds = 0
+        let slot = OnThisDayHiddenMemoriesSlot { account in
+            builds += 1
+            return OnThisDayHiddenMemories(accountID: account.id, store: InMemoryHiddenStore())
+        }
+        let first = World.account("first")
+
+        let memories = slot.memories(for: first)
+        for _ in 0..<5 { #expect(slot.memories(for: first) === memories) }
+        #expect(builds == 1)
+
+        #expect(slot.memories(for: World.account("second")) !== memories)
+        #expect(builds == 2)
+        #expect(slot.memories(for: nil) == nil)
+        _ = slot.memories(for: World.account("second"))
+        #expect(builds == 3)
+    }
+
+    /// The end of an account leaves nothing in Settings: the hidden memories it kept forget their unsaved hides, and
+    /// the same account later gets new ones that know nothing of them.
+    @Test func anEndedAccountLeavesNothingInSettings() throws {
+        let store = InMemoryHiddenStore()
+        let slot = OnThisDayHiddenMemoriesSlot { OnThisDayHiddenMemories(accountID: $0.id, store: store) }
+        let world = World()
+        let photo = world.item("photo", 2025)
+        let ended = try #require(slot.memories(for: World.account("account")))
+        store.failsToSave = true
+        ended.hide(photo)
+        #expect(ended.hiddenUIDs == [photo.uid])
+
+        slot.end()
+        store.failsToSave = false
+        ended.readAgain()
+
+        #expect(ended.hiddenUIDs.isEmpty)
+        let next = try #require(slot.memories(for: World.account("account")))
+        #expect(next !== ended)
+        next.readAgain()
+        #expect(next.hiddenUIDs.isEmpty)
+        #expect(store.saves == 0)
+    }
+
+    /// A wish that is applied again over a record that already holds it changes nothing, also inside a save that tells
+    /// every window at once: a hide that another window makes later survives.
+    @Test func aWishAppliedAgainChangesNothingAndAnotherWindowsHideSurvives() throws {
+        // An account of its own: the store posts its change notice, and tests that run at the same time post, too.
+        let account = UUID().uuidString
+        let store = InMemoryHiddenStore()
+        store.postsNotice = true
+        let world = World()
+        let photo = world.item("photo", 2025)
+        let other = world.item("other", 2024)
+        let first = OnThisDayHiddenMemories(accountID: account, store: store)
+        let second = OnThisDayHiddenMemories(accountID: account, store: store)
+
+        // The first window hides the photo and undoes it while nothing can be written; the retry writes the wish.
+        store.failsToSave = true
+        first.hide(photo)
+        first.showAgain(photo.uid)
+        store.failsToSave = false
+        first.readAgain()
+        #expect(store.records[account]?.isHidden(photo.uid) == false)
+
+        second.hide(photo)
+        first.hide(other)
+
+        #expect(store.records[account]?.hiddenUIDs == [photo.uid, other.uid])
+        #expect(first.hiddenUIDs == [photo.uid, other.uid])
+    }
+
+    /// Two windows changed the same photo while nothing could be written; the second window writes first. The later
+    /// change wins, every window shows what the store holds, and nothing is left to write.
+    @Test func twoWindowsAgreeOnTheLaterChangeWhenTheSecondWritesFirst() {
+        let windows = TwoWindows()
+        windows.store.failsToSave = true
+        windows.first.hide(windows.photo)
+        windows.clock.now += 1
+        windows.first.showAgain(windows.photo.uid)
+        windows.clock.now += 1
+        windows.second.hide(windows.photo)
+        windows.store.failsToSave = false
+
+        windows.second.readAgain()
+        windows.first.readAgain()
+
+        windows.expectAgreement(hidden: [windows.photo.uid])
+    }
+
+    /// The same two changes, but the first window writes first and then hides another photo.
+    @Test func twoWindowsAgreeOnTheLaterChangeWhenTheFirstWritesFirst() {
+        let windows = TwoWindows()
+        windows.store.failsToSave = true
+        windows.first.hide(windows.photo)
+        windows.clock.now += 1
+        windows.first.showAgain(windows.photo.uid)
+        windows.clock.now += 1
+        windows.second.hide(windows.photo)
+        windows.store.failsToSave = false
+
+        windows.first.readAgain()
+        windows.clock.now += 1
+        windows.first.hide(windows.other)
+
+        windows.expectAgreement(hidden: [windows.photo.uid, windows.other.uid])
+    }
+
+    /// A change stays until the store holds it: when a write that does not join replaces the record during the save,
+    /// the window writes its change again.
+    @Test func aChangeStaysUntilTheStoreHoldsIt() {
+        let windows = TwoWindows()
+        windows.store.duringNextSaves = [{ records in records = records.mapValues { _ in OnThisDayHiddenSet() } }]
+
+        windows.first.hide(windows.photo)
+
+        windows.expectAgreement(hidden: [windows.photo.uid])
+    }
+
+    /// One refresh saves up to three times while writes during its saves keep the store from holding the act.
+    @Test func aRefreshSavesUpToThreeTimes() {
+        let windows = TwoWindows()
+        let replace: (inout [String: OnThisDayHiddenSet]) -> Void = { records in
+            records = records.mapValues { _ in OnThisDayHiddenSet() }
+        }
+        windows.store.duringNextSaves = [replace, replace]
+
+        windows.first.hide(windows.photo)
+
+        #expect(windows.store.saves == 3)
+        windows.expectAgreement(hidden: [windows.photo.uid])
+    }
+
+    /// A store that cannot be read right after a save proves nothing about the act: it stays pending and is written
+    /// once the store reads again.
+    @Test func aChangeStaysWhenTheStoreCannotBeReadAfterItsSave() {
+        let windows = TwoWindows()
+        let store = windows.store
+        windows.store.duringNextSaves = [
+            { records in
+                records = records.mapValues { _ in OnThisDayHiddenSet() }
+                store.failsToRead = true
+            }
+        ]
+
+        windows.first.hide(windows.photo)
+        store.failsToRead = false
+        windows.first.readAgain()
+
+        windows.expectAgreement(hidden: [windows.photo.uid])
+    }
+
+    /// Reading the record writes nothing while the window has no act of its own.
+    @Test func readingTheRecordWritesNothing() {
+        let windows = TwoWindows()
+        windows.first.readAgain()
+        windows.second.readAgain()
+        #expect(windows.store.saves == 0)
+    }
+
+    /// An act keeps the time when it was made, also when it is saved later.
+    @Test func anActKeepsTheTimeItWasMade() {
+        let windows = TwoWindows()
+        windows.store.failsToSave = true
+        let madeAt = windows.clock.now
+        windows.first.hide(windows.photo)
+        windows.clock.now += 60
+        windows.store.failsToSave = false
+
+        windows.first.readAgain()
+
+        #expect(windows.store.records.values.first?.acts[windows.photo.uid]?.actedAt == madeAt)
+    }
+
+    /// A window shows the whole record that its save left in the store, also what another window wrote during it.
+    @Test func aWindowShowsWhatAnotherWindowWroteDuringItsSave() {
+        let windows = TwoWindows()
+        windows.store.failsToSave = true
+        windows.second.hide(windows.other)
+        windows.store.failsToSave = false
+        windows.clock.now += 1
+
+        windows.first.hide(windows.photo)
+
+        #expect(windows.first.hiddenUIDs == [windows.photo.uid, windows.other.uid])
+        windows.expectAgreement(hidden: [windows.photo.uid, windows.other.uid])
+    }
+
+    /// Show All Again shows every hidden memory again and brings the photos back into their stacks.
+    @Test func showAllAgainShowsEveryHiddenMemoryAgain() throws {
+        let world = World()
+        let lastYear = world.item("last-year", 2025)
+        let twoYears = world.item("two-years", 2024)
+        world.model.update(library: world.library([twoYears, lastYear], authority: .authoritative))
+        world.model.hiddenMemories.hide(lastYear)
+        world.model.hiddenMemories.hide(twoYears)
+        #expect(world.model.content == .ready([]))
+
+        world.model.hiddenMemories.showAllAgain()
+
+        #expect(world.model.hiddenMemories.hiddenUIDs.isEmpty)
+        #expect(world.hiddenStore.records["account"]?.hiddenUIDs == [])
+        #expect(world.model.content.stacks.map(\.yearsAgo) == [1, 2])
+    }
+
+    /// Settings follows the host's account: a change to another account, a sign-out or a sign-in ends what it kept;
+    /// the same account keeps it.
+    @Test func settingsEndsWhatItKeptWhenTheAccountChanges() throws {
+        let slot = OnThisDayHiddenMemoriesSlot {
+            OnThisDayHiddenMemories(accountID: $0.id, store: InMemoryHiddenStore())
+        }
+        let account = World.account("account")
+        let kept = try #require(slot.memories(for: account))
+
+        #expect(!slot.accountChanged(from: "account", to: "account"))
+        #expect(slot.memories(for: account) === kept)
+        #expect(!slot.accountChanged(from: nil, to: nil))
+        #expect(slot.memories(for: account) === kept)
+
+        #expect(slot.accountChanged(from: "account", to: nil))
+        let afterSignOut = try #require(slot.memories(for: account))
+        #expect(afterSignOut !== kept)
+        #expect(slot.accountChanged(from: "account", to: "other"))
+        #expect(slot.memories(for: account) !== afterSignOut)
+    }
+
+    /// The next memory and the sentence about earlier photos leave hidden photos out, too.
+    @Test func theNextMemoryLeavesHiddenPhotosOut() async throws {
+        let world = World()
+        let soon = PhotoItem(uid: world.uid("soon"), captureTime: world.date(2025, 12, 3), mediaType: "image/jpeg")
+        let later = PhotoItem(uid: world.uid("later"), captureTime: world.date(2025, 12, 20), mediaType: "image/jpeg")
+        world.model.update(library: world.library([soon, later], authority: .authoritative))
+        world.model.hiddenMemories.hide(soon)
+        await world.model.nextMemorySearch?.value
+        #expect(world.model.nextMemory == .day(world.calendar.startOfDay(for: world.date(2026, 12, 20))))
+
+        world.model.hiddenMemories.hide(later)
+        #expect(world.model.nextMemory == .noEarlierPhotos)
+    }
+
+    /// A hide in one window of an account reaches its other windows through the sealed record.
+    @Test func aHideInOneWindowReachesTheOtherWindowsOfTheAccount() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        // An own account identifier: tests that run at the same time post for their own accounts.
+        let uid = UUID().uuidString
+        _ = LibraryDatabaseLocation.prepareAccountDirectory(uid: uid, in: base)
+        let account = OnThisDayAccount.sealed(uid: uid, keyPassword: "key", libraryBaseDirectory: base)
+        let world = World()
+        let one = world.makeModel(
+            account: uid, seenStore: account.makeSeenStore(), hiddenStore: account.makeHiddenStore())
+        let other = world.makeModel(
+            account: uid, seenStore: account.makeSeenStore(), hiddenStore: account.makeHiddenStore())
+        let match = world.item("match", 2025)
+        one.update(library: world.library([match], authority: .authoritative))
+        other.update(library: world.library([match], authority: .authoritative))
+        let stack = try #require(one.content.stacks.first)
+
+        one.hide(match.uid, in: stack.id)
+
+        #expect(other.content == .ready([]))
+        #expect(other.hiddenMemories.hiddenUIDs == [match.uid])
     }
 
     /// A card that shows less than half of itself cannot start its video; once it shows again, Play starts it. A new
@@ -835,8 +1263,8 @@ import Testing
         // 28 November 2026, 10:00 in Vienna and 18:00 in Tokyo.
         let now = zone.calendar.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 10))!
         let model = OnThisDayModel(
-            accountID: "account", seenStore: InMemorySeenStore(), now: { now }, calendar: { zone.calendar },
-            observesSystemChanges: false)
+            accountID: "account", seenStore: InMemorySeenStore(), hiddenStore: InMemoryHiddenStore(), now: { now },
+            calendar: { zone.calendar }, observesSystemChanges: false)
         // 23:30 on 27 November 2025 in Vienna is already 28 November in Tokyo.
         let late = PhotoItem(
             uid: PhotoUID(volumeID: "v", nodeID: "late"),
@@ -869,8 +1297,8 @@ import Testing
         // 23:30 on 28 November in Vienna is 07:30 on 29 November in Tokyo.
         let now = vienna.date(from: DateComponents(year: 2026, month: 11, day: 28, hour: 23, minute: 30))!
         let model = OnThisDayModel(
-            accountID: "account", seenStore: InMemorySeenStore(), now: { now }, calendar: { zone.calendar },
-            observesSystemChanges: false)
+            accountID: "account", seenStore: InMemorySeenStore(), hiddenStore: InMemoryHiddenStore(), now: { now },
+            calendar: { zone.calendar }, observesSystemChanges: false)
         let november28 = PhotoItem(
             uid: PhotoUID(volumeID: "v", nodeID: "28"),
             captureTime: vienna.date(from: DateComponents(year: 2025, month: 11, day: 28, hour: 12))!,
@@ -1089,12 +1517,14 @@ private final class World {
     let clock = Clock()
     let model: OnThisDayModel
     let calendar: Calendar
+    let hiddenStore: InMemoryHiddenStore
 
     /// `calendar` builds the dates of the tests; `shownCalendar` is the calendar of the model's shown day.
     init(
         store: InMemorySeenStore = InMemorySeenStore(), account: String = "account",
-        shownCalendar: Calendar.Identifier = .gregorian
+        shownCalendar: Calendar.Identifier = .gregorian, hiddenStore: InMemoryHiddenStore = InMemoryHiddenStore()
     ) {
+        self.hiddenStore = hiddenStore
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Europe/Vienna")!
         self.calendar = calendar
@@ -1104,6 +1534,7 @@ private final class World {
         model = OnThisDayModel(
             accountID: account,
             seenStore: store,
+            hiddenStore: hiddenStore,
             now: { clock.now },
             calendar: { shown },
             observesSystemChanges: false
@@ -1111,16 +1542,19 @@ private final class World {
         clock.now = date(2026, 11, 28, hour: 10)
     }
 
-    func makeModel(account: String, seenStore: OnThisDaySeenStoring = InMemorySeenStore()) -> OnThisDayModel {
+    func makeModel(
+        account: String, seenStore: OnThisDaySeenStoring = InMemorySeenStore(),
+        hiddenStore: any SealedRecordStoring<OnThisDayHiddenSet> = InMemoryHiddenStore()
+    ) -> OnThisDayModel {
         let clock = clock
         let calendar = calendar
         return OnThisDayModel(
-            accountID: account, seenStore: seenStore, now: { clock.now }, calendar: { calendar },
-            observesSystemChanges: false)
+            accountID: account, seenStore: seenStore, hiddenStore: hiddenStore, now: { clock.now },
+            calendar: { calendar }, observesSystemChanges: false)
     }
 
     static func account(_ id: String) -> OnThisDayAccount {
-        OnThisDayAccount(id: id) { InMemorySeenStore() }
+        OnThisDayAccount(id: id, makeSeenStore: { InMemorySeenStore() }, makeHiddenStore: { InMemoryHiddenStore() })
     }
 
     func uid(_ id: String) -> PhotoUID { PhotoUID(volumeID: "v", nodeID: id) }
@@ -1144,6 +1578,48 @@ private final class World {
 
 private final class ChangeCounter: @unchecked Sendable {
     var count = 0
+}
+
+/// Two windows of one account with the hidden memories of a store that posts its change notice inside the save, as
+/// the sealed store does, and a clock that the test moves.
+@MainActor
+private struct TwoWindows {
+    let clock: World.Clock
+    let store: InMemoryHiddenStore
+    let first: OnThisDayHiddenMemories
+    let second: OnThisDayHiddenMemories
+    let photo: PhotoItem
+    let other: PhotoItem
+    private let account: String
+
+    init() {
+        // An account of its own: tests that run at the same time post, too.
+        let account = UUID().uuidString
+        let clock = World.Clock()
+        clock.now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        let store = InMemoryHiddenStore()
+        store.postsNotice = true
+        self.account = account
+        self.clock = clock
+        self.store = store
+        first = OnThisDayHiddenMemories(accountID: account, store: store, now: { clock.now })
+        second = OnThisDayHiddenMemories(accountID: account, store: store, now: { clock.now })
+        let world = World()
+        photo = world.item("photo", 2025)
+        other = world.item("other", 2024)
+    }
+
+    /// The store holds `hidden`, both windows show it, and neither window has anything left to write.
+    func expectAgreement(hidden: Set<PhotoUID>) {
+        #expect(store.records[account]?.hiddenUIDs == hidden)
+        #expect(first.hiddenUIDs == hidden)
+        #expect(second.hiddenUIDs == hidden)
+        let saves = store.saves
+        first.readAgain()
+        second.readAgain()
+        #expect(store.saves == saves, "a window still had something to write")
+        #expect(store.records[account]?.hiddenUIDs == hidden)
+    }
 }
 
 /// Holds each search for the next memory until the test releases it, and counts the searches that were cancelled by
@@ -1179,20 +1655,31 @@ extension OnThisDayModel {
     }
 }
 
-private final class InMemorySeenStore: OnThisDaySeenStoring {
-    var records: [String: OnThisDaySeenRecord] = [:]
+private typealias InMemorySeenStore = InMemoryStore<OnThisDaySeenRecord>
+private typealias InMemoryHiddenStore = InMemoryStore<OnThisDayHiddenSet>
+
+private final class InMemoryStore<Record: SealedRecord>: SealedRecordStoring {
+    var records: [String: Record] = [:]
     var failsToSave = false
     /// The read fails, for example on a file that iOS keeps locked before the first unlock.
     var failsToRead = false
+    /// Posts the record's change notice inside `save`, as the sealed store does. A test that sets it uses an account of
+    /// its own, because tests that run at the same time also post.
+    var postsNotice = false
+    /// Each runs once inside one of the next saves, in order, after the write and before the notice: for example a
+    /// writer that does not join, which the sealed store cannot be.
+    var duringNextSaves: [(inout [String: Record]) -> Void] = []
     private(set) var saves = 0
-    func record(forAccount accountID: String) -> StoreLookup<OnThisDaySeenRecord> {
+    func record(forAccount accountID: String) -> StoreLookup<Record> {
         guard !failsToRead else { return .unknown }
         return records[accountID].map { .found($0) } ?? .absent
     }
-    func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) -> Bool {
+    func save(_ record: Record, forAccount accountID: String) -> Bool {
         guard !failsToSave else { return false }
         records[accountID] = record
         saves += 1
+        if !duringNextSaves.isEmpty { duringNextSaves.removeFirst()(&records) }
+        if postsNotice { NotificationCenter.default.post(name: Record.changedNotification, object: accountID) }
         return true
     }
 }

@@ -5,11 +5,13 @@ import DesignSystemCore
 import MLSearchCore
 import MapFeature
 import MediaCache
+import MemoriesFeature
 import PhotoLibraryBackupAdapter
 import PhotosCore
 import PrivacyFeature
 import ProtonDriveBackend
 import SwiftUI
+import TimelineCore
 import UploadCore
 import UploadFeature
 
@@ -82,6 +84,13 @@ struct SettingsView: View {
                 ) {
                     LibrarySettingsTab()
                 })
+            if let memories = appModel.onThisDayHiddenMemories.memories(for: appModel.onThisDayAccount) {
+                tabs.append(
+                    .init(id: .onThisDay, title: L10n.string("onthisday.title"), systemImage: "calendar") {
+                        OnThisDayHiddenMemoriesSettings(
+                            memories: memories, thumbnails: appModel.libraryWindowThumbnails)
+                    })
+            }
             if let smartSearch {
                 tabs.append(
                     .init(

@@ -143,6 +143,50 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(revealed.frame.minY, bar.maxY - 1, "the revealed photo sits under the bar")
     }
 
+    /// Hide Memory takes the shown photo out of its stack, and Undo puts it back on its card. Settings lists the hidden
+    /// memories; Show Again and Show All Again bring them back into their stack.
+    func testHideMemoryTakesThePhotoOutAndUndoOrSettingsBringItBack() {
+        openOnThisDayArea(in: app)
+        let card = app.onThisDayCard(yearsAgo: 1)
+        XCTAssertTrue(waitForValue("1 of 4", of: card), "the stack of one year ago does not hold four photos")
+        let hide = app.buttons["Hide Memory"]
+
+        card.press(forDuration: 1.2)
+        XCTAssertTrue(hide.waitForExistence(timeout: 10), "the card's menu has no Hide Memory")
+        hide.tap()
+        XCTAssertTrue(waitForValue("1 of 3", of: card), "the hidden photo stayed in its stack")
+        XCTAssertTrue(app.staticTexts["Memory hidden"].waitForExistence(timeout: 5), "no undo notice")
+        app.buttons["Undo"].firstMatch.tap()
+        XCTAssertTrue(waitForValue("1 of 4", of: card), "Undo did not bring the photo back")
+
+        // Hide the first two photos; the card then shows the third.
+        for remaining in ["1 of 3", "1 of 2"] {
+            card.press(forDuration: 1.2)
+            XCTAssertTrue(hide.waitForExistence(timeout: 10), "the card's menu has no Hide Memory")
+            hide.tap()
+            XCTAssertTrue(waitForValue(remaining, of: card), "the hidden photo stayed in its stack")
+        }
+
+        app.buttons["Proton Account and Settings"].tap()
+        let row = app.buttons["onThisDay.settings"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "Settings has no On This Day row")
+        row.tap()
+        let showAgain = app.buttons.matching(identifier: "onThisDay.hidden.showAgain")
+        XCTAssertTrue(showAgain.firstMatch.waitForExistence(timeout: 10), "Settings does not list the hidden memories")
+        XCTAssertTrue(waitUntil { showAgain.count == 2 }, "Settings does not list both hidden memories")
+        XCTAssertTrue(showAgain.firstMatch.label.hasPrefix("Show Again, "), "Show Again does not name its memory")
+        showAgain.firstMatch.tap()
+        XCTAssertTrue(waitUntil { showAgain.count == 1 }, "the shown memory stayed in the list")
+        app.buttons["onThisDay.hidden.showAllAgain"].tap()
+        XCTAssertTrue(
+            app.staticTexts["No hidden memories"].waitForExistence(timeout: 10), "Show All Again left a hidden memory")
+        app.backButton(to: "Settings").tap()
+        app.buttons["Done"].tap()
+        // The photos return to their places in front of the photo that the card shows now; only Undo puts a photo on
+        // the card.
+        XCTAssertTrue(waitForValue("3 of 4", of: card), "Show Again did not bring the photos back")
+    }
+
     func testClosingTheAreaReturnsTheLibraryToItsPlace() throws {
         let photo = try app.visiblePhoto(beside: app.verticalTabColumn())
         let label = photo.label

@@ -8,6 +8,7 @@ Start here:
 - [[Device and Feature Support|Device-and-Feature-Support]]
 - [[Sign In|Sign-In]]
 - [[Library|Library]]
+- [[On This Day|On-This-Day]]
 - [[Collections|Collections]] and [[Albums|Albums]]
 - [[Map|Map]]
 - [[Smart Search|Smart-Search]]

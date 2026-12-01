@@ -13,6 +13,13 @@ enum OnThisDayText {
     static var pause: String { L10n.string("viewer.video_pause_a11y") }
     static var loadingMemories: String { L10n.string("onthisday.loading_memories") }
     static var noEarlierPhotos: String { L10n.string("onthisday.no_earlier_photos") }
+    static var hideMemory: String { L10n.string("onthisday.hide_memory") }
+    static var memoryHidden: String { L10n.string("onthisday.memory_hidden") }
+    static var hiddenMemories: String { L10n.string("onthisday.hidden_memories") }
+    static var noHiddenMemories: String { L10n.string("onthisday.no_hidden_memories") }
+    static var showAgain: String { L10n.string("onthisday.show_again") }
+    static var showAllAgain: String { L10n.string("onthisday.show_all_again") }
+    static var hiddenFooter: String { L10n.string("onthisday.hidden_footer") }
     static var previous: String { L10n.string("a11y.previous_photo") }
     static var next: String { L10n.string("a11y.next_photo") }
 
@@ -37,7 +44,21 @@ enum OnThisDayText {
     /// The name of a stack's control for VoiceOver: the control and the year of its stack, so the controls of two years
     /// are told apart.
     static func control(_ control: String, of stack: OnThisDayStack) -> String {
-        L10n.string("onthisday.control_of_year \(control) \(yearsAgo(stack.yearsAgo))")
+        self.control(control, naming: yearsAgo(stack.yearsAgo))
+    }
+
+    /// The name of a control for VoiceOver with what it acts on, for example "Show Again, Nov 28, 2025".
+    static func control(_ control: String, naming subject: String) -> String {
+        L10n.string("onthisday.control_of_year \(control) \(subject)")
+    }
+
+    /// The day of a hidden memory in the Settings list, and the name of its Show Again button for VoiceOver.
+    static func hiddenDay(_ captureTime: Date) -> String {
+        captureTime.formatted(.dateTime.day().month().year())
+    }
+
+    static func showAgainLabel(_ photo: OnThisDayHiddenSet.HiddenPhoto) -> String {
+        control(showAgain, naming: hiddenDay(photo.captureTime))
     }
 
     /// When the next memories come: the day without its year, in the calendar and time zone of the shown memories,

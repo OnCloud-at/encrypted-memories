@@ -552,6 +552,8 @@ struct MainView: View {
             WindowSheetReader(onChange: { windowShowsSheet = $0 }, onMenuChange: { windowShowsMenu = $0 })
         )
         .task(id: AppRoutes.inbox.pending) { await openPendingRoute() }
+        // Settings shows the thumbnails of hidden memories from the feed of the library window that appeared last.
+        .onAppear { model.libraryWindowThumbnails = feed.feedCore }
         .task(id: OnThisDayAccountBinding.inputID(timeline: timelineModel, account: onThisDayAccount)) {
             onThisDay.follow(timeline: timelineModel, account: onThisDayAccount)
         }
@@ -1470,13 +1472,7 @@ struct MainView: View {
 
     // MARK: On This Day
 
-    private var onThisDayAccount: OnThisDayAccount? {
-        guard case .signedIn(let session) = model.auth else { return nil }
-        // The account directory of the backend policy that also holds the account's library.
-        return .sealed(
-            uid: session.uid, keyPassword: session.keyPassword,
-            libraryBaseDirectory: AppModel.backendPolicy.libraryDatabaseBaseDirectory)
-    }
+    private var onThisDayAccount: OnThisDayAccount? { model.onThisDayAccount }
 
     /// What the library window shows, for the shared rule of when the area can show. The viewer is no reason: the
     /// area stays open under it, like on iPhone and iPad.
@@ -1512,7 +1508,8 @@ struct MainView: View {
                 streamer: backend,
                 placement: onThisDayPlacement,
                 gridProxy: gridProxy,
-                onOpen: { item, items in openPhoto(item, items, proxy: nil, zoomsFromGrid: false) }
+                onOpen: { item, items in openPhoto(item, items, proxy: nil, zoomsFromGrid: false) },
+                onHidden: { undoNotice = $0 }
             )
         }
     }

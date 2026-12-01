@@ -30,6 +30,9 @@ import Testing
 
         // Nothing is known about a record that this store cannot open; it is never taken for a missing one.
         #expect(store.record(forAccount: "b") == .unknown)
+        // A save for another account writes nothing over this account's record.
+        #expect(!store.save(OnThisDaySeenRecord(dayID: "other"), forAccount: "b"))
+        #expect(store.record(forAccount: "a") == .found(OnThisDaySeenRecord(dayID: "d")))
         let otherKey = OnThisDaySealedSeenStore(accountDirectory: directory, accountID: "a", keyPassword: "other")
         #expect(otherKey.record(forAccount: "a") == .unknown)
         let otherAccount = OnThisDaySealedSeenStore(accountDirectory: directory, accountID: "b", keyPassword: "key")
@@ -93,6 +96,71 @@ import Testing
         store.save(OnThisDaySeenRecord(dayID: "d"), forAccount: other)
 
         #expect(accounts == [account])
+    }
+
+    // MARK: Hidden memories
+
+    /// The hidden memories have their own sealed file next to the seen record. A file sealed under another name does
+    /// not open under its name, even with hidden memories inside, and sign-out removes it with the account.
+    @Test func theHiddenMemoriesLiveInTheirOwnSealedFileAndLeaveWithTheAccount() throws {
+        let base = try makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let directory = LibraryDatabaseLocation.prepareAccountDirectory(uid: "a", in: base)
+        let hiddenStore = OnThisDaySealedHiddenStore(accountDirectory: directory, accountID: "a", keyPassword: "key")
+        var hidden = OnThisDayHiddenSet()
+        hidden.hide(PhotoUID(volumeID: "volume-1", nodeID: "node-1"), capturedAt: Date(), at: Date())
+        #expect(hiddenStore.record(forAccount: "a") == .absent)
+
+        hiddenStore.save(hidden, forAccount: "a")
+
+        #expect(OnThisDaySealedHiddenStore.fileName != OnThisDaySealedSeenStore.fileName)
+        #expect(hiddenStore.record(forAccount: "a") == .found(hidden))
+        let hiddenURL = directory.appendingPathComponent(OnThisDaySealedHiddenStore.fileName)
+        let raw = try Data(contentsOf: hiddenURL)
+        #expect(raw.range(of: Data("node-1".utf8)) == nil)
+
+        let otherName = AccountSealedFile(
+            directory: directory, name: OnThisDaySealedSeenStore.fileName, accountUID: "a", keyPassword: "key")
+        #expect(otherName.write(try JSONEncoder().encode(hidden)))
+        try FileManager.default.removeItem(at: hiddenURL)
+        try FileManager.default.moveItem(
+            at: directory.appendingPathComponent(OnThisDaySealedSeenStore.fileName), to: hiddenURL)
+        #expect(hiddenStore.record(forAccount: "a") == .unknown)
+
+        #expect(LibraryDatabaseLocation.purgeAccountData(uid: "a", in: base))
+        #expect(hiddenStore.record(forAccount: "a") == .absent)
+        #expect(!hiddenStore.save(hidden, forAccount: "a"))
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    /// A photo that one window shows again stays shown when another window, which still holds it hidden, saves.
+    @Test func aShowAgainInOneWindowIsNotUndoneByTheSaveOfAnother() throws {
+        let base = try makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let directory = LibraryDatabaseLocation.prepareAccountDirectory(uid: "a", in: base)
+        let store = OnThisDaySealedHiddenStore(accountDirectory: directory, accountID: "a", keyPassword: "key")
+        let one = SealedRecordKeeper(accountID: "a", store: store)
+        let other = SealedRecordKeeper(accountID: "a", store: store)
+        let first = PhotoUID(volumeID: "v", nodeID: "first")
+        let second = PhotoUID(volumeID: "v", nodeID: "second")
+
+        var mine = one.record(joinedInto: OnThisDayHiddenSet())
+        mine.hide(first, capturedAt: Date(), at: Date())
+        one.keep(mine, saves: true)
+        var theirs = other.record(joinedInto: OnThisDayHiddenSet())
+        theirs.showAgain(first, at: Date().addingTimeInterval(1))
+        other.keep(theirs, saves: true)
+        // The notice of that save makes the first window read the store again. It still holds `first` as hidden; its
+        // next save joins what the other window stored.
+        one.readAgain()
+        mine.hide(second, capturedAt: Date(), at: Date().addingTimeInterval(2))
+        one.keep(mine, saves: true)
+
+        guard case .found(let stored) = store.record(forAccount: "a") else {
+            Issue.record("the hidden memories did not read back")
+            return
+        }
+        #expect(stored.hiddenUIDs == [second])
     }
 
     private func makeBase() throws -> URL {

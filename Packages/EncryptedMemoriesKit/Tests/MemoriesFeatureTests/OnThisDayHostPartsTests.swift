@@ -344,4 +344,16 @@ private func book(width: CGFloat, fold: CGRect) -> ReservedRegionLayout {
         #expect(text.hasSuffix(leapDay.formatted(style)))
         #expect(!text.contains(stackStart.formatted(style)))
     }
+
+    /// The Show Again button of a hidden memory names the day of its memory for VoiceOver.
+    @Test func showAgainNamesTheDayOfItsMemory() {
+        let photo = OnThisDayHiddenSet.HiddenPhoto(
+            uid: uid("hidden"), captureTime: Date(timeIntervalSince1970: 1_700_000_000))
+
+        let label = OnThisDayText.showAgainLabel(photo)
+
+        #expect(label.hasPrefix(OnThisDayText.showAgain))
+        #expect(label.hasSuffix(OnThisDayText.hiddenDay(photo.captureTime)))
+        #expect(label != OnThisDayText.showAgain)
+    }
 }

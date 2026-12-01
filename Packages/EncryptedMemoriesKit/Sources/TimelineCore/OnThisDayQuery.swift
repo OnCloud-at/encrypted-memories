@@ -36,6 +36,8 @@ public struct OnThisDayStack: Identifiable, Equatable, Sendable {
 ///   not have, such as a leap month, produces no stack.
 /// - The capture date is used as the library shows it. No date, including the Unix epoch, gets a special rule.
 /// - Items keep their library identity: Live Photos, series and videos appear exactly as the library lists them.
+/// - A photo in `excluding`, a memory that the person hid, never matches. A year whose photos are all hidden produces
+///   no stack.
 ///
 /// The snapshot is in canonical order, which sorts by the whole capture second first. The search visits only years
 /// that hold photos: after each year it jumps straight to the year of the latest photo before that day. A year costs
@@ -47,16 +49,18 @@ public enum OnThisDayQuery {
     public static func stacks(
         in snapshot: TimelineSnapshot,
         referenceDate: Date,
-        calendar: Calendar
+        calendar: Calendar,
+        excluding hidden: Set<PhotoUID> = []
     ) -> [OnThisDayStack] {
-        stacks(in: snapshot.items, referenceDate: referenceDate, calendar: calendar)
+        stacks(in: snapshot.items, referenceDate: referenceDate, calendar: calendar, excluding: hidden)
     }
 
     /// The search over any capture-sorted collection; tests count its reads.
     static func stacks<Items: RandomAccessCollection>(
         in items: Items,
         referenceDate: Date,
-        calendar: Calendar
+        calendar: Calendar,
+        excluding hidden: Set<PhotoUID> = []
     ) -> [OnThisDayStack] where Items.Element == PhotoItem {
         guard let earliest = items.first?.captureTime else { return [] }
         let referenceDay = calendar.startOfDay(for: referenceDate)
@@ -83,13 +87,14 @@ public enum OnThisDayQuery {
             if parts.month == wanted.month, parts.day == wanted.day, parts.isLeapMonth == wanted.isLeapMonth {
                 let interval = DateInterval(start: day.start, end: end)
                 let range = items.indices(capturedIn: interval.start..<interval.end)
-                if !range.isEmpty {
+                let matches = hidden.isEmpty ? Array(items[range]) : items[range].filter { !hidden.contains($0.uid) }
+                if !matches.isEmpty {
                     result.append(
                         OnThisDayStack(
                             id: stackID(parts),
                             yearsAgo: yearsAgo,
                             dayInterval: interval,
-                            items: Array(items[range])
+                            items: matches
                         ))
                 }
             }
@@ -108,14 +113,16 @@ public enum OnThisDayQuery {
     /// put the next memory beyond it.
     public static let nextMemorySearchDays = 366
 
-    /// True when `snapshot` holds a photo taken on or before the day of `referenceDate`, in `calendar`. Only then does
-    /// the model search for the next memory; without such a photo it says that memories need a photo from an earlier
-    /// year. With one, `nextMemoryDay` can still find no day, for example after a leap month or across the longer leap
-    /// year of a lunisolar calendar. Reads only the earliest photo.
+    /// True when `snapshot` holds a photo taken on or before the day of `referenceDate`, in `calendar`, that is not in
+    /// `excluding`. Only then does the model search for the next memory; without such a photo it says that memories
+    /// need a photo from an earlier year. With one, `nextMemoryDay` can still find no day, for example after a leap
+    /// month or across the longer leap year of a lunisolar calendar. Reads the earliest photos up to the first one that
+    /// is not hidden.
     public static func hasPhotos(
-        through referenceDate: Date, in snapshot: TimelineSnapshot, calendar: Calendar
+        through referenceDate: Date, in snapshot: TimelineSnapshot, calendar: Calendar,
+        excluding hidden: Set<PhotoUID> = []
     ) -> Bool {
-        guard let earliest = snapshot.items.first?.captureTime,
+        guard let earliest = snapshot.items.first(where: { !hidden.contains($0.uid) })?.captureTime,
             let day = calendar.dateInterval(of: .day, for: referenceDate)
         else { return false }
         return earliest < day.end
@@ -123,24 +130,25 @@ public enum OnThisDayQuery {
 
     /// The start of the first day after `referenceDate` that has memories under the rules of `stacks`, in `calendar`,
     /// or nil when no day of the next `nextMemorySearchDays` has one. Nil does not mean that the library has no
-    /// earlier photo: `hasPhotos(through:in:calendar:)` decides that. Each day costs the per-day search of `stacks`, a
-    /// few probes per year that holds photos; the search stops at the first match, and ends early when its task is
-    /// cancelled.
+    /// earlier photo: `hasPhotos(through:in:calendar:excluding:)` decides that. Each day costs the per-day search of
+    /// `stacks`, a few probes per year that holds photos; the search stops at the first match, and ends early when its
+    /// task is cancelled.
     public static func nextMemoryDay(
-        after referenceDate: Date, in snapshot: TimelineSnapshot, calendar: Calendar
+        after referenceDate: Date, in snapshot: TimelineSnapshot, calendar: Calendar,
+        excluding hidden: Set<PhotoUID> = []
     ) -> Date? {
-        nextMemoryDay(after: referenceDate, in: snapshot.items, calendar: calendar)
+        nextMemoryDay(after: referenceDate, in: snapshot.items, calendar: calendar, excluding: hidden)
     }
 
     static func nextMemoryDay<Items: RandomAccessCollection>(
-        after referenceDate: Date, in items: Items, calendar: Calendar
+        after referenceDate: Date, in items: Items, calendar: Calendar, excluding hidden: Set<PhotoUID> = []
     ) -> Date? where Items.Element == PhotoItem {
         let referenceDay = calendar.startOfDay(for: referenceDate)
         for offset in 1...nextMemorySearchDays {
             guard !Task.isCancelled, let day = calendar.date(byAdding: .day, value: offset, to: referenceDay) else {
                 return nil
             }
-            if !stacks(in: items, referenceDate: day, calendar: calendar).isEmpty {
+            if !stacks(in: items, referenceDate: day, calendar: calendar, excluding: hidden).isEmpty {
                 return calendar.startOfDay(for: day)
             }
         }

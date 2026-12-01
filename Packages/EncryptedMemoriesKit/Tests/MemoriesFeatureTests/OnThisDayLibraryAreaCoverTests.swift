@@ -49,7 +49,7 @@
                 OnThisDayLibraryArea(
                     model: model, isShown: true, cover: OnThisDayLibraryCover(presentationShows: presentation),
                     thumbnails: fixture.feed, streamer: nil, placement: fixture.placement,
-                    gridProxy: fixture.proxy, onOpen: { _, _ in }
+                    gridProxy: fixture.proxy, onOpen: { _, _ in }, onHidden: { _ in }
                 )
                 .environment(\.protectedContentIsCovered, protected)
             }
@@ -76,7 +76,9 @@
             }
 
             func makeModel() -> OnThisDayModel {
-                OnThisDayModel(accountID: UUID().uuidString, seenStore: NoSeenRecord(), observesSystemChanges: false)
+                OnThisDayModel(
+                    accountID: UUID().uuidString, seenStore: NoRecord<OnThisDaySeenRecord>(),
+                    hiddenStore: NoRecord<OnThisDayHiddenSet>(), observesSystemChanges: false)
             }
 
             /// Shows `harness`; SwiftUI applies it with its next updates.
@@ -116,8 +118,8 @@
         }
     }
 
-    private final class NoSeenRecord: OnThisDaySeenStoring {
-        func record(forAccount accountID: String) -> StoreLookup<OnThisDaySeenRecord> { .absent }
-        func save(_ record: OnThisDaySeenRecord, forAccount accountID: String) -> Bool { false }
+    private final class NoRecord<Record: SealedRecord>: SealedRecordStoring {
+        func record(forAccount accountID: String) -> StoreLookup<Record> { .absent }
+        func save(_ record: Record, forAccount accountID: String) -> Bool { false }
     }
 #endif

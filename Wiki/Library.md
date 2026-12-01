@@ -9,6 +9,7 @@ The Library is the primary chronological photo and video timeline.
 - Filter by Favorites, photos, or videos.
 - Select multiple items for sharing, album actions, favorite changes, or deletion.
 - Open any item in the [[Photo and Video Viewer|Photo-and-Video-Viewer]].
+- See the photos that you took on this day in earlier years with [[On This Day|On-This-Day]].
 - Continue browsing while thumbnails and background indexes converge.
 
 ## Photos that are still backing up

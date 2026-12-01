@@ -100,6 +100,12 @@ public struct OnThisDayHostState: Equatable, Sendable {
     }
 }
 
+/// A memory that `OnThisDayModel.hide(_:in:)` hid, for its undo.
+public struct OnThisDayHiddenMemory: Equatable, Sendable {
+    public let uid: PhotoUID
+    public let stackID: String
+}
+
 /// When the next memories come, for a day without memories in a complete library.
 public enum OnThisDayNextMemory: Equatable, Sendable {
     /// The search for the next day runs.
@@ -109,7 +115,8 @@ public enum OnThisDayNextMemory: Equatable, Sendable {
     /// The library has a photo from on or before the shown day, but no day of `OnThisDayQuery.nextMemorySearchDays`
     /// has memories, for example after a leap month of a lunisolar calendar.
     case beyondSearch
-    /// The library has no photo from on or before the shown day (`OnThisDayQuery.hasPhotos(through:in:calendar:)`).
+    /// The library has no photo from on or before the shown day that is not hidden
+    /// (`OnThisDayQuery.hasPhotos(through:in:calendar:excluding:)`).
     case noEarlierPhotos
 }
 
@@ -155,23 +162,39 @@ public struct OnThisDayLibraryCover: Equatable, Sendable {
     }
 }
 
-/// The account that On This Day belongs to, and how to reach its sealed seen record.
+/// The account that On This Day belongs to, and how to reach its sealed seen record and its hidden memories.
 public struct OnThisDayAccount {
     public let id: String
     public let makeSeenStore: () -> OnThisDaySeenStoring
+    public let makeHiddenStore: () -> any SealedRecordStoring<OnThisDayHiddenSet>
 
-    public init(id: String, makeSeenStore: @escaping () -> OnThisDaySeenStoring) {
+    public init(
+        id: String, makeSeenStore: @escaping () -> OnThisDaySeenStoring,
+        makeHiddenStore: @escaping () -> any SealedRecordStoring<OnThisDayHiddenSet>
+    ) {
         self.id = id
         self.makeSeenStore = makeSeenStore
+        self.makeHiddenStore = makeHiddenStore
     }
 
-    /// The signed-in account with its seen record sealed in the account's library directory below
-    /// `libraryBaseDirectory`, the base directory of the backend policy that also holds the account's library.
+    /// The signed-in account with its seen record and its hidden memories sealed in the account's library directory
+    /// below `libraryBaseDirectory`, the base directory of the backend policy that also holds the account's library.
     public static func sealed(uid: String, keyPassword: String, libraryBaseDirectory: URL) -> OnThisDayAccount {
         let directory = LibraryDatabaseLocation.accountDirectory(uid: uid, in: libraryBaseDirectory)
-        return OnThisDayAccount(id: uid) {
-            OnThisDaySealedSeenStore(accountDirectory: directory, accountID: uid, keyPassword: keyPassword)
-        }
+        return OnThisDayAccount(
+            id: uid,
+            makeSeenStore: {
+                OnThisDaySealedSeenStore(accountDirectory: directory, accountID: uid, keyPassword: keyPassword)
+            },
+            makeHiddenStore: {
+                OnThisDaySealedHiddenStore(accountDirectory: directory, accountID: uid, keyPassword: keyPassword)
+            })
+    }
+
+    /// The hidden memories of this account, for a Settings page.
+    @MainActor
+    public func makeHiddenMemories() -> OnThisDayHiddenMemories {
+        OnThisDayHiddenMemories(accountID: id, store: makeHiddenStore())
     }
 }
 
@@ -201,8 +224,8 @@ public final class OnThisDayModel {
     /// The search for `nextMemory`; a newer library or day replaces it. Tests await it.
     @ObservationIgnored private(set) var nextMemorySearch: Task<Void, Never>?
     /// Finds the next day with memories off the main actor; tests replace it to hold a search.
-    @ObservationIgnored var findNextMemoryDay: @Sendable (TimelineSnapshot, Date, Calendar) -> Date? = {
-        OnThisDayQuery.nextMemoryDay(after: $1, in: $0, calendar: $2)
+    @ObservationIgnored var findNextMemoryDay: @Sendable (TimelineSnapshot, Date, Calendar, Set<PhotoUID>) -> Date? = {
+        OnThisDayQuery.nextMemoryDay(after: $1, in: $0, calendar: $2, excluding: $3)
     }
     /// Counts the searches; only the newest one may answer.
     @ObservationIgnored private var nextMemoryGeneration = 0
@@ -230,18 +253,23 @@ public final class OnThisDayModel {
     /// The shown card of each stack, by stack identity.
     private var shownUIDs: [String: PhotoUID] = [:]
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    /// The memories this account hid. They never show in the area, in the unseen marker or as the next memory.
+    @ObservationIgnored public let hiddenMemories: OnThisDayHiddenMemories
 
     public init(
         accountID: String,
         seenStore: OnThisDaySeenStoring,
+        hiddenStore: any SealedRecordStoring<OnThisDayHiddenSet>,
         now: @escaping () -> Date = Date.init,
         calendar: @escaping () -> Calendar = { Calendar.current },
         observesSystemChanges: Bool = true
     ) {
         self.accountID = accountID
         seen = OnThisDaySeenRecordKeeper(accountID: accountID, store: seenStore, now: now)
+        hiddenMemories = OnThisDayHiddenMemories(accountID: accountID, store: hiddenStore, now: now)
         self.now = now
         self.calendar = calendar
+        hiddenMemories.onChange = { [weak self] in self?.recompute() }
         if observesSystemChanges { observeSystemChanges() }
         observeSeenRecord()
         observeInlinePlayback()
@@ -302,8 +330,9 @@ public final class OnThisDayModel {
     /// The scene is active again. A day that ended while the app was in the background no longer shows; while the
     /// area is open the change waits until it closes.
     public func sceneDidBecomeActive() {
-        // A seen record that could not be read is read again now.
+        // A seen record or hidden memories that could not be read are read again now.
         seen.readAgain()
+        hiddenMemories.readAgain()
         if dayHasChanged {
             referenceContextChanged()
         } else {
@@ -350,6 +379,7 @@ public final class OnThisDayModel {
         dayID = nil
         referenceChangeIsPending = false
         seen.reset()
+        hiddenMemories.reset()
         shownUIDs = [:]
         stacksOutOfView = []
         endNextMemorySearch()
@@ -419,6 +449,35 @@ public final class OnThisDayModel {
         guard let stack = stack(stackID), let item = stack.items.first(where: { $0.uid == uid }) else { return nil }
         stopPlayback()
         return OnThisDayViewerRequest(item: item, items: stack.items)
+    }
+
+    // MARK: Hiding
+
+    /// Hides the photo `uid` of the stack `stackID` from On This Day. The photo leaves its stack at once and the shown
+    /// card hands over to its neighbour; a stack without photos leaves the area. The photo stays in the library and its
+    /// seen state stays. Returns what `undoHide` needs.
+    @discardableResult
+    public func hide(_ uid: PhotoUID, in stackID: String) -> OnThisDayHiddenMemory? {
+        guard let stack = stack(stackID), let index = stack.items.firstIndex(where: { $0.uid == uid }) else {
+            return nil
+        }
+        // The card keeps a photo of its own: the photo that it shows, or the next one when it shows the hidden photo.
+        // A photo shown again from Settings then returns to its place without moving the card; only Undo moves it.
+        let shown = shownUID(in: stack)
+        if shown != uid {
+            shownUIDs[stackID] = shown
+        } else if stack.items.count > 1 {
+            shownUIDs[stackID] = stack.items[index + 1 < stack.items.count ? index + 1 : index - 1].uid
+        }
+        hiddenMemories.hide(stack.items[index])
+        return OnThisDayHiddenMemory(uid: uid, stackID: stackID)
+    }
+
+    /// Shows a memory that `hide` just hid again, on the card that showed it.
+    public func undoHide(_ memory: OnThisDayHiddenMemory) {
+        hiddenMemories.showAgain(memory.uid)
+        guard let stack = stack(memory.stackID), stack.items.contains(where: { $0.uid == memory.uid }) else { return }
+        shownUIDs[memory.stackID] = memory.uid
     }
 
     // MARK: Cards
@@ -505,11 +564,19 @@ public final class OnThisDayModel {
         let calendar = referenceCalendar ?? self.calendar()
         let shownDay = Self.dayID(for: reference, calendar: calendar)
         if dayID != shownDay { dayID = shownDay }
-        let stacks = OnThisDayQuery.stacks(in: library.snapshot, referenceDate: reference, calendar: calendar)
+        // Hidden memories that could not be read are never taken for none: nothing shows until they read.
+        hiddenMemories.retryIfUnknown()
+        let hidden = hiddenMemories.hiddenUIDs
+        let stacks =
+            hiddenMemories.isUnknown
+            ? []
+            : OnThisDayQuery.stacks(
+                in: library.snapshot, referenceDate: reference, calendar: calendar, excluding: hidden)
         // Each sync step of the library recomputes. An equal value notifies no observer (the Observable macro compares
         // Equatable values), so an unchanged result leaves the control and the area alone.
-        content = library.authority == .authoritative ? .ready(stacks) : .loading(stacks)
-        searchNextMemory(in: library.snapshot, after: reference, calendar: calendar)
+        content =
+            library.authority == .authoritative && !hiddenMemories.isUnknown ? .ready(stacks) : .loading(stacks)
+        searchNextMemory(in: library.snapshot, after: reference, calendar: calendar, excluding: hidden)
         keepShownCards(in: stacks)
         if let playingUID, !stacks.contains(where: { shownUID(in: $0) == playingUID }) {
             self.playingUID = nil
@@ -521,7 +588,9 @@ public final class OnThisDayModel {
     /// Decides the next memories when the complete library has none on the shown day; any other state ends the search.
     /// Without a photo on or before the shown day the answer comes at once with the empty day. Otherwise the search
     /// runs off the main actor, and an answer that a newer library or day replaced never shows.
-    private func searchNextMemory(in snapshot: TimelineSnapshot, after reference: Date, calendar: Calendar) {
+    private func searchNextMemory(
+        in snapshot: TimelineSnapshot, after reference: Date, calendar: Calendar, excluding hidden: Set<PhotoUID>
+    ) {
         endNextMemorySearch()
         guard content.isConfirmedEmpty else {
             if nextMemory != nil { nextMemory = nil }
@@ -530,7 +599,7 @@ public final class OnThisDayModel {
         }
         let sameDay = nextMemoryDayID == dayID
         nextMemoryDayID = dayID
-        guard OnThisDayQuery.hasPhotos(through: reference, in: snapshot, calendar: calendar) else {
+        guard OnThisDayQuery.hasPhotos(through: reference, in: snapshot, calendar: calendar, excluding: hidden) else {
             if nextMemory != .noEarlierPhotos { nextMemory = .noEarlierPhotos }
             return
         }
@@ -540,7 +609,7 @@ public final class OnThisDayModel {
         let generation = nextMemoryGeneration
         let find = findNextMemoryDay
         nextMemorySearch = Task.detached(priority: .utility) { [weak self] in
-            let day = find(snapshot, reference, calendar)
+            let day = find(snapshot, reference, calendar, hidden)
             // The generation decides: a replaced or cancelled search never answers.
             await self?.showNextMemory(day.map(OnThisDayNextMemory.day) ?? .beyondSearch, generation: generation)
         }
@@ -698,7 +767,7 @@ public final class OnThisDayAccountBinding {
 
     public init(
         makeModel: @escaping (OnThisDayAccount) -> OnThisDayModel = {
-            OnThisDayModel(accountID: $0.id, seenStore: $0.makeSeenStore())
+            OnThisDayModel(accountID: $0.id, seenStore: $0.makeSeenStore(), hiddenStore: $0.makeHiddenStore())
         }
     ) {
         self.makeModel = makeModel
