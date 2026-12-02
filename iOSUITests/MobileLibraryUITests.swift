@@ -18,6 +18,7 @@ final class MobileLibraryUITests: XCTestCase {
             "testDraggingTheScrollIndicatorToTheEndLeavesTheLastRowAtTheBottom")
         if name.contains("testBriskSwipeShowsTheMonthBesideTheScrollIndicator")
             || name.contains("testNativeIndicatorGestureShowsTheLabelAndLeavesItAtTheUsualEdge")
+            || name.contains("testBriskSwipeInLandscapeShowsTheMonthBesideTheScrollIndicator")
             || dragsTheIndicatorToTheEnd
         {
             app.launchArguments += ["-EncryptedMemoriesScrollDateLabelProbe"]
@@ -112,6 +113,45 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(
             wait(for: label, "value == 'hidden 1 1'", timeout: 10),
             "the label fades out after the scrolling stops")
+    }
+
+    /// In landscape the brisk swipe still shows the month and year beside the scroll indicator (#1605), in both
+    /// landscape orientations: the camera occlusion can sit on the trailing side in one of them. The teardown
+    /// block restores portrait, also after a failed assertion, so later tests never start turned.
+    func testBriskSwipeShowsTheMonthBesideTheScrollIndicatorInLandscape() throws {
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        let label = app.descendants(matching: .any)["timeline.scrollDateLabel"]
+        XCTAssertTrue(label.waitForExistence(timeout: 10))
+        XCTAssertEqual(label.value as? String, "hidden 0 0", "the date label is not permanent")
+        var shows = 0
+        var turned = false
+        for orientation in [UIDeviceOrientation.landscapeLeft, UIDeviceOrientation.landscapeRight] {
+            guard app.turnWindow(to: orientation) else { continue }
+            turned = true
+            let window = app.windows.firstMatch
+            XCTAssertGreaterThan(window.frame.width, window.frame.height, "the window must be landscape")
+            shows += 1
+            let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+            start.press(
+                forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: 200)),
+                withVelocity: XCUIGestureVelocity(1_500), thenHoldForDuration: 0.1)
+            XCTAssertTrue(
+                wait(
+                    for: label,
+                    "value == 'visible \(shows) \(shows)' OR value == 'hidden \(shows) \(shows)'", timeout: 10),
+                "a brisk drag in \(orientation) shows the date label opaque and inside the grid, "
+                    + "got \(label.value ?? "nil")")
+            XCTAssertTrue(label.label.hasSuffix(" 2026"), "month and year of the fixture photos, got \(label.label)")
+            XCTAssertGreaterThan(label.frame.midX, window.frame.midX, "the label sits on the scroll indicator side")
+            XCTAssertTrue(
+                window.frame.contains(label.frame),
+                "the label stays inside the window in \(orientation), got \(label.frame) in \(window.frame)")
+            XCTAssertTrue(
+                wait(for: label, "value == 'hidden \(shows) \(shows)'", timeout: 10),
+                "the label fades out after the scrolling stops")
+        }
+        try XCTSkipUnless(turned, "The window stays in portrait on this display")
     }
 
     /// The native indicator owns the gesture; the label only observes it. The probe retains its last placed frame.

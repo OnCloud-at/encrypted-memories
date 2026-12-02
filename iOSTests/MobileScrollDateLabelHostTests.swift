@@ -197,7 +197,8 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
         let columnMinX = TimelineScrollDateLabelMotion.columnMinX(
             width: grid.bounds.width, trailingInset: grid.safeAreaInsets.right)
         let bands = TimelineScrollDateLabelGeometry.bands(
-            avoiding: grid.reservedRegionLayout.exclusions, trailingColumnFrom: columnMinX)
+            avoiding: grid.reservedRegionLayout.exclusions,
+            trailingColumnFrom: columnMinX, trailingEdge: grid.bounds.width - grid.safeAreaInsets.right)
         // A reserved region inside a safe-area inset (the camera of an iPhone with iOS 27.1 or later) does not move
         // the label, which stays inside the safe area anyway. Only a band across the safe area would.
         let safeTop = grid.safeAreaInsets.top
@@ -1175,6 +1176,47 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
         }
         XCTAssertNil(released)
         XCTAssertEqual(controller?.isRetired, true, "deinit retires the label, so no build or fade outlives the host")
+    }
+
+    /// A landscape host with a camera plateau (or a vertical bar) on the trailing side edge: that side strip is a
+    /// full-height reserved region inside the trailing safe-area inset. The label's trailing edge stops left of
+    /// the inset, so the strip must not leave the label no room and hide it (#1605).
+    func testALandscapeSideRegionInsideTheTrailingInsetStillPlacesTheLabel() throws {
+        hosted?.close()
+        let hosted = HostedTestWindow(scene: try XCTUnwrap(UIApplication.shared.foregroundWindowScene))
+        self.hosted = hosted
+        let window = hosted.window
+        window.frame = CGRect(x: 0, y: 0, width: 852, height: 393)  // iPhone in landscape
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        // Landscape side insets: camera side and home-indicator side. The trailing inset is 62 like on a phone.
+        controller.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 62, bottom: 21, right: 62)
+        let grid = UIKitTimelineGridHostView(frame: controller.view.bounds)
+        controller.view.addSubview(grid)
+        window.layoutIfNeeded()
+        grid.setScrollDateLabelEnabled(true, reduceMotion: true)
+        try showLabel(on: grid)
+        XCTAssertGreaterThan(grid.bounds.width, grid.bounds.height, "SETUP: the host is landscape")
+        let trailingInset = grid.safeAreaInsets.right
+        XCTAssertGreaterThan(trailingInset, 0, "SETUP: the landscape trailing inset is nonzero")
+        // The occlusion spans the trailing side edge, entirely inside the trailing safe-area inset (iOS 27.1+).
+        let sideOcclusion = CGRect(
+            x: grid.bounds.width - trailingInset, y: 0, width: trailingInset, height: grid.bounds.height)
+        grid.scrollDateLabel.setAvoidedBands(
+            TimelineScrollDateLabelGeometry.bands(
+                avoiding: [sideOcclusion],
+                trailingColumnFrom: TimelineScrollDateLabelMotion.columnMinX(
+                    width: grid.bounds.width, trailingInset: trailingInset),
+                trailingEdge: grid.bounds.width - trailingInset))
+        grid.scrollDateLabel.layout()
+        let label = grid.scrollDateLabel.view
+        XCTAssertEqual(label.alpha, 1, "the label stays opaque in landscape beside the thumb")
+        XCTAssertTrue(
+            grid.bounds.contains(label.frame),
+            "the label stays inside the host in landscape, got \(label.frame) in \(grid.bounds)")
+        XCTAssertEqual(label.frame.maxX, normalLabelRight(on: grid), accuracy: 1, "clear of the side strip")
+        XCTAssertGreaterThan(label.frame.midX, grid.bounds.midX, "the label sits on the indicator side")
     }
 }
 

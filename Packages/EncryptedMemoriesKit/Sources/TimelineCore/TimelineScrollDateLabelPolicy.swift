@@ -338,13 +338,17 @@ public enum TimelineScrollDateLabelGeometry {
         return result
     }
 
-    /// The vertical bands of reserved regions that reach into the trailing label column (x from `columnMinX` to the
-    /// trailing edge), sorted by their top edge. A vertical fold in the middle of an open device stays out of the
-    /// column, so it never moves the label; a horizontal fold (tabletop) or a camera does.
+    /// The vertical bands of reserved regions that reach into the trailing label column (x from `columnMinX` to
+    /// `trailingEdge`, the leading edge of the trailing safe-area inset), sorted by their top edge. A vertical fold
+    /// in the middle of an open device stays out of the column, so it never moves the label; a horizontal fold
+    /// (tabletop) or a camera does. A region that lies entirely inside the trailing safe-area inset
+    /// (`minX >= trailingEdge`) never covers the label either: the label's trailing edge stops at
+    /// `trailingEdge - indicatorGap`. In landscape such a side strip (a camera plateau or a vertical bar) spans the
+    /// full height of the host and would otherwise leave no free segment, hiding the label (#1605).
     public static func bands(
-        avoiding exclusions: [CGRect], trailingColumnFrom columnMinX: CGFloat
+        avoiding exclusions: [CGRect], trailingColumnFrom columnMinX: CGFloat, trailingEdge: CGFloat
     ) -> [ClosedRange<CGFloat>] {
-        exclusions.filter { $0.maxX > columnMinX && $0.height > 0 }
+        exclusions.filter { $0.maxX > columnMinX && $0.minX < trailingEdge && $0.height > 0 }
             .map { $0.minY...$0.maxY }
             .sorted { $0.lowerBound < $1.lowerBound }
     }
