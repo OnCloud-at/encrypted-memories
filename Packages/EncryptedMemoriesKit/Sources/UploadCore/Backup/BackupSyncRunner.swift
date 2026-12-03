@@ -51,6 +51,11 @@ public actor BackupSyncRunner {
         /// missing, it backs up the photo without its video. Off, every such photo keeps the end of a missing photo,
         /// as for an album backup.
         public var leavesOutMissingLivePhotoVideos: Bool
+        /// The photo library backup turns this on: on the last check of an edited photo whose edit recipe
+        /// (adjustmentData) Photos still reports missing, it backs up the photo from its original and render, and
+        /// the person sees no difference. Off, every such photo keeps the end of a missing photo, as for an album
+        /// backup.
+        public var leavesOutMissingEditRecipes: Bool
 
         public init(
             batchSize: Int = 32,
@@ -61,7 +66,8 @@ public actor BackupSyncRunner {
             retry: BackupRetryPolicy = BackupRetryPolicy(),
             throttle: BackupThrottlePolicy = BackupThrottlePolicy(),
             oneShotSourceRecheckInterval: TimeInterval = 30,
-            leavesOutMissingLivePhotoVideos: Bool = false
+            leavesOutMissingLivePhotoVideos: Bool = false,
+            leavesOutMissingEditRecipes: Bool = false
         ) {
             self.batchSize = max(1, batchSize)
             self.staleActiveGrace = max(0, staleActiveGrace)
@@ -72,6 +78,7 @@ public actor BackupSyncRunner {
             self.throttle = throttle
             self.oneShotSourceRecheckInterval = max(0, oneShotSourceRecheckInterval)
             self.leavesOutMissingLivePhotoVideos = leavesOutMissingLivePhotoVideos
+            self.leavesOutMissingEditRecipes = leavesOutMissingEditRecipes
         }
     }
 
@@ -1127,9 +1134,13 @@ public actor BackupSyncRunner {
             let policy = configuration.throttle
             let inputs = throttleInputs
             // Only the photo library backup, on the last check of a row whose file Photos reports missing, may leave
-            // out the Live Photo video. A dismissed row keeps its check without an upload.
+            // out the Live Photo video and the edit recipe of an edit. A dismissed row keeps its check without an
+            // upload.
             let omitsMissingPairedVideo =
                 configuration.leavesOutMissingLivePhotoVideos && !isSourceRecheck
+                && Self.usedReportedMissingChecks(resolvingEntry, now: now())
+            let omitsMissingEditRecipe =
+                configuration.leavesOutMissingEditRecipes && !isSourceRecheck
                 && Self.usedReportedMissingChecks(resolvingEntry, now: now())
             let hints = localReadFailureHints
             let queue = self.queue
@@ -1153,7 +1164,8 @@ public actor BackupSyncRunner {
                 try readAdmission(.sourceRead)
                 return try await resolver.resolve(
                     resolvingEntry, onPreparationProgress: preparationProgress, readAdmission: readAdmission,
-                    omittingMissingPairedVideo: omitsMissingPairedVideo)
+                    omittingMissingPairedVideo: omitsMissingPairedVideo,
+                    omittingMissingEditRecipe: omitsMissingEditRecipe)
             }
         } catch is LocalReadFailureDeferral {
             localReadFailureDeferrals.insert(sourceKey)
@@ -1252,6 +1264,18 @@ public actor BackupSyncRunner {
                 $0.isReplacing(entry.source)
                     || $0.replacesEarlierUploads(of: entry.source, edited: Self.isEdited(resolved))
             }) ?? true
+        {
+            retryOrPark(entry, from: persistedState, error: UploadError.sourceReportedMissing(entry.originalFilename))
+            return
+        }
+        // An edit that replaces an earlier upload also omits its edit recipe: the earlier upload could hold the
+        // recipe, so an upload without it would silently drop what the backup had. The journal proves that only by
+        // naming an earlier upload of this photo, as a target or as a gone photo; that the photo is edited alone
+        // proves nothing, because every photo with edit evidence reports no distinct revision. Without the edit
+        // journal the backup cannot tell, so it assumes a replacement. Such a photo keeps today's end before the
+        // duplicate check: it uploads nothing and replaces nothing.
+        if resolved.omitsMissingEditRecipe,
+            editReplacement.map({ $0.isReplacing(entry.source) }) ?? true
         {
             retryOrPark(entry, from: persistedState, error: UploadError.sourceReportedMissing(entry.originalFilename))
             return

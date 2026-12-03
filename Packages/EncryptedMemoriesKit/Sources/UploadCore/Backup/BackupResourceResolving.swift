@@ -157,6 +157,10 @@ public struct BackupResolvedResource: BackupResourceMaterializing {
     /// The compound leaves out the Live Photo video that Photos still reports missing after the runner's checks, so
     /// the photo backs up without the Live Photo tag. Held in memory for this pass only; the queue never stores it.
     public let omitsMissingPairedVideo: Bool
+    /// The compound leaves out the edit recipe (adjustmentData) that Photos still reports missing after the runner's
+    /// checks, so the edited photo backs up from its original and render. Held in memory for this pass only; the
+    /// queue never stores it.
+    public let omitsMissingEditRecipe: Bool
 
     public init(
         candidate: UploadBackupAssetCandidate,
@@ -173,9 +177,11 @@ public struct BackupResolvedResource: BackupResourceMaterializing {
             @Sendable (BackupResourcePreparationReporter) async throws -> UploadResourceDescriptor
         )? = nil,
         cleanup: (@Sendable () -> Void)? = nil,
-        omitsMissingPairedVideo: Bool = false
+        omitsMissingPairedVideo: Bool = false,
+        omitsMissingEditRecipe: Bool = false
     ) {
         self.omitsMissingPairedVideo = omitsMissingPairedVideo
+        self.omitsMissingEditRecipe = omitsMissingEditRecipe
         self.candidate = candidate
         let photos = additionalMetadata.first { $0.name == "iOS.photos" }.flatMap {
             try? JSONDecoder().decode(PhotoUploadMetadataEncoder.IOSPhotos.self, from: $0.utf8JsonValue)
@@ -229,14 +235,16 @@ public protocol BackupResourceResolving: Sendable {
         onPreparationProgress: @escaping BackupResourcePreparationHandler,
         readAdmission: @escaping BackupResourceReadAdmission
     ) async throws -> BackupResolvedResource?
-    /// `omittingMissingPairedVideo` is true on the last check of a row whose file Photos reports missing. A resolver
-    /// may then leave out a Live Photo video that Photos still reports missing and set `omitsMissingPairedVideo`.
-    /// Every other failure throws as usual.
+    /// `omittingMissingPairedVideo` and `omittingMissingEditRecipe` are true on the last check of a row whose file
+    /// Photos reports missing. A resolver may then leave out a Live Photo video that Photos still reports missing
+    /// and set `omitsMissingPairedVideo`, and leave out an edit recipe that Photos still reports missing and set
+    /// `omitsMissingEditRecipe`. Every other failure throws as usual.
     func resolve(
         _ entry: UploadBackupSyncQueueEntry,
         onPreparationProgress: @escaping BackupResourcePreparationHandler,
         readAdmission: @escaping BackupResourceReadAdmission,
-        omittingMissingPairedVideo: Bool
+        omittingMissingPairedVideo: Bool,
+        omittingMissingEditRecipe: Bool
     ) async throws -> BackupResolvedResource?
     /// The folder files that a backup pass may claim now. Nil admits every row; only a resolver that refuses files of an
     /// unreachable folder returns a filter, so that the pass never claims them (#1583).
@@ -251,7 +259,8 @@ public extension BackupResourceResolving {
         _ entry: UploadBackupSyncQueueEntry,
         onPreparationProgress: @escaping BackupResourcePreparationHandler,
         readAdmission: @escaping BackupResourceReadAdmission,
-        omittingMissingPairedVideo: Bool
+        omittingMissingPairedVideo: Bool,
+        omittingMissingEditRecipe: Bool
     ) async throws -> BackupResolvedResource? {
         try await resolve(entry, onPreparationProgress: onPreparationProgress, readAdmission: readAdmission)
     }

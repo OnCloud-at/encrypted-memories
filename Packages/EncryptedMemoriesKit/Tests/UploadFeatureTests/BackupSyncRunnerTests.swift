@@ -226,15 +226,28 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
     /// The Live Photo video of `identifier` that Photos reports missing, like the photo library resolver: a resolve
     /// throws `sourceReportedMissing` for it, and leaves it out only when the runner allows the omission.
     private var missingPairedVideos: [String: String] = [:]
+    /// The edit recipe (adjustmentData) of `identifier` that Photos reports missing, like the photo library resolver.
+    private var missingAdjustmentRecipes: [String: String] = [:]
     private var omissionRequests: [String: [Bool]] = [:]
+    private var editRecipeOmissionRequests: [String: [Bool]] = [:]
 
     func setPairedVideoReportedMissing(_ name: String?, for identifier: String) {
         lock.withLock { missingPairedVideos[identifier] = name }
     }
 
-    /// Whether the runner allowed the omission, per resolve of `identifier`.
+    /// The edit recipe that Photos reports missing. `name` must be one of the scripted secondary names.
+    func setAdjustmentRecipeReportedMissing(_ name: String?, for identifier: String) {
+        lock.withLock { missingAdjustmentRecipes[identifier] = name }
+    }
+
+    /// Whether the runner allowed the video omission, per resolve of `identifier`.
     func omissionRequests(for identifier: String) -> [Bool] {
         lock.withLock { omissionRequests[identifier] ?? [] }
+    }
+
+    /// Whether the runner allowed the recipe omission, per resolve of `identifier`.
+    func editRecipeOmissionRequests(for identifier: String) -> [Bool] {
+        lock.withLock { editRecipeOmissionRequests[identifier] ?? [] }
     }
 
     private var localReadFailures: Set<String> = []
@@ -256,9 +269,13 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
         _ entry: UploadBackupSyncQueueEntry,
         onPreparationProgress: @escaping BackupResourcePreparationHandler,
         readAdmission: @escaping BackupResourceReadAdmission,
-        omittingMissingPairedVideo: Bool
+        omittingMissingPairedVideo: Bool,
+        omittingMissingEditRecipe: Bool = false
     ) async throws -> BackupResolvedResource? {
         lock.withLock { omissionRequests[entry.source.identifier, default: []].append(omittingMissingPairedVideo) }
+        lock.withLock {
+            editRecipeOmissionRequests[entry.source.identifier, default: []].append(omittingMissingEditRecipe)
+        }
         try readAdmission(.sourceRead)
         let id = entry.source.identifier
         if lock.withLock({ localReadFailures.contains(id) }) {
@@ -271,18 +288,17 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
             }
             try readAdmission(.afterFailedLocalRead)
         }
-        guard omittingMissingPairedVideo else {
-            return try await resolve(entry, onPreparationProgress: onPreparationProgress)
-        }
-        return try await resolveScripted(entry, omittingMissingPairedVideo: true)
+        return try await resolveScripted(
+            entry, omittingMissingPairedVideo: omittingMissingPairedVideo,
+            omittingMissingEditRecipe: omittingMissingEditRecipe)
     }
 
     func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {
-        try await resolveScripted(entry, omittingMissingPairedVideo: false)
+        try await resolveScripted(entry, omittingMissingPairedVideo: false, omittingMissingEditRecipe: false)
     }
 
     private func resolveScripted(
-        _ entry: UploadBackupSyncQueueEntry, omittingMissingPairedVideo: Bool
+        _ entry: UploadBackupSyncQueueEntry, omittingMissingPairedVideo: Bool, omittingMissingEditRecipe: Bool
     ) async throws -> BackupResolvedResource? {
         let id = entry.source.identifier
         let isSlow = lock.withLock {
@@ -320,17 +336,21 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
         case .standard, .needsFreeSpaceOnCopy:
             break
         }
-        // The main photo reads first, so its own failure above wins over a missing video.
+        // The main photo reads first, so its own failure above wins over a missing companion file.
         let missingPairedVideo = lock.withLock { missingPairedVideos[id] }
         if let missingPairedVideo, !omittingMissingPairedVideo {
             throw UploadError.sourceReportedMissing(missingPairedVideo)
+        }
+        let missingAdjustmentRecipe = lock.withLock { missingAdjustmentRecipes[id] }
+        if let missingAdjustmentRecipe, !omittingMissingEditRecipe {
+            throw UploadError.sourceReportedMissing(missingAdjustmentRecipe)
         }
 
         // Standard resolution (also reached once a transient/disk-pressure budget is exhausted).
         do {
             let modified = lock.withLock { modifiedOverrides[id] } ?? defaultModified
             let plannedSecondaries = lock.withLock { secondaryNames[id] } ?? []
-            let secondaries = plannedSecondaries.filter { $0 != missingPairedVideo }
+            let secondaries = plannedSecondaries.filter { $0 != missingPairedVideo && $0 != missingAdjustmentRecipe }
             let secondaryResources = lock.withLock { self.secondaryResources }
             let burstMembers = lock.withLock { burstMemberNames[id] } ?? []
             let additionalMetadata = lock.withLock { metadataByIdentifier[id] } ?? []
@@ -441,7 +461,8 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
                         )
                     },
                 materialize: materialize,
-                omitsMissingPairedVideo: missingPairedVideo != nil
+                omitsMissingPairedVideo: missingPairedVideo != nil,
+                omitsMissingEditRecipe: missingAdjustmentRecipe != nil
             )
         }
     }
@@ -2105,14 +2126,15 @@ final class BackupSyncRunnerTests: XCTestCase {
             kind: .sourceMissing, detail: BackupItemOutcome.sourceReportedMissingDetail, automaticRetryAttempt: 3)
     }
 
-    /// A photo library backup runner: it may leave out a missing Live Photo video, and it holds the edit journal.
+    /// A photo library backup runner: it may leave out a missing Live Photo video and a missing edit recipe, and it
+    /// holds the edit journal.
     private func omittingRunner(
         _ harness: ReplacementHarness, uploader: (any PhotoUploading)? = nil,
         queue: UploadBackupSyncQueueManifestStore? = nil
     ) -> BackupSyncRunner {
         makeRunner(
             uploader: uploader, identityResolver: harness.pipeline, editReplacement: harness.replacement, queue: queue,
-            leavesOutMissingLivePhotoVideos: true)
+            leavesOutMissingLivePhotoVideos: true, leavesOutMissingEditRecipes: true)
     }
 
     /// An unedited Live Photo whose video Photos reports missing on every check.
@@ -2422,6 +2444,152 @@ final class BackupSyncRunnerTests: XCTestCase {
             entry, runner: makeRunner(editReplacement: nil, leavesOutMissingLivePhotoVideos: true))
     }
 
+    func testAnEditedPhotoWhoseRecipePhotosReportsMissingOnItsLastCheckBacksUp() async throws {
+        let harness = try makeReplacementHarness()
+        let entry = seedLibraryEntry("IMG_1607.HEIC")
+        let id = entry.source.identifier
+        resolver.setSecondaries(["IMG_1607.HEIC-original", "Adjustments.plist"], for: id)
+        resolver.setAdjustmentRecipeReportedMissing("Adjustments.plist", for: id)
+        resolver.setEditRevision(.revision(UploadBackupRevision(rawValue: 9)), for: id)
+        let runner = omittingRunner(harness)
+
+        try await runReportedMissingChecks(runner, for: entry)
+        XCTAssertTrue(uploader.requests.isEmpty, "nothing uploads while Photos can still deliver the recipe")
+        let progress = await runner.runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(
+            resolver.editRecipeOmissionRequests(for: id), [false, false, false, true],
+            "only the check that ends the row may leave the edit recipe out")
+        XCTAssertEqual(progress.uploaded, 1)
+        XCTAssertEqual(progress.needsAttention, 0)
+        XCTAssertEqual(
+            uploader.requests.map(\.name), ["IMG_1607.HEIC", "IMG_1607.HEIC-original"],
+            "the edited photo uploads with its original, without its edit recipe")
+        let row = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        XCTAssertEqual(row.state, .completed)
+        XCTAssertEqual(BackupIssueRecord.decode(row.lastError), nil, "the person sees no missing-photo record")
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+    }
+
+    func testARecordWithoutANextAttemptLetsTheFinalCheckLeaveTheRecipeOut() async throws {
+        let harness = try makeReplacementHarness()
+        let entry = seedLibraryEntry("IMG_1607.HEIC")
+        let id = entry.source.identifier
+        resolver.setSecondaries(["IMG_1607.HEIC-original", "Adjustments.plist"], for: id)
+        resolver.setAdjustmentRecipeReportedMissing("Adjustments.plist", for: id)
+        resolver.setEditRevision(.unavailable, for: id)
+        let runner = omittingRunner(harness)
+        try await runReportedMissingChecks(runner, for: entry)
+        // The runner's own records hold a nextAttemptAt. A record with the missing-file detail, three used checks and
+        // no nextAttemptAt owes no wait, so its checks count as used, like the video rule. Its kind stays away from
+        // sourceMissing, or the row would be a dismissed-source recheck that never uploads.
+        XCTAssertTrue(
+            queueStore.updateState(
+                source: entry.source, revision: entry.revision, state: .discovered, attempts: 0,
+                lastError: BackupIssueRecord(
+                    kind: .unknown, detail: BackupItemOutcome.sourceReportedMissingDetail,
+                    automaticRetryAttempt: BackupSyncRunner.reportedMissingRechecks
+                ).persistedValue, updatedAt: clock.now))
+        let progress = await runner.runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(
+            resolver.editRecipeOmissionRequests(for: id), [false, false, false, true],
+            "the record without a nextAttemptAt needs no wait before the final check")
+        XCTAssertEqual(progress.uploaded, 1)
+        XCTAssertEqual(
+            uploader.requests.map(\.name), ["IMG_1607.HEIC", "IMG_1607.HEIC-original"],
+            "the edited photo uploads with its original, without its edit recipe")
+    }
+
+    func testAnEditedPhotoTheLibraryCannotGiveARevisionForBacksUpWithoutItsRecipe() async throws {
+        let harness = try makeReplacementHarness()
+        let entry = seedLibraryEntry("IMG_1607.HEIC")
+        let id = entry.source.identifier
+        // The production shape: an edited asset with edit evidence has no distinct revision, and the journal holds no
+        // earlier upload of this photo.
+        resolver.setSecondaries(["IMG_1607.HEIC-original", "Adjustments.plist"], for: id)
+        resolver.setAdjustmentRecipeReportedMissing("Adjustments.plist", for: id)
+        resolver.setEditRevision(.unavailable, for: id)
+        let runner = omittingRunner(harness)
+
+        try await runReportedMissingChecks(runner, for: entry)
+        let progress = await runner.runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(
+            resolver.editRecipeOmissionRequests(for: id), [false, false, false, true],
+            "the last check resolves without the recipe")
+        XCTAssertEqual(progress.uploaded, 1, "the photo uploads without the recipe at the final check")
+        XCTAssertEqual(progress.needsAttention, 0)
+        XCTAssertEqual(
+            uploader.requests.map(\.name), ["IMG_1607.HEIC", "IMG_1607.HEIC-original"],
+            "the edited photo uploads with its original, without its edit recipe")
+        let row = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        XCTAssertEqual(row.state, .completed)
+        XCTAssertEqual(BackupIssueRecord.decode(row.lastError), nil, "the person sees no missing-photo record")
+        XCTAssertTrue(harness.remote.trashCalls.isEmpty)
+    }
+
+    func testAPendingReplacementOfAnEditedPhotoWithoutItsRecipeKeepsTodaysEnd() async throws {
+        let harness = try makeReplacementHarness()
+        let entry = seedLibraryEntry("IMG_1607.HEIC")
+        let id = entry.source.identifier
+        // An earlier photo still waits for its replacement, so this edit would replace an earlier upload.
+        try harness.journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "waiting-old"), for: entry.source)
+        hasher.contentSeeds[id] = "other"
+        resolver.setEditRevision(.revision(UploadBackupRevision(rawValue: 9)), for: id)
+        resolver.setSecondaries(["Adjustments.plist"], for: id)
+        resolver.setAdjustmentRecipeReportedMissing("Adjustments.plist", for: id)
+
+        try await assertKeepsTheEndOfAMissingPhoto(entry, runner: omittingRunner(harness), harness: harness)
+    }
+
+    func testWithoutTheEditJournalAnEditedPhotoWithoutItsRecipeKeepsTodaysEnd() async throws {
+        let entry = seedLibraryEntry("IMG_1607.HEIC")
+        resolver.setSecondaries(["Adjustments.plist"], for: entry.source.identifier)
+        resolver.setAdjustmentRecipeReportedMissing("Adjustments.plist", for: entry.source.identifier)
+        resolver.setEditRevision(.unavailable, for: entry.source.identifier)
+
+        // The journal file could not be read, so the backup cannot tell which earlier uploads an edit replaces.
+        try await assertKeepsTheEndOfAMissingPhoto(
+            entry, runner: makeRunner(editReplacement: nil, leavesOutMissingEditRecipes: true),
+            omissionAllowed: false)
+        XCTAssertEqual(
+            resolver.editRecipeOmissionRequests(for: entry.source.identifier), [false, false, false, true],
+            "the last check resolves without the recipe, and the runner still parks the replacement")
+    }
+
+    func testAnAlbumBackupNeverLeavesAMissingRecipeOut() async throws {
+        let entry = seedLibraryEntry("IMG_1607.HEIC")
+        resolver.setSecondaries(["Adjustments.plist"], for: entry.source.identifier)
+        resolver.setAdjustmentRecipeReportedMissing("Adjustments.plist", for: entry.source.identifier)
+        let harness = try makeReplacementHarness()
+        // An album backup uses the same resolver but keeps the setting off.
+        let album = makeRunner(identityResolver: harness.pipeline, editReplacement: harness.replacement)
+
+        try await assertKeepsTheEndOfAMissingPhoto(entry, runner: album, omissionAllowed: false, harness: harness)
+    }
+
+    func testADismissedPhotoIsNeverBackedUpWithoutItsRecipe() async throws {
+        let entry = seedLibraryEntry("IMG_1607.HEIC")
+        // The person dismissed the photo that Photos reported missing after its checks.
+        XCTAssertTrue(
+            queueStore.updateState(
+                source: entry.source, revision: entry.revision, state: .discovered, attempts: 0,
+                lastError: missingPairedVideoRecord.persistedValue, updatedAt: clock.now.addingTimeInterval(-60)))
+        XCTAssertEqual(
+            try queueStore.entry(for: entry.source, revision: entry.revision)?.isDismissedSourceRecheck, true)
+        resolver.setSecondaries(["Adjustments.plist"], for: entry.source.identifier)
+        resolver.setAdjustmentRecipeReportedMissing("Adjustments.plist", for: entry.source.identifier)
+        resolver.setEditRevision(.revision(UploadBackupRevision(rawValue: 7)), for: entry.source.identifier)
+
+        _ = await omittingRunner(try makeReplacementHarness()).runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(resolver.omissionRequests(for: entry.source.identifier), [false])
+        XCTAssertEqual(resolver.editRecipeOmissionRequests(for: entry.source.identifier), [false])
+        XCTAssertEqual(try queueStore.entry(for: entry.source, revision: entry.revision)?.state, .dismissedFailure)
+        XCTAssertTrue(uploader.requests.isEmpty)
+    }
+
     func testAnAlbumBackupNeverLeavesAMissingVideoOut() async throws {
         let entry = seedUneditedLivePhotoWithMissingVideo()
         let harness = try makeReplacementHarness()
@@ -2519,7 +2687,8 @@ final class BackupSyncRunnerTests: XCTestCase {
         let plain = DefaultOnlyResolver(inner: resolver)
 
         let resolved = try await plain.resolve(
-            entry, onPreparationProgress: { _ in }, readAdmission: { _ in }, omittingMissingPairedVideo: true)
+            entry, onPreparationProgress: { _ in }, readAdmission: { _ in }, omittingMissingPairedVideo: true,
+            omittingMissingEditRecipe: true)
 
         XCTAssertEqual(resolved?.omitsMissingPairedVideo, false)
         XCTAssertEqual(resolved?.secondaries.map(\.descriptor.filename), ["live.mov"])
@@ -3636,6 +3805,7 @@ final class BackupSyncRunnerTests: XCTestCase {
         runtimeChanges: (@Sendable () -> AsyncStream<LibraryRuntimeSnapshot>)? = nil,
         schedulerClock: (any BackupSchedulerClock)? = nil,
         leavesOutMissingLivePhotoVideos: Bool = false,
+        leavesOutMissingEditRecipes: Bool = false,
         localReadFailureHints: BackupLocalReadFailureHintStore? = nil
     ) -> BackupSyncRunner {
         BackupSyncRunner(
@@ -3652,7 +3822,8 @@ final class BackupSyncRunnerTests: XCTestCase {
                 uploadStallPollInterval: uploadStallPollInterval,
                 retry: retry,
                 throttle: throttle,
-                leavesOutMissingLivePhotoVideos: leavesOutMissingLivePhotoVideos
+                leavesOutMissingLivePhotoVideos: leavesOutMissingLivePhotoVideos,
+                leavesOutMissingEditRecipes: leavesOutMissingEditRecipes
             ),
             throttleInputs: throttleInputs,
             runtimeChanges: runtimeChanges,
