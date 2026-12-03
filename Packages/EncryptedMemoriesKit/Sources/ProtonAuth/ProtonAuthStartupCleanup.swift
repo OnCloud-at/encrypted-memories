@@ -124,3 +124,16 @@ public final class ProtonAuthStartupCleanup {
         BackupLocalDataPurge.requestPurgeOnSignOut(persistentDomainName: Bundle.main.bundleIdentifier)
     }
 }
+
+#if DEBUG
+    extension ProtonAuthStartupCleanup {
+        /// A cleanup that already succeeded and deletes nothing, so a test reads a saved session as a start does
+        /// after its cleanup. Debug builds only.
+        public static func succeededForTesting() -> ProtonAuthStartupCleanup {
+            let cleanup = ProtonAuthStartupCleanup(
+                claimPurge: { nil }, isPurgePending: { false }, run: { _, _ in true })
+            cleanup.succeeded = true
+            return cleanup
+        }
+    }
+#endif

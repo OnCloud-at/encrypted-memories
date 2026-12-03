@@ -241,6 +241,8 @@ public final class OnThisDayModel {
     /// The seen record of the account: one read, one merge and one save at a time (PhotosCore).
     @ObservationIgnored private let seen: OnThisDaySeenRecordKeeper
     @ObservationIgnored private let now: () -> Date
+    /// The monotonic clock of the widget links' deadline; a change of the wall clock does not move it.
+    @ObservationIgnored private let linkClock: () -> ContinuousClock.Instant
     @ObservationIgnored private let calendar: () -> Calendar
     @ObservationIgnored private var library: OnThisDayLibrary?
     /// The day the shown stacks belong to. It stays fixed while the area is open.
@@ -262,13 +264,15 @@ public final class OnThisDayModel {
         hiddenStore: any SealedRecordStoring<OnThisDayHiddenSet>,
         now: @escaping () -> Date = Date.init,
         calendar: @escaping () -> Calendar = { Calendar.current },
-        observesSystemChanges: Bool = true
+        observesSystemChanges: Bool = true,
+        linkClock: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
         self.accountID = accountID
         seen = OnThisDaySeenRecordKeeper(accountID: accountID, store: seenStore, now: now)
         hiddenMemories = OnThisDayHiddenMemories(accountID: accountID, store: hiddenStore, now: now)
         self.now = now
         self.calendar = calendar
+        self.linkClock = linkClock
         hiddenMemories.onChange = { [weak self] in self?.recompute() }
         if observesSystemChanges { observeSystemChanges() }
         observeSeenRecord()
@@ -367,6 +371,12 @@ public final class OnThisDayModel {
     /// The calendar of the shown memories; texts about them use it, too.
     public var displayCalendar: Calendar { referenceCalendar ?? calendar() }
 
+    /// The shown day in the display calendar, from its start to the start of the next day; nil before the first
+    /// library.
+    public var shownDayInterval: DateInterval? {
+        referenceDate.flatMap { displayCalendar.dateInterval(of: .day, for: $0) }
+    }
+
     /// Sign-out or another account: forget everything this account showed.
     public func reset() {
         followedTimeline = nil
@@ -389,6 +399,9 @@ public final class OnThisDayModel {
         isExpanded = false
         hasUnseenMemories = false
         content = .unavailable
+        // A link of the earlier library shows nothing in the next one.
+        waitingLink = nil
+        linkResolutions = 0
     }
 
     // MARK: Area
@@ -401,7 +414,25 @@ public final class OnThisDayModel {
         if isPresented { markShownAsSeen() }
     }
 
+    /// Opens the area for a link: the On This Day link opens it, and a widget link to a photo then shows that photo as
+    /// "Show in Library" does. Every other route leaves the area as it is. Both apps open their links through this one
+    /// step, after they ended what blocks the area on their screen.
+    public func open(for route: AppRoute) {
+        switch route {
+        case .onThisDay:
+            open()
+        case .onThisDayPhoto(let token):
+            open()
+            requestLink(token: token)
+        case .library, .collection, .privacySettings:
+            break
+        }
+    }
+
     public func close() {
+        // A link that still waits, also one that the area still resolves, does nothing after the area closed.
+        waitingLink = nil
+        linkResolutions = 0
         guard isExpanded else { return }
         isExpanded = false
         playingUID = nil
@@ -435,6 +466,64 @@ public final class OnThisDayModel {
         }
         close()
         return gridHoldsItem ? .reveal(uid) : .notPlaceable
+    }
+
+    /// A widget link for the library area: its token, until when the area can take it, and its number.
+    public struct LinkRequest: Equatable, Sendable {
+        public let token: String
+        let deadline: ContinuousClock.Instant
+        let number: Int
+    }
+
+    /// How long a widget link waits for the library area to take it after the app opened it. A link that is older
+    /// does nothing, so a later return to the area never jumps to the photo. While the area resolves it, the wait for
+    /// the day's memories does not count against it.
+    public static let linkRequestLifetime: Duration = .seconds(30)
+
+    /// Counts the widget links; the library area takes each one once.
+    public private(set) var linkRequestSignal = 0
+    /// The link that waits for the library area until a resolution of it ends.
+    @ObservationIgnored private var waitingLink: LinkRequest?
+    /// How many resolutions of the waiting link run; while one runs, the link does not expire.
+    @ObservationIgnored private var linkResolutions = 0
+
+    /// A widget link asks the library area to show the photo of `token` as "Show in Library" does. It replaces any
+    /// earlier link, also one that the area is still resolving.
+    func requestLink(token: String) {
+        linkRequestSignal &+= 1
+        linkResolutions = 0
+        waitingLink = LinkRequest(
+            token: token, deadline: linkClock().advanced(by: Self.linkRequestLifetime), number: linkRequestSignal)
+    }
+
+    /// The link that waits, or nil; an expired link that no resolution holds is discarded.
+    public func pendingLink() -> LinkRequest? {
+        if let request = waitingLink, linkResolutions == 0, linkClock() > request.deadline { waitingLink = nil }
+        return waitingLink
+    }
+
+    /// The library area starts to resolve the waiting link; nil when none waits or it expired. The link stays until a
+    /// resolution finishes it, so an area whose task SwiftUI starts again, for example when its window shows, takes
+    /// the same link again.
+    public func takeLink() -> LinkRequest? {
+        guard let request = pendingLink() else { return nil }
+        linkResolutions += 1
+        return request
+    }
+
+    /// Ends a resolution of `request` that ran to its end, with or without a photo: true once, while no newer link and
+    /// no close replaced it. The link is done then.
+    public func finishLink(_ request: LinkRequest) -> Bool {
+        guard waitingLink == request else { return false }
+        waitingLink = nil
+        linkResolutions = 0
+        return true
+    }
+
+    /// Ends a resolution of `request` that was cancelled: the link waits again for the rest of its lifetime.
+    public func releaseLink(_ request: LinkRequest) {
+        guard waitingLink == request, linkResolutions > 0 else { return }
+        linkResolutions -= 1
     }
 
     /// Ends the notice that `notice` started. A later notice keeps showing.

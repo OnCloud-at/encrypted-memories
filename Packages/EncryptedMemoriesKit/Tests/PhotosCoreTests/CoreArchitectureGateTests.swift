@@ -440,8 +440,12 @@ final class CoreArchitectureGateTests: XCTestCase {
     /// listed because every package entry names it next to its product.
     /// - PhotosCore: the iOS widget reads its texts from the package catalog; PhotosCore depends
     ///   on no other module.
+    /// - OnThisDayWidgetCore: the iOS widget opens the sealed copies that the app writes; it
+    ///   depends only on PhotosCore and AppleSecurityCore. The writer, with the thumbnail cache's
+    ///   generation counter, is OnThisDayWidgetWriter and stays out of the extension.
     private static let extensionTargetAllowedProducts: [String] = [
         "EncryptedMemoriesKit",
+        "OnThisDayWidgetCore",
         "PhotosCore",
     ]
 
@@ -669,6 +673,16 @@ final class CoreArchitectureGateTests: XCTestCase {
                 "\(path) shares exactly one App Group"
             )
         }
+    }
+
+    /// The iOS widget links OnThisDayWidgetCore. It may depend only on AppleSecurityCore and PhotosCore, so the
+    /// thumbnail cache (MediaByteCache, with its file-timestamp APIs) never reaches the extension.
+    func testOnThisDayWidgetCoreKeepsTheExtensionDependencies() throws {
+        let manifest = try String(contentsOf: packageManifest, encoding: .utf8)
+        let targetLine = try XCTUnwrap(
+            manifestLine(forTarget: "OnThisDayWidgetCore", in: manifest),
+            "OnThisDayWidgetCore: missing Package.swift target declaration")
+        XCTAssertEqual(Set(dependencies(inTargetLine: targetLine)), ["AppleSecurityCore", "PhotosCore"])
     }
 
     func testMetalRenderingCoreHasSeparatePackageBoundary() throws {

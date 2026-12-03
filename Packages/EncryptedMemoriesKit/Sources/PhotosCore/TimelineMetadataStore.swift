@@ -128,11 +128,9 @@ public enum LibraryDatabaseLocation {
     /// Creates the account directory and marks it backup-excluded (re-derivable server data).
     @discardableResult
     public static func prepareAccountDirectory(uid: String, in base: URL = defaultBaseDirectory()) -> URL {
-        var directory = accountDirectory(uid: uid, in: base)
+        let directory = accountDirectory(uid: uid, in: base)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? directory.setResourceValues(values)
+        try? DeviceFileWriting.excludeFromBackup(directory)
         return directory
     }
 

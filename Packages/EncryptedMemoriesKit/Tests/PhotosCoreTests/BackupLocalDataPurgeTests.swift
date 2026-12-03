@@ -385,6 +385,26 @@ final class BackupLocalDataPurgeTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile.path))
     }
 
+    /// The sealed copies of the On This Day widget are a root of the local-data purge, so sign-out and a deletion of
+    /// the local data remove them. A process without an App Group adds no root.
+    func testTheLocalDataPurgeRemovesTheOnThisDayWidgetFolder() throws {
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("widget-purge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let folder = parent.appendingPathComponent(OnThisDayWidgetLocation.folderName, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("sealed".utf8).write(to: folder.appendingPathComponent("manifest.sealed"))
+
+        let roots = BackupLocalDataPurge.localDataRoots(widgetFolder: folder)
+        XCTAssertTrue(roots.contains(folder))
+        XCTAssertEqual(BackupLocalDataPurge.localDataRoots(widgetFolder: nil).count, roots.count - 1)
+        XCTAssertTrue(BackupLocalDataPurge.purgeAllLocalAccountData(roots: roots.filter { $0 == folder }).succeeded)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        #if os(macOS)
+            XCTAssertNil(OnThisDayWidgetLocation.folder(), "the macOS app never touches a group container")
+        #endif
+    }
+
     func testSignOutRemovesTheRelatedFileStagingFolder() throws {
         let roots = BackupLocalDataPurge.localDataRoots()
         XCTAssertTrue(roots.contains(BackupLocalDataPurge.relatedFileStagingDirectory()))

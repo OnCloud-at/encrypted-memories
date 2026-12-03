@@ -300,6 +300,8 @@ public enum ProtonAuthLocalDataPurge {
         let services = [
             SessionKeychainStore.defaultService,
             DeviceIdentityKeychainStore.defaultService,
+            // A service query without an access group also matches the widget key in the App Group.
+            OnThisDayWidgetLocation.keychainService,
         ]
         var firstError: (any Error)?
         for service in services {

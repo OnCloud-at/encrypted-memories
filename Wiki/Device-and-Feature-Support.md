@@ -41,6 +41,7 @@ Unsupported hardware receives a localized in-app explanation before the main lib
 | Duplicates and Merge All | Yes | Merged copies move to Recently Deleted. |
 | Map and Places, Remove location when sharing | Yes | Switches in Settings under **Privacy**. |
 | Blur App Preview | iPhone and iPad | The switch exists only on iPhone and iPad. |
+| On This Day widget | iPhone and iPad | iOS and iPadOS 26.0 or later. Off by default; the **Widgets** switch in Settings under **Privacy**. |
 | OCR and document-text indexing | Usually | Apple Vision support is checked at runtime. The visible Text scope appears only when its local index is available. |
 | Smart Search model | Model-dependent | Core ML can use CPU, GPU, or Neural Engine. A compatible signed catalog model and enough free space for its download must be available. |
 | Neural Engine | No | It is not a requirement for the app or generic Apple Vision search requests. |

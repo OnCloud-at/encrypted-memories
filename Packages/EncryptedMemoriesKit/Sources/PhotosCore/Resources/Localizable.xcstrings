@@ -6331,6 +6331,30 @@
         "de": { "stringUnit": { "state": "translated", "value": "Verbirgt den App-Inhalt im App-Umschalter." } }
       }
     },
+    "settings.privacy_widgets": {
+      "comment": "Switch in Settings > Privacy that lets the app's widgets keep small copies of photos on this device, outside the end-to-end encryption of the library.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Widgets" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Widgets" } }
+      }
+    },
+    "settings.privacy_widgets_footer": {
+      "comment": "Footer under the Widgets switch: widgets show photos also while the app is locked, small copies are stored on this device outside the end-to-end encryption of the library, and when they are deleted.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Widgets show photos from your library, also while the app is locked. For this, small copies of these photos are stored on this device outside the end-to-end encryption of your library. They are deleted when you turn this off." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Widgets zeigen Fotos aus deiner Mediathek, auch während die App gesperrt ist. Dafür werden kleine Kopien dieser Fotos auf diesem Gerät außerhalb der Ende-zu-Ende-Verschlüsselung deiner Mediathek gespeichert. Sie werden gelöscht, wenn du das ausschaltest." } }
+      }
+    },
+    "settings.privacy_widgets_app_lock": {
+      "comment": "Shown under the Widgets switch while App Lock is on.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Widgets show their photos even while the app is locked." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Widgets zeigen ihre Fotos auch, während die App gesperrt ist." } }
+      }
+    },
     "settings.privacy_policy": {
       "extractionState": "manual",
       "localizations": {
@@ -7863,12 +7887,20 @@
         "de": { "stringUnit": { "state": "translated", "value": "Fotos von diesem Tag aus früheren Jahren." } }
       }
     },
-    "widget.onthisday.off": {
-      "comment": "Shown in the On This Day widget while its switch in the app's privacy settings is off or nobody is signed in.",
+    "widget.off": {
+      "comment": "Shown in a widget while the Widgets switch in the app's privacy settings is off or nobody is signed in. A tap on the widget opens these privacy settings.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Turn on the widget in the app's privacy settings." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Schalte das Widget in den Datenschutz-Einstellungen der App ein." } }
+        "en": { "stringUnit": { "state": "translated", "value": "Turn on widgets in the app's privacy settings." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Schalte Widgets in den Datenschutz-Einstellungen der App ein." } }
+      }
+    },
+    "widget.onthisday.open_app": {
+      "comment": "Shown in the On This Day widget when its stored day is not today or no photo of today is stored yet.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Open the app to see today's memories." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Öffne die App, um die heutigen Erinnerungen zu sehen." } }
       }
     }
   },

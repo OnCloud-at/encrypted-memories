@@ -123,7 +123,7 @@ public enum BackupLocalDataPurge {
 
     /// The on-disk roots that hold account data or caches derived from it. `Application Support` holds
     /// the durable account containers; `Caches` holds regenerable thumbnail/byte caches.
-    public static func localDataRoots() -> [URL] {
+    public static func localDataRoots(widgetFolder: URL? = OnThisDayWidgetLocation.folder()) -> [URL] {
         let fm = FileManager.default
         var roots = [FileManager.SearchPathDirectory.applicationSupportDirectory, .cachesDirectory]
             .compactMap { fm.urls(for: $0, in: .userDomainMask).first }
@@ -133,6 +133,8 @@ public enum BackupLocalDataPurge {
         }
         roots.append(fm.temporaryDirectory.appendingPathComponent("ShareExports", isDirectory: true))
         roots.append(relatedFileStagingDirectory())
+        // The sealed copies of the On This Day widget in the App Group container; nil where the process has none.
+        if let widgetFolder { roots.append(widgetFolder) }
         return roots
     }
 

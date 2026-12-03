@@ -16,6 +16,7 @@
 - [[Viewer|Photo-and-Video-Viewer]]
 - [[Media Information|Media-Information]]
 - [[Duplicates]]
+- [[Widgets]]
 - [[Recently Deleted|Recently-Deleted]]
 - [[Backup and Photo Library Sync|Backup-and-Album-Sync]]
 - [[Uploads and Upload Queue|Uploads-and-Queue]]

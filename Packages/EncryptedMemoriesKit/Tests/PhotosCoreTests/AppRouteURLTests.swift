@@ -12,6 +12,71 @@ final class AppRouteURLTests: XCTestCase {
         XCTAssertEqual(route("encryptedmemories://library"), .library)
         XCTAssertEqual(route("encryptedmemories://onthisday"), .onThisDay)
         XCTAssertEqual(route("encryptedmemories://collection/favorites"), .collection(.favorites))
+        XCTAssertEqual(route("encryptedmemories://settings/privacy"), .privacySettings)
+    }
+
+    /// The link of the widget's off state names the privacy settings exactly and carries nothing else.
+    func testThePrivacySettingsLinkIsExact() {
+        XCTAssertEqual(route("EncryptedMemories://settings/privacy"), .privacySettings)
+        for text in [
+            "encryptedmemories://settings", "encryptedmemories://settings/", "encryptedmemories://settings/Privacy",
+            "encryptedmemories://Settings/privacy", "encryptedmemories://settings/privacy/",
+            "encryptedmemories://settings/privacy/widgets", "encryptedmemories://settings/privacy?x=1",
+            "encryptedmemories://settings/privacy#widgets", "encryptedmemories://settings//privacy",
+            "encryptedmemories://settings/widgets", "encryptedmemories://privacy",
+            "encryptedmemories://settings/priv%61cy",
+        ] {
+            XCTAssertNil(route(text), text)
+        }
+    }
+
+    /// The privacy settings show no library: the Mac app, which has no widget, changes nothing for this route.
+    func testThePrivacySettingsRouteShowsNoLibrary() {
+        XCTAssertNil(AppRoute.privacySettings.photoFilter)
+    }
+
+    /// A widget link carries exactly one token of 22 base64url characters; the token keeps its case.
+    func testParsesAWidgetLinkTokenExactly() {
+        let token = "Aa0-_Aa0-_Aa0-_Aa0-_Aa"
+        XCTAssertEqual(token.count, OnThisDayLinkToken.length)
+        XCTAssertEqual(route("encryptedmemories://onthisday/\(token)"), .onThisDayPhoto(token: token))
+        XCTAssertEqual(route("EncryptedMemories://onthisday/\(token)"), .onThisDayPhoto(token: token))
+        XCTAssertEqual(
+            route("encryptedmemories://onthisday/\(token.lowercased())"), .onThisDayPhoto(token: token.lowercased()))
+        XCTAssertNotEqual(route("encryptedmemories://onthisday/\(token.lowercased())"), .onThisDayPhoto(token: token))
+        for text in [
+            "encryptedmemories://onthisday/\(token.dropLast())",
+            "encryptedmemories://onthisday/\(token)A",
+            "encryptedmemories://onthisday/\(token)/",
+            "encryptedmemories://onthisday/\(token)/more",
+            "encryptedmemories://onthisday/\(token.dropLast())/",
+            "encryptedmemories://onthisday/\(token)?x=1",
+            "encryptedmemories://onthisday/\(token)#x",
+            "encryptedmemories://onthisday/\(token.dropLast(2))%2B",
+            "encryptedmemories://onthisday/\(token.dropLast())=",
+            "encryptedmemories://onthisday/\(token.dropLast())+",
+            "encryptedmemories://onthisday/",
+            "encryptedmemories://onthisday//\(token)",
+            "encryptedmemories://OnThisDay/\(token)",
+        ] {
+            XCTAssertNil(route(text), text)
+        }
+    }
+
+    /// The Kelvin sign equals "K" as a Swift character, so a check by characters would take it. The token check reads
+    /// bytes: neither 22 characters with a Kelvin sign nor 22 bytes with one are a token.
+    func testATokenWithAKelvinSignIsRefused() {
+        let token = "Aa0-_Aa0-_Aa0-_Aa0-_Aa"
+        let kelvin = "\u{212A}"
+        XCTAssertEqual(Character(kelvin), Character("K"))
+        let sameCharacters = String(token.dropLast()) + kelvin
+        XCTAssertEqual(sameCharacters.count, OnThisDayLinkToken.length)
+        XCTAssertFalse(OnThisDayLinkToken.isValid(Substring(sameCharacters)))
+        let sameBytes = String(token.dropLast(3)) + kelvin
+        XCTAssertEqual(sameBytes.utf8.count, OnThisDayLinkToken.length)
+        XCTAssertFalse(OnThisDayLinkToken.isValid(Substring(sameBytes)))
+        XCTAssertTrue(OnThisDayLinkToken.isValid(Substring(token)))
+        XCTAssertNil(route("encryptedmemories://onthisday/\(sameCharacters)"))
     }
 
     func testSchemeIsCaseInsensitiveButRouteIsExact() {
@@ -38,13 +103,16 @@ final class AppRouteURLTests: XCTestCase {
     }
 
     func testFormatsLinksThatParseBack() {
-        let routes = [AppRoute.library, .onThisDay] + PhotoTag.allCases.map(AppRoute.collection)
+        let routes =
+            [AppRoute.library, .onThisDay, .onThisDayPhoto(token: "Aa0-_Aa0-_Aa0-_Aa0-_Aa"), .privacySettings]
+            + PhotoTag.allCases.map(AppRoute.collection)
         for route in routes {
             let url = AppRouteURL.url(for: route)
             XCTAssertEqual(AppRouteURL.route(from: url), route, url.absoluteString)
         }
         XCTAssertEqual(AppRouteURL.url(for: .library).absoluteString, "encryptedmemories://library")
         XCTAssertEqual(AppRouteURL.url(for: .onThisDay).absoluteString, "encryptedmemories://onthisday")
+        XCTAssertEqual(AppRouteURL.url(for: .privacySettings).absoluteString, "encryptedmemories://settings/privacy")
         XCTAssertEqual(
             AppRouteURL.url(for: .collection(.livePhotos)).absoluteString,
             "encryptedmemories://collection/live-photos"

@@ -1,5 +1,6 @@
 import AppleSecurityCore
 import Foundation
+import KeychainTestSupport
 import Security
 import Testing
 
@@ -30,7 +31,7 @@ struct SessionHardeningTests {
     }
 
     @Test func sessionEncodingRoundTripsThroughSharedKeychainContract() throws {
-        let keychain = MemoryAppleKeychainStore()
+        let keychain = MemoryKeychainStore()
         let store = SessionKeychainStore(
             service: "at.oncloud.encryptedmemories.session.tests-\(UUID().uuidString)",
             account: "default",
@@ -60,7 +61,7 @@ struct SessionHardeningTests {
     }
 
     @Test func deviceIdentityIsStableAndDeviceLocal() {
-        let keychain = MemoryAppleKeychainStore()
+        let keychain = MemoryKeychainStore()
         let store = DeviceIdentityKeychainStore(
             service: "at.oncloud.encryptedmemories.device.tests-\(UUID().uuidString)",
             account: "installation",
@@ -321,12 +322,28 @@ struct SessionHardeningTests {
     #endif
 
     @Test(arguments: [false, true])
-    func keychainPurgeAttemptsBothServicesAndRetainsTheFirstError(secondFails: Bool) throws {
-        let keychain = RecordingPurgeKeychainStore(secondFails: secondFails)
+    func keychainPurgeAttemptsEveryServiceAndRetainsTheFirstError(laterFail: Bool) throws {
+        let keychain = RecordingPurgeKeychainStore(laterFail: laterFail)
         #expect(throws: AppleSecurityError(operation: .delete, status: errSecNotAvailable)) {
             try ProtonAuthLocalDataPurge.purgeKeychain(using: keychain)
         }
-        #expect(keychain.services == [SessionKeychainStore.defaultService, DeviceIdentityKeychainStore.defaultService])
+        #expect(
+            keychain.services == [
+                SessionKeychainStore.defaultService, DeviceIdentityKeychainStore.defaultService,
+                OnThisDayWidgetLocation.keychainService,
+            ])
+    }
+
+    /// The sign-out purge deletes the On This Day widget key in the App Group, so every sealed widget file is
+    /// unreadable even before the file purge removes it.
+    @Test func keychainPurgeRemovesTheWidgetKeyInItsAccessGroup() throws {
+        let keychain = MemoryKeychainStore()
+        let widgetKey = AppleKeychainItem(
+            service: OnThisDayWidgetLocation.keychainService, account: "on-this-day",
+            accessibility: .afterFirstUnlockThisDeviceOnly, accessGroup: OnThisDayWidgetLocation.appGroupIdentifier)
+        try keychain.setData(Data(repeating: 1, count: 32), for: widgetKey)
+        try ProtonAuthLocalDataPurge.purgeKeychain(using: keychain)
+        #expect(keychain.storedItems.isEmpty)
     }
 
     @Test func noClaimStartupWithUnresolvedLocationPreservesTheCompletedFlag() async throws {
@@ -353,7 +370,7 @@ struct SessionHardeningTests {
         for name in ["library.sqlite", "ml.sqlite", "thumbnail.cache", "model.artifact"] {
             try Data([1]).write(to: root.appendingPathComponent(name))
         }
-        let keychain = MemoryAppleKeychainStore()
+        let keychain = MemoryKeychainStore()
         let store = SessionKeychainStore(
             service: SessionKeychainStore.defaultService, account: "default", keychain: keychain)
         try store.save(ProtonSession(uid: "test", accessToken: "test", refreshToken: "test", keyPassword: "test"))
@@ -655,35 +672,6 @@ private struct FailingAppleKeychainStore: AppleKeychainStoring {
     }
 }
 
-private final class MemoryAppleKeychainStore: AppleKeychainStoring, @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [AppleKeychainItem: Data] = [:]
-
-    func data(for item: AppleKeychainItem) throws -> Data? {
-        lock.withLock { storage[item] }
-    }
-
-    func setData(_ data: Data, for item: AppleKeychainItem) throws {
-        lock.withLock { storage[item] = data }
-    }
-
-    func dataOrInsert(_ data: Data, for item: AppleKeychainItem) throws -> Data {
-        lock.withLock {
-            if let existing = storage[item] { return existing }
-            storage[item] = data
-            return data
-        }
-    }
-
-    func removeData(for item: AppleKeychainItem) throws {
-        lock.withLock { _ = storage.removeValue(forKey: item) }
-    }
-
-    func removeAllData(service: String) throws {
-        lock.withLock { storage = storage.filter { $0.key.service != service } }
-    }
-}
-
 private final class ThreadProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var value: Bool?
@@ -714,9 +702,9 @@ private final class StartupPurgeProbe: @unchecked Sendable {
 private final class RecordingPurgeKeychainStore: AppleKeychainStoring, @unchecked Sendable {
     private let lock = NSLock()
     private var recordedServices: [String] = []
-    private let secondFails: Bool
+    private let laterFail: Bool
 
-    init(secondFails: Bool) { self.secondFails = secondFails }
+    init(laterFail: Bool) { self.laterFail = laterFail }
     var services: [String] { lock.withLock { recordedServices } }
     func data(for item: AppleKeychainItem) throws -> Data? { nil }
     func setData(_ data: Data, for item: AppleKeychainItem) throws {}
@@ -728,6 +716,6 @@ private final class RecordingPurgeKeychainStore: AppleKeychainStoring, @unchecke
             return recordedServices.count
         }
         if count == 1 { throw AppleSecurityError(operation: .delete, status: errSecNotAvailable) }
-        if secondFails { throw AppleSecurityError(operation: .delete, status: errSecAuthFailed) }
+        if laterFail { throw AppleSecurityError(operation: .delete, status: errSecAuthFailed) }
     }
 }

@@ -28,15 +28,20 @@ public struct AppleKeychainItem: Sendable, Hashable {
     public let service: String
     public let account: String
     public let accessibility: AppleKeychainAccessibility
+    /// The Keychain access group that holds the item, for example an App Group that an app shares with its extension.
+    /// Nil uses the app's default group, as every item without a group does.
+    public let accessGroup: String?
 
     public init(
         service: String,
         account: String,
-        accessibility: AppleKeychainAccessibility
+        accessibility: AppleKeychainAccessibility,
+        accessGroup: String? = nil
     ) {
         self.service = service
         self.account = account
         self.accessibility = accessibility
+        self.accessGroup = accessGroup
     }
 }
 
@@ -224,12 +229,14 @@ public struct SystemAppleKeychainStore: AppleKeychainStoring {
     }
 
     private func baseQuery(_ item: AppleKeychainItem) -> [String: Any] {
-        [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: item.service,
             kSecAttrAccount as String: item.account,
             kSecAttrSynchronizable as String: false,
             kSecUseDataProtectionKeychain as String: true,
         ]
+        if let accessGroup = item.accessGroup { query[kSecAttrAccessGroup as String] = accessGroup }
+        return query
     }
 }
