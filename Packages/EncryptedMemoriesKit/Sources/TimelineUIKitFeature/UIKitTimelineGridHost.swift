@@ -495,7 +495,8 @@
                     TimelineScrollDateLabelGeometry.bands(
                         avoiding: reservedRegionLayout.exclusions,
                         trailingColumnFrom: TimelineScrollDateLabelMotion.columnMinX(
-                            width: bounds.width, trailingInset: safeAreaInsets.right)))
+                            width: bounds.width, trailingInset: safeAreaInsets.right),
+                        trailingEdge: bounds.width - safeAreaInsets.right))
             }
         }
         private var initialViewportPlacement: TimelineInitialViewportPlacement = .automatic

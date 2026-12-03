@@ -1234,12 +1234,51 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         let tabletopFold = CGRect(x: 0, y: 310, width: 951, height: 50)
         let leadingCamera = CGRect(x: 20, y: 0, width: 60, height: 30)
         let bands = TimelineScrollDateLabelGeometry.bands(
-            avoiding: [tabletopFold, verticalFold, leadingCamera], trailingColumnFrom: 700)
+            avoiding: [tabletopFold, verticalFold, leadingCamera], trailingColumnFrom: 700, trailingEdge: 951)
         #expect(bands == [310...360])
         // The crease of an open 867 pt wide grid lies outside the label column, whatever the column width.
         let columnMinX = TimelineScrollDateLabelMotion.columnMinX(width: 867, trailingInset: 0)
         #expect(columnMinX > verticalFold.maxX)
-        #expect(TimelineScrollDateLabelGeometry.bands(avoiding: [verticalFold], trailingColumnFrom: columnMinX).isEmpty)
+        let foldBands = TimelineScrollDateLabelGeometry.bands(
+            avoiding: [verticalFold], trailingColumnFrom: columnMinX, trailingEdge: 867)
+        #expect(foldBands.isEmpty)
+    }
+
+    /// A camera plateau on the trailing side edge of a phone in landscape is a full-height strip inside the
+    /// trailing safe-area inset. The label's trailing edge stops at `width - inset - indicatorGap`, left of that
+    /// strip, so the strip must not remove all room from the track (#1605). In portrait the same occlusion sits
+    /// above the top safe area and never reaches the track.
+    @Test func aLandscapeSideOcclusionInsideTheTrailingInsetLeavesRoomForTheLabel() {
+        let width: CGFloat = 956
+        let trailingInset: CGFloat = 62
+        let height: CGFloat = 440
+        let safeBottom: CGFloat = 21
+        let sideOcclusion = CGRect(x: width - trailingInset, y: 0, width: trailingInset, height: height)
+        let columnMinX = TimelineScrollDateLabelMotion.columnMinX(width: width, trailingInset: trailingInset)
+        let bands = TimelineScrollDateLabelGeometry.bands(
+            avoiding: [sideOcclusion], trailingColumnFrom: columnMinX, trailingEdge: width - trailingInset)
+        #expect(bands.isEmpty, "a region inside the trailing safe-area inset never holds the label; bands \(bands)")
+        let center = TimelineScrollDateLabelGeometry.centerY(
+            thumbTop: 0, thumbLength: height - safeBottom, viewportTop: 0, viewportBottom: height - safeBottom,
+            labelHeight: 33, avoiding: bands)
+        #expect(center == (height - safeBottom) / 2)
+    }
+
+    /// Portrait stays unchanged: the camera island reaches into the trailing column and keeps its band, which
+    /// lies above the top safe area, so the track still places the label below it.
+    @Test func aPortraitCameraIslandKeepsItsBandAboveTheSafeAreaTop() {
+        let width: CGFloat = 393
+        let safeTop: CGFloat = 59
+        let island = CGRect(x: 134, y: 11, width: 125, height: 37)
+        let columnMinX = TimelineScrollDateLabelMotion.columnMinX(width: width, trailingInset: 0)
+        let bands = TimelineScrollDateLabelGeometry.bands(
+            avoiding: [island], trailingColumnFrom: columnMinX, trailingEdge: width)
+        #expect(bands == [11...48])
+        // The band lies above the safe-area top, so the track starts below it and the thumb center wins.
+        let center = TimelineScrollDateLabelGeometry.centerY(
+            thumbTop: safeTop, thumbLength: 700, viewportTop: safeTop, viewportBottom: 800, labelHeight: 33,
+            avoiding: bands)
+        #expect(center == safeTop + 700 / 2)
     }
 
     @Test func theEndOfTheTrackStaysPlacedDespiteRounding() throws {
