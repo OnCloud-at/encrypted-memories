@@ -7854,6 +7854,22 @@
         "en": { "stringUnit": { "state": "translated", "value": "%1$@, %2$@" } },
         "de": { "stringUnit": { "state": "translated", "value": "%1$@, %2$@" } }
       }
+    },
+    "widget.onthisday.description": {
+      "comment": "Description of the On This Day widget in the widget gallery.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Photos from this day in earlier years." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fotos von diesem Tag aus früheren Jahren." } }
+      }
+    },
+    "widget.onthisday.off": {
+      "comment": "Shown in the On This Day widget while its switch in the app's privacy settings is off or nobody is signed in.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Turn on the widget in the app's privacy settings." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Schalte das Widget in den Datenschutz-Einstellungen der App ein." } }
+      }
     }
   },
   "version": "1.0"

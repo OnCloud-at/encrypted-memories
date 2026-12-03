@@ -117,7 +117,7 @@ and `iOS UI tests` stay in the workflow and finish as skipped, which GitHub repo
 checks stay satisfied.
 
 The local UI gate: run `./scripts/verify-ios-app-tests.sh ui` before you submit the pull request, on the iPhone 17
-simulator and on the iPhone Duo (see below), when the change touches `iOSApp`, the `Shared` files that `project.yml` compiles into the app, `iOSUITests`, `VendorPatches`, a
+simulator and on the iPhone Duo (see below), when the change touches `iOSApp`, `iOSWidget`, the `Shared` files that `project.yml` compiles into the app, `iOSUITests`, `VendorPatches`, a
 workflow file, `project.yml`, a package manifest, the UI test tooling, a `Resources` bundle of a package, or a package
 module that the iOS app or a UI module reaches. `is_ui_relevant` and `UI_RELEVANT_MODULES` in
 `.github/scripts/queue_path_policy.py` define these paths once. To check a branch, fetch first and then run
@@ -129,7 +129,7 @@ The hosted safety net is the nightly UI run on `main`, on the default simulator 
 Duo (issue #1134). A release needs a green nightly run for its commit (issue #1166). The nightly run
 is not a required check and never blocks a merge.
 
-A pull request that changes `iOSApp`, `iOSUITests`, `project.yml`, or the UI test scripts also runs the iOS UI tests
+A pull request that changes `iOSApp`, `iOSWidget`, `iOSUITests`, `project.yml`, or the UI test scripts also runs the iOS UI tests
 on the iPhone Duo simulator of a hosted runner. The job takes about 40 to 60 minutes and stops after 75 minutes. It is advice, not a gate:
 it is not a required check, and its result never blocks the merge queue. A red Duo job still shows on the pull request.
 

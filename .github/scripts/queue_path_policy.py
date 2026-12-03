@@ -122,7 +122,7 @@ def is_ui_relevant(path, modules=None):
     if modules is None:
         modules = UI_RELEVANT_MODULES
     parts = path.split('/')
-    if parts[0] in ('iOSApp', 'iOSUITests', 'VendorPatches'):
+    if parts[0] in ('iOSApp', 'iOSWidget', 'iOSUITests', 'VendorPatches'):
         return True
     if len(parts) >= 2 and parts[0] == '.github' and parts[1] == 'workflows':
         return True

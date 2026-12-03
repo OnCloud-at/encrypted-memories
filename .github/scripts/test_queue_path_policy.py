@@ -88,6 +88,7 @@ class UiEndToEndTests(unittest.TestCase):
         rows = [
             ('iOSApp/MobileApp.swift', True, 'the iOS app source rule'),
             ('iOSApp/Info.plist', True, 'the iOS app source rule'),
+            ('iOSWidget/OnThisDayWidget.swift', True, 'the iOS app source rule'),
             ('iOSUITests/TimelineTests.swift', True, 'the UI test source rule'),
             ('VendorPatches/sdk-swift/offline.patch', True, 'the vendored patch rule'),
             ('.github/workflows/pull-request.yml', True, 'the workflow file rule'),
@@ -329,7 +330,7 @@ class UiModulesDriftTests(unittest.TestCase):
 
 
 class UiSourcesDriftTests(unittest.TestCase):
-    """Every source that project.yml compiles into the iOS app or its UI tests belongs to the local UI gate."""
+    """Every source that project.yml compiles into the iOS app, its widget or its UI tests belongs to the local UI gate."""
 
     @staticmethod
     def target_sources(target):
@@ -339,7 +340,7 @@ class UiSourcesDriftTests(unittest.TestCase):
         return [line.strip()[2:] for line in sources.group(1).splitlines()]
 
     def test_the_app_and_ui_test_sources_are_ui_relevant(self):
-        for target in ('EncryptedMemoriesMobile', 'EncryptedMemoriesMobileUITests'):
+        for target in ('EncryptedMemoriesMobile', 'EncryptedMemoriesMobileWidget', 'EncryptedMemoriesMobileUITests'):
             sources = self.target_sources(target)
             self.assertTrue(sources, target)
             for source in sources:

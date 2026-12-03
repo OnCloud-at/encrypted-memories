@@ -674,7 +674,7 @@ class PullRequestWorkflowTests < Minitest::Test
     events = workflow["on"] || workflow.fetch(true)
     assert_equal ["pull_request"], events.keys
     paths = events.fetch("pull_request").fetch("paths")
-    %w[iOSApp/** iOSUITests/** project.yml scripts/verify-ios-app-tests.sh scripts/build-paths.sh
+    %w[iOSApp/** iOSWidget/** iOSUITests/** project.yml scripts/verify-ios-app-tests.sh scripts/build-paths.sh
        .github/scripts/run_ui_tests_with_retry.sh .github/workflows/duo-ui-tests.yml].each do |path|
       assert_includes paths, path
     end

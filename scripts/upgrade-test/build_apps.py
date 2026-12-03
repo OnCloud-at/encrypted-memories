@@ -28,6 +28,9 @@ FLAG = 'ENCRYPTED_MEMORIES_UPGRADE_TEST'
 SHIPPING_BUNDLE = 'at.oncloud.encryptedmemories'
 TEST_BUNDLE = SHIPPING_BUNDLE + '.upgrade-test'
 APP_TARGETS = ['EncryptedMemories', 'EncryptedMemoriesMobile']
+# The sources of a working-copy build: a change below any of them makes a new build.
+WORKING_COPY_APP_PATHS = ['App', 'iOSApp', 'iOSWidget', 'Shared', 'Packages', 'project.yml',
+                          'scripts/update-proton-sdk.sh', 'scripts/build-paths.sh']
 
 
 @dataclass(frozen=True)
@@ -94,6 +97,18 @@ def verify_bundle_metadata(app, platform, release, stage):
         if type(info.get(key)) is not str or info[key] != value:
             raise JourneyError(f'{release["tag"]}: {stage} {key} must equal {value!r}; got {info.get(key)!r}')
     return {key: info[key] for key in expected}
+
+
+def working_copy_digest(repo):
+    """The uncommitted changes and new files below the app sources of `repo`."""
+    paths = WORKING_COPY_APP_PATHS
+    digest = hashlib.sha256(subprocess.check_output(['git', 'diff', '--binary', 'HEAD', '--', *paths], cwd=repo))
+    for relative in output(['git', 'ls-files', '--others', '--exclude-standard', '--', *paths], repo).splitlines():
+        path = Path(repo) / relative
+        if path.is_file():
+            digest.update(relative.encode())
+            digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def harness_digest(automation):
@@ -623,15 +638,7 @@ def build_app(repo, automation, tag, platform, root, historical=True, working_co
     identity = hashlib.sha256((sha + toolchain + platform + output(['uname', '-m'])
                                + harness_digest(automation) + json.dumps(metadata, sort_keys=True)).encode()).hexdigest()
     if working_copy:
-        app_paths = ['App', 'iOSApp', 'Shared', 'Packages', 'project.yml',
-                     'scripts/update-proton-sdk.sh', 'scripts/build-paths.sh']
-        digest = hashlib.sha256(subprocess.check_output(['git', 'diff', '--binary', 'HEAD', '--', *app_paths], cwd=repo))
-        for relative in output(['git', 'ls-files', '--others', '--exclude-standard', '--', *app_paths], repo).splitlines():
-            path = repo / relative
-            if path.is_file():
-                digest.update(relative.encode())
-                digest.update(path.read_bytes())
-        identity = hashlib.sha256((identity + digest.hexdigest()).encode()).hexdigest()
+        identity = hashlib.sha256((identity + working_copy_digest(repo)).encode()).hexdigest()
     product = root / 'products' / platform / identity
     if (product / 'complete.json').exists():
         cached = json.loads((product / 'complete.json').read_text())

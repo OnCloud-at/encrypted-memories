@@ -119,12 +119,23 @@ targets:
                 signing_profiles(load(WIDGET), 'App', 'example.photos', 'App Store', profiles)
 
     def test_command_prints_json_and_fails_closed(self):
+        # The iOS app embeds its widget, so the real project needs the widget's profile name too.
+        widget_profiles = '{"at.oncloud.encryptedmemories.widget": "Encrypted Memories iOS Widget App Store"}'
         result = subprocess.run([sys.executable, str(SCRIPT), 'signing-profiles', 'EncryptedMemoriesMobile',
                                  '--app-bundle', 'at.oncloud.encryptedmemories', '--app-profile', 'App Store',
-                                 '--extension-profiles', '{}', '--project', str(REPO / 'project.yml')],
+                                 '--extension-profiles', widget_profiles, '--project', str(REPO / 'project.yml')],
                                 capture_output=True, text=True, check=True)
         self.assertIn('"setting": "ENCRYPTED_MEMORIES_PROVISIONING_PROFILE_SPECIFIER", "profile": "App Store"',
                       result.stdout)
+        self.assertIn('"target": "EncryptedMemoriesMobileWidget", "bundle": "at.oncloud.encryptedmemories.widget", '
+                      '"setting": "ENCRYPTED_MEMORIES_WIDGET_PROVISIONING_PROFILE_SPECIFIER", '
+                      '"profile": "Encrypted Memories iOS Widget App Store"', result.stdout)
+        without_widget = subprocess.run([sys.executable, str(SCRIPT), 'signing-profiles', 'EncryptedMemoriesMobile',
+                                         '--app-bundle', 'at.oncloud.encryptedmemories', '--app-profile', 'App Store',
+                                         '--extension-profiles', '{}', '--project', str(REPO / 'project.yml')],
+                                        capture_output=True, text=True)
+        self.assertNotEqual(without_widget.returncode, 0)
+        self.assertIn('no App Store profile name for at.oncloud.encryptedmemories.widget', without_widget.stderr)
         failed = subprocess.run([sys.executable, str(SCRIPT), 'signing-profiles', 'Missing',
                                  '--app-bundle', 'at.oncloud.encryptedmemories', '--app-profile', 'App Store',
                                  '--extension-profiles', '{}', '--project', str(REPO / 'project.yml')],

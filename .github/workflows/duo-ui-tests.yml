@@ -1,6 +1,6 @@
 name: iPhone Duo UI tests
 
-# Runs the iOS UI tests on the iPhone Duo simulator of a hosted runner for a pull request that changes the iOS app,
+# Runs the iOS UI tests on the iPhone Duo simulator of a hosted runner for a pull request that changes the iOS app or its widget,
 # its UI tests, the project or the UI test scripts. It is advice, not a gate: the job is not a required check, has no
 # merge_group trigger and gives the merge queue no result. A failed test shows as a red job check on the pull request;
 # with continue-on-error the workflow run stays green, and the required checks and the merge queue do not change.
@@ -10,6 +10,7 @@ on:
   pull_request:
     paths:
       - "iOSApp/**"
+      - "iOSWidget/**"
       - "iOSUITests/**"
       - "project.yml"
       - "scripts/verify-ios-app-tests.sh"

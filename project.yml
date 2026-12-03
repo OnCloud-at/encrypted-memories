@@ -24,6 +24,8 @@ settings:
     ENCRYPTED_MEMORIES_CODE_SIGN_STYLE: Automatic
     ENCRYPTED_MEMORIES_CODE_SIGN_IDENTITY: Apple Development
     ENCRYPTED_MEMORIES_PROVISIONING_PROFILE_SPECIFIER: ""
+    # The iOS widget extension has its own App Store profile.
+    ENCRYPTED_MEMORIES_WIDGET_PROVISIONING_PROFILE_SPECIFIER: ""
     # Source of the x-pm-appversion header. Release automation sets beta or stable; local builds stay alpha.
     ENCRYPTED_MEMORIES_PROTON_CHANNEL: alpha
     ENCRYPTED_MEMORIES_BUILD_COMMIT: unknown
@@ -175,6 +177,7 @@ targets:
       - Shared/PrivacyInfo.xcprivacy
       - Shared/AppIntents.xcstrings
     dependencies:
+      - target: EncryptedMemoriesMobileWidget
       - package: EncryptedMemoriesKit
         product: PhotosCore
       - package: EncryptedMemoriesKit
@@ -253,6 +256,8 @@ targets:
         APP_DISPLAY_NAME: "Memories"
         PRODUCT_NAME: EncryptedMemoriesMobile
         INFOPLIST_FILE: iOSApp/Info.plist
+        # Only the App Group that the app shares with its widget; the Keychain groups stay implicit.
+        CODE_SIGN_ENTITLEMENTS: iOSApp/EncryptedMemoriesMobile.entitlements
         ENCRYPTED_MEMORIES_BUILD_COMMIT: unknown
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: NO
@@ -274,6 +279,33 @@ targets:
           CODE_SIGN_STYLE: $(ENCRYPTED_MEMORIES_CODE_SIGN_STYLE)
           CODE_SIGN_IDENTITY: $(ENCRYPTED_MEMORIES_CODE_SIGN_IDENTITY)
           PROVISIONING_PROFILE_SPECIFIER: $(ENCRYPTED_MEMORIES_PROVISIONING_PROFILE_SPECIFIER)
+
+  EncryptedMemoriesMobileWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - iOSWidget
+    dependencies:
+      - package: EncryptedMemoriesKit
+        product: PhotosCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget
+        APP_DISPLAY_NAME: "Memories"
+        PRODUCT_NAME: EncryptedMemoriesMobileWidget
+        INFOPLIST_FILE: iOSWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: iOSWidget/EncryptedMemoriesMobileWidget.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+      configs:
+        Release:
+          CODE_SIGN_STYLE: $(ENCRYPTED_MEMORIES_CODE_SIGN_STYLE)
+          CODE_SIGN_IDENTITY: $(ENCRYPTED_MEMORIES_CODE_SIGN_IDENTITY)
+          PROVISIONING_PROFILE_SPECIFIER: $(ENCRYPTED_MEMORIES_WIDGET_PROVISIONING_PROFILE_SPECIFIER)
 
   EncryptedMemoriesMobileTests:
     type: bundle.unit-test

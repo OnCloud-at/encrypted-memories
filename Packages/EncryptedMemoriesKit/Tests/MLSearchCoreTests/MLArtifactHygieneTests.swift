@@ -22,6 +22,7 @@ import Testing
             repoRoot.appendingPathComponent("Packages/EncryptedMemoriesKit/Tests"),
             repoRoot.appendingPathComponent("App"),
             repoRoot.appendingPathComponent("iOSApp"),
+            repoRoot.appendingPathComponent("iOSWidget"),
             repoRoot.appendingPathComponent("Tools"),
         ]
 
