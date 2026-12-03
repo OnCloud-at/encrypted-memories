@@ -62,34 +62,41 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
         }
     }
 
+    /// The plan of an edited Live Photo: a rendered primary, the edit's original, its adjustment recipe, and the
+    /// paired video.
+    private func editedPhotoPlan(livePlaybackOff: Bool = false) throws -> PhotoBackupExportPlan {
+        let resources: [PhotoBackupAssetInfo.Resource] = [
+            .init(role: .fullSizePhoto, originalFilename: "FullSizeRender.jpg", mimeType: "image/jpeg"),
+            .init(role: .originalPhoto, originalFilename: "IMG_0004.HEIC", mimeType: "image/heic"),
+            .init(role: .adjustmentData, originalFilename: "Adjustments.plist", mimeType: nil),
+            .init(role: .pairedVideo, originalFilename: "IMG_0004.MOV", mimeType: "video/quicktime"),
+        ]
+        return try XCTUnwrap(
+            PhotoBackupAssetPlanner.exportPlan(
+                for: PhotoBackupAssetInfo(
+                    localIdentifier: "asset", creationDate: Date(timeIntervalSince1970: 100),
+                    modificationDate: Date(timeIntervalSince1970: 200), pixelWidth: 10, pixelHeight: 10,
+                    durationSeconds: 0, isLivePhoto: !livePlaybackOff, isVideo: false, resources: resources,
+                    hasAdjustments: true, livePlaybackOff: livePlaybackOff)))
+    }
+
+    private func omits(
+        _ item: PhotoBackupExportPlan.Item, _ error: any Error, allowed: Bool = true
+    ) -> Bool {
+        PhotoLibraryResourceResolver.omitsSecondary(
+            item, failingWith: error, omittingMissingPairedVideo: allowed, omittingMissingEditRecipe: allowed)
+    }
+
     func testOnlyTheLivePhotoVideoThatPhotosReportsMissingOnTheLastCheckIsLeftOut() throws {
-        func plan(livePlaybackOff: Bool = false) throws -> PhotoBackupExportPlan {
-            let resources: [PhotoBackupAssetInfo.Resource] = [
-                .init(role: .fullSizePhoto, originalFilename: "FullSizeRender.jpg", mimeType: "image/jpeg"),
-                .init(role: .originalPhoto, originalFilename: "IMG_0004.HEIC", mimeType: "image/heic"),
-                .init(role: .adjustmentData, originalFilename: "Adjustments.plist", mimeType: nil),
-                .init(role: .pairedVideo, originalFilename: "IMG_0004.MOV", mimeType: "video/quicktime"),
-            ]
-            return try XCTUnwrap(
-                PhotoBackupAssetPlanner.exportPlan(
-                    for: PhotoBackupAssetInfo(
-                        localIdentifier: "asset", creationDate: Date(timeIntervalSince1970: 100),
-                        modificationDate: Date(timeIntervalSince1970: 200), pixelWidth: 10, pixelHeight: 10,
-                        durationSeconds: 0, isLivePhoto: !livePlaybackOff, isVideo: false, resources: resources,
-                        hasAdjustments: true, livePlaybackOff: livePlaybackOff)))
-        }
-        let live = try plan()
+        let live = try editedPhotoPlan()
         let video = try XCTUnwrap(live.secondaries.first { $0.sourceResource == .livePairedVideo })
         let missing = UploadError.sourceReportedMissing(video.uploadFilename)
-        func omits(_ item: PhotoBackupExportPlan.Item, _ error: any Error, _ allowed: Bool = true) -> Bool {
-            PhotoLibraryResourceResolver.omitsSecondary(item, failingWith: error, omittingMissingPairedVideo: allowed)
-        }
 
         XCTAssertTrue(omits(video, missing))
         XCTAssertTrue(
             omits(video, photoKitFailure(.missingResource, for: video.uploadFilename)),
             "PhotoKit's missing resource, as the identity pass reports it")
-        XCTAssertFalse(omits(video, missing, false), "before the last check the video keeps its failure")
+        XCTAssertFalse(omits(video, missing, allowed: false), "before the last check the video keeps its failure")
         // A video that waits for iCloud, a denied read, or any other failure keeps its handling.
         for error: any Error in [
             UploadError.sourceUnavailable(video.uploadFilename), UploadError.permissionDenied(video.uploadFilename),
@@ -98,16 +105,49 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
         ] {
             XCTAssertFalse(omits(video, error), "\(error)")
         }
-        // Every other resource keeps its failure: the edit's original, its adjustments, a series photo, and the
-        // video of a photo whose Live effect is off, which carries no Live Photo tag.
-        let others = live.secondaries.filter { $0.sourceResource != .livePairedVideo }
-        XCTAssertEqual(others.count, 2)
-        let liveOffVideo = try XCTUnwrap(try plan(livePlaybackOff: true).secondaries.first { $0.role == .pairedVideo })
+        // Every other resource keeps its failure: the edit's original, a series photo, and the video of a photo
+        // whose Live effect is off, which carries no Live Photo tag. The edit recipe has its own test.
+        let others = live.secondaries.filter { $0.sourceResource != .livePairedVideo && $0.role != .adjustmentData }
+        XCTAssertEqual(others.count, 1)
+        let liveOffVideo = try XCTUnwrap(
+            try editedPhotoPlan(livePlaybackOff: true).secondaries.first { $0.role == .pairedVideo })
         XCTAssertNotEqual(liveOffVideo.sourceResource, .livePairedVideo)
         let member = PhotoBackupExportPlan.Item(
             role: .burstMember, uploadFilename: "IMG_0005.HEIC", mimeType: "image/heic",
             sourceResource: .burstMember(ordinal: 0))
         for item in others + [liveOffVideo, member, live.primary] {
+            XCTAssertFalse(omits(item, UploadError.sourceReportedMissing(item.uploadFilename)), item.uploadFilename)
+        }
+    }
+
+    func testTheEditRecipeThatPhotosReportsMissingOnTheLastCheckIsLeftOut() throws {
+        let edited = try editedPhotoPlan()
+        let recipe = try XCTUnwrap(edited.secondaries.first { $0.role == .adjustmentData })
+        let missing = UploadError.sourceReportedMissing(recipe.uploadFilename)
+
+        XCTAssertTrue(omits(recipe, missing), "the last check backs the photo up without its edit recipe")
+        XCTAssertTrue(
+            omits(recipe, photoKitFailure(.missingResource, for: recipe.uploadFilename)),
+            "PhotoKit's missing resource, as the identity pass reports it")
+        XCTAssertFalse(
+            omits(recipe, missing, allowed: false), "before the last check the recipe keeps its failure")
+        // A recipe that waits for iCloud, a denied read, or any other failure keeps its handling.
+        for error: any Error in [
+            UploadError.sourceUnavailable(recipe.uploadFilename),
+            UploadError.permissionDenied(recipe.uploadFilename),
+            UploadError.fileMissing(recipe.uploadFilename), UploadError.backend("read failed"), CancellationError(),
+            photoKitFailure(.networkAccessRequired, for: recipe.uploadFilename),
+        ] {
+            XCTAssertFalse(omits(recipe, error), "\(error)")
+        }
+        // Only the recipe is admissible besides the Live Photo video: the edit's original, an adjustment
+        // base photo, the primary render, and a series photo keep their failure.
+        let others = edited.secondaries.filter { $0.role != .adjustmentData && $0.role != .pairedVideo }
+        XCTAssertEqual(others.count, 1)
+        let basePhoto = PhotoBackupExportPlan.Item(
+            role: .adjustmentBasePhoto, uploadFilename: "AdjustmentBase.jpg", mimeType: "image/jpeg",
+            sourceResource: .photoKit(role: "adjustmentBasePhoto", ordinal: 0))
+        for item in others + [basePhoto, edited.primary] {
             XCTAssertFalse(omits(item, UploadError.sourceReportedMissing(item.uploadFilename)), item.uploadFilename)
         }
     }

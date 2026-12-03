@@ -273,6 +273,10 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     /// Optional atomic restore recheck capability. Nil means unsupported, without changing the store.
     /// The operation returns true after the exact terminal row reopens, false after a lost CAS, or nil on failure.
     var restoredCompoundReopener: (@Sendable (UploadBackupSyncQueueEntry, Date) -> Bool?)? { get }
+    /// Reopens every photo-library row whose stored record says Photos counted the photo as missing after its
+    /// checks (#1607). Runs once per store; see the concrete store. The default answers nil: a store without the
+    /// sweep supports no reopen, and the caller keeps the rows as they are.
+    func reopenPhotosThatPhotosCountedMissingOnce(at date: Date) -> Int?
     /// False after a SQLite operation failed or the store was closed. An empty read is safe to
     /// interpret as "drained" only while this remains true.
     func isOperational() -> Bool
@@ -442,6 +446,9 @@ public protocol UploadBackupSyncQueueStore: Sendable {
 }
 
 public extension UploadBackupSyncQueueStore {
+    /// A store without the sweep supports no reopen; the caller keeps the rows as they are (#1607).
+    func reopenPhotosThatPhotosCountedMissingOnce(at date: Date) -> Int? { nil }
+
     /// The stored issue of a queue-wide key as a typed answer (#1154): `found` holds the issue, `absent` says that a
     /// complete read found none, and `unknown` says that the read failed. A caller never takes an unknown answer for
     /// no issue.

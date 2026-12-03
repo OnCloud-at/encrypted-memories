@@ -772,6 +772,121 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         return changed > 0
     }
 
+    private static let reportedMissingPhotoReopenKey = "reported_missing_photo_reopen_pass"
+
+    /// Reopens every photo-library row whose stored record says Photos counted the photo as missing after its
+    /// checks (#1607). Those rows ended before the backup could leave out an edit recipe that Photos cannot serve,
+    /// so the pass gives each of them a fresh round of checks. The sweep runs once per store: a photo that ends as
+    /// a missing photo again keeps that end. A dismissed row, a row that holds an upload receipt, and a row whose
+    /// source owns a newer revision stay as they are. The once marker is written in the same transaction as the
+    /// reopen, so an interrupted sweep stays owed. Nil after a failed write.
+    ///
+    /// The record text is matched by decoding it, not by comparing bytes: the encoder's key order is not fixed, so
+    /// two records with the same meaning can differ in text.
+    public func reopenPhotosThatPhotosCountedMissingOnce(at date: Date) -> Int? {
+        let reopened: Int? = connection.withLock {
+            let result =
+                withDurableCommitsRecordingSetup { () -> Int? in
+                    var stmt: OpaquePointer?
+                    guard
+                        requireOperational(
+                            sqlite3_prepare_v2(
+                                db, "SELECT value FROM backup_sync_queue_info WHERE key=?;", -1, &stmt, nil
+                            ) == SQLITE_OK)
+                    else { return nil }
+                    defer { sqlite3_finalize(stmt) }
+                    guard (try? connection.bindText(stmt, 1, Self.reportedMissingPhotoReopenKey)) != nil else {
+                        return nil
+                    }
+                    if sqlite3_step(stmt) == SQLITE_ROW { return 0 }
+
+                    // One transaction: the reopens and the once marker commit together. A failed write rolls every
+                    // reopen back, so an interrupted sweep stays owed.
+                    var changed = 0
+                    let committed = connection.immediateTransaction { () -> Bool in
+                        var update: OpaquePointer?
+                        guard
+                            requireOperational(
+                                sqlite3_prepare_v2(
+                                    db,
+                                    """
+                                    UPDATE backup_sync_queue
+                                    SET state='discovered', attempts=0, last_error=NULL, updated_at=?
+                                    WHERE rowid=?;
+                                    """,
+                                    -1, &update, nil
+                                ) == SQLITE_OK)
+                        else { return false }
+                        defer { sqlite3_finalize(update) }
+
+                        var select: OpaquePointer?
+                        guard
+                            requireOperational(
+                                sqlite3_prepare_v2(
+                                    db,
+                                    """
+                                    SELECT rowid, last_error, remote_commit_reconciliation,
+                                        EXISTS (SELECT 1 FROM backup_sync_queue q
+                                            WHERE q.source_kind=backup_sync_queue.source_kind
+                                              AND q.source_id=backup_sync_queue.source_id
+                                              AND q.revision_us>backup_sync_queue.revision_us)
+                                        FROM backup_sync_queue
+                                        WHERE state='sourceMissing' AND source_kind='photoLibraryAsset';
+                                    """,
+                                    -1, &select, nil
+                                ) == SQLITE_OK)
+                        else { return false }
+                        defer { sqlite3_finalize(select) }
+                        var stepResult = sqlite3_step(select)
+                        while stepResult == SQLITE_ROW {
+                            let rowid = sqlite3_column_int64(select, 0)
+                            let recordText = columnText(select, 1)
+                            let holdsReceipt = columnText(select, 2) != nil
+                            let ownsNewerRevision = sqlite3_column_int(select, 3) == 1
+                            let record = BackupIssueRecord.decode(recordText)
+                            if !holdsReceipt, !ownsNewerRevision, record?.kind == .sourceMissing,
+                                record?.detail == BackupItemOutcome.sourceReportedMissingDetail,
+                                (record?.automaticRetryAttempt ?? 0) >= BackupSyncRunner.reportedMissingRechecks
+                            {
+                                sqlite3_reset(update)
+                                sqlite3_clear_bindings(update)
+                                sqlite3_bind_double(update, 1, date.timeIntervalSince1970)
+                                sqlite3_bind_int64(update, 2, rowid)
+                                // A failed step fails the whole sweep: a half-done reopen would strand the rest, and
+                                // the marker must not mark a partial pass as done.
+                                guard requireOperational(sqlite3_step(update) == SQLITE_DONE) else { return false }
+                                changed += Int(sqlite3_changes(db))
+                            }
+                            stepResult = sqlite3_step(select)
+                        }
+                        guard requireOperational(stepResult == SQLITE_DONE) else { return false }
+
+                        var marker: OpaquePointer?
+                        guard
+                            requireOperational(
+                                sqlite3_prepare_v2(
+                                    db,
+                                    "INSERT INTO backup_sync_queue_info(key, value) VALUES(?, 1) "
+                                        + "ON CONFLICT(key) DO UPDATE SET value=excluded.value;",
+                                    -1, &marker, nil
+                                ) == SQLITE_OK)
+                        else { return false }
+                        defer { sqlite3_finalize(marker) }
+                        guard (try? connection.bindText(marker, 1, Self.reportedMissingPhotoReopenKey)) != nil,
+                            requireOperational(sqlite3_step(marker) == SQLITE_DONE)
+                        else { return false }
+                        return true
+                    }
+                    guard committed else { return nil }
+                    return changed
+                } ?? nil
+            if result == nil { markFailedOnceUnrecorded() }
+            return result
+        }
+        if let reopened, reopened > 0 { notify(.all) }
+        return reopened
+    }
+
     public func decisionEntries(
         in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int
     ) throws -> [UploadBackupSyncQueueEntry] {

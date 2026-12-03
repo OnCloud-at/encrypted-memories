@@ -445,7 +445,8 @@ public final class PhotoLibraryBackupController {
                 uploader: uploader,
                 tagAdder: tagAdder,
                 editReplacement: editReplacement,
-                configuration: .init(retry: retryPolicy, leavesOutMissingLivePhotoVideos: true),
+                configuration: .init(
+                    retry: retryPolicy, leavesOutMissingLivePhotoVideos: true, leavesOutMissingEditRecipes: true),
                 throttleInputs: runtimeSignals.current,
                 runtimeChanges: runtimeSignals.updates,
                 markSourceUnavailable: { source in
@@ -1772,6 +1773,14 @@ public final class PhotoLibraryBackupController {
             }
         )
         try await Self.reconcileMissingSources(sync, engine: engine)
+        // Stuck rows whose Photos reports the edit recipe missing recovered only after the sweep ran once (#1607).
+        do {
+            try await engine.reopenPhotosThatPhotosCountedMissingSources()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw PhotoLibraryCatalogSyncError.localStateUnavailable
+        }
         try await sync.reconcileLateRendersOnce(engine: engine)
         try await sync.runPass(
             engine: engine,

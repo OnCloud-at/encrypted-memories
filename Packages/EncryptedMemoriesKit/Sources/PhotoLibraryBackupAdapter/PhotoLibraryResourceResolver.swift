@@ -46,14 +46,15 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
     ) async throws -> BackupResolvedResource? {
         try await resolve(
             entry, onPreparationProgress: onPreparationProgress, readAdmission: readAdmission,
-            omittingMissingPairedVideo: false)
+            omittingMissingPairedVideo: false, omittingMissingEditRecipe: false)
     }
 
     public func resolve(
         _ entry: UploadBackupSyncQueueEntry,
         onPreparationProgress: @escaping BackupResourcePreparationHandler,
         readAdmission: @escaping BackupResourceReadAdmission,
-        omittingMissingPairedVideo: Bool
+        omittingMissingPairedVideo: Bool,
+        omittingMissingEditRecipe: Bool = false
     ) async throws -> BackupResolvedResource? {
         try readAdmission(.sourceRead)
         #if ENCRYPTED_MEMORIES_UPGRADE_TEST
@@ -161,6 +162,7 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         let burstMembers = PhotoKitAssetMapper.burstPlan(for: asset)?.members ?? []
         var secondaries: [BackupSecondaryResource] = []
         var omitsMissingPairedVideo = false
+        var omitsMissingEditRecipe = false
         for (secondaryIndex, item) in plan.secondaries.enumerated() {
             let owner: PHAsset
             let role: PhotoBackupAssetInfo.Resource.Role
@@ -192,11 +194,18 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
                 }
             } catch let error
                 where Self.omitsSecondary(
-                    item, failingWith: error, omittingMissingPairedVideo: omittingMissingPairedVideo)
+                    item, failingWith: error, omittingMissingPairedVideo: omittingMissingPairedVideo,
+                    omittingMissingEditRecipe: omittingMissingEditRecipe)
             {
-                // No names or identifiers, for checking on a device that only this video is left out.
-                Self.logger.notice("[Backup] Live Photo video left out: Photos reports it missing after its checks")
-                omitsMissingPairedVideo = true
+                if item.role == .adjustmentData {
+                    // No names or identifiers. The person sees no difference, so the record stays internal (#1607).
+                    Self.logger.notice("[Backup] Edit recipe left out: Photos reports it missing after its checks")
+                    omitsMissingEditRecipe = true
+                } else {
+                    // No names or identifiers, for checking on a device that only this video is left out.
+                    Self.logger.notice("[Backup] Live Photo video left out: Photos reports it missing after its checks")
+                    omitsMissingPairedVideo = true
+                }
                 continue
             }
             let source = UploadSourceIdentity(
@@ -268,7 +277,8 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
                 && Self.isUniqueCloudIdentifier(cloudIdentifier, localIdentifier: entry.source.identifier),
             materializeWithProgress: primaryMaterializer,
             cleanup: { for url in exportedURLs.urls { tempStore.discard(url) } },
-            omitsMissingPairedVideo: omitsMissingPairedVideo
+            omitsMissingPairedVideo: omitsMissingPairedVideo,
+            omitsMissingEditRecipe: omitsMissingEditRecipe
         )
     }
 
@@ -308,16 +318,18 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         return (plan, candidate)
     }
 
-    /// True when the compound leaves out `item` after its read failed with `error`: only the Live Photo video, only
-    /// when Photos reports it missing, and only on the last check that the runner allows a missing file. A file that
-    /// waits for iCloud, a denied read, any other error, and every other resource keep their failure.
+    /// True when the compound leaves out `item` after its read failed with `error`: the Live Photo video and the
+    /// edit recipe of an edit, each only when Photos reports it missing, and each only on the last check that the
+    /// runner allows a missing file. A file that waits for iCloud, a denied read, any other error, and every other
+    /// resource keep their failure.
     static func omitsSecondary(
-        _ item: PhotoBackupExportPlan.Item, failingWith error: any Error, omittingMissingPairedVideo: Bool
+        _ item: PhotoBackupExportPlan.Item, failingWith error: any Error, omittingMissingPairedVideo: Bool,
+        omittingMissingEditRecipe: Bool = false
     ) -> Bool {
-        guard omittingMissingPairedVideo, item.sourceResource == .livePairedVideo,
-            case .sourceReportedMissing? = error as? UploadError
-        else { return false }
-        return true
+        guard case .sourceReportedMissing? = error as? UploadError else { return false }
+        if omittingMissingPairedVideo, item.sourceResource == .livePairedVideo { return true }
+        if omittingMissingEditRecipe, item.role == .adjustmentData { return true }
+        return false
     }
 
     private static func isUniqueCloudIdentifier(_ identifier: String?, localIdentifier: String) -> Bool {
