@@ -49,9 +49,9 @@ public enum OnThisDayWidgetRoute {
         return false
     }
 
-    /// The widget keys, read away from the main actor; nil where the process has no widget folder or no key.
+    /// The widget keys, read away from the main actor; nil without a key. A link needs only the key: it never looks up
+    /// the folder, so it never opens the group container.
     private nonisolated static func storedKeys(of folder: OnThisDayWidgetFolder) async -> OnThisDayWidgetFolder.Keys? {
-        guard folder.url != nil else { return nil }
-        return (try? folder.storedKeys()) ?? nil
+        (try? folder.storedKeys()) ?? nil
     }
 }

@@ -190,6 +190,39 @@ final class AppRouteInboxTests: XCTestCase {
         XCTAssertNil(inbox.pending)
     }
 
+    /// A link that launches the app arrives before the platform watches: the watch shows the window for it once, and
+    /// for every later arrival.
+    func testTheWatchShowsTheWindowForAnEarlierArrivalAndEveryLaterOne() async {
+        let inbox = AppRouteInbox()
+        inbox.receive(.library, for: .activeWindow)
+        let shown = ShowCounter()
+        inbox.onEveryArrival { shown.count += 1 }
+        XCTAssertEqual(shown.count, 1, "the link that arrived before the watch")
+        inbox.noteArrival()
+        for _ in 0..<50 where shown.count < 2 { await Task.yield() }
+        XCTAssertEqual(shown.count, 2)
+    }
+
+    /// The watch stays after each arrival: a second and a third later arrival show the window each time.
+    func testTheWatchShowsTheWindowForEachOfSeveralLaterArrivals() async {
+        let inbox = AppRouteInbox()
+        let shown = ShowCounter()
+        inbox.onEveryArrival { shown.count += 1 }
+        for expected in 1...3 {
+            inbox.noteArrival()
+            for _ in 0..<50 where shown.count < expected { await Task.yield() }
+            XCTAssertEqual(shown.count, expected, "arrival \(expected)")
+        }
+    }
+
+    func testWithoutAnEarlierArrivalTheWatchShowsNothingAtItsStart() async {
+        let inbox = AppRouteInbox()
+        let shown = ShowCounter()
+        inbox.onEveryArrival { shown.count += 1 }
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(shown.count, 0)
+    }
+
     func testClosingTheTargetWindowDropsItsLink() {
         let inbox = AppRouteInbox()
         inbox.receive(.library, for: .window(window))
@@ -202,4 +235,9 @@ final class AppRouteInboxTests: XCTestCase {
         inbox.windowClosed(window)
         XCTAssertNotNil(inbox.pending)
     }
+}
+
+@MainActor
+private final class ShowCounter {
+    var count = 0
 }

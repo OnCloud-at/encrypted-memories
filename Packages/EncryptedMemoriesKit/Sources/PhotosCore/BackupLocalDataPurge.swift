@@ -33,7 +33,7 @@ public enum BackupLocalDataPurge {
     /// account store has closed and the complete purge succeeds. This prevents a fast re-login from
     /// cancelling an already-started cleanup or recreating a database underneath an async purge.
     public struct Claim: Sendable {
-        private let roots: [URL]
+        let roots: [URL]
 
         fileprivate init(roots: [URL]) {
             self.roots = roots
@@ -76,9 +76,12 @@ public enum BackupLocalDataPurge {
         defaults: UserDefaults = .standard,
         persistentDomainName: String? = nil
     ) {
-        // Clear the app domain, then restore only the crash-recovery marker.
+        // Clear the app domain, then restore the crash-recovery marker and the widget folder's owner mark: the purge
+        // finds the widget folder by that mark, also after a crash, and the app removes the mark after its own delete.
         if let persistentDomainName {
-            defaults.removePersistentDomain(forName: persistentDomainName)
+            OnThisDayWidgetLocation.keepingOwnerMark(defaults: defaults) {
+                defaults.removePersistentDomain(forName: persistentDomainName)
+            }
         }
         // The flag comes first: a window that starts before the generation advances then sees the pending purge.
         defaults.set(true, forKey: pendingKey)
@@ -108,8 +111,16 @@ public enum BackupLocalDataPurge {
         defaults: UserDefaults = .standard,
         roots: [URL]? = nil
     ) -> Claim? {
+        claimSignOutPurge(defaults: defaults, roots: roots, widgetFolder: { OnThisDayWidgetLocation.folder() })
+    }
+
+    /// `widgetFolder` looks up the App Group folder; a test passes its own folder.
+    static func claimSignOutPurge(defaults: UserDefaults, roots: [URL]?, widgetFolder: () -> URL?) -> Claim? {
         guard isPurgePending(defaults: defaults) else { return nil }
-        return Claim(roots: roots ?? localDataRoots())
+        return Claim(
+            roots: roots
+                ?? localDataRoots(
+                    widgetFolder: OnThisDayWidgetLocation.writtenFolder(defaults: defaults, folder: widgetFolder)))
     }
 
     /// If a sign-out purge is armed, run it now and disarm. Idempotent and safe to call from both the
@@ -123,7 +134,7 @@ public enum BackupLocalDataPurge {
 
     /// The on-disk roots that hold account data or caches derived from it. `Application Support` holds
     /// the durable account containers; `Caches` holds regenerable thumbnail/byte caches.
-    public static func localDataRoots(widgetFolder: URL? = OnThisDayWidgetLocation.folder()) -> [URL] {
+    public static func localDataRoots(widgetFolder: URL?) -> [URL] {
         let fm = FileManager.default
         var roots = [FileManager.SearchPathDirectory.applicationSupportDirectory, .cachesDirectory]
             .compactMap { fm.urls(for: $0, in: .userDomainMask).first }
@@ -133,7 +144,7 @@ public enum BackupLocalDataPurge {
         }
         roots.append(fm.temporaryDirectory.appendingPathComponent("ShareExports", isDirectory: true))
         roots.append(relatedFileStagingDirectory())
-        // The sealed copies of the On This Day widget in the App Group container; nil where the process has none.
+        // The sealed copies of the On This Day widget in the App Group container; nil while the app wrote none.
         if let widgetFolder { roots.append(widgetFolder) }
         return roots
     }
@@ -173,7 +184,7 @@ public enum BackupLocalDataPurge {
     /// Removes every local `EncryptedMemories` root. Best-effort per root so one failure never blocks the
     /// rest. Returns the roots removed and any roots that could not be removed.
     @discardableResult
-    public static func purgeAllLocalAccountData(roots: [URL]? = nil) -> Result {
+    public static func purgeAllLocalAccountData(roots: [URL]) -> Result {
         purgeAllLocalAccountData(
             roots: roots,
             removeItem: FileManager.default.removeItem(at:)
@@ -181,12 +192,12 @@ public enum BackupLocalDataPurge {
     }
 
     static func purgeAllLocalAccountData(
-        roots: [URL]?,
+        roots: [URL],
         removeItem: (URL) throws -> Void
     ) -> Result {
         var removed: [URL] = []
         var failed: [URL] = []
-        for root in roots ?? localDataRoots() {
+        for root in roots {
             do {
                 guard try LocalPurgeItemState.read(at: root) != .missing else { continue }
                 try removeItem(root)

@@ -77,6 +77,37 @@ class UpgradeTestProjectTests(unittest.TestCase):
         self.assertEqual(release_settings(project, WIDGET_TARGET)['PRODUCT_BUNDLE_IDENTIFIER'],
                          build_apps.TEST_BUNDLE + '.widget')
 
+    def test_a_widget_per_platform_with_one_identifier_follows_each_test_app(self):
+        # The widget of each platform shares the bundle identifier; both are rewritten and follow their own app.
+        text = with_widget()
+        anchor = '    platform: macOS\n'
+        self.assertEqual(text.count(anchor), 1)
+        text = text.replace(anchor, anchor + '    dependencies:\n      - target: MacWidget\n')
+        text = text.replace('schemes:\n', """  MacWidget:
+    type: app-extension
+    platform: macOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget
+schemes:
+""")
+        project = self.rewrite(text)
+        self.assertEqual(embedded_extensions(project, 'EncryptedMemories'), ['MacWidget'])
+        self.assertEqual(embedded_extensions(project, 'EncryptedMemoriesMobile'), [WIDGET_TARGET])
+        for name in ['MacWidget', WIDGET_TARGET]:
+            self.assertEqual(release_settings(project, name)['PRODUCT_BUNDLE_IDENTIFIER'],
+                             build_apps.TEST_BUNDLE + '.widget', name)
+
+    def test_the_project_of_this_tree_gets_the_test_app_identifiers(self):
+        project = self.rewrite((REPO / 'project.yml').read_text())
+        for host in build_apps.APP_TARGETS:
+            self.assertEqual(release_settings(project, host)['PRODUCT_BUNDLE_IDENTIFIER'], build_apps.TEST_BUNDLE)
+            for name in embedded_extensions(project, host):
+                self.assertTrue(release_settings(project, name)['PRODUCT_BUNDLE_IDENTIFIER'].startswith(
+                    build_apps.TEST_BUNDLE + '.'), name)
+        self.assertEqual(embedded_extensions(project, 'EncryptedMemories'), ['EncryptedMemoriesWidget'])
+        self.assertEqual(embedded_extensions(project, 'EncryptedMemoriesMobile'), ['EncryptedMemoriesMobileWidget'])
+
     def test_an_extension_that_does_not_follow_its_app_fails(self):
         # A Release override keeps the iOS app on another identifier, so the rewritten widget is not below it.
         anchor = ('        PRODUCT_NAME: EncryptedMemoriesMobile\n      configs:\n        Release:\n')

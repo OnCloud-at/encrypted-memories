@@ -17,7 +17,7 @@ The **Privacy** page (iPhone and iPad) or tab (Mac) has these switches:
 | **Map and Places** | On | When off, maps and place names stop contacting Apple. The Map tab (iPhone and iPad) and the Map item in the sidebar (Mac) disappear. Coordinates remain encrypted on this device. |
 | **Remove location when sharing** | On | When on, shared and exported copies have no standard GPS metadata. Originals remain unchanged. |
 | **Blur App Preview** | On | iPhone and iPad only. Hides app content in the App Switcher. |
-| **Widgets** | Off | iPhone and iPad only. When on, widgets show photos from your library, also while the app is locked. For this, small copies of these photos are stored on this device outside the end-to-end encryption of your library. They are deleted when you turn this off. Lock Screen widgets never show a photo. |
+| **Widgets** | Off | iPhone, iPad and Mac. When on, widgets show photos from your library, also while the app is locked. For this, small copies of these photos are stored on this device outside the end-to-end encryption of your library. They are deleted when you turn this off. The Lock Screen widgets of iPhone and iPad never show a photo. |
 
 The page also links to the Privacy Policy.
 
@@ -46,7 +46,7 @@ When the device is almost full, the app stops saving new offline copies of origi
 - Proton authentication happens through the browser flow.
 - Credentials use the platform Keychain with device-only accessibility.
 - Local photo and search data is encrypted at rest.
-- Widgets read only their own small copies. They are stored on this device outside the end-to-end encryption of the library and sealed with a key of this device. They are excluded from backups; their key can be part of a device backup but cannot be restored to another device. A tap on a widget photo opens a link with a keyed, opaque token, never a photo identity.
+- Widgets read only their own small copies. They are stored on this device outside the end-to-end encryption of the library and sealed with a key of this device. They are excluded from backups. On iPhone and iPad their key can be part of a device backup but cannot be restored to another device; on the Mac their key is kept in this device's keychain and is not synced to other devices. A tap or click on a widget photo opens a link with a keyed, opaque token, never a photo identity.
 - Search queries are not sent to a separate search service.
 - Place names in the viewer, on the Map, and in search suggestions come from Apple MapKit. The app sends location coordinates to Apple for this. For search suggestions, it sends only the rounded center of a group of photos, precise to about 1 km. These requests contain no photos, file names, or search text. Turn off **Map and Places** to stop these requests.
 - Release builds do not write file debug logs. Runtime-gated unified logging is disabled unless explicitly enabled for a local investigation.

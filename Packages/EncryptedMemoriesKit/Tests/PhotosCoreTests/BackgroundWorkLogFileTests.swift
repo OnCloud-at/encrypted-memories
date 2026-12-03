@@ -82,7 +82,7 @@ final class BackgroundWorkLogFileTests: XCTestCase {
             "a window before the first unlock after a restart must write its lines")
         let url = try XCTUnwrap(BackgroundWorkLogFile.defaultFileURL)
         XCTAssertTrue(
-            BackupLocalDataPurge.localDataRoots().contains { url.path.hasPrefix($0.path + "/") },
+            BackupLocalDataPurge.localDataRoots(widgetFolder: nil).contains { url.path.hasPrefix($0.path + "/") },
             "the sign-out purge deletes the file")
     }
 

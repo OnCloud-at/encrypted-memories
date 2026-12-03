@@ -18,7 +18,7 @@
         private let session = ProtonSession(
             uid: "account-a", accessToken: "access", refreshToken: "refresh", keyPassword: "key")
 
-        private final class Recorder {
+        private final class AccountRecording {
             var accounts: [OnThisDayWidgetExporter.Account] = []
             var subscription: AnyCancellable?
         }
@@ -27,7 +27,7 @@
         private func model(
             from state: ProtonAuthState, store: SessionKeychainStore? = nil,
             startupCleanup: ProtonAuthStartupCleanup? = nil
-        ) -> (MobileSessionModel, Recorder) {
+        ) -> (MobileSessionModel, AccountRecording) {
             let model = MobileSessionModel(
                 isolatedStore: store
                     ?? SessionKeychainStore(
@@ -35,7 +35,7 @@
                         accessibility: .afterFirstUnlockThisDeviceOnly),
                 startupCleanup: startupCleanup)
             model.applyForTesting(state)
-            let recorder = Recorder()
+            let recorder = AccountRecording()
             recorder.subscription = model.widgetAccounts.dropFirst().sink { recorder.accounts.append($0) }
             return (model, recorder)
         }

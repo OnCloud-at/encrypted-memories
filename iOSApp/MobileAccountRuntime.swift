@@ -10,7 +10,6 @@ import PhotosCore
 import ProtonDriveBackend
 import TimelineCore
 import UIKit
-import WidgetKit
 
 /// The process-wide owner of the signed-in account: one session model, one library model, one runtime.
 ///
@@ -48,10 +47,7 @@ final class MobileAccountRuntime {
         self.libraryModel = libraryModel
         widgetExporter = OnThisDayWidgetExporter(
             store: OnThisDayWidgetStore(),
-            thumbnail: { [weak libraryModel] uid in await libraryModel?.cachedThumbnailData(for: uid) },
-            reloadTimelines: {
-                for kind in OnThisDayWidgetLocation.widgetKinds { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
-            })
+            thumbnail: { [weak libraryModel] uid in await libraryModel?.cachedThumbnailData(for: uid) })
         connectedScenes = { UIApplication.shared.connectedScenes }
         smartSearchForegroundChanged = {
             AppleSmartSearchBackgroundCoordinator.shared.applicationStateChanged(isForeground: $0)

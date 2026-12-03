@@ -2,7 +2,6 @@
 """Behavior checks for the release entitlement comparison."""
 import plistlib
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +9,6 @@ import unittest
 from keychain_entitlements import compare_groups, snapshot, EntitlementError
 from project_fixture import SHIPPING, WIDGET, with_widget
 
-REPO = Path(__file__).resolve().parents[2]
 APP_GROUP = 'group.at.oncloud.encryptedmemories'
 IOS_ENTITLEMENTS = 'iOSApp/EncryptedMemoriesMobile.entitlements'
 IOS_ANCHOR = '        PRODUCT_NAME: EncryptedMemoriesMobile\n'
@@ -36,7 +34,10 @@ class ReleaseProject:
         (self.root / 'App').mkdir()
         (self.root / 'iOSApp').mkdir()
         (self.root / 'project.yml').write_text(SHIPPING)
-        shutil.copy2(REPO / 'App/EncryptedMemories.entitlements', self.root / 'App/EncryptedMemories.entitlements')
+        # The macOS entitlements of v1.1.0: the app's own Keychain group, no App Group.
+        (self.root / 'App/EncryptedMemories.entitlements').write_bytes(plistlib.dumps({
+            'com.apple.security.app-sandbox': True,
+            'keychain-access-groups': ['$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)']}))
         for arguments in [['init', '-q'], ['add', '.'],
                           ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'release'],
                           ['tag', 'v1.1.0']]:
@@ -184,6 +185,22 @@ class KeychainEntitlementTests(unittest.TestCase):
             previous = snapshot(project.root, 'v1.1.0')
             project.embed_mac_widget({SANDBOX: True, 'com.apple.security.application-groups': [APP_GROUP]})
             compare_groups(previous, snapshot(project.root))
+
+    def test_the_macos_app_that_gains_the_app_group_of_its_widget_keeps_the_release_contract(self):
+        # The macOS widget gives the macOS app the App Group: it follows the app's own Keychain group and its
+        # application identifier, so the default group and the group of the saved session stay first.
+        with tempfile.TemporaryDirectory() as directory:
+            project = ReleaseProject(directory)
+            previous = snapshot(project.root, 'v1.1.0')
+            app_entitlements = project.root / 'App/EncryptedMemories.entitlements'
+            value = plistlib.loads(app_entitlements.read_bytes())
+            value['com.apple.security.application-groups'] = [APP_GROUP]
+            app_entitlements.write_bytes(plistlib.dumps(value))
+            project.embed_mac_widget({SANDBOX: True, 'com.apple.security.application-groups': [APP_GROUP]})
+            current = snapshot(project.root)
+            compare_groups(previous, current)
+            self.assertEqual(current['macOS']['groups'], previous['macOS']['groups'] + [APP_GROUP])
+            self.assertEqual(previous['macOS']['groups'], ['$(AppIdentifierPrefix)at.oncloud.encryptedmemories'])
 
     def test_a_macos_widget_outside_the_app_sandbox_fails(self):
         for value in [{}, {SANDBOX: False}, {SANDBOX: 1}]:

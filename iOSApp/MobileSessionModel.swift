@@ -20,32 +20,11 @@ final class MobileSessionModel: ObservableObject {
     @Published private(set) var errorText: String?
     /// The settled state of the session, set once per change. A reader that combines the single properties above sees
     /// a change in steps, for example an unreadable session as a sign-out first.
-    @Published private(set) var authState = AuthState(state: .signedOut(error: nil), readsSavedSession: false)
-
-    /// A state of the authentication controller and whether it comes from reading the saved session at a start. Only
-    /// that read can find a session that stays but cannot be read; a failed sign-in or sign-out is no such session.
-    struct AuthState: Equatable {
-        let state: ProtonAuthState
-        let readsSavedSession: Bool
-    }
+    @Published private(set) var authState = ProtonAuthSnapshot(state: .signedOut(error: nil))
 
     /// The widget account of each settled state, one value per change.
     var widgetAccounts: AnyPublisher<OnThisDayWidgetExporter.Account, Never> {
-        $authState.map(Self.widgetAccount(of:)).removeDuplicates().eraseToAnyPublisher()
-    }
-
-    /// The account that the On This Day widget follows in `auth`; `OnThisDayWidgetExporter.account` decides.
-    static func widgetAccount(of auth: AuthState) -> OnThisDayWidgetExporter.Account {
-        var isSigningIn = false
-        var readFailed = false
-        switch auth.state {
-        case .checking, .signedIn: break
-        case .authenticating: isSigningIn = true
-        case .signedOut(let error): readFailed = auth.readsSavedSession && error != nil
-        }
-        return OnThisDayWidgetExporter.account(
-            signedInID: auth.state.session?.uid, isCheckingSession: auth.state == .checking, isSigningIn: isSigningIn,
-            savedSessionUnreadable: readFailed)
+        $authState.map(OnThisDayWidgetExporter.account(of:)).removeDuplicates().eraseToAnyPublisher()
     }
 
     /// After the first unlock since a restart, a background window on a locked device can read the session.
@@ -82,7 +61,7 @@ final class MobileSessionModel: ObservableObject {
         authController = authentication.controller
         startupCleanup = authentication.cleanup
         isCheckingSession = true
-        authState = AuthState(state: .checking, readsSavedSession: false)
+        authState = ProtonAuthSnapshot(state: .checking)
         statusText = L10n.string("auth.checking_session")
         protectedDataObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.protectedDataDidBecomeAvailableNotification,
@@ -262,7 +241,7 @@ final class MobileSessionModel: ObservableObject {
             errorText = nil
             statusText = String(localized: "auth.signed_in")
         }
-        authState = AuthState(state: state, readsSavedSession: readsSavedSession)
+        authState = ProtonAuthSnapshot(state: state, readsSavedSession: readsSavedSession)
     }
 
     /// Before the first unlock since a restart the session item cannot be read. The bootstrap then keeps the checking
@@ -289,7 +268,7 @@ final class MobileSessionModel: ObservableObject {
             errorText = nil
             self.session = session
             statusText = session == nil ? Self.signInPrompt : ""
-            authState = AuthState(
+            authState = ProtonAuthSnapshot(
                 state: session.map { .signedIn($0) } ?? .signedOut(error: nil), readsSavedSession: false)
         }
 

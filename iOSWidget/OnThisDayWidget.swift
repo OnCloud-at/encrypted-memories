@@ -1,19 +1,22 @@
 import OnThisDayWidgetCore
 import PhotosCore
 import SwiftUI
-import UIKit
 import WidgetKit
 
+/// The widgets of the iOS app and of the macOS app: the same sources, the same rules. The Lock Screen families exist
+/// only on iOS.
 @main
 struct EncryptedMemoriesWidgets: WidgetBundle {
     var body: some Widget {
         OnThisDayWidget()
-        OnThisDayLockScreenWidget()
+        #if os(iOS)
+            OnThisDayLockScreenWidget()
+        #endif
     }
 }
 
-/// Today's On This Day photos on the Home Screen, one at a time, as the background. The widget reads only the sealed
-/// folder that the app writes while the switch in its privacy settings is on.
+/// Today's On This Day photos in a Home Screen or desktop widget, one at a time, as the background. The widget reads
+/// only the sealed folder that the app writes while the switch in its privacy settings is on.
 struct OnThisDayWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: OnThisDayWidgetLocation.widgetKind, provider: OnThisDayTimelineProvider()) { entry in
@@ -28,19 +31,21 @@ struct OnThisDayWidget: Widget {
     }
 }
 
-/// The Lock Screen widget: never a photo, only the calendar symbol and the number of years, or the state's text.
-struct OnThisDayLockScreenWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(
-            kind: OnThisDayWidgetLocation.lockScreenWidgetKind, provider: OnThisDayTimelineProvider()
-        ) { entry in
-            OnThisDayWidgetView(entry: entry)
+#if os(iOS)
+    /// The Lock Screen widget: never a photo, only the calendar symbol and the number of years, or the state's text.
+    struct OnThisDayLockScreenWidget: Widget {
+        var body: some WidgetConfiguration {
+            StaticConfiguration(
+                kind: OnThisDayWidgetLocation.lockScreenWidgetKind, provider: OnThisDayTimelineProvider()
+            ) { entry in
+                OnThisDayWidgetView(entry: entry)
+            }
+            .configurationDisplayName(OnThisDayCopy.title)
+            .description(L10n.string("widget.onthisday.description"))
+            .supportedFamilies([.accessoryRectangular, .accessoryCircular])
         }
-        .configurationDisplayName(OnThisDayCopy.title)
-        .description(L10n.string("widget.onthisday.description"))
-        .supportedFamilies([.accessoryRectangular, .accessoryCircular])
     }
-}
+#endif
 
 struct OnThisDayEntry: TimelineEntry {
     let date: Date
@@ -100,9 +105,9 @@ struct OnThisDayWidgetView: View {
                     LinearGradient(colors: [.orange, .pink], startPoint: .topLeading, endPoint: .bottomTrailing)
                 }
             case .photo(let photo):
-                if let jpeg = photo.jpeg, let image = UIImage(data: jpeg) {
+                if let image = photo.image {
                     OnThisDayCardView(yearsAgo: photo.yearsAgo) {
-                        Image(uiImage: image)
+                        Image(decorative: image, scale: 1)
                             .resizable()
                             .scaledToFill()
                             .privacySensitive()
@@ -127,8 +132,9 @@ struct OnThisDayWidgetView: View {
     }
 }
 
-/// A photo, or the gallery's sample, as the non-removable background with its number of years. iOS redacts the photo
-/// where the person does not allow access when locked.
+/// A photo, or the gallery's sample, as the non-removable background with its number of years. The photo is marked
+/// privacy sensitive, so the system redacts it where it applies the privacy redaction, for example on a locked iPhone
+/// without access when locked.
 struct OnThisDayCardView<Fill: View>: View {
     let yearsAgo: Int
     @ViewBuilder let fill: Fill
@@ -163,7 +169,7 @@ struct OnThisDayYearsView: View {
 
     var body: some View {
         Group {
-            if family == .accessoryCircular {
+            if family.isAccessoryCircular {
                 VStack(spacing: 0) {
                     Image(systemName: "calendar").font(.title3)
                     Text(years, format: .number).font(.caption)
@@ -188,10 +194,12 @@ struct OnThisDayMessageView: View {
     var body: some View {
         Group {
             switch family {
-            case .accessoryCircular:
-                Image(systemName: "calendar").font(.title2)
-            case .accessoryRectangular:
-                Label(text, systemImage: "calendar").font(.caption).lineLimit(3)
+            #if os(iOS)
+                case .accessoryCircular:
+                    Image(systemName: "calendar").font(.title2)
+                case .accessoryRectangular:
+                    Label(text, systemImage: "calendar").font(.caption).lineLimit(3)
+            #endif
             default:
                 VStack(alignment: .leading, spacing: 8) {
                     Image(systemName: "calendar").font(.title2).foregroundStyle(.secondary)
@@ -210,7 +218,24 @@ struct OnThisDayWidgetBackground: View {
     let family: WidgetFamily
 
     var body: some View {
-        if family == .accessoryCircular { AccessoryWidgetBackground() } else { Color.clear }
+        if family.isAccessoryCircular {
+            #if os(iOS)
+                AccessoryWidgetBackground()
+            #endif
+        } else {
+            Color.clear
+        }
+    }
+}
+
+extension WidgetFamily {
+    /// The circular Lock Screen family, which exists only on iOS.
+    var isAccessoryCircular: Bool {
+        #if os(iOS)
+            self == .accessoryCircular
+        #else
+            false
+        #endif
     }
 }
 

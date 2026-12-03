@@ -24,7 +24,7 @@ settings:
     ENCRYPTED_MEMORIES_CODE_SIGN_STYLE: Automatic
     ENCRYPTED_MEMORIES_CODE_SIGN_IDENTITY: Apple Development
     ENCRYPTED_MEMORIES_PROVISIONING_PROFILE_SPECIFIER: ""
-    # The iOS widget extension has its own App Store profile.
+    # The widget extension has its own App Store profile on each platform.
     ENCRYPTED_MEMORIES_WIDGET_PROVISIONING_PROFILE_SPECIFIER: ""
     # Source of the x-pm-appversion header. Release automation sets beta or stable; local builds stay alpha.
     ENCRYPTED_MEMORIES_PROTON_CHANNEL: alpha
@@ -87,6 +87,7 @@ targets:
       - Shared/PrivacyInfo.xcprivacy
       - Shared/AppIntents.xcstrings
     dependencies:
+      - target: EncryptedMemoriesWidget
       - package: EncryptedMemoriesKit
         product: PhotosCore
       - package: EncryptedMemoriesKit
@@ -139,6 +140,8 @@ targets:
         product: MLSearchBackgroundAppleAdapter
       - package: EncryptedMemoriesKit
         product: MLSearchFeature
+      - package: EncryptedMemoriesKit
+        product: OnThisDayWidgetWriter
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories
@@ -167,6 +170,34 @@ targets:
           CODE_SIGN_STYLE: $(ENCRYPTED_MEMORIES_CODE_SIGN_STYLE)
           CODE_SIGN_IDENTITY: $(ENCRYPTED_MEMORIES_CODE_SIGN_IDENTITY)
           PROVISIONING_PROFILE_SPECIFIER: $(ENCRYPTED_MEMORIES_PROVISIONING_PROFILE_SPECIFIER)
+
+  # The macOS widget: the same sources, manifest and Info.plist as the iOS widget, its own sandboxed entitlements.
+  EncryptedMemoriesWidget:
+    type: app-extension
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - iOSWidget/OnThisDayWidget.swift
+      - iOSWidget/PrivacyInfo.xcprivacy
+    dependencies:
+      - package: EncryptedMemoriesKit
+        product: PhotosCore
+      - package: EncryptedMemoriesKit
+        product: OnThisDayWidgetCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget
+        APP_DISPLAY_NAME: "Encrypted Memories"
+        PRODUCT_NAME: EncryptedMemoriesWidget
+        INFOPLIST_FILE: iOSWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/EncryptedMemoriesWidget.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ENABLE_HARDENED_RUNTIME: YES
+      configs:
+        Release:
+          CODE_SIGN_STYLE: $(ENCRYPTED_MEMORIES_CODE_SIGN_STYLE)
+          CODE_SIGN_IDENTITY: $(ENCRYPTED_MEMORIES_CODE_SIGN_IDENTITY)
+          PROVISIONING_PROFILE_SPECIFIER: $(ENCRYPTED_MEMORIES_WIDGET_PROVISIONING_PROFILE_SPECIFIER)
 
   EncryptedMemoriesMobile:
     type: application

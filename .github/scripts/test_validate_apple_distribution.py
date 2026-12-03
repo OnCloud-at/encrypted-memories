@@ -188,5 +188,89 @@ class ValidateAppleDistributionTests(unittest.TestCase):
         self.assertIn('Checked SIGNED_PROFILES', result.stderr)
 
 
+PKGUTIL = """#!/bin/bash
+# pkgutil --check-signature <pkg> | --expand-full <pkg> <destination>: the fixture pkg names the app it holds.
+case "$1" in
+  --check-signature) echo "Status: signed by a developer certificate issued by Apple for distribution"
+    echo "1. 3rd Party Mac Developer Installer: Test ($TEAM)" ;;
+  --expand-full) mkdir -p "$3/Payload" && cp -R "$(cat "$2")" "$3/Payload/" ;;
+  *) echo "unexpected pkgutil $*" >&2; exit 1 ;;
+esac
+"""
+MAC_APP_PROFILE = 'Encrypted Memories macOS App Store'
+MAC_WIDGET_PROFILE = 'Encrypted Memories macOS Widget App Store'
+
+
+@unittest.skipUnless(sys.platform == 'darwin', 'The distribution check uses PlistBuddy and ditto of macOS')
+class ValidateMacDistributionTests(unittest.TestCase):
+    """The macOS layout: Contents/, an embedded.provisionprofile and a pkg. Only the app holds keychain groups."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.bin = self.root / 'bin'
+        self.bin.mkdir()
+        for name, text in [('codesign', CODESIGN), ('security', SECURITY), ('pkgutil', PKGUTIL)]:
+            (self.bin / name).write_text(text)
+            (self.bin / name).chmod(0o755)
+        self.app = self.root / 'archive.xcarchive/Products/Applications/Encrypted Memories.app'
+        self.bundle(self.app, APP, MAC_APP_PROFILE, signed_extra={'keychain-access-groups': [f'{TEAM}.{APP}']})
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def bundle(self, path, identifier, profile, signed_extra=None):
+        (path / 'Contents').mkdir(parents=True)
+        (path / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': identifier, 'CFBundleShortVersionString': '1.2.0', 'CFBundleVersion': '7',
+            'ITSAppUsesNonExemptEncryption': False}))
+        (path / 'Contents/embedded.provisionprofile').write_bytes(plistlib.dumps({
+            'Name': profile, 'TeamIdentifier': [TEAM], 'Entitlements': {
+                'com.apple.application-identifier': f'{TEAM}.{identifier}',
+                'com.apple.security.application-groups': [GROUP, f'{TEAM}.*'],
+                'keychain-access-groups': [f'{TEAM}.*']}}))
+        entitlements = {'com.apple.application-identifier': f'{TEAM}.{identifier}',
+                        'com.apple.security.application-groups': [GROUP], 'com.apple.security.app-sandbox': True}
+        entitlements.update(signed_extra or {})
+        (path / 'test-entitlements.plist').write_bytes(plistlib.dumps(entitlements))
+
+    def widget(self, signed_extra=None):
+        self.bundle(self.app / 'Contents/PlugIns/Widget.appex', WIDGET, MAC_WIDGET_PROFILE, signed_extra)
+
+    def validate(self):
+        export = self.root / 'export'
+        export.mkdir()
+        (export / 'Encrypted Memories.pkg').write_text(str(self.app))
+        environment = dict(os.environ, PATH=f'{self.bin}:{os.environ["PATH"]}', TEAM=TEAM,
+                           APPLE_DEVELOPER_TEAM_ID=TEAM, GITHUB_OUTPUT=str(self.root / 'output'),
+                           RUNNER_TEMP=str(self.root),
+                           SIGNED_PROFILES=json.dumps({APP: MAC_APP_PROFILE, WIDGET: MAC_WIDGET_PROFILE}))
+        environment.pop('GITHUB_STEP_SUMMARY', None)
+        return subprocess.run(['bash', str(SCRIPT), 'macos', str(self.root / 'archive.xcarchive'), str(export),
+                               '1.2.0', '7', MAC_APP_PROFILE], env=environment, capture_output=True, text=True)
+
+    def test_a_mac_app_with_its_widget_passes(self):
+        self.widget()
+        result = self.validate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"Archive {WIDGET}: profile '{MAC_WIDGET_PROFILE}', 1 app groups.", result.stdout)
+        self.assertIn(f"Exported app {WIDGET}: profile '{MAC_WIDGET_PROFILE}', 1 app groups.", result.stdout)
+
+    def test_a_mac_widget_with_a_keychain_group_fails(self):
+        self.widget(signed_extra={'keychain-access-groups': [f'{TEAM}.{APP}']})
+        result = self.validate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f'Archive {WIDGET} keychain-access-groups; actual value was present; expected none.',
+                      result.stderr)
+
+    def test_a_mac_app_without_a_keychain_group_fails(self):
+        shutil.rmtree(self.app)
+        self.bundle(self.app, APP, MAC_APP_PROFILE)
+        self.widget()
+        result = self.validate()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Archive keychain access groups; actual count was 0; expected at least 1.', result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

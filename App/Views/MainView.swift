@@ -236,15 +236,17 @@ struct MainView: View {
                     || libraryWindow?.attachedSheet != nil || NSApp.modalWindow != nil || blockedByAppLock
             )
             if let route {
-                // The Mac app has no widget; a route that shows no library, such as the privacy settings link of the
-                // iOS widget, changes nothing here.
+                // A route without a library, such as the privacy settings, keeps what the window shows.
                 if let filter = route.photoFilter { selection = filter }
                 switch route {
                 case .onThisDay, .onThisDayPhoto:
-                    // The Mac keeps no widget key, so a link to a photo keeps the area open, as on a device without
-                    // the key.
+                    // A widget link to a photo then shows it as "Show in Library" does.
                     openOnThisDay(for: route)
-                case .library, .collection, .privacySettings: break
+                case .privacySettings:
+                    // The widget's off state: Settings opens on its Privacy tab with the Widgets switch.
+                    model.selectedSettingsTab = .privacy
+                    openSettings()
+                case .library, .collection: break
                 }
                 return
             }
@@ -564,6 +566,7 @@ struct MainView: View {
         .onAppear { model.libraryWindowThumbnails = feed.feedCore }
         .task(id: OnThisDayAccountBinding.inputID(timeline: timelineModel, account: onThisDayAccount)) {
             onThisDay.follow(timeline: timelineModel, account: onThisDayAccount)
+            model.showWidgetLibrary(timelineModel, ofAccount: onThisDayAccount?.id)
         }
         .onChange(of: onThisDayHostState.allowsArea) { _, allowsArea in
             if !allowsArea { onThisDay.model?.close() }

@@ -93,20 +93,21 @@ public final class OnThisDayWidgetStore: @unchecked Sendable {
         }
     }
 
-    /// True when a key or a folder exists, or when the Keychain cannot tell.
-    public func hasContent() -> Bool {
-        if let url = folder.url, FileManager.default.fileExists(atPath: url.path) { return true }
+    /// True when a key or a folder exists, or when the Keychain cannot tell. `includingFolder` false looks at the key
+    /// only and leaves the folder alone.
+    public func hasContent(includingFolder: Bool = true) -> Bool {
+        if includingFolder, let url = folder.url, FileManager.default.fileExists(atPath: url.path) { return true }
         do { return try folder.storedKeys() != nil } catch { return true }
     }
 
     /// Deletes the key and the folder. A write that started before returns false. Returns false when the key or a
-    /// file is still there.
+    /// file is still there. `includingFolder` false deletes the key only and leaves the folder alone.
     @discardableResult
-    public func erase() -> Bool {
+    public func erase(includingFolder: Bool = true) -> Bool {
         generation.invalidateAndPerform {
             var erased = true
             do { try folder.keychain.removeData(for: OnThisDayWidgetFolder.keyItem) } catch { erased = false }
-            if let url = folder.url {
+            if includingFolder, let url = folder.url {
                 do {
                     if FileManager.default.fileExists(atPath: url.path) {
                         try FileManager.default.removeItem(at: url)
