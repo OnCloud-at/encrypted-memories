@@ -2730,6 +2730,22 @@ public actor BackupSyncRunner {
             return
         }
 
+        // An incomplete duplicate state means the server holds this name and content behind a link that is
+        // not final yet, typically another device's unfinished upload (#1609). Like a temporary Proton
+        // failure, the row waits with the bounded, growing backoff and never parks as a failure: the photo
+        // is not lost, and a manual Back Up Now rechecks the remote state at once.
+        if case UploadError.internalFailure(.remoteInconsistent) = error {
+            let issue = automaticRetryIssue(
+                kind: .remoteService,
+                detail: message,
+                previous: BackupIssueRecord.decode(entry.lastError)
+            )
+            persist(
+                entry, from: oldState, to: .discovered, attempts: entry.attempts, lastError: issue.persistedValue,
+                updatedAt: issue.nextAttemptAt ?? now())
+            return
+        }
+
         let attempts = entry.attempts + 1
         let issue = Self.issueKind(for: error)
         // Proven refusals continue the rounds even when their HTTP status changes; another item failure resets them.
