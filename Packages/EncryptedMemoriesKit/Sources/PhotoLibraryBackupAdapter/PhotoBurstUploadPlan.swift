@@ -4,15 +4,28 @@ import Foundation
 /// burst properties into this; choosing the main photo and ordering the members is pure logic.
 public struct PhotoBurstAssetDescriptor: Sendable, Equatable {
     public var info: PhotoBackupAssetInfo
+    /// `PHAsset.burstIdentifier` of this photo itself. The series fetch also returns photos whose own identifier
+    /// is nil (burst pick type 0); Photos shows such a photo on its own.
+    public var burstIdentifier: String?
     /// `PHAssetBurstSelectionType.userPick`: the user marked this photo as a favorite of the series.
     public var isUserPick: Bool
     /// `PHAsset.representsBurst`: the photo PhotoKit shows for the collapsed series.
     public var representsBurst: Bool
+    /// PhotoKit's by-identifier fetch without options returns this photo: it is not a frame of a collapsed series. That
+    /// fetch also returns a photo that the person put in the Hidden album, which therefore counts as shown here; the
+    /// library scan leaves such a photo out. The mapper reads this only for a photo whose own identifier is not the
+    /// series identifier; every other photo carries false.
+    public var isShownOnItsOwn: Bool
 
-    public init(info: PhotoBackupAssetInfo, isUserPick: Bool, representsBurst: Bool) {
+    public init(
+        info: PhotoBackupAssetInfo, burstIdentifier: String?, isUserPick: Bool, representsBurst: Bool,
+        isShownOnItsOwn: Bool
+    ) {
         self.info = info
+        self.burstIdentifier = burstIdentifier
         self.isUserPick = isUserPick
         self.representsBurst = representsBurst
+        self.isShownOnItsOwn = isShownOnItsOwn
     }
 }
 
@@ -37,8 +50,28 @@ public struct PhotoBurstUploadPlan: Sendable, Equatable {
 /// can surface as several assets. Exactly one of them owns the upload compound; the others carry
 /// `.burstMainReference` and never upload on their own.
 public enum PhotoBurstUploadPlanner {
-    /// Nil when the series has fewer than two exportable photos; such an asset uploads as a plain photo.
-    public static func plan(for assets: [PhotoBurstAssetDescriptor]) -> PhotoBurstUploadPlan? {
+    /// The plan of series `burstIdentifier` over the photos that its series fetch returned. Nil when the series has
+    /// fewer than two exportable photos; such an asset uploads as a plain photo.
+    ///
+    /// The series fetch also returns photos whose own identifier is nil (burst pick type 0) and that Photos shows on
+    /// their own. The mapper backs such a photo up on its own, so as a member it would upload twice, and as the main
+    /// it would leave the frames that name it without a backup (#1625). It is left out. A photo that Photos hides
+    /// (a frame of the collapsed series) always stays in the series, whatever its own identifier says.
+    ///
+    /// Only a photo that names the series can be the main: the mapper applies a plan only to a photo whose own
+    /// identifier names it, so a main without that identifier would be backed up as a plain photo while the frames
+    /// that name the series wait for it. Nil when no exportable photo names the series.
+    public static func plan(
+        forSeries burstIdentifier: String, fetched: [PhotoBurstAssetDescriptor]
+    ) -> PhotoBurstUploadPlan? {
+        plan(
+            ofSeriesPhotos: fetched.filter { $0.burstIdentifier == burstIdentifier || !$0.isShownOnItsOwn },
+            canBeMain: { $0.burstIdentifier == burstIdentifier })
+    }
+
+    private static func plan(
+        ofSeriesPhotos assets: [PhotoBurstAssetDescriptor], canBeMain: (PhotoBurstAssetDescriptor) -> Bool
+    ) -> PhotoBurstUploadPlan? {
         let exportable = assets.compactMap { asset -> (PhotoBurstAssetDescriptor, PhotoBackupExportPlan.Item)? in
             guard let primary = PhotoBackupAssetPlanner.exportPlan(for: asset.info)?.primary else { return nil }
             return (asset, primary)
@@ -47,10 +80,12 @@ public enum PhotoBurstUploadPlanner {
         guard exportable.count > 1 else { return nil }
 
         // The user's pick is the main photo, as in Apple Photos; the representative is the fallback.
-        let main =
-            exportable.first { $0.0.isUserPick }
-            ?? exportable.first { $0.0.representsBurst }
-            ?? exportable[0]
+        let candidates = exportable.filter { canBeMain($0.0) }
+        guard
+            let main = candidates.first(where: { $0.0.isUserPick })
+                ?? candidates.first(where: { $0.0.representsBurst })
+                ?? candidates.first
+        else { return nil }
         let mainIdentifier = main.0.info.localIdentifier
 
         var seenNames: Set<String> = []

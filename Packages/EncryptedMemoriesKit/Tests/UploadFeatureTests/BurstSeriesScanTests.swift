@@ -53,13 +53,29 @@ final class BurstSeriesScanTests: XCTestCase {
     // MARK: Fixture
 
     /// One photo of the fake library, with the PhotoKit burst properties the mapper translates.
-    private struct LibPhoto {
+    private struct LibPhoto: PhotoKitBurstPhoto {
         var localIdentifier: String
         var burstIdentifier: String?
         var isUserPick: Bool
         var representsBurst: Bool
         var filename: String
         var creationDate: Date
+        /// The series that `fetchAssets(withBurstIdentifier:)` returns this photo for when its own
+        /// `burstIdentifier` is nil: a photo with burst pick type 0, which Photos shows on its own
+        /// (#1625).
+        var seriesOfOwnPhoto: String? = nil
+        /// A photo without its own burst identifier that Photos still hides as a frame of the collapsed series.
+        var hiddenInSeries = false
+    }
+
+    /// A photo of series `series` that Photos shows on its own: the series fetch returns it, but its own
+    /// `burstIdentifier` is nil.
+    private func ownPhoto(
+        _ localIdentifier: String, of series: String, filename: String, at offset: Double
+    ) -> LibPhoto {
+        LibPhoto(
+            localIdentifier: localIdentifier, burstIdentifier: nil, isUserPick: false, representsBurst: false,
+            filename: filename, creationDate: base.addingTimeInterval(offset), seriesOfOwnPhoto: series)
     }
 
     /// A series of four photos without a representative and without a user pick (the gap), a
@@ -759,6 +775,153 @@ final class BurstSeriesScanTests: XCTestCase {
         }
     }
 
+    // MARK: (k) Photos of a series that Photos shows on their own (#1625)
+
+    /// (k1) The series fetch also returns a photo whose own burst identifier is nil (pick type 0). That photo
+    /// backs up once, on its own; the main does not carry it as a member.
+    func testAPhotoWithoutItsOwnSeriesIdentifierBacksUpOnceOnItsOwn() async throws {
+        let photos =
+            libraryWithoutOmittedSeries() + [ownPhoto("cov-own", of: "B-COV", filename: "IMG_1099.jpg", at: 102.5)]
+        try await fullScan(FakeBurstLibraryEnumerator(photos: photos))
+
+        let main = enqueuer.candidates.filter { $0.snapshot.source.identifier == "cov-rep" }
+        XCTAssertEqual(main.count, 1)
+        XCTAssertEqual(main.first?.snapshot.resourceCount, 4, "primary + the 3 photos of the series")
+        XCTAssertEqual(try burstMemberCount("cov-rep"), 3)
+        let own = enqueuer.candidates.filter { $0.snapshot.source.identifier == "cov-own" }
+        XCTAssertEqual(own.count, 1, "the photo backs up on its own")
+        XCTAssertEqual(own.first?.snapshot.resourceCount, 1)
+        XCTAssertNil(try burstMainReference("cov-own"))
+        XCTAssertEqual(try burstMemberCount("cov-own"), 0)
+        XCTAssertEqual(
+            Set(try queueRows(for: photos.map(\.localIdentifier)).map(\.source.identifier)),
+            ["cov-rep", "plain-1", "cov-own"])
+    }
+
+    /// (k2) In a series without a pick and without a representative, such a photo can be the earliest photo of
+    /// the series fetch. It must not become the main: its own info would stay plain, and the frames that name it
+    /// would never be backed up.
+    func testAPhotoWithoutItsOwnSeriesIdentifierNeverBecomesTheMainOfTheFrames() async throws {
+        let photos = library() + [ownPhoto("omit-own", of: "B-OMIT", filename: "IMG_0000.jpg", at: 0.5)]
+        try await fullScan(FakeBurstLibraryEnumerator(photos: photos))
+
+        let main = enqueuer.candidates.filter { $0.snapshot.source.identifier == "omit-1" }
+        XCTAssertEqual(main.count, 1, "the earliest frame of the series is the main")
+        XCTAssertEqual(main.first?.snapshot.resourceCount, 4, "primary + the 3 other frames")
+        XCTAssertEqual(try burstMemberCount("omit-1"), 3)
+        for frame in ["omit-2", "omit-3", "omit-4"] {
+            XCTAssertEqual(try burstMainReference(frame), "omit-1")
+        }
+        let own = enqueuer.candidates.filter { $0.snapshot.source.identifier == "omit-own" }
+        XCTAssertEqual(own.count, 1)
+        XCTAssertEqual(own.first?.snapshot.resourceCount, 1)
+        XCTAssertNil(try burstMainReference("omit-own"))
+    }
+
+    /// (k3) An earlier build planned such a photo as a member. When the series is read again, its main loses
+    /// that member and is queued once with a new revision; the photo itself keeps its row and queues nothing.
+    func testAMainThatCarriedAPhotoWithoutItsOwnSeriesIdentifierIsQueuedOnceWithoutIt() async throws {
+        let photos = library() + [ownPhoto("cov-own", of: "B-COV", filename: "IMG_1099.jpg", at: 102.5)]
+        let earlier = FakeBurstLibraryEnumerator(photos: photos, plansEverySeriesFetchPhoto: true)
+        try await firstPass(earlier)
+        XCTAssertEqual(try burstMemberCount("cov-rep"), 4, "the earlier build carried the photo as a member")
+        let mainRowBefore = try XCTUnwrap(queueRows(for: ["cov-rep"]).first)
+        let ownRowBefore = try XCTUnwrap(queueRows(for: ["cov-own"]).first)
+        enqueuer.reset()
+
+        // A change of a photo of the series reads its main once more (#1624).
+        let current = FakeBurstLibraryEnumerator(photos: photos)
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: current, chunkSize: 2)
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: ["cov-2"], deletedIdentifiers: [], requiresFullRescan: false),
+            commitChanges: {})
+
+        let main = enqueuer.candidates.filter { $0.snapshot.source.identifier == "cov-rep" }
+        XCTAssertEqual(main.count, 1, "the main is queued once")
+        XCTAssertEqual(main.first?.snapshot.resourceCount, 4, "primary + the 3 photos of the series")
+        XCTAssertNotEqual(main.first?.snapshot.revision, mainRowBefore.revision)
+        XCTAssertEqual(try burstMemberCount("cov-rep"), 3)
+        XCTAssertEqual(enqueuer.candidates.count, 1, "nothing else is queued")
+        XCTAssertEqual(try queueRows(for: ["cov-own"]).map(\.revision), [ownRowBefore.revision])
+    }
+
+    /// (k4) A frame that Photos hides stays a member of its series even when its own burst identifier is nil: only a
+    /// photo that Photos shows on its own leaves the series.
+    func testAHiddenFrameWithoutItsOwnSeriesIdentifierStaysAMember() async throws {
+        var hidden = ownPhoto("cov-hidden", of: "B-COV", filename: "IMG_1098.jpg", at: 102.5)
+        hidden.hiddenInSeries = true
+        let enumerator = FakeBurstLibraryEnumerator(photos: libraryWithoutOmittedSeries() + [hidden])
+        try await fullScan(enumerator)
+
+        let main = enqueuer.candidates.filter { $0.snapshot.source.identifier == "cov-rep" }
+        XCTAssertEqual(main.first?.snapshot.resourceCount, 5, "primary + the 3 photos + the hidden frame")
+        XCTAssertEqual(try burstMemberCount("cov-rep"), 4)
+        XCTAssertTrue(enumerator.visibilityReads.allSatisfy { $0 == ["cov-hidden"] })
+        XCTAssertFalse(enumerator.visibilityReads.isEmpty, "the photo with another identifier was checked")
+        // Known limit, the same on main: the library scan that includes all burst photos also returns the frame, and
+        // with a nil own identifier it is a plain photo, so it is also queued on its own and uploads a second copy.
+        // The probe before the release must show that hidden frames report their series identifier.
+        let own = enqueuer.candidates.filter { $0.snapshot.source.identifier == "cov-hidden" }
+        XCTAssertEqual(own.count, 1)
+        XCTAssertEqual(own.first?.snapshot.resourceCount, 1)
+    }
+
+    /// (k7) A hidden frame without its own identifier stays in its series, but never becomes the main: the scan
+    /// routes it as a plain photo, so as the main it would leave every frame that names the series without a backup.
+    func testAHiddenFrameWithoutItsOwnSeriesIdentifierNeverBecomesTheMainOfTheFrames() async throws {
+        var hidden = ownPhoto("omit-hidden", of: "B-OMIT", filename: "IMG_0000.jpg", at: 0.5)
+        hidden.hiddenInSeries = true
+        try await fullScan(FakeBurstLibraryEnumerator(photos: library() + [hidden]))
+
+        let main = enqueuer.candidates.filter { $0.snapshot.source.identifier == "omit-1" }
+        XCTAssertEqual(main.count, 1, "the earliest frame that names the series is the main")
+        XCTAssertEqual(main.first?.snapshot.resourceCount, 5, "primary + the 3 other frames + the hidden frame")
+        XCTAssertEqual(try burstMemberCount("omit-1"), 4)
+        for frame in ["omit-2", "omit-3", "omit-4"] {
+            XCTAssertEqual(try burstMainReference(frame), "omit-1")
+        }
+    }
+
+    /// (k5) A series whose photos all name it asks no default fetch which photos Photos shows on their own.
+    func testASeriesWhosePhotosAllNameItCostsNoVisibilityFetch() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await fullScan(enumerator)
+
+        XCTAssertEqual(try burstMemberCount("cov-rep"), 3)
+        XCTAssertEqual(try burstMemberCount("omit-1"), 3)
+        XCTAssertTrue(enumerator.visibilityReads.isEmpty)
+    }
+
+    /// (k6) A series of two photos, one of which Photos shows on its own, is no series: an earlier build planned the
+    /// main with that photo as its member. When the main is read again, it is queued once as a plain photo.
+    func testAMainWhoseOnlyMemberIsShownOnItsOwnStopsBeingASeries() async throws {
+        let photos = [
+            LibPhoto(
+                localIdentifier: "duo-rep", burstIdentifier: "B-DUO", isUserPick: false, representsBurst: true,
+                filename: "IMG_3000.jpg", creationDate: base.addingTimeInterval(300)),
+            ownPhoto("duo-own", of: "B-DUO", filename: "IMG_3001.jpg", at: 300),
+        ]
+        try await firstPass(FakeBurstLibraryEnumerator(photos: photos, plansEverySeriesFetchPhoto: true))
+        XCTAssertEqual(try burstMemberCount("duo-rep"), 1)
+        let mainRowBefore = try XCTUnwrap(queueRows(for: ["duo-rep"]).first)
+        enqueuer.reset()
+
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: FakeBurstLibraryEnumerator(photos: photos), chunkSize: 2)
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: ["duo-rep"], deletedIdentifiers: [], requiresFullRescan: false),
+            commitChanges: {})
+
+        let main = enqueuer.candidates.filter { $0.snapshot.source.identifier == "duo-rep" }
+        XCTAssertEqual(main.count, 1)
+        XCTAssertEqual(main.first?.snapshot.resourceCount, 1, "a plain photo")
+        XCTAssertNotEqual(main.first?.snapshot.revision, mainRowBefore.revision)
+        XCTAssertEqual(try burstMemberCount("duo-rep"), 0)
+        XCTAssertEqual(enqueuer.candidates.count, 1)
+    }
+
     // MARK: Fake library enumerator
 
     /// Enumerates a fake photo library the way `PhotoKitAssetEnumerator` enumerates PhotoKit: the
@@ -771,11 +934,15 @@ final class BurstSeriesScanTests: XCTestCase {
         /// What the production library fetch returns, read from the production fetch options unless
         /// a test overrides it to simulate an earlier build.
         private let fetchIncludesAllBurstAssets: Bool
+        /// An earlier build planned every photo that the series fetch returns, also one whose own burst
+        /// identifier is nil (#1625).
+        private let plansEverySeriesFetchPhoto: Bool
 
-        init(photos: [LibPhoto], fetchIncludesAllBurstAssets: Bool? = nil) {
+        init(photos: [LibPhoto], fetchIncludesAllBurstAssets: Bool? = nil, plansEverySeriesFetchPhoto: Bool = false) {
             self.photos = photos
             self.fetchIncludesAllBurstAssets =
                 fetchIncludesAllBurstAssets ?? PhotoKitAssetMapper.scanFetchOptions().includeAllBurstAssets
+            self.plansEverySeriesFetchPhoto = plansEverySeriesFetchPhoto
         }
 
         func add(_ photo: LibPhoto) {
@@ -822,9 +989,19 @@ final class BurstSeriesScanTests: XCTestCase {
         /// `PHAsset.fetchAssets` with the production options: a series photo is returned when all
         /// burst assets are included, or when it is the representative or a user pick.
         private func fetchReturns(_ photo: LibPhoto) -> Bool {
-            guard photo.burstIdentifier != nil else { return true }
-            return fetchIncludesAllBurstAssets || photo.representsBurst || photo.isUserPick
+            fetchIncludesAllBurstAssets || defaultFetchReturns(photo)
         }
+
+        /// PhotoKit's default fetch: every photo outside a series, and of a series only the representative and the
+        /// user picks.
+        private func defaultFetchReturns(_ photo: LibPhoto) -> Bool {
+            guard photo.burstIdentifier != nil else { return !photo.hiddenInSeries }
+            return photo.representsBurst || photo.isUserPick
+        }
+
+        /// The identifiers of each default fetch that asked which photos Photos shows on their own.
+        var visibilityReads: [[String]] { lock.withLock { _visibilityReads } }
+        private var _visibilityReads: [[String]] = []
 
         private func selected(identifiers: [String]?) -> [LibPhoto] {
             lock.withLock {
@@ -885,13 +1062,29 @@ final class BurstSeriesScanTests: XCTestCase {
         private func info(for photo: LibPhoto) -> PhotoBackupAssetInfo {
             let info = baseInfo(for: photo)
             guard let burstIdentifier = photo.burstIdentifier else { return info }
-            let members = lock.withLock {
-                photos.filter { $0.burstIdentifier == burstIdentifier }
-            }.map {
-                PhotoBurstAssetDescriptor(
-                    info: baseInfo(for: $0), isUserPick: $0.isUserPick, representsBurst: $0.representsBurst)
-            }
-            guard let plan = PhotoBurstUploadPlanner.plan(for: members) else { return info }
+            let plan = PhotoKitAssetMapper.seriesPlan(
+                withBurstIdentifier: burstIdentifier,
+                fetchSeries: { identifier in
+                    // `fetchAssets(withBurstIdentifier:)` with all burst assets also returns the photos of the
+                    // series whose own identifier is nil.
+                    lock.withLock {
+                        photos.filter { ($0.burstIdentifier ?? $0.seriesOfOwnPhoto) == identifier }
+                    }.map { photo in
+                        var planned = photo
+                        if plansEverySeriesFetchPhoto { planned.burstIdentifier = identifier }
+                        return planned
+                    }
+                },
+                shownOnTheirOwn: { identifiers in
+                    lock.withLock {
+                        _visibilityReads.append(identifiers)
+                        return Set(
+                            photos.filter { identifiers.contains($0.localIdentifier) && defaultFetchReturns($0) }
+                                .map(\.localIdentifier))
+                    }
+                },
+                info: baseInfo(for:))
+            guard let plan else { return info }
             return PhotoBurstUploadPlanner.applying(plan, to: info)
         }
 
