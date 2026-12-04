@@ -149,6 +149,177 @@ final class InternalFailurePersistedRecordTests: XCTestCase {
         }
     }
 
+    /// The switch below names every case of the enum and has no `default`, so a new case does not compile until it
+    /// appears here. Each arm falls into the next, so one pass visits every declared case, whatever `allCases`
+    /// holds. The checks then fail with the case name unless the case is in `allCases` and in both tables (#1618).
+    func testEveryDeclaredInternalFailureIsListedInAllCasesAndInBothTables() {
+        var visited: [UploadError.InternalFailure] = []
+        func visit(_ failure: UploadError.InternalFailure) {
+            visited.append(failure)
+            XCTAssertTrue(
+                UploadError.InternalFailure.allCases.contains(failure), "\(failure) is missing from allCases")
+            XCTAssertNotNil(Self.texts[failure], "\(failure) has no text in the texts table")
+            XCTAssertNotNil(Self.causes[failure], "\(failure) has no class in the causes table")
+        }
+
+        switch UploadError.InternalFailure.localStateUnavailable {
+        case .localStateUnavailable:
+            visit(.localStateUnavailable)
+            fallthrough
+        case .sourceRecoveryUnavailable:
+            visit(.sourceRecoveryUnavailable)
+            fallthrough
+        case .preflightClassificationIncomplete:
+            visit(.preflightClassificationIncomplete)
+            fallthrough
+        case .exclusionsUnavailable:
+            visit(.exclusionsUnavailable)
+            fallthrough
+        case .stateNotRead:
+            visit(.stateNotRead)
+            fallthrough
+        case .stateBatchNotRead:
+            visit(.stateBatchNotRead)
+            fallthrough
+        case .stateNotSaved:
+            visit(.stateNotSaved)
+            fallthrough
+        case .stateNotUpdated:
+            visit(.stateNotUpdated)
+            fallthrough
+        case .completionStateNotSaved:
+            visit(.completionStateNotSaved)
+            fallthrough
+        case .identityManifestNotUpdated:
+            visit(.identityManifestNotUpdated)
+            fallthrough
+        case .editJournalNotWritten:
+            visit(.editJournalNotWritten)
+            fallthrough
+        case .pendingHandoffNotSaved:
+            visit(.pendingHandoffNotSaved)
+            fallthrough
+        case .remoteCommitReconciliationNotSaved:
+            visit(.remoteCommitReconciliationNotSaved)
+            fallthrough
+        case .secondaryReconciliationNotSaved:
+            visit(.secondaryReconciliationNotSaved)
+            fallthrough
+        case .queueNotUploading:
+            visit(.queueNotUploading)
+            fallthrough
+        case .queueNotUpdated:
+            visit(.queueNotUpdated)
+            fallthrough
+        case .deletionJournalUnavailable:
+            visit(.deletionJournalUnavailable)
+            fallthrough
+        case .uploadDecisionWithoutTransport:
+            visit(.uploadDecisionWithoutTransport)
+            fallthrough
+        case .manualSettlementUnavailable:
+            visit(.manualSettlementUnavailable)
+            fallthrough
+        case .identityResolverUnavailable:
+            visit(.identityResolverUnavailable)
+            fallthrough
+        case .receiptBacksTheUpload:
+            visit(.receiptBacksTheUpload)
+            fallthrough
+        case .byteUploadBlocked:
+            visit(.byteUploadBlocked)
+            fallthrough
+        case .manualReceiptNotPersisted:
+            visit(.manualReceiptNotPersisted)
+            fallthrough
+        case .managerReleased:
+            visit(.managerReleased)
+            fallthrough
+        case .deletionCheckPending:
+            visit(.deletionCheckPending)
+            fallthrough
+        case .remoteDraftExists:
+            visit(.remoteDraftExists)
+            fallthrough
+        case .remoteInconsistent:
+            visit(.remoteInconsistent)
+            fallthrough
+        case .relatedPhotosUnavailable:
+            visit(.relatedPhotosUnavailable)
+            fallthrough
+        case .duplicateIndexUnavailable:
+            visit(.duplicateIndexUnavailable)
+            fallthrough
+        case .duplicateIndexCheckpointNotSaved:
+            visit(.duplicateIndexCheckpointNotSaved)
+            fallthrough
+        case .duplicateIndexNotSaved:
+            visit(.duplicateIndexNotSaved)
+            fallthrough
+        case .duplicateIndexChangesNotSaved:
+            visit(.duplicateIndexChangesNotSaved)
+            fallthrough
+        case .identityManifestNotRead:
+            visit(.identityManifestNotRead)
+            fallthrough
+        case .duplicateMergeJournalNotUpdated:
+            visit(.duplicateMergeJournalNotUpdated)
+            fallthrough
+        case .mergedDuplicateServerCopyMissing:
+            visit(.mergedDuplicateServerCopyMissing)
+            fallthrough
+        case .mergedDuplicateLibraryCopyMissing:
+            visit(.mergedDuplicateLibraryCopyMissing)
+            fallthrough
+        case .invalidPrecomputedDigest:
+            visit(.invalidPrecomputedDigest)
+            fallthrough
+        case .restoredCompoundCheckingUnavailable:
+            visit(.restoredCompoundCheckingUnavailable)
+            fallthrough
+        case .noUploadDecisionReceivedRemoteCommit:
+            visit(.noUploadDecisionReceivedRemoteCommit)
+            fallthrough
+        case .uploadDecisionWithoutReceipt:
+            visit(.uploadDecisionWithoutReceipt)
+            fallthrough
+        case .copyRoleUnavailable:
+            visit(.copyRoleUnavailable)
+            fallthrough
+        case .dedupeProtectionUnavailable:
+            visit(.dedupeProtectionUnavailable)
+            fallthrough
+        case .linkVisibilityIncomplete:
+            visit(.linkVisibilityIncomplete)
+            fallthrough
+        case .photoTagResultOmitted:
+            visit(.photoTagResultOmitted)
+            fallthrough
+        case .networkReservationMissing:
+            visit(.networkReservationMissing)
+            fallthrough
+        case .upgradeIdentityStoreNotOpened:
+            visit(.upgradeIdentityStoreNotOpened)
+            fallthrough
+        case .syntheticPhotoUnknown:
+            visit(.syntheticPhotoUnknown)
+            fallthrough
+        case .photoKitExportFileNotCreated:
+            visit(.photoKitExportFileNotCreated)
+            fallthrough
+        case .photoResolverUnexpectedSource:
+            visit(.photoResolverUnexpectedSource(kind: .fileURL))
+            fallthrough
+        case .backupResolverUnsupportedSource:
+            visit(.backupResolverUnsupportedSource(kind: .fileURL))
+        }
+
+        XCTAssertEqual(Set(visited), Set(UploadError.InternalFailure.allCases))
+        XCTAssertEqual(
+            UploadError.InternalFailure.allCases.count, Set(UploadError.InternalFailure.allCases).count,
+            "allCases lists a case twice")
+    }
+
     /// Runs one photo through the runner whose upload fails with `error`, and returns the stored `lastError` and state.
     private func storedRow(
         after error: any Error, mode: BackupSyncRunner.DrainMode = .waitForScheduledRetries
