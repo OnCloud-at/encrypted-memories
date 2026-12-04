@@ -149,9 +149,17 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 skippedRemoteDeletions: status.skippedRemoteDeletions)
 
         case .waiting:
+            let waitingCount = status.withoutLongWaits(max(0, status.outstandingCount - status.pendingSourceRechecks))
+            // Only waits of a week or longer remain: the calm line counts them, and the row promises no retry. A pending
+            // Photos recheck and a stored index preparation problem are shorter waits that keep their headline and time.
+            let onlyLongWaits =
+                waitingCount == 0 && status.longWaitingCount > 0 && status.pendingSourceRechecks == 0
+                && status.remoteIndexPreparationIssue == nil
             let headlineKey: String
             if status.hasOnlyDismissedSourceRechecks {
                 headlineKey = status.titleKey
+            } else if onlyLongWaits {
+                headlineKey = "backup.phase_waiting"
             } else {
                 headlineKey =
                     switch status.outstandingIssue {
@@ -170,9 +178,9 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 accessory: headlineKey == "backup.phase_waiting_account_storage" ? .attention : .waiting,
                 progressFraction: status.fractionCompleted,
                 backedUp: status.backedUp, total: backupTarget,
-                waitingCount: status.withoutLongWaits(max(0, status.outstandingCount - status.pendingSourceRechecks)),
+                waitingCount: waitingCount,
                 skippedRemoteDeletions: status.skippedRemoteDeletions,
-                nextAttemptAt: status.nextAttemptAt)
+                nextAttemptAt: onlyLongWaits ? nil : status.nextAttemptAt)
 
         case .completed:
             self.init(
