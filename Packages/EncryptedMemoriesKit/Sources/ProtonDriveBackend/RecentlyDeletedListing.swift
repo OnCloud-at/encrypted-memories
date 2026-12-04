@@ -82,9 +82,16 @@ final class RecentlyDeletedListingStore: @unchecked Sendable {
     /// The bridge seeds once per instance, so the block in practice ends only with a relaunch whose seeding
     /// read opens the file, with the repair of a provably corrupt file, or with the sign-out purge.
     private var seedingAnsweredUnknown = false
+    private let diagnostics: PhotoDiagnostics
 
-    init(directory: URL, accountUID: String, keyPassword: String) {
+    /// Counts the seeding reads that answered unknown. The key names no file, photo, or path.
+    static let readUnknownCounter = "recentlyDeleted.cacheReadUnknown"
+    /// Counts the saves that the save block dropped. The key names no file, photo, or path.
+    static let writeBlockedCounter = "recentlyDeleted.cacheWriteBlocked"
+
+    init(directory: URL, accountUID: String, keyPassword: String, diagnostics: PhotoDiagnostics = .shared) {
         self.directory = directory
+        self.diagnostics = diagnostics
         url = directory.appendingPathComponent(Self.fileName)
         let input = SymmetricKey(data: Data(keyPassword.utf8))
         let salt = Data("EncryptedMemories.recently-deleted.v1.\(accountUID)".utf8)
@@ -96,12 +103,13 @@ final class RecentlyDeletedListingStore: @unchecked Sendable {
     /// that exists but cannot be opened (another key, corruption, unreadable bytes) answers unknown, never
     /// absent (#1140). A file that the held key opens but that does not decode proves its own corruption: the
     /// repair moves it aside and the store answers absent, as for an empty store (#1578). The kept copy keeps
-    /// the corrupt bytes.
+    /// the corrupt bytes. Every unknown answer counts in `readUnknownCounter`, so a file that stays unreadable
+    /// across launches shows in the diagnostics.
     func seeding() -> StoreLookup<RecentlyDeletedIdentities.Persisted> {
         // One critical section covers the read, the classification, the move aside, and the answer. A save that
         // interleaves with a seeding read could otherwise write between the read and its repair, and the repair
         // would move the fresh saved state aside instead of the corrupt file.
-        lock.withLock {
+        let answer: StoreLookup<RecentlyDeletedIdentities.Persisted> = lock.withLock {
             switch readContents() {
             case .decodable(let contents):
                 seedingAnsweredUnknown = false
@@ -143,6 +151,8 @@ final class RecentlyDeletedListingStore: @unchecked Sendable {
                 return .unknown
             }
         }
+        if case .unknown = answer { diagnostics.increment(Self.readUnknownCounter) }
+        return answer
     }
 
     /// The answer of opening the stored file: a readable state, an opened seal whose plaintext does not decode,
@@ -201,13 +211,16 @@ final class RecentlyDeletedListingStore: @unchecked Sendable {
 
     /// Best effort: a failed write only means that the next offline launch shows an older listing. A seeding read
     /// that answered unknown blocks the write instead: overwriting a file that the store cannot open would trade
-    /// an unknown for a loss of the stored state.
+    /// an unknown for a loss of the stored state. Each blocked save counts in `writeBlockedCounter`.
     func save(_ persisted: RecentlyDeletedIdentities.Persisted) {
         // The block check and the write share the critical section with the seeding read and its repair: a
         // save that checked the block outside the lock could write between a seeding read and its move aside,
         // and the repair would move the fresh saved state away as if it were the corrupt file.
         lock.withLock {
-            guard !seedingAnsweredUnknown else { return }
+            guard !seedingAnsweredUnknown else {
+                diagnostics.increment(Self.writeBlockedCounter)
+                return
+            }
             let contents = Contents(
                 listing: persisted.listing?.map(Record.init),
                 trashedHere: persisted.trashedHere.map {
@@ -223,7 +236,7 @@ final class RecentlyDeletedListingStore: @unchecked Sendable {
             do {
                 try sealed.write(to: url, options: .atomic)
             } catch {
-                PhotoDiagnostics.shared.increment("recentlyDeleted.cacheWriteFailed")
+                diagnostics.increment("recentlyDeleted.cacheWriteFailed")
             }
         }
     }
@@ -287,6 +300,10 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
     /// True until a listing applies: once per session, again after a failed or overtaken listing, and while a
     /// photo trashed here still waits for a listing that shows it.
     private(set) var needsListing = true
+    /// True while this session does not know what the trash holds: the session started from a stored state that
+    /// the seeding read could not open, and no listing has applied since. The registered identities can then lack
+    /// photos in the trash, so the thumbnail cache must not sweep by them. The first applied listing ends it.
+    private(set) var trashIsUnknown = false
 
     /// What survives a relaunch: the last listing and the photos trashed here that no second listing settled.
     struct Persisted: Sendable, Equatable {
@@ -306,7 +323,18 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
         self.init(persisted: Persisted(listing: listing))
     }
 
-    init(persisted: Persisted) {
+    /// The state that a session starts from: the stored state when the seeding read found one, an empty state when
+    /// it proved that none is stored, and an empty state whose trash is unknown when the read proved nothing.
+    init(seededFrom lookup: StoreLookup<Persisted>) {
+        switch lookup {
+        case .found(let persisted): self.init(persisted: persisted)
+        case .absent: self.init(persisted: Persisted())
+        case .unknown: self.init(persisted: Persisted(), trashIsUnknown: true)
+        }
+    }
+
+    init(persisted: Persisted, trashIsUnknown: Bool = false) {
+        self.trashIsUnknown = trashIsUnknown
         receivedListing = persisted.listing
         for entry in persisted.trashedHere where !trashedHere.contains(entry.uid) {
             trashedHere.append(entry.uid)
@@ -362,6 +390,7 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
         guard ticket.start > appliedListingStart else { return .superseded }
         appliedListingStart = ticket.start
         receivedListing = listing
+        trashIsUnknown = false
         let listed = Set(listing.map(\.uid))
         var kept = Set<PhotoUID>()
         for uid in trashedHere where !listed.contains(uid) {

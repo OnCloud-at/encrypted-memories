@@ -121,8 +121,8 @@ public final class ProtonClientFacade {
         // attaches photos through the album write service, and the photos of an owned album are listed over HTTP.
         // Recently Deleted lists photos that left every inventory. The coordinator authorizes their
         // thumbnails from that listing; a weak reference keeps the bridge from retaining the coordinator.
-        bridge.setIdentitiesOutsideInventoryObserver { [weak librarySources] uids, sequence in
-            await librarySources?.setIdentitiesOutsideInventory(uids, sequence: sequence)
+        bridge.setIdentitiesOutsideInventoryObserver { [weak librarySources] uids, sequence, isComplete in
+            await librarySources?.setIdentitiesOutsideInventory(uids, sequence: sequence, isComplete: isComplete)
         }
         let albumWrite = bridge.makeAlbumWriteService()
         let albumCatalog = bridge.makeAlbumCatalogBackend()

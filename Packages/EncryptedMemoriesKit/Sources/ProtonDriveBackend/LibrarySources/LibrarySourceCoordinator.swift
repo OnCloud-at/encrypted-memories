@@ -62,6 +62,8 @@ public actor LibrarySourceCoordinator: PriorityThumbnailBatchLoader, Provisional
     /// Sequence of the last applied Recently Deleted report.
     private var identitiesOutsideInventorySequence: UInt64 = 0
     private var listedIdentitiesOutsideInventory: [PhotoUID] = []
+    /// False while the last applied report could lack photos in the trash; see `setIdentitiesOutsideInventory`.
+    private var listedIdentitiesOutsideInventoryAreComplete = true
     private var provisionalThumbnailIdentities: [UUID: [PhotoUID]] = [:]
 
     init(
@@ -194,10 +196,14 @@ public actor LibrarySourceCoordinator: PriorityThumbnailBatchLoader, Provisional
     /// stayed black. The list authorizes thumbnail reads and keeps their bytes; the thumbnail crawl fetches
     /// them after every library photo. A later list without a photo releases its bytes again. Reports arrive with
     /// an increasing sequence; one older than the last applied report is ignored, because actor hops may reorder them.
-    public func setIdentitiesOutsideInventory(_ uids: [PhotoUID], sequence: UInt64) async {
+    /// An incomplete report (`isComplete` false: the stored trash listing could not be read and no listing applied
+    /// yet) can lack trashed photos, so the thumbnail retention scope stays non-authoritative and no thumbnail
+    /// cache sweep runs until a complete report arrives.
+    public func setIdentitiesOutsideInventory(_ uids: [PhotoUID], sequence: UInt64, isComplete: Bool) async {
         guard !closed, sequence > identitiesOutsideInventorySequence else { return }
         identitiesOutsideInventorySequence = sequence
         listedIdentitiesOutsideInventory = uids
+        listedIdentitiesOutsideInventoryAreComplete = isComplete
         await publishIdentitiesOutsideInventory()
     }
 
@@ -225,7 +231,11 @@ public actor LibrarySourceCoordinator: PriorityThumbnailBatchLoader, Provisional
         for lease in provisionalThumbnailIdentities.keys.sorted(by: { $0.uuidString < $1.uuidString }) {
             uids.append(contentsOf: provisionalThumbnailIdentities[lease] ?? [])
         }
-        if let change = graph.setIdentitiesOutsideInventory(uids) { await publish(change) }
+        if let change = graph.setIdentitiesOutsideInventory(
+            uids, isComplete: listedIdentitiesOutsideInventoryAreComplete)
+        {
+            await publish(change)
+        }
     }
 
     /// Applies an already-confirmed remote access loss without waiting for another catalog sweep.

@@ -398,6 +398,61 @@ struct MediaByteCacheTests {
         #expect(FileManager.default.fileExists(atPath: cache.diskURL(for: unknown).path))
     }
 
+    /// A Recently Deleted report that can lack trashed photos (the stored listing could not be read, #1617) holds
+    /// the thumbnail sweep: the first sweep after it waits, and the complete report that follows keeps the listed
+    /// trash. A complete report keeps the earlier behavior: the first sweep removes every thumbnail it does not name.
+    @Test func anIncompleteTrashReportHoldsTheFirstSweepUntilACompleteReport() async {
+        let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: uniqueRoot())
+        cache.configure(accountUID: "acct-A", key: byteCacheTestKey)
+        let library = uid("library-photo")
+        let trashed = uid("trashed-photo")
+        let orphan = uid("orphan-photo")
+        for photo in [library, trashed, orphan] { cache.storeToDisk(png(), for: photo) }
+        let source = sourceGraph(retaining: [library], authoritative: true)
+        let session = cache.captureSessionLease()
+        #expect(cache.bindDerivedDataEpoch(source.graph.runtimeEpoch, sessionLease: session))
+
+        let held = source.graph.setIdentitiesOutsideInventory([], isComplete: false)
+        #expect(held?.thumbnailRetentionScope.isAuthoritative == false)
+        #expect(cache.reconcile(with: source.graph.snapshot().thumbnailRetentionScope) == .deferred)
+        // An unnamed file stays on disk but is not readable through the scope, so the check reads the disk.
+        #expect(
+            FileManager.default.fileExists(atPath: cache.diskURL(for: trashed).path),
+            "an incomplete trash report sweeps no trashed thumbnail")
+        #expect(
+            FileManager.default.fileExists(atPath: cache.diskURL(for: orphan).path),
+            "the held sweep removes nothing at all")
+
+        _ = source.graph.setIdentitiesOutsideInventory([trashed], isComplete: true)
+        #expect(
+            cache.reconcile(with: source.graph.snapshot().thumbnailRetentionScope)
+                == .reconciled(removedEntries: 1))
+        #expect(cache.diskData(for: library) == png())
+        #expect(cache.diskData(for: trashed) == png(), "the complete report keeps the listed trash")
+        #expect(cache.diskData(for: orphan) == nil, "the first complete sweep removes what no scope names")
+        #expect(!FileManager.default.fileExists(atPath: cache.diskURL(for: orphan).path))
+    }
+
+    @Test func aCompleteEmptyTrashReportLetsTheFirstSweepRemoveUnlistedThumbnails() async {
+        let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: uniqueRoot())
+        cache.configure(accountUID: "acct-A", key: byteCacheTestKey)
+        let library = uid("library-photo-absent")
+        let trashed = uid("trashed-photo-absent")
+        for photo in [library, trashed] { cache.storeToDisk(png(), for: photo) }
+        let source = sourceGraph(retaining: [library], authoritative: true)
+        let session = cache.captureSessionLease()
+        #expect(cache.bindDerivedDataEpoch(source.graph.runtimeEpoch, sessionLease: session))
+
+        _ = source.graph.setIdentitiesOutsideInventory([], isComplete: true)
+        #expect(
+            cache.reconcile(with: source.graph.snapshot().thumbnailRetentionScope)
+                == .reconciled(removedEntries: 1))
+        #expect(cache.diskData(for: library) == png())
+        #expect(
+            !FileManager.default.fileExists(atPath: cache.diskURL(for: trashed).path),
+            "a complete report keeps the earlier first sweep")
+    }
+
     @Test func authoritativeScopePurgesOrphansAndRejectsCapturedWriter() async throws {
         let root = uniqueRoot()
         let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: root)
