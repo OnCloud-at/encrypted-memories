@@ -610,8 +610,9 @@ final class EditScenarioHarness {
         try open()
     }
 
-    /// A full production catalog scan must classify the old rows before it offers work to the engine.
-    /// Like `PhotoLibraryBackupController.runScanPass`, the one-time reconciliation runs before the scan.
+    /// A full production catalog scan must classify the old rows before it offers work to the engine. The missing
+    /// source reconciliation and the late-render pass run before the scan, as in
+    /// `PhotoLibraryBackupController.runScanPass`; the one-time reopen passes of that scan pass are left out here.
     func fullRescan() async throws -> PhotoLibraryCatalogProgress {
         let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: library, now: { [clock] in clock.now })
         try await sync.reconcileMissingSources(engine: engine)

@@ -54,7 +54,7 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
     ) async throws -> BackupResolvedResource? {
         try await resolve(
             entry, onPreparationProgress: onPreparationProgress, readAdmission: readAdmission,
-            omittingMissingPairedVideo: false, omittingMissingEditRecipe: false)
+            omittingMissingPairedVideo: false, omittingMissingEditRecipe: .never)
     }
 
     public func resolve(
@@ -62,7 +62,7 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         onPreparationProgress: @escaping BackupResourcePreparationHandler,
         readAdmission: @escaping BackupResourceReadAdmission,
         omittingMissingPairedVideo: Bool,
-        omittingMissingEditRecipe: Bool = false
+        omittingMissingEditRecipe: BackupEditRecipeOmission = .never
     ) async throws -> BackupResolvedResource? {
         try readAdmission(.sourceRead)
         #if ENCRYPTED_MEMORIES_UPGRADE_TEST
@@ -192,23 +192,28 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
                 ordinal = item.ordinal
             }
             let identity: IdentityResult
+            let localRead = LocalReadReport()
             do {
                 guard let resource = PhotoKitAssetMapper.resource(for: role, ordinal: ordinal, of: owner) else {
                     throw UploadError.sourceReportedMissing(item.uploadFilename)
                 }
                 identity = try await readIdentity(
-                    resource, filename: item.uploadFilename, tracking: exportedURLs, readAdmission: readAdmission
+                    resource, filename: item.uploadFilename, tracking: exportedURLs, readAdmission: readAdmission,
+                    localRead: localRead
                 ) { fraction in
                     identityProgress(secondaryIndex + 1, fraction)
                 }
             } catch let error
                 where Self.omitsSecondary(
                     item, failingWith: error, omittingMissingPairedVideo: omittingMissingPairedVideo,
-                    omittingMissingEditRecipe: omittingMissingEditRecipe)
+                    omittingMissingEditRecipe: omittingMissingEditRecipe,
+                    missingOnDevice: localRead.reportedMissing)
             {
                 if item.role == .adjustmentData {
                     // No names or identifiers. The person sees no difference, so the record stays internal (#1607).
-                    Self.logger.notice("[Backup] Edit recipe left out: Photos reports it missing after its checks")
+                    Self.logger.notice(
+                        "[Backup] Edit recipe left out: Photos reports it missing onDevice=\(localRead.reportedMissing, privacy: .public)"
+                    )
                     omitsMissingEditRecipe = true
                 } else {
                     // No names or identifiers, for checking on a device that only this video is left out.
@@ -328,17 +333,36 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
     }
 
     /// True when the compound leaves out `item` after its read failed with `error`: the Live Photo video and the
-    /// edit recipe of an edit, each only when Photos reports it missing, and each only on the last check that the
-    /// runner allows a missing file. A file that waits for iCloud, a denied read, any other error, and every other
+    /// edit recipe of an edit, each only when Photos reports it missing. The video only on the last check that the
+    /// runner allows a missing file. The recipe is a file too, and Photos lists it for some edits without that file:
+    /// on the last check, or earlier when the read on the device (`missingOnDevice`) already reported it missing
+    /// (#1615). A recipe that only the read from iCloud reports missing keeps its checks, because a download that
+    /// stops part-way reports the same. A file that waits for iCloud, a denied read, any other error, and every other
     /// resource keep their failure.
     static func omitsSecondary(
         _ item: PhotoBackupExportPlan.Item, failingWith error: any Error, omittingMissingPairedVideo: Bool,
-        omittingMissingEditRecipe: Bool = false
+        omittingMissingEditRecipe: BackupEditRecipeOmission = .never, missingOnDevice: Bool = false
     ) -> Bool {
         guard case .sourceReportedMissing? = error as? UploadError else { return false }
         if omittingMissingPairedVideo, item.sourceResource == .livePairedVideo { return true }
-        if omittingMissingEditRecipe, item.role == .adjustmentData { return true }
-        return false
+        guard item.role == .adjustmentData else { return false }
+        switch omittingMissingEditRecipe {
+        case .never: return false
+        case .whenMissingOnDevice: return missingOnDevice
+        case .whenReportedMissing: return true
+        }
+    }
+
+    /// What the read on the device reported for one resource before the read from iCloud (#1615).
+    final class LocalReadReport: @unchecked Sendable {
+        /// Photos reported the resource missing (PHPhotosError 3303) without network access.
+        var reportedMissing = false
+    }
+
+    /// True for PhotoKit's missing resource (PHPhotosError 3303), the answer for a listed file that Photos lacks.
+    static func reportsMissingResource(_ error: any Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == PHPhotosErrorDomain && nsError.code == PHPhotosError.Code.missingResource.rawValue
     }
 
     private static func isUniqueCloudIdentifier(_ identifier: String?, localIdentifier: String) -> Bool {
@@ -545,6 +569,7 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         filename: String,
         tracking exported: ExportedURLBox,
         readAdmission: @escaping BackupResourceReadAdmission,
+        localRead: LocalReadReport? = nil,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws -> IdentityResult {
         let progressGate = FractionProgressGate(onProgress)
@@ -567,7 +592,9 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         } catch {
             // Not on this device (PhotoKit reports that network access is required). Any other local failure also
             // gets one networked pass, which reports the definitive error. The runner's admission learns that the local
-            // read failed, so a background pass can back up photos on the device first.
+            // read failed, so a background pass can back up photos on the device first. The caller keeps whether this
+            // read already reported the resource missing.
+            localRead?.reportedMissing = Self.reportsMissingResource(error)
         }
 
         let knownSize = Self.knownSize(of: resource)
