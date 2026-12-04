@@ -65,6 +65,46 @@ public final class PhotoLibraryCatalogManifestStore: PhotoLibraryCatalogStore, @
         return answer.unknown.isEmpty ? answer.present : nil
     }
 
+    /// Present photos whose stored resources hold `role` with one of `filenames` as its original filename. One read
+    /// of the whole table. Resources that are not valid JSON, and elements that are not objects, name nothing: a
+    /// path read on a string element fails the whole statement, so only objects are read. Nil when the read could not
+    /// run; nil means unknown, not none (#1004).
+    public func presentIdentifiers(
+        namingAnyOf filenames: Set<String>, inResourceRole role: String
+    ) -> Set<String>? {
+        guard !filenames.isEmpty else { return [] }
+        return connection.withLock {
+            guard let wanted = try? String(decoding: encoder.encode(filenames.sorted()), as: UTF8.self) else {
+                return nil
+            }
+            var stmt: OpaquePointer?
+            guard
+                requireOperational(
+                    sqlite3_prepare_v2(
+                        db,
+                        """
+                        SELECT DISTINCT c.local_id FROM photo_catalog AS c,
+                          json_each(CASE WHEN json_valid(c.resources_json) THEN c.resources_json ELSE '[]' END) AS r
+                        WHERE c.is_removed=0 AND json_extract(CASE WHEN r.type='object' THEN r.value END, '$.role')=?
+                          AND json_extract(CASE WHEN r.type='object' THEN r.value END, '$.originalFilename')
+                            IN (SELECT value FROM json_each(?));
+                        """,
+                        -1, &stmt, nil
+                    ) == SQLITE_OK)
+            else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            guard requireBound([bindText(stmt, 1, role), bindText(stmt, 2, wanted)]) else { return nil }
+            var identifiers: Set<String> = []
+            while true {
+                let step = sqlite3_step(stmt)
+                if step == SQLITE_DONE { return identifiers }
+                guard requireOperational(step == SQLITE_ROW) else { return nil }
+                // A key that is not exact text cannot be read back as one photo; it names no member.
+                if let identifier = exactKeyText(stmt, 0) { identifiers.insert(identifier) }
+            }
+        }
+    }
+
     /// Present entries plus the identifiers whose own row could not be read. Each identifier is its own read: an
     /// unreadable row leaves the other answers known, and an identifier in neither set is absent or removed (#1004).
     public func presence(for localIdentifiers: [String]) -> PhotoLibraryCatalogPresence {

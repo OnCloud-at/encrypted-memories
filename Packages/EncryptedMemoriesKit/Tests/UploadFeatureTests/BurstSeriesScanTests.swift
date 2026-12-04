@@ -1,5 +1,7 @@
 import Foundation
 import Photos
+import PhotosCore
+import SQLite3
 import XCTest
 
 @testable import PhotoLibraryBackupAdapter
@@ -106,6 +108,16 @@ final class BurstSeriesScanTests: XCTestCase {
     private func fullScan(_ enumerator: FakeBurstLibraryEnumerator) async throws {
         let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
         _ = try await sync.run(engine: enqueuer, identifiers: nil)
+    }
+
+    /// The first pass of a fresh store with the current fetch: it records the re-scan marker and
+    /// completes the first full scan, so a later targeted pass runs no full scan that would re-read
+    /// every main on its own.
+    private func firstPass(_ enumerator: FakeBurstLibraryEnumerator) async throws {
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(engine: enqueuer, changes: emptyChanges(), commitChanges: {})
+        XCTAssertTrue(catalog.hasCompletedFullScan())
+        XCTAssertTrue(catalog.hasBurstSeriesRescanMarker())
     }
 
     /// A scan that completed before the fetch included all burst assets: the catalog is complete
@@ -218,41 +230,367 @@ final class BurstSeriesScanTests: XCTestCase {
     // MARK: (d) The change monitor sees a new member of an omitted series
 
     func testNewMemberOfAnOmittedSeriesIsSeenPlannedAndCarriedByItsMain() async throws {
-        // The monitor's observed fetch is `PhotoKitAssetMapper.fetchAssets()` by default, so it can
-        // report a new series member only when the scan fetch options include all burst assets.
-        XCTAssertTrue(
-            PhotoKitAssetMapper.scanFetchOptions().includeAllBurstAssets,
-            "the observed fetch of the change monitor must contain the series members")
-
         let enumerator = FakeBurstLibraryEnumerator(photos: library())
-        try await fullScan(enumerator)
+        try await firstPass(enumerator)
         XCTAssertEqual(try queue.count(), 3)
         let mainRowBefore = try XCTUnwrap(queueRows(for: ["omit-1"]).first)
 
-        // A fifth photo joins the omitted series. The change monitor reports it (and the series
-        // main, whose member list changed) as changed identifiers.
-        enumerator.add(
-            LibPhoto(
-                localIdentifier: "omit-5", burstIdentifier: "B-OMIT", isUserPick: false,
-                representsBurst: false, filename: "IMG_0005.jpg",
-                creationDate: base.addingTimeInterval(5)))
+        // A fifth photo joins the omitted series. Photos reports only the new photo, not the main
+        // whose member list it changes (#1624).
+        enumerator.add(newOmittedMember())
         let changes = PhotoLibraryChangeMonitor.ChangeSet(
-            changedIdentifiers: ["omit-5", "omit-1"], deletedIdentifiers: [], requiresFullRescan: false)
+            changedIdentifiers: ["omit-5"], deletedIdentifiers: [], requiresFullRescan: false)
         let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
         try await sync.runPass(engine: enqueuer, changes: changes, commitChanges: {})
 
-        // The new member is seen: catalogued and present, not marked removed, with no row of its own.
-        let newMember = try XCTUnwrap(catalog.entry(for: "omit-5"))
-        XCTAssertFalse(newMember.isRemoved, "a member the fetch returns must not be marked removed")
-        XCTAssertEqual(try burstMainReference("omit-5"), "omit-1")
-        XCTAssertTrue(try queueRows(for: ["omit-5"]).isEmpty)
+        try assertNewMemberIsCarriedByItsMain(previousMainRevision: mainRowBefore.revision)
+    }
 
-        // The main re-opens with the new member among its secondaries: 4 members + primary = 5.
+    // MARK: (d2)-(d5) The targeted scan re-reads the main of a changed series photo (#1624)
+
+    /// (d2) A deleted series photo shrinks its main's member list, although only the deleted photo is
+    /// reported: its stored row names the main.
+    func testDeletedMemberShrinksItsMainWhenOnlyTheMemberIsReported() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        let mainRowBefore = try XCTUnwrap(queueRows(for: ["omit-1"]).first)
+        enqueuer.reset()
+
+        enumerator.remove("omit-4")
+        let changes = PhotoLibraryChangeMonitor.ChangeSet(
+            changedIdentifiers: [], deletedIdentifiers: ["omit-4"], requiresFullRescan: false)
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(engine: enqueuer, changes: changes, commitChanges: {})
+
+        XCTAssertEqual(try catalog.entry(for: "omit-4")?.isRemoved, true)
         let mainCandidates = enqueuer.candidates.filter { $0.snapshot.source.identifier == "omit-1" }
-        XCTAssertEqual(mainCandidates.count, 2, "the main is re-enqueued exactly once more")
-        XCTAssertEqual(mainCandidates.last?.snapshot.resourceCount, 5)
-        XCTAssertNotEqual(mainCandidates.last?.snapshot.revision, mainRowBefore.revision)
-        XCTAssertEqual(try burstMemberCount("omit-1"), 4)
+        XCTAssertEqual(mainCandidates.count, 1, "the main is re-enqueued once with its shorter member list")
+        XCTAssertEqual(mainCandidates.first?.snapshot.resourceCount, 3, "primary + 2 remaining members")
+        XCTAssertNotEqual(mainCandidates.first?.snapshot.revision, mainRowBefore.revision)
+        XCTAssertEqual(try burstMemberCount("omit-1"), 2)
+        XCTAssertEqual(enqueuer.candidates.count, 1, "nothing else is enqueued")
+    }
+
+    /// (d3) A change of a series photo whose series keeps its members re-reads the main, which stays
+    /// unchanged and enqueues nothing. A photo outside a series reads no other photo.
+    func testChangeOfASeriesPhotoInAnUnchangedSeriesEnqueuesNothing() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        let mainRowBefore = try XCTUnwrap(queueRows(for: ["cov-rep"]).first)
+        let mainEntryBefore = try XCTUnwrap(catalog.entry(for: "cov-rep"))
+        let queueBefore = try queue.count()
+        enqueuer.reset()
+        enumerator.resetLookups()
+
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: ["cov-2"], deletedIdentifiers: [], requiresFullRescan: false),
+            commitChanges: {})
+
+        XCTAssertEqual(enumerator.lookups, [["cov-2"], ["cov-rep"]], "the main is read once more")
+        XCTAssertTrue(enqueuer.candidates.isEmpty, "an unchanged series enqueues nothing")
+        XCTAssertEqual(try queue.count(), queueBefore)
+        let mainRowAfter = try XCTUnwrap(queueRows(for: ["cov-rep"]).first)
+        XCTAssertEqual(mainRowAfter.revision, mainRowBefore.revision)
+        XCTAssertEqual(mainRowAfter.state, mainRowBefore.state)
+        let mainEntryAfter = try XCTUnwrap(catalog.entry(for: "cov-rep"))
+        XCTAssertEqual(mainEntryAfter.metadataRevision, mainEntryBefore.metadataRevision)
+        XCTAssertEqual(mainEntryAfter.contentFingerprint, mainEntryBefore.contentFingerprint)
+
+        enumerator.resetLookups()
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: ["plain-1"], deletedIdentifiers: [], requiresFullRescan: false),
+            commitChanges: {})
+        XCTAssertEqual(enumerator.lookups, [["plain-1"]], "a photo outside a series reads no main")
+        XCTAssertTrue(enqueuer.candidates.isEmpty)
+    }
+
+    /// (d4) A main whose backup ended because Photos no longer had its file is not reopened by a
+    /// change of a member that leaves the series as it is.
+    func testMemberChangeDoesNotReopenAMainThatEndedWithAMissingSource() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        let mainRow = try XCTUnwrap(queueRows(for: ["cov-rep"]).first)
+        XCTAssertTrue(
+            queue.updateState(
+                source: mainRow.source, revision: mainRow.revision, state: .sourceMissing, attempts: 1,
+                lastError: nil, updatedAt: base))
+        enqueuer.reset()
+
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: ["cov-1"], deletedIdentifiers: [], requiresFullRescan: false),
+            commitChanges: {})
+
+        XCTAssertEqual(try queueRows(for: ["cov-rep"]).first?.state, .sourceMissing)
+        XCTAssertTrue(enqueuer.candidates.isEmpty)
+    }
+
+    /// (d5) A main that the library no longer returns when it is read once more is not marked
+    /// removed by that read: only its own change or a full scan removes it.
+    func testMainMissingFromTheExtraReadIsNotMarkedRemoved() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        let mainRowBefore = try XCTUnwrap(queueRows(for: ["omit-1"]).first)
+        enqueuer.reset()
+
+        enumerator.add(newOmittedMember())
+        enumerator.hideFromLookup("omit-1")
+        let removals = RemovalLog()
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, chunkSize: 2,
+            onRemoved: { identifiers in removals.record(identifiers) })
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: ["omit-5"], deletedIdentifiers: [], requiresFullRescan: false),
+            commitChanges: {})
+
+        XCTAssertTrue(enumerator.lookups.contains(["omit-1"]), "the extra read asked for the main")
+        XCTAssertEqual(try catalog.entry(for: "omit-1")?.isRemoved, false)
+        XCTAssertTrue(removals.identifiers.isEmpty, "no queue work is cancelled for the main")
+        XCTAssertEqual(try queueRows(for: ["omit-1"]).first?.revision, mainRowBefore.revision)
+        XCTAssertEqual(try burstMainReference("omit-5"), "omit-1")
+        XCTAssertTrue(enqueuer.candidates.isEmpty)
+    }
+
+    /// (d6) End to end through the change monitor: Photos reports the insert of a series photo only,
+    /// and the pass that the monitor's change set drives re-plans the series main.
+    func testChangeMonitorInsertOfAMemberOnlyReplansTheMain() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        let mainRowBefore = try XCTUnwrap(queueRows(for: ["omit-1"]).first)
+
+        // The monitor observes the scan fetch, which contains every series photo, so Photos lists the
+        // new member among the inserted objects of that fetch.
+        XCTAssertTrue(PhotoKitAssetMapper.scanFetchOptions().includeAllBurstAssets)
+        let probe = PhotoChangeOperationsProbe()
+        probe.reportedChanges = ["omit-5"]
+        let monitor = PhotoLibraryChangeMonitor(
+            tokenURL: directory.appendingPathComponent("token"), operations: probe.operations)
+        let subscription = monitor.subscribe {}
+        defer { subscription.cancel() }
+        await changeCondition { probe.registeredCount == 1 }
+        enumerator.add(newOmittedMember())
+        probe.emit()
+
+        // The change set as `prepareChanges` builds it when the persistent history adds nothing.
+        let live = monitor.liveChangeSnapshot()
+        XCTAssertEqual(live.changedIdentifiers, ["omit-5"])
+        let changes = PhotoLibraryChangeMonitor.ChangeSet(
+            changedIdentifiers: Array(live.changedIdentifiers), deletedIdentifiers: Array(live.deletedIdentifiers),
+            requiresFullRescan: live.requiresFullRescan)
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(engine: enqueuer, changes: changes, commitChanges: {})
+
+        try assertNewMemberIsCarriedByItsMain(previousMainRevision: mainRowBefore.revision)
+    }
+
+    /// (d7) A deleted main: Photos reports only the main. Its surviving photos name it in their stored
+    /// rows, so they are read once more. This series has no pick and no representative, so the planner
+    /// makes the earliest of them the main.
+    func testDeletedMainReplansTheSeriesFromItsSurvivingPhotos() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        enqueuer.reset()
+        enumerator.resetLookups()
+
+        enumerator.remove("omit-1")
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: [], deletedIdentifiers: ["omit-1"], requiresFullRescan: false),
+            commitChanges: {})
+
+        XCTAssertEqual(enumerator.lookups, [["omit-1"], ["omit-2", "omit-3", "omit-4"]])
+        XCTAssertEqual(try catalog.entry(for: "omit-1")?.isRemoved, true)
+        let newMain = enqueuer.candidates.filter { $0.snapshot.source.identifier == "omit-2" }
+        XCTAssertEqual(newMain.count, 1, "the earliest surviving photo is queued as the new main")
+        XCTAssertEqual(newMain.first?.snapshot.resourceCount, 3, "primary + 2 remaining members")
+        XCTAssertEqual(try burstMemberCount("omit-2"), 2)
+        XCTAssertEqual(try burstMainReference("omit-3"), "omit-2")
+        XCTAssertEqual(try burstMainReference("omit-4"), "omit-2")
+        XCTAssertEqual(enqueuer.candidates.count, 1, "the members get no queue row of their own")
+    }
+
+    /// (d8) A new pick makes a member the main. Photos reports only the picked photo, which is queued as the
+    /// new main; its former main and the other photos are read once more and name the new main.
+    func testNewPickMakesTheFormerMainAndItsPhotosMembersOfTheNewMain() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        XCTAssertEqual(try burstMemberCount("cov-rep"), 3)
+        enqueuer.reset()
+
+        enumerator.pick("cov-2")
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: ["cov-2"], deletedIdentifiers: [], requiresFullRescan: false),
+            commitChanges: {})
+
+        let newMain = enqueuer.candidates.filter { $0.snapshot.source.identifier == "cov-2" }
+        XCTAssertEqual(newMain.count, 1)
+        XCTAssertEqual(newMain.first?.snapshot.resourceCount, 4, "primary + 3 members")
+        XCTAssertEqual(try burstMemberCount("cov-rep"), 0, "the former main loses its member list")
+        for photo in ["cov-rep", "cov-1", "cov-3"] {
+            XCTAssertEqual(try burstMainReference(photo), "cov-2")
+        }
+        XCTAssertEqual(enqueuer.candidates.count, 1, "the former main is not queued again")
+    }
+
+    /// (d8b) A removed pick makes the picked main a member again. Photos reports only that photo; the
+    /// representative becomes the main, and the other photos, which named the former main, name it.
+    func testRemovedPickMakesTheFormerMainAndItsPhotosMembersOfTheNewMain() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        enumerator.pick("cov-2")
+        try await firstPass(enumerator)
+        XCTAssertEqual(try burstMemberCount("cov-2"), 3)
+        XCTAssertEqual(try burstMainReference("cov-1"), "cov-2")
+        enqueuer.reset()
+
+        enumerator.pick("cov-2", false)
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: ["cov-2"], deletedIdentifiers: [], requiresFullRescan: false),
+            commitChanges: {})
+
+        let newMain = enqueuer.candidates.filter { $0.snapshot.source.identifier == "cov-rep" }
+        XCTAssertEqual(newMain.count, 1, "the representative is queued as the main")
+        XCTAssertEqual(newMain.first?.snapshot.resourceCount, 4, "primary + 3 members")
+        XCTAssertEqual(try burstMemberCount("cov-2"), 0, "the former main loses its member list")
+        for photo in ["cov-1", "cov-2", "cov-3"] {
+            XCTAssertEqual(try burstMainReference(photo), "cov-rep")
+        }
+        XCTAssertEqual(enqueuer.candidates.count, 1)
+    }
+
+    /// (d7b) The new main of a series whose main was deleted follows the planner: the person's pick
+    /// first, then the representative, then the earliest photo. Here the pick is neither of the others.
+    func testDeletedMainHandsTheSeriesToTheRemainingPick() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        enumerator.pick("cov-1")
+        enumerator.pick("cov-3")
+        try await firstPass(enumerator)
+        XCTAssertEqual(try burstMemberCount("cov-1"), 3, "the earlier pick is the main")
+        enqueuer.reset()
+
+        enumerator.remove("cov-1")
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: [], deletedIdentifiers: ["cov-1"], requiresFullRescan: false),
+            commitChanges: {})
+
+        XCTAssertEqual(
+            enqueuer.candidates.map(\.snapshot.source.identifier), ["cov-3"],
+            "the remaining pick wins over the representative and the earliest photo")
+        XCTAssertEqual(try burstMemberCount("cov-3"), 2)
+        for photo in ["cov-rep", "cov-2"] {
+            XCTAssertEqual(try burstMainReference(photo), "cov-3")
+        }
+    }
+
+    /// (d9) A deleted photo whose stored row cannot be decoded names no main: the pass still removes it, and
+    /// its series keeps the stored plan until a full scan.
+    func testDeletedPhotoWithAnUndecodableRowIsRemovedWithoutReplanningItsSeries() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        enqueuer.reset()
+        let connection = try storeConnection(catalog as PhotoLibraryCatalogManifestStore)
+        let sql = "UPDATE photo_catalog SET resources_json='!' WHERE local_id='omit-4';"
+        XCTAssertEqual(connection.withLock { sqlite3_exec(connection.database, sql, nil, nil, nil) }, SQLITE_OK)
+
+        enumerator.remove("omit-4")
+        let removals = RemovalLog()
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, chunkSize: 2,
+            onRemoved: { identifiers in removals.record(identifiers) })
+        try await sync.runPass(
+            engine: enqueuer,
+            changes: .init(changedIdentifiers: [], deletedIdentifiers: ["omit-4"], requiresFullRescan: false),
+            commitChanges: {})
+
+        XCTAssertEqual(removals.identifiers, ["omit-4"])
+        let presence = catalog.presence(for: ["omit-4"])
+        XCTAssertTrue(presence.present.isEmpty && presence.unknown.isEmpty, "the row is marked removed")
+        XCTAssertTrue(enqueuer.candidates.isEmpty, "the main stays as stored")
+        XCTAssertEqual(try burstMemberCount("omit-1"), 3)
+    }
+
+    /// (d10) A stored row that cannot be read stops the pass before anything is marked removed, so the
+    /// next pass reads the same change again.
+    func testFailedStoredRowReadStopsThePassBeforeTheRemoval() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        enumerator.remove("omit-4")
+        let removals = RemovalLog()
+        let sync = PhotoLibraryCatalogSync(
+            store: TriggerCatalog(inner: catalog, failingEntryReads: ["omit-4"]), enumerator: enumerator,
+            chunkSize: 2, onRemoved: { identifiers in removals.record(identifiers) })
+        do {
+            try await sync.runPass(
+                engine: enqueuer,
+                changes: .init(changedIdentifiers: [], deletedIdentifiers: ["omit-4"], requiresFullRescan: false),
+                commitChanges: { XCTFail("the change must stay owed") })
+            XCTFail("a failed read must stop the pass")
+        } catch let error as PhotoLibraryCatalogSyncError {
+            XCTAssertEqual(error, .localStateUnavailable)
+        }
+        XCTAssertEqual(try catalog.entry(for: "omit-4")?.isRemoved, false)
+        XCTAssertTrue(removals.identifiers.isEmpty)
+    }
+
+    /// (d11) An unknown answer for the surviving photos of a deleted main stops the pass before its token
+    /// moves; the next pass with the same change re-plans the series.
+    func testUnknownSurvivingPhotosStopThePassAndTheNextPassReplans() async throws {
+        let enumerator = FakeBurstLibraryEnumerator(photos: library())
+        try await firstPass(enumerator)
+        enqueuer.reset()
+        enumerator.remove("omit-1")
+        let changes = PhotoLibraryChangeMonitor.ChangeSet(
+            changedIdentifiers: [], deletedIdentifiers: ["omit-1"], requiresFullRescan: false)
+        let failing = PhotoLibraryCatalogSync(
+            store: TriggerCatalog(inner: catalog, failsNamingQuery: true), enumerator: enumerator, chunkSize: 2)
+        do {
+            try await failing.runPass(
+                engine: enqueuer, changes: changes, commitChanges: { XCTFail("the change must stay owed") })
+            XCTFail("an unknown answer must stop the pass")
+        } catch let error as PhotoLibraryCatalogSyncError {
+            XCTAssertEqual(error, .localStateUnavailable)
+        }
+        XCTAssertTrue(enqueuer.candidates.isEmpty)
+
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        try await sync.runPass(engine: enqueuer, changes: changes, commitChanges: {})
+        XCTAssertEqual(enqueuer.candidates.map(\.snapshot.source.identifier), ["omit-2"])
+    }
+
+    private func newOmittedMember() -> LibPhoto {
+        LibPhoto(
+            localIdentifier: "omit-5", burstIdentifier: "B-OMIT", isUserPick: false,
+            representsBurst: false, filename: "IMG_0005.jpg", creationDate: base.addingTimeInterval(5))
+    }
+
+    /// The new member is catalogued with no queue row of its own, and the main re-enqueues once more
+    /// with it among its secondaries: 4 members + primary = 5 resources.
+    private func assertNewMemberIsCarriedByItsMain(
+        previousMainRevision: UploadBackupRevision, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let newMember = try XCTUnwrap(catalog.entry(for: "omit-5"), file: file, line: line)
+        XCTAssertFalse(
+            newMember.isRemoved, "a member the fetch returns must not be marked removed", file: file, line: line)
+        XCTAssertEqual(try burstMainReference("omit-5"), "omit-1", file: file, line: line)
+        XCTAssertTrue(try queueRows(for: ["omit-5"]).isEmpty, file: file, line: line)
+        let mainCandidates = enqueuer.candidates.filter { $0.snapshot.source.identifier == "omit-1" }
+        XCTAssertEqual(mainCandidates.count, 2, "the main is re-enqueued exactly once more", file: file, line: line)
+        XCTAssertEqual(mainCandidates.last?.snapshot.resourceCount, 5, file: file, line: line)
+        XCTAssertNotEqual(mainCandidates.last?.snapshot.revision, previousMainRevision, file: file, line: line)
+        XCTAssertEqual(try burstMemberCount("omit-1"), 4, file: file, line: line)
+        XCTAssertEqual(
+            try queueRows(for: ["omit-1"]).count, 2, "the new revision joins the earlier one", file: file, line: line)
     }
 
     // MARK: (e)-(h) The one-time re-scan trigger for a catalog that completed a scan before the fix
@@ -444,6 +782,31 @@ final class BurstSeriesScanTests: XCTestCase {
             lock.withLock { photos.append(photo) }
         }
 
+        func remove(_ localIdentifier: String) {
+            lock.withLock { photos.removeAll { $0.localIdentifier == localIdentifier } }
+        }
+
+        /// The person marks this photo as a favorite of its series, or removes the mark.
+        func pick(_ localIdentifier: String, _ isUserPick: Bool = true) {
+            lock.withLock {
+                for index in photos.indices where photos[index].localIdentifier == localIdentifier {
+                    photos[index].isUserPick = isUserPick
+                }
+            }
+        }
+
+        /// Photos that a by-identifier fetch no longer returns while their series still plans over
+        /// them: a photo deleted between the plan of a series photo and the read of its main.
+        private var hiddenFromLookup: Set<String> = []
+        func hideFromLookup(_ localIdentifier: String) {
+            lock.withLock { _ = hiddenFromLookup.insert(localIdentifier) }
+        }
+
+        /// The identifiers of each by-identifier fetch, in call order.
+        var lookups: [[String]] { lock.withLock { _lookups } }
+        private var _lookups: [[String]] = []
+        func resetLookups() { lock.withLock { _lookups.removeAll() } }
+
         /// Assets whose metadata `infoChunks` read; the identifier snapshot is not counted.
         var readCount: Int { lock.withLock { _readCount } }
         private var _readCount = 0
@@ -466,7 +829,8 @@ final class BurstSeriesScanTests: XCTestCase {
         private func selected(identifiers: [String]?) -> [LibPhoto] {
             lock.withLock {
                 if let identifiers {
-                    let wanted = Set(identifiers)
+                    _lookups.append(identifiers)
+                    let wanted = Set(identifiers).subtracting(hiddenFromLookup)
                     return photos.filter { wanted.contains($0.localIdentifier) && fetchReturns($0) }
                 }
                 return photos.filter { fetchReturns($0) }
@@ -543,6 +907,14 @@ final class BurstSeriesScanTests: XCTestCase {
         }
     }
 
+    /// Records the identifiers that the scan forwards for queue cancellation.
+    private final class RemovalLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String] = []
+        var identifiers: [String] { lock.withLock { values } }
+        func record(_ identifiers: [String]) { lock.withLock { values.append(contentsOf: identifiers) } }
+    }
+
     /// Forwards to the real engine and records every candidate the scan enqueues.
     private final class RecordingEnqueuer: UploadBackupCandidateEnqueueing, @unchecked Sendable {
         private let engine: UploadBackupSyncEngine
@@ -593,9 +965,18 @@ final class BurstSeriesScanTests: XCTestCase {
         private let inner: PhotoLibraryCatalogManifestStore
         private let lock = NSLock()
         private var _failOwedOnce: Bool
-        init(inner: PhotoLibraryCatalogManifestStore, failOwedOnce: Bool = false) {
+        /// Rows whose strict read fails as if the database could not answer.
+        private let failingEntryReads: Set<String>
+        /// The surviving-photo query answers unknown.
+        private let failsNamingQuery: Bool
+        init(
+            inner: PhotoLibraryCatalogManifestStore, failOwedOnce: Bool = false, failingEntryReads: Set<String> = [],
+            failsNamingQuery: Bool = false
+        ) {
             self.inner = inner
             self._failOwedOnce = failOwedOnce
+            self.failingEntryReads = failingEntryReads
+            self.failsNamingQuery = failsNamingQuery
         }
 
         /// Fails the first call to an owed-scan write, whichever comes first.
@@ -611,7 +992,11 @@ final class BurstSeriesScanTests: XCTestCase {
 
         func isOperational() -> Bool { inner.isOperational() }
         func entry(for localIdentifier: String) throws -> PhotoLibraryCatalogEntry? {
-            try inner.entry(for: localIdentifier)
+            if failingEntryReads.contains(localIdentifier) { throw SQLiteStoreUnknownReadError() }
+            return try inner.entry(for: localIdentifier)
+        }
+        func presentIdentifiers(namingAnyOf filenames: Set<String>, inResourceRole role: String) -> Set<String>? {
+            failsNamingQuery ? nil : inner.presentIdentifiers(namingAnyOf: filenames, inResourceRole: role)
         }
         func presence(for localIdentifiers: [String]) -> PhotoLibraryCatalogPresence {
             inner.presence(for: localIdentifiers)

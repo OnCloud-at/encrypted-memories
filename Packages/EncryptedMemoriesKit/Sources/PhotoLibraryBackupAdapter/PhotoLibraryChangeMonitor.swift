@@ -309,7 +309,7 @@ public final class PhotoLibraryChangeMonitor: @unchecked Sendable {
             }
         #endif
         let library = PHPhotoLibrary.shared()
-        let live = lock.withLock { liveChanges.snapshot() }
+        let live = liveChangeSnapshot()
         let currentToken = library.currentChangeToken
 
         guard let previous = loadToken() else {
@@ -368,6 +368,11 @@ public final class PhotoLibraryChangeMonitor: @unchecked Sendable {
                 liveGeneration: live.generation
             )
         }
+    }
+
+    /// The observed changes of this session that no commit covers yet; `prepareChanges` adds the persistent history.
+    func liveChangeSnapshot() -> PhotoLibraryLiveChangeBuffer.Snapshot {
+        lock.withLock { liveChanges.snapshot() }
     }
 
     /// Advances the persistent token after the caller has durably handled the prepared changes. When the token cannot

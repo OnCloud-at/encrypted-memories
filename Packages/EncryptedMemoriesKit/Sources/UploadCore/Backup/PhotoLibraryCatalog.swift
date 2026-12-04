@@ -367,6 +367,9 @@ public protocol PhotoLibraryCatalogStore: Sendable {
     /// committed; callers must stop before advancing a scan cursor or change token.
     @discardableResult
     func upsertBatch(_ entries: [PhotoLibraryCatalogEntry]) -> Bool
+    /// Present photos whose stored resources hold `role` with one of `filenames` as its original filename. Nil means
+    /// the read could not run, not that no photo matches (#1004).
+    func presentIdentifiers(namingAnyOf filenames: Set<String>, inResourceRole role: String) -> Set<String>?
     /// Marks the given present identifiers removed (targeted-scan deletions).
     @discardableResult
     func markRemoved(_ identifiers: [String], removedAt: Date) -> PhotoLibraryCatalogMutationResult
@@ -467,6 +470,10 @@ public extension PhotoLibraryCatalogStore {
     func recordUnavailableSource(_ source: UploadSourceIdentity, at date: Date) -> Bool {
         markRemoved([source.identifier], removedAt: date).succeeded
     }
+
+    /// A store without this query cannot answer it, so the answer is unknown and the pass stops (#1004). The manifest
+    /// store answers it.
+    func presentIdentifiers(namingAnyOf filenames: Set<String>, inResourceRole role: String) -> Set<String>? { nil }
 
     /// Stores that predate the burst-series re-scan trigger answer true: they never owe the extra scan.
     /// The manifest store overrides all four with its marker. The writers fail closed by default: a

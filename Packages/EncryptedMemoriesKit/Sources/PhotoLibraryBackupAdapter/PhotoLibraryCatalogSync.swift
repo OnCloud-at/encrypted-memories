@@ -236,9 +236,26 @@ public struct PhotoLibraryCatalogSync: Sendable {
             progress.executionTotalUnitCount = Int64(identifiers.count)
             onProgress?(progress)
             var seen: Set<String>? = []
+            // Photos can report only the series photo that was added, deleted or picked, not the other photos of the
+            // series whose plan it changes. Those photos are read once more after this pass (#1624).
+            var seriesFollowUps: Set<String> = []
+            // Mains that a deletion or a new pick replaced. Their other photos still name them in their stored rows.
+            var replacedMains: Set<String> = []
             for try await chunk in enumerator.infoChunks(identifiers: identifiers, startOffset: 0, chunkSize: chunkSize)
             {
                 try Task.checkCancellation()
+                seriesFollowUps.formUnion(chunk.compactMap(PhotoBurstUploadPlanner.mainLocalIdentifier(referencedBy:)))
+                // A photo that became the main of its series names its former main only in its stored row, which
+                // this chunk overwrites. The former main is now a member and must lose its member list.
+                let currentMains = chunk.filter(PhotoBurstUploadPlanner.isMain).map(\.localIdentifier)
+                let formerMains = try storedSeries(of: Set(currentMains)).namedMains
+                seriesFollowUps.formUnion(formerMains)
+                replacedMains.formUnion(formerMains)
+                // A main that lost its pick is now a member. The other photos of its series still name it.
+                let currentMembers = chunk.compactMap { info in
+                    PhotoBurstUploadPlanner.mainLocalIdentifier(referencedBy: info).map { _ in info.localIdentifier }
+                }
+                replacedMains.formUnion(try storedSeries(of: Set(currentMembers)).mains)
                 try await ingest(
                     chunk, observedAt: observedAt, engine: engine, progress: &progress, seen: &seen,
                     recheckMissingSources: true)
@@ -248,6 +265,10 @@ public struct PhotoLibraryCatalogSync: Sendable {
             try Task.checkCancellation()
             let missing = Set(identifiers).subtracting(seen ?? [])
             if !missing.isEmpty {
+                // A deleted series photo names its former main only in its stored row, so it is read before removal.
+                let stored = try storedSeries(of: missing)
+                seriesFollowUps.formUnion(stored.namedMains)
+                replacedMains.formUnion(stored.mains)
                 let result = store.markRemoved(Array(missing), removedAt: observedAt)
                 guard result.succeeded else {
                     throw PhotoLibraryCatalogSyncError.removalsNotSaved
@@ -255,7 +276,11 @@ public struct PhotoLibraryCatalogSync: Sendable {
                 await onRemoved?(Array(missing))
                 progress.removed += result.affectedRows
             }
-            progress.executionCompletedUnitCount = Int64(identifiers.count)
+            // The other photos of a replaced main still name it in their stored rows; one of them can be the new main.
+            seriesFollowUps.formUnion(try survivingPhotos(of: replacedMains))
+            try await ingestSeriesFollowUps(
+                seriesFollowUps.subtracting(identifiers), observedAt: observedAt, engine: engine, progress: &progress)
+            progress.executionCompletedUnitCount = progress.executionTotalUnitCount ?? Int64(identifiers.count)
             onProgress?(progress)
             return progress
         }
@@ -585,6 +610,72 @@ public struct PhotoLibraryCatalogSync: Sendable {
         }
         guard let stored else { return false }
         return !PhotoBackupAssetPlanner.listsRender(PhotoLibraryCatalogMapper.info(for: stored))
+    }
+
+    /// What the stored rows of some photos say about their series.
+    private struct StoredSeries {
+        /// The mains that the rows name.
+        var namedMains: Set<String> = []
+        /// The photos whose row is the main of a series.
+        var mains: Set<String> = []
+    }
+
+    /// Reads the stored rows of these photos. A failed read stops the pass before the removal, so the next pass reads
+    /// the same change again (#1004). A row that cannot be decoded names nothing it can prove; its series keeps the
+    /// stored plan until a full scan (#1624).
+    private func storedSeries(of identifiers: Set<String>) throws -> StoredSeries {
+        var series = StoredSeries()
+        for identifier in identifiers {
+            let stored: PhotoLibraryCatalogEntry?
+            do {
+                stored = try store.entry(for: identifier)
+            } catch is PhotoLibraryCatalogUndecodableRowError {
+                continue
+            } catch {
+                throw PhotoLibraryCatalogSyncError.localStateUnavailable
+            }
+            guard let stored else { continue }
+            let info = PhotoLibraryCatalogMapper.info(for: stored)
+            if let main = PhotoBurstUploadPlanner.mainLocalIdentifier(referencedBy: info) {
+                series.namedMains.insert(main)
+            } else if PhotoBurstUploadPlanner.isMain(info) {
+                series.mains.insert(identifier)
+            }
+        }
+        return series
+    }
+
+    /// The present photos whose stored rows name one of these mains. An unknown answer stops the pass (#1004).
+    private func survivingPhotos(of mains: Set<String>) throws -> Set<String> {
+        guard !mains.isEmpty else { return [] }
+        guard
+            let photos = store.presentIdentifiers(
+                namingAnyOf: mains, inResourceRole: PhotoBackupAssetInfo.Resource.Role.burstMainReference.rawValue)
+        else { throw PhotoLibraryCatalogSyncError.localStateUnavailable }
+        return photos
+    }
+
+    /// Reads the other photos of a changed series once more, so the series' plan follows it (#1624): the main that a
+    /// changed or deleted photo names, the former main of a photo that became the main, and the surviving photos of a
+    /// deleted main. An unchanged series gives unchanged photos and queues nothing. A photo that the library does not
+    /// return is not marked removed here: only its own change or a full scan removes it.
+    private func ingestSeriesFollowUps(
+        _ photos: Set<String>,
+        observedAt: Date,
+        engine: any UploadBackupCandidateEnqueueing,
+        progress: inout PhotoLibraryCatalogProgress
+    ) async throws {
+        guard !photos.isEmpty else { return }
+        progress.executionTotalUnitCount = (progress.executionTotalUnitCount ?? 0) + Int64(photos.count)
+        onProgress?(progress)
+        // `ingest` takes the set of seen photos in place; nil records none, because nothing here is marked removed.
+        var untracked: Set<String>? = nil
+        for try await chunk in enumerator.infoChunks(identifiers: photos.sorted(), startOffset: 0, chunkSize: chunkSize)
+        {
+            try Task.checkCancellation()
+            try await ingest(chunk, observedAt: observedAt, engine: engine, progress: &progress, seen: &untracked)
+        }
+        try Task.checkCancellation()
     }
 
     /// A strict catalog read; its unknown result stops the pass with the local-state error.

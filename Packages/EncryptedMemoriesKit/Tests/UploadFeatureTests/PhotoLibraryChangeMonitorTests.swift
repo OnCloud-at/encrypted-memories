@@ -233,6 +233,12 @@ final class PhotoChangeOperationsProbe: @unchecked Sendable {
     private var fetches = 0
     private var details = 0
     private var returnsDetails = true
+    private var changes: Set<String> = ["changed"]
+    /// The identifiers that each change event lists as inserted or changed.
+    var reportedChanges: Set<String> {
+        get { lock.withLock { changes } }
+        set { lock.withLock { changes = newValue } }
+    }
     var hasDetails: Bool {
         get { lock.withLock { returnsDetails } }
         set { lock.withLock { returnsDetails = newValue } }
@@ -263,7 +269,7 @@ final class PhotoChangeOperationsProbe: @unchecked Sendable {
                 lock.withLock {
                     details += 1
                     return returnsDetails
-                        ? .init(assets: assets, changed: ["changed"], deleted: [], requiresFullRescan: false) : nil
+                        ? .init(assets: assets, changed: changes, deleted: [], requiresFullRescan: false) : nil
                 }
             })
     }
