@@ -7,10 +7,24 @@ import UniformTypeIdentifiers
 enum PhotoKitAssetMapper {
     /// The whole library, newest first, or only `identifiers` in PhotoKit's order.
     static func fetchAssets(identifiers: [String]? = nil) -> PHFetchResult<PHAsset> {
-        if let identifiers { return PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil) }
-        let options = PHFetchOptions()
+        if let identifiers {
+            return PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: scanFetchOptions())
+        }
+        let options = scanFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         return PHAsset.fetchAssets(with: options)
+    }
+
+    /// The fetch options of every backup scan, whole-library and by identifier alike: all burst
+    /// assets, not only the representative and the user's picks that PhotoKit returns by default
+    /// (`PHFetchOptions.includeAllBurstAssets` defaults to false). A series in which no member is
+    /// the representative or a pick returns no asset at all from the default fetch, so none of its
+    /// photos would ever reach the planner; with all burst assets included, the planner picks one
+    /// member as the series' main photo and carries the rest as its `.burstMember` secondaries.
+    static func scanFetchOptions() -> PHFetchOptions {
+        let options = PHFetchOptions()
+        options.includeAllBurstAssets = true
+        return options
     }
 
     /// The asset as backup sees it. A photo of a burst (series) also carries its series role, so that only

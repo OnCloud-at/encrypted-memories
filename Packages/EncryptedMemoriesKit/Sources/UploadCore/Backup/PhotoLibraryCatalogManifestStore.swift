@@ -12,6 +12,7 @@ public final class PhotoLibraryCatalogManifestStore: PhotoLibraryCatalogStore, @
     private static let schemaVersionRow = SQLiteInfoTableVersion(
         table: "photo_catalog_info", version: schemaVersion, stampReplacesExistingRow: true)
     private static let completedFullScanKey = "completed_full_scan"
+    private static let burstSeriesRescanKey = "burst_series_rescan_pass"
     private static let fullScanEpochStartKey = "full_scan_epoch_start"
     private static let fullScanCursorKey = "full_scan_cursor"
     private static let fullScanSnapshotReadyKey = "full_scan_snapshot_ready"
@@ -358,6 +359,47 @@ public final class PhotoLibraryCatalogManifestStore: PhotoLibraryCatalogStore, @
     @discardableResult
     public func markFullScanOwed() -> Bool {
         connection.withLock { writeInfoValue64(Self.completedFullScanKey, 0) }
+    }
+
+    /// True once the one-time burst-series re-scan trigger has been consumed. An existing catalog that
+    /// completed its scan before the scan fetch included all burst assets has no marker yet.
+    public func hasBurstSeriesRescanMarker() -> Bool {
+        connection.withLock { readInfoValue(Self.burstSeriesRescanKey) == 1 }
+    }
+
+    /// Owes one full scan and writes the trigger marker in the same immediate transaction (the #1607
+    /// once-marker pattern): a write that fails rolls both back, so an interrupted trigger fires again
+    /// and stays owed, and a completed scan — whose marker is already stored — does not repeat it.
+    @discardableResult
+    public func markBurstSeriesRescanOwed() -> Bool {
+        connection.withLock {
+            connection.immediateTransaction {
+                writeInfoValue64(Self.burstSeriesRescanKey, 1)
+                    && writeInfoValue64(Self.completedFullScanKey, 0)
+            }
+        }
+    }
+
+    /// Like `markBurstSeriesRescanOwed`, but also clears an in-progress scan epoch (resume point and
+    /// identifier snapshot) in the same transaction. An epoch that an earlier build started was built
+    /// with that build's fetch, which could omit whole burst series; discarding it makes the next scan
+    /// rebuild its snapshot with the current fetch instead of resuming the old one.
+    @discardableResult
+    public func markBurstSeriesRescanOwedDiscardingProgress() -> Bool {
+        connection.withLock {
+            connection.immediateTransaction {
+                writeInfoValue64(Self.burstSeriesRescanKey, 1)
+                    && writeInfoValue64(Self.completedFullScanKey, 0)
+                    && clearFullScanResumePointLocked()
+            }
+        }
+    }
+
+    /// Records the trigger marker alone, for a store that has not completed its first scan yet: that
+    /// scan already covers the whole library, so the trigger must not owe a second one.
+    @discardableResult
+    public func recordBurstSeriesRescanMarker() -> Bool {
+        connection.withLock { writeInfoValue64(Self.burstSeriesRescanKey, 1) }
     }
 
     /// A full checkpoint moves every committed transaction from the WAL into the database file and syncs that file;
