@@ -880,6 +880,25 @@ import TimelineCore
             #expect(world.storedYears() == [1])
         }
 
+        /// A Drive scope recovery deletes the account's local data but keeps its hidden memories: after the recovery,
+        /// also after a relaunch, the hidden photo stays out of the widget.
+        @Test func aHiddenPhotoStaysOutOfTheWidgetAfterAScopeRecovery() async throws {
+            let world = try World(enabled: true)
+            let hidden = world.item("a", 2025)
+            let kept = world.item("b", 2022)
+            world.hide(hidden)
+            await world.show([hidden, kept])
+            #expect(world.storedYears() == [4])
+
+            #expect(
+                LibraryDatabaseLocation.purgeAccountData(
+                    uid: "account", in: world.root, keeping: LibraryDatabaseLocation.scopeRecoveryKeptFileNames))
+            _ = world.relaunch(account: "account")
+            await world.show([hidden, kept])
+
+            #expect(world.storedYears() == [4], "the hidden photo never reaches the widget again")
+        }
+
         /// While the hidden memories cannot be read, any stored photo may be hidden: the widget shows its placeholder
         /// and no photo until the record reads again.
         @Test func anUnreadableHiddenRecordShowsThePlaceholderWithoutPhotos() async throws {
@@ -1117,9 +1136,10 @@ import TimelineCore
                 return exporter
             }
 
-            /// `account` as the app's windows know it: its hidden memories are sealed in its directory below `root`.
+            /// `account` as the app's windows know it: its hidden memories are sealed in its library directory below
+            /// `root`.
             func onThisDay(_ account: String) -> OnThisDayAccount {
-                let directory = root.appendingPathComponent("accounts/\(account)")
+                let directory = LibraryDatabaseLocation.accountDirectory(uid: account, in: root)
                 try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let unreadable = hiddenRecordUnreadable
                 return OnThisDayAccount(

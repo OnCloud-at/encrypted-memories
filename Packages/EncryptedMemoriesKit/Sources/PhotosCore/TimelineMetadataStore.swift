@@ -134,14 +134,31 @@ public enum LibraryDatabaseLocation {
         return directory
     }
 
-    /// Sign-out / master-reset: removes the whole per-account library directory (database, WAL
-    /// sidecars, and anything a future feature parked next to them). Returns whether the
-    /// directory existed.
+    /// The files of the account directory that a Drive scope recovery keeps. The account stays signed in, and only
+    /// sign-out, account removal and the deletion of local data end what the person chose: the hidden On This Day
+    /// memories stay, so a hidden photo never shows again. The seen record goes with the rest; at worst the unseen
+    /// marker shows once more.
+    public static let scopeRecoveryKeptFileNames: Set<String> = [OnThisDayHiddenSet.sealedFileName]
+
+    /// Removes the per-account library directory (database, WAL sidecars, and anything a future feature parked next
+    /// to them). Returns whether the directory existed and was removed. With `kept` file names, only the other entries
+    /// of the directory are removed and the directory stays; it then returns whether every other entry was removed.
     @discardableResult
-    public static func purgeAccountData(uid: String, in base: URL = defaultBaseDirectory()) -> Bool {
+    public static func purgeAccountData(
+        uid: String, in base: URL = defaultBaseDirectory(), keeping kept: Set<String> = []
+    ) -> Bool {
         let directory = accountDirectory(uid: uid, in: base)
-        guard FileManager.default.fileExists(atPath: directory.path) else { return false }
-        return (try? FileManager.default.removeItem(at: directory)) != nil
+        let fileManager = FileManager.default
+        guard fileManager.fileExists(atPath: directory.path) else { return false }
+        guard !kept.isEmpty else { return (try? fileManager.removeItem(at: directory)) != nil }
+        guard let entries = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return false
+        }
+        var removedAll = true
+        for entry in entries where !kept.contains(entry.lastPathComponent) {
+            if (try? fileManager.removeItem(at: entry)) == nil { removedAll = false }
+        }
+        return removedAll
     }
 }
 

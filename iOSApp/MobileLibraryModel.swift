@@ -1013,7 +1013,8 @@ final class MobileLibraryModel {
                     activeThumbnailCache?.clearForSignOut()
                     activeOriginalsCache?.clearForSignOut()
                     locationStore.clear()
-                    ProtonDriveBackendFactory.purgeLocalAccountData(uid: failedSession.uid, policy: policy)
+                    ProtonDriveBackendFactory.purgeLocalAccountDataForScopeRecovery(
+                        uid: failedSession.uid, policy: policy)
                 }.value
             },
             rebuild: { [weak self] in

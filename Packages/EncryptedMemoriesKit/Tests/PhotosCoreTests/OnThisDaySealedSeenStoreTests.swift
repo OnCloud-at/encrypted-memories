@@ -163,6 +163,76 @@ import Testing
         #expect(stored.hiddenUIDs == [second])
     }
 
+    /// A Drive scope recovery deletes the account's local data while the account stays signed in. It keeps the hidden
+    /// memories, so no hidden photo shows again; the seen record and everything else go. The purge of the whole
+    /// account directory then removes the hidden memories, too.
+    @Test func aScopeRecoveryPurgeKeepsOnlyTheHiddenMemories() throws {
+        let base = try makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        // An own account identifier: tests that run at the same time post for their own accounts.
+        let uid = UUID().uuidString
+        let directory = LibraryDatabaseLocation.prepareAccountDirectory(uid: uid, in: base)
+        let hiddenStore = OnThisDaySealedHiddenStore(accountDirectory: directory, accountID: uid, keyPassword: "key")
+        let seenStore = OnThisDaySealedSeenStore(accountDirectory: directory, accountID: uid, keyPassword: "key")
+        let photo = PhotoUID(volumeID: "volume-1", nodeID: "node-1")
+        var hidden = OnThisDayHiddenSet()
+        hidden.hide(photo, capturedAt: Date(timeIntervalSince1970: 1_700_000_000), at: Date())
+        #expect(hiddenStore.save(hidden, forAccount: uid))
+        #expect(seenStore.save(OnThisDaySeenRecord(dayID: "d", seenUIDs: [photo]), forAccount: uid))
+        let database = LibraryDatabaseLocation.databaseFileName
+        for name in [database, database + "-wal", database + "-shm", "upload-identity-v1.sqlite"] {
+            try Data([1, 2, 3]).write(to: directory.appendingPathComponent(name))
+        }
+        try FileManager.default.createDirectory(
+            at: directory.appendingPathComponent("nested", isDirectory: true), withIntermediateDirectories: true)
+
+        #expect(
+            LibraryDatabaseLocation.purgeAccountData(
+                uid: uid, in: base, keeping: LibraryDatabaseLocation.scopeRecoveryKeptFileNames))
+
+        #expect(hiddenStore.record(forAccount: uid) == .found(hidden))
+        #expect(seenStore.record(forAccount: uid) == .absent)
+        let remaining = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+        #expect(remaining == [OnThisDaySealedHiddenStore.fileName])
+        #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+
+        #expect(LibraryDatabaseLocation.purgeAccountData(uid: uid, in: base))
+        #expect(hiddenStore.record(forAccount: uid) == .absent)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    /// Sign-out and the deletion of local data run the same purge of every local root: the hidden memories leave with
+    /// the account.
+    @Test(arguments: [false, true])
+    func theSignOutAndTheDeletionOfLocalDataRemoveTheHiddenMemories(deletesLocalData: Bool) throws {
+        let base = try makeBase()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let suiteName = "hidden-purge-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let uid = UUID().uuidString
+        let directory = LibraryDatabaseLocation.prepareAccountDirectory(uid: uid, in: base)
+        let hiddenStore = OnThisDaySealedHiddenStore(accountDirectory: directory, accountID: uid, keyPassword: "key")
+        var hidden = OnThisDayHiddenSet()
+        hidden.hide(PhotoUID(volumeID: "volume-1", nodeID: "node-1"), capturedAt: Date(), at: Date())
+        #expect(hiddenStore.save(hidden, forAccount: uid))
+
+        if deletesLocalData {
+            defaults.set(true, forKey: BackupLocalDataPurge.resetOnNextLaunchKey)
+            let armed = BackupLocalDataPurge.prepareRequestedResetForLaunch(
+                defaults: defaults, persistentDomainName: suiteName)
+            #expect(armed)
+        } else {
+            BackupLocalDataPurge.requestPurgeOnSignOut(defaults: defaults)
+        }
+        let root = base.appendingPathComponent("EncryptedMemories", isDirectory: true)
+        let claim = try #require(BackupLocalDataPurge.claimSignOutPurge(defaults: defaults, roots: [root]))
+        #expect(claim.perform(defaults: defaults).succeeded)
+
+        #expect(hiddenStore.record(forAccount: uid) == .absent)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+    }
+
     private func makeBase() throws -> URL {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
