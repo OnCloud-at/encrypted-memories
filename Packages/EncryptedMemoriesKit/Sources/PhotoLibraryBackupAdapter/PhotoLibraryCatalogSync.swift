@@ -153,10 +153,41 @@ public struct PhotoLibraryCatalogSync: Sendable {
         onLibraryChange: @Sendable () async -> Void = {},
         commitChanges: @Sendable () -> Void
     ) async throws {
-        let needsFullScan = changes.requiresFullRescan || !store.hasCompletedFullScan()
         guard store.isOperational() else {
             throw PhotoLibraryCatalogSyncError.localStateUnavailable
         }
+        // One-time re-scan of burst series that an earlier build's scan fetch omitted entirely: a series
+        // in which no member was the representative or a user pick returned no asset from the default
+        // fetch, so none of its photos was ever scanned. A catalog that completed a scan before the
+        // fetch included all burst assets therefore owes one full scan with the current fetch. The
+        // trigger marker is written in the same transaction as the owed flag, so an interrupted trigger
+        // stays owed and a completed scan does not repeat it. An in-progress scan epoch is discarded in
+        // that transaction as well: an epoch an earlier build started was snapshotted with that build's
+        // fetch, and resuming it would complete a scan that never saw the omitted series. A store
+        // without a completed scan and without an epoch already owes its first full scan; only the
+        // marker is recorded there, so no second scan is added.
+        if !store.hasBurstSeriesRescanMarker() {
+            let existingEpoch: PhotoLibraryFullScanProgress?
+            do {
+                existingEpoch = try store.fullScanProgress()
+            } catch {
+                throw PhotoLibraryCatalogSyncError.localStateUnavailable
+            }
+            if existingEpoch != nil {
+                guard store.markBurstSeriesRescanOwedDiscardingProgress() else {
+                    throw PhotoLibraryCatalogSyncError.scanStateNotSaved
+                }
+            } else if store.hasCompletedFullScan() {
+                guard store.markBurstSeriesRescanOwed() else {
+                    throw PhotoLibraryCatalogSyncError.scanStateNotSaved
+                }
+            } else {
+                guard store.recordBurstSeriesRescanMarker() else {
+                    throw PhotoLibraryCatalogSyncError.scanStateNotSaved
+                }
+            }
+        }
+        let needsFullScan = changes.requiresFullRescan || !store.hasCompletedFullScan()
         // A rescan can follow a completed scan, for example after an expired change history. It is the only proof
         // that no asset was missed, so it stays owed even when a later pass stores a newer token.
         if changes.requiresFullRescan {

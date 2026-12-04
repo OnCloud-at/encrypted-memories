@@ -19,13 +19,21 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
 
     private let tempStore: BackupTempFileStore
     private let cloudIdentifierProvider: @Sendable (String) -> String?
+    /// Fetches the queued asset by local identifier. Production uses the all-burst options: the main
+    /// photo of a series without a representative is a series member, which the default fetch hides,
+    /// so a default lookup would resolve the row as a missing source and the runner would discard it.
+    private let assetLookup: @Sendable (String, PHFetchOptions) -> PHAsset?
 
     public init(
         tempStore: BackupTempFileStore,
-        cloudIdentifierProvider: @Sendable @escaping (String) -> String? = { _ in nil }
+        cloudIdentifierProvider: @Sendable @escaping (String) -> String? = { _ in nil },
+        assetLookup: @Sendable @escaping (String, PHFetchOptions) -> PHAsset? = { identifier, options in
+            PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: options).firstObject
+        }
     ) {
         self.tempStore = tempStore
         self.cloudIdentifierProvider = cloudIdentifierProvider
+        self.assetLookup = assetLookup
     }
 
     public func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {
@@ -63,8 +71,9 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         guard entry.source.kind == .photoLibraryAsset else {
             throw UploadError.internalFailure(.photoResolverUnexpectedSource(kind: entry.source.kind))
         }
-        let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [entry.source.identifier], options: nil)
-        guard let asset = fetch.firstObject else {
+        // The all-burst fetch: the queued main of a series without a representative is a series
+        // member, which the default fetch hides, so the default lookup would find nothing here.
+        guard let asset = assetLookup(entry.source.identifier, PhotoKitAssetMapper.scanFetchOptions()) else {
             return nil  // A deleted or unselected asset has no queue work.
         }
 
@@ -413,15 +422,16 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         let sha1Digest: Data
     }
 
-    /// How a deferred materialization reads its asset again. The two roles differ on purpose: the primary resource
-    /// belongs to the asset that the queue entry names, which the default fetch of Photos lists. A secondary resource
-    /// can belong to a series member, which the default fetch hides, so its lookup includes all series assets.
+    /// How a deferred materialization reads its asset again. Both roles use the all-burst lookup: the
+    /// primary resource belongs to the asset that the queue entry names — which can be the main photo
+    /// of a series without a representative, a series member that the default fetch hides — and a
+    /// secondary resource can belong to a series member as well.
     struct MaterializationRefetch: Sendable {
         let primary: @Sendable (String) -> PHAsset?
         let secondary: @Sendable (String) -> PHAsset?
 
         static let photos = MaterializationRefetch(
-            primary: { PHAsset.fetchAssets(withLocalIdentifiers: [$0], options: nil).firstObject },
+            primary: { PhotoKitAssetMapper.asset(withLocalIdentifier: $0) },
             secondary: { PhotoKitAssetMapper.asset(withLocalIdentifier: $0) }
         )
     }

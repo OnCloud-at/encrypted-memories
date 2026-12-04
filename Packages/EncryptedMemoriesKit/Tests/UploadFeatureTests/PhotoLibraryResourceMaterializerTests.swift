@@ -69,7 +69,7 @@ final class PhotoLibraryResourceMaterializerTests: XCTestCase {
         }
     }
 
-    func testThePrimaryResourceReadsItsAssetWithTheDefaultLookupAndReportsAMissingFile() async {
+    func testThePrimaryResourceReadsItsAssetWithThePrimaryLookupAndReportsAMissingFile() async {
         let lookups = Lookups()
 
         let error = await materialize(.primary, ownerIdentifier: "main", filename: "IMG_1.HEIC", lookups: lookups)
@@ -102,5 +102,39 @@ final class PhotoLibraryResourceMaterializerTests: XCTestCase {
         guard case .sourceReportedMissing("IMG_2.HEIC")? = error as? UploadError else {
             return XCTFail("expected sourceReportedMissing, got \(String(describing: error))")
         }
+    }
+
+    // MARK: The queued asset lookup in resolve
+
+    /// The queue row of a series without a representative names a series member as its main. resolve
+    /// looks that asset up with the all-burst fetch options: with the default options PhotoKit hides
+    /// the member, the lookup would return nil, and the runner would discard the row as a missing
+    /// source. A test cannot create a `PHAsset`, so the injected lookup records the options it was
+    /// called with and returns nil, which exercises the discard path.
+    func testTheQueuedMainOfASeriesWithoutRepresentativeIsLookedUpWithTheAllBurstFetch() async throws {
+        let lookups = Lookups()
+        let tempStore = BackupTempFileStore(
+            directory: directory, maximumBytes: 1 << 20, minimumFreeBytes: 0,
+            availableCapacity: { _ in 1 << 40 }, now: { Date(timeIntervalSince1970: 1_700_000_000) }
+        )
+        let resolver = PhotoLibraryResourceResolver(
+            tempStore: tempStore,
+            assetLookup: { identifier, options in
+                lookups.record("\(identifier)|includeAllBurstAssets=\(options.includeAllBurstAssets)")
+                return nil
+            })
+        let entry = UploadBackupSyncQueueEntry(
+            source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "omit-1", resource: .primary),
+            revision: UploadBackupRevision(rawValue: 1),
+            originalFilename: "IMG_0001.jpg",
+            state: .discovered,
+            updatedAt: Date(timeIntervalSince1970: 1_700_000_000))
+
+        let resolved = try await resolver.resolve(entry, onPreparationProgress: { _ in })
+
+        XCTAssertNil(resolved, "a nil lookup discards the row: the runner treats it as a missing source")
+        XCTAssertEqual(
+            lookups.entries, ["omit-1|includeAllBurstAssets=true"],
+            "the queued main is fetched with the all-burst options, which list series members")
     }
 }

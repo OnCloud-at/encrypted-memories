@@ -404,6 +404,24 @@ public protocol PhotoLibraryCatalogStore: Sendable {
     @discardableResult
     func clearFullScanResumePoint() -> Bool
 
+    // MARK: One-time burst-series re-scan
+    /// True once the one-time re-scan trigger for burst series has been consumed. A store that predates
+    /// the trigger reports true by default, so it never owes an extra scan; the manifest store reads its marker.
+    func hasBurstSeriesRescanMarker() -> Bool
+    /// Owes one full scan and records the trigger marker in the same transaction, so an interrupted
+    /// trigger stays owed and a completed scan does not repeat it.
+    @discardableResult
+    func markBurstSeriesRescanOwed() -> Bool
+    /// Like `markBurstSeriesRescanOwed`, but also discards an in-progress scan epoch (resume point and
+    /// snapshot) in the same transaction, so the next scan rebuilds its snapshot with the current fetch
+    /// instead of resuming one that an earlier build built.
+    @discardableResult
+    func markBurstSeriesRescanOwedDiscardingProgress() -> Bool
+    /// Records the trigger marker without owing a scan: a store that has not completed its first scan
+    /// is scanned anyway, and the trigger must not add a second scan to it.
+    @discardableResult
+    func recordBurstSeriesRescanMarker() -> Bool
+
     // MARK: One-time upgrade reconciliation
     /// True once the sync driver checked every present row that lists a rendered file against its backup.
     func hasReconciledLateRenders() -> Bool
@@ -449,6 +467,18 @@ public extension PhotoLibraryCatalogStore {
     func recordUnavailableSource(_ source: UploadSourceIdentity, at date: Date) -> Bool {
         markRemoved([source.identifier], removedAt: date).succeeded
     }
+
+    /// Stores that predate the burst-series re-scan trigger answer true: they never owe the extra scan.
+    /// The manifest store overrides all four with its marker. The writers fail closed by default: a
+    /// conformance that reports the marker absent but cannot persist the trigger must answer false, so
+    /// the pass stops instead of silently skipping the owed scan.
+    func hasBurstSeriesRescanMarker() -> Bool { true }
+    @discardableResult
+    func markBurstSeriesRescanOwed() -> Bool { false }
+    @discardableResult
+    func markBurstSeriesRescanOwedDiscardingProgress() -> Bool { false }
+    @discardableResult
+    func recordBurstSeriesRescanMarker() -> Bool { false }
 }
 
 /// Persisted progress of a resumable full-library scan (see `PhotoLibraryCatalogSync`).

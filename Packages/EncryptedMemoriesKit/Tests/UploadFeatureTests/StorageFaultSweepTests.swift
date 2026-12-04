@@ -9,7 +9,12 @@ final class StorageFaultSweepTests: XCTestCase {
     /// target of a case changes its count; update the count only together with the reason in the change.
     private static let pointCounts: [String: Int] = [
         "catalog.upsertBatch": 5, "catalog.fullScan": 72, "catalog.changeScan": 16, "catalog.missingSources": 32,
-        "catalog.lateRenders": 20, "catalog.expiredHistory": 79, "journal.editReplacement.update": 1,
+        "catalog.lateRenders": 20,
+        // 79 points before the one-time burst-series re-scan trigger. The trigger round added +6
+        // (marker read, marker + owed flag written in one transaction); r3 adds +1 point over the
+        // previous round (85 -> 86, the scan-epoch resume-point read), so +7 in total since the 79.
+        "catalog.expiredHistory": 86,
+        "journal.editReplacement.update": 1,
         "journal.editReplacement.compact": 2, "journal.editReplacement.create": 2, "journal.revert.save": 1,
         "journal.revert.remove": 1, "journal.series.save": 1, "journal.series.remove": 1,
         "journal.exactDuplicateMerge.record": 1, "journal.exactDuplicateMerge.clear": 1,
