@@ -47,7 +47,9 @@ public enum OnThisDayWidgetLocation {
         nonisolated(unsafe) static var afterOwnerMarkReadForTesting: (() -> Void)?
     #endif
 
-    /// The widget folder, or nil when this process has no App Group container.
+    /// The widget folder in the App Group container, or nil when the system finds no container. On iOS that is a
+    /// process without the App Group. On macOS the system returns a URL also for a process without it, and the access
+    /// fails later.
     public static func folder(fileManager: FileManager = .default) -> URL? {
         fileManager.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)?
             .appendingPathComponent(folderName, isDirectory: true)

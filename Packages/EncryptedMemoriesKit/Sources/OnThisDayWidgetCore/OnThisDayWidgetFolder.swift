@@ -19,8 +19,10 @@ public struct OnThisDayWidgetFolder: Sendable {
         service: OnThisDayWidgetLocation.keychainService, account: "on-this-day",
         accessibility: .afterFirstUnlockThisDeviceOnly, accessGroup: OnThisDayWidgetLocation.appGroupIdentifier)
 
-    /// The folder; nil where the process has no App Group, then nothing is read. It is found at each use, never when
-    /// the folder value is made, so a process looks up the group container only when it reads or writes the folder.
+    /// The folder; nil when the group container cannot be found, then nothing is read. On iOS that is a process without
+    /// the App Group; on macOS the system returns a URL also without it, and the read fails later, at the Keychain or
+    /// the file. It is found at each use, never when the folder value is made, so a process looks up the group
+    /// container only when it reads or writes the folder.
     public var url: URL? { resolveURL() }
     public let keychain: any AppleKeychainStoring
     private let resolveURL: @Sendable () -> URL?
@@ -45,27 +47,40 @@ public struct OnThisDayWidgetFolder: Sendable {
         self.readFile = readFile
     }
 
-    /// What the widget shows at `now` in `timeZone`, and the end of the stored day.
+    /// What the widget shows at `now` in `timeZone`, the end of the stored day, and whether the Keychain read failed
+    /// with another status than `errSecInteractionNotAllowed`.
     ///
-    /// - No key and no manifest: `.off`. A Keychain or a manifest that cannot be read yet (before the first unlock
-    ///   after a restart): `.locked`. A key without a manifest, a manifest without a key, a manifest that does not open,
-    ///   and the "preparing" manifest: `.preparing`. Neither is ever `.off`.
+    /// - No key and no manifest: `.off`. A Keychain that answers `errSecInteractionNotAllowed`, or a manifest that
+    ///   exists but cannot be read (before the first unlock after a restart): `.locked`. Any other Keychain error, for
+    ///   example a missing entitlement: `.preparing` with `keychainFailed`. A key without a manifest, a manifest without
+    ///   a key, a manifest that does not open, and the "preparing" manifest: `.preparing`. Neither is ever `.off`.
     /// - `includePhotos` false reads the manifest only and no photo file: the Lock Screen families get the years.
     public func read(
         now: Date, timeZone: TimeZone = .current, includePhotos: Bool = true
-    ) -> (content: OnThisDayWidgetContent, validUntil: Date?) {
-        guard let url else { return (.off, nil) }
+    ) -> (content: OnThisDayWidgetContent, validUntil: Date?, keychainFailed: Bool) {
+        guard let url else { return (.off, nil, false) }
         let manifestURL = url.appendingPathComponent(Self.manifestName)
         let keys: Keys
         do {
             guard let stored = try storedKeys() else {
                 // No key: the widget is off, unless a manifest is still there, which a delete in progress removes.
-                return (FileManager.default.fileExists(atPath: manifestURL.path) ? .preparing : .off, nil)
+                return (FileManager.default.fileExists(atPath: manifestURL.path) ? .preparing : .off, nil, false)
             }
             keys = stored
+        } catch let error as AppleSecurityError where error.status == errSecInteractionNotAllowed {
+            return (.locked, nil, false)
         } catch {
-            return (.locked, nil)
+            return (.preparing, nil, true)
         }
+        let stored = read(in: url, keys: keys, now: now, timeZone: timeZone, includePhotos: includePhotos)
+        return (stored.content, stored.validUntil, false)
+    }
+
+    /// The content of the folder at `url` under `keys`.
+    private func read(
+        in url: URL, keys: Keys, now: Date, timeZone: TimeZone, includePhotos: Bool
+    ) -> (content: OnThisDayWidgetContent, validUntil: Date?) {
+        let manifestURL = url.appendingPathComponent(Self.manifestName)
         let blob: Data
         do {
             blob = try readFile(manifestURL)

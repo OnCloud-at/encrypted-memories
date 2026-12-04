@@ -73,7 +73,8 @@ public enum OnThisDayWidgetContent: Equatable, Sendable {
     /// and asks again later by itself.
     case locked
     /// The app has not finished the folder: turned on and not yet exported, a delete in progress, or a file that does
-    /// not open. The widget shows the system placeholder until the app writes or deletes the folder and reloads it.
+    /// not open; also a Keychain read error other than `errSecInteractionNotAllowed`, which asks again after an hour.
+    /// The widget shows the system placeholder until the app writes or deletes the folder and reloads it.
     case preparing
     /// The stored day is not today, or none of today's photos is stored yet: "Open the app to see today's memories."
     case openApp

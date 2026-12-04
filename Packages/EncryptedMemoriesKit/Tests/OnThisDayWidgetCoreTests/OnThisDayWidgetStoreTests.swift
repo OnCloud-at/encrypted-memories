@@ -209,6 +209,35 @@ import Testing
         #expect(fixture.store.folder.read(now: day.start, timeZone: timeZone).content == fixture.expected([photo(1)]))
     }
 
+    /// Only the Keychain before the first unlock is locked and asks again after 15 minutes. Any other Keychain error,
+    /// for example a missing entitlement, shows the placeholder and asks again after an hour, at most 24 times a day. No
+    /// key and no folder is off and asks for nothing. None of them draws a photo or changes the key.
+    @Test func onlyAKeychainBeforeTheFirstUnlockCountsAsLocked() throws {
+        let fixture = try Fixture()
+        #expect(fixture.write(day, photos: [photo(1)]))
+        let now = day.start
+        func timeline() -> (entries: [OnThisDayWidgetTimeline.Entry], nextReload: Date?) {
+            OnThisDayWidgetTimeline.timeline(
+                folder: fixture.store.folder, surface: .homeScreen, now: now, timeZone: timeZone)
+        }
+
+        fixture.keychain.failure = -25308  // errSecInteractionNotAllowed: before the first unlock
+        #expect(timeline().entries == [.init(date: now, content: .locked)])
+        #expect(timeline().nextReload == now.addingTimeInterval(15 * 60))
+
+        for status: OSStatus in [-34018, -26275] {  // errSecMissingEntitlement, errSecDecode
+            fixture.keychain.failure = status
+            #expect(timeline().entries == [.init(date: now, content: .preparing)], "\(status)")
+            #expect(timeline().nextReload == now.addingTimeInterval(60 * 60), "\(status)")
+        }
+        fixture.keychain.failure = nil
+        #expect(timeline().entries.first?.content == fixture.expected([photo(1)]), "the key stayed")
+
+        #expect(fixture.store.erase())
+        #expect(timeline().entries == [.init(date: now, content: .off)], "no key: not found")
+        #expect(timeline().nextReload == nil)
+    }
+
     /// Turned on and not yet exported: the placeholder, not the hint to turn the widget on.
     @Test func aPreparingFolderShowsThePlaceholder() throws {
         let fixture = try Fixture()
