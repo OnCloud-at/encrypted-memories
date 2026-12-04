@@ -1212,20 +1212,59 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         while true {
             let decision = UploadDuplicateDecisionPolicy.decide(
                 primary: primary, remoteItems: items, currentClientUID: currentClientUID)
-            guard case .skip(.activeDuplicate, let linkID?) = decision else { return decision }
-            try await readPrimedState(linkID, reads: &reads)
-            if countsAsBackup(linkID, isRoot: isRoot, reads: reads) {
+            switch decision {
+            case .skip(.activeDuplicate, let linkID?):
+                try await readPrimedState(linkID, reads: &reads)
+                if countsAsBackup(linkID, isRoot: isRoot, reads: reads) {
+                    return decision
+                }
+                let state = reads.visibility[linkID]
+                items = items.compactMap { item in
+                    guard item.linkID == linkID else { return item }
+                    // A copy in the trash stays the person's deletion. Another state that is not active is unknown: the
+                    // policy then neither uploads nor counts a deletion.
+                    guard let state, !state.isActive else { return nil }
+                    return RemotePhotoDuplicate(
+                        nameHash: item.nameHash, contentHash: item.contentHash,
+                        linkState: state.trashTime == nil ? nil : .trashed, linkID: item.linkID,
+                        clientUID: item.clientUID)
+                }
+            case .skip(.inconsistentRemoteState, let linkID?):
+                // The duplicate endpoint left this copy's LinkState out, for example while another device's
+                // upload of the same file is not final yet (#1609). One bounded state read of the link resolves
+                // the row: a proven active copy settles through the activeDuplicate checks above, an explicit
+                // trash stays the person's deletion, and any other non-final state stays unknown, exactly like
+                // the activeDuplicate path above. A failed or unproven read keeps the row waiting; it never
+                // settles and never uploads bytes.
+                guard let row = items.first(where: { $0.linkID == linkID }),
+                    row.nameHash == primary.nameHash, row.contentHash == primary.contentHash
+                else { return decision }
+                let resolved: RemotePhotoDuplicate.LinkState?
+                do {
+                    try await readPrimedState(linkID, reads: &reads)
+                    let state = reads.visibility[linkID]
+                    if let state, state.hasExplicitState, !state.isActive {
+                        // An explicit trash stays the person's deletion. Like the activeDuplicate path above,
+                        // any other non-active state is unknown: the row waits and is never taken over.
+                        resolved = state.trashTime != nil ? .trashed : nil
+                    } else if countsAsBackup(linkID, isRoot: isRoot, reads: reads) {
+                        resolved = .active
+                    } else {
+                        resolved = nil
+                    }
+                } catch {
+                    try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
+                    return decision
+                }
+                guard let resolved else { return decision }
+                items = items.map { item in
+                    guard item.linkID == linkID else { return item }
+                    return RemotePhotoDuplicate(
+                        nameHash: item.nameHash, contentHash: item.contentHash, linkState: resolved,
+                        linkID: item.linkID, clientUID: item.clientUID)
+                }
+            default:
                 return decision
-            }
-            let state = reads.visibility[linkID]
-            items = items.compactMap { item in
-                guard item.linkID == linkID else { return item }
-                // A copy in the trash stays the person's deletion. Another state that is not active is unknown: the
-                // policy then neither uploads nor counts a deletion.
-                guard let state, !state.isActive else { return nil }
-                return RemotePhotoDuplicate(
-                    nameHash: item.nameHash, contentHash: item.contentHash,
-                    linkState: state.trashTime == nil ? nil : .trashed, linkID: item.linkID, clientUID: item.clientUID)
             }
         }
     }

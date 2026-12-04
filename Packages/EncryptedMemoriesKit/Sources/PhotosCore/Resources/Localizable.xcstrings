@@ -4454,18 +4454,18 @@
     },
     "upload.error_remote_inconsistent": {
       "extractionState": "manual",
-      "comment": "Upload duplicate check returned an incomplete remote duplicate response.",
+      "comment": "Wait text for a duplicate row whose remote link state the server left out. Neutral wait, never a failure.",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Proton reported an incomplete duplicate state. Try again later."
+            "value": "The copy at Proton is not complete yet. It will be checked again later."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Proton hat einen unvollständigen Duplikatstatus gemeldet. Versuche es später erneut."
+            "value": "Die Kopie bei Proton ist noch nicht vollständig. Sie wird später erneut geprüft."
           }
         }
       }

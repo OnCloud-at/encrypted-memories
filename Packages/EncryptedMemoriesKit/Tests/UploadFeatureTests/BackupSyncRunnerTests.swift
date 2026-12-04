@@ -5204,34 +5204,39 @@ final class BackupSyncRunnerTests: XCTestCase {
             BackupIssueRecord.decode(try queueStore.entry(for: entry.source, revision: entry.revision)?.lastError))
     }
 
-    /// A decision that the app cannot use parks the row with the fixed text of its internal failure (#1159).
-    func testADecisionThatTheAppCannotUseParksTheRowWithTheTextOfItsInternalFailure() async throws {
+    /// A decision that the app cannot use waits with the fixed text of its internal failure (#1159). The
+    /// bounded wait never parks the row, so the drain ends after one eligible pass (#1609).
+    func testADecisionThatTheAppCannotUseWaitsWithTheTextOfItsInternalFailure() async throws {
         let inconsistent = seedEntry("inconsistent.jpg")
         _ = await makeRunner(
             identityResolver: decided(["inconsistent.jpg": .skip(.inconsistentRemoteState, remoteLinkID: nil)])
-        ).runUntilDrained()
+        ).runUntilDrained(mode: .eligibleOnly)
         let inconsistentIssue = try storedIssue(of: inconsistent)
         XCTAssertEqual(inconsistentIssue.kind, .remoteService)
         XCTAssertEqual(inconsistentIssue.detail, L10n.string("upload.error_remote_inconsistent"))
+        XCTAssertEqual(state(of: inconsistent), .discovered, "the bounded wait never parks the row")
+        XCTAssertEqual(try queueStore.entry(for: inconsistent.source, revision: inconsistent.revision)?.attempts, 0)
 
         // A duplicate without a link cannot pair its secondaries with a primary.
         let unpaired = seedEntry("unpaired.jpg")
         resolver.setSecondaries(["unpaired.mov"], for: unpaired.source.identifier)
         _ = await makeRunner(
             identityResolver: decided(["unpaired.jpg": .skip(.activeDuplicate, remoteLinkID: nil)])
-        ).runUntilDrained()
+        ).runUntilDrained(mode: .eligibleOnly)
         let unpairedIssue = try storedIssue(of: unpaired)
         XCTAssertEqual(unpairedIssue.kind, .remoteService)
         XCTAssertEqual(unpairedIssue.detail, L10n.string("upload.error_remote_inconsistent"))
 
         let waiting = seedEntry("waiting.jpg")
-        _ = await makeRunner(identityResolver: decided(["waiting.jpg": .awaitDeletionCheck])).runUntilDrained()
+        _ = await makeRunner(
+            identityResolver: decided(["waiting.jpg": .awaitDeletionCheck])
+        ).runUntilDrained(mode: .eligibleOnly)
         let waitingIssue = try storedIssue(of: waiting)
         XCTAssertEqual(waitingIssue.kind, .remoteService)
         XCTAssertEqual(waitingIssue.detail, "Deletion journal is unavailable", "no edit replacement holds a journal")
     }
 
-    func testASecondaryWithAnInconsistentRemoteAnswerParksTheRowWithTheLocalizedText() async throws {
+    func testASecondaryWithAnInconsistentRemoteAnswerWaitsWithTheLocalizedText() async throws {
         let entry = seedEntry("live.heic")
         resolver.setSecondaries(["live.mov"], for: entry.source.identifier)
         checker.remoteItemsByNameHash["nh(live.mov)"] = [
@@ -5240,12 +5245,83 @@ final class BackupSyncRunnerTests: XCTestCase {
                 linkState: nil, linkID: "paired")
         ]
 
-        _ = await makeRunner().runUntilDrained()
+        _ = await makeRunner().runUntilDrained(mode: .eligibleOnly)
 
         XCTAssertEqual(uploader.requests.map(\.name), ["live.heic"])
         let issue = try storedIssue(of: entry)
         XCTAssertEqual(issue.kind, .remoteService)
         XCTAssertEqual(issue.detail, L10n.string("upload.error_remote_inconsistent"))
+    }
+
+    /// A duplicate row whose LinkState the server left out settles as backed up when one state read proves
+    /// the remote copy complete - without a second upload (#1609).
+    func testAnIncompleteDuplicateStateWithAProvenRemoteCopySettlesAsBackedUpWithoutUpload() async throws {
+        let entry = seedEntry("incomplete.jpg")
+        let hashes = expectedHashes(id: "incomplete.jpg")
+        checker.remoteItemsByNameHash[hashes.nameHash] = [
+            RemotePhotoDuplicate(
+                nameHash: hashes.nameHash, contentHash: hashes.contentHash, linkState: nil,
+                linkID: "remote-incomplete")
+        ]
+        checker.linkVisibilityByID["remote-incomplete"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+
+        let progress = await makeRunner().runUntilDrained()
+
+        XCTAssertEqual(state(of: entry), .alreadyBackedUp)
+        XCTAssertTrue(uploader.requests.isEmpty, "a proven remote copy must never upload a second time")
+        XCTAssertEqual(progress.alreadyBackedUp, 1)
+        XCTAssertEqual(progress.backedUp, 1)
+    }
+
+    /// A truly incomplete remote state waits with a bounded, growing backoff and never parks as a failure;
+    /// the row stays runnable, so a manual Back Up Now rechecks it (#1609).
+    func testATrulyIncompleteDuplicateStateWaitsBoundedAndNeverParks() async throws {
+        let entry = seedEntry("incomplete.jpg")
+        let runner = makeRunner(
+            identityResolver: decided(["incomplete.jpg": .skip(.inconsistentRemoteState, remoteLinkID: nil)]))
+
+        var waits: [TimeInterval] = []
+        for _ in 0..<6 {
+            _ = await runner.runUntilDrained(mode: .eligibleOnly)
+            let issue = try storedIssue(of: entry)
+            XCTAssertEqual(issue.kind, .remoteService, "the row stays in the automatic section")
+            XCTAssertEqual(issue.detail, L10n.string("upload.error_remote_inconsistent"))
+            XCTAssertEqual(state(of: entry), .discovered, "the wait never becomes a terminal failure")
+            XCTAssertEqual(
+                try queueStore.entry(for: entry.source, revision: entry.revision)?.attempts, 0,
+                "the bounded wait never burns the retry budget")
+            if let next = issue.nextAttemptAt {
+                let wait = next.timeIntervalSince(clock.now)
+                XCTAssertGreaterThan(wait, 0)
+                XCTAssertLessThanOrEqual(wait, 64, "the backoff stays bounded by maxDelay")
+                waits.append(wait)
+            }
+            clock.advance(by: 1000)
+        }
+        XCTAssertGreaterThanOrEqual(waits.count, 2)
+        XCTAssertGreaterThan(waits.last!, waits.first!, "the backoff grows")
+    }
+
+    /// The wait text of an incomplete duplicate state is the neutral sentence in both languages, without
+    /// "Try again later" (#1609).
+    func testTheIncompleteDuplicateWaitTextIsTheNeutralSentence() throws {
+        var url = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { url.deleteLastPathComponent() }
+        url.appendPathComponent(
+            "Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Localizable.xcstrings")
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let strings = try XCTUnwrap(json["strings"] as? [String: Any])
+        func value(_ language: String) throws -> String? {
+            let entry = try XCTUnwrap(strings["upload.error_remote_inconsistent"] as? [String: Any], "missing key")
+            let localization = (entry["localizations"] as? [String: Any])?[language] as? [String: Any]
+            return (localization?["stringUnit"] as? [String: Any])?["value"] as? String
+        }
+        let english = try XCTUnwrap(value("en"))
+        XCTAssertEqual(english, "The copy at Proton is not complete yet. It will be checked again later.")
+        XCTAssertFalse(english.contains("Try again later"))
+        XCTAssertEqual(
+            try value("de"), "Die Kopie bei Proton ist noch nicht vollständig. Sie wird später erneut geprüft.")
     }
 
     func testAFailedHandoffOfAnExistingPhotoParksTheRowWithTheFixedText() async throws {
@@ -5577,14 +5653,15 @@ final class BackupSyncRunnerTests: XCTestCase {
         ]
 
         let runner = makeRunner()
-        let progress = await runner.runUntilDrained()
+        let progress = await runner.runUntilDrained(mode: .eligibleOnly)
 
         XCTAssertEqual(state(of: trashed), .skippedRemoteDeletion)
         XCTAssertNotEqual(state(of: deleted), .skippedRemoteDeletion)
         XCTAssertTrue(uploader.requests.isEmpty)
         XCTAssertEqual(progress.skippedRemoteDeletions, 1)
         XCTAssertEqual(progress.backedUp, 0, "respected deletions must never count as backed up")
-        XCTAssertEqual(progress.needsAttention, 1)
+        XCTAssertEqual(state(of: deleted), .discovered, "an unknown remote state waits, it never parks (#1609)")
+        XCTAssertEqual(progress.needsAttention, 0)
         XCTAssertEqual(state(of: trashed)?.isTerminalSuccess, true)
         XCTAssertEqual(state(of: deleted)?.isTerminalSuccess, false)
         XCTAssertEqual(stateStore.count(), 0, "no preflight completeness record may exist for skipped deletions")
