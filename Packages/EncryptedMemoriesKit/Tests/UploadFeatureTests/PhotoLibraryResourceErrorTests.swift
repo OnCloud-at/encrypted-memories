@@ -80,11 +80,15 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
                     hasAdjustments: true, livePlaybackOff: livePlaybackOff)))
     }
 
+    /// `allowed` sets both rules to their last check; `video` and `recipe` set each rule on its own.
     private func omits(
-        _ item: PhotoBackupExportPlan.Item, _ error: any Error, allowed: Bool = true
+        _ item: PhotoBackupExportPlan.Item, _ error: any Error, allowed: Bool = true, video: Bool? = nil,
+        recipe: BackupEditRecipeOmission? = nil, missingOnDevice: Bool = false
     ) -> Bool {
         PhotoLibraryResourceResolver.omitsSecondary(
-            item, failingWith: error, omittingMissingPairedVideo: allowed, omittingMissingEditRecipe: allowed)
+            item, failingWith: error, omittingMissingPairedVideo: video ?? allowed,
+            omittingMissingEditRecipe: recipe ?? (allowed ? .whenReportedMissing : .never),
+            missingOnDevice: missingOnDevice)
     }
 
     func testOnlyTheLivePhotoVideoThatPhotosReportsMissingOnTheLastCheckIsLeftOut() throws {
@@ -97,6 +101,9 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
             omits(video, photoKitFailure(.missingResource, for: video.uploadFilename)),
             "PhotoKit's missing resource, as the identity pass reports it")
         XCTAssertFalse(omits(video, missing, allowed: false), "before the last check the video keeps its failure")
+        // Each rule answers for its own resource: the recipe rule never leaves the video out.
+        XCTAssertFalse(omits(video, missing, video: false, recipe: .whenReportedMissing, missingOnDevice: true))
+        XCTAssertTrue(omits(video, missing, video: true, recipe: .never))
         // A video that waits for iCloud, a denied read, or any other failure keeps its handling.
         for error: any Error in [
             UploadError.sourceUnavailable(video.uploadFilename), UploadError.permissionDenied(video.uploadFilename),
@@ -120,7 +127,7 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
         }
     }
 
-    func testTheEditRecipeThatPhotosReportsMissingOnTheLastCheckIsLeftOut() throws {
+    func testTheEditRecipeThatPhotosReportsMissingIsLeftOutAsTheRunnerAllows() throws {
         let edited = try editedPhotoPlan()
         let recipe = try XCTUnwrap(edited.secondaries.first { $0.role == .adjustmentData })
         let missing = UploadError.sourceReportedMissing(recipe.uploadFilename)
@@ -129,8 +136,12 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
         XCTAssertTrue(
             omits(recipe, photoKitFailure(.missingResource, for: recipe.uploadFilename)),
             "PhotoKit's missing resource, as the identity pass reports it")
+        XCTAssertFalse(omits(recipe, missing, allowed: false), "an album backup keeps the recipe's failure")
         XCTAssertFalse(
-            omits(recipe, missing, allowed: false), "before the last check the recipe keeps its failure")
+            omits(recipe, missing, allowed: false, missingOnDevice: true), "also when the device reports it missing")
+        // Each rule answers for its own resource: the video rule never leaves the recipe out.
+        XCTAssertFalse(omits(recipe, missing, video: true, recipe: .never, missingOnDevice: true))
+        XCTAssertTrue(omits(recipe, missing, video: false, recipe: .whenReportedMissing))
         // A recipe that waits for iCloud, a denied read, or any other failure keeps its handling.
         for error: any Error in [
             UploadError.sourceUnavailable(recipe.uploadFilename),
@@ -150,6 +161,56 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
         for item in others + [basePhoto, edited.primary] {
             XCTAssertFalse(omits(item, UploadError.sourceReportedMissing(item.uploadFilename)), item.uploadFilename)
         }
+    }
+
+    func testARecipeMissingOnTheDeviceIsLeftOutOnTheFirstCheck() throws {
+        let edited = try editedPhotoPlan()
+        let recipe = try XCTUnwrap(edited.secondaries.first { $0.role == .adjustmentData })
+        let missing = photoKitFailure(.missingResource, for: recipe.uploadFilename)
+
+        XCTAssertTrue(
+            omits(recipe, missing, video: false, recipe: .whenMissingOnDevice, missingOnDevice: true),
+            "the read on the device reported the recipe missing, and so did the read from iCloud")
+        // Only the recipe: the edit's original and the video keep their failure on the first check.
+        for item in edited.secondaries where item.role != .adjustmentData {
+            XCTAssertFalse(
+                omits(
+                    item, UploadError.sourceReportedMissing(item.uploadFilename), video: false,
+                    recipe: .whenMissingOnDevice, missingOnDevice: true), item.uploadFilename)
+        }
+        // Another failure of the read from iCloud keeps its handling.
+        XCTAssertFalse(
+            omits(
+                recipe, photoKitFailure(.networkError, for: recipe.uploadFilename), video: false,
+                recipe: .whenMissingOnDevice, missingOnDevice: true))
+    }
+
+    func testARecipeThatOnlyTheReadFromICloudReportsMissingKeepsItsChecks() throws {
+        let edited = try editedPhotoPlan()
+        let recipe = try XCTUnwrap(edited.secondaries.first { $0.role == .adjustmentData })
+        // The read on the device said the recipe is in iCloud; the read from iCloud then stopped with 3303.
+        let missing = photoKitFailure(.missingResource, for: recipe.uploadFilename)
+
+        XCTAssertFalse(
+            omits(recipe, missing, video: false, recipe: .whenMissingOnDevice, missingOnDevice: false),
+            "a download that stops part-way reports the same, so the recipe keeps its checks")
+        XCTAssertTrue(
+            omits(recipe, missing, video: false, recipe: .whenReportedMissing, missingOnDevice: false),
+            "the last check leaves it out")
+    }
+
+    func testOnlyPhotoKitsMissingResourceCountsAsMissingOnTheDevice() {
+        XCTAssertTrue(
+            PhotoLibraryResourceResolver.reportsMissingResource(
+                NSError(domain: PHPhotosErrorDomain, code: PHPhotosError.Code.missingResource.rawValue)))
+        for code: PHPhotosError.Code in [.networkAccessRequired, .networkError, .identifierNotFound, .invalidResource] {
+            XCTAssertFalse(
+                PhotoLibraryResourceResolver.reportsMissingResource(
+                    NSError(domain: PHPhotosErrorDomain, code: code.rawValue)), "\(code)")
+        }
+        XCTAssertFalse(
+            PhotoLibraryResourceResolver.reportsMissingResource(
+                NSError(domain: NSCocoaErrorDomain, code: PHPhotosError.Code.missingResource.rawValue)))
     }
 
     private func photoKitFailure(_ code: PHPhotosError.Code, for name: String) -> any Error {

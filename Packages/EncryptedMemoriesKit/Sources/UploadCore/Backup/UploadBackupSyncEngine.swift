@@ -348,11 +348,23 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
     /// Requeues, once per store, every photo-library row whose stored record says Photos counted the photo as
     /// missing after its checks (#1607). Those rows ended before the backup could leave out an edit recipe that
     /// Photos cannot serve. Each reopened row starts its checks again, and a photo that Proton already holds, or
-    /// whose bytes never return, settles through the ordinary runner path. A store without the sweep supports no
-    /// reopen. Nil after the queue could not persist the sweep.
+    /// whose bytes never return, settles through the ordinary runner path. A store without the sweep reopens
+    /// nothing and answers 0. Throws when the queue could not persist the sweep.
     @discardableResult
     public func reopenPhotosThatPhotosCountedMissingSources() throws -> Int? {
         guard let reopened = queue.reopenPhotosThatPhotosCountedMissingOnce(at: now()),
+            queue.isOperational()
+        else { throw Self.localStateError("Backup queue could not be reopened") }
+        return reopened
+    }
+
+    /// Makes, once per store, every photo-library row that ended or waits with the reason Photos reported a file
+    /// missing due now, with the checks it used (#1615): an edit recipe that Photos lists without its file no longer
+    /// needs every planned check, so the rows must not sit out their planned waits. A store without the sweep makes
+    /// nothing due and answers 0. Throws when the queue could not persist the sweep.
+    @discardableResult
+    public func reopenPhotosThatPhotosReportedMissing() throws -> Int {
+        guard let reopened = queue.reopenPhotosThatPhotosReportedMissingOnce(at: now()),
             queue.isOperational()
         else { throw Self.localStateError("Backup queue could not be reopened") }
         return reopened

@@ -157,9 +157,9 @@ public struct BackupResolvedResource: BackupResourceMaterializing {
     /// The compound leaves out the Live Photo video that Photos still reports missing after the runner's checks, so
     /// the photo backs up without the Live Photo tag. Held in memory for this pass only; the queue never stores it.
     public let omitsMissingPairedVideo: Bool
-    /// The compound leaves out the edit recipe (adjustmentData) that Photos still reports missing after the runner's
-    /// checks, so the edited photo backs up from its original and render. Held in memory for this pass only; the
-    /// queue never stores it.
+    /// The compound leaves out the edit recipe (adjustmentData) that Photos reports missing, as
+    /// `BackupEditRecipeOmission` allows, so the edited photo backs up from its original and render. Held in memory
+    /// for this pass only; the queue never stores it.
     public let omitsMissingEditRecipe: Bool
 
     public init(
@@ -222,6 +222,19 @@ public enum BackupResourceRead: Sendable, Equatable {
 public typealias BackupResourceReadAdmission = @Sendable (BackupResourceRead) throws -> Void
 
 /// Platform seam: turn a persisted queue entry back into a readable local resource.
+/// When a resolver may leave out the edit recipe (adjustmentData) of an edit that Photos reports missing, so the
+/// photo backs up from its original and render. The recipe is a file of its own; for some edited photos Photos lists
+/// it without that file. A read on the device that reports it missing proves that; a download from iCloud that stops
+/// part-way can report a missing resource too, so a recipe that only the networked read misses keeps its checks.
+public enum BackupEditRecipeOmission: Sendable, Equatable {
+    /// The recipe keeps its failure: an album backup, or a photo the person dismissed.
+    case never
+    /// Before the last check: only a recipe that the read on the device already reports missing (#1615).
+    case whenMissingOnDevice
+    /// The last check of a row whose file Photos reports missing: a recipe that Photos still reports missing (#1607).
+    case whenReportedMissing
+}
+
 /// Contract: return `nil` when the source is verifiably gone, which removes its queue work.
 /// Throw for transient problems so the runner applies its retry policy.
 public protocol BackupResourceResolving: Sendable {
@@ -235,16 +248,16 @@ public protocol BackupResourceResolving: Sendable {
         onPreparationProgress: @escaping BackupResourcePreparationHandler,
         readAdmission: @escaping BackupResourceReadAdmission
     ) async throws -> BackupResolvedResource?
-    /// `omittingMissingPairedVideo` and `omittingMissingEditRecipe` are true on the last check of a row whose file
-    /// Photos reports missing. A resolver may then leave out a Live Photo video that Photos still reports missing
-    /// and set `omitsMissingPairedVideo`, and leave out an edit recipe that Photos still reports missing and set
-    /// `omitsMissingEditRecipe`. Every other failure throws as usual.
+    /// `omittingMissingPairedVideo` is true on the last check of a row whose file Photos reports missing. A resolver
+    /// may then leave out a Live Photo video that Photos still reports missing and set `omitsMissingPairedVideo`.
+    /// `omittingMissingEditRecipe` says when a resolver may leave out an edit recipe that Photos reports missing and
+    /// set `omitsMissingEditRecipe`. Every other failure throws as usual.
     func resolve(
         _ entry: UploadBackupSyncQueueEntry,
         onPreparationProgress: @escaping BackupResourcePreparationHandler,
         readAdmission: @escaping BackupResourceReadAdmission,
         omittingMissingPairedVideo: Bool,
-        omittingMissingEditRecipe: Bool
+        omittingMissingEditRecipe: BackupEditRecipeOmission
     ) async throws -> BackupResolvedResource?
     /// The folder files that a backup pass may claim now. Nil admits every row; only a resolver that refuses files of an
     /// unreachable folder returns a filter, so that the pass never claims them (#1583).
@@ -260,7 +273,7 @@ public extension BackupResourceResolving {
         onPreparationProgress: @escaping BackupResourcePreparationHandler,
         readAdmission: @escaping BackupResourceReadAdmission,
         omittingMissingPairedVideo: Bool,
-        omittingMissingEditRecipe: Bool
+        omittingMissingEditRecipe: BackupEditRecipeOmission
     ) async throws -> BackupResolvedResource? {
         try await resolve(entry, onPreparationProgress: onPreparationProgress, readAdmission: readAdmission)
     }

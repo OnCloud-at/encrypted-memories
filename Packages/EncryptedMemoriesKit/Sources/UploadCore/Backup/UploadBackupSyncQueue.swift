@@ -274,9 +274,15 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     /// The operation returns true after the exact terminal row reopens, false after a lost CAS, or nil on failure.
     var restoredCompoundReopener: (@Sendable (UploadBackupSyncQueueEntry, Date) -> Bool?)? { get }
     /// Reopens every photo-library row whose stored record says Photos counted the photo as missing after its
-    /// checks (#1607). Runs once per store; see the concrete store. The default answers nil: a store without the
-    /// sweep supports no reopen, and the caller keeps the rows as they are.
+    /// checks (#1607). Runs once per store; see the concrete store. Answers how many rows reopened, or nil after a
+    /// failed write, which fails the caller's scan. The default answers 0: a store without the sweep reopens
+    /// nothing, and the caller keeps the rows as they are.
     func reopenPhotosThatPhotosCountedMissingOnce(at date: Date) -> Int?
+    /// Makes every photo-library row that ended or waits with the reason Photos reported a file missing due now,
+    /// once per store, with the checks it used (#1615). Runs once per store; see the concrete store. Answers how
+    /// many rows became due, or nil after a failed write, which fails the caller's scan. The default answers 0: a
+    /// store without the sweep makes nothing due, and the caller keeps the rows as they are.
+    func reopenPhotosThatPhotosReportedMissingOnce(at date: Date) -> Int?
     /// False after a SQLite operation failed or the store was closed. An empty read is safe to
     /// interpret as "drained" only while this remains true.
     func isOperational() -> Bool
@@ -446,8 +452,13 @@ public protocol UploadBackupSyncQueueStore: Sendable {
 }
 
 public extension UploadBackupSyncQueueStore {
-    /// A store without the sweep supports no reopen; the caller keeps the rows as they are (#1607).
-    func reopenPhotosThatPhotosCountedMissingOnce(at date: Date) -> Int? { nil }
+    /// A store without the sweep reopens nothing; the caller keeps the rows as they are (#1607). Nil would say that
+    /// a write failed and would fail every scan.
+    func reopenPhotosThatPhotosCountedMissingOnce(at date: Date) -> Int? { 0 }
+
+    /// A store without the sweep makes nothing due; the caller keeps the rows as they are (#1615). Nil would say
+    /// that a write failed and would fail every scan.
+    func reopenPhotosThatPhotosReportedMissingOnce(at date: Date) -> Int? { 0 }
 
     /// The stored issue of a queue-wide key as a typed answer (#1154): `found` holds the issue, `absent` says that a
     /// complete read found none, and `unknown` says that the read failed. A caller never takes an unknown answer for

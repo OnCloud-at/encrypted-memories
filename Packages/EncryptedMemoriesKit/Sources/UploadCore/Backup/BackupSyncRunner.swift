@@ -51,10 +51,10 @@ public actor BackupSyncRunner {
         /// missing, it backs up the photo without its video. Off, every such photo keeps the end of a missing photo,
         /// as for an album backup.
         public var leavesOutMissingLivePhotoVideos: Bool
-        /// The photo library backup turns this on: on the last check of an edited photo whose edit recipe
-        /// (adjustmentData) Photos still reports missing, it backs up the photo from its original and render, and
-        /// the person sees no difference. Off, every such photo keeps the end of a missing photo, as for an album
-        /// backup.
+        /// The photo library backup turns this on: for an edited photo whose edit recipe (adjustmentData) Photos
+        /// reports missing, it backs up the photo from its original and render, and the person sees no difference.
+        /// It does so on the first check when the read on the device reports the recipe missing, and otherwise on the
+        /// last check. Off, every such photo keeps the end of a missing photo, as for an album backup.
         public var leavesOutMissingEditRecipes: Bool
 
         public init(
@@ -1133,15 +1133,15 @@ public actor BackupSyncRunner {
             let resolver = self.resolver
             let policy = configuration.throttle
             let inputs = throttleInputs
-            // Only the photo library backup, on the last check of a row whose file Photos reports missing, may leave
-            // out the Live Photo video and the edit recipe of an edit. A dismissed row keeps its check without an
-            // upload.
+            // Only the photo library backup may leave out missing companions of an edit, on the last check of a row
+            // whose file Photos reports missing. An edit recipe that the read on the device already reports missing
+            // goes earlier, from the first check (#1615). A dismissed row keeps its check without an upload.
+            let usedChecks = Self.usedReportedMissingChecks(resolvingEntry, now: now())
             let omitsMissingPairedVideo =
-                configuration.leavesOutMissingLivePhotoVideos && !isSourceRecheck
-                && Self.usedReportedMissingChecks(resolvingEntry, now: now())
-            let omitsMissingEditRecipe =
-                configuration.leavesOutMissingEditRecipes && !isSourceRecheck
-                && Self.usedReportedMissingChecks(resolvingEntry, now: now())
+                configuration.leavesOutMissingLivePhotoVideos && !isSourceRecheck && usedChecks
+            let omitsMissingEditRecipe: BackupEditRecipeOmission =
+                !configuration.leavesOutMissingEditRecipes || isSourceRecheck
+                ? .never : usedChecks ? .whenReportedMissing : .whenMissingOnDevice
             let hints = localReadFailureHints
             let queue = self.queue
             let readAdmission: BackupResourceReadAdmission = { read in
@@ -1273,10 +1273,9 @@ public actor BackupSyncRunner {
         // naming an earlier upload of this photo, as a target or as a gone photo; that the photo is edited alone
         // proves nothing, because every photo with edit evidence reports no distinct revision. Without the edit
         // journal the backup cannot tell, so it assumes a replacement. Such a photo keeps today's end before the
-        // duplicate check: it uploads nothing and replaces nothing.
-        if resolved.omitsMissingEditRecipe,
-            editReplacement.map({ $0.isReplacing(entry.source) }) ?? true
-        {
+        // duplicate check: it uploads nothing and replaces nothing. The duplicate check can name an earlier upload
+        // too, so the decision below asks again (#1615).
+        if omittedRecipeWouldReplace(resolved, of: entry.source) {
             retryOrPark(entry, from: persistedState, error: UploadError.sourceReportedMissing(entry.originalFilename))
             return
         }
@@ -1348,6 +1347,11 @@ public actor BackupSyncRunner {
                     switch preflightResult.decision {
                     case .upload, .uploadReplacingDraft:
                         guard try await self.admitsTransfer(for: entry.source) else { throw CancellationError() }
+                        // The duplicate check can have named an earlier upload of this photo just now, for example
+                        // this device's own upload with other bytes, and that upload can hold the recipe (#1615).
+                        if await self.omittedRecipeWouldReplace(resolved, of: entry.source) {
+                            throw UploadError.sourceReportedMissing(entry.originalFilename)
+                        }
                         await self.recordUploadEvidence(entry)
                         return try await self.performPrimaryUpload(
                             entry,
@@ -1403,8 +1407,9 @@ public actor BackupSyncRunner {
 
         case .decision(let preflightResult):
             // Proton already holds this still, maybe with its Live Photo tag, or the photo waits for a decision.
-            // Without its video it keeps today's end.
-            if resolved.omitsMissingPairedVideo {
+            // Without its video it keeps today's end. So does an edit without its recipe that the duplicate check
+            // found to replace an earlier upload (#1615).
+            if resolved.omitsMissingPairedVideo || omittedRecipeWouldReplace(resolved, of: entry.source) {
                 retryOrPark(
                     entry, from: persistedState, error: UploadError.sourceReportedMissing(entry.originalFilename))
                 return
@@ -1469,6 +1474,15 @@ public actor BackupSyncRunner {
     }
 
     private func stopWasRequested() -> Bool { stopRequested }
+
+    /// True when `resolved` leaves out its edit recipe and the upload would replace an earlier upload of `source`:
+    /// the earlier upload could hold the recipe, so the photo keeps the end of a missing photo. Without the edit
+    /// journal the backup cannot tell, so it assumes a replacement.
+    private func omittedRecipeWouldReplace(
+        _ resolved: BackupResolvedResource, of source: UploadSourceIdentity
+    ) -> Bool {
+        resolved.omitsMissingEditRecipe && (editReplacement.map { $0.isReplacing(source) } ?? true)
+    }
 
     /// A source whose pending row this build cannot read, for example one that a newer build wrote.
     private struct PendingSourceUnreadableError: Error {}

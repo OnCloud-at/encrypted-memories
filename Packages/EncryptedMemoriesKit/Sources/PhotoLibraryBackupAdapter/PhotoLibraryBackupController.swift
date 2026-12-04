@@ -445,8 +445,7 @@ public final class PhotoLibraryBackupController {
                 uploader: uploader,
                 tagAdder: tagAdder,
                 editReplacement: editReplacement,
-                configuration: .init(
-                    retry: retryPolicy, leavesOutMissingLivePhotoVideos: true, leavesOutMissingEditRecipes: true),
+                configuration: Self.runnerConfiguration(retry: retryPolicy),
                 throttleInputs: runtimeSignals.current,
                 runtimeChanges: runtimeSignals.updates,
                 markSourceUnavailable: { source in
@@ -1646,6 +1645,27 @@ public final class PhotoLibraryBackupController {
         }
     }
 
+    /// The settings of the photo library backup's runner: unlike an album backup, it leaves out a Live Photo video
+    /// and an edit recipe that Photos reports missing, each as the runner allows.
+    nonisolated static func runnerConfiguration(retry: BackupRetryPolicy) -> BackupSyncRunner.Configuration {
+        .init(retry: retry, leavesOutMissingLivePhotoVideos: true, leavesOutMissingEditRecipes: true)
+    }
+
+    /// The one-time passes that each scan pass runs before the catalog scan. A failed write fails the scan.
+    nonisolated static func reopenRowsThatPhotosReportedMissing(engine: UploadBackupSyncEngine) async throws {
+        do {
+            // Stuck rows whose Photos reports the edit recipe missing recovered only after the sweep ran once (#1607).
+            try await engine.reopenPhotosThatPhotosCountedMissingSources()
+            // Rows that ended or wait with the reason reported_missing become due now, once, with the checks they
+            // used: an edit recipe that Photos lists without its file no longer needs every planned check (#1615).
+            try await engine.reopenPhotosThatPhotosReportedMissing()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw PhotoLibraryCatalogSyncError.localStateUnavailable
+        }
+    }
+
     private nonisolated static func prepareChangesOffMainActor(
         _ monitor: PhotoLibraryChangeMonitor
     ) async -> PhotoLibraryChangeMonitor.PreparedChangeSet {
@@ -1773,14 +1793,7 @@ public final class PhotoLibraryBackupController {
             }
         )
         try await Self.reconcileMissingSources(sync, engine: engine)
-        // Stuck rows whose Photos reports the edit recipe missing recovered only after the sweep ran once (#1607).
-        do {
-            try await engine.reopenPhotosThatPhotosCountedMissingSources()
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw PhotoLibraryCatalogSyncError.localStateUnavailable
-        }
+        try await Self.reopenRowsThatPhotosReportedMissing(engine: engine)
         try await sync.reconcileLateRendersOnce(engine: engine)
         try await sync.runPass(
             engine: engine,

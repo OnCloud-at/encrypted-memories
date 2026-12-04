@@ -2120,6 +2120,237 @@ final class MissingSourceReconciliationTests: XCTestCase {
             try queue.entry(for: reordered.snapshot.source, revision: reordered.snapshot.revision)?.state,
             .discovered)
     }
+
+    // MARK: - Issue 1615: rows that ended or wait with the reason reported_missing become due now, once
+
+    /// The record that the sweep leaves on a row: the runner's waiting record with the used checks and no planned wait.
+    private func dueRecord(usedChecks: Int) -> BackupIssueRecord {
+        BackupIssueRecord(
+            kind: .unknown, detail: BackupItemOutcome.sourceReportedMissingDetail, automaticRetryAttempt: usedChecks)
+    }
+
+    /// A photo-library row that waits for its next reported-missing check: discovered, unknown kind, the
+    /// reported-missing detail, and a planned check in the future.
+    private func waitingReportedMissingRow(
+        _ candidate: UploadBackupAssetCandidate, attempt: Int = BackupSyncRunner.reportedMissingRechecks,
+        nextAttemptAt: Date? = Date(timeIntervalSince1970: 900)
+    ) -> UploadBackupSyncQueueEntry {
+        UploadBackupSyncQueueEntry(
+            source: candidate.snapshot.source, revision: candidate.snapshot.revision,
+            originalFilename: candidate.originalFilename, state: .discovered,
+            lastError: BackupIssueRecord(
+                kind: .unknown, detail: BackupItemOutcome.sourceReportedMissingDetail, nextAttemptAt: nextAttemptAt,
+                automaticRetryAttempt: attempt
+            ).persistedValue,
+            updatedAt: nextAttemptAt ?? Date(timeIntervalSince1970: 300))
+    }
+
+    func testRowsThatEndedOrWaitWithTheReportedMissingReasonBecomeDueNowWithTheirUsedChecks() async throws {
+        let ended = try candidate("ended")
+        XCTAssertTrue(queue.upsert(reportedMissingRow(ended)))
+        let waiting = try candidate("waiting")
+        XCTAssertTrue(queue.upsert(waitingReportedMissingRow(waiting)))
+        let midCheck = try candidate("mid-check")
+        // A row at its first check that also used two item attempts for another failure: it keeps them.
+        let midCheckRow = waitingReportedMissingRow(midCheck, attempt: 1)
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: midCheckRow.source, revision: midCheckRow.revision,
+                    originalFilename: midCheckRow.originalFilename, state: midCheckRow.state, attempts: 2,
+                    lastError: midCheckRow.lastError, updatedAt: midCheckRow.updatedAt)))
+
+        // A row that holds an upload receipt: not touched.
+        let withReceipt = try candidate("receipt")
+        var receiptRow = waitingReportedMissingRow(withReceipt)
+        receiptRow.remoteCommitReconciliation = UploadRemoteCommitReconciliation(
+            source: receiptRow.source,
+            identity: UploadIdentity(
+                correctedName: receiptRow.originalFilename, nameHash: "fixture-name-hash",
+                sha1Hex: String(repeating: "ab", count: 20), sha1Digest: Data(repeating: 0xAB, count: 20),
+                contentHash: "fixture-content-hash"),
+            receipt: UploadRemoteCommitReceipt(remoteVolumeID: "fixture-volume", remoteLinkID: "fixture-link"))
+        XCTAssertTrue(queue.upsert(receiptRow))
+        // A dismissed source recheck (discovered with the sourceMissing kind): not touched.
+        let dismissedRecheck = try candidate("dismissed-recheck")
+        let dismissedRecheckRow = reportedMissingRow(dismissedRecheck, state: .discovered)
+        XCTAssertTrue(queue.upsert(dismissedRecheckRow))
+        // A dismissed row: not touched.
+        let dismissed = try candidate("dismissed")
+        XCTAssertTrue(queue.upsert(reportedMissingRow(dismissed, state: .dismissedFailure)))
+        // A row whose source owns a newer revision: not touched.
+        let newerOwned = try candidate("newer-owned")
+        XCTAssertTrue(queue.upsert(reportedMissingRow(newerOwned)))
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: newerOwned.snapshot.source,
+                    revision: UploadBackupRevision(rawValue: newerOwned.snapshot.revision.rawValue + 5),
+                    originalFilename: newerOwned.originalFilename, state: .discovered,
+                    updatedAt: Date(timeIntervalSince1970: 400))))
+        // Another kind with the same detail: #1609 owns those rows.
+        let otherKind = try candidate("other-kind")
+        let otherKindRow = waitingReportedMissingRow(otherKind).with(
+            lastError: BackupIssueRecord(
+                kind: .remoteService, detail: BackupItemOutcome.sourceReportedMissingDetail,
+                automaticRetryAttempt: BackupSyncRunner.reportedMissingRechecks
+            ).persistedValue)
+        XCTAssertTrue(queue.upsert(otherKindRow))
+        // Another detail: not touched.
+        let otherDetail = try candidate("other-detail")
+        XCTAssertTrue(
+            queue.upsert(
+                waitingReportedMissingRow(otherDetail).with(
+                    lastError: BackupIssueRecord(
+                        kind: .unknown, detail: BackupItemOutcome.sourceUnavailableDetail,
+                        automaticRetryAttempt: 1
+                    ).persistedValue)))
+        // A folder row with the same record: not touched.
+        let folder = try candidate("folder")
+        var folderRow = waitingReportedMissingRow(folder)
+        folderRow.source = .file(URL(fileURLWithPath: "/backup/folder.jpg"))
+        XCTAssertTrue(queue.upsert(folderRow))
+
+        let sweepDate = Date(timeIntervalSince1970: 1000)
+        let sweep = try await engine(clock: BackupTestClock(start: sweepDate)).reopenPhotosThatPhotosReportedMissing()
+        XCTAssertEqual(sweep, 3, "the ended row and both waiting rows become due")
+
+        let rechecks = BackupSyncRunner.reportedMissingRechecks
+        for (item, usedChecks, attempts) in [(ended, rechecks, 0), (waiting, rechecks, 0), (midCheck, 1, 2)] {
+            let row = try XCTUnwrap(queue.entry(for: item.snapshot.source, revision: item.snapshot.revision))
+            XCTAssertEqual(row.state, .discovered)
+            XCTAssertEqual(
+                BackupIssueRecord.decode(row.lastError), dueRecord(usedChecks: usedChecks),
+                "\(item.originalFilename) keeps its used checks and owes no wait")
+            XCTAssertEqual(row.attempts, attempts, "the row keeps its item attempts")
+            XCTAssertEqual(row.updatedAt, sweepDate, "the swept row is due now")
+        }
+
+        // The excluded rows keep their state, record and date.
+        XCTAssertEqual(
+            try queue.entry(for: withReceipt.snapshot.source, revision: withReceipt.snapshot.revision)?.lastError,
+            receiptRow.lastError)
+        XCTAssertEqual(
+            try queue.entry(for: withReceipt.snapshot.source, revision: withReceipt.snapshot.revision)?.updatedAt,
+            receiptRow.updatedAt)
+        let dismissedRecheckNow = try queue.entry(
+            for: dismissedRecheck.snapshot.source, revision: dismissedRecheck.snapshot.revision)
+        XCTAssertEqual(
+            BackupIssueRecord.decode(dismissedRecheckNow?.lastError),
+            BackupIssueRecord.decode(dismissedRecheckRow.lastError))
+        XCTAssertEqual(
+            try queue.entry(for: dismissed.snapshot.source, revision: dismissed.snapshot.revision)?.state,
+            .dismissedFailure)
+        XCTAssertEqual(
+            try queue.entry(for: newerOwned.snapshot.source, revision: newerOwned.snapshot.revision)?.state,
+            .sourceMissing)
+        XCTAssertEqual(
+            BackupIssueRecord.decode(
+                try queue.entry(for: otherKind.snapshot.source, revision: otherKind.snapshot.revision)?.lastError),
+            BackupIssueRecord.decode(otherKindRow.lastError))
+        XCTAssertNotNil(
+            try queue.entry(for: otherDetail.snapshot.source, revision: otherDetail.snapshot.revision)?.lastError)
+        XCTAssertEqual(
+            try queue.entry(for: folderRow.source, revision: folderRow.revision)?.lastError, folderRow.lastError)
+
+        // The swept rows are claimable at once.
+        let claimed = try XCTUnwrap(
+            queue.claimRunnable(limit: 100, claimedAt: sweepDate, excludingSourcesOf: []))
+        for item in [ended, waiting, midCheck] {
+            XCTAssertTrue(
+                claimed.contains { $0.source == item.snapshot.source }, "\(item.originalFilename) runs now")
+        }
+    }
+
+    /// The scan pass of the photo library backup runs both one-time passes before its catalog scan.
+    func testTheScanPassReopensEndedRowsAndMakesWaitingRowsDue() async throws {
+        let ended = try candidate("ended")
+        XCTAssertTrue(queue.upsert(reportedMissingRow(ended)))
+        let waiting = try candidate("waiting")
+        XCTAssertTrue(queue.upsert(waitingReportedMissingRow(waiting)))
+        let scanDate = Date(timeIntervalSince1970: 1000)
+
+        try await PhotoLibraryBackupController.reopenRowsThatPhotosReportedMissing(
+            engine: engine(clock: BackupTestClock(start: scanDate)))
+
+        let reopened = try XCTUnwrap(queue.entry(for: ended.snapshot.source, revision: ended.snapshot.revision))
+        XCTAssertEqual(reopened.state, .discovered, "the pass of #1607 reopens the ended row")
+        XCTAssertNil(reopened.lastError)
+        let due = try XCTUnwrap(queue.entry(for: waiting.snapshot.source, revision: waiting.snapshot.revision))
+        XCTAssertEqual(
+            BackupIssueRecord.decode(due.lastError), dueRecord(usedChecks: BackupSyncRunner.reportedMissingRechecks),
+            "the pass of #1615 makes the waiting row due with its used checks")
+        XCTAssertEqual(due.updatedAt, scanDate)
+    }
+
+    /// The photo library backup leaves out a missing Live Photo video and a missing edit recipe; an album backup's
+    /// default settings keep both failures.
+    func testThePhotoLibraryRunnerLeavesOutMissingCompanionsAndAnAlbumRunnerDoesNot() {
+        let library = PhotoLibraryBackupController.runnerConfiguration(retry: BackupRetryPolicy())
+        XCTAssertTrue(library.leavesOutMissingLivePhotoVideos)
+        XCTAssertTrue(library.leavesOutMissingEditRecipes)
+        let album = BackupSyncRunner.Configuration()
+        XCTAssertFalse(album.leavesOutMissingLivePhotoVideos)
+        XCTAssertFalse(album.leavesOutMissingEditRecipes)
+    }
+
+    func testAStoreWithoutTheSweepsReopensNothingAndKeepsTheScanRunning() async throws {
+        let waiting = try candidate("waiting")
+        XCTAssertTrue(queue.upsert(waitingReportedMissingRow(waiting)))
+        // The spy forwards the queue but implements neither sweep, like a future store or wrapper.
+        let store = SpyQueueStore(inner: queue, log: BackupEventLog())
+        let engine = UploadBackupSyncEngine(preflight: UploadBackupPreflightIndex(store: state), queue: store)
+        XCTAssertEqual(store.reopenPhotosThatPhotosCountedMissingOnce(at: Date()), 0)
+        XCTAssertEqual(store.reopenPhotosThatPhotosReportedMissingOnce(at: Date()), 0)
+        try await PhotoLibraryBackupController.reopenRowsThatPhotosReportedMissing(engine: engine)
+        XCTAssertEqual(
+            try queue.entry(for: waiting.snapshot.source, revision: waiting.snapshot.revision)?.lastError,
+            waitingReportedMissingRow(waiting).lastError, "the rows stay as they are")
+    }
+
+    func testTheRecipePassRunsOnceAndAnInterruptedPassStaysOwed() throws {
+        let waiting = try candidate("waiting")
+        XCTAssertTrue(queue.upsert(waitingReportedMissingRow(waiting)))
+        let sweepDate = Date(timeIntervalSince1970: 1000)
+
+        // The marker INSERT fails; with the reopens in the same transaction the row keeps its wait.
+        try sql(
+            url(UploadBackupSyncQueueManifestStore.databaseFileName),
+            """
+            CREATE TRIGGER deny_recipe_pass_marker BEFORE INSERT ON backup_sync_queue_info
+            WHEN NEW.key='reported_missing_recipe_pass'
+            BEGIN SELECT RAISE(ABORT, 'write unavailable'); END;
+            """)
+        XCTAssertNil(queue.reopenPhotosThatPhotosReportedMissingOnce(at: sweepDate))
+        try sql(
+            url(UploadBackupSyncQueueManifestStore.databaseFileName), "DROP TRIGGER deny_recipe_pass_marker;")
+        queue.close()
+        // Remove the injected trigger before the exact-schema store opens again.
+        queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: url(UploadBackupSyncQueueManifestStore.databaseFileName)))
+        let rolledBack = try XCTUnwrap(
+            queue.entry(for: waiting.snapshot.source, revision: waiting.snapshot.revision))
+        XCTAssertEqual(rolledBack.state, .discovered)
+        XCTAssertEqual(
+            BackupIssueRecord.decode(rolledBack.lastError)?.nextAttemptAt, Date(timeIntervalSince1970: 900),
+            "the failed marker write rolled the sweep back")
+
+        // The sweep stays owed: after the trigger is gone it makes the row due.
+        XCTAssertEqual(queue.reopenPhotosThatPhotosReportedMissingOnce(at: sweepDate), 1)
+        let swept = try XCTUnwrap(queue.entry(for: waiting.snapshot.source, revision: waiting.snapshot.revision))
+        XCTAssertEqual(swept.state, .discovered)
+        XCTAssertEqual(
+            BackupIssueRecord.decode(swept.lastError), dueRecord(usedChecks: BackupSyncRunner.reportedMissingRechecks))
+        XCTAssertEqual(swept.updatedAt, sweepDate)
+
+        // A second run touches nothing, also not a row that ended again in between.
+        let endedAgain = try candidate("ended-again")
+        XCTAssertTrue(queue.upsert(reportedMissingRow(endedAgain)))
+        XCTAssertEqual(queue.reopenPhotosThatPhotosReportedMissingOnce(at: Date(timeIntervalSince1970: 2000)), 0)
+        XCTAssertEqual(
+            try queue.entry(for: endedAgain.snapshot.source, revision: endedAgain.snapshot.revision)?.state,
+            .sourceMissing, "the pass already ran")
+    }
 }
 
 extension UploadBackupSyncQueueEntry {
