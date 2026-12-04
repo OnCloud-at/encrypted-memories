@@ -118,11 +118,15 @@ import WidgetKit
         }
     }
 
-    /// Only a locked folder asks for a new timeline by itself, after 15 minutes; every other state waits for the app,
-    /// which reloads the widget when it writes or deletes. No placeholder shows a photo.
+    /// Only a locked folder asks for a new timeline by itself, after 15 minutes, and a Keychain error after an hour;
+    /// every other state waits for the app, which reloads the widget when it writes or deletes. No placeholder shows a
+    /// photo.
     @Test func onlyALockedFolderAsksAgainByItself() {
         let now = midnight.addingTimeInterval(-7_200)
         #expect(OnThisDayWidgetTimeline.nextReload(content: .locked, now: now) == now.addingTimeInterval(900))
+        #expect(
+            OnThisDayWidgetTimeline.nextReload(content: .preparing, keychainFailed: true, now: now)
+                == now.addingTimeInterval(3_600))
         for content in [OnThisDayWidgetContent.off, .preparing, .openApp, .noMemories, photos] {
             #expect(OnThisDayWidgetTimeline.nextReload(content: content, now: now) == nil)
         }

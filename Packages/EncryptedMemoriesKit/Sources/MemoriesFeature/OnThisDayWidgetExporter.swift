@@ -91,7 +91,8 @@ public final class OnThisDayWidgetExporter {
     private var reloadedForFailedErase = false
     /// The person turned the switch off in this process; the next delete refreshes the widget.
     private var switchTurnedOff = false
-    /// A delete that found nothing refreshed the widget once in this process, for a sign-out or a switch turned off.
+    /// A delete that found nothing refreshed the widget, for a sign-out or a switch turned off, since the last write of
+    /// this process.
     private var refreshedAfterEmptyErase = false
     /// The account for which the "preparing" state was checked since the switch went on or the account changed.
     private var preparedAccountID: String?
@@ -387,8 +388,9 @@ public final class OnThisDayWidgetExporter {
     }
 
     /// Reloads the widget when the delete removed something. A delete that found nothing reloads only for a sign-out or
-    /// a switch turned off, once per process: the local-data purge or the sign-out teardown can remove the folder first
-    /// while the widget still shows its last photos. A delete that keeps failing reloads once.
+    /// a switch turned off, once per process and again after each write: the local-data purge or the sign-out teardown
+    /// can remove the folder first while the widget still shows its last photos. A delete that keeps failing reloads
+    /// once.
     private func finishErase(_ result: EraseResult, refreshesWidget: Bool) {
         guard result.erased else {
             isErased = false
@@ -413,7 +415,14 @@ public final class OnThisDayWidgetExporter {
     private func prepare(ownerID: String) {
         enqueue(
             { worker in worker.prepare(ownerID: ownerID) },
-            completion: { exporter, wrote in if wrote { exporter.reloadTimelines() } })
+            completion: { exporter, wrote in if wrote { exporter.folderChanged() } })
+    }
+
+    /// A write changed the folder: the widget reloads, and the next delete that finds nothing reloads it again, because
+    /// the purge can remove what this write left before that delete runs.
+    private func folderChanged() {
+        refreshedAfterEmptyErase = false
+        reloadTimelines()
     }
 
     // MARK: Export
@@ -472,7 +481,7 @@ public final class OnThisDayWidgetExporter {
             { worker in worker.prepare(ownerID: ownerID, replacingContent: true) },
             completion: { exporter, wrote in
                 if wrote {
-                    exporter.reloadTimelines()
+                    exporter.folderChanged()
                 } else {
                     exporter.placeholderForHiddenMemories = false
                 }
@@ -489,7 +498,7 @@ public final class OnThisDayWidgetExporter {
     }
 
     private func finish(_ result: ExportResult, of request: ExportRequest, run: Int, tries: Int) {
-        if result.changed { reloadTimelines() }
+        if result.changed { folderChanged() }
         // A replaced export ends here, also one with the same request; only what it wrote counts, and the reload above
         // told the widget.
         guard run == exportRun, request == lastRequest else { return }

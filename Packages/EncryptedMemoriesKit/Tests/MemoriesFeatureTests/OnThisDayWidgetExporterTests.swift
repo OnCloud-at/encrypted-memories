@@ -709,6 +709,80 @@ import TimelineCore
             #expect(world.reloads == reloads + 1, "only the first delete without a folder reloads")
         }
 
+        /// A second delete that finds nothing, with no write since the first one reloaded, asks for no reload: the
+        /// widget already shows its off state.
+        @Test func aSecondEmptyDeleteWithoutAWriteAsksForNoReload() async throws {
+            let world = try World()
+            await world.exporter.settle()
+            let exporter = world.relaunch(account: nil)
+            let start = world.reloads
+            exporter.follow(timeline: nil, account: .signedOut)
+            await exporter.settle()
+            #expect(world.reloads == start + 1, "the first delete of the start")
+
+            // A sign-in with the switch off deletes again without a reload, and the next sign-out deletes a third
+            // time; nothing was written in between.
+            exporter.follow(timeline: nil, account: .signedIn(id: "account"))
+            await exporter.settle()
+            exporter.follow(timeline: nil, account: .signedOut)
+            await exporter.settle()
+            #expect(world.reloads == start + 1)
+            #expect(world.keychain.storedItems.isEmpty)
+            #expect(world.content() == .off)
+        }
+
+        /// What the folder gets after the sign-in of `aSignOutAfterAWriteReloadsAgainAlsoWithoutAFolder`.
+        enum WriteAfterSignIn: CaseIterable {
+            /// The placeholder of the switch turned on, then the photos.
+            case placeholderThenPhotos
+            /// Only the placeholder of the switch turned on.
+            case placeholder
+            /// Only the photos: the placeholder could not be written.
+            case photos
+            /// Only the placeholder for hidden memories that cannot be read: the first placeholder could not be written.
+            case hiddenMemoriesPlaceholder
+        }
+
+        /// The app starts signed out and its first delete reloads. Then the person signs in, turns the switch on and the
+        /// folder is written; the sign-out purge removes it before the exporter's delete. That delete finds nothing and
+        /// still reloads once, because each write lets the next empty delete reload again.
+        @Test(arguments: WriteAfterSignIn.allCases)
+        func aSignOutAfterAWriteReloadsAgainAlsoWithoutAFolder(_ write: WriteAfterSignIn) async throws {
+            let world = try World()
+            await world.exporter.settle()
+            let exporter = world.relaunch(account: nil)
+            let start = world.reloads
+            exporter.follow(timeline: nil, account: .signedOut)
+            await exporter.settle()
+            #expect(world.reloads == start + 1, "the first delete of the start")
+
+            exporter.followHiddenMemories(of: world.onThisDay("account"))
+            exporter.follow(timeline: nil, account: .signedIn(id: "account"))
+            await exporter.settle()
+            world.failingWrites.value = write == .photos || write == .hiddenMemoriesPlaceholder
+            world.hiddenRecordUnreadable.value = write == .hiddenMemoriesPlaceholder
+            world.defaults.set(true, forKey: AppSettingsKey.widgetsEnabled)
+            exporter.sceneDidBecomeActive()
+            await exporter.settle()
+            world.failingWrites.value = false
+            if write != .placeholder { await world.show([world.item("a", 2025)]) }
+            await world.settleHiddenChange()
+            if write == .placeholderThenPhotos || write == .photos {
+                #expect(world.storedYears() == [1])
+            } else {
+                #expect(world.content() == .preparing)
+            }
+
+            _ = world.store.erase()
+            let reloads = world.reloads
+            exporter.follow(timeline: nil, account: .signedOut)
+            await exporter.settle()
+            #expect(world.reloads == reloads + 1)
+            exporter.sceneDidBecomeActive()
+            await exporter.settle()
+            #expect(world.reloads == reloads + 1, "one reload for one write")
+        }
+
         /// The completion of a replaced export with the same request leaves the newer export alone.
         @Test func aStaleCompletionLeavesTheNewerExportAlone() async throws {
             let world = try World(enabled: true)
