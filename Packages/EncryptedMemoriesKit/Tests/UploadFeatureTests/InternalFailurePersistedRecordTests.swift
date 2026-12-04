@@ -151,8 +151,8 @@ final class InternalFailurePersistedRecordTests: XCTestCase {
 
     /// Runs one photo through the runner whose upload fails with `error`, and returns the stored `lastError` and state.
     private func storedRow(
-        after error: any Error
-    ) async throws -> (lastError: String?, state: UploadBackupSyncQueueState?) {
+        after error: any Error, mode: BackupSyncRunner.DrainMode = .waitForScheduledRetries
+    ) async throws -> (lastError: String?, state: UploadBackupSyncQueueState?, attempts: Int, updatedAt: Date?) {
         let queue = try XCTUnwrap(
             UploadBackupSyncQueueManifestStore(url: directory.appendingPathComponent(UUID().uuidString + ".sqlite")))
         defer { queue.close() }
@@ -174,14 +174,16 @@ final class InternalFailurePersistedRecordTests: XCTestCase {
                 retry: BackupRetryPolicy(baseDelay: 1, maxDelay: 1, maxAttempts: 1),
                 throttle: BackupThrottlePolicy(baseConcurrency: 1)),
             clock: clock, now: { clock.now })
-        _ = await runner.runUntilDrained()
+        _ = await runner.runUntilDrained(mode: mode)
         let row = try queue.entry(for: entry.source, revision: entry.revision)
-        return (row?.lastError, row?.state)
+        return (row?.lastError, row?.state, row?.attempts ?? 0, row?.updatedAt)
     }
 
     /// The record that the runner stores for an internal failure equals the record of the backend error with the same text.
+    /// The incomplete duplicate state is the exception: it waits with a bounded next attempt instead of parking (#1609),
+    /// so it has its own test below.
     func testTheStoredRowOfAnInternalFailureEqualsTheRowOfTheBackendErrorItReplaces() async throws {
-        for failure in UploadError.InternalFailure.allCases {
+        for failure in UploadError.InternalFailure.allCases where failure != .remoteInconsistent {
             let message = try XCTUnwrap(Self.texts[failure], "\(failure)")
             let before = try await storedRow(after: UploadError.backend(message))
             let after = try await storedRow(after: UploadError.internalFailure(failure))
@@ -194,6 +196,24 @@ final class InternalFailurePersistedRecordTests: XCTestCase {
             XCTAssertEqual(record.kind, .remoteService, "the persisted kind of a backend failure: \(failure)")
             XCTAssertEqual(record.detail, message, "\(failure)")
         }
+    }
+
+    /// An incomplete duplicate state does not park like the backend error it replaces: after one pass the row
+    /// stays runnable, spends no attempt, and carries a bounded next attempt (#1609).
+    func testAnIncompleteDuplicateStateWaitsInsteadOfParkingLikeTheBackendError() async throws {
+        let failure = UploadError.InternalFailure.remoteInconsistent
+        let message = try XCTUnwrap(Self.texts[failure], "\(failure)")
+        let before = try await storedRow(after: UploadError.backend(message))
+        let after = try await storedRow(after: UploadError.internalFailure(failure), mode: .eligibleOnly)
+
+        XCTAssertEqual(before.state, .failed, "the backend error still parks after its one attempt")
+        XCTAssertEqual(after.state, .discovered, "the incomplete duplicate state waits, it never parks")
+        XCTAssertEqual(after.attempts, 0, "the bounded wait spends no attempt")
+        let record = try XCTUnwrap(BackupIssueRecord.decode(after.lastError))
+        XCTAssertEqual(record.kind, .remoteService)
+        XCTAssertEqual(record.detail, message)
+        XCTAssertNotNil(record.nextAttemptAt, "the wait schedules a bounded next attempt")
+        XCTAssertEqual(after.updatedAt, record.nextAttemptAt, "the row becomes due exactly at the next attempt")
     }
 }
 
