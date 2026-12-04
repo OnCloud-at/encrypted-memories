@@ -60,4 +60,17 @@ import UploadCore
         #expect(BackupIssueRecord.decode(refused.persistedValue) == refused)
         #expect(BackupIssueRecord.decode(plain.persistedValue) == plain)
     }
+
+    /// The encoder fixes no key order, so two stored texts of one record can differ (#1652). The records must stay
+    /// equal, and a test must compare the records, never the text.
+    @Test func twoStoredTextsWithAnotherKeyOrderDecodeToTheSameRecord() throws {
+        let record = BackupIssueRecord(
+            kind: .unknown, detail: "detail", nextAttemptAt: Date(timeIntervalSinceReferenceDate: 5),
+            automaticRetryAttempt: 3)
+        let ascending = try record.keyOrderedValue(descending: false)
+        let descending = try record.keyOrderedValue(descending: true)
+        #expect(ascending != descending)
+        #expect(BackupIssueRecord.decode(ascending) == record)
+        #expect(BackupIssueRecord.decode(descending) == record)
+    }
 }

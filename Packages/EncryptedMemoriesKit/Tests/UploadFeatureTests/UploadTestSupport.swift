@@ -13,6 +13,22 @@ extension PhotoUploading {
     }
 }
 
+extension BackupIssueRecord {
+    /// The stored text of this record with its JSON keys in the given order. The encoder fixes no key order, so any
+    /// order can reach a store; a test that compares stored text instead of records fails on it (#1652).
+    func keyOrderedValue(descending: Bool) throws -> String {
+        let payload = try XCTUnwrap(
+            Data(base64Encoded: String(persistedValue.dropFirst(Self.storagePrefix.count))))
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        let keys = object.keys.sorted()
+        let body = try (descending ? Array(keys.reversed()) : keys).map { key in
+            let value = try JSONSerialization.data(withJSONObject: object[key]!, options: [.fragmentsAllowed])
+            return "\"\(key)\":" + String(decoding: value, as: UTF8.self)
+        }.joined(separator: ",")
+        return Self.storagePrefix + Data("{\(body)}".utf8).base64EncodedString()
+    }
+}
+
 actor UploadTestBarrier {
     private let participantCount: Int
     private var arrived = 0
