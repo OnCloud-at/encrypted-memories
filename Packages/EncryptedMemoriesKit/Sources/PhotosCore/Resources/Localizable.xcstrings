@@ -1953,8 +1953,22 @@
       "extractionState": "manual",
       "comment": "Backup status detail for retryable items waiting on Proton; never presented as a failure.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld waiting for Proton" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%lld warten auf Proton" } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld waiting for Proton" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld waiting for Proton" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld wartet auf Proton" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld warten auf Proton" } }
+            }
+          }
+        }
       }
     },
     "backup.detail_left %lld": {

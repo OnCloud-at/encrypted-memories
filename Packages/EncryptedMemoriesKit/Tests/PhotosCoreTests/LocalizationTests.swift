@@ -470,6 +470,23 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The Proton waiting line agrees with its count: one file waits, several files wait (#1645).
+    func testBackupProgressWaitingUsesSingularAndPluralInEnglishAndGerman() throws {
+        let expected: [(language: String, count: Int, text: String)] = [
+            ("en", 1, "1 waiting for Proton"),
+            ("en", 2, "2 waiting for Proton"),
+            ("de", 1, "1 wartet auf Proton"),
+            ("de", 2, "2 warten auf Proton"),
+        ]
+        for (language, count, text) in expected {
+            let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
+            let bundle = try XCTUnwrap(Bundle(path: path), language)
+            let translated = String(
+                localized: "backup.progress_waiting \(count)", bundle: bundle, locale: Locale(identifier: language))
+            XCTAssertEqual(translated, text, "\(language) \(count)")
+        }
+    }
+
     func testPartialMergeFailureReasonIsEnglishAndGerman() throws {
         for (language, text) in [
             ("en", "These groups could not be merged."),
