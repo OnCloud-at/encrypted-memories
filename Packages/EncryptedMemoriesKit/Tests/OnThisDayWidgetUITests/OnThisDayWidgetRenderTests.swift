@@ -1,0 +1,121 @@
+import DesignSystemCore
+import OnThisDayWidgetCore
+import SwiftUI
+import WidgetKit
+import XCTest
+
+@testable import OnThisDayWidgetUI
+
+/// Every state of the Home Screen and desktop widget draws an image: the artwork, or a photo over it. The test
+/// renders the root's composed view (ImageRenderer does not draw `containerBackground(for: .widget)`) in every
+/// family, appearance and redaction, composites it over black and checks the pixels.
+@MainActor
+final class OnThisDayWidgetRenderTests: XCTestCase {
+    static let families: [(name: String, family: WidgetFamily, size: CGSize)] = [
+        ("small", .systemSmall, CGSize(width: 170, height: 170)),
+        ("medium", .systemMedium, CGSize(width: 364, height: 170)),
+        ("large", .systemLarge, CGSize(width: 364, height: 382)),
+    ]
+    static let schemes: [(name: String, scheme: ColorScheme)] = [("light", .light), ("dark", .dark)]
+    static let redactions: [(name: String, reasons: RedactionReasons)] = [
+        ("none", []), ("placeholder", .placeholder), ("privacy", .privacy),
+    ]
+
+    static func entry(_ content: OnThisDayWidgetContent, photoIndex: Int? = nil) -> OnThisDayEntry {
+        OnThisDayEntry(date: .now, content: content, photoIndex: photoIndex)
+    }
+
+    /// Each state that the widget can show, the gallery's sample included.
+    static var states: [(name: String, entry: OnThisDayEntry)] {
+        let photo = OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: widgetSampleJPEG(), linkToken: "token")
+        let undecodable = OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: Data([0xFF, 0xD8, 0x00, 0x01]), linkToken: "token")
+        return [
+            ("photo", entry(.photos([photo]), photoIndex: 0)),
+            ("photo-undecodable", entry(.photos([undecodable]), photoIndex: 0)),
+            ("gallery-sample", .gallerySample),
+            ("preparing", entry(.preparing)),
+            ("locked", entry(.locked)),
+            ("openApp", entry(.openApp)),
+            ("noMemories", entry(.noMemories)),
+            ("off", entry(.off)),
+        ]
+    }
+
+    func testEveryStateDrawsAnImageInEveryFamilyAppearanceAndRedaction() throws {
+        var failures: [String] = []
+        var lines: [String] = []
+        for state in Self.states {
+            for family in Self.families {
+                for scheme in Self.schemes {
+                    for redaction in Self.redactions {
+                        let name = "\(state.name)-\(family.name)-\(scheme.name)-\(redaction.name)"
+                        let stats = try WidgetPixelStats.render(
+                            OnThisDayWidgetRoot(entry: state.entry, family: family.family).composedForTesting
+                                .redacted(reason: redaction.reasons)
+                                .environment(\.colorScheme, scheme.scheme),
+                            size: family.size)
+                        lines.append("\(name): \(stats)")
+                        if !stats.isDesignedImage { failures.append("\(name): \(stats)") }
+                        try stats.export(named: name, to: WidgetPixelStats.exportDirectory)
+                    }
+                }
+            }
+        }
+        print("RENDER-STATS-BEGIN\n\(lines.joined(separator: "\n"))\nRENDER-STATS-END")
+        XCTAssertTrue(
+            failures.isEmpty,
+            "\(failures.count) of \(lines.count) renders draw no image:\n\(failures.joined(separator: "\n"))")
+    }
+
+    /// The text of every state without a photo, in light and dark mode: white text has a contrast of at least 4.5:1
+    /// against every pixel of the artwork behind its frame, and its frame never overlaps the calendar mark. macOS has
+    /// no Dynamic Type; the iOS app tests check the largest accessibility text size.
+    func testTheTextOnTheArtworkKeepsItsContrastAndStaysOffTheMark() throws {
+        let result = try OnThisDayWidgetTextCheck.run(textSize: .large, named: "default-text")
+        print("CONTRAST-BEGIN\n\(result.lines.joined(separator: "\n"))\nCONTRAST-END")
+        XCTAssertEqual(result.lines.count, 36)
+        XCTAssertTrue(
+            result.failures.isEmpty,
+            "\(result.failures.count) texts fall below 4.5:1 or overlap the mark:\n"
+                + result.failures.joined(separator: "\n"))
+    }
+
+    /// Preparing and locked show the title and the artwork unredacted: the placeholder redaction changes no pixel.
+    func testPreparingAndLockedShowTheTitleUnredacted() throws {
+        for state in Self.states where ["preparing", "locked"].contains(state.name) {
+            for family in Self.families {
+                let root = OnThisDayWidgetRoot(entry: state.entry, family: family.family)
+                let plain = try WidgetPixelStats.render(root.composedForTesting, size: family.size)
+                let redacted = try WidgetPixelStats.render(
+                    root.composedForTesting.redacted(reason: .placeholder), size: family.size)
+                XCTAssertEqual(
+                    plain.differingShare(from: redacted), 0,
+                    "\(state.name)-\(family.name): the redaction changed pixels")
+            }
+        }
+    }
+
+    /// The artwork in each appearance: light, dark, and both with Increase Contrast.
+    func testTheArtworkDrawsAnImageInEveryAppearance() throws {
+        for isDark in [false, true] {
+            for increasedContrast in [false, true] {
+                let name = "artwork-\(isDark ? "dark" : "light")\(increasedContrast ? "-increased-contrast" : "")"
+                let stats = try WidgetPixelStats.render(
+                    OnThisDayWidgetArtworkFill(isDark: isDark, increasedContrast: increasedContrast),
+                    size: Self.families[0].size)
+                XCTAssertTrue(stats.isDesignedImage, "\(name): \(stats)")
+                try stats.export(named: name, to: WidgetPixelStats.exportDirectory)
+            }
+        }
+    }
+
+    /// The artwork uses the brand colours of the app's design system, which the widget does not link.
+    func testTheArtworkUsesTheBrandColoursOfTheDesignSystem() {
+        let environment = EnvironmentValues()
+        XCTAssertEqual(
+            OnThisDayWidgetArtworkFill.primary.resolve(in: environment), ProtonColor.primary.resolve(in: environment))
+        XCTAssertEqual(
+            OnThisDayWidgetArtworkFill.brandMark.resolve(in: environment),
+            ProtonColor.brandMark.resolve(in: environment))
+    }
+}

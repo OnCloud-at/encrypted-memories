@@ -184,6 +184,8 @@ targets:
         product: PhotosCore
       - package: EncryptedMemoriesKit
         product: OnThisDayWidgetCore
+      - package: EncryptedMemoriesKit
+        product: OnThisDayWidgetUI
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget
@@ -326,6 +328,8 @@ targets:
         product: PhotosCore
       - package: EncryptedMemoriesKit
         product: OnThisDayWidgetCore
+      - package: EncryptedMemoriesKit
+        product: OnThisDayWidgetUI
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.widget
@@ -354,6 +358,10 @@ targets:
       - Packages/EncryptedMemoriesKit/Tests/DesignSystemCoreTests/PlaybackFailedCardFrame.swift
       - Packages/EncryptedMemoriesKit/Tests/KeychainTestSupport/MemoryKeychainStore.swift
       - Packages/EncryptedMemoriesKit/Tests/KeychainTestSupport/Recorder.swift
+      # The widget views, so that the Lock Screen families render on iOS; the app does not link the widget UI.
+      - Packages/EncryptedMemoriesKit/Sources/OnThisDayWidgetUI
+      - Packages/EncryptedMemoriesKit/Tests/OnThisDayWidgetUITests/WidgetPixelStats.swift
+      - Packages/EncryptedMemoriesKit/Tests/OnThisDayWidgetUITests/OnThisDayWidgetTextCheck.swift
     dependencies:
       - target: EncryptedMemoriesMobile
     settings:

@@ -25,8 +25,8 @@ EXPECTED_UNCLASSIFIED_MODULES = (
     'MLSearchFeature', 'MapCore', 'MapFeature', 'MapUIKitAdapter', 'MediaCache',
     'MediaCacheAppKitAdapter', 'MediaCacheCore', 'MediaCacheUIKitAdapter', 'MediaDecodingCore', 'MemoriesFeature',
     'MetalGridComposeCore', 'MetalGridTextureAppKitAdapter', 'MetalGridTextureCore',
-    'MetalGridTextureUIKitAdapter', 'MetalRenderingCore', 'PhotoViewerCore', 'PhotoViewerFeature',
-    'PhotoViewerUIKitAdapter', 'PrivacyFeature', 'TimelineCore', 'TimelineFeature',
+    'MetalGridTextureUIKitAdapter', 'MetalRenderingCore', 'OnThisDayWidgetUI', 'PhotoViewerCore',
+    'PhotoViewerFeature', 'PhotoViewerUIKitAdapter', 'PrivacyFeature', 'TimelineCore', 'TimelineFeature',
     'TimelineAppleAdapter', 'TimelineUIKitAdapter', 'TimelineUIKitFeature', 'UploadFeature',
 )
 SOURCES_ROOT = Path(__file__).resolve().parents[2] / 'Packages' / 'EncryptedMemoriesKit' / 'Sources'
