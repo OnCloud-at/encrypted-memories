@@ -21,7 +21,7 @@ public struct PhotoKitLocalThumbnailLoader: LocalThumbnailLoading {
 
     private let request: PhotoKitImageRequest
     private let networkMode: NetworkMode
-    var fetchAssets: @Sendable ([String]) async -> [PHAsset] = Self.assets
+    var lookup = PhotoKitAllBurstLookup()
     private let onMissing: (@Sendable ([PhotoUID]) -> Void)?
 
     /// `onMissing` hears about photos that no longer exist in Apple Photos (deleted before their upload).
@@ -54,7 +54,9 @@ public struct PhotoKitLocalThumbnailLoader: LocalThumbnailLoading {
             uid.localPendingNamespace == .photoLibrary ? uid.nodeID : nil
         }
         guard !identifiers.isEmpty else { return [:] }
-        let assets = await fetchAssets(identifiers)
+        let assets = await Task.detached(priority: .userInitiated) { [lookup] in
+            lookup.assets(withLocalIdentifiers: identifiers)
+        }.value
         if let onMissing, assets.count < identifiers.count {
             let found = Set(assets.map(\.localIdentifier))
             let missing = identifiers.filter { !found.contains($0) }
@@ -80,16 +82,6 @@ public struct PhotoKitLocalThumbnailLoader: LocalThumbnailLoading {
             }
             return result
         }
-    }
-
-    private static func assets(_ identifiers: [String]) async -> [PHAsset] {
-        await Task.detached(priority: .userInitiated) { () -> [PHAsset] in
-            let result = PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
-            var assets: [PHAsset] = []
-            assets.reserveCapacity(result.count)
-            result.enumerateObjects { asset, _, _ in assets.append(asset) }
-            return assets
-        }.value
     }
 
     private static func image(
