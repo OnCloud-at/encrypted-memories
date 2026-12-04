@@ -52,6 +52,11 @@ public struct PhotoKitAlbumSource: AlbumSyncLocalAlbumSource {
                 format: "mediaType == %d OR mediaType == %d",
                 PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue
             )
+            // PhotoKit's default series filter stays on, unlike the by-identifier lookups of the pending previews.
+            // Widening it would list hidden series members that have no remote link of their own (they travel in
+            // the upload of their main photo) and report them as unattachable. The main photo of a series without
+            // a representative is hidden too and has its own link, so the filter leaves it out of the remote album
+            // (the photo itself is backed up). Issue #1651 tracks that.
             // No sort descriptors: PhotoKit returns the album's own (user-arranged) order.
             let assets = PHAsset.fetchAssets(in: collection, options: options)
             var identifiers: [String] = []

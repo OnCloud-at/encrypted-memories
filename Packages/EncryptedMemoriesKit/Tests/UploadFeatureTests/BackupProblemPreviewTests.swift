@@ -102,7 +102,7 @@ final class BackupProblemPreviewTests: XCTestCase {
                 localOnly
                 ? PhotoKitLocalThumbnailLoader(request: calls.request, networkMode: .localOnly)
                 : PhotoKitLocalThumbnailLoader(request: calls.request)
-            loader.fetchAssets = { _ in [PreviewAsset(fresh: fresh)] }
+            loader.lookup = PhotoKitAllBurstLookup { _, _ in [PreviewAsset(fresh: fresh)] }
             _ = await loader.listThumbnail(for: uid("asset"))
             XCTAssertEqual(calls.allowed, [!localOnly])
             XCTAssertEqual(calls.sizes, [CGSize(width: 120, height: 120)])
@@ -158,7 +158,7 @@ final class BackupProblemPreviewTests: XCTestCase {
         for fresh in [false, true] {
             let calls = ImageRequestRecorder()
             var loader = PhotoKitLocalThumbnailLoader.problemListPreviews(request: calls.request)
-            loader.fetchAssets = { _ in [PreviewAsset(fresh: fresh)] }
+            loader.lookup = PhotoKitAllBurstLookup { _, _ in [PreviewAsset(fresh: fresh)] }
             _ = await loader.listThumbnail(for: uid("asset"))
             XCTAssertEqual(calls.allowed, [false])
             XCTAssertEqual(calls.sizes, [CGSize(width: 120, height: 120)])

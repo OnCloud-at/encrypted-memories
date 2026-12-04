@@ -14,6 +14,7 @@ public struct PhotoKitLocalMedia: Sendable {
     }
 
     private let request: PhotoKitImageRequest
+    var lookup = PhotoKitAllBurstLookup()
 
     public init(request: @escaping PhotoKitImageRequest) {
         self.request = request
@@ -21,7 +22,7 @@ public struct PhotoKitLocalMedia: Sendable {
 
     /// A screen-sized JPEG rendition, for the viewer's first frame.
     public func preview(for uid: PhotoUID, maxPixelSize: CGFloat) async throws -> Data {
-        let asset = try await Self.asset(for: uid)
+        let asset = try await localAsset(for: uid)
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
         options.resizeMode = .exact
@@ -39,7 +40,7 @@ public struct PhotoKitLocalMedia: Sendable {
 
     /// The original image bytes as Apple Photos stores them (HEIC, JPEG, RAW, …).
     public func originalData(for uid: PhotoUID) async throws -> Data {
-        let asset = try await Self.asset(for: uid)
+        let asset = try await localAsset(for: uid)
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat
         options.version = .current
@@ -57,7 +58,7 @@ public struct PhotoKitLocalMedia: Sendable {
     /// A playable asset for a pending video. The player needs a file-backed asset; when PhotoKit renders an
     /// edit as a composition (for example slow motion), the viewer plays the unedited original instead.
     public func streamingAsset(for uid: PhotoUID) async throws -> StreamingVideoAsset {
-        let asset = try await Self.asset(for: uid)
+        let asset = try await localAsset(for: uid)
         for version in [PHVideoRequestOptionsVersion.current, .original] {
             let options = PHVideoRequestOptions()
             options.version = version
@@ -76,7 +77,7 @@ public struct PhotoKitLocalMedia: Sendable {
 
     /// What Apple Photos knows about a pending photo, for the viewer's info panel and export file names.
     public func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
-        let asset = try await Self.asset(for: uid)
+        let asset = try await localAsset(for: uid)
         let resource = Self.primaryResource(of: asset)
         let location = asset.location?.coordinate
         return PhotoMetadata(
@@ -98,7 +99,7 @@ public struct PhotoKitLocalMedia: Sendable {
         to destination: URL,
         onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        let asset = try await Self.asset(for: uid)
+        let asset = try await localAsset(for: uid)
         guard let resource = Self.currentResource(of: asset) else { throw LocalMediaError.unavailable }
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
@@ -127,11 +128,11 @@ public struct PhotoKitLocalMedia: Sendable {
         return resources.first { $0.type == edited } ?? primaryResource(of: asset)
     }
 
-    private static func asset(for uid: PhotoUID) async throws -> PHAsset {
+    private func localAsset(for uid: PhotoUID) async throws -> PHAsset {
         guard uid.localPendingNamespace == .photoLibrary else { throw LocalMediaError.unavailable }
         let identifier = uid.nodeID
-        let asset = await Task.detached(priority: .userInitiated) {
-            PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil).firstObject
+        let asset = await Task.detached(priority: .userInitiated) { [lookup] in
+            lookup.asset(withLocalIdentifier: identifier)
         }.value
         guard let asset else { throw LocalMediaError.unavailable }
         return asset
