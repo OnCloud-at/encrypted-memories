@@ -181,16 +181,19 @@ public struct RemoteLinkVisibility: Equatable, Sendable {
     public var hasExplicitPhotoState: Bool
     /// The server time of the move to the trash, in seconds. Nil for a link that is not in the trash.
     public var trashTime: Int64?
+    /// Whether the answer explicitly gives State 0: the link is an unfinished upload (a draft).
+    public var isExplicitDraft: Bool
 
     public init(
         isActive: Bool, mainPhotoLinkID: String?, hasExplicitState: Bool = false, trashTime: Int64? = nil,
-        hasExplicitPhotoState: Bool = true
+        hasExplicitPhotoState: Bool = true, isExplicitDraft: Bool = false
     ) {
         self.isActive = isActive
         self.mainPhotoLinkID = mainPhotoLinkID
         self.hasExplicitState = hasExplicitState
         self.trashTime = trashTime
         self.hasExplicitPhotoState = hasExplicitPhotoState
+        self.isExplicitDraft = isExplicitDraft
     }
 }
 

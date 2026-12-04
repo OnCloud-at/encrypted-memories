@@ -21,6 +21,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 {
     private let photosClient: EncryptedMemoriesClient
     private let uploadClientUID: String
+    private let uploadClientLedger: UploadClientUIDLedger?
     private let driveSession: DriveSession
     private let requestGovernor: ProtonRequestGovernor
     private nonisolated let workMeasurements: SupportWorkMeasurements
@@ -151,6 +152,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         let recentlyDeleted: RecentlyDeletedIdentities
         let uploadManifestURL: URL
         let uploadManifestPolicy: LibraryDatabasePolicy
+        /// This installation's upload client identities of the account; nil without a stable user ID.
+        var uploadClientLedger: UploadClientUIDLedger? = nil
     }
 
     /// Existing uploads keep detailed Debug logging. Related-file copies never format private details.
@@ -218,6 +221,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     ) {
         self.photosClient = prepared.photosClient
         self.uploadClientUID = prepared.uploadClientUID
+        self.uploadClientLedger = prepared.uploadClientLedger
         self.driveSession = prepared.driveSession
         self.requestGovernor = prepared.requestGovernor
         self.workMeasurements = prepared.requestGovernor.workMeasurements
@@ -324,6 +328,17 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             accountUID: session.uid,
             deviceIdentifier: deviceIdentityStore.loadOrCreate()
         )
+        // Recorded before the first upload of this sign-in, so a later sign-in can recognize this sign-in's drafts.
+        // Without a stable user ID nothing is recorded and no earlier draft counts as this installation's work.
+        let uploadClientLedger = account.userID.map {
+            UploadClientUIDLedger(
+                storage: UploadClientLedgerKeychainStorage(store: UploadClientLedgerKeychainStore(userID: $0)))
+        }
+        if let uploadClientLedger {
+            uploadClientLedger.record(uploadClientUID)
+        } else {
+            PhotoDiagnostics.shared.increment("upload.clientLedger.noUserID")
+        }
         let uploadBufferSize = UploadTransportBufferPolicy.bufferSize()
         let config = ProtonDriveClientConfiguration(
             baseURL: "https://drive-api.proton.me/",  // trailing slash required by the C# core
@@ -360,7 +375,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 photoNames: photoNames,
                 recentlyDeleted: recentlyDeleted,
                 uploadManifestURL: uploadManifestURL,
-                uploadManifestPolicy: policy.libraryDatabasePolicy),
+                uploadManifestPolicy: policy.libraryDatabasePolicy,
+                uploadClientLedger: uploadClientLedger),
             relatedFileOperations: .sdk)
         SupportDiagnosticsSources.shared.registerLibrary(self)
         SupportDiagnosticsSources.shared.registerRequests(requestGovernor)
@@ -2879,6 +2895,7 @@ extension DriveSDKBridge: PhotoUploading {
             store: store,
             checker: service,
             currentClientUID: uploadClientUID,
+            clientLedger: uploadClientLedger,
             replacementJournal: replacementJournal
         )
         return UploadIdentityResolverComposition(
