@@ -1695,10 +1695,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         pipeline = UploadDedupePipeline(
             store: store, hasher: hasher, checker: checker, currentClientUID: "this-device")
 
-        let result = try await pipeline.resolve(d)
-
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "non-final-link"))
-        XCTAssertFalse(result.decision.uploadsBytes)
+        await assertWaitsForTheRemoteCopy(d)
+        XCTAssertEqual(store.record(for: d.source)?.outcome, nil, "a wait never records a backup")
     }
 
     /// State 2 without a Trashed timestamp and an own clientUID must not give .uploadReplacingDraft:
@@ -1718,10 +1716,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         pipeline = UploadDedupePipeline(
             store: store, hasher: hasher, checker: checker, currentClientUID: "this-device")
 
-        let result = try await pipeline.resolve(d)
-
-        XCTAssertNotEqual(result.decision, .uploadReplacingDraft)
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "state-two-own"))
+        // The check waits instead of returning a decision, so it can never replace the draft.
+        await assertWaitsForTheRemoteCopy(d)
         XCTAssertEqual(store.record(for: d.source)?.outcome, nil, "an unknown state never records a backup")
     }
 
@@ -1748,8 +1744,9 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertEqual(store.record(for: d.source)?.remoteLinkID, nil)
     }
 
-    /// A failed state read never settles the row: it keeps waiting as an inconsistent remote state.
-    func testAFailedStateReadOfAnUnknownLinkStateRowKeepsItWaiting() async throws {
+    /// A state read that the network or a temporary Proton failure interrupts fails the check with its own error, so
+    /// the backup retries it as such and never reports the copy as not final (#1627).
+    func testATransientFailureOfTheStateReadOfAnUnknownLinkStateRowFailsTheCheck() async throws {
         let d = descriptor()
         let first = try await pipeline.resolve(d)
         await pipeline.uploadDidFail(d)
@@ -1758,12 +1755,46 @@ final class UploadDedupePipelineTests: XCTestCase {
                 nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
                 linkState: nil, linkID: "unreadable-copy")
         ]
-        checker.linkVisibilityError = URLError(.notConnectedToInternet)
+        for failure: any Error in [
+            URLError(.notConnectedToInternet), UploadError.retryableBackend(code: 503, message: "busy"),
+        ] {
+            checker.linkVisibilityError = failure
+            pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+            do {
+                let result = try await pipeline.resolve(d)
+                XCTFail("the read failure must fail the check, got \(result.decision)")
+            } catch {
+                let propagated: Bool
+                if case UploadError.retryableBackend = error {
+                    propagated = true
+                } else {
+                    propagated = BackupSyncRunner.isTransientNetwork(error)
+                }
+                XCTAssertTrue(propagated, "the original error propagates, got \(error)")
+            }
+            XCTAssertEqual(store.record(for: d.source)?.outcome, nil, "a failed read never records a backup")
+        }
+    }
+
+    /// Another failure of the state read counts in the diagnostics and keeps the decision unknown: the row neither
+    /// settles nor uploads nor waits as a copy that is not final (#1627).
+    func testAnotherFailureOfTheStateReadOfAnUnknownLinkStateRowIsCountedAndStaysUnknown() async throws {
+        let d = descriptor()
+        let first = try await pipeline.resolve(d)
+        await pipeline.uploadDidFail(d)
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: nil, linkID: "unreadable-copy")
+        ]
+        checker.linkVisibilityError = UploadError.internalFailure(.linkVisibilityIncomplete)
         pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        let before = PhotoDiagnostics.shared.counter("upload.omittedStateReadFailed")
 
         let result = try await pipeline.resolve(d)
 
         XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "unreadable-copy"))
+        XCTAssertEqual(PhotoDiagnostics.shared.counter("upload.omittedStateReadFailed"), before + 1)
         XCTAssertEqual(store.record(for: d.source)?.outcome, nil, "an unproven read never records a backup")
     }
 
@@ -1786,28 +1817,34 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertEqual(result.decision, .upload)
     }
 
-    /// An active copy that is not a main photo (a related file) proves no root backup: the row keeps waiting.
+    /// An active copy that is not a main photo (a related file of another photo) proves no root backup. The read is
+    /// final, so the row leaves the rows exactly as the same answer with an explicit LinkState does, and the photo
+    /// uploads as itself; it never settles on the other photo's file (#1627).
     func testUnknownLinkStateRowOfARelatedFileDoesNotSettleARoot() async throws {
         let d = descriptor()
         let first = try await pipeline.resolve(d)
         await pipeline.uploadDidFail(d)
-        checker.remoteItemsByNameHash[first.identity.nameHash] = [
-            .init(
-                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
-                linkState: nil, linkID: "related-file")
-        ]
         checker.linkVisibilityByID["related-file"] = RemoteLinkVisibility(
             isActive: true, mainPhotoLinkID: "some-main", hasExplicitState: true, hasExplicitPhotoState: true)
-        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        for state: RemotePhotoDuplicate.LinkState? in [nil, .active] {
+            checker.remoteItemsByNameHash[first.identity.nameHash] = [
+                .init(
+                    nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                    linkState: state, linkID: "related-file")
+            ]
+            pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
 
-        let result = try await pipeline.resolve(d)
+            let result = try await pipeline.resolve(d)
+            await pipeline.uploadDidFail(d)
 
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "related-file"))
-        XCTAssertEqual(store.record(for: d.source)?.outcome, nil)
+            XCTAssertEqual(result.decision, .upload, "the same answer decides alike: \(String(describing: state))")
+            XCTAssertNotEqual(
+                store.record(for: d.source)?.outcome, UploadIdentityManifestStore.Outcome.duplicateActive.rawValue)
+        }
     }
 
-    /// A link that the photos-share state read does not answer (another volume/share, or a gone link)
-    /// never settles the row.
+    /// A link that the photos-share state read does not answer (another volume/share, a gone link, or a link that is
+    /// invisible for a short time) never settles the row and proves nothing, so the row waits (#1627).
     func testUnknownLinkStateRowThatTheShareReadDoesNotAnswerNeverSettles() async throws {
         let d = descriptor()
         let first = try await pipeline.resolve(d)
@@ -1820,10 +1857,162 @@ final class UploadDedupePipelineTests: XCTestCase {
         // No linkVisibilityByID entry: the share-scoped read answers without this link.
         pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
 
+        await assertWaitsForTheRemoteCopy(d)
+        XCTAssertEqual(store.record(for: d.source)?.outcome, nil, "an unanswered read never records a backup")
+    }
+
+    /// An answer that leaves out the State proves nothing, also for a root whose answer carries the photo data: the
+    /// row waits (#1627).
+    func testUnknownLinkStateRowWhoseReadOmitsTheStateWaits() async throws {
+        let d = descriptor()
+        let first = try await pipeline.resolve(d)
+        await pipeline.uploadDidFail(d)
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: nil, linkID: "stateless")
+        ]
+        checker.linkVisibilityByID["stateless"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: false, hasExplicitPhotoState: true)
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+
+        await assertWaitsForTheRemoteCopy(d)
+        XCTAssertEqual(store.record(for: d.source)?.outcome, nil)
+    }
+
+    /// The first row without a state can be another device's unfinished upload while a second row with the same name
+    /// and bytes is a complete main photo: every such row is read, and the second settles the photo (#1627).
+    func testASecondUnknownLinkStateRowThatProvesAnActiveMainSettlesThePhoto() async throws {
+        let d = descriptor()
+        let first = try await pipeline.resolve(d)
+        await pipeline.uploadDidFail(d)
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: nil, linkID: "unfinished"),
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: nil, linkID: "complete"),
+        ]
+        checker.linkVisibilityByID["unfinished"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+        checker.linkVisibilityByID["complete"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+
         let result = try await pipeline.resolve(d)
 
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "ghost-link"))
-        XCTAssertEqual(store.record(for: d.source)?.outcome, nil, "an unanswered read never records a backup")
+        XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "complete"))
+        XCTAssertEqual(store.record(for: d.source)?.remoteLinkID, "complete")
+    }
+
+    /// Two rows without a state that both stay unproven keep the photo waiting: neither row leaves the list, so the
+    /// photo never uploads past them (#1627).
+    func testTwoUnprovenUnknownLinkStateRowsKeepThePhotoWaiting() async throws {
+        let d = descriptor()
+        let first = try await pipeline.resolve(d)
+        await pipeline.uploadDidFail(d)
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: nil, linkID: "unfinished"),
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: nil, linkID: "unanswered"),
+        ]
+        checker.linkVisibilityByID["unfinished"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+
+        await assertWaitsForTheRemoteCopy(d)
+        XCTAssertEqual(store.record(for: d.source)?.outcome, nil)
+        XCTAssertEqual(checker.linkVisibilityCallCount, 2, "each row without a state is read once")
+    }
+
+    /// A `CancellationError` and a check whose task is cancelled during the state read both end the check as a
+    /// cancellation, never as a wait or a decision (#1627).
+    func testACancellationDuringTheStateReadOfAnUnknownLinkStateRowPropagatesInEachForm() async throws {
+        let d = descriptor()
+        let first = try await pipeline.resolve(d)
+        await pipeline.uploadDidFail(d)
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: nil, linkID: "cancelled-read")
+        ]
+        checker.linkVisibilityByID["cancelled-read"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+
+        checker.linkVisibilityError = CancellationError()
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        do {
+            let result = try await pipeline.resolve(d)
+            XCTFail("a CancellationError must propagate, got \(result.decision)")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "got \(error)")
+        }
+
+        checker.linkVisibilityError = nil
+        let checks = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        let holder = CancellableTaskHolder()
+        checker.onVisibilityLookup = { holder.cancel() }
+        let task = Task { try await checks.resolve(d) }
+        holder.set(task)
+        do {
+            let result = try await task.value
+            XCTFail("a cancelled check must propagate, got \(result.decision)")
+        } catch {
+            XCTAssertTrue(UploadError.isCancellation(error), "got \(error)")
+        }
+        checker.onVisibilityLookup = nil
+        XCTAssertEqual(store.record(for: d.source)?.outcome, nil, "a cancelled read never records a backup")
+    }
+
+    /// `prime` reads the state of the rows without a state together with the active rows, so the check of each root
+    /// reuses that read instead of one request per row (#1627).
+    func testPrimeReadsTheStateOfUnknownLinkStateRowsInItsBatch() async throws {
+        let photos = (1...3).map { descriptor(path: "/photos/IMG_\($0).HEIC") }
+        var identities: [UploadIdentity] = []
+        for photo in photos {
+            identities.append(try await pipeline.resolve(photo).identity)
+            await pipeline.uploadDidFail(photo)
+        }
+        for (index, identity) in identities.enumerated() {
+            checker.remoteItemsByNameHash[identity.nameHash] = [
+                .init(
+                    nameHash: identity.nameHash, contentHash: identity.contentHash, linkState: nil,
+                    linkID: "copy-\(index)")
+            ]
+            checker.linkVisibilityByID["copy-\(index)"] = RemoteLinkVisibility(
+                isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+        }
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        await pipeline.prime(photos)
+        let primed = checker.linkVisibilityCallCount
+
+        for (index, photo) in photos.enumerated() {
+            let result = try await pipeline.resolve(photo)
+            XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "copy-\(index)"))
+        }
+
+        XCTAssertEqual(primed, 1, "one batch reads every row without a state")
+        XCTAssertEqual(checker.linkVisibilityCallCount, primed, "each check reuses the primed state")
+    }
+
+    /// Expects the check of `descriptor` to end with `failure`: by default the wait for a copy at Proton that is not
+    /// final yet.
+    private func assertWaitsForTheRemoteCopy(
+        _ descriptor: UploadResourceDescriptor, failure: UploadError.InternalFailure = .remoteCopyNotFinal,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        do {
+            let result = try await pipeline.resolve(descriptor)
+            XCTFail("expected \(failure), got \(result.decision)", file: file, line: line)
+        } catch UploadError.internalFailure(let thrown) {
+            XCTAssertEqual(thrown, failure, file: file, line: line)
+        } catch {
+            XCTFail("expected \(failure), got \(error)", file: file, line: line)
+        }
     }
 
     func testTrashedOutcomeIsRecordedButRecheckedEveryRun() async throws {
@@ -2948,5 +3137,28 @@ extension UploadDedupePipelineTests {
         let result = try await p.restoredPhotoOutcome(context)
         XCTAssertEqual(result, .unreadable, "A generation changed during the fresh read")
         XCTAssertEqual(checker.linkVisibilityCallCount, 1)
+    }
+}
+
+/// Holds a task so that a fake can cancel it while the task waits in the fake.
+private final class CancellableTaskHolder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<UploadPreflightResult, Error>?
+    private var cancelRequested = false
+
+    func set(_ task: Task<UploadPreflightResult, Error>) {
+        let cancelNow = lock.withLock {
+            self.task = task
+            return cancelRequested
+        }
+        if cancelNow { task.cancel() }
+    }
+
+    func cancel() {
+        let task = lock.withLock {
+            cancelRequested = true
+            return self.task
+        }
+        task?.cancel()
     }
 }

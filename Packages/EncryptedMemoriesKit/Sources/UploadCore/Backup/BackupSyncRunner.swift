@@ -105,6 +105,8 @@ public actor BackupSyncRunner {
     private let markSourceUnavailable: (@Sendable (UploadSourceIdentity) -> Bool)?
     private let clock: any BackupSchedulerClock
     private let now: @Sendable () -> Date
+    /// A fraction in 0..<1 that spreads the wait for a copy at Proton that is not final yet. Tests inject it.
+    private let remoteCopyWaitJitter: @Sendable () -> Double
 
     private var isRunning = false
     private var drainMode: DrainMode = .waitForScheduledRetries
@@ -229,7 +231,8 @@ public actor BackupSyncRunner {
         clock: any BackupSchedulerClock = BackupContinuousClock(),
         events: (any BackupItemEventSink)? = nil,
         localReadFailureHints: BackupLocalReadFailureHintStore? = nil,
-        now: @Sendable @escaping () -> Date = { Date() }
+        now: @Sendable @escaping () -> Date = { Date() },
+        remoteCopyWaitJitter: @Sendable @escaping () -> Double = { Double.random(in: 0..<1) }
     ) {
         self.queue = queue
         self.events = events
@@ -247,6 +250,7 @@ public actor BackupSyncRunner {
         self.markSourceUnavailable = markSourceUnavailable
         self.clock = clock
         self.now = now
+        self.remoteCopyWaitJitter = remoteCopyWaitJitter
     }
 
     public func setOnProgress(_ handler: (@Sendable (BackupSyncProgress) -> Void)?) {
@@ -647,8 +651,8 @@ public actor BackupSyncRunner {
                     }
                     if mode == .eligibleOnly { break }
                     // Only long parks wait longer than any regular retry: Proton storage, an edit that waits for its
-                    // original, a photo that Photos reports as missing. A one-shot drain the user waits for ends then
-                    // instead of sleeping for hours.
+                    // original, a photo that Photos reports as missing, a copy at Proton that is not final yet (a
+                    // library pass only). A one-shot drain the user waits for ends then instead of sleeping for hours.
                     if wait > longestRegularRetryWait { break }
                     await waitForSchedulerWake(orAfter: wait)
                     continue
@@ -916,8 +920,9 @@ public actor BackupSyncRunner {
     }
 
     /// The longest wait of a runnable retry other than a long park (a full Proton account, an edit that waits for its
-    /// original, a photo that Photos reports as missing): the retry policy's cap, its 30-second minimum after low disk
-    /// space, and the recheck of a photo the camera still processes.
+    /// original, a photo that Photos reports as missing, and in a library pass a copy at Proton that is not final yet):
+    /// the retry policy's cap, its 30-second minimum after low disk space, and the recheck of a photo the camera still
+    /// processes.
     private var longestRegularRetryWait: TimeInterval {
         max(configuration.retry.maxDelay, 30, configuration.oneShotSourceRecheckInterval)
     }
@@ -2435,7 +2440,8 @@ public actor BackupSyncRunner {
         guard
             queue.updateState(
                 source: entry.source, revision: entry.revision, state: newState, attempts: attempts,
-                lastError: lastError, updatedAt: updatedAt)
+                lastError: Self.carryingRemoteCopyWait(of: entry, into: lastError, state: newState),
+                updatedAt: updatedAt)
         else {
             stopRequested = true
             return false
@@ -2444,6 +2450,22 @@ public actor BackupSyncRunner {
         adjustProgress(from: oldState, to: newState)
         emitProgress()
         return true
+    }
+
+    /// A row that waits for a copy at Proton that is not final yet keeps that wait's start and count while another
+    /// error, such as a lost connection or an original that Photos cannot hand out yet, lands between two checks, so
+    /// the row still parks after a week (#1627). Only a record that this method stores for a row that stays runnable
+    /// carries it; any other state ends it. Two rare writes start the week again: the deferral of a pending row that
+    /// this build cannot read, which stores no record, and the recheck of a dismissed row, which stores its own.
+    private static func carryingRemoteCopyWait(
+        of entry: UploadBackupSyncQueueEntry, into lastError: String?, state: UploadBackupSyncQueueState
+    ) -> String? {
+        guard state == .discovered, let lastError, lastError.hasPrefix(BackupIssueRecord.storagePrefix),
+            let wait = BackupIssueRecord.decode(entry.lastError)?.remoteCopyWait,
+            var record = BackupIssueRecord.decode(lastError), record.remoteCopyWait == nil
+        else { return lastError }
+        record.remoteCopyWait = wait
+        return record.persistedValue
     }
 
     /// Defers a source with unfinished resources without spending its failure budget or claiming backup success.
@@ -2744,20 +2766,42 @@ public actor BackupSyncRunner {
             return
         }
 
-        // An incomplete duplicate state means the server holds this name and content behind a link that is
-        // not final yet, typically another device's unfinished upload (#1609). Like a temporary Proton
-        // failure, the row waits with the bounded, growing backoff and never parks as a failure: the photo
-        // is not lost, and a manual Back Up Now rechecks the remote state at once.
-        if case UploadError.internalFailure(.remoteInconsistent) = error {
-            let issue = automaticRetryIssue(
-                kind: .remoteService,
-                detail: message,
-                previous: BackupIssueRecord.decode(entry.lastError)
-            )
-            persist(
-                entry, from: oldState, to: .discovered, attempts: entry.attempts, lastError: issue.persistedValue,
-                updatedAt: issue.nextAttemptAt ?? now())
-            return
+        // The server holds this name and content behind a link that a completed state read shows as not final yet,
+        // typically another device's unfinished upload (#1609). A library pass waits for it without an attempt: the
+        // wait doubles from the retry cap up to six hours, spread by the jitter so that rows which started together
+        // do not recheck together, because each recheck reads the whole original again. The wait keeps its start and
+        // count across other errors between two checks. After a week of waiting the row parks like an ordinary
+        // failure, so the person sees it and can try again. A one-shot drain that the person waits for (an album or a
+        // folder backup) takes the finite attempts instead and ends (#1627). Back Up Now rechecks a waiting row at
+        // once.
+        var parksNow = false
+        if case UploadError.internalFailure(.remoteCopyNotFinal) = error, drainMode == .eligibleOnly {
+            let earlier = BackupIssueRecord.decode(entry.lastError)
+            // A row that the build before this field counted keeps that count while its record shows this wait.
+            let counted = earlier.flatMap { record in
+                record.detail == message && record.automaticRetryAttempt > 0
+                    ? BackupIssueRecord.RemoteCopyWait(
+                        since: record.waitingSince ?? now(), waits: record.automaticRetryAttempt)
+                    : nil
+            }
+            let wait = earlier?.remoteCopyWait ?? counted
+            let waits = wait?.waits ?? 0
+            let since = wait?.since ?? now()
+            if now().timeIntervalSince(since) < BackupItemOutcome.longWaitThreshold {
+                let delay = Self.waitingReplacementDelay(afterWaits: waits, first: configuration.retry.maxDelay)
+                let eligibleAt = now().addingTimeInterval(delay * (1 - min(1, max(0, remoteCopyWaitJitter())) / 2))
+                let ordinal = min(32, waits + 1)
+                persist(
+                    entry, from: oldState, to: .discovered, attempts: entry.attempts,
+                    lastError: BackupIssueRecord(
+                        kind: .remoteService, detail: message, nextAttemptAt: eligibleAt,
+                        automaticRetryAttempt: ordinal, waitingSince: since,
+                        remoteCopyWait: .init(since: since, waits: ordinal)
+                    ).persistedValue,
+                    updatedAt: eligibleAt)
+                return
+            }
+            parksNow = true
         }
 
         let attempts = entry.attempts + 1
@@ -2769,7 +2813,7 @@ public actor BackupSyncRunner {
             } else {
                 nil
             }
-        if configuration.retry.shouldPark(attempts: attempts) {
+        if parksNow || configuration.retry.shouldPark(attempts: attempts) {
             var record = BackupIssueRecord(kind: issue, detail: message)
             var parked = UploadBackupSyncQueueState.failed
             if case UploadError.serviceRejected = error {

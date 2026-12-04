@@ -48,6 +48,7 @@ final class InternalFailurePersistedRecordTests: XCTestCase {
         .deletionCheckPending: L10n.string("backup.issue_deletion_check"),
         .remoteDraftExists: L10n.string("upload.error_remote_draft"),
         .remoteInconsistent: L10n.string("upload.error_remote_inconsistent"),
+        .remoteCopyNotFinal: L10n.string("upload.error_remote_copy_not_final"),
         .relatedPhotosUnavailable: "Related photos of the main photo are unavailable",
         .duplicateIndexUnavailable: "Remote duplicate index is unavailable",
         .duplicateIndexCheckpointNotSaved: "Remote duplicate index checkpoint could not be saved",
@@ -106,6 +107,7 @@ final class InternalFailurePersistedRecordTests: XCTestCase {
         .deletionCheckPending: .unknown,
         .remoteDraftExists: .unknown,
         .remoteInconsistent: .unknown,
+        .remoteCopyNotFinal: .unknown,
         .relatedPhotosUnavailable: .unknown,
         .duplicateIndexUnavailable: .unknown,
         .duplicateIndexCheckpointNotSaved: .localState,
@@ -244,6 +246,9 @@ final class InternalFailurePersistedRecordTests: XCTestCase {
         case .remoteInconsistent:
             visit(.remoteInconsistent)
             fallthrough
+        case .remoteCopyNotFinal:
+            visit(.remoteCopyNotFinal)
+            fallthrough
         case .relatedPhotosUnavailable:
             visit(.relatedPhotosUnavailable)
             fallthrough
@@ -344,17 +349,17 @@ final class InternalFailurePersistedRecordTests: XCTestCase {
             configuration: BackupSyncRunner.Configuration(
                 retry: BackupRetryPolicy(baseDelay: 1, maxDelay: 1, maxAttempts: 1),
                 throttle: BackupThrottlePolicy(baseConcurrency: 1)),
-            clock: clock, now: { clock.now })
+            clock: clock, now: { clock.now }, remoteCopyWaitJitter: { 0 })
         _ = await runner.runUntilDrained(mode: mode)
         let row = try queue.entry(for: entry.source, revision: entry.revision)
         return (row?.lastError, row?.state, row?.attempts ?? 0, row?.updatedAt)
     }
 
     /// The record that the runner stores for an internal failure equals the record of the backend error with the same text.
-    /// The incomplete duplicate state is the exception: it waits with a bounded next attempt instead of parking (#1609),
-    /// so it has its own test below.
+    /// In the default mode of a one-shot drain this holds for every case: a copy at Proton that is not final yet parks
+    /// after its attempts too, so the drain ends (#1627).
     func testTheStoredRowOfAnInternalFailureEqualsTheRowOfTheBackendErrorItReplaces() async throws {
-        for failure in UploadError.InternalFailure.allCases where failure != .remoteInconsistent {
+        for failure in UploadError.InternalFailure.allCases {
             let message = try XCTUnwrap(Self.texts[failure], "\(failure)")
             let before = try await storedRow(after: UploadError.backend(message))
             let after = try await storedRow(after: UploadError.internalFailure(failure))
@@ -369,22 +374,56 @@ final class InternalFailurePersistedRecordTests: XCTestCase {
         }
     }
 
-    /// An incomplete duplicate state does not park like the backend error it replaces: after one pass the row
-    /// stays runnable, spends no attempt, and carries a bounded next attempt (#1609).
-    func testAnIncompleteDuplicateStateWaitsInsteadOfParkingLikeTheBackendError() async throws {
-        let failure = UploadError.InternalFailure.remoteInconsistent
+    /// In a library pass, a copy at Proton that is not final yet does not park like the backend error it replaces:
+    /// after one pass the row stays runnable, spends no attempt, and carries its first wait (#1609, #1627).
+    func testACopyThatIsNotFinalYetWaitsInALibraryPassInsteadOfParkingLikeTheBackendError() async throws {
+        let failure = UploadError.InternalFailure.remoteCopyNotFinal
         let message = try XCTUnwrap(Self.texts[failure], "\(failure)")
-        let before = try await storedRow(after: UploadError.backend(message))
+        let before = try await storedRow(after: UploadError.backend(message), mode: .eligibleOnly)
         let after = try await storedRow(after: UploadError.internalFailure(failure), mode: .eligibleOnly)
 
         XCTAssertEqual(before.state, .failed, "the backend error still parks after its one attempt")
-        XCTAssertEqual(after.state, .discovered, "the incomplete duplicate state waits, it never parks")
-        XCTAssertEqual(after.attempts, 0, "the bounded wait spends no attempt")
+        XCTAssertEqual(after.state, .discovered, "the copy that is not final yet waits, it never parks")
+        XCTAssertEqual(after.attempts, 0, "the wait spends no attempt")
         let record = try XCTUnwrap(BackupIssueRecord.decode(after.lastError))
         XCTAssertEqual(record.kind, .remoteService)
         XCTAssertEqual(record.detail, message)
-        XCTAssertNotNil(record.nextAttemptAt, "the wait schedules a bounded next attempt")
-        XCTAssertEqual(after.updatedAt, record.nextAttemptAt, "the row becomes due exactly at the next attempt")
+        XCTAssertEqual(record.automaticRetryAttempt, 1)
+        XCTAssertNotNil(record.waitingSince, "the wait keeps its start")
+        let next = try XCTUnwrap(record.nextAttemptAt, "the wait schedules its next check")
+        XCTAssertEqual(after.updatedAt, next, "the row becomes due exactly at the next check")
+    }
+
+    /// The other producers of an incomplete duplicate answer (an active row without a link, a main photo without a
+    /// remote reference) can never clear by waiting: also in a library pass they park like the backend error (#1627).
+    func testAnInconsistentRemoteAnswerParksInALibraryPassLikeTheBackendError() async throws {
+        let failure = UploadError.InternalFailure.remoteInconsistent
+        let message = try XCTUnwrap(Self.texts[failure], "\(failure)")
+        let before = try await storedRow(after: UploadError.backend(message), mode: .eligibleOnly)
+        let after = try await storedRow(after: UploadError.internalFailure(failure), mode: .eligibleOnly)
+
+        XCTAssertEqual(after.state, .failed)
+        XCTAssertEqual(after.state, before.state)
+        XCTAssertEqual(BackupIssueRecord.decode(after.lastError), BackupIssueRecord.decode(before.lastError))
+    }
+
+    /// The texts come from the catalog that the app reads: the stored wait detail is neutral, and the incomplete answer
+    /// keeps its earlier text (#1627).
+    func testTheWaitTextIsNeutralAndTheIncompleteAnswerKeepsItsText() throws {
+        XCTAssertEqual(
+            try catalogTranslation(of: "upload.error_remote_copy_not_final", language: "en"),
+            "The copy at Proton is not complete yet. It will be checked again later.")
+        XCTAssertEqual(
+            try catalogTranslation(of: "upload.error_remote_copy_not_final", language: "de"),
+            "Die Kopie bei Proton ist noch nicht vollständig. Sie wird später erneut geprüft.")
+        XCTAssertEqual(
+            try catalogTranslation(of: "upload.error_remote_inconsistent", language: "en"),
+            "Proton reported an incomplete duplicate state. Try again later.")
+        XCTAssertEqual(
+            try catalogTranslation(of: "upload.error_remote_inconsistent", language: "de"),
+            "Proton hat einen unvollständigen Duplikatstatus gemeldet. Versuche es später erneut.")
+        XCTAssertEqual(
+            UploadError.InternalFailure.remoteCopyNotFinal.message, L10n.string("upload.error_remote_copy_not_final"))
     }
 }
 
