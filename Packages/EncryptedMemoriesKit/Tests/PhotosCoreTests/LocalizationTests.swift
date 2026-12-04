@@ -178,6 +178,18 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The next-memories line of the On This Day area, without and with the year of the day.
+    func testOnThisDayNextMemoriesCopyIsEnglishAndGermanWithAndWithoutTheYear() throws {
+        let texts: [(String, String, String)] = [
+            ("onthisday.next_memories %@", "Next memories on %@", "Nächste Erinnerungen am %@"),
+            ("onthisday.next_memories_with_year %@", "Next memories on %@", "Nächste Erinnerungen am %@"),
+        ]
+        for (key, english, german) in texts {
+            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
+            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
+        }
+    }
+
     func testExcludedIncludeFailureCopyUsesTheApprovedEnglishAndGermanText() throws {
         let texts: [(String, String, String)] = [
             ("backup.excluded_include_failed", "Couldn’t back up this photo again.", "Wieder sichern nicht möglich.")

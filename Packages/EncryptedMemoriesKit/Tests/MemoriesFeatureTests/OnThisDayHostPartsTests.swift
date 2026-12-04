@@ -345,6 +345,74 @@ private func book(width: CGFloat, fold: CGRect) -> ReservedRegionLayout {
         #expect(!text.contains(stackStart.formatted(style)))
     }
 
+    /// The next-memories line names the day without its year, and with its year when the day lies in a later calendar
+    /// year than the shown day, or when its month and day are on or before those of the shown day: it cannot read as a
+    /// past date, as today, or as a day of this year that this year lacks (February 29 on February 28 of a common year).
+    @Test func theNextMemoriesLineShowsTheYearForADayOfALaterYearOrOnOrBeforeTodaysMonthAndDay() throws {
+        let calendar = try vienna()
+        func day(_ year: Int, _ month: Int, _ day: Int, hour: Int = 0) throws -> Date {
+            try #require(calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour)))
+        }
+        func line(next: Date, today: Date?) -> (text: String, short: String, long: String) {
+            var short = Date.FormatStyle.dateTime.month(.wide).day()
+            short.calendar = calendar
+            short.timeZone = calendar.timeZone
+            return (
+                OnThisDayText.nextMemories(on: next, today: today, calendar: calendar), next.formatted(short),
+                next.formatted(short.year())
+            )
+        }
+        func expectShort(next: Date, today: Date?, _ note: Comment) {
+            let result = line(next: next, today: today)
+            let year = String(calendar.component(.year, from: next))
+            #expect(result.text.hasSuffix(result.short), note)
+            #expect(!result.text.contains(year), note)
+        }
+        func expectYear(next: Date, today: Date?, _ note: Comment) {
+            let result = line(next: next, today: today)
+            #expect(result.text.hasSuffix(result.long), note)
+        }
+
+        // A day after today in the same year keeps the short date.
+        try expectShort(next: day(2026, 12, 3), today: day(2026, 11, 28, hour: 10), "later this year")
+        try expectShort(next: day(2026, 12, 5), today: day(2026, 12, 4, hour: 10), "tomorrow")
+        // A day on or before today's month and day falls in next year: yesterday, today, and the year wrap.
+        expectYear(next: try day(2027, 12, 3), today: try day(2026, 12, 4, hour: 10), "yesterday's date, next year")
+        expectYear(next: try day(2027, 12, 4), today: try day(2026, 12, 4, hour: 10), "today's date, next year")
+        expectYear(next: try day(2027, 1, 1), today: try day(2026, 12, 31, hour: 23), "New Year")
+        try expectShort(next: day(2026, 12, 31), today: day(2026, 12, 30, hour: 23), "the day before New Year's Eve")
+        // Leap day: February 29 of the next leap year is on or before March 1; after January 10 it is not.
+        // A day of a later year shows its year also when its month and day come after today's: on February 28 of a
+        // common year, February 29 is a day of next year, which this year lacks.
+        expectYear(next: try day(2028, 2, 29), today: try day(2027, 2, 28, hour: 10), "leap day after February 28")
+        expectYear(next: try day(2028, 2, 29), today: try day(2027, 3, 1, hour: 10), "leap day, next year")
+        try expectShort(next: day(2028, 2, 29), today: day(2028, 1, 10, hour: 10), "leap day, same year")
+        // Without the shown day the year always shows.
+        expectYear(next: try day(2026, 12, 3), today: nil, "no shown day")
+    }
+
+    /// The shown day's month and day are read in the calendar's time zone: 00:30 on 4 December in Vienna is still 3
+    /// December in UTC, and the line treats it as 4 December.
+    @Test func theNextMemoriesLineReadsTheShownDayInTheCalendarsTimeZone() throws {
+        let calendar = try vienna()
+        let today = try #require(
+            calendar.date(from: DateComponents(year: 2026, month: 12, day: 4, hour: 0, minute: 30)))
+        let sameDayNextYear = try #require(calendar.date(from: DateComponents(year: 2027, month: 12, day: 4)))
+        var withYear = Date.FormatStyle.dateTime.month(.wide).day().year()
+        withYear.calendar = calendar
+        withYear.timeZone = calendar.timeZone
+
+        let text = OnThisDayText.nextMemories(on: sameDayNextYear, today: today, calendar: calendar)
+
+        #expect(text.hasSuffix(sameDayNextYear.formatted(withYear)))
+    }
+
+    private func vienna() throws -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/Vienna"))
+        return calendar
+    }
+
     /// The Show Again button of a hidden memory names the day of its memory for VoiceOver.
     @Test func showAgainNamesTheDayOfItsMemory() {
         let photo = OnThisDayHiddenSet.HiddenPhoto(

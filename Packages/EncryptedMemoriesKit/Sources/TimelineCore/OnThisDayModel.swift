@@ -112,11 +112,11 @@ public enum OnThisDayNextMemory: Equatable, Sendable {
     case searching
     /// The start of the next day with memories, in the calendar of the shown day.
     case day(Date)
-    /// The library has a photo from on or before the shown day, but no day of `OnThisDayQuery.nextMemorySearchDays`
-    /// has memories, for example after a leap month of a lunisolar calendar.
+    /// The library has a photo from an earlier year, but no day of `OnThisDayQuery.nextMemorySearchDays` has
+    /// memories, for example after a leap month of a lunisolar calendar.
     case beyondSearch
-    /// The library has no photo from on or before the shown day that is not hidden
-    /// (`OnThisDayQuery.hasPhotos(through:in:calendar:excluding:)`).
+    /// The library has no photo from an earlier calendar year than the shown day's that is not hidden
+    /// (`OnThisDayQuery.hasPhotoBeforeYear(of:in:calendar:excluding:)`).
     case noEarlierPhotos
 }
 
@@ -675,8 +675,8 @@ public final class OnThisDayModel {
     }
 
     /// Decides the next memories when the complete library has none on the shown day; any other state ends the search.
-    /// Without a photo on or before the shown day the answer comes at once with the empty day. Otherwise the search
-    /// runs off the main actor, and an answer that a newer library or day replaced never shows.
+    /// Without a photo from an earlier year than the shown day's the answer comes at once with the empty day.
+    /// Otherwise the search runs off the main actor, and an answer that a newer library or day replaced never shows.
     private func searchNextMemory(
         in snapshot: TimelineSnapshot, after reference: Date, calendar: Calendar, excluding hidden: Set<PhotoUID>
     ) {
@@ -688,7 +688,8 @@ public final class OnThisDayModel {
         }
         let sameDay = nextMemoryDayID == dayID
         nextMemoryDayID = dayID
-        guard OnThisDayQuery.hasPhotos(through: reference, in: snapshot, calendar: calendar, excluding: hidden) else {
+        guard OnThisDayQuery.hasPhotoBeforeYear(of: reference, in: snapshot, calendar: calendar, excluding: hidden)
+        else {
             if nextMemory != .noEarlierPhotos { nextMemory = .noEarlierPhotos }
             return
         }

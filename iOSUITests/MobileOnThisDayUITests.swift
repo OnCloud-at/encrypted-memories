@@ -412,12 +412,31 @@ final class MobileOnThisDayEmptyUITests: XCTestCase {
         button.tap()
     }
 
-    /// A day without memories names the next day that has some: the 12th of January in the next year.
+    /// A day without memories names the next day that has some. It is the 12th of January in the next year, so the
+    /// line shows the year. The fixture photos are from 2026, so 2027 is the first year with an earlier photo.
     func testADayWithoutMemoriesNamesTheNextDayWithMemories() {
-        launch(today: "2026-11-28")
+        launch(today: "2027-11-28")
+        openArea()
+        XCTAssertTrue(app.staticTexts["No memories on this day"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Next memories on January 12, 2028"].waitForExistence(timeout: 10))
+    }
+
+    /// A next day later in the same year keeps the short date: the 12th of January, from New Year's Day on.
+    func testANextDayLaterInTheYearShowsNoYear() {
+        launch(today: "2027-01-01")
         openArea()
         XCTAssertTrue(app.staticTexts["No memories on this day"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Next memories on January 12"].waitForExistence(timeout: 10))
+    }
+
+    /// Photos from this year are no earlier photos: a library with only 2026 photos says when memories come, and
+    /// names no next day.
+    func testALibraryWithOnlyPhotosFromThisYearSaysWhenMemoriesAppear() {
+        launch(today: "2026-11-28")
+        openArea()
+        let sentence = app.staticTexts["Memories appear here once your library has photos from an earlier year."]
+        XCTAssertTrue(sentence.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["No memories on this day"].exists)
     }
 
     /// Before every photo of the library there is no photo from an earlier year: one sentence says when memories come.

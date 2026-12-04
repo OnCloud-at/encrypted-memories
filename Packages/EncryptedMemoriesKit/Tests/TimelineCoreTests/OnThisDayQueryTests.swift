@@ -445,10 +445,11 @@ import Testing
             OnThisDayQuery.nextMemoryDay(
                 after: date(2026, 11, 20), in: onlyHidden, calendar: vienna, excluding: [hiddenYear.uid]) == nil)
         #expect(
-            !OnThisDayQuery.hasPhotos(
-                through: date(2026, 11, 20), in: onlyHidden, calendar: vienna, excluding: [hiddenYear.uid]))
+            !OnThisDayQuery.hasPhotoBeforeYear(
+                of: date(2026, 11, 20), in: onlyHidden, calendar: vienna, excluding: [hiddenYear.uid]))
         #expect(
-            OnThisDayQuery.hasPhotos(through: date(2026, 11, 20), in: snapshot, calendar: vienna, excluding: excluded))
+            OnThisDayQuery.hasPhotoBeforeYear(
+                of: date(2026, 11, 20), in: snapshot, calendar: vienna, excluding: excluded))
     }
 
     /// On a day without memories the next day with memories is the first later day that has photos from an earlier
@@ -493,18 +494,90 @@ import Testing
         #expect(OnThisDayQuery.nextMemoryDay(after: date(2026, 11, 28), in: future, calendar: vienna) == nil)
     }
 
-    /// Only a photo taken on or before the shown day can be a memory within the next year. A photo later on the
-    /// shown day counts, too: it is a memory on that day next year.
-    @Test func onlyAPhotoOnOrBeforeTheShownDayCanBeTheNextMemory() {
-        let shown = date(2026, 11, 28)
-        #expect(!OnThisDayQuery.hasPhotos(through: shown, in: TimelineSnapshot(), calendar: vienna))
-        let later = TimelineSnapshot(orderedItems: [item("tomorrow", 2026, 11, 29, hour: 0)])
-        #expect(!OnThisDayQuery.hasPhotos(through: shown, in: later, calendar: vienna))
-        let tonight = TimelineSnapshot(orderedItems: [item("tonight", 2026, 11, 28, hour: 23)])
-        #expect(OnThisDayQuery.hasPhotos(through: shown, in: tonight, calendar: vienna))
+    /// Only a photo from an earlier calendar year than the shown day's counts as an earlier photo. A photo from this
+    /// morning, from yesterday or from January of this year does not: it is a memory only from next year on. A photo
+    /// from last year does, and a photo after the shown day never does.
+    @Test func onlyAPhotoFromAnEarlierYearIsAnEarlierPhoto() {
+        let shown = date(2026, 12, 4, hour: 10)
+        func hasEarlierYearPhoto(_ photo: PhotoItem) -> Bool {
+            OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: TimelineSnapshot(orderedItems: [photo]), calendar: vienna)
+        }
+        #expect(!OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: TimelineSnapshot(), calendar: vienna))
+        #expect(!hasEarlierYearPhoto(item("this-morning", 2026, 12, 4, hour: 8)))
+        #expect(!hasEarlierYearPhoto(item("tonight", 2026, 12, 4, hour: 23)))
+        #expect(!hasEarlierYearPhoto(item("yesterday", 2026, 12, 3)))
+        #expect(!hasEarlierYearPhoto(item("january", 2026, 1, 1, hour: 0)))
+        #expect(!hasEarlierYearPhoto(item("tomorrow", 2026, 12, 5, hour: 0)))
+        #expect(!hasEarlierYearPhoto(item("next-year", 2027, 12, 4)))
+        #expect(hasEarlierYearPhoto(item("december-31", 2025, 12, 31, hour: 23)))
+        #expect(hasEarlierYearPhoto(item("last-year", 2025, 12, 4)))
+        #expect(hasEarlierYearPhoto(item("long-ago", 2001, 6, 1)))
+    }
+
+    /// A photo from this year leaves the library without an earlier photo, and its day is still found for next year
+    /// by the search itself.
+    @Test func aPhotoFromThisYearIsNoEarlierPhotoButItsDayComesNextYear() {
+        let shown = date(2026, 12, 4, hour: 10)
+        let thisYear = TimelineSnapshot(orderedItems: [item("yesterday", 2026, 12, 3)])
+        #expect(!OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: thisYear, calendar: vienna))
         #expect(
-            OnThisDayQuery.nextMemoryDay(after: shown, in: tonight, calendar: vienna)
-                == vienna.startOfDay(for: date(2027, 11, 28)))
+            OnThisDayQuery.nextMemoryDay(after: shown, in: thisYear, calendar: vienna)
+                == vienna.startOfDay(for: date(2027, 12, 3)))
+    }
+
+    /// The year starts at midnight of the calendar's time zone: the last second before it is an earlier year, midnight
+    /// itself is not. The same instant lies in another year in another time zone.
+    @Test func theYearBoundaryIsMidnightOfTheCalendarsTimeZone() {
+        let shown = date(2026, 6, 15)
+        let newYear = vienna.startOfDay(for: date(2026, 1, 1))
+        func snapshot(_ capture: Date) -> TimelineSnapshot {
+            TimelineSnapshot(orderedItems: [PhotoItem(uid: uid("edge"), captureTime: capture, mediaType: "image/jpeg")])
+        }
+        #expect(OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: snapshot(newYear - 1), calendar: vienna))
+        #expect(!OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: snapshot(newYear), calendar: vienna))
+
+        // 00:30 on 1 January in Vienna is still 31 December, 23:30, in UTC.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(identifier: "UTC")!
+        let afterViennaMidnight = newYear + 1800
+        #expect(!OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: snapshot(afterViennaMidnight), calendar: vienna))
+        #expect(OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: snapshot(afterViennaMidnight), calendar: utc))
+    }
+
+    /// Across New Year: on 1 January a photo from 31 December is from the earlier year, and on 31 December a photo from
+    /// 1 January of last year is, too; the next memory then lies on 1 January of the next year.
+    @Test func theDayWrapAtNewYearCountsTheCalendarYear() {
+        let lastNight = TimelineSnapshot(orderedItems: [item("last-night", 2025, 12, 31, hour: 23)])
+        #expect(OnThisDayQuery.hasPhotoBeforeYear(of: date(2026, 1, 1, hour: 0), in: lastNight, calendar: vienna))
+        #expect(
+            OnThisDayQuery.nextMemoryDay(after: date(2026, 1, 1, hour: 0), in: lastNight, calendar: vienna)
+                == vienna.startOfDay(for: date(2026, 12, 31)))
+
+        let january = TimelineSnapshot(orderedItems: [item("january-1", 2025, 1, 1, hour: 0)])
+        let shown = date(2026, 12, 31, hour: 23)
+        #expect(OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: january, calendar: vienna))
+        #expect(
+            OnThisDayQuery.nextMemoryDay(after: shown, in: january, calendar: vienna)
+                == vienna.startOfDay(for: date(2027, 1, 1)))
+
+        // Photos of the same day this year stay no earlier photo, shortly after New Year and on New Year's Eve.
+        let justNow = TimelineSnapshot(orderedItems: [item("just-now", 2026, 1, 1, hour: 0)])
+        #expect(!OnThisDayQuery.hasPhotoBeforeYear(of: date(2026, 1, 1, hour: 23), in: justNow, calendar: vienna))
+        let newYearsEve = TimelineSnapshot(orderedItems: [item("eve", 2026, 12, 31, hour: 8)])
+        #expect(!OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: newYearsEve, calendar: vienna))
+    }
+
+    /// A leap day from an earlier year is an earlier photo, and in a common year its next memory comes on the leap day
+    /// of the next leap year.
+    @Test func aLeapDayFromAnEarlierYearIsAnEarlierPhoto() {
+        let leap = TimelineSnapshot(orderedItems: [item("leap", 2024, 2, 29)])
+        let shown = date(2027, 3, 1)
+        #expect(OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: leap, calendar: vienna))
+        #expect(
+            OnThisDayQuery.nextMemoryDay(after: shown, in: leap, calendar: vienna)
+                == vienna.startOfDay(for: date(2028, 2, 29)))
+        let leapDayItself = TimelineSnapshot(orderedItems: [item("this-leap-day", 2028, 2, 29)])
+        #expect(!OnThisDayQuery.hasPhotoBeforeYear(of: date(2028, 3, 1), in: leapDayItself, calendar: vienna))
     }
 
     /// A lunisolar leap year can put the next memory beyond the search: 5784 is a Hebrew leap year of 383 days, so
@@ -527,7 +600,7 @@ import Testing
         #expect(!OnThisDayQuery.stacks(in: snapshot, referenceDate: nextTishrei1, calendar: hebrew).isEmpty)
 
         #expect(OnThisDayQuery.nextMemoryDay(after: shown, in: snapshot, calendar: hebrew) == nil)
-        #expect(OnThisDayQuery.hasPhotos(through: shown, in: snapshot, calendar: hebrew))
+        #expect(OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: snapshot, calendar: hebrew))
     }
 
     /// A photo of a Chinese leap month is no memory in the years without that leap month, so no day of the search
@@ -541,7 +614,7 @@ import Testing
         #expect(chinese.dateComponents([.month, .isLeapMonth], from: photo.captureTime).isLeapMonth == true)
 
         #expect(OnThisDayQuery.nextMemoryDay(after: shown, in: snapshot, calendar: chinese) == nil)
-        #expect(OnThisDayQuery.hasPhotos(through: shown, in: snapshot, calendar: chinese))
+        #expect(OnThisDayQuery.hasPhotoBeforeYear(of: shown, in: snapshot, calendar: chinese))
     }
 
     /// The search is bounded: at most `nextMemorySearchDays` days, each with the per-day search of a few probes, never

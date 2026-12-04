@@ -61,13 +61,38 @@ enum OnThisDayText {
         control(showAgain, naming: hiddenDay(photo.captureTime))
     }
 
-    /// When the next memories come: the day without its year, in the calendar and time zone of the shown memories,
-    /// for example "Next memories on December 3".
-    static func nextMemories(on day: Date, calendar: Calendar) -> String {
+    /// When the next memories come, in the calendar and time zone of the shown memories. The day comes without its
+    /// year, for example "Next memories on December 3", only when it lies in the year of `today`, the shown day, and
+    /// after it. A day of a later year shows its year, for example "Next memories on December 3, 2027", and so does a
+    /// day whose month and day are on or before those of `today`: the year keeps it from reading as a past date, as
+    /// today, or as a day of this year that this year lacks (February 29 on February 28 of a common year). Without
+    /// `today` the year always shows.
+    static func nextMemories(on day: Date, today: Date?, calendar: Calendar) -> String {
         var style = Date.FormatStyle.dateTime.month(.wide).day()
         style.calendar = calendar
         style.timeZone = calendar.timeZone
+        guard let today, isInYear(of: today, day, in: calendar),
+            isLater(day, thanDayOfYearOf: today, in: calendar)
+        else {
+            return L10n.string("onthisday.next_memories_with_year \(day.formatted(style.year()))")
+        }
         return L10n.string("onthisday.next_memories \(day.formatted(style))")
+    }
+
+    /// True when `day` lies in the calendar year (and era) of `other`.
+    private static func isInYear(of other: Date, _ day: Date, in calendar: Calendar) -> Bool {
+        let parts: Set<Calendar.Component> = [.era, .year]
+        return calendar.dateComponents(parts, from: day) == calendar.dateComponents(parts, from: other)
+    }
+
+    /// True when `day` is after `other` within a calendar year: by month, then leap month, then day. The leap month of
+    /// a lunisolar calendar follows the month of the same number.
+    private static func isLater(_ day: Date, thanDayOfYearOf other: Date, in calendar: Calendar) -> Bool {
+        func position(_ date: Date) -> [Int] {
+            let parts = calendar.dateComponents([.month, .day, .isLeapMonth], from: date)
+            return [parts.month ?? 0, parts.isLeapMonth == true ? 1 : 0, parts.day ?? 0]
+        }
+        return position(other).lexicographicallyPrecedes(position(day))
     }
 
     static func position(_ position: OnThisDayPosition) -> String {
