@@ -308,13 +308,19 @@ public struct BackupSourceLocationUnavailableError: Error, Sendable, Equatable {
 public struct FileBackupResourceResolver: BackupResourceResolving {
     /// The watched folders now. Without it every missing file counts as deleted.
     private let scope: (@Sendable () -> WatchedFolderScope)?
+    /// The volume that holds a path now, nil when it cannot be read (`WatchedFolderScope.claimFilter`, #1628).
+    private let volumeAt: @Sendable (String) -> String?
 
-    public init(scope: (@Sendable () -> WatchedFolderScope)? = nil) {
+    public init(
+        scope: (@Sendable () -> WatchedFolderScope)? = nil,
+        volumeAt: @escaping @Sendable (String) -> String? = { _ in nil }
+    ) {
         self.scope = scope
+        self.volumeAt = volumeAt
     }
 
     public func fileClaimFilter() -> BackupFileClaimFilter? {
-        scope?().claimFilter()
+        scope?().claimFilter(volumeAt: volumeAt)
     }
 
     public func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {

@@ -197,10 +197,12 @@ public struct FolderBackupCatalog: UploadBackupAssetCatalog {
     /// and a file that is gone need nothing and count as done. A file in a folder the app cannot
     /// read now, and a file whose attributes cannot be read, do not count as returned, so their
     /// queue duty stays with the coordinator. Readable files are enqueued even when another file
-    /// of the batch could not be read. When the queue refuses the batch, no file counts as returned.
+    /// of the batch could not be read. When the queue refuses the batch, no file counts as returned. `volumeAt` reads
+    /// the volume that holds a folder now: a file of a folder whose path is on another volume is not read (#1628).
     public static func returnToBackup(
         paths: [String],
         scope: WatchedFolderScope,
+        volumeAt: @Sendable (String) -> String? = { _ in nil },
         engine: UploadBackupSyncEngine
     ) async -> ReturnBatch {
         var candidates: [UploadBackupAssetCandidate] = []
@@ -208,7 +210,7 @@ public struct FolderBackupCatalog: UploadBackupAssetCatalog {
         var queuedPaths = Set<String>()
         for path in paths {
             let url: URL
-            switch scope.location(ofPath: path) {
+            switch scope.location(ofPath: path, volumeAt: volumeAt) {
             case .outside:
                 returned.insert(path)
                 continue

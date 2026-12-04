@@ -58,6 +58,8 @@ final class FolderBackupController {
     private static let foldersDefaultsKey = "backup.folderBookmarks.v1"
     /// The paths of the folders, beside the bookmark list that older versions read unchanged (#1583).
     private static let pathsDefaultsKey = "backup.folderPaths.v1"
+    /// The volume of each folder, beside the bookmark list (#1628).
+    private static let volumesDefaultsKey = "backup.folderVolumes.v1"
 
     /// `pendingRecorder` is the photo backup's recorder, so one event stream serves the pending grid.
     init(
@@ -68,7 +70,7 @@ final class FolderBackupController {
     ) {
         self.pendingStore = pendingStore
         self.requiresPendingStore = requiresPendingStore
-        let pendingAccess = PendingFolderAccess()
+        let pendingAccess = PendingFolderAccess(volumeAt: Self.volume(atPath:))
         self.pendingAccess = pendingAccess
         let directory = facade.accountDataDirectory
         let policy = facade.accountDatabasePolicy
@@ -84,7 +86,7 @@ final class FolderBackupController {
         self.stateStore = stateStore
         // A file in a folder that the app cannot reach now waits instead of counting as deleted, and its row sets no
         // time in the status.
-        let resolver = FileBackupResourceResolver(scope: { pendingAccess.scope })
+        let resolver = FileBackupResourceResolver(scope: { pendingAccess.scope }, volumeAt: pendingAccess.volumeAt)
         statusProjector = queueStore.map {
             BackupStatusProjector(queue: $0, fileClaimFilter: { resolver.fileClaimFilter() })
         }
@@ -179,7 +181,7 @@ final class FolderBackupController {
         registry = WatchedFolderRegistry(
             savedBookmarks: WatchedFolderScope.registeredBookmarks(
                 storedValue: UserDefaults.standard.object(forKey: Self.foldersDefaultsKey)),
-            savedPaths: savedPaths,
+            savedPaths: savedPaths, savedVolumes: UserDefaults.standard.object(forKey: Self.volumesDefaultsKey),
             resolve: Self.resolve(bookmark:), lastKnownPath: Self.lastKnownPath(of:))
         if registry.pathsNeedSaving(comparedTo: savedPaths) { persistFolders() }
         refreshFolderAccess()
@@ -222,6 +224,12 @@ final class FolderBackupController {
         return .resolved(path: url.path, isStale: stale)
     }
 
+    /// The persistent UUID of the volume that holds `path` now, nil when it cannot be read. A new URL each time: a URL
+    /// caches its resource values, and the volume at a path can change (#1628).
+    private nonisolated static func volume(atPath path: String) -> String? {
+        try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+    }
+
     /// The path that a bookmark recorded, also while its drive is not mounted.
     private nonisolated static func lastKnownPath(of bookmark: Data) -> String? {
         URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: bookmark)?.path
@@ -231,6 +239,7 @@ final class FolderBackupController {
     /// backup. An access to a folder that now has another path, for example a drive that came back as "Photos 1",
     /// starts again at the new path.
     private func refreshFolderAccess() {
+        let before = registry
         let changes = registry.accessChanges(holding: accessedFolders.mapValues(\.path))
         for id in changes.stop {
             accessedFolders[id]?.stopAccessingSecurityScopedResource()
@@ -246,9 +255,19 @@ final class FolderBackupController {
                     bookmarkDataIsStale: &stale
                 ), url.startAccessingSecurityScopedResource()
             else { continue }
+            // The folder records its volume now, or another drive at its path is not read (#1628).
+            guard registry.admit(volume: Self.volume(atPath: url.path), of: folder.id) else {
+                url.stopAccessingSecurityScopedResource()
+                continue
+            }
             accessedFolders[folder.id] = url
         }
-        pendingAccess.setScope(registry.scope(readable: Array(accessedFolders.values)))
+        if registry.needsSaving(since: before) {
+            persistFolders()
+        } else if registry.onlyVolumesNeedSaving(since: before) {
+            UserDefaults.standard.set(registry.volumesToSave, forKey: Self.volumesDefaultsKey)
+        }
+        pendingAccess.setScope(registry.scope(readable: accessedFolders))
     }
 
     // MARK: - Pending grid
@@ -280,6 +299,7 @@ final class FolderBackupController {
         let batch = await FolderBackupCatalog.returnToBackup(
             paths: paths,
             scope: pendingAccess.scope,
+            volumeAt: pendingAccess.volumeAt,
             engine: engine
         )
         refreshFromQueue()
@@ -291,6 +311,7 @@ final class FolderBackupController {
         // The saved list is now the registry, also an empty one after the last folder was removed.
         UserDefaults.standard.set(registry.bookmarks, forKey: Self.foldersDefaultsKey)
         UserDefaults.standard.set(registry.pathsToSave, forKey: Self.pathsDefaultsKey)
+        UserDefaults.standard.set(registry.volumesToSave, forKey: Self.volumesDefaultsKey)
         registry.pathsWereSaved()
     }
 
@@ -351,6 +372,13 @@ final class FolderBackupController {
                     continue
                 }
                 accessedURLs.append(url)
+                // Another drive at the folder's path is not connected: its files are not scanned (#1628).
+                guard folder.admits(volume: Self.volume(atPath: url.path)) else {
+                    self?.applyResolution(.unresolved, to: folder.id)
+                    self?.recordFolderEnumerationFailure(
+                        Self.localizedFolderError(failureClass: .missing, name: folder.shownPath))
+                    continue
+                }
                 // A folder that resolves cleanly is readable again, before the pass claims its rows.
                 self?.applyResolution(.resolved(path: url.path, isStale: false), to: folder.id)
                 do {

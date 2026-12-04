@@ -15,6 +15,12 @@ import UploadCore
 final class PendingFolderAccess: @unchecked Sendable {
     private let lock = NSLock()
     private var current = WatchedFolderScope.unavailable
+    /// The volume that holds a folder now, nil when it cannot be read: a folder on another drive is not read (#1628).
+    let volumeAt: @Sendable (String) -> String?
+
+    init(volumeAt: @escaping @Sendable (String) -> String?) {
+        self.volumeAt = volumeAt
+    }
 
     /// The watched folders now; a returned file reads it to tell an unreadable folder from a removed one.
     var scope: WatchedFolderScope { lock.withLock { current } }
@@ -30,7 +36,7 @@ final class PendingFolderAccess: @unchecked Sendable {
     }
 
     func fileURL(forPath path: String) -> URL? {
-        scope.readableURL(forPath: path)
+        scope.readableURL(forPath: path, volumeAt: volumeAt)
     }
 }
 

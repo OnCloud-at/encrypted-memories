@@ -14,7 +14,11 @@ final class WatchedFolderRegistryTests: XCTestCase {
 
     /// The scope as the app sees it: it holds access to every folder that it may read.
     private func scope(_ registry: WatchedFolderRegistry) -> WatchedFolderScope {
-        registry.scope(readable: registry.readableFolders.compactMap { $0.path.map(URL.init(fileURLWithPath:)) })
+        registry.scope(
+            readable: Dictionary(
+                uniqueKeysWithValues: registry.readableFolders.compactMap { folder in
+                    folder.path.map { (folder.id, URL(fileURLWithPath: $0)) }
+                }))
     }
 
     /// A claim admits a file only while its folder exists, so the tests treat every folder as present.
@@ -424,7 +428,7 @@ final class WatchedFolderRegistryTests: XCTestCase {
         hold()
 
         XCTAssertEqual(held, [drive: after[driveBookmark]!, other: after[otherBookmark]!])
-        let scope = registry.scope(readable: held.values.map(URL.init(fileURLWithPath:)))
+        let scope = registry.scope(readable: held.mapValues(URL.init(fileURLWithPath:)))
         let filter = scope.claimFilter(rootExists: { _ in true })
         XCTAssertTrue(filter.admits(path: file(in: after[driveBookmark]!)), "the files at the new path are read")
         XCTAssertTrue(filter.admits(path: file(in: after[otherBookmark]!)), "the old path is read for its new folder")
@@ -548,6 +552,169 @@ final class WatchedFolderRegistryTests: XCTestCase {
         XCTAssertEqual(
             WatchedFolderBookmarkResolution.afterRootReadFailure(.permissionDenied, rootPath: drive),
             .resolved(path: drive, isStale: true))
+    }
+
+    /// A folder records the volume of its first access and is read only on it from then on: another drive at its path,
+    /// and a volume that cannot be read, count as not connected. The recorded volume never changes; a folder that the
+    /// person adds again records the volume of its new access (#1628).
+    func testAFolderIsReadOnlyOnTheVolumeOfItsFirstAccess() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark]) { _ in
+            .resolved(path: self.drive, isStale: false)
+        }
+        let id = try XCTUnwrap(registry.folders.first?.id)
+        func admits(on volume: String?) -> Bool {
+            scope(registry).claimFilter(rootExists: { _ in true }, volumeAt: { _ in volume })
+                .admits(path: file(in: drive))
+        }
+        let before = registry
+
+        XCTAssertTrue(registry.admit(volume: "VOLUME-A", of: id))
+
+        XCTAssertEqual(registry.folders.first?.volume, "VOLUME-A")
+        XCTAssertTrue(registry.onlyVolumesNeedSaving(since: before), "the volume is saved")
+        XCTAssertFalse(registry.needsSaving(since: before), "alone, without the list")
+        XCTAssertEqual(registry.volumesToSave, [driveBookmark.base64EncodedString(): "VOLUME-A"])
+        XCTAssertTrue(admits(on: "VOLUME-A"))
+        XCTAssertFalse(admits(on: "VOLUME-B"), "another drive at the path is not read")
+        XCTAssertFalse(admits(on: nil), "a volume that cannot be read is not the folder's")
+        XCTAssertFalse(
+            scope(registry).claimFilter(rootExists: { _ in false }, volumeAt: { _ in "VOLUME-A" })
+                .admits(path: file(in: drive)), "the folder must still be there")
+        XCTAssertEqual(
+            scope(registry).location(ofPath: file(in: drive), volumeAt: { _ in "VOLUME-A" }),
+            .readable(URL(fileURLWithPath: file(in: drive))))
+        XCTAssertEqual(scope(registry).location(ofPath: file(in: drive), volumeAt: { _ in "VOLUME-B" }), .unavailable)
+
+        XCTAssertFalse(registry.admit(volume: "VOLUME-B", of: id), "the app does not read another drive at the path")
+        XCTAssertFalse(registry.admit(volume: nil, of: id))
+        XCTAssertEqual(registry.folders.first?.volume, "VOLUME-A", "the recorded volume never changes")
+        XCTAssertTrue(registry.admit(volume: "VOLUME-A", of: id))
+        XCTAssertFalse(registry.folders[0].admits(volume: "VOLUME-B"))
+        XCTAssertFalse(registry.folders[0].admits(volume: nil))
+        XCTAssertTrue(registry.folders[0].admits(volume: "VOLUME-A"))
+
+        let newBookmark = Data("drive again".utf8)
+        registry.add(bookmark: newBookmark, path: drive, lastKnownPath: { _ in nil })
+        let added = try XCTUnwrap(registry.folders.first)
+        XCTAssertNil(added.volume, "a folder that the person adds again records its volume anew")
+        XCTAssertTrue(registry.admit(volume: "VOLUME-B", of: added.id))
+        XCTAssertTrue(admits(on: "VOLUME-B"))
+        XCTAssertFalse(admits(on: "VOLUME-A"))
+    }
+
+    /// Recording a volume saves only the volumes: saved paths that the launch found damaged keep the list unknown, so
+    /// no row of a lost earlier path counts as outside. A change of the list itself still saves the list (#1628).
+    func testRecordingAVolumeKeepsDamagedSavedPathsUnknown() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark], savedPaths: 7) {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : self.disk, isStale: false)
+        }
+        XCTAssertFalse(registry.isKnown)
+        let before = registry
+
+        XCTAssertTrue(registry.admit(volume: "VOLUME-A", of: try XCTUnwrap(registry.folders.first?.id)))
+
+        XCTAssertFalse(registry.needsSaving(since: before), "the list and its damaged paths are not saved again")
+        XCTAssertTrue(registry.onlyVolumesNeedSaving(since: before))
+        XCTAssertFalse(registry.isKnown)
+        XCTAssertEqual(scope(registry).location(ofPath: "/elsewhere/IMG.jpg"), .unavailable)
+
+        var removed = registry
+        removed.remove(try XCTUnwrap(registry.folders.last?.id))
+        XCTAssertTrue(removed.needsSaving(since: registry))
+        XCTAssertFalse(removed.onlyVolumesNeedSaving(since: registry))
+    }
+
+    /// Two entries that become one keep a recorded volume: an entry without one takes the other's, and of two
+    /// different volumes the kept entry keeps its own, the same on every run (#1628).
+    func testJoinedFoldersKeepARecordedVolume() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : self.disk, isStale: false)
+        }
+        let driveID = try XCTUnwrap(registry.folders.first { $0.bookmark == driveBookmark }?.id)
+        let diskID = try XCTUnwrap(registry.folders.first { $0.bookmark == diskBookmark }?.id)
+        XCTAssertEqual(registry.folders.first?.id, diskID, "the list sorts the disk first")
+        XCTAssertTrue(registry.admit(volume: "VOLUME-A", of: driveID))
+
+        var joined = registry
+        XCTAssertTrue(joined.refresh { _ in .resolved(path: self.drive, isStale: false) })
+        XCTAssertEqual(joined.folders.map(\.id), [diskID], "the first entry is kept")
+        XCTAssertEqual(joined.folders.first?.volume, "VOLUME-A", "the other entry's volume is not dropped")
+
+        XCTAssertTrue(registry.admit(volume: "VOLUME-B", of: diskID))
+        for _ in 0..<3 {
+            var both = registry
+            XCTAssertTrue(both.refresh { _ in .resolved(path: self.drive, isStale: false) })
+            XCTAssertEqual(both.folders.map(\.id), [diskID])
+            XCTAssertEqual(both.folders.first?.volume, "VOLUME-B", "the kept entry keeps its own volume")
+        }
+    }
+
+    /// Two folders that the app holds at one path keep every recorded volume: a folder without one does not make the
+    /// path readable on any drive, and two folders that recorded different volumes make it readable on none (#1628).
+    func testTwoFoldersHeldAtOnePathKeepEveryRecordedVolume() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : self.disk, isStale: false)
+        }
+        let first = try XCTUnwrap(registry.folders.first { $0.bookmark == driveBookmark }?.id)
+        let second = try XCTUnwrap(registry.folders.first { $0.bookmark == diskBookmark }?.id)
+        XCTAssertTrue(registry.admit(volume: "VOLUME-A", of: first))
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: second))
+        XCTAssertEqual(registry.folders.filter { $0.path == drive }.count, 2, "one apply never joins two folders")
+        let url = URL(fileURLWithPath: drive)
+        func readable(on volume: String?) -> [Bool] {
+            let scope = registry.scope(readable: [first: url, second: url])
+            return [
+                scope.claimFilter(rootExists: { _ in true }, volumeAt: { _ in volume }).admits(path: file(in: drive)),
+                scope.readableURL(forPath: file(in: drive), volumeAt: { _ in volume }) != nil,
+            ]
+        }
+
+        XCTAssertEqual(readable(on: "VOLUME-A"), [true, true])
+        XCTAssertEqual(readable(on: "VOLUME-B"), [false, false], "the recorded volume is kept")
+        XCTAssertEqual(readable(on: nil), [false, false])
+
+        XCTAssertTrue(registry.admit(volume: "VOLUME-B", of: second))
+        for volume in ["VOLUME-A", "VOLUME-B", nil] {
+            XCTAssertEqual(readable(on: volume), [false, false], "\(String(describing: volume))")
+        }
+    }
+
+    /// A list that an older version saved has no volumes: each folder is read wherever its path is, as before, until
+    /// its next access records its volume. A folder on a volume without a persistent UUID records none and stays so.
+    /// The recorded volume outlives a relaunch; a damaged saved value counts as none (#1628).
+    func testAFolderFromAnOlderListIsReadAsBeforeUntilItsVolumeIsRecorded() throws {
+        let resolve: (Data) -> WatchedFolderBookmarkResolution = {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : self.disk, isStale: false)
+        }
+        for savedVolumes in [nil, "damaged" as Any] {
+            var registry = WatchedFolderRegistry(
+                savedBookmarks: [driveBookmark, diskBookmark], savedVolumes: savedVolumes, resolve: resolve)
+            XCTAssertEqual(registry.folders.map(\.volume), [nil, nil])
+            for volume in ["VOLUME-A", "VOLUME-B", nil] {
+                let filter = scope(registry).claimFilter(rootExists: { _ in true }, volumeAt: { _ in volume })
+                XCTAssertTrue(filter.admits(path: file(in: drive)), "\(String(describing: volume))")
+                XCTAssertTrue(filter.admits(path: file(in: disk)), "\(String(describing: volume))")
+            }
+            XCTAssertTrue(
+                scope(registry).claimFilter(rootExists: { _ in true }).admits(path: file(in: drive)),
+                "a reader that never answers keeps an older list as before")
+
+            let drive = try XCTUnwrap(registry.folders.first { $0.bookmark == driveBookmark }?.id)
+            let disk = try XCTUnwrap(registry.folders.first { $0.bookmark == diskBookmark }?.id)
+            let before = registry
+            XCTAssertTrue(registry.admit(volume: nil, of: disk), "a volume without a persistent UUID is read as before")
+            XCTAssertFalse(registry.needsSaving(since: before))
+            XCTAssertTrue(registry.admit(volume: "VOLUME-A", of: drive))
+            XCTAssertEqual(registry.volumesToSave, [driveBookmark.base64EncodedString(): "VOLUME-A"])
+
+            let relaunched = WatchedFolderRegistry(
+                savedBookmarks: registry.bookmarks, savedVolumes: registry.volumesToSave, resolve: resolve)
+            XCTAssertEqual(relaunched.folders.map(\.bookmark), registry.folders.map(\.bookmark))
+            XCTAssertEqual(relaunched.folders.map(\.volume), registry.folders.map(\.volume))
+            let filter = scope(relaunched).claimFilter(rootExists: { _ in true }, volumeAt: { _ in "VOLUME-B" })
+            XCTAssertFalse(filter.admits(path: file(in: self.drive)), "after a relaunch too")
+            XCTAssertTrue(filter.admits(path: file(in: self.disk)))
+        }
     }
 
     /// A missing saved list knows no folder, so no file counts as outside; adding or removing a folder saves a list.

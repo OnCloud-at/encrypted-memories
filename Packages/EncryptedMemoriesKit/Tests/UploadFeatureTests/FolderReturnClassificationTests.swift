@@ -324,6 +324,55 @@ import UploadCore
         #expect(WatchedFolderScope.registeredBookmarks(storedValue: [bookmark, "damaged"] as [Any]) == nil)
     }
 
+    /// Issue #1628: another drive is at the path of a readable folder now. Its files are not readable for the pending
+    /// grid, the viewer or the export, and a path in the folder is unavailable, never outside, also when the folder
+    /// list does not hold the folder. A volume that cannot be read counts the same. On the recorded volume the folder
+    /// is readable; a folder without a recorded volume is readable at its path.
+    @Test func aReadableFolderOnAnotherDriveIsNeitherReadableNorOutside() {
+        let folder = URL(fileURLWithPath: "/Volumes/CARD/DCIM")
+        let file = "/Volumes/CARD/DCIM/IMG_0001.JPG"
+        let scope = WatchedFolderScope(readable: [folder], registered: [], volumes: [folder: "DRIVE-A"])
+
+        for volume in ["DRIVE-B", nil] {
+            #expect(scope.readableURL(forPath: file, volumeAt: { _ in volume }) == nil, "\(String(describing: volume))")
+            #expect(scope.location(ofPath: file, volumeAt: { _ in volume }) == .unavailable)
+        }
+        #expect(scope.readableURL(forPath: file) == nil, "a reader that never answers reads nothing")
+        #expect(scope.readableURL(forPath: file, volumeAt: { _ in "DRIVE-A" }) == URL(fileURLWithPath: file))
+        #expect(scope.location(ofPath: file, volumeAt: { _ in "DRIVE-A" }) == .readable(URL(fileURLWithPath: file)))
+        #expect(scope.location(ofPath: "/Volumes/OTHER/IMG.JPG", volumeAt: { _ in "DRIVE-B" }) == .outside)
+
+        let older = WatchedFolderScope(readable: [folder], registered: [folder.path])
+        #expect(older.readableURL(forPath: file, volumeAt: { _ in "DRIVE-B" }) == URL(fileURLWithPath: file))
+    }
+
+    /// Issue #1628: the person returns two files of a folder whose path is on another drive now. One of them does not
+    /// exist there. Neither counts as returned, neither is read or queued, and both keep their duty. On the recorded
+    /// drive the missing file counts as gone and the other one is queued, as before.
+    @Test func aFolderOnAnotherDriveAtItsPathNeitherReturnsNorReadsItsFiles() async throws {
+        var fixture = try ReturnFixture()
+        defer { fixture.remove() }
+        let present = try fixture.makeReadableFile("Watched/photo.heic", bytes: "bytes of another drive")
+        let missing = fixture.path("Watched/only-on-drive-a.heic")
+        let watched = URL(fileURLWithPath: fixture.path("Watched"))
+        let scope = WatchedFolderScope(readable: [watched], registered: [watched.path], volumes: [watched: "DRIVE-A"])
+
+        for volume in ["DRIVE-B", nil] {
+            let batch = await FolderBackupCatalog.returnToBackup(
+                paths: [present, missing], scope: scope, volumeAt: { _ in volume }, engine: fixture.engine)
+
+            #expect(batch == FolderBackupCatalog.ReturnBatch(returnedPaths: [], queuedCount: 0))
+            #expect(try fixture.queueRowCount(for: present) == 0)
+        }
+
+        let batch = await FolderBackupCatalog.returnToBackup(
+            paths: [present, missing], scope: scope, volumeAt: { _ in "DRIVE-A" }, engine: fixture.engine)
+
+        #expect(batch == FolderBackupCatalog.ReturnBatch(returnedPaths: [present, missing], queuedCount: 1))
+        #expect(try fixture.queueRowCount(for: present) == 1)
+        await fixture.shutdown()
+    }
+
     /// A folder root matches whole path components only: `/Volumes/A2` is not inside `/Volumes/A`.
     @Test func aSiblingFolderWithTheSamePrefixIsOutside() {
         let scope = WatchedFolderScope(readable: [], registered: ["/Volumes/A"])
