@@ -28,10 +28,11 @@ public protocol SealedRecordStoring<Record>: AnyObject {
 /// the account directory.
 ///
 /// A save after that purge writes nothing, because a write never creates the directory. A save runs on the main actor
-/// while a window shows the account's library or a Settings page shows its hidden memories; the sign-out purge runs
-/// after the account's stores closed. A save
-/// that still lands while the purge removes the directory can make that removal fail: the sign-out purge then stays
-/// armed and runs again before the next account opens (`BackupLocalDataPurge.Claim`), and no save follows it.
+/// while a window shows the account's library or a Settings page shows its hidden memories, and when a window's
+/// library model goes away while the account stays signed in; the sign-out purge runs after the account's stores
+/// closed. A save that still lands while the purge removes the directory can make that removal fail: the sign-out purge
+/// then stays armed and runs again before the next account opens (`BackupLocalDataPurge.Claim`), and no save follows
+/// it.
 public final class AccountSealedRecordStore<Record: SealedRecord>: SealedRecordStoring {
     public static var fileName: String { Record.sealedFileName }
     private let accountID: String

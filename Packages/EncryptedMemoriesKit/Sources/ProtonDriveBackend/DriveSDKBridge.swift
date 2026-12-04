@@ -122,14 +122,15 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// Only complete Restore discovery grants this cache authority. Display listings never populate it.
     private var checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]?
 
-    /// Full sign-out / master-reset: erase the SDK metadata SQLite stores for `uid` (security
-    /// follow-up #2 - non-secret node metadata that must not survive sign-out) AND the app-owned
-    /// `library-v1.sqlite` account directory. The encrypted caches, video blocks, and account-data
-    /// cache are erased by their own paths; this covers the remaining account-tied data at rest.
-    /// Wired from `AppModel.signOut`.
-    static func purgeMetadata(uid: String, policy: ProtonDriveBackendPolicy) {
+    /// Drive scope recovery: erase the SDK metadata SQLite stores for `uid` and the app-owned account directory with
+    /// `library-v1.sqlite`, except the files that the signed-in account keeps through a recovery
+    /// (`LibraryDatabaseLocation.scopeRecoveryKeptFileNames`). Sign-out, account removal and the deletion of local
+    /// data remove the whole directory (`BackupLocalDataPurge`).
+    static func purgeMetadataForScopeRecovery(uid: String, policy: ProtonDriveBackendPolicy) {
         SDKMetadataStore.purgeMetadata(in: policy.sdkCacheDirectory, uid: uid)
-        LibraryDatabaseLocation.purgeAccountData(uid: uid, in: policy.libraryDatabaseBaseDirectory)
+        LibraryDatabaseLocation.purgeAccountData(
+            uid: uid, in: policy.libraryDatabaseBaseDirectory,
+            keeping: LibraryDatabaseLocation.scopeRecoveryKeptFileNames)
     }
 
     /// Dependencies built by sign-in before the bridge starts serving the account.

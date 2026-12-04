@@ -526,6 +526,33 @@ import Testing
         #expect(world.model.hiddenMemories.hiddenUIDs.isEmpty)
     }
 
+    /// A library model that goes away while the account stays, as during a Drive scope recovery, keeps a hide that is
+    /// not saved yet: it is saved once the record reads, and the photo never shows again.
+    @Test func aRetiredLibraryKeepsAHideThatIsNotSavedYet() throws {
+        let hiddenStore = InMemoryHiddenStore()
+        let world = World()
+        let binding = OnThisDayAccountBinding { world.makeModel(account: $0.id, hiddenStore: hiddenStore) }
+        let account = World.account("account")
+        binding.follow(timeline: nil, account: account)
+        let model = try #require(binding.model)
+        let match = world.item("match", 2025)
+        model.update(library: world.library([match], authority: .authoritative))
+        hiddenStore.failsToRead = true
+        model.sceneDidBecomeActive()
+        model.hiddenMemories.hide(match)
+
+        binding.follow(timeline: nil, account: account)
+        #expect(binding.model === model)
+        #expect(model.hiddenMemories.hiddenUIDs == [match.uid])
+
+        hiddenStore.failsToRead = false
+        model.sceneDidBecomeActive()
+        model.update(library: world.library([match], authority: .authoritative))
+        #expect(hiddenStore.records["account"]?.hiddenUIDs == [match.uid])
+        #expect(model.hiddenMemories.hiddenUIDs == [match.uid])
+        #expect(model.content == .ready([]))
+    }
+
     /// A stack that nobody browsed keeps its card, too: Show Again from Settings puts the photo back in its place
     /// before the card, and only Undo puts it on the card.
     @Test func showAgainFromSettingsKeepsTheCardOfAStackNobodyBrowsed() throws {
@@ -1113,6 +1140,81 @@ import Testing
             #expect(rightModel.position(in: stackID)?.index == 0)
             #expect(!leftModel.hasUnseenMemories)
             #expect(!rightModel.hasUnseenMemories, "the seen record of the account reaches every window")
+            await feed.stopPrefetch()
+        }
+
+        /// A Drive scope recovery keeps the hidden memories: the library model goes away, the recovery deletes the
+        /// account's local data, and with the rebuilt library the hidden photo stays out of the area, the query, a new
+        /// window such as the one that the widget export follows, and Settings. The sign-out purge removes them.
+        @Test func aScopeRecoveryKeepsTheHiddenMemoriesAndTheSignOutPurgeRemovesThem() async throws {
+            let world = World()
+            let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: base) }
+            let feed = ThumbnailFeedCore(
+                cache: ThumbnailCache(rootDirectory: base.appendingPathComponent("thumbnails")), loader: NoThumbnails())
+            // An own account identifier: tests that run at the same time post for their own accounts.
+            let uid = UUID().uuidString
+            LibraryDatabaseLocation.prepareAccountDirectory(uid: uid, in: base)
+            let account = OnThisDayAccount.sealed(uid: uid, keyPassword: "key", libraryBaseDirectory: base)
+            let make: (OnThisDayAccount) -> OnThisDayModel = {
+                world.makeModel(account: $0.id, seenStore: $0.makeSeenStore(), hiddenStore: $0.makeHiddenStore())
+            }
+            let binding = OnThisDayAccountBinding(makeModel: make)
+            let hidden = world.item("hidden", 2025)
+            let kept = world.item("kept", 2024)
+            let sections = [TimelineSection(id: "s", date: hidden.captureTime, title: "", items: [hidden, kept])]
+            let lost = TimelineViewModel(repository: EmptyRepository(), feed: feed)
+            lost.installIsolatedWholeLibraryForTesting(sections)
+            binding.follow(timeline: lost, account: account)
+            let model = try #require(binding.model)
+            for _ in 0..<50 where model.content.stacks.count < 2 { await Task.yield() }
+            let stack = try #require(model.content.stacks.first { $0.yearsAgo == 1 })
+            model.hide(hidden.uid, in: stack.id)
+            let settings = account.makeHiddenMemories()
+            #expect(settings.hiddenUIDs == [hidden.uid])
+
+            // The recovery: the library model goes away, the local data of the lost scope is deleted, and a new library
+            // model of the same account follows.
+            binding.follow(timeline: nil, account: account)
+            #expect(
+                LibraryDatabaseLocation.purgeAccountData(
+                    uid: uid, in: base, keeping: LibraryDatabaseLocation.scopeRecoveryKeptFileNames))
+            let rebuilt = TimelineViewModel(repository: EmptyRepository(), feed: feed)
+            rebuilt.installIsolatedWholeLibraryForTesting(sections)
+            binding.follow(timeline: rebuilt, account: account)
+            for _ in 0..<50 where model.content.stacks.isEmpty { await Task.yield() }
+            // The return to the foreground reads the stored record again.
+            model.sceneDidBecomeActive()
+
+            #expect(binding.model === model)
+            #expect(model.hiddenMemories.hiddenUIDs == [hidden.uid])
+            #expect(model.content == .ready(model.content.stacks))
+            #expect(model.content.stacks.flatMap(\.items).map(\.uid) == [kept.uid])
+            let query = OnThisDayQuery.stacks(
+                in: rebuilt.wholeLibraryTimeline, referenceDate: world.clock.now, calendar: world.calendar,
+                excluding: model.hiddenMemories.hiddenUIDs)
+            #expect(query.flatMap(\.items).map(\.uid) == [kept.uid])
+            let window = OnThisDayAccountBinding(makeModel: make)
+            window.follow(timeline: rebuilt, account: account)
+            let other = try #require(window.model)
+            for _ in 0..<50 where other.content.stacks.isEmpty { await Task.yield() }
+            #expect(other.hiddenMemories.hiddenUIDs == [hidden.uid])
+            #expect(other.content.stacks.flatMap(\.items).map(\.uid) == [kept.uid])
+            settings.readAgain()
+            #expect(settings.hiddenUIDs == [hidden.uid])
+
+            // Sign-out: the purge of every local root removes the hidden memories with the account.
+            binding.follow(timeline: nil, account: nil)
+            window.follow(timeline: nil, account: nil)
+            let suiteName = "scope-recovery-\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            BackupLocalDataPurge.requestPurgeOnSignOut(defaults: defaults)
+            let claim = try #require(
+                BackupLocalDataPurge.claimSignOutPurge(
+                    defaults: defaults, roots: [base.appendingPathComponent("EncryptedMemories", isDirectory: true)]))
+            #expect(claim.perform(defaults: defaults).succeeded)
+            #expect(account.makeHiddenMemories().hiddenUIDs.isEmpty)
             await feed.stopPrefetch()
         }
     #endif

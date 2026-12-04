@@ -379,6 +379,13 @@ public final class OnThisDayModel {
 
     /// Sign-out or another account: forget everything this account showed.
     public func reset() {
+        reset(keepingHiddenMemories: false)
+    }
+
+    /// With `keepingHiddenMemories`, the account stays signed in and only its library model went away, for example
+    /// while a Drive scope recovery rebuilds it. The hidden memories then keep what this window chose, also a change
+    /// that is not saved yet, and read the record again; only the end of the account forgets them.
+    func reset(keepingHiddenMemories: Bool) {
         followedTimeline = nil
         followGeneration &+= 1
         library = nil
@@ -389,7 +396,11 @@ public final class OnThisDayModel {
         dayID = nil
         referenceChangeIsPending = false
         seen.reset()
-        hiddenMemories.reset()
+        if keepingHiddenMemories {
+            hiddenMemories.readAgain()
+        } else {
+            hiddenMemories.reset()
+        }
         shownUIDs = [:]
         stacksOutOfView = []
         endNextMemorySearch()
@@ -879,7 +890,8 @@ public final class OnThisDayAccountBinding {
         }
         guard let timeline else {
             followed = nil
-            model?.reset()
+            // The account stays: its hidden memories stay, too (a Drive scope recovery keeps their record).
+            model?.reset(keepingHiddenMemories: true)
             return
         }
         guard followed !== timeline else { return }

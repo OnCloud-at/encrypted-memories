@@ -9,11 +9,11 @@ import PhotosCore
 /// While the sealed record cannot be read, nothing is known about what is hidden: `isUnknown` is true and On This Day
 /// shows no memories. A hide or a show-again is an act with its time; it stays in memory until the store holds it or
 /// a later act of its photo. Each refresh joins it into the record, where it wins over every earlier act of the photo,
-/// and saves it. The window model refreshes when another window saved, with its next change, and when the app returns
-/// to the foreground; a Settings page when it appears, when another window saved and with its next change. Joining an
-/// act that the record holds changes nothing. An act that was never saved is lost when the window closes, the app quits
-/// or the account signs out; a Settings page keeps it until the account changes and saves it when it appears again or
-/// another window saves.
+/// and saves it. The window model refreshes when another window saved, with its next change, when the app returns to
+/// the foreground, and when its library model goes away while the account stays signed in; a Settings page when it
+/// appears, when another window saved and with its next change. Joining an act that the record holds changes nothing.
+/// An act that was never saved is lost when the window closes, the app quits or the account signs out; a Settings page
+/// keeps it until the account changes and saves it when it appears again or another window saves.
 @MainActor
 @Observable
 public final class OnThisDayHiddenMemories {

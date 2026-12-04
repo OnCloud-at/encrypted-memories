@@ -476,7 +476,7 @@ final class AppModel {
         do {
             coordinator = try active.makeCoordinator(signingOut: false) {
                 await Task.detached(priority: .utility) {
-                    ProtonDriveBackendFactory.purgeLocalAccountData(uid: session.uid, policy: policy)
+                    ProtonDriveBackendFactory.purgeLocalAccountDataForScopeRecovery(uid: session.uid, policy: policy)
                 }.value
             }
         } catch {
