@@ -232,7 +232,8 @@ import Testing
 
         static func loaded(
             photoCount: Int, extra: [PhotoItem] = [], trash: [PhotoItem] = [], refusing: Set<PhotoUID> = [],
-            holding: PhotoUID? = nil, withSources: Bool = false
+            holding: PhotoUID? = nil, withSources: Bool = false,
+            configuration: ThumbnailFeedCoreConfiguration = ThumbnailFeedCoreConfiguration()
         ) async throws -> CrawlFixture {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "whole-library-crawl-" + UUID().uuidString)
@@ -243,7 +244,8 @@ import Testing
             let cache = ThumbnailCache(rootDirectory: directory)
             cache.configure(accountUID: "crawl", key: SymmetricKey(size: .bits256))
             let diagnostics = PhotoDiagnostics()
-            let feed = ThumbnailFeedCore(cache: cache, loader: loader, diagnostics: diagnostics)
+            let feed = ThumbnailFeedCore(
+                cache: cache, loader: loader, configuration: configuration, diagnostics: diagnostics)
             let probes = ProbeCounter()
             feed.setDiskProbeHookForTesting { probes.increment() }
             let timeline = TimelineViewModel(repository: library, feed: feed, library: library)
