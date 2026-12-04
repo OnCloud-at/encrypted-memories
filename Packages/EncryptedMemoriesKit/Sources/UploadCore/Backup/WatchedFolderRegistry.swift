@@ -19,10 +19,14 @@ public struct WatchedFolder: Identifiable, Equatable, Sendable {
     public var isDisconnected: Bool
     /// The path that the bookmark recorded, also while its drive is not mounted.
     public var recordedPath: String?
+    /// The volume that held the folder when the app first started its access (`WatchedFolderVolume`, #1628), nil until
+    /// then: in a list that an older version saved, for a folder that the person just added, and on a volume without a
+    /// persistent UUID. The app saves it beside the bookmark (`WatchedFolderRegistry.volumesToSave`).
+    public var volume: String?
 
     public init(
         id: UUID = UUID(), bookmark: Data, path: String?, needsRenewal: Bool, formerPaths: [String] = [],
-        isDisconnected: Bool = false, recordedPath: String? = nil
+        isDisconnected: Bool = false, recordedPath: String? = nil, volume: String? = nil
     ) {
         self.id = id
         self.bookmark = bookmark
@@ -31,6 +35,13 @@ public struct WatchedFolder: Identifiable, Equatable, Sendable {
         self.formerPaths = formerPaths
         self.isDisconnected = isDisconnected
         self.recordedPath = recordedPath
+        self.volume = volume
+    }
+
+    /// True when the app may read the folder on the volume `current` that holds its path now, nil when that volume
+    /// cannot be read. Another drive at its path is not the folder: it counts as not connected (#1628).
+    public func admits(volume current: @autoclosure () -> String?) -> Bool {
+        WatchedFolderVolume.admits(recorded: volume, current: current())
     }
 
     /// The path of the folder for the scope. "?" is no absolute path, so `WatchedFolderScope` treats the folder as one
@@ -99,13 +110,18 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
     /// `savedBookmarks` is the saved folder list, nil when it is missing or damaged. `savedPaths` is the saved value of
     /// `pathsToSave`: each saved path of a folder counts as an earlier one until its bookmark resolves to it again. A
     /// list that the app saved before it kept the paths has none, and a value of another type is damaged.
+    /// `savedVolumes` is the saved value of `volumesToSave`. A list that the app saved before it kept the volumes has
+    /// none, and a value of another type counts as none: each folder then records its volume at its next access, and
+    /// is read wherever its path is until then (#1628).
     public init(
         savedBookmarks: [Data]?,
         savedPaths: Any? = nil,
+        savedVolumes: Any? = nil,
         resolve: (Data) -> WatchedFolderBookmarkResolution,
         lastKnownPath: (Data) -> String? = { _ in nil }
     ) {
         let saved: [String: [String]]? = savedPaths == nil ? [:] : savedPaths as? [String: [String]]
+        let volumes = savedVolumes as? [String: String] ?? [:]
         listIsKnown = savedBookmarks != nil
         savedPathsAreDamaged = saved == nil
         var resolvedIDs: Set<WatchedFolder.ID> = []
@@ -116,7 +132,8 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
             var folder = WatchedFolder(
                 bookmark: bookmark, path: nil, needsRenewal: true,
                 formerPaths: Self.formerPaths(
-                    paths, besides: nil, keeping: [lastKnownPath(bookmark), paths.last].compactMap { $0 }))
+                    paths, besides: nil, keeping: [lastKnownPath(bookmark), paths.last].compactMap { $0 }),
+                volume: volumes[Self.pathKey(of: bookmark)])
             let resolution = resolve(bookmark)
             if case .resolved = resolution { resolvedIDs.insert(folder.id) }
             Self.update(&folder, with: resolution, lastKnownPath: lastKnownPath)
@@ -133,9 +150,16 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
     }
 
     /// True when the saved values of this list differ from those of `before`: its bookmarks or its paths. The app saves
-    /// the list after each change for which this holds.
+    /// the list, its volumes included, after each change for which this holds.
     public func needsSaving(since before: WatchedFolderRegistry) -> Bool {
         bookmarks != before.bookmarks || pathsToSave != before.pathsToSave
+    }
+
+    /// True when only the volumes differ from those of `before` (#1628). The app then saves only `volumesToSave`:
+    /// saving the whole list would also replace saved paths that a launch found damaged (`pathsWereSaved()`), and the
+    /// next reconcile would remove the rows of the paths that only the damaged value held.
+    public func onlyVolumesNeedSaving(since before: WatchedFolderRegistry) -> Bool {
+        !needsSaving(since: before) && volumesToSave != before.volumesToSave
     }
 
     /// The changes of the folder access that the app holds, given the path of each held access: it stops each access
@@ -164,6 +188,24 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
             let paths = folder.formerPaths + [folder.path].compactMap { $0 }
             if !paths.isEmpty { saved[Self.pathKey(of: folder.bookmark)] = paths }
         }
+    }
+
+    /// The volumes to save beside the bookmarks: a property list that maps the Base64 text of a bookmark to the volume
+    /// of its folder (#1628). A folder without a recorded volume has no entry.
+    public var volumesToSave: [String: String] {
+        folders.reduce(into: [:]) { saved, folder in
+            if let volume = folder.volume { saved[Self.pathKey(of: folder.bookmark)] = volume }
+        }
+    }
+
+    /// The app started the access to the folder `id`, whose path is now on the volume `current`, nil when that volume
+    /// cannot be read. A folder without a recorded volume records it, and is read; a folder with one is read only on it
+    /// (`WatchedFolder.admits(volume:)`). The recorded volume never changes: a folder that the person adds again gets a
+    /// new one (#1628). Returns false when the app must not read the folder.
+    public mutating func admit(volume current: String?, of id: WatchedFolder.ID) -> Bool {
+        guard let index = folders.firstIndex(where: { $0.id == id }) else { return false }
+        if folders[index].volume == nil { folders[index].volume = current }
+        return folders[index].admits(volume: current)
     }
 
     /// True when the paths of a known folder list differ from `savedPaths`, the value that the app loaded: the launch
@@ -239,11 +281,15 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
         listIsKnown = true
     }
 
-    /// The scope of the backup, given the folders whose access the app holds now. Every earlier path of a folder counts
-    /// as a registered folder that the app cannot read.
-    public func scope(readable: [URL]) -> WatchedFolderScope {
-        WatchedFolderScope(
-            readable: readable, registered: isKnown ? folders.flatMap { [$0.displayPath] + $0.formerPaths } : nil)
+    /// The scope of the backup, given the folders whose access the app holds now, by folder. Every earlier path of a
+    /// folder counts as a registered folder that the app cannot read. A readable folder with a recorded volume is read
+    /// only on that volume (#1628).
+    public func scope(readable: [WatchedFolder.ID: URL]) -> WatchedFolderScope {
+        let volumes = folders.reduce(into: [WatchedFolder.ID: String]()) { $0[$1.id] = $1.volume }
+        return WatchedFolderScope(
+            readable: Array(readable.values),
+            registered: isKnown ? folders.flatMap { [$0.displayPath] + $0.formerPaths } : nil,
+            recordedVolumes: readable.compactMap { id, url in volumes[id].map { (url, $0) } })
     }
 
     private static func update(
@@ -283,6 +329,8 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
             }
             var kept = merged[index].needsRenewal && !folder.needsRenewal ? folder : merged[index]
             let other = kept.id == folder.id ? merged[index] : folder
+            // A recorded volume is never dropped; the kept folder's own volume comes first (#1628).
+            kept.volume = kept.volume ?? other.volume
             kept.formerPaths = Self.formerPaths(
                 kept.formerPaths + other.formerPaths, besides: path,
                 keeping: [kept, other].compactMap { lastKnownPath($0.bookmark) })

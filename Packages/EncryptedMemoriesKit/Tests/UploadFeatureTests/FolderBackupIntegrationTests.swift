@@ -56,11 +56,29 @@ final class FolderBackupIntegrationTests: XCTestCase {
 
     /// `usesClaimFilter: false` makes a runner whose claims take every row, as if the claim filter and the read of a
     /// file disagreed.
-    private func makeRunner(scope: ScopeBox? = nil, usesClaimFilter: Bool = true) -> BackupSyncRunner {
+    /// `volumes` answers the volume that holds each folder now.
+    private func makeRunner(
+        scope: ScopeBox? = nil, usesClaimFilter: Bool = true, volumes: VolumeBox? = nil
+    ) -> BackupSyncRunner {
         guard let scope else { return makeRunner(resolver: FileBackupResourceResolver()) }
+        let volumeAt: @Sendable (String) -> String? = { volumes?.current($0) ?? nil }
         reads = CountingResolver(
-            inner: FileBackupResourceResolver(scope: { scope.scope }), usesClaimFilter: usesClaimFilter)
+            inner: FileBackupResourceResolver(scope: { scope.scope }, volumeAt: volumeAt),
+            usesClaimFilter: usesClaimFilter)
         return makeRunner(resolver: reads)
+    }
+
+    /// The volume that holds the watched folder's path now, as the Mac app reads it; nil when it cannot be read.
+    private final class VolumeBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: String?
+        init(_ value: String?) { self.value = value }
+        var current: String? {
+            get { lock.withLock { value } }
+            set { lock.withLock { value = newValue } }
+        }
+        func current(_ root: String) -> String? { current }
+        var reader: @Sendable (String) -> String? { { _ in self.current } }
     }
 
     private func makeRunner(
@@ -174,7 +192,11 @@ final class FolderBackupIntegrationTests: XCTestCase {
 
     /// The scope as the Mac app derives it from its folder list: it holds access to every folder that it may read.
     private func registryScope(_ registry: WatchedFolderRegistry) -> WatchedFolderScope {
-        registry.scope(readable: registry.readableFolders.compactMap { $0.path.map(URL.init(fileURLWithPath:)) })
+        registry.scope(
+            readable: Dictionary(
+                uniqueKeysWithValues: registry.readableFolders.compactMap { folder in
+                    folder.path.map { (folder.id, URL(fileURLWithPath: $0)) }
+                }))
     }
 
     /// The kind and time of each support trail event of the files in `sources`. Each export salts the subjects anew.
@@ -639,6 +661,99 @@ final class FolderBackupIntegrationTests: XCTestCase {
         for row in stored {
             XCTAssertEqual(try queueStore.entry(for: row.source, revision: row.revision)?.state, .completed)
         }
+    }
+
+    /// Drive A of a watched folder is ejected during a long backup, and drive B with the same name and folder path
+    /// mounts at the same place: B holds another `new.jpg` and no `sent.jpg`. While the folder's recorded volume is A,
+    /// no pass claims, reads or uploads a file of B, and every row stays as stored, the upload receipt included; so
+    /// does a volume that cannot be read. A read that a claim did not filter refuses the file too. With A back, the
+    /// pass backs up A's file as before (#1628).
+    func testAFolderSwappedForAnotherDriveAtItsPathKeepsItsRowsAndReadsNothingFromIt() async throws {
+        let (new, sent) = try await queueNewAndSentFiles()
+        var registry = WatchedFolderRegistry(savedBookmarks: [Data("folder".utf8)]) { _ in
+            .resolved(path: self.folder.path, isStale: false)
+        }
+        XCTAssertTrue(registry.admit(volume: "DRIVE-A", of: try XCTUnwrap(registry.folders.first?.id)))
+        let scope = ScopeBox(registryScope(registry))
+        let volume = VolumeBox("DRIVE-A")
+        let driveA = tempDir.appendingPathComponent("Drive A", isDirectory: true)
+        try FileManager.default.moveItem(at: folder, to: driveA)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("bytes of drive B".utf8).write(to: folder.appendingPathComponent("new.jpg"))
+        let trailBefore = trailEvents(of: [new.source, sent.source])
+
+        for current in ["DRIVE-B", nil] {
+            volume.current = current
+            for usesClaimFilter in [true, false] {
+                await runBounded(makeRunner(scope: scope, usesClaimFilter: usesClaimFilter, volumes: volume))
+
+                let name = "\(String(describing: current)), claim filter \(usesClaimFilter)"
+                XCTAssertTrue(uploader.requests.isEmpty, name)
+                XCTAssertEqual(try queueStore.entry(for: new.source, revision: new.revision), new, name)
+                XCTAssertEqual(try queueStore.entry(for: sent.source, revision: sent.revision), sent, name)
+                XCTAssertEqual(
+                    [reads.reads(of: new.source), reads.reads(of: sent.source)], usesClaimFilter ? [0, 0] : [1, 1],
+                    name)
+                XCTAssertEqual(trailEvents(of: [new.source, sent.source]), trailBefore, name)
+            }
+        }
+
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.moveItem(at: driveA, to: folder)
+        volume.current = "DRIVE-A"
+        await runBounded(makeRunner(scope: scope, volumes: volume))
+
+        XCTAssertEqual(uploader.requests.map(\.name), ["new.jpg"], "the file with a receipt never uploads again")
+        XCTAssertEqual(try queueStore.entry(for: new.source, revision: new.revision)?.state, .completed)
+    }
+
+    /// The drive is swapped after the read of a file and before its hash, and the other drive lacks the file: the
+    /// missing file proves nothing, so the row returns as it was stored (#1628).
+    func testAFileWhoseDriveIsSwappedAfterItsReadKeepsItsRow() async throws {
+        let file = folder.appendingPathComponent("hashed.jpg")
+        try Data("hashed".utf8).write(to: file)
+        _ = try await engine.scan(FolderBackupCatalog(folder: folder))
+        let source = UploadSourceIdentity.file(file)
+        let row = try XCTUnwrap(try queueStore.decisionRows(kind: .fileURL, identifiers: [source.identifier]).first)
+        let stored = try XCTUnwrap(try queueStore.entry(for: source, revision: row.revision))
+        let scope = WatchedFolderScope(readable: [folder], registered: [folder.path], volumes: [folder: "DRIVE-A"])
+        let volume = VolumeBox("DRIVE-A")
+        let folder = self.folder!
+        let driveA = tempDir.appendingPathComponent("Drive A", isDirectory: true)
+        let swap: @Sendable () -> Void = {
+            try? FileManager.default.moveItem(at: folder, to: driveA)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            volume.current = "DRIVE-B"
+        }
+        let resolver = AfterReadResolver(
+            inner: FileBackupResourceResolver(scope: { scope }, volumeAt: volume.reader), afterRead: swap)
+
+        await runBounded(makeRunner(resolver: resolver))
+
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(try queueStore.entry(for: source, revision: stored.revision), stored)
+    }
+
+    /// The drive is swapped between the check before the read and the read itself, and the other drive lacks the file:
+    /// the missing file is no deletion (#1628).
+    func testAMissingFileOnAnotherDriveIsNoDeletion() async throws {
+        let source = UploadSourceIdentity.file(folder.appendingPathComponent("IMG_0001.CR3"))
+        let stored = UploadBackupSyncQueueEntry(
+            source: source, revision: UploadBackupRevision(rawValue: 1), originalFilename: "IMG_0001.CR3",
+            updatedAt: Date(timeIntervalSince1970: 100))
+        let scope = WatchedFolderScope(readable: [folder], registered: [folder.path], volumes: [folder: "DRIVE-A"])
+        // The check before the read still finds drive A; the read then finds no file on drive B.
+        let checked = PassEnd()
+        let swapping = FileBackupResourceResolver(
+            scope: { scope },
+            volumeAt: { _ in
+                defer { checked.mark() }
+                return checked.value ? "DRIVE-B" : "DRIVE-A"
+            })
+        do {
+            _ = try await swapping.resolve(stored)
+            XCTFail("a missing file on another drive proves nothing")
+        } catch is BackupSourceLocationUnavailableError {}
     }
 
     /// A file that was deleted from a folder that is still there leaves the queue, as in 1.1.0, also with a saved upload
