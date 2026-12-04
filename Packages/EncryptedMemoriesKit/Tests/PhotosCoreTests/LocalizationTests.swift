@@ -152,10 +152,16 @@ final class LocalizationTests: XCTestCase {
                 "settings.privacy_widgets_footer",
                 "Widgets show photos from your library, also while the app is locked. For this, small copies of these "
                     + "photos are stored on this device outside the end-to-end encryption of your library. They are "
-                    + "deleted when you turn this off.",
+                    + "deleted when you turn this off. On iPhone, the Home Screen widget also shows its photo while "
+                    + "the iPhone is locked, unless access when locked is off in the iOS settings. The Lock Screen "
+                    + "widget never shows a photo. iOS can show iPhone widgets on a Mac with the same Apple Account.",
                 "Widgets zeigen Fotos aus deiner Mediathek, auch während die App gesperrt ist. Dafür werden kleine "
                     + "Kopien dieser Fotos auf diesem Gerät außerhalb der Ende-zu-Ende-Verschlüsselung deiner Mediathek "
-                    + "gespeichert. Sie werden gelöscht, wenn du das ausschaltest."
+                    + "gespeichert. Sie werden gelöscht, wenn du das ausschaltest. Auf dem iPhone zeigt das Widget auf "
+                    + "dem Home-Bildschirm sein Foto auch, während das iPhone gesperrt ist, es sei denn, du hast den "
+                    + "Zugriff auf Widgets in diesem Zustand in den iOS-Einstellungen ausgeschaltet. Das Widget auf dem "
+                    + "Sperrbildschirm zeigt nie ein Foto. iOS kann iPhone-Widgets auf einem Mac mit demselben "
+                    + "Apple-Account anzeigen."
             ),
             (
                 "settings.privacy_widgets_app_lock", "Widgets show their photos even while the app is locked.",

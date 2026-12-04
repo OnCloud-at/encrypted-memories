@@ -4,10 +4,11 @@ The **On This Day** widget shows photos from this day in earlier years. It is av
 
 ## What the widget shows
 
-- **Home Screen widget** (small, medium, large): today's On This Day photos, one at a time, each for an hour, with the number of years. It shows up to six photos, one from each of the six most recent years.
+- **Home Screen widget** (small, medium, large): today's On This Day photos, one at a time, each for an hour, with the number of years. It shows up to six photos, one from each of the six most recent years. On iPhone, it also shows its photo while the iPhone is locked (Today View), unless access when locked is off in the iOS settings.
 - A memory you hide in On This Day no longer appears in the widget.
-- **Lock Screen widget** on iPhone and iPad (rectangular, circular): the photos never appear on the Lock Screen. The widget there shows a calendar symbol with the number of years; when it has no photos to show, the rectangular widget shows a short text instead.
+- **Lock Screen widget** on iPhone and iPad (rectangular, circular): this widget never shows a photo. It shows a calendar symbol with the number of years; when it has no photos to show, the rectangular widget shows a short text instead.
 - **Mac widget** (small, medium, large) on the desktop and in Notification Center: the same photos as the Home Screen widget. The Mac has no Lock Screen widget.
+- **iPhone widgets on a Mac:** iOS can show iPhone widgets on a Mac with the same Apple Account. They show the same photos as on the iPhone. The app asks iOS to offer its photo widget there less prominently, but iOS can still show it.
 - Until the app has prepared today's photos, the widget shows a placeholder. When its photos are from an earlier day, it shows "Open the app to see today's memories." On a day without memories it shows "No memories on this day".
 - The widget gallery shows a sample, never one of your photos.
 
@@ -21,7 +22,7 @@ Widgets are off by default. To turn them on:
 
 The switch explains what it does:
 
-> Widgets show photos from your library, also while the app is locked. For this, small copies of these photos are stored on this device outside the end-to-end encryption of your library. They are deleted when you turn this off.
+> Widgets show photos from your library, also while the app is locked. For this, small copies of these photos are stored on this device outside the end-to-end encryption of your library. They are deleted when you turn this off. On iPhone, the Home Screen widget also shows its photo while the iPhone is locked, unless access when locked is off in the iOS settings. The Lock Screen widget never shows a photo. iOS can show iPhone widgets on a Mac with the same Apple Account.
 
 While App Lock is on, it also says: "Widgets show their photos even while the app is locked."
 
@@ -42,5 +43,7 @@ Signing out turns the switch off and deletes the widget copies and their key. Af
 - Every other tap or click opens On This Day.
 
 ## Privacy
+
+The copies and their key can be used only on this device. The widget that the system draws is not limited to it: on an iPhone it can show its photo while the iPhone is locked, and iOS can show it on a Mac with the same Apple Account.
 
 See [[Settings, Cache, and Privacy|Settings-Cache-and-Privacy]] for how the widget copies are stored.
