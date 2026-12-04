@@ -10,10 +10,11 @@ public struct OnThisDayWidgetRoot: View {
     let family: WidgetFamily
     let scene: OnThisDayWidgetScene
 
-    public init(entry: OnThisDayEntry, family: WidgetFamily) {
+    /// `locale` formats the capture date of a photo of another day.
+    public init(entry: OnThisDayEntry, family: WidgetFamily, locale: Locale = .current) {
         self.entry = entry
         self.family = family
-        scene = OnThisDayWidgetScene(entry: entry, family: family)
+        scene = OnThisDayWidgetScene(entry: entry, family: family, locale: locale)
     }
 
     public var body: some View {
@@ -35,17 +36,18 @@ public struct OnThisDayWidgetRoot: View {
     static let testContentMargin: CGFloat = 16
 }
 
-/// The entry view of the widget configurations: the root in the family that WidgetKit renders.
+/// The entry view of the widget configurations: the root in the family and locale that WidgetKit renders.
 public struct OnThisDayWidgetEntryView: View {
     let entry: OnThisDayEntry
     @Environment(\.widgetFamily) private var family
+    @Environment(\.locale) private var locale
 
     public init(entry: OnThisDayEntry) {
         self.entry = entry
     }
 
     public var body: some View {
-        OnThisDayWidgetRoot(entry: entry, family: family)
+        OnThisDayWidgetRoot(entry: entry, family: family, locale: locale)
     }
 }
 
@@ -72,33 +74,38 @@ struct OnThisDayWidgetScene {
     }
 
     enum Kind {
-        /// A Home Screen photo over the artwork, with its number of years.
-        case photo(CGImage, yearsAgo: Int)
+        /// A Home Screen photo over the artwork, with its label: today's number of years, or another day's capture
+        /// date.
+        case photo(CGImage, label: String)
         /// The gallery's sample: the artwork with a number of years.
         case sample(yearsAgo: Int)
         /// Preparing or locked: the title, never redacted.
         case title
         /// A state's text.
         case message(String)
-        /// The number of years of the shown photo; on the Lock Screen, which never draws a photo.
-        case years(Int)
+        /// The shown photo on the Lock Screen, which never draws a photo: a short label for the circular family (the
+        /// number of years, or the capture year) and a long one (the number of years, or the capture date).
+        case photoLabel(short: String, long: String)
     }
 
     let layout: Layout
     let kind: Kind
 
-    init(entry: OnThisDayEntry, family: WidgetFamily) {
+    init(entry: OnThisDayEntry, family: WidgetFamily, locale: Locale = .current) {
         layout = Layout(family: family)
+        // A photo that does not decode shows the artwork with the hint to open the app.
+        let openApp = Kind.message(OnThisDayWidgetText.message(for: .openApp))
         switch entry.presentation(in: family) {
         case .message(.openApp) where entry.isGallerySample:
             kind = .sample(yearsAgo: 1)
         case .photo(let photo):
-            // A photo that does not decode shows the artwork with the hint to open the app.
-            kind =
-                photo.image.map { .photo($0, yearsAgo: photo.yearsAgo) }
-                ?? .message(OnThisDayWidgetText.message(for: .openApp))
+            kind = photo.image.map { .photo($0, label: OnThisDayCopy.yearsAgo(photo.yearsAgo)) } ?? openApp
+        case .otherDayPhoto(let photo, let captureDay):
+            kind = photo.image.map { .photo($0, label: captureDay.label(locale: locale)) } ?? openApp
         case .years(let years):
-            kind = .years(years)
+            kind = .photoLabel(short: years.formatted(.number.locale(locale)), long: OnThisDayCopy.yearsAgo(years))
+        case .captureDay(let captureDay):
+            kind = .photoLabel(short: captureDay.yearLabel(locale: locale), long: captureDay.label(locale: locale))
         case .message(.locked), .message(.preparing):
             kind = .title
         case .message(let content):
@@ -112,7 +119,7 @@ enum OnThisDayWidgetText {
     static func message(for content: OnThisDayWidgetContent) -> String {
         switch content {
         case .off: L10n.string("widget.off")
-        case .openApp, .photos, .locked, .preparing: L10n.string("widget.onthisday.open_app")
+        case .openApp, .photos, .otherDayPhotos, .locked, .preparing: L10n.string("widget.onthisday.open_app")
         case .noMemories: OnThisDayCopy.noMemories
         }
     }

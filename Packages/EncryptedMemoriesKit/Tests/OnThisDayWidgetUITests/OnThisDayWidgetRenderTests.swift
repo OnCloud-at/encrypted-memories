@@ -1,5 +1,6 @@
 import DesignSystemCore
 import OnThisDayWidgetCore
+import PhotosCore
 import SwiftUI
 import WidgetKit
 import XCTest
@@ -25,13 +26,25 @@ final class OnThisDayWidgetRenderTests: XCTestCase {
         OnThisDayEntry(date: .now, content: content, photoIndex: photoIndex)
     }
 
-    /// Each state that the widget can show, the gallery's sample included.
+    /// December 4, 2023: the capture day of a photo of December 4, 2026, three years earlier.
+    static var captureDay: OnThisDayWidgetCaptureDay {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let stored = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4))!
+        return OnThisDayWidgetCaptureDay(storedDay: stored, yearsAgo: 3, calendar: calendar)!
+    }
+
+    /// Each state that the widget can show, the gallery's sample and another day's photo included.
     static var states: [(name: String, entry: OnThisDayEntry)] {
-        let photo = OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: widgetSampleJPEG(), linkToken: "token")
-        let undecodable = OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: Data([0xFF, 0xD8, 0x00, 0x01]), linkToken: "token")
+        let photo = OnThisDayWidgetPhoto(
+            yearsAgo: 3, jpeg: widgetSampleJPEG(), linkToken: "token", captureDay: captureDay)
+        let undecodable = OnThisDayWidgetPhoto(
+            yearsAgo: 3, jpeg: Data([0xFF, 0xD8, 0x00, 0x01]), linkToken: "token", captureDay: captureDay)
         return [
             ("photo", entry(.photos([photo]), photoIndex: 0)),
+            ("other-day-photo", entry(.otherDayPhotos([photo]), photoIndex: 0)),
             ("photo-undecodable", entry(.photos([undecodable]), photoIndex: 0)),
+            ("other-day-photo-undecodable", entry(.otherDayPhotos([undecodable]), photoIndex: 0)),
             ("gallery-sample", .gallerySample),
             ("preparing", entry(.preparing)),
             ("locked", entry(.locked)),
@@ -78,6 +91,21 @@ final class OnThisDayWidgetRenderTests: XCTestCase {
             result.failures.isEmpty,
             "\(result.failures.count) texts fall below 4.5:1 or overlap the mark:\n"
                 + result.failures.joined(separator: "\n"))
+    }
+
+    /// A photo of another day shows its capture date, never its number of years; today's photo shows its number of
+    /// years.
+    func testAPhotoOfAnotherDayShowsItsCaptureDateAndTodaysPhotoItsYears() throws {
+        let locale = Locale(identifier: "en_US")
+        let photo = OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: widgetSampleJPEG(), captureDay: Self.captureDay)
+        func label(_ content: OnThisDayWidgetContent) -> String? {
+            let scene = OnThisDayWidgetScene(
+                entry: Self.entry(content, photoIndex: 0), family: .systemSmall, locale: locale)
+            guard case .photo(_, let label) = scene.kind else { return nil }
+            return label
+        }
+        XCTAssertEqual(label(.otherDayPhotos([photo])), "Dec 4, 2023")
+        XCTAssertEqual(label(.photos([photo])), OnThisDayCopy.yearsAgo(3))
     }
 
     /// Preparing and locked show the title and the artwork unredacted: the placeholder redaction changes no pixel.

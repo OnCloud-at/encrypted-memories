@@ -1,7 +1,8 @@
 import Foundation
 
-/// The widget timeline: today's photos in turn, one entry per hour, and an own entry at the end of the stored day that
-/// shows no photo, so a new day never shows yesterday's photos.
+/// The widget timeline: today's photos in turn, one entry per hour. At the end of the stored day the same photos stay,
+/// now with their capture date instead of their number of years, until the app writes the next day; a day without a
+/// stored photo ends with the open-app text.
 public enum OnThisDayWidgetTimeline {
     public struct Entry: Equatable, Sendable {
         public let date: Date
@@ -31,12 +32,13 @@ public enum OnThisDayWidgetTimeline {
     /// never a photo file.
     public static func timeline(
         folder: OnThisDayWidgetFolder, surface: OnThisDayWidgetPresentation.Surface, now: Date,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current, calendar: Calendar = .current
     ) -> (entries: [Entry], nextReload: Date?) {
-        let stored = folder.read(now: now, timeZone: timeZone, includePhotos: surface.drawsPhotos)
+        let stored = folder.read(now: now, timeZone: timeZone, calendar: calendar, includePhotos: surface.drawsPhotos)
         return (
             entries(content: stored.content, validUntil: stored.validUntil, now: now),
-            nextReload(content: stored.content, keychainFailed: stored.keychainFailed, now: now)
+            nextReload(
+                content: stored.content, keychainFailed: stored.keychainFailed, validUntil: stored.validUntil, now: now)
         )
     }
 
@@ -44,33 +46,61 @@ public enum OnThisDayWidgetTimeline {
     public static func entries(content: OnThisDayWidgetContent, validUntil: Date?, now: Date) -> [Entry] {
         switch content {
         case .off, .locked, .preparing: return [Entry(date: now, content: content)]
+        case .otherDayPhotos(let photos) where !photos.isEmpty:
+            // One round of the other day's photos, one per hour; then the widget reads the folder again.
+            var entries: [Entry] = []
+            var index = firstIndex(at: now, count: photos.count)
+            for hour in 0..<photos.count {
+                let date = now.addingTimeInterval(Double(hour) * rotation)
+                entries.append(Entry(date: date, content: content, photoIndex: index))
+                index = (index + 1) % photos.count
+            }
+            return entries
+        case .otherDayPhotos: return [Entry(date: now, content: .openApp)]
         case .openApp, .noMemories, .photos: break
         }
         guard let validUntil, now < validUntil else { return [Entry(date: now, content: .openApp)] }
-        var entries: [Entry]
-        if case .photos(let photos) = content, !photos.isEmpty {
-            entries = []
-            var date = now
-            // Each hour starts with another photo, and a reload within the hour keeps the photo.
-            let hour = Int((now.timeIntervalSinceReferenceDate / rotation).rounded(.down))
-            var index = ((hour % photos.count) + photos.count) % photos.count
-            repeat {
-                entries.append(Entry(date: date, content: content, photoIndex: index))
-                date = date.addingTimeInterval(rotation)
-                index = (index + 1) % photos.count
-            } while validUntil.timeIntervalSince(date) >= minimumSpacing
-        } else {
-            entries = [Entry(date: now, content: content)]
+        guard case .photos(let photos) = content, !photos.isEmpty else {
+            return [Entry(date: now, content: content), Entry(date: validUntil, content: .openApp)]
         }
-        entries.append(Entry(date: validUntil, content: .openApp))
+        var entries: [Entry] = []
+        var date = now
+        // Each hour starts with another photo, and a reload within the hour keeps the photo.
+        var index = firstIndex(at: now, count: photos.count)
+        repeat {
+            entries.append(Entry(date: date, content: content, photoIndex: index))
+            date = date.addingTimeInterval(rotation)
+            index = (index + 1) % photos.count
+        } while validUntil.timeIntervalSince(date) >= minimumSpacing
+        // From the end of the day the same photos show their capture date, never a number of years.
+        entries.append(Entry(date: validUntil, content: .otherDayPhotos(photos), photoIndex: index))
         return entries
     }
 
-    /// When the widget asks for its next timeline by itself: after `lockedRetry` while the folder is locked, after
-    /// `keychainFailureRetry` after another Keychain error, otherwise never, because only the app ends every other
-    /// state, and it reloads every timeline when it writes or deletes.
-    public static func nextReload(content: OnThisDayWidgetContent, keychainFailed: Bool = false, now: Date) -> Date? {
+    /// The photo that the hour of `date` starts with, so a reload within the hour keeps its photo.
+    private static func firstIndex(at date: Date, count: Int) -> Int {
+        let hour = Int((date.timeIntervalSinceReferenceDate / rotation).rounded(.down))
+        return ((hour % count) + count) % count
+    }
+
+    /// When the widget asks for its next timeline by itself:
+    /// - after `lockedRetry` while the folder is locked, and after `keychainFailureRetry` after another Keychain error;
+    /// - for today's photos an hour after the end of the day, and for the photos of another day after one round of
+    ///   them, so their photos keep turning until the app writes the next day;
+    /// - otherwise never, because only the app ends every other state, and it reloads every timeline when it writes or
+    ///   deletes.
+    public static func nextReload(
+        content: OnThisDayWidgetContent, keychainFailed: Bool = false, validUntil: Date? = nil, now: Date
+    ) -> Date? {
         if content == .locked { return now.addingTimeInterval(lockedRetry) }
-        return keychainFailed ? now.addingTimeInterval(keychainFailureRetry) : nil
+        if keychainFailed { return now.addingTimeInterval(keychainFailureRetry) }
+        switch content {
+        case .photos(let photos) where !photos.isEmpty:
+            return validUntil.map { $0.addingTimeInterval(rotation) }
+        case .otherDayPhotos(let photos) where !photos.isEmpty:
+            return now.addingTimeInterval(Double(photos.count) * rotation)
+        default:
+            return nil
+        }
     }
 }

@@ -8,7 +8,7 @@ import WidgetKit
 struct OnThisDayWidgetBackdrop: View {
     let scene: OnThisDayWidgetScene
 
-    /// A dark gradient under the number of years, from this opacity at the bottom edge to clear, so that the white
+    /// A dark gradient under the photo's label, from this opacity at the bottom edge to clear, so that the white
     /// text stays legible on a bright photo.
     static let scrimOpacity: Double = 0.45
     static let scrimHeight: CGFloat = 64
@@ -61,8 +61,8 @@ struct OnThisDayWidgetSceneContent: View {
 
     @ViewBuilder private var card: some View {
         switch scene.kind {
-        case .photo(_, let years):
-            Self.cardText(OnThisDayCopy.yearsAgo(years), font: .headline, lineLimit: 2)
+        case .photo(_, let label):
+            Self.cardText(label, font: .headline, lineLimit: 2)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         case .sample(let years):
             GeometryReader { proxy in
@@ -73,8 +73,8 @@ struct OnThisDayWidgetSceneContent: View {
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
             }
-        case .years(let years):
-            Self.textOverMark(OnThisDayCopy.yearsAgo(years), font: .headline)
+        case .photoLabel(_, let long):
+            Self.textOverMark(long, font: .headline)
         case .title:
             Self.textOverMark(OnThisDayCopy.title, font: .headline).unredacted()
         case .message(let text):
@@ -115,13 +115,12 @@ struct OnThisDayWidgetSceneContent: View {
 
     @ViewBuilder private var circular: some View {
         switch scene.kind {
-        case .years(let years), .photo(_, let years), .sample(let years):
-            VStack(spacing: 0) {
-                Self.symbol.font(.title3)
-                Text(years, format: .number).font(.caption)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(OnThisDayCopy.yearsAgo(years))
+        case .photoLabel(let short, let long):
+            Self.symbolOverText(short, accessibilityLabel: long)
+        case .sample(let years):
+            Self.symbolOverText(years.formatted(), accessibilityLabel: OnThisDayCopy.yearsAgo(years))
+        case .photo(_, let label):
+            Self.symbol.font(.title2).accessibilityLabel(label)
         case .title:
             Self.symbol.font(.title2).accessibilityLabel(OnThisDayCopy.title)
         case .message(let text):
@@ -131,7 +130,9 @@ struct OnThisDayWidgetSceneContent: View {
 
     @ViewBuilder private var rectangular: some View {
         switch scene.kind {
-        case .years(let years), .photo(_, let years), .sample(let years):
+        case .photoLabel(_, let long), .photo(_, let long):
+            Self.label(long)
+        case .sample(let years):
             Self.label(OnThisDayCopy.yearsAgo(years))
         case .title:
             Self.label(OnThisDayCopy.title).unredacted()
@@ -140,13 +141,32 @@ struct OnThisDayWidgetSceneContent: View {
         }
     }
 
+    /// The round widget is small: its text grows with Dynamic Type only up to `accessoryTextSizeLimit`, and a long year,
+    /// such as an era name, shrinks to one line. VoiceOver reads the full label.
+    private static func symbolOverText(_ text: String, accessibilityLabel: String) -> some View {
+        VStack(spacing: 0) {
+            symbol.font(.title3)
+            Text(text).font(.caption).lineLimit(1).minimumScaleFactor(0.5)
+                .anchorPreference(key: OnThisDayWidgetPartFrames.self, value: .bounds) { [.text: $0] }
+        }
+        .dynamicTypeSize(...accessoryTextSizeLimit)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    /// The largest text size of the Lock Screen widgets: above it, the year no longer fits the circle and a date no
+    /// longer fits one line of the rectangle.
+    static let accessoryTextSizeLimit = DynamicTypeSize.xxxLarge
+
     private static func label(_ text: String) -> some View {
         Label {
             Text(text).lineLimit(3)
+                .anchorPreference(key: OnThisDayWidgetPartFrames.self, value: .bounds) { [.text: $0] }
         } icon: {
             symbol
         }
         .font(.caption)
+        .dynamicTypeSize(...accessoryTextSizeLimit)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text)
@@ -161,11 +181,11 @@ struct OnThisDayWidgetSceneContent: View {
 }
 
 extension OnThisDayWidgetScene.Kind {
-    /// The number of years at the bottom of a card, over the scrim.
+    /// The photo's label at the bottom of a card, over the scrim.
     var showsYearsOnCard: Bool {
         switch self {
         case .photo, .sample: true
-        case .title, .message, .years: false
+        case .title, .message, .photoLabel: false
         }
     }
 }

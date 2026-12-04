@@ -18,8 +18,21 @@ final class OnThisDayWidgetAccessoryRenderTests: XCTestCase {
         OnThisDayEntry(date: .now, content: content, photoIndex: photoIndex)
     }
 
+    /// December 4, 2023: the capture day of a photo of December 4, 2026, three years earlier.
+    static let captureDay: OnThisDayWidgetCaptureDay = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let stored = calendar.date(from: DateComponents(year: 2026, month: 12, day: 4))!
+        return OnThisDayWidgetCaptureDay(storedDay: stored, yearsAgo: 3, calendar: calendar)!
+    }()
+
     static let states: [(name: String, entry: OnThisDayEntry)] = [
         ("years", entry(.photos([OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: nil)]), photoIndex: 0)),
+        (
+            "capture-date",
+            entry(
+                .otherDayPhotos([OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: nil, captureDay: captureDay)]), photoIndex: 0)
+        ),
         ("gallery-sample", .gallerySample),
         ("preparing", entry(.preparing)),
         ("locked", entry(.locked)),
@@ -70,6 +83,102 @@ final class OnThisDayWidgetAccessoryRenderTests: XCTestCase {
             }
         }
         XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
+    }
+
+    /// A photo of another day shows its capture year in the circular family and its capture date in the
+    /// rectangular one, never a number of years.
+    func testAPhotoOfAnotherDayShowsItsCaptureDateOnTheLockScreen() {
+        let locale = Locale(identifier: "en_US")
+        let entry = Self.states.first { $0.name == "capture-date" }!.entry
+        for family in [WidgetFamily.accessoryCircular, .accessoryRectangular] {
+            let scene = OnThisDayWidgetScene(entry: entry, family: family, locale: locale)
+            guard case .photoLabel(let short, let long) = scene.kind else {
+                XCTFail("\(family): \(scene.kind)")
+                continue
+            }
+            XCTAssertEqual(short, "2023")
+            XCTAssertEqual(long, "Dec 4, 2023")
+        }
+    }
+
+    /// The capture date of another day's photo, in the round and the rectangular family, in English and in Japanese
+    /// with the Japanese calendar, at the default and the largest accessibility text size: the symbol draws, the text
+    /// lies inside the widget, the rectangular family shows the whole date on one line, and the round family shows the
+    /// year with its era, never a bare number.
+    func testTheCaptureDateFitsTheLockScreenAtEveryTextSize() throws {
+        var japanese = Calendar(identifier: .japanese)
+        japanese.timeZone = .gmt
+        let storedInJapan = japanese.date(byAdding: .year, value: 3, to: Self.captureDay.start)!
+        let japaneseDay = OnThisDayWidgetCaptureDay(storedDay: storedInJapan, yearsAgo: 3, calendar: japanese)!
+        let cases: [(name: String, captureDay: OnThisDayWidgetCaptureDay, locale: Locale)] = [
+            ("en", Self.captureDay, Locale(identifier: "en_US")),
+            ("ja", japaneseDay, Locale(identifier: "ja_JP")),
+        ]
+        for item in cases {
+            let entry = Self.entry(
+                .otherDayPhotos([OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: nil, captureDay: item.captureDay)]),
+                photoIndex: 0)
+            for family in Self.families {
+                let scene = OnThisDayWidgetScene(entry: entry, family: family.family, locale: item.locale)
+                guard case .photoLabel(let short, _) = scene.kind else {
+                    XCTFail("\(item.name)-\(family.name): \(scene.kind)")
+                    continue
+                }
+                XCTAssertNotEqual(short, "5", "\(item.name): a bare year reads as a number of years")
+                if item.name == "ja" { XCTAssertTrue(short.contains("令和"), "\(item.name): \(short)") }
+                for (sizeName, size) in [("default-text", DynamicTypeSize.large), ("largest-text", .accessibility5)] {
+                    let name = "capture-date-\(item.name)-\(family.name)-\(sizeName)"
+                    let recorder = AnchorFrameRecorder<OnThisDayWidgetPart>()
+                    // Dark, as the Lock Screen draws it, so the exported image shows the light content.
+                    let content = OnThisDayWidgetSceneContent(scene: scene)
+                        .frame(width: family.size.width, height: family.size.height)
+                        .dynamicTypeSize(size)
+                        .environment(\.colorScheme, .dark)
+                    let stats = try WidgetPixelStats.render(
+                        recorder.recording(content, key: OnThisDayWidgetPartFrames.self), size: family.size)
+                    try stats.export(named: name, to: WidgetPixelStats.exportDirectory)
+                    let bounds = CGRect(origin: .zero, size: family.size)
+                    let text = try XCTUnwrap(recorder.frames[.text], name)
+                    let symbol = try XCTUnwrap(recorder.frames[.symbol], name)
+                    XCTAssertTrue(bounds.insetBy(dx: -0.5, dy: -0.5).contains(text), "\(name): text \(text)")
+                    XCTAssertGreaterThan(symbol.width, 4, name)
+                    guard family.family == .accessoryRectangular else { continue }
+                    // The date is not cut: it is laid out at the full width of one line, which the same content
+                    // without a size limit measures. A cut date ("Dec…") is narrower.
+                    let ideal = AnchorFrameRecorder<OnThisDayWidgetPart>()
+                    _ = try WidgetPixelStats.render(
+                        ideal.recording(
+                            OnThisDayWidgetSceneContent(scene: scene).fixedSize().dynamicTypeSize(size),
+                            key: OnThisDayWidgetPartFrames.self),
+                        size: CGSize(width: 800, height: 400))
+                    let full = try XCTUnwrap(ideal.frames[.text], name)
+                    XCTAssertGreaterThanOrEqual(text.width, full.width - 0.5, "\(name): \(text) of \(full)")
+                }
+            }
+        }
+    }
+
+    /// The photo of another day with its date on the Home Screen at the largest accessibility text size: the date
+    /// lies inside the widget.
+    func testTheDateOfAnotherDaysPhotoFitsTheHomeScreenAtTheLargestTextSize() throws {
+        let photo = OnThisDayWidgetPhoto(
+            yearsAgo: 3, jpeg: widgetSampleJPEG(), linkToken: "token", captureDay: Self.captureDay)
+        let entry = Self.entry(.otherDayPhotos([photo]), photoIndex: 0)
+        for (name, family, size) in [
+            ("small", WidgetFamily.systemSmall, CGSize(width: 170, height: 170)),
+            ("medium", .systemMedium, CGSize(width: 364, height: 170)),
+        ] {
+            let root = OnThisDayWidgetRoot(entry: entry, family: family, locale: Locale(identifier: "en_US"))
+            let recorder = AnchorFrameRecorder<OnThisDayWidgetPart>()
+            let stats = try WidgetPixelStats.render(
+                recorder.recording(
+                    root.composedForTesting.dynamicTypeSize(.accessibility5), key: OnThisDayWidgetPartFrames.self),
+                size: size)
+            try stats.export(named: "other-day-photo-\(name)-largest-text", to: WidgetPixelStats.exportDirectory)
+            let text = try XCTUnwrap(recorder.frames[.text], name)
+            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(text), "\(name): text \(text)")
+            XCTAssertTrue(stats.isDesignedImage, "\(name): \(stats)")
+        }
     }
 
     /// Preparing and locked show the symbol and the title, and the symbol alone in the circular family: the

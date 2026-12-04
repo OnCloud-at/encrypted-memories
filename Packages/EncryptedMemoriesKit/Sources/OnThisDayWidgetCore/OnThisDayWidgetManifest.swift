@@ -76,12 +76,16 @@ public enum OnThisDayWidgetContent: Equatable, Sendable {
     /// not open; also a Keychain read error other than `errSecInteractionNotAllowed`, which asks again after an hour.
     /// The widget shows the system placeholder until the app writes or deletes the folder and reloads it.
     case preparing
-    /// The stored day is not today, or none of today's photos is stored yet: "Open the app to see today's memories."
+    /// No photo of the stored day is stored or opens: "Open the app to see today's memories."
     case openApp
     /// A confirmed day without memories.
     case noMemories
     /// Today's photos, newest year first.
     case photos([OnThisDayWidgetPhoto])
+    /// The photos of the last stored day when that day is not today, newest year first: usually an earlier day; also
+    /// the day of another time zone, or a later day after the clock went back. They stay until the app writes the
+    /// folder again, and show their capture date, never a number of years.
+    case otherDayPhotos([OnThisDayWidgetPhoto])
 }
 
 /// One stored photo: its number of years, the token of its link and, where the family draws a photo, the opened JPEG
@@ -92,11 +96,69 @@ public struct OnThisDayWidgetPhoto: Equatable, Sendable {
     public let jpeg: Data?
     /// The token that a tap on the photo opens; nil where the widget links to the On This Day area only.
     public let linkToken: String?
+    /// The day the photo was taken, from the stored day and the number of years; nil where it is not known. A photo of
+    /// another day than today shows it instead of its number of years.
+    public let captureDay: OnThisDayWidgetCaptureDay?
 
-    public init(yearsAgo: Int, jpeg: Data?, linkToken: String? = nil) {
+    public init(
+        yearsAgo: Int, jpeg: Data?, linkToken: String? = nil, captureDay: OnThisDayWidgetCaptureDay? = nil
+    ) {
         self.yearsAgo = yearsAgo
         self.jpeg = jpeg
         self.linkToken = linkToken
+        self.captureDay = captureDay
+    }
+}
+
+/// The capture day of a stored photo: the stored day, `yearsAgo` calendar years earlier, in the calendar and time zone
+/// of the stored day.
+public struct OnThisDayWidgetCaptureDay: Equatable, Sendable {
+    /// The start of the capture day.
+    public let start: Date
+    /// The calendar of the stored day, with its time zone.
+    public let calendar: Calendar
+    /// False when the photo can also be from a later day of that month: the stored day is the last day of its month
+    /// and the capture year's month is longer, for example February 29 shown on February 28 of a common year. The
+    /// label then shows the month and the year only.
+    public let knowsDay: Bool
+
+    /// Nil when `yearsAgo` is below 1 or the calendar cannot go back that far. The calendar is the widget's current
+    /// one; the stored day does not record the calendar it was written in.
+    public init?(storedDay: Date, yearsAgo: Int, calendar: Calendar) {
+        let storedStart = calendar.startOfDay(for: storedDay)
+        guard yearsAgo >= 1, let shifted = calendar.date(byAdding: .year, value: -yearsAgo, to: storedStart) else {
+            return nil
+        }
+        let start = calendar.startOfDay(for: shifted)
+        // At the lower limit of its dates a calendar does not go back a year: it keeps the day, or jumps to a later
+        // date. Either way there is no capture day, so no photo.
+        guard start < storedStart else { return nil }
+        let storedEndsItsMonth =
+            calendar.dateInterval(of: .day, for: storedStart)?.end
+            == calendar.dateInterval(of: .month, for: storedStart)?.end
+        let captureEndsItsMonth =
+            calendar.dateInterval(of: .day, for: start)?.end == calendar.dateInterval(of: .month, for: start)?.end
+        self.start = start
+        self.calendar = calendar
+        knowsDay = !storedEndsItsMonth || captureEndsItsMonth
+    }
+
+    /// The capture date for `locale`, for example "Dec 4, 2023"; the month and the year only, for example "February
+    /// 2024", when the day is not certain.
+    public func label(locale: Locale) -> String {
+        knowsDay
+            ? start.formatted(style(locale).day().month(.abbreviated).year())
+            : start.formatted(style(locale).month(.wide).year())
+    }
+
+    /// The capture year for `locale`, as its calendar writes it: "2023", or "令和5年" in the Japanese calendar, never a
+    /// bare number that could read as a number of years.
+    public func yearLabel(locale: Locale) -> String {
+        start.formatted(style(locale).year())
+    }
+
+    private func style(_ locale: Locale) -> Date.FormatStyle {
+        Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
     }
 }
 

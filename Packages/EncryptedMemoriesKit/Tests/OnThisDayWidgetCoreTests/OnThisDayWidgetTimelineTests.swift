@@ -16,17 +16,21 @@ import WidgetKit
         OnThisDayWidgetPhoto(yearsAgo: 1, jpeg: Data([1])), OnThisDayWidgetPhoto(yearsAgo: 4, jpeg: Data([4])),
     ])
 
-    /// the photos rotate hourly, and midnight has its own entry without a photo.
-    @Test func photosRotateHourlyAndMidnightShowsNoPhoto() throws {
+    /// The photos rotate hourly; at midnight the same photos continue as the photos of an earlier day, which show
+    /// their capture date, and the widget asks again an hour later.
+    @Test func photosRotateHourlyAndMidnightKeepsThemAsAnEarlierDay() throws {
         let now = midnight.addingTimeInterval(-3 * 3_600 - 600)
         let entries = OnThisDayWidgetTimeline.entries(content: photos, validUntil: midnight, now: now)
         #expect(entries.map(\.date) == [0, 1, 2, 3].map { now.addingTimeInterval(Double($0) * 3_600) } + [midnight])
-        let indices = entries.dropLast().compactMap(\.photoIndex)
-        #expect(indices.count == 4)
+        let indices = entries.compactMap(\.photoIndex)
+        #expect(indices.count == 5)
         for (earlier, later) in zip(indices, indices.dropFirst()) { #expect(later == (earlier + 1) % 2) }
         let last = try #require(entries.last)
-        #expect(last.content == .openApp)
-        #expect(last.photoIndex == nil)
+        guard case .photos(let today) = photos else { return }
+        #expect(last.content == .otherDayPhotos(today))
+        #expect(
+            OnThisDayWidgetTimeline.nextReload(content: photos, validUntil: midnight, now: now)
+                == midnight.addingTimeInterval(3_600))
     }
 
     @Test func entriesStayAtLeastFiveMinutesApartBeforeMidnight() {
@@ -160,16 +164,24 @@ import WidgetKit
         }
         let now = midnight.addingTimeInterval(-3_600)
 
-        let lock = OnThisDayWidgetTimeline.timeline(folder: folder, surface: .lockScreen, now: now, timeZone: .gmt)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .gmt
+        let captureDay = OnThisDayWidgetCaptureDay(storedDay: day.start, yearsAgo: 4, calendar: calendar)
+        let lock = OnThisDayWidgetTimeline.timeline(
+            folder: folder, surface: .lockScreen, now: now, timeZone: .gmt, calendar: calendar)
         #expect(reads.count == 1, "the manifest only")
-        #expect(lock.entries.first?.content == .photos([OnThisDayWidgetPhoto(yearsAgo: 4, jpeg: nil)]))
-        #expect(lock.nextReload == nil)
+        #expect(
+            lock.entries.first?.content
+                == .photos([OnThisDayWidgetPhoto(yearsAgo: 4, jpeg: nil, captureDay: captureDay)]))
+        #expect(lock.nextReload == midnight.addingTimeInterval(3_600))
 
-        let home = OnThisDayWidgetTimeline.timeline(folder: folder, surface: .homeScreen, now: now, timeZone: .gmt)
+        let home = OnThisDayWidgetTimeline.timeline(
+            folder: folder, surface: .homeScreen, now: now, timeZone: .gmt, calendar: calendar)
         #expect(reads.count == 1 + 2)
         let token = OnThisDayWidgetLink.token(for: uid, keys: try #require(try folder.storedKeys()))
         #expect(
-            home.entries.first?.content == .photos([OnThisDayWidgetPhoto(yearsAgo: 4, jpeg: jpeg, linkToken: token)]))
+            home.entries.first?.content
+                == .photos([OnThisDayWidgetPhoto(yearsAgo: 4, jpeg: jpeg, linkToken: token, captureDay: captureDay)]))
     }
 
     /// The stored JPEG is new, at most 600 px on its longest side, and carries no EXIF or GPS data.

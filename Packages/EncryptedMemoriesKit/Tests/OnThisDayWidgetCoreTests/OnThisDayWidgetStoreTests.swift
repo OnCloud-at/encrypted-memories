@@ -10,7 +10,8 @@ import Testing
 @testable import PhotosCore
 
 @Suite struct OnThisDayWidgetStoreTests {
-    private let day = DateInterval(start: Date(timeIntervalSince1970: 1_795_824_000), duration: 86_400)
+    static let writtenDay = DateInterval(start: Date(timeIntervalSince1970: 1_795_824_000), duration: 86_400)
+    private let day = writtenDay
     private let timeZone = TimeZone(identifier: "Europe/Vienna")!
 
     private func photo(_ years: Int, bytes: Int = 2_000) -> OnThisDayWidgetStore.Photo {
@@ -19,19 +20,26 @@ import Testing
             jpeg: Data(repeating: UInt8(years), count: bytes))
     }
 
-    @Test func aWrittenDayReadsBackOnlyWithinTheDayAndItsTimeZone() throws {
+    /// A written day reads as today only within the day and its time zone. Outside it the same photos read as the photos
+    /// of an earlier day, with no day limit, until the app writes again.
+    @Test func aWrittenDayReadsAsTodayOnlyWithinTheDayAndItsTimeZone() throws {
         let fixture = try Fixture()
         #expect(fixture.write(day, photos: [photo(1), photo(3)]))
 
         let inside = fixture.store.folder.read(now: day.start.addingTimeInterval(3_600), timeZone: timeZone)
         #expect(inside.content == fixture.expected([photo(1), photo(3)]))
         #expect(inside.validUntil == day.end)
-        #expect(fixture.store.folder.read(now: day.end, timeZone: timeZone).content == .openApp)
+        let earlier = fixture.expected([photo(1), photo(3)], earlierDay: true)
+        for later in [day.end, day.end.addingTimeInterval(3 * 86_400), day.end.addingTimeInterval(400 * 86_400)] {
+            let read = fixture.store.folder.read(now: later, timeZone: timeZone)
+            #expect(read.content == earlier)
+            #expect(read.validUntil == nil)
+        }
         let before = day.start.addingTimeInterval(-1)
-        #expect(fixture.store.folder.read(now: before, timeZone: timeZone).content == .openApp)
+        #expect(fixture.store.folder.read(now: before, timeZone: timeZone).content == earlier)
         let elsewhere = TimeZone(identifier: "America/New_York")!
         let inTheDay = day.start.addingTimeInterval(3_600)
-        #expect(fixture.store.folder.read(now: inTheDay, timeZone: elsewhere).content == .openApp)
+        #expect(fixture.store.folder.read(now: inTheDay, timeZone: elsewhere).content == earlier)
     }
 
     @Test func aConfirmedEmptyDayAndADayWithoutStoredThumbnailsReadApart() throws {
@@ -271,7 +279,12 @@ import Testing
             return try Data(contentsOf: url)
         }
         let years = counting.read(now: day.start, timeZone: timeZone, includePhotos: false).content
-        #expect(years == .photos([1, 2, 3].map { OnThisDayWidgetPhoto(yearsAgo: $0, jpeg: nil) }))
+        #expect(
+            years
+                == .photos(
+                    [1, 2, 3].map {
+                        OnThisDayWidgetPhoto(yearsAgo: $0, jpeg: nil, captureDay: fixture.captureDay(day, yearsAgo: $0))
+                    }))
         #expect(reads.values == [OnThisDayWidgetFolder.manifestName])
         _ = counting.read(now: day.start, timeZone: timeZone, includePhotos: true)
         #expect(reads.values.count == 1 + 1 + 3)
@@ -364,15 +377,23 @@ import Testing
                 generation: store.newWriteGeneration())
         }
 
-        /// What the widget reads back for `photos`: their years, their JPEG and their link token under the stored key.
-        func expected(_ photos: [OnThisDayWidgetStore.Photo]) -> OnThisDayWidgetContent {
+        /// What the widget reads back for `photos` of the written day: their years, their JPEG, their link token under
+        /// the stored key and their capture day; as today's photos, or as the photos of an earlier day.
+        func expected(_ photos: [OnThisDayWidgetStore.Photo], earlierDay: Bool = false) -> OnThisDayWidgetContent {
             guard let keys = try? store.folder.storedKeys() else { return .off }
-            return .photos(
-                photos.map {
-                    OnThisDayWidgetPhoto(
-                        yearsAgo: $0.yearsAgo, jpeg: $0.jpeg,
-                        linkToken: OnThisDayWidgetLink.token(for: $0.uid, keys: keys))
-                })
+            let read = photos.map {
+                OnThisDayWidgetPhoto(
+                    yearsAgo: $0.yearsAgo, jpeg: $0.jpeg, linkToken: OnThisDayWidgetLink.token(for: $0.uid, keys: keys),
+                    captureDay: captureDay(OnThisDayWidgetStoreTests.writtenDay, yearsAgo: $0.yearsAgo))
+            }
+            return earlierDay ? .otherDayPhotos(read) : .photos(read)
+        }
+
+        /// The capture day that the reader gives a photo of `day`, written in Vienna.
+        func captureDay(_ day: DateInterval, yearsAgo: Int) -> OnThisDayWidgetCaptureDay? {
+            var calendar = Calendar.current
+            calendar.timeZone = TimeZone(identifier: "Europe/Vienna")!
+            return OnThisDayWidgetCaptureDay(storedDay: day.start, yearsAgo: yearsAgo, calendar: calendar)
         }
 
         func folderBytes() throws -> Int {
