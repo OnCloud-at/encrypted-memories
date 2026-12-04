@@ -17,7 +17,7 @@ The **Privacy** page (iPhone and iPad) or tab (Mac) has these switches:
 | **Map and Places** | On | When off, maps and place names stop contacting Apple. The Map tab (iPhone and iPad) and the Map item in the sidebar (Mac) disappear. Coordinates remain encrypted on this device. |
 | **Remove location when sharing** | On | When on, shared and exported copies have no standard GPS metadata. Originals remain unchanged. |
 | **Blur App Preview** | On | iPhone and iPad only. Hides app content in the App Switcher. |
-| **Widgets** | Off | iPhone, iPad and Mac. When on, widgets show photos from your library, also while the app is locked. For this, small copies of these photos are stored on this device outside the end-to-end encryption of your library. They are deleted when you turn this off. The Lock Screen widgets of iPhone and iPad never show a photo. |
+| **Widgets** | Off | iPhone, iPad and Mac. When on, widgets show photos from your library, also while the app is locked. For this, small copies of these photos are stored on this device outside the end-to-end encryption of your library. They are deleted when you turn this off. On iPhone, the Home Screen widget also shows its photo while the iPhone is locked, unless access when locked is off in the iOS settings. The Lock Screen widget never shows a photo. iOS can show iPhone widgets on a Mac with the same Apple Account. |
 
 The page also links to the Privacy Policy.
 

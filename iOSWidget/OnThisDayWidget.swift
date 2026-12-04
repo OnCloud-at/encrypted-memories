@@ -28,6 +28,11 @@ struct OnThisDayWidget: Widget {
         // The photo is the content; the system must not replace it with a plain background. This makes the widget
         // ineligible where a removable background is required, so the Lock Screen families have their own widget.
         .containerBackgroundRemovable(false)
+        #if os(iOS)
+            // iOS can show this widget on a Mac of the same Apple Account. This only lowers the offer in that gallery;
+            // it blocks nothing. The API does not exist on macOS, so the macOS widget compiles without it.
+            .disfavoredLocations([.iPhoneWidgetsOnMac], for: [.systemSmall, .systemMedium, .systemLarge])
+        #endif
     }
 }
 
