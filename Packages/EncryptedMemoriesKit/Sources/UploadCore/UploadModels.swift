@@ -687,6 +687,10 @@ public enum UploadError: LocalizedError, Equatable {
         case deletionCheckPending
         case remoteDraftExists
         case remoteInconsistent
+        /// The duplicate answer left out the state of a copy with this name and these bytes, and a completed state
+        /// read of its link proves neither a backup nor a deletion: the copy at Proton is not final yet, for example
+        /// another device's unfinished upload (#1609). A library backup waits for it; it shows a neutral wait text.
+        case remoteCopyNotFinal
         /// The cases of the dedupe stage (#1159). They keep the fixed text of the backend error that each one
         /// replaces, so the stored detail of a row and the text that a person sees do not change.
         case relatedPhotosUnavailable
@@ -731,8 +735,9 @@ public enum UploadError: LocalizedError, Equatable {
                 .queueNotUpdated, .deletionJournalUnavailable, .uploadDecisionWithoutTransport,
                 .manualSettlementUnavailable, .identityResolverUnavailable, .receiptBacksTheUpload,
                 .byteUploadBlocked, .manualReceiptNotPersisted, .managerReleased, .deletionCheckPending,
-                .remoteDraftExists, .remoteInconsistent, .relatedPhotosUnavailable, .duplicateIndexUnavailable,
-                .duplicateIndexCheckpointNotSaved, .duplicateIndexNotSaved, .duplicateIndexChangesNotSaved,
+                .remoteDraftExists, .remoteInconsistent, .remoteCopyNotFinal, .relatedPhotosUnavailable,
+                .duplicateIndexUnavailable, .duplicateIndexCheckpointNotSaved, .duplicateIndexNotSaved,
+                .duplicateIndexChangesNotSaved,
                 .identityManifestNotRead, .duplicateMergeJournalNotUpdated, .mergedDuplicateServerCopyMissing,
                 .mergedDuplicateLibraryCopyMissing, .invalidPrecomputedDigest, .restoredCompoundCheckingUnavailable,
                 .noUploadDecisionReceivedRemoteCommit, .uploadDecisionWithoutReceipt, .copyRoleUnavailable,
@@ -776,6 +781,7 @@ public enum UploadError: LocalizedError, Equatable {
             case .deletionCheckPending: L10n.string("backup.issue_deletion_check")
             case .remoteDraftExists: L10n.string("upload.error_remote_draft")
             case .remoteInconsistent: L10n.string("upload.error_remote_inconsistent")
+            case .remoteCopyNotFinal: L10n.string("upload.error_remote_copy_not_final")
             case .relatedPhotosUnavailable: "Related photos of the main photo are unavailable"
             case .duplicateIndexUnavailable: "Remote duplicate index is unavailable"
             case .duplicateIndexCheckpointNotSaved: "Remote duplicate index checkpoint could not be saved"
@@ -818,7 +824,7 @@ public enum UploadError: LocalizedError, Equatable {
                 .queueNotUpdated, .manualSettlementUnavailable, .byteUploadBlocked, .manualReceiptNotPersisted:
                 .localState
             case .receiptBacksTheUpload, .deletionCheckPending, .remoteDraftExists, .remoteInconsistent,
-                .managerReleased, .identityResolverUnavailable, .deletionJournalUnavailable,
+                .remoteCopyNotFinal, .managerReleased, .identityResolverUnavailable, .deletionJournalUnavailable,
                 .uploadDecisionWithoutTransport, .linkVisibilityIncomplete, .photoTagResultOmitted,
                 .networkReservationMissing, .syntheticPhotoUnknown, .photoResolverUnexpectedSource,
                 .backupResolverUnsupportedSource:

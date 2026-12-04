@@ -458,7 +458,9 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             nameDecision = try await verifiedNameDecision(
                 nameCandidates.items,
                 primary: .init(source: descriptor.source, nameHash: nameHash, contentHash: contentHash),
-                isRoot: isRoot, reads: &relatedReads)
+                isRoot: isRoot, mainRemoteLinkID: descriptor.mainRemoteLinkID,
+                omittedStates: Set(remoteItems.filter { $0.linkState == nil }.compactMap(\.linkID)),
+                reads: &relatedReads)
         } catch {
             releasePendingUploadClaims(ownedBy: descriptor)
             throw error
@@ -1204,11 +1206,21 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// only when a current state proves its copy, see `readPrimedState`. Otherwise a copy in the trash stays a
     /// deletion by the person, a copy in another inactive state becomes unknown, a copy that the answer leaves out or
     /// that is no main photo leaves the rows, and the rows decide again.
+    ///
+    /// The duplicate answer can leave out the state of a copy (`omittedStates`), for example while another device's
+    /// upload of the same file is not final yet (#1609). Every such row with this name and these bytes is read once,
+    /// see `omittedStateAnswers`. A proven state takes the row's place; a final copy elsewhere leaves the rows, as the
+    /// same answer with an explicit LinkState does; the rows then decide again. An unproven row stays in the rows, so
+    /// the photo never uploads past it. When every read completed and no row decides the photo, the check throws
+    /// `remoteCopyNotFinal`, and the backup waits for the copy. A read that failed for another reason counts in the
+    /// diagnostics and keeps the decision unknown.
     private func verifiedNameDecision(
         _ items: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, isRoot: Bool,
-        reads: inout RelatedProofReads
+        mainRemoteLinkID: String?, omittedStates: Set<String>, reads: inout RelatedProofReads
     ) async throws -> UploadDuplicateDecision {
         var items = items
+        var readOmittedStates = false
+        var omittedStateReadFailed = false
         while true {
             let decision = UploadDuplicateDecisionPolicy.decide(
                 primary: primary, remoteItems: items, currentClientUID: currentClientUID)
@@ -1229,44 +1241,100 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         linkState: state.trashTime == nil ? nil : .trashed, linkID: item.linkID,
                         clientUID: item.clientUID)
                 }
-            case .skip(.inconsistentRemoteState, let linkID?):
-                // The duplicate endpoint left this copy's LinkState out, for example while another device's
-                // upload of the same file is not final yet (#1609). One bounded state read of the link resolves
-                // the row: a proven active copy settles through the activeDuplicate checks above, an explicit
-                // trash stays the person's deletion, and any other non-final state stays unknown, exactly like
-                // the activeDuplicate path above. A failed or unproven read keeps the row waiting; it never
-                // settles and never uploads bytes.
-                guard let row = items.first(where: { $0.linkID == linkID }),
-                    row.nameHash == primary.nameHash, row.contentHash == primary.contentHash
-                else { return decision }
-                let resolved: RemotePhotoDuplicate.LinkState?
-                do {
-                    try await readPrimedState(linkID, reads: &reads)
-                    let state = reads.visibility[linkID]
-                    if let state, state.hasExplicitState, !state.isActive {
-                        // An explicit trash stays the person's deletion. Like the activeDuplicate path above,
-                        // any other non-active state is unknown: the row waits and is never taken over.
-                        resolved = state.trashTime != nil ? .trashed : nil
-                    } else if countsAsBackup(linkID, isRoot: isRoot, reads: reads) {
-                        resolved = .active
-                    } else {
-                        resolved = nil
-                    }
-                } catch {
-                    try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
-                    return decision
+            case .skip(.inconsistentRemoteState, let linkID?) where omittedStates.contains(linkID):
+                guard !readOmittedStates else {
+                    if omittedStateReadFailed { return decision }
+                    throw UploadError.internalFailure(.remoteCopyNotFinal)
                 }
-                guard let resolved else { return decision }
-                items = items.map { item in
-                    guard item.linkID == linkID else { return item }
-                    return RemotePhotoDuplicate(
-                        nameHash: item.nameHash, contentHash: item.contentHash, linkState: resolved,
-                        linkID: item.linkID, clientUID: item.clientUID)
+                readOmittedStates = true
+                let read = try await omittedStateAnswers(
+                    of: items, primary: primary, isRoot: isRoot, mainRemoteLinkID: mainRemoteLinkID,
+                    omittedStates: omittedStates, reads: &reads)
+                omittedStateReadFailed = read.failed
+                items = items.compactMap { item in
+                    guard item.linkState == nil, let link = item.linkID, let answer = read.answers[link] else {
+                        return item
+                    }
+                    switch answer {
+                    case .proven(let state):
+                        return RemotePhotoDuplicate(
+                            nameHash: item.nameHash, contentHash: item.contentHash, linkState: state,
+                            linkID: item.linkID, clientUID: item.clientUID)
+                    case .elsewhere:
+                        return nil
+                    case .notFinal:
+                        return item
+                    }
                 }
             default:
                 return decision
             }
         }
+    }
+
+    /// Reads each row with this name and these bytes whose state the duplicate answer left out, once, and says what
+    /// each completed read proves. A cancellation, a temporary Proton failure and a network failure end the check with
+    /// their own error. Any other failure counts in the diagnostics, and its row keeps no answer.
+    private func omittedStateAnswers(
+        of items: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, isRoot: Bool,
+        mainRemoteLinkID: String?, omittedStates: Set<String>, reads: inout RelatedProofReads
+    ) async throws -> (answers: [String: OmittedStateAnswer], failed: Bool) {
+        var answers: [String: OmittedStateAnswer] = [:]
+        var failed = false
+        for item in items
+        where item.linkState == nil && item.nameHash == primary.nameHash && item.contentHash == primary.contentHash {
+            guard let link = item.linkID, omittedStates.contains(link), answers[link] == nil else { continue }
+            do {
+                try await readPrimedState(link, reads: &reads)
+            } catch {
+                try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
+                if case UploadError.retryableBackend = error { throw error }
+                if BackupSyncRunner.isTransientNetwork(error) { throw error }
+                PhotoDiagnostics.shared.increment("upload.omittedStateReadFailed")
+                failed = true
+                continue
+            }
+            answers[link] = Self.omittedStateAnswer(
+                reads.visibility[link], isRoot: isRoot, mainRemoteLinkID: mainRemoteLinkID)
+        }
+        return (answers, failed)
+    }
+
+    /// What one completed read says about a copy whose state the duplicate answer left out.
+    private enum OmittedStateAnswer: Equatable {
+        /// The read proves the copy's backup or its deletion by the person.
+        case proven(RemotePhotoDuplicate.LinkState)
+        /// The copy may still become final: the read leaves the link out, or its answer states no State, no role, a
+        /// state that is neither active nor in the trash, or a trash under another main photo.
+        case notFinal
+        /// The copy is active and final but belongs elsewhere: a related file of another photo for a root, a copy
+        /// under another main photo or a standalone photo for a paired video or a series photo. The same answer with
+        /// an explicit LinkState leaves the rows (`rootEligible`, `candidates`, `burstMemberCandidates`), so this row
+        /// leaves them too, and the resource uploads as itself.
+        case elsewhere
+    }
+
+    /// Only an answer that states the link's State proves anything. A root counts an active main photo with its photo
+    /// state (#876), and an explicit trash stays the person's deletion. Every other resource (a paired video, a burst
+    /// member) counts only a copy whose stated role names its own main photo. An active copy elsewhere is no copy of
+    /// this resource. A trashed copy elsewhere keeps the row waiting, a narrower rule than for an explicit LinkState:
+    /// the wait ends when the trash is emptied and the row leaves the answer, when a restore makes the copy active
+    /// elsewhere, or after a week. A link that a complete read leaves out proves nothing either: it can be invisible
+    /// for a short time, so it waits too.
+    private static func omittedStateAnswer(
+        _ state: RemoteLinkVisibility?, isRoot: Bool, mainRemoteLinkID: String?
+    ) -> OmittedStateAnswer {
+        guard let state else { return .notFinal }
+        guard state.hasExplicitState else { return .notFinal }
+        if isRoot {
+            guard state.isActive else { return state.trashTime == nil ? .notFinal : .proven(.trashed) }
+            if provesActiveMain(state) { return .proven(.active) }
+            return state.hasExplicitPhotoState ? .elsewhere : .notFinal
+        }
+        guard let mainRemoteLinkID, state.hasExplicitPhotoState else { return .notFinal }
+        guard state.mainPhotoLinkID == mainRemoteLinkID else { return state.isActive ? .elsewhere : .notFinal }
+        guard state.isActive else { return state.trashTime == nil ? .notFinal : .proven(.trashed) }
+        return .proven(.active)
     }
 
     /// What one resolve learned about the copies that could prove a secondary or a matching copy.
@@ -1642,19 +1710,20 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         }
     }
 
-    /// Reads the role of every active row under the names of the upcoming roots, in batches of at most
-    /// `batchSize` links: Proton's `links/fetch_metadata` takes 150 links per request, like the duplicates
-    /// endpoint. The content hash of a new item is unknown before hashing, so every active row of the name
-    /// counts. An ordinary failed batch counts as asked: its rows stay as listed, and a name row of it is read
-    /// again before it counts as a backup. Cancellation instead stays deferred in this view and propagates at
-    /// resolve.
+    /// Reads the role of every active row under the names of the upcoming roots, and the state of every row whose
+    /// state the duplicate answer left out (#1609), in batches of at most `batchSize` links: Proton's
+    /// `links/fetch_metadata` takes 150 links per request, like the duplicates endpoint. The content hash of a new
+    /// item is unknown before hashing, so every such row of the name counts. An ordinary failed batch counts as
+    /// asked: its rows stay as listed, and a name row of it is read again before it counts as a backup. Cancellation
+    /// instead stays deferred in this view and propagates at resolve.
     private func primeRootVisibility(
         ofNameHashes nameHashes: [String], sources: Set<UploadSourceIdentity>
     ) async {
         let generation = cacheGeneration
         var links: [String] = []
         var seen = rootVisibilityAsked
-        for row in nameHashes.flatMap({ duplicateCache[$0] ?? [] }) where row.linkState == .active {
+        for row in nameHashes.flatMap({ duplicateCache[$0] ?? [] })
+        where row.linkState == .active || row.linkState == nil {
             if let linkID = row.linkID, seen.insert(linkID).inserted { links.append(linkID) }
         }
         for linkID in links where rootVisibilityPositions[linkID] == nil {

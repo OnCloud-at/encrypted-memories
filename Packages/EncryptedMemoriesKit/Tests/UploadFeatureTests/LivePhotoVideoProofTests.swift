@@ -416,16 +416,160 @@ final class LivePhotoVideoProofPipelineTests: XCTestCase {
 
     func testAMissingStateStaysUnknownWhenItsRoleCannotBeRead() async throws {
         // Missing State does not prove deletion, even when its role cannot be read. One bounded state
-        // read resolves it; the unproven answer keeps the row unknown (#1609).
+        // read checks it; the unproven answer keeps the video waiting, never uploading (#1609, #1627).
         checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [
             RemotePhotoDuplicate(
                 nameHash: "nh(IMG_1.MOV)", contentHash: videoContentHash, linkState: nil, linkID: "deleted-video")
         ]
 
+        // The complete read leaves the link out. That proves nothing, so the video waits (#1627).
+        await assertTheVideoWaits()
+        XCTAssertEqual(checker.linkVisibilityCallCount, 1, "the unknown state is checked by one bounded read")
+    }
+
+    // MARK: - A copy whose state the duplicate answer left out (#1627)
+
+    private func statelessRow(_ linkID: String) -> RemotePhotoDuplicate {
+        RemotePhotoDuplicate(
+            nameHash: "nh(IMG_1.MOV)", contentHash: videoContentHash, linkState: nil, linkID: linkID)
+    }
+
+    /// Expects the check to end with `failure` and to record nothing: by default the wait for a copy that is not final.
+    private func assertTheVideoWaits(
+        _ descriptor: UploadResourceDescriptor? = nil, failure: UploadError.InternalFailure = .remoteCopyNotFinal,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        do {
+            let result = try await pipeline.resolve(descriptor ?? video())
+            XCTFail("expected \(failure), got \(result.decision)", file: file, line: line)
+        } catch UploadError.internalFailure(let thrown) {
+            XCTAssertEqual(thrown, failure, file: file, line: line)
+        } catch {
+            XCTFail("expected \(failure), got \(error)", file: file, line: line)
+        }
+        XCTAssertNil(store.record(for: (descriptor ?? video()).source)?.outcome, file: file, line: line)
+    }
+
+    func testAVideoWhoseCopyAnswerOmitsTheStateWaits() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("paired")]
+        checker.linkVisibilityByID["paired"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "live-main", hasExplicitState: false, hasExplicitPhotoState: true)
+
+        await assertTheVideoWaits()
+    }
+
+    /// A final copy under another main photo never counts for this video. As for the same answer with an explicit
+    /// LinkState, the row leaves the rows and the video uploads under its own main photo (#1627).
+    func testAVideoWhoseCopyIsActiveUnderAnotherMainPhotoUploadsUnderItsOwnMainPhoto() async throws {
+        checker.linkVisibilityByID["elsewhere"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "other-main", hasExplicitState: true, hasExplicitPhotoState: true)
+        for row in [statelessRow("elsewhere"), activeRow("elsewhere")] {
+            checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [row]
+            pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+
+            let result = try await pipeline.resolve(video())
+            await pipeline.uploadDidFail(video())
+
+            XCTAssertEqual(result.decision, .upload, "\(String(describing: row.linkState))")
+        }
+    }
+
+    func testAVideoWhoseCopyIsActiveWithoutItsPhotoStateWaits() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("roleless")]
+        checker.linkVisibilityByID["roleless"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "live-main", hasExplicitState: true, hasExplicitPhotoState: false)
+
+        await assertTheVideoWaits()
+    }
+
+    func testATrashedCopyUnderAnotherMainPhotoIsNoDeletionOfTheVideo() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("trashed-elsewhere")]
+        checker.linkVisibilityByID["trashed-elsewhere"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: "other-main", hasExplicitState: true, trashTime: 1_700_000_000,
+            hasExplicitPhotoState: true)
+
+        await assertTheVideoWaits()
+    }
+
+    func testAVideoWhoseCopyIsActiveUnderItsMainPhotoSettles() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("paired")]
+        checker.linkVisibilityByID["paired"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "live-main", hasExplicitState: true, hasExplicitPhotoState: true)
+
         let result = try await pipeline.resolve(video())
 
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "deleted-video"))
-        XCTAssertEqual(checker.linkVisibilityCallCount, 1, "the unknown state is resolved by one bounded read")
+        XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "paired"))
+    }
+
+    func testATrashedCopyUnderTheVideosMainPhotoStaysTheDeletionByThePerson() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("trashed-here")]
+        checker.linkVisibilityByID["trashed-here"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: "live-main", hasExplicitState: true, trashTime: 1_700_000_000,
+            hasExplicitPhotoState: true)
+
+        let result = try await pipeline.resolve(video())
+
+        XCTAssertEqual(result.decision, .skip(.trashedDuplicate, remoteLinkID: "trashed-here"))
+    }
+
+    private func seriesMember() -> UploadResourceDescriptor {
+        UploadResourceDescriptor(
+            source: .file(URL(fileURLWithPath: "/photos/IMG_1.HEIC"), resource: .burstMember(ordinal: 0)),
+            fileURL: URL(fileURLWithPath: videoPath), filename: "IMG_1.MOV", fileSize: 1000,
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000), mainRemoteLinkID: "series-main")
+    }
+
+    /// A standalone photo with a series photo's bytes is no copy of the series photo. As the documented burst rule
+    /// does for an explicit LinkState, the row leaves the rows and the member uploads as a related photo (#1627).
+    func testABurstMemberWithAStandaloneActiveCopyUploadsAsARelatedPhoto() async throws {
+        checker.linkVisibilityByID["standalone"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+        checker.relatedLinkIDsByMainLinkID["series-main"] = []
+        for row in [statelessRow("standalone"), activeRow("standalone")] {
+            checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [row]
+            pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+
+            let result = try await pipeline.resolve(seriesMember())
+            await pipeline.uploadDidFail(seriesMember())
+
+            XCTAssertEqual(result.decision, .upload, "\(String(describing: row.linkState))")
+        }
+    }
+
+    /// A series photo whose copy is in the trash under its own main photo stays the person's deletion (#1627).
+    func testABurstMemberWhoseCopyIsTrashedUnderItsMainPhotoStaysTheDeletion() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("member-trash")]
+        checker.linkVisibilityByID["member-trash"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: "series-main", hasExplicitState: true, trashTime: 1_700_000_000,
+            hasExplicitPhotoState: true)
+
+        let result = try await pipeline.resolve(seriesMember())
+
+        XCTAssertEqual(result.decision, .skip(.trashedDuplicate, remoteLinkID: "member-trash"))
+    }
+
+    /// The video of an edit that replaces an earlier upload counts only a copy in its main photo's related list; a
+    /// row without a state there settles through its read (#1627).
+    func testAVideoOfAReplacingEditSettlesOnAnOmittedRowUnderItsMainPhoto() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("edit-video")]
+        checker.relatedLinkIDsByMainLinkID["live-main"] = ["edit-video"]
+        checker.linkVisibilityByID["edit-video"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "live-main", hasExplicitState: true, hasExplicitPhotoState: true)
+
+        let result = try await pipeline.resolve(video(replacesEarlierUpload: true))
+
+        XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "edit-video"))
+    }
+
+    /// A series photo whose copy states its own main photo settles (#1627).
+    func testABurstMemberWhoseCopyIsActiveUnderItsMainPhotoSettles() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("member-copy")]
+        checker.linkVisibilityByID["member-copy"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "series-main", hasExplicitState: true, hasExplicitPhotoState: true)
+
+        let result = try await pipeline.resolve(seriesMember())
+
+        XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "member-copy"))
     }
 
     func testTheNameAndTheContentLookupReadTheRoleOfACopyOnce() async throws {

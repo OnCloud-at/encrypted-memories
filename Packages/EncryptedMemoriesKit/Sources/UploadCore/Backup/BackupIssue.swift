@@ -77,6 +77,20 @@ public struct BackupIssueRecord: Codable, Sendable, Equatable {
     /// When a wait that does not end by itself began: Photos cannot hand out the file, an edit waits for its original,
     /// or Proton is temporarily unavailable. It stays while the same wait continues. Older builds ignore the field.
     public var waitingSince: Date?
+    /// The wait for a copy at Proton that is not final yet (#1627). The runner carries it through the records of other
+    /// errors between two checks, so the doubling wait and the week to the park keep their count. Older builds ignore
+    /// the field.
+    public var remoteCopyWait: RemoteCopyWait?
+
+    public struct RemoteCopyWait: Codable, Sendable, Equatable {
+        public var since: Date
+        public var waits: Int
+
+        public init(since: Date, waits: Int) {
+            self.since = since
+            self.waits = max(0, waits)
+        }
+    }
 
     public init(
         kind: BackupIssueKind,
@@ -84,7 +98,8 @@ public struct BackupIssueRecord: Codable, Sendable, Equatable {
         nextAttemptAt: Date? = nil,
         automaticRetryAttempt: Int = 0,
         serviceRejection: BackupServiceRejection? = nil,
-        waitingSince: Date? = nil
+        waitingSince: Date? = nil,
+        remoteCopyWait: RemoteCopyWait? = nil
     ) {
         self.kind = kind
         self.detail = detail
@@ -92,6 +107,7 @@ public struct BackupIssueRecord: Codable, Sendable, Equatable {
         self.automaticRetryAttempt = max(0, automaticRetryAttempt)
         self.serviceRejection = serviceRejection
         self.waitingSince = waitingSince
+        self.remoteCopyWait = remoteCopyWait
     }
 
     /// The kind says remoteService, but nothing proves a temporary Proton wait: only that wait counts automatic
