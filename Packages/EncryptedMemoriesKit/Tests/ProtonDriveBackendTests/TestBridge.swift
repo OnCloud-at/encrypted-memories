@@ -23,19 +23,27 @@ extension EncryptedMemoriesClient {
 
 extension DriveSDKBridge {
     /// A bridge for tests over `session`: an SDK client without accounts, the stores in `directory`, and requests
-    /// sent through `protocols`. The first index build has not started unless `startsFirstBuild` is set.
+    /// sent through `protocols`. The first index build has not started unless `startsFirstBuild` is set. With
+    /// `seedingRecentlyDeletedWith`, the bridge seeds Recently Deleted from the listing file in `directory`, as a
+    /// launch does, and the store counts in that diagnostics; without it, the bridge starts without a stored listing.
     static func testBridge(
         directory: URL, session: DriveSession, governor: ProtonRequestGovernor, protocols: [AnyClass],
         crypto: DriveCrypto = DriveCrypto(addressKeys: [], signers: []),
         timelineStore: TimelineMetadataStore? = nil, startsFirstBuild: Bool = false,
         relatedFileOperations: RelatedFileOperations = .sdk,
         seriesRestoreRetry: BackupRetryPolicy = .init(baseDelay: 60, maxDelay: 900),
-        checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]? = nil
+        checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]? = nil,
+        seedingRecentlyDeletedWith diagnostics: PhotoDiagnostics? = nil
     ) async throws -> DriveSDKBridge {
         let client = try await EncryptedMemoriesClient.testClient(
             session: session, governor: governor, protocols: protocols)
         let gate = TimelineMetadataStartGate()
         if startsFirstBuild { gate.buildStarted() }
+        let recentlyDeletedStore = RecentlyDeletedListingStore(
+            directory: directory, accountUID: "fixture", keyPassword: "", diagnostics: diagnostics ?? .shared)
+        let recentlyDeleted =
+            diagnostics.map { _ in RecentlyDeletedIdentities(seededFrom: recentlyDeletedStore.seeding()) }
+            ?? RecentlyDeletedIdentities(listing: nil)
         return DriveSDKBridge(
             prepared: PreparedSession(
                 photosClient: client, uploadClientUID: "fixture", driveSession: session,
@@ -43,9 +51,8 @@ extension DriveSDKBridge {
                 timelineStore: timelineStore, timelineOrderStore: nil, firstIndexBuildGate: gate,
                 metadataReconciliation: TimelineMetadataReconciliation(startGate: gate), crypto: crypto,
                 photosVolumeBootstrap: PhotosVolumeBootstrapService(session: session, crypto: crypto),
-                recentlyDeletedStore: RecentlyDeletedListingStore(
-                    directory: directory, accountUID: "fixture", keyPassword: ""),
-                photoNames: nil, recentlyDeleted: RecentlyDeletedIdentities(listing: nil),
+                recentlyDeletedStore: recentlyDeletedStore,
+                photoNames: nil, recentlyDeleted: recentlyDeleted,
                 uploadManifestURL: directory.appendingPathComponent("manifest.sqlite"),
                 uploadManifestPolicy: .conservative),
             relatedFileOperations: relatedFileOperations, seriesRestoreRetry: seriesRestoreRetry,

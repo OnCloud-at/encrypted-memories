@@ -100,7 +100,7 @@ import Testing
             let sources = try #require(fixture.sources)
             let trashed = crawlItem("scope-trashed")
             // Recently Deleted lists the photo outside the library; the crawl loads its thumbnail last.
-            let listing = try #require(sources.graph.setIdentitiesOutsideInventory([trashed.uid]))
+            let listing = try #require(sources.graph.setIdentitiesOutsideInventory([trashed.uid], isComplete: true))
             _ = await fixture.feed.reconcile(
                 selected: listing.selectedScope, analysis: listing.analysisScope,
                 retention: listing.thumbnailRetentionScope)

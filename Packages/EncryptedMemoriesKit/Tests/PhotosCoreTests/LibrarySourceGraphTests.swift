@@ -369,7 +369,7 @@ final class LibrarySourceGraphTests: XCTestCase {
         let outside = PhotoUID(volumeID: owner.uid.volumeID, nodeID: "outside")
         let unknown = LibrarySourceCapabilities(rawValue: 1 << 15)
         _ = try install(firstSource, items: [owner], in: &graph)
-        _ = graph.setIdentitiesOutsideInventory([outside])
+        _ = graph.setIdentitiesOutsideInventory([outside], isComplete: true)
         XCTAssertTrue(graph.identityOutsideInventoryAccessLeases(for: [outside], requiring: unknown).isEmpty)
         XCTAssertNil(graph.accessLease(for: owner.uid, requiring: unknown))
         XCTAssertNil(
@@ -1031,7 +1031,7 @@ final class LibrarySourceGraphTests: XCTestCase {
         var graph = LibrarySourceGraph()
         _ = try install(excluded, items: [owner], in: &graph)
         _ = try install(secondSource, items: [owner], in: &graph)
-        _ = graph.setIdentitiesOutsideInventory([outside])
+        _ = graph.setIdentitiesOutsideInventory([outside], isComplete: true)
 
         XCTAssertEqual(graph.accessLease(for: owner.uid, requiring: .readThumbnail)?.sourceID, excluded.id)
         XCTAssertEqual(
@@ -1067,7 +1067,7 @@ final class LibrarySourceGraphTests: XCTestCase {
         var graph = LibrarySourceGraph()
         _ = try install(thumbnailOnly, items: [], in: &graph)
         _ = try install(secondSource, items: [], in: &graph)
-        _ = graph.setIdentitiesOutsideInventory([outside])
+        _ = graph.setIdentitiesOutsideInventory([outside], isComplete: true)
         XCTAssertEqual(
             graph.identityOutsideInventoryAccessLeases(for: [outside], requiring: .readContent)[outside]?.sourceID,
             secondSource.id)
@@ -1079,11 +1079,11 @@ final class LibrarySourceGraphTests: XCTestCase {
         let outside = PhotoUID(volumeID: "volume", nodeID: "outside-removed")
         var graph = LibrarySourceGraph()
         _ = try install(firstSource, items: [], in: &graph)
-        _ = graph.setIdentitiesOutsideInventory([outside])
+        _ = graph.setIdentitiesOutsideInventory([outside], isComplete: true)
         let lease = try XCTUnwrap(
             graph.identityOutsideInventoryAccessLeases(for: [outside], requiring: .readThumbnail)[outside])
         XCTAssertTrue(graph.isCurrent(lease))
-        _ = graph.setIdentitiesOutsideInventory([])
+        _ = graph.setIdentitiesOutsideInventory([], isComplete: true)
         XCTAssertFalse(graph.isCurrent(lease))
     }
 

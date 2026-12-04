@@ -183,6 +183,8 @@ public final class PhotoDiagnostics: @unchecked Sendable {
         "ml.suggestions.snapshotWriteSuperseded",
         "perf.videoPrefetchDeduped",
         "perf.videoPrefetchScheduled",
+        "recentlyDeleted.cacheReadUnknown",
+        "recentlyDeleted.cacheWriteBlocked",
         "smartSearch.catalogProtectionFailed",
         "thumb.decodedUpgrade",
         "thumb.directLoadOverlapsBatch",

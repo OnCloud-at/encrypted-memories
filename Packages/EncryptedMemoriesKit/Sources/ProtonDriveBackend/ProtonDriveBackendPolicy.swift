@@ -91,9 +91,11 @@ public enum ProtonDriveBackendFactory {
             inventoryStore: sourceInventoryStore
         )
         await librarySources.prepare()
-        // Before any consumer binds: the first cache sweep keeps the thumbnails of the photos in Recently Deleted.
+        // Before any consumer binds: the first cache sweep keeps the thumbnails of the photos in Recently Deleted,
+        // and an incomplete report (the stored listing could not be read) holds every thumbnail sweep.
         let recentlyDeleted = await bridge.recentlyDeletedReport()
-        await librarySources.setIdentitiesOutsideInventory(recentlyDeleted.uids, sequence: recentlyDeleted.sequence)
+        await librarySources.setIdentitiesOutsideInventory(
+            recentlyDeleted.uids, sequence: recentlyDeleted.sequence, isComplete: recentlyDeleted.isComplete)
         SDKCapabilities.current.log()
         // Opening account-scoped SQLite stores is synchronous. Prepare them on a utility executor before the
         // facade's MainActor composition so account activation does not block the UI executor on disk I/O.

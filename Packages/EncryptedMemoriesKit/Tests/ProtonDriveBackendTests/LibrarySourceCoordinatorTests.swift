@@ -14,7 +14,7 @@ struct LibrarySourceCoordinatorTests {
         let backend = ControlledLibrarySourceBackend()
         let coordinator = LibrarySourceCoordinator(remote: backend, thumbnailLoader: backend, inventoryStore: nil)
         await coordinator.prepare()
-        await coordinator.setIdentitiesOutsideInventory([trashUID], sequence: 1)
+        await coordinator.setIdentitiesOutsideInventory([trashUID], sequence: 1, isComplete: true)
         let before = await coordinator.snapshot()
         let lease = try #require(await coordinator.beginProvisionalThumbnailAccess())
         await coordinator.updateProvisionalThumbnailAccess([uid], using: lease)
@@ -54,7 +54,7 @@ struct LibrarySourceCoordinatorTests {
         let backend = ControlledLibrarySourceBackend()
         let coordinator = LibrarySourceCoordinator(remote: backend, thumbnailLoader: backend, inventoryStore: nil)
         await coordinator.prepare()
-        await coordinator.setIdentitiesOutsideInventory([trash], sequence: 1)
+        await coordinator.setIdentitiesOutsideInventory([trash], sequence: 1, isComplete: true)
         let before = await coordinator.snapshot()
         let firstLease = try #require(await coordinator.beginProvisionalThumbnailAccess())
         let secondLease = try #require(await coordinator.beginProvisionalThumbnailAccess())
@@ -172,7 +172,7 @@ struct LibrarySourceCoordinatorTests {
         }
         #expect(refused.itemErrors[trashedUID] == "source unavailable")
 
-        await coordinator.setIdentitiesOutsideInventory([trashedUID], sequence: 1)
+        await coordinator.setIdentitiesOutsideInventory([trashedUID], sequence: 1, isComplete: true)
         let result = await coordinator.loadThumbnails(for: [trashedUID], priority: .visibleNow) { uid, data in
             delivered.store(data, for: uid)
         }
@@ -180,7 +180,7 @@ struct LibrarySourceCoordinatorTests {
         #expect(delivered.data(for: trashedUID) != nil, "a Recently Deleted tile must load its thumbnail")
         #expect(result.itemErrors[trashedUID] == nil)
 
-        await coordinator.setIdentitiesOutsideInventory([], sequence: 2)
+        await coordinator.setIdentitiesOutsideInventory([], sequence: 2, isComplete: true)
         let withdrawn = await coordinator.loadThumbnails(for: [trashedUID], priority: .visibleNow) { _, _ in }
         #expect(withdrawn.itemErrors[trashedUID] == "source unavailable")
         await coordinator.shutdown()
@@ -194,8 +194,8 @@ struct LibrarySourceCoordinatorTests {
         await coordinator.replacePrimaryInventory([], authority: .authoritative)
 
         // The newer report (with the photo just trashed) arrives first; a listing's older report arrives late.
-        await coordinator.setIdentitiesOutsideInventory([trashedUID], sequence: 5)
-        await coordinator.setIdentitiesOutsideInventory([], sequence: 4)
+        await coordinator.setIdentitiesOutsideInventory([trashedUID], sequence: 5, isComplete: true)
+        await coordinator.setIdentitiesOutsideInventory([], sequence: 4, isComplete: true)
 
         let delivered = ThumbnailDeliveryRecorder()
         let result = await coordinator.loadThumbnails(for: [trashedUID], priority: .visibleNow) { uid, data in
@@ -310,7 +310,7 @@ struct LibrarySourceCoordinatorTests {
         let captured = Date(timeIntervalSince1970: 1)
         await coordinator.replacePrimaryInventory(
             [PhotoItem(uid: itemUID, captureTime: captured, mediaType: "image/jpeg")], authority: .authoritative)
-        await coordinator.setIdentitiesOutsideInventory([trashedUID], sequence: 1)
+        await coordinator.setIdentitiesOutsideInventory([trashedUID], sequence: 1, isComplete: true)
         let delivered = ThumbnailDeliveryRecorder()
         let load = Task {
             await coordinator.loadThumbnails(for: [trashedUID], priority: .visibleNow) { uid, data in
@@ -323,7 +323,7 @@ struct LibrarySourceCoordinatorTests {
         await coordinator.replacePrimaryInventory(
             [PhotoItem(uid: itemUID, captureTime: captured, mediaType: "image/jpeg", tags: [.favorites])],
             authority: .authoritative)
-        if photoWasRestored { await coordinator.setIdentitiesOutsideInventory([], sequence: 2) }
+        if photoWasRestored { await coordinator.setIdentitiesOutsideInventory([], sequence: 2, isComplete: true) }
         await backend.releaseThumbnailLoad()
         let result = await load.value
 
@@ -1053,4 +1053,46 @@ private struct NoThumbnails: PriorityThumbnailBatchLoader {
         for uids: [PhotoUID], priority: ThumbnailPriority,
         onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
     ) async -> ThumbnailBatchLoadResult { .delivered }
+}
+
+extension LibrarySourceCoordinatorTests {
+    /// A Recently Deleted report that can lack trashed photos (the stored listing could not be read, #1617) holds
+    /// every thumbnail sweep: the thumbnail retention scope stays non-authoritative, also when a provisional
+    /// thumbnail publish rebuilds it, until a complete report arrives. Only the thumbnail scope waits.
+    @Test func anIncompleteRecentlyDeletedReportHoldsTheThumbnailSweepUntilACompleteReport() async throws {
+        let libraryUID = PhotoUID(volumeID: "primary-volume", nodeID: "library-photo")
+        let provisionalUID = PhotoUID(volumeID: "primary-volume", nodeID: "provisional-photo")
+        let trashedUID = PhotoUID(volumeID: "primary-volume", nodeID: "trashed-photo")
+        let backend = ControlledLibrarySourceBackend()
+        let coordinator = LibrarySourceCoordinator(remote: backend, thumbnailLoader: backend, inventoryStore: nil)
+        await coordinator.prepare()
+        await coordinator.replacePrimaryInventory(
+            [PhotoItem(uid: libraryUID, captureTime: Date(timeIntervalSince1970: 1), mediaType: "image/jpeg")],
+            authority: .authoritative)
+        // A complete source set: the library alone now allows a sweep.
+        await coordinator.refresh()
+        #expect(
+            await coordinator.snapshot().thumbnailRetentionScope.isAuthoritative,
+            "the complete library alone allows a thumbnail sweep")
+
+        await coordinator.setIdentitiesOutsideInventory([], sequence: 1, isComplete: false)
+        let held = await coordinator.snapshot()
+        #expect(
+            !held.thumbnailRetentionScope.isAuthoritative,
+            "an incomplete trash report must not let the thumbnail cache sweep the thumbnails of trashed photos")
+        #expect(held.retentionScope.isAuthoritative, "only the thumbnail sweep waits for the trash")
+
+        let lease = try #require(await coordinator.beginProvisionalThumbnailAccess())
+        await coordinator.updateProvisionalThumbnailAccess([provisionalUID], using: lease)
+        #expect(
+            !(await coordinator.snapshot().thumbnailRetentionScope.isAuthoritative),
+            "a provisional thumbnail publish keeps the hold of the incomplete report")
+        await coordinator.endProvisionalThumbnailAccess(lease)
+
+        await coordinator.setIdentitiesOutsideInventory([trashedUID], sequence: 2, isComplete: true)
+        let released = await coordinator.snapshot()
+        #expect(released.thumbnailRetentionScope.isAuthoritative, "a complete report allows the sweep again")
+        #expect(released.thumbnailRetentionScope.authorizationOnlyUIDs == [trashedUID])
+        await coordinator.shutdown()
+    }
 }

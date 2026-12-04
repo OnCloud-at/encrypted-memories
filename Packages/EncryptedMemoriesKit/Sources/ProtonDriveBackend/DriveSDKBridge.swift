@@ -308,16 +308,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             directory: libraryDirectory, accountUID: session.uid, keyPassword: session.keyPassword,
             policy: policy.libraryDatabasePolicy)
         Task { @MainActor in photoNames?.registerForMemoryPressure(.shared) }
-        // The seeding read answers found, absent or unknown. Unknown never reads as absent: an unreadable
-        // file seeds nothing and blocks every save below, so the unreadable state stays for a repair instead
-        // of being overwritten with the state of an empty session.
-        let recentlyDeletedSeed: RecentlyDeletedIdentities.Persisted
-        switch recentlyDeletedStore.seeding() {
-        case .found(let persisted): recentlyDeletedSeed = persisted
-        case .absent: recentlyDeletedSeed = .init()
-        case .unknown: recentlyDeletedSeed = .init()
-        }
-        let recentlyDeleted = RecentlyDeletedIdentities(persisted: recentlyDeletedSeed)
+        // The seeding read answers found, absent or unknown. Unknown starts the session with an empty state in
+        // memory, like absent, with three differences: the store blocks every save of this session, so the
+        // unreadable file stays for a later launch instead of being overwritten with the state of an empty session;
+        // the read and each blocked save count in the diagnostics; and the trash counts as unknown until a listing
+        // applies, so the thumbnail cache does not sweep the thumbnails of photos in the trash by an empty report.
+        // A photo trashed here shortly before the launch can still show in the library until the listing lag ends.
+        let recentlyDeleted = RecentlyDeletedIdentities(seededFrom: recentlyDeletedStore.seeding())
         // Keep the optional native SDK cache in memory. SDK 0.31.1 only frees the managed client handle;
         // it does not deterministically dispose its SQLite repository. A persistent native cache can therefore
         // still own WAL files after shutdown and makes the required same-process sign-out purge unsafe.
@@ -1964,7 +1961,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     /// Wired by the account composition. Every trash listing then authorizes what it shows.
     nonisolated func setIdentitiesOutsideInventoryObserver(
-        _ observer: @escaping @Sendable (_ uids: [PhotoUID], _ sequence: UInt64) async -> Void
+        _ observer: @escaping @Sendable (_ uids: [PhotoUID], _ sequence: UInt64, _ isComplete: Bool) async -> Void
     ) {
         identitiesOutsideInventoryObserver.set(observer)
     }
@@ -2255,9 +2252,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     /// The photos of the stored listing, newest first, with the report sequence. The account composition registers
     /// them before the first cache sweep, so their thumbnails survive a launch before the route or a listing runs.
-    func recentlyDeletedReport() -> (uids: [PhotoUID], sequence: UInt64) {
+    /// `isComplete` is false while the trash is unknown (the stored listing could not be read and no listing applied
+    /// yet): the photos can then lack trashed photos, and the thumbnail cache must not sweep by them.
+    func recentlyDeletedReport() -> (uids: [PhotoUID], sequence: UInt64, isComplete: Bool) {
         recentlyDeletedReportSequence &+= 1
-        return (recentlyDeleted.ordered, recentlyDeletedReportSequence)
+        return (recentlyDeleted.ordered, recentlyDeletedReportSequence, !recentlyDeleted.trashIsUnknown)
     }
 
     /// Lists the volume trash, stores the listing, and registers its photos for their thumbnails.
@@ -2307,7 +2306,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     private func reportRecentlyDeleted() async {
         let report = recentlyDeletedReport()
-        await identitiesOutsideInventoryObserver.report(report.uids, sequence: report.sequence)
+        await identitiesOutsideInventoryObserver.report(
+            report.uids, sequence: report.sequence, isComplete: report.isComplete)
     }
 
     /// Lists the trash at maintenance priority once per session, so photos trashed on another device before this
@@ -3324,15 +3324,15 @@ private final class BatchFailureBox: @unchecked Sendable {
 /// composition time and read from the actor, so it needs no isolation of its own.
 final class IdentitiesOutsideInventoryObserver: @unchecked Sendable {
     private let lock = NSLock()
-    private var observer: (@Sendable ([PhotoUID], UInt64) async -> Void)?
+    private var observer: (@Sendable ([PhotoUID], UInt64, Bool) async -> Void)?
 
-    func set(_ observer: @escaping @Sendable ([PhotoUID], UInt64) async -> Void) {
+    func set(_ observer: @escaping @Sendable ([PhotoUID], UInt64, Bool) async -> Void) {
         lock.withLock { self.observer = observer }
     }
 
-    func report(_ uids: [PhotoUID], sequence: UInt64) async {
+    func report(_ uids: [PhotoUID], sequence: UInt64, isComplete: Bool) async {
         guard let observer = lock.withLock({ observer }) else { return }
-        await observer(uids, sequence)
+        await observer(uids, sequence, isComplete)
     }
 }
 

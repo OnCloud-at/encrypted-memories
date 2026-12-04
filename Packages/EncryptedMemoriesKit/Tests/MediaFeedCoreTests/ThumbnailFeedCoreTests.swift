@@ -3596,7 +3596,7 @@ struct ThumbnailFeedCoreTests {
             uid: item, captureTime: Date(timeIntervalSince1970: 0), mediaType: "image/jpeg")
         _ = graph.commit([.complete(libraryItem)], validationToken: nil, using: graph.beginRefresh(source.id)!)
         // The trash listing registers what Recently Deleted shows.
-        let change = try #require(graph.setIdentitiesOutsideInventory([trashed]))
+        let change = try #require(graph.setIdentitiesOutsideInventory([trashed], isComplete: true))
         #expect(change.thumbnailRetentionScope.uids.contains(trashed))
         #expect(change.thumbnailRetentionScope.authorizationOnlyUIDs == [trashed])
         #expect(
@@ -3622,14 +3622,14 @@ struct ThumbnailFeedCoreTests {
         let source = LibrarySource(id: SourceID("trash-test"), capabilities: .readThumbnail, isIncluded: true)
         _ = graph.commitSourceSet([source], using: graph.beginSourceSetRefresh())
         _ = graph.commit([], validationToken: nil, using: graph.beginRefresh(source.id)!)
-        let registered = try #require(graph.setIdentitiesOutsideInventory([trashed]))
+        let registered = try #require(graph.setIdentitiesOutsideInventory([trashed], isComplete: true))
         #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
         _ = await feed.reconcile(
             selected: registered.selectedScope, analysis: registered.analysisScope,
             retention: registered.thumbnailRetentionScope)
         #expect(await feed.decoded(for: trashed) != nil)
 
-        let cleared = try #require(graph.setIdentitiesOutsideInventory([]))
+        let cleared = try #require(graph.setIdentitiesOutsideInventory([], isComplete: true))
         _ = await feed.reconcile(
             selected: cleared.selectedScope, analysis: cleared.analysisScope,
             retention: cleared.thumbnailRetentionScope)
@@ -3698,7 +3698,8 @@ struct ThumbnailFeedCoreTests {
         _ = graph.commitSourceSet([source], using: graph.beginSourceSetRefresh())
         _ = graph.commit(Self.sourceItems(library), validationToken: nil, using: graph.beginRefresh(source.id)!)
         // The trash listing registers Recently Deleted newest first; a library photo in it is not duplicated.
-        let change = try #require(graph.setIdentitiesOutsideInventory([newerTrashed, library[0], olderTrashed]))
+        let change = try #require(
+            graph.setIdentitiesOutsideInventory([newerTrashed, library[0], olderTrashed], isComplete: true))
         #expect(change.thumbnailRetentionScope.authorizationOnlyOrder == [newerTrashed, olderTrashed])
         #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
 

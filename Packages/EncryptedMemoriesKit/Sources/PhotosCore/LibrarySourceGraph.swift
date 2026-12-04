@@ -642,6 +642,9 @@ public final class LibrarySourceGraph {
     private var identitiesOutsideInventory: Set<PhotoUID> = []
     /// The same identities, newest first, for the thumbnail crawl.
     private var identitiesOutsideInventoryOrder: [PhotoUID] = []
+    /// False while the registered identities can lack photos of their route (the trash is unknown). The thumbnail
+    /// retention scope is then not authoritative, so the thumbnail cache sweeps nothing.
+    private var identitiesOutsideInventoryAreComplete = true
     private let epoch = LibrarySourceEpoch()
     private var sourceSetGeneration: UInt64 = 0
     public private(set) var sourceSetAuthority: SourceSetAuthority
@@ -953,13 +956,19 @@ public final class LibrarySourceGraph {
     /// neither a scope nor a lease could authorize its thumbnail and every tile stayed black. The list
     /// authorizes thumbnail reads and keeps their bytes while the photo stays in the trash; the thumbnail crawl
     /// fetches them after every library photo. A later list without a photo releases its bytes again.
-    public func setIdentitiesOutsideInventory(_ uids: [PhotoUID]) -> LibrarySourceChange? {
+    ///
+    /// `isComplete` false means that the list can lack photos of the route (the stored trash listing could not be
+    /// read and no listing applied yet). The thumbnail retention scope is then not authoritative, so no sweep removes
+    /// the thumbnails of trashed photos that the list does not name.
+    public func setIdentitiesOutsideInventory(_ uids: [PhotoUID], isComplete: Bool) -> LibrarySourceChange? {
         var seen = Set<PhotoUID>()
         let ordered = uids.filter { seen.insert($0).inserted }
-        guard identitiesOutsideInventoryOrder != ordered else { return nil }
+        guard identitiesOutsideInventoryOrder != ordered || identitiesOutsideInventoryAreComplete != isComplete
+        else { return nil }
         let previousRetentionUIDs = retentionUIDs()
         identitiesOutsideInventory = seen
         identitiesOutsideInventoryOrder = ordered
+        identitiesOutsideInventoryAreComplete = isComplete
         revision &+= 1
         return makeChange(previousRetentionUIDs: previousRetentionUIDs)
     }
@@ -1291,7 +1300,8 @@ public final class LibrarySourceGraph {
             // Recently Deleted reads photos that left every inventory. They authorize reads, keep their bytes,
             // and stay out of every analysis order.
             authorizationOnlyUIDs: analysisRecords.isEmpty ? [] : identitiesOutsideInventoryOrder,
-            requiredCapability: .readThumbnail
+            requiredCapability: .readThumbnail,
+            isComplete: identitiesOutsideInventoryAreComplete
         )
         let videoRecords = retentionRecords.filter {
             $0.source.capabilities.contains(.readContent)
@@ -1345,11 +1355,12 @@ public final class LibrarySourceGraph {
         records included: [Record],
         orderedUIDs: [PhotoUID],
         authorizationOnlyUIDs: [PhotoUID] = [],
-        requiredCapability: LibrarySourceCapabilities = []
+        requiredCapability: LibrarySourceCapabilities = [],
+        isComplete: Bool = true
     ) -> DerivedDataScope<Kind> {
         let sourceIDs = Set(included.map(\.source.id))
         let authoritative =
-            sourceSetAuthority == .authoritative
+            isComplete && sourceSetAuthority == .authoritative
             && included.allSatisfy {
                 $0.accessState == .available && $0.authority == .authoritative
                     && $0.source.capabilities.contains(requiredCapability)
