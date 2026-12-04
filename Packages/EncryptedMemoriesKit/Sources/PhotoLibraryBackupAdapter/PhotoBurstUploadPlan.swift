@@ -96,6 +96,16 @@ public enum PhotoBurstUploadPlanner {
         return copy
     }
 
+    /// Whether `applying` made this photo the main of its series.
+    public static func isMain(_ info: PhotoBackupAssetInfo) -> Bool {
+        info.resources.contains { $0.role == .burstMember }
+    }
+
+    /// The main photo that `applying` named on a series photo; nil for the main photo and for a photo outside a series.
+    public static func mainLocalIdentifier(referencedBy info: PhotoBackupAssetInfo) -> String? {
+        info.resources.first { $0.role == .burstMainReference }?.originalFilename
+    }
+
     private static func captureOrder(_ lhs: PhotoBackupAssetInfo, _ rhs: PhotoBackupAssetInfo) -> Bool {
         let left = lhs.creationDate ?? .distantPast
         let right = rhs.creationDate ?? .distantPast

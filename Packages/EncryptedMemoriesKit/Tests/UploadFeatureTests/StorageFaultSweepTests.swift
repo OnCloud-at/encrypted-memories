@@ -8,7 +8,7 @@ final class StorageFaultSweepTests: XCTestCase {
     /// The points of each registered case in its fault-free run. A change that drops a pass, a statement or a fault
     /// target of a case changes its count; update the count only together with the reason in the change.
     private static let pointCounts: [String: Int] = [
-        "catalog.upsertBatch": 5, "catalog.fullScan": 72, "catalog.changeScan": 16, "catalog.missingSources": 32,
+        "catalog.upsertBatch": 5, "catalog.fullScan": 72, "catalog.changeScan": 17, "catalog.missingSources": 32,
         "catalog.lateRenders": 20,
         // 79 points before the one-time burst-series re-scan trigger. The trigger round added +6
         // (marker read, marker + owed flag written in one transaction); r3 adds +1 point over the

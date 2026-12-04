@@ -700,6 +700,51 @@ final class PhotoLibraryCatalogStoreTests: XCTestCase {
         XCTAssertFalse(store.synchronizeToDisk())
     }
 
+    /// The surviving photos of a series main are the present rows whose resources name it in the given role. Removed
+    /// rows, other roles, other mains, rows whose resources are not JSON and JSON of another shape name nothing; a
+    /// closed store answers unknown.
+    func testPresentIdentifiersNamingAMainInARoleReadEveryMatchingPresentRow() throws {
+        let store = try makeStore()
+        let role = PhotoBackupAssetInfo.Resource.Role.burstMainReference
+        func member(
+            _ id: String, main: String, role: PhotoBackupAssetInfo.Resource.Role = role
+        ) -> PhotoBackupAssetInfo {
+            info(
+                id: id,
+                resources: [
+                    .init(role: .originalPhoto, originalFilename: "IMG_\(id).HEIC", mimeType: "image/heic"),
+                    .init(role: role, originalFilename: main),
+                ])
+        }
+        let slashMain = "ABCD-1234/L0/001"
+        let rows = [
+            member("m-1", main: "main-a"), member("m-2", main: "main-a"), member("m-gone", main: "main-a"),
+            member("m-other", main: "main-b"), member("m-slash", main: slashMain),
+            member("m-role", main: "main-a", role: .other), photoInfo(id: "main-a"), photoInfo(id: "m-corrupt"),
+            photoInfo(id: "m-strings"), photoInfo(id: "m-string"),
+        ].map { entry(from: $0, at: 100) }
+        XCTAssertTrue(store.upsertBatch(rows))
+        XCTAssertTrue(store.markRemoved(["m-gone"], removedAt: Date(timeIntervalSince1970: 200)).succeeded)
+        try updateCatalogFile("UPDATE photo_catalog SET resources_json='!' WHERE local_id='m-corrupt';")
+        // Valid JSON of another shape: an array of strings and a bare string.
+        try updateCatalogFile(#"UPDATE photo_catalog SET resources_json='["x"]' WHERE local_id='m-strings';"#)
+        try updateCatalogFile(#"UPDATE photo_catalog SET resources_json='"x"' WHERE local_id='m-string';"#)
+
+        XCTAssertEqual(
+            store.presentIdentifiers(namingAnyOf: ["main-a"], inResourceRole: role.rawValue), ["m-1", "m-2"])
+        XCTAssertEqual(
+            store.presentIdentifiers(namingAnyOf: ["main-a", slashMain], inResourceRole: role.rawValue),
+            ["m-1", "m-2", "m-slash"], "an identifier with slashes matches its escaped JSON text")
+        XCTAssertEqual(store.presentIdentifiers(namingAnyOf: ["main-c"], inResourceRole: role.rawValue), [])
+        XCTAssertEqual(store.presentIdentifiers(namingAnyOf: [], inResourceRole: role.rawValue), [])
+        XCTAssertTrue(store.isOperational(), "a row whose resources are not JSON objects leaves the store operational")
+
+        store.close()
+        XCTAssertNil(
+            store.presentIdentifiers(namingAnyOf: ["main-a"], inResourceRole: role.rawValue),
+            "a read that cannot run is unknown, not empty")
+    }
+
     /// Runs `sql` on the catalog file through a second connection, as damage from outside the store would.
     private func updateCatalogFile(_ sql: String) throws {
         try runSQL(sql, inStoreAt: tempDir.appendingPathComponent(PhotoLibraryCatalogManifestStore.databaseFileName))
