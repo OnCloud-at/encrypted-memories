@@ -113,24 +113,25 @@ public enum OnThisDayQuery {
     /// put the next memory beyond it.
     public static let nextMemorySearchDays = 366
 
-    /// True when `snapshot` holds a photo taken on or before the day of `referenceDate`, in `calendar`, that is not in
-    /// `excluding`. Only then does the model search for the next memory; without such a photo it says that memories
-    /// need a photo from an earlier year. With one, `nextMemoryDay` can still find no day, for example after a leap
-    /// month or across the longer leap year of a lunisolar calendar. Reads the earliest photos up to the first one that
-    /// is not hidden.
-    public static func hasPhotos(
-        through referenceDate: Date, in snapshot: TimelineSnapshot, calendar: Calendar,
+    /// True when `snapshot` holds a photo from an earlier calendar year than the year of `referenceDate`, in
+    /// `calendar`, that is not in `excluding`: a photo taken before the start of the current year. A photo from this
+    /// year, also one from this morning, does not count, because it is a memory only from next year on. Only with such
+    /// a photo does the model search for the next memory; without one it says that memories need a photo from an
+    /// earlier year. With one, `nextMemoryDay` can still find no day, for example after a leap month or across the
+    /// longer leap year of a lunisolar calendar. Reads the earliest photos up to the first one that is not hidden.
+    public static func hasPhotoBeforeYear(
+        of referenceDate: Date, in snapshot: TimelineSnapshot, calendar: Calendar,
         excluding hidden: Set<PhotoUID> = []
     ) -> Bool {
         guard let earliest = snapshot.items.first(where: { !hidden.contains($0.uid) })?.captureTime,
-            let day = calendar.dateInterval(of: .day, for: referenceDate)
+            let year = calendar.dateInterval(of: .year, for: referenceDate)
         else { return false }
-        return earliest < day.end
+        return earliest < year.start
     }
 
     /// The start of the first day after `referenceDate` that has memories under the rules of `stacks`, in `calendar`,
     /// or nil when no day of the next `nextMemorySearchDays` has one. Nil does not mean that the library has no
-    /// earlier photo: `hasPhotos(through:in:calendar:excluding:)` decides that. Each day costs the per-day search of
+    /// earlier photo: `hasPhotoBeforeYear(of:in:calendar:excluding:)` decides that. Each day costs the per-day search of
     /// `stacks`, a few probes per year that holds photos; the search stops at the first match, and ends early when its
     /// task is cancelled.
     public static func nextMemoryDay(

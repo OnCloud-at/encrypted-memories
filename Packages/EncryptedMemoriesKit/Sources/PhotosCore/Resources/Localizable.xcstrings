@@ -7737,6 +7737,14 @@
         "de": { "stringUnit": { "state": "translated", "value": "Nächste Erinnerungen am %@" } }
       }
     },
+    "onthisday.next_memories_with_year %@": {
+      "comment": "Second line under \"No memories on this day\" in the On This Day area when the next day that has memories falls in a later calendar year than today, or its month and day are on or before today's month and day. This also covers February 29 on February 28 of a common year. %@ is the date with its year, formatted by the device's language and calendar, for example \"December 3, 2027\" / \"3. Dezember 2027\".",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Next memories on %@" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nächste Erinnerungen am %@" } }
+      }
+    },
     "onthisday.no_earlier_photos": {
       "comment": "The On This Day area of a complete library that has no photo from an earlier year.",
       "extractionState": "manual",

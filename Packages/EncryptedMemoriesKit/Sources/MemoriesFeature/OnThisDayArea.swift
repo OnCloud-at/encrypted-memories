@@ -162,7 +162,9 @@ public struct OnThisDayArea: View {
             } else {
                 Text(OnThisDayText.noMemories)
                 if case .day(let day) = model.nextMemory {
-                    Text(OnThisDayText.nextMemories(on: day, calendar: model.displayCalendar))
+                    Text(
+                        OnThisDayText.nextMemories(
+                            on: day, today: model.shownDayInterval?.start, calendar: model.displayCalendar))
                 }
             }
         }

@@ -279,6 +279,32 @@ import Testing
         }
     }
 
+    /// Photos from this year are no earlier photos: a library with only a photo from this morning, from yesterday or
+    /// from January says at once that memories need a photo from an earlier year, and no search runs. A photo from
+    /// last year, also from its last day, starts the search.
+    @Test func photosFromThisYearMeanNoEarlierPhotos() async throws {
+        let world = World()
+        let thisYear = [
+            PhotoItem(
+                uid: world.uid("morning"), captureTime: world.date(2026, 11, 28, hour: 8), mediaType: "image/jpeg"),
+            PhotoItem(uid: world.uid("yesterday"), captureTime: world.date(2026, 11, 27), mediaType: "image/jpeg"),
+            PhotoItem(uid: world.uid("january"), captureTime: world.date(2026, 1, 1, hour: 0), mediaType: "image/jpeg"),
+        ]
+        for photo in thisYear {
+            world.model.update(library: world.library([photo], authority: .authoritative))
+            #expect(world.model.content.isConfirmedEmpty)
+            #expect(world.model.nextMemory == .noEarlierPhotos)
+            #expect(world.model.nextMemorySearch == nil)
+        }
+
+        let lastYear = PhotoItem(
+            uid: world.uid("december-31"), captureTime: world.date(2025, 12, 31, hour: 23), mediaType: "image/jpeg")
+        world.model.update(library: world.library(thisYear + [lastYear], authority: .authoritative))
+        #expect(world.model.nextMemory == .searching)
+        await world.model.nextMemorySearch?.value
+        #expect(world.model.nextMemory == .day(world.calendar.startOfDay(for: world.date(2026, 12, 31))))
+    }
+
     /// The empty day never swaps its text while a search runs: without an earlier photo the sentence shows with the
     /// empty day, with one the day says "No memories on this day" until the next day arrives, and a newer library of
     /// the same day keeps that answer until its own search answers. Another day starts over.
