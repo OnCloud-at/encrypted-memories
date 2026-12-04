@@ -2296,16 +2296,22 @@ final class MissingSourceReconciliationTests: XCTestCase {
 
     func testAStoreWithoutTheSweepsReopensNothingAndKeepsTheScanRunning() async throws {
         let waiting = try candidate("waiting")
-        XCTAssertTrue(queue.upsert(waitingReportedMissingRow(waiting)))
+        let waitingRow = waitingReportedMissingRow(waiting)
+        // The store keeps the record in the other key order than the expected text, which any encode can produce.
+        let record = try XCTUnwrap(BackupIssueRecord.decode(waitingRow.lastError))
+        var reordered = waitingRow
+        reordered.lastError = try record.keyOrderedValue(descending: true)
+        XCTAssertNotEqual(reordered.lastError, try record.keyOrderedValue(descending: false))
+        XCTAssertTrue(queue.upsert(reordered))
         // The spy forwards the queue but implements neither sweep, like a future store or wrapper.
         let store = SpyQueueStore(inner: queue, log: BackupEventLog())
         let engine = UploadBackupSyncEngine(preflight: UploadBackupPreflightIndex(store: state), queue: store)
         XCTAssertEqual(store.reopenPhotosThatPhotosCountedMissingOnce(at: Date()), 0)
         XCTAssertEqual(store.reopenPhotosThatPhotosReportedMissingOnce(at: Date()), 0)
         try await PhotoLibraryBackupController.reopenRowsThatPhotosReportedMissing(engine: engine)
-        XCTAssertEqual(
-            try queue.entry(for: waiting.snapshot.source, revision: waiting.snapshot.revision)?.lastError,
-            waitingReportedMissingRow(waiting).lastError, "the rows stay as they are")
+        // Compare the records, not the text: the encoder fixes no key order, so a second encode can differ.
+        let stored = try queue.entry(for: waiting.snapshot.source, revision: waiting.snapshot.revision)
+        XCTAssertEqual(BackupIssueRecord.decode(stored?.lastError), record, "the rows stay as they are")
     }
 
     func testTheRecipePassRunsOnceAndAnInterruptedPassStaysOwed() throws {
