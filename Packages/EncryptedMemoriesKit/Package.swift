@@ -56,6 +56,7 @@ let package = Package(
         .library(name: "MemoriesFeature", targets: ["MemoriesFeature"]),
         .library(name: "OnThisDayWidgetCore", targets: ["OnThisDayWidgetCore"]),
         .library(name: "OnThisDayWidgetWriter", targets: ["OnThisDayWidgetWriter"]),
+        .library(name: "OnThisDayWidgetUI", targets: ["OnThisDayWidgetUI"]),
         .library(name: "AlbumSyncCore", targets: ["AlbumSyncCore"]),
         .library(name: "AccountStateCore", targets: ["AccountStateCore"]),
         .library(name: "DeviceRootCore", targets: ["DeviceRootCore"]),
@@ -326,6 +327,13 @@ let package = Package(
             dependencies: [
                 "AppleSecurityCore", "MediaByteCache", "MediaDecodingCore", "OnThisDayWidgetCore", "PhotosCore",
             ],
+            swiftSettings: disableDynamicActorIsolation),
+        .target(
+            name: "OnThisDayWidgetUI", dependencies: ["OnThisDayWidgetCore", "PhotosCore"],
+            swiftSettings: disableDynamicActorIsolation),
+        .testTarget(
+            name: "OnThisDayWidgetUITests",
+            dependencies: ["DesignSystemCore", "OnThisDayWidgetCore", "OnThisDayWidgetUI", "PhotosCore"],
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
             name: "OnThisDayWidgetCoreTests",

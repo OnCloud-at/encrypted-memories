@@ -443,9 +443,12 @@ final class CoreArchitectureGateTests: XCTestCase {
     /// - OnThisDayWidgetCore: the iOS widget opens the sealed copies that the app writes; it
     ///   depends only on PhotosCore and AppleSecurityCore. The writer, with the thumbnail cache's
     ///   generation counter, is OnThisDayWidgetWriter and stays out of the extension.
+    /// - OnThisDayWidgetUI: the views of the iOS and macOS widgets; it depends only on
+    ///   OnThisDayWidgetCore and PhotosCore.
     private static let extensionTargetAllowedProducts: [String] = [
         "EncryptedMemoriesKit",
         "OnThisDayWidgetCore",
+        "OnThisDayWidgetUI",
         "PhotosCore",
     ]
 
@@ -702,6 +705,16 @@ final class CoreArchitectureGateTests: XCTestCase {
             manifestLine(forTarget: "OnThisDayWidgetCore", in: manifest),
             "OnThisDayWidgetCore: missing Package.swift target declaration")
         XCTAssertEqual(Set(dependencies(inTargetLine: targetLine)), ["AppleSecurityCore", "PhotosCore"])
+    }
+
+    /// The widgets link OnThisDayWidgetUI for their views. It may depend only on OnThisDayWidgetCore and PhotosCore, so
+    /// the design system with its Metal renderer and the thumbnail cache never reach the extension.
+    func testOnThisDayWidgetUIKeepsTheExtensionDependencies() throws {
+        let manifest = try String(contentsOf: packageManifest, encoding: .utf8)
+        let targetLine = try XCTUnwrap(
+            manifestLine(forTarget: "OnThisDayWidgetUI", in: manifest),
+            "OnThisDayWidgetUI: missing Package.swift target declaration")
+        XCTAssertEqual(Set(dependencies(inTargetLine: targetLine)), ["OnThisDayWidgetCore", "PhotosCore"])
     }
 
     func testMetalRenderingCoreHasSeparatePackageBoundary() throws {
