@@ -155,6 +155,11 @@ public struct BackupStatus: Sendable, Equatable {
     public var hasPhotosNotBackedUp: Bool { needsAttentionCount + notBackedUpCount > 0 }
     /// `waiting` without the long waits: a wait of a week counts in the calm line only, never also as waiting.
     public func withoutLongWaits(_ waiting: Int) -> Int { max(0, waiting - longWaitingCount) }
+    /// The files that wait for the next pass: the one count for the folder row and the shared status. A paused row is
+    /// held by the person, a pending Photos re-check has its own wording, and a wait of a week counts in the calm line.
+    public var waitingCount: Int {
+        withoutLongWaits(max(0, outstandingCount - pendingSourceRechecks))
+    }
     /// The calm count without the missing photos, for a host that lists those in their own line.
     public var notBackedUpFailedCount: Int { max(0, notBackedUpCount - sourceMissing) }
     /// Changes when a photo can enter or leave the problem list, never on transfer progress alone, so an open
@@ -397,10 +402,9 @@ public struct BackupStatus: Sendable, Equatable {
             return L10n.string("counts.backed_up \(L10n.ofTotal(backedUp, of: total))")
         case .waiting:
             guard !hasOnlyDismissedSourceRechecks else { return nil }
-            let waiting = withoutLongWaits(uploadQueued + waitingRetry + max(0, (totalConsidered ?? 0) - checked))
             // Rows that wait a week or longer are counted in the calm line; with nothing else left, no line.
-            guard waiting > 0 else { return nil }
-            return L10n.string("backup.detail_waiting \(waiting)")
+            guard waitingCount > 0 else { return nil }
+            return L10n.string("backup.detail_waiting \(waitingCount)")
         case .completed:
             guard alreadyBackedUp > 0 else { return nil }
             return L10n.string("backup.detail_already_backed_up \(alreadyBackedUp)")

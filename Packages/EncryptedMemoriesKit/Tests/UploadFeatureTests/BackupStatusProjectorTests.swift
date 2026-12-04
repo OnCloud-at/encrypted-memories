@@ -761,6 +761,24 @@ final class BackupStatusProjectorTests: XCTestCase {
         XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.detail_waiting \(1)"), "iOS and iPadOS row")
     }
 
+    /// A paused row is held by the person, so it is not waiting: the folder row and the shared status count the same files.
+    func testAFolderPausedRowIsNotCountedAsWaiting() async throws {
+        for index in 0..<2 {
+            var row = entry(id: "plain-\(index)", state: .discovered)
+            row.source = UploadSourceIdentity(kind: .fileURL, identifier: "/folder/plain-\(index).jpg")
+            XCTAssertTrue(queue.upsert(row))
+        }
+        var paused = entry(id: "paused", state: .paused)
+        paused.source = UploadSourceIdentity(kind: .fileURL, identifier: "/folder/paused.jpg")
+        XCTAssertTrue(queue.upsert(paused))
+        let status = try await projectedStatus()
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(status.phase, .waiting)
+        XCTAssertEqual(display.waitingCount, 2, "iOS and iPadOS row")
+        XCTAssertEqual(status.localizedDetail, L10n.string("backup.detail_waiting \(2)"), "macOS folder row")
+        XCTAssertEqual(status.waitingCount, display.waitingCount, "one rule for both counts")
+    }
+
     /// A library whose outstanding rows all wait a week for Proton promises no retry: a calm headline without a time,
     /// no waiting count, and the calm line counts the rows.
     func testOnlyLongProtonWaitsShowACalmHeadlineWithoutARetryTime() async throws {

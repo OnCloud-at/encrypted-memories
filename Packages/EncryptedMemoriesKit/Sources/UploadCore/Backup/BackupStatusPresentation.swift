@@ -149,7 +149,7 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 skippedRemoteDeletions: status.skippedRemoteDeletions)
 
         case .waiting:
-            let waitingCount = status.withoutLongWaits(max(0, status.outstandingCount - status.pendingSourceRechecks))
+            let waitingCount = status.waitingCount
             // Only waits of a week or longer remain: the calm line counts them, and the row promises no retry. A pending
             // Photos recheck and a stored index preparation problem are shorter waits that keep their headline and time.
             let onlyLongWaits =
