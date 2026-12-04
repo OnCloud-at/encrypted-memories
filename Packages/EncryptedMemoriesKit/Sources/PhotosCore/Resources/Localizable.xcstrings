@@ -1430,8 +1430,22 @@
       "extractionState": "manual",
       "comment": "Waiting-state detail: outstanding items that continue on the next run.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld files will continue on the next run" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%lld Dateien werden beim nächsten Durchlauf fortgesetzt" } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld file will continue on the next run" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld files will continue on the next run" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Datei wird beim nächsten Durchlauf fortgesetzt" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Dateien werden beim nächsten Durchlauf fortgesetzt" } }
+            }
+          }
+        }
       }
     },
     "backup.error_background_registration": {

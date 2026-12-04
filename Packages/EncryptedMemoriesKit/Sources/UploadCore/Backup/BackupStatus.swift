@@ -398,6 +398,8 @@ public struct BackupStatus: Sendable, Equatable {
         case .waiting:
             guard !hasOnlyDismissedSourceRechecks else { return nil }
             let waiting = withoutLongWaits(uploadQueued + waitingRetry + max(0, (totalConsidered ?? 0) - checked))
+            // Rows that wait a week or longer are counted in the calm line; with nothing else left, no line.
+            guard waiting > 0 else { return nil }
             return L10n.string("backup.detail_waiting \(waiting)")
         case .completed:
             guard alreadyBackedUp > 0 else { return nil }

@@ -731,32 +731,178 @@ final class BackupStatusProjectorTests: XCTestCase {
 
     /// The macOS folder row shows the waiting detail of the status itself, not the presentation's waiting count.
     func testAFolderLongWaitCountsOnceInTheWaitingDetail() async throws {
-        let weekOld = BackupIssueRecord(
-            kind: .unknown, detail: BackupItemOutcome.sourceUnavailableDetail, automaticRetryAttempt: 3,
-            waitingSince: Date().addingTimeInterval(-8 * 24 * 3600))
-        func file(_ id: String) -> UploadBackupSyncQueueEntry {
-            var row = entry(id: id, state: .discovered)
-            row.source = UploadSourceIdentity(kind: .fileURL, identifier: "/folder/\(id).jpg")
-            return row
-        }
-        for id in ["long-1", "long-2", "long-3"] {
-            var row = file(id)
-            row.lastError = weekOld.persistedValue
-            XCTAssertTrue(queue.upsert(row))
-        }
-        for id in ["plain-1", "plain-2"] {
-            XCTAssertTrue(queue.upsert(file(id)))
-        }
-        let projector = BackupStatusProjector(queue: queue)
-        let recorder = Recorder()
-        await projector.start(generation: UUID(), context: .init()) { recorder.append($0) }
-        let status = try XCTUnwrap(recorder.values.last).status
+        let status = try await folderStatus(longWaits: 3, plainWaits: 2)
         XCTAssertEqual(status.phase, .waiting)
         XCTAssertEqual(status.notBackedUpFailedCount, 3, "the folder row's calm line")
         XCTAssertEqual(
             status.localizedDetail, L10n.string("backup.detail_waiting \(2)"),
             "the three long waits are not counted a second time")
+    }
+
+    /// A folder whose outstanding rows all wait a week or longer shows them only in the calm line: no "0 files" line.
+    func testAFolderWithOnlyLongWaitsShowsNoWaitingLine() async throws {
+        let status = try await folderStatus(longWaits: 3, plainWaits: 0)
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(status.phase, .waiting)
+        XCTAssertEqual(status.notBackedUpFailedCount, 3, "the folder row's calm line")
+        XCTAssertNil(status.localizedDetail, "macOS folder row")
+        XCTAssertEqual(display.waitingCount, 0)
+        XCTAssertNil(display.localizedWaitingDetail, "iOS and iPadOS row")
+        XCTAssertEqual(status.titleKey, "backup.phase_waiting", "the headline is unchanged")
+        XCTAssertEqual(display.headlineKey, "backup.phase_waiting", "the headline is unchanged")
+    }
+
+    /// One plain waiting row next to long waits keeps the line, with the singular count.
+    func testAFolderWithOneWaitingFileBesideLongWaitsCountsOneFile() async throws {
+        let status = try await folderStatus(longWaits: 3, plainWaits: 1)
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(status.phase, .waiting)
+        XCTAssertEqual(status.localizedDetail, L10n.string("backup.detail_waiting \(1)"), "macOS folder row")
+        XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.detail_waiting \(1)"), "iOS and iPadOS row")
+    }
+
+    /// A library whose outstanding rows all wait a week for Proton promises no retry: a calm headline without a time,
+    /// no waiting count, and the calm line counts the rows.
+    func testOnlyLongProtonWaitsShowACalmHeadlineWithoutARetryTime() async throws {
+        let status = try await protonWaitStatus(longWaits: 3, plainWaits: 0)
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(status.phase, .waiting)
+        XCTAssertEqual(status.outstandingIssue, .remoteService)
+        XCTAssertNotNil(status.nextAttemptAt, "the retries continue")
+        XCTAssertEqual(display.headlineKey, "backup.phase_waiting")
+        XCTAssertNil(display.nextAttemptAt)
+        XCTAssertNil(display.localizedRetryDetail)
+        XCTAssertNil(display.localizedWaitingDetail)
+        XCTAssertEqual(display.localizedNotBackedUp, L10n.string("backup.progress_not_backed_up \(3)"))
+        XCTAssertEqual(status.titleKey, "backup.phase_waiting", "the macOS folder headline is the same")
+        XCTAssertNil(status.localizedDetail)
+    }
+
+    /// Plain Proton waits next to long waits keep the Proton headline, its retry time and the waiting count.
+    func testAMixOfLongAndPlainProtonWaitsKeepsTheProtonHeadline() async throws {
+        let status = try await protonWaitStatus(longWaits: 3, plainWaits: 2)
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(display.headlineKey, "backup.phase_waiting_proton")
+        XCTAssertEqual(display.nextAttemptAt, status.nextAttemptAt)
+        XCTAssertNotNil(display.localizedRetryDetail)
+        XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.progress_waiting \(2)"))
+        XCTAssertEqual(display.localizedNotBackedUp, L10n.string("backup.progress_not_backed_up \(3)"))
+    }
+
+    /// One plain Proton wait next to long waits keeps the Proton headline and counts one file.
+    func testOnePlainProtonWaitBesideLongWaitsKeepsTheProtonHeadline() async throws {
+        let status = try await protonWaitStatus(longWaits: 3, plainWaits: 1)
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(display.headlineKey, "backup.phase_waiting_proton")
+        XCTAssertNotNil(display.localizedRetryDetail)
+        XCTAssertEqual(display.waitingCount, 1)
+        XCTAssertEqual(display.localizedWaitingDetail, L10n.string("backup.progress_waiting \(1)"))
+    }
+
+    /// A stored index preparation problem keeps its own headline, retry time and accessory beside week-long waits.
+    func testAnIndexProblemKeepsItsHeadlineAndRetryTimeBesideLongWaits() async throws {
+        let progress = try await protonWaitProjection(longWaits: 3, plainWaits: 0).progress
+        let retryAt = Date().addingTimeInterval(1_800)
+        let cases: [(BackupIssueKind, String, BackupStatusPresentation.Accessory)] = [
+            (.network, "backup.phase_waiting_network", .waiting),
+            (.accountStorage, "backup.phase_waiting_account_storage", .attention),
+            (.remoteService, "backup.phase_waiting_proton", .waiting),
+        ]
+        for (kind, headline, accessory) in cases {
+            var raw = progress
+            raw.remoteIndexPreparationIssue = BackupIssueRecord(kind: kind, detail: "index", nextAttemptAt: retryAt)
+            let status = BackupStatus(progress: raw, isScanning: false)
+            XCTAssertEqual(status.phase, .waiting, "\(kind)")
+            XCTAssertEqual(status.longWaitingCount, 3, "\(kind)")
+            let display = BackupStatusPresentation(status)
+            XCTAssertEqual(display.headlineKey, headline, "\(kind)")
+            XCTAssertEqual(display.nextAttemptAt, retryAt, "\(kind)")
+            XCTAssertNotNil(display.localizedRetryDetail, "\(kind)")
+            XCTAssertEqual(display.accessory, accessory, "\(kind)")
+        }
+    }
+
+    /// A pending Photos recheck is a shorter wait: beside week-long waits the row keeps its retry time.
+    func testAPendingPhotosRecheckBesideLongWaitsKeepsTheRetryTime() async throws {
+        let due = Date().addingTimeInterval(600)
+        var recheck = entry(id: "dismissed", state: .discovered)
+        recheck.updatedAt = due
+        recheck.lastError =
+            BackupIssueRecord(
+                kind: .sourceMissing, detail: "source unavailable", nextAttemptAt: due, automaticRetryAttempt: 3
+            ).persistedValue
+        XCTAssertTrue(queue.upsert(recheck))
+        let status = try await protonWaitStatus(longWaits: 3, plainWaits: 0)
+        XCTAssertEqual(status.phase, .waiting)
+        XCTAssertEqual(status.pendingSourceRechecks, 1)
+        XCTAssertEqual(status.longWaitingCount, 3)
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(display.waitingCount, 0)
+        XCTAssertNotNil(status.nextAttemptAt)
+        XCTAssertEqual(display.nextAttemptAt, status.nextAttemptAt)
+        XCTAssertNotNil(display.localizedRetryDetail)
+    }
+
+    private static let weekAndADayAgo: TimeInterval = -8 * 24 * 3600
+
+    private func folderStatus(longWaits: Int, plainWaits: Int) async throws -> BackupStatus {
+        let weekOld = BackupIssueRecord(
+            kind: .unknown, detail: BackupItemOutcome.sourceUnavailableDetail, automaticRetryAttempt: 3,
+            waitingSince: Date().addingTimeInterval(Self.weekAndADayAgo))
+        func file(_ id: String) -> UploadBackupSyncQueueEntry {
+            var row = entry(id: id, state: .discovered)
+            row.source = UploadSourceIdentity(kind: .fileURL, identifier: "/folder/\(id).jpg")
+            return row
+        }
+        for index in 0..<longWaits {
+            var row = file("long-\(index)")
+            row.lastError = weekOld.persistedValue
+            XCTAssertTrue(queue.upsert(row))
+        }
+        for index in 0..<plainWaits {
+            XCTAssertTrue(queue.upsert(file("plain-\(index)")))
+        }
+        return try await projectedStatus()
+    }
+
+    private func protonWaitStatus(longWaits: Int, plainWaits: Int) async throws -> BackupStatus {
+        try await protonWaitProjection(longWaits: longWaits, plainWaits: plainWaits).status
+    }
+
+    /// Library rows that wait for a proven temporary Proton failure; the long ones started more than a week ago.
+    private func protonWaitProjection(longWaits: Int, plainWaits: Int) async throws -> BackupStatusProjection {
+        let now = Date()
+        let due = now.addingTimeInterval(600)
+        func row(_ id: String, since: Date) -> UploadBackupSyncQueueEntry {
+            var row = entry(id: id, state: .discovered)
+            row.updatedAt = due
+            row.lastError =
+                BackupIssueRecord(
+                    kind: .remoteService, detail: "busy", nextAttemptAt: due, automaticRetryAttempt: 3,
+                    waitingSince: since
+                ).persistedValue
+            return row
+        }
+        for index in 0..<longWaits {
+            XCTAssertTrue(queue.upsert(row("long-\(index)", since: now.addingTimeInterval(Self.weekAndADayAgo))))
+        }
+        for index in 0..<plainWaits {
+            XCTAssertTrue(queue.upsert(row("plain-\(index)", since: now.addingTimeInterval(-3600))))
+        }
+        return try await projection()
+    }
+
+    private func projectedStatus() async throws -> BackupStatus {
+        try await projection().status
+    }
+
+    private func projection() async throws -> BackupStatusProjection {
+        let projector = BackupStatusProjector(queue: queue)
+        let recorder = Recorder()
+        await projector.start(generation: UUID(), context: .init()) { recorder.append($0) }
+        let projection = try XCTUnwrap(recorder.values.last)
         await projector.stop()
+        return projection
     }
 
     func testDismissedSourceRechecksUsePhotosWordingWithoutAProblemListAction() async throws {

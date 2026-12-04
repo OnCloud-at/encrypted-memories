@@ -453,6 +453,23 @@ final class LocalizationTests: XCTestCase {
         }
     }
 
+    /// The waiting line of a backup reads as one file in the singular and keeps the plural text.
+    func testBackupWaitingDetailUsesSingularAndPluralInEnglishAndGerman() throws {
+        let expected: [(language: String, count: Int, text: String)] = [
+            ("en", 1, "1 file will continue on the next run"),
+            ("en", 2, "2 files will continue on the next run"),
+            ("de", 1, "1 Datei wird beim nächsten Durchlauf fortgesetzt"),
+            ("de", 2, "2 Dateien werden beim nächsten Durchlauf fortgesetzt"),
+        ]
+        for (language, count, text) in expected {
+            let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
+            let bundle = try XCTUnwrap(Bundle(path: path), language)
+            let translated = String(
+                localized: "backup.detail_waiting \(count)", bundle: bundle, locale: Locale(identifier: language))
+            XCTAssertEqual(translated, text, "\(language) \(count)")
+        }
+    }
+
     func testPartialMergeFailureReasonIsEnglishAndGerman() throws {
         for (language, text) in [
             ("en", "These groups could not be merged."),
