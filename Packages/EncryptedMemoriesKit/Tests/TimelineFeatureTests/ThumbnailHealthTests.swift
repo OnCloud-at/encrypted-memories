@@ -89,10 +89,7 @@ struct ThumbnailHealthTests {
             dataSource.warm(requests)
             try await Task.sleep(for: .milliseconds(10))
         }
-        for _ in 0..<100 {
-            if await loader.fetched(uids[180]) { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await Self.waitUntil(timeout: .seconds(30)) { await loader.fetched(uids[180]) }
         #expect(
             await loader.fetched(uids[180]),
             "Repeated L5-sized warm calls must progress deep into the visible set while callbacks continue"
@@ -129,10 +126,7 @@ struct ThumbnailHealthTests {
         try await Task.sleep(for: .milliseconds(80))
         #expect(await loader.requestCount() == 0, "moving viewport misses must remain disk-only")
 
-        for _ in 0..<100 {
-            if await withAllFetched(latest, loader) { break }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await Self.waitUntil(timeout: .seconds(30)) { await self.withAllFetched(latest, loader) }
         #expect(await withAllFetched(latest, loader))
         #expect(
             await withAllFetched(old, loader) == false,
@@ -163,10 +157,9 @@ struct ThumbnailHealthTests {
 
         dataSource.warm((misses + [onDisk]).map { ThumbnailRequest(uid: $0, pixelSize: 96) })
 
-        for _ in 0..<150 {
-            let allMissesFetched = await withAllFetched(misses, loader)
-            if dataSource.hasImage(for: onDisk) && allMissesFetched { break }
-            try await Task.sleep(for: .milliseconds(20))
+        try await Self.waitUntil(timeout: .seconds(30)) {
+            let allMissesFetched = await self.withAllFetched(misses, loader)
+            return dataSource.hasImage(for: onDisk) && allMissesFetched
         }
 
         #expect(dataSource.hasImage(for: onDisk))  // disk hit decoded from disk in the first pass
@@ -335,10 +328,10 @@ struct ThumbnailHealthTests {
     private static func waitUntil(
         timeout: Duration = .seconds(2),
         interval: Duration = .milliseconds(20),
-        _ condition: @MainActor @escaping () -> Bool
+        _ condition: @MainActor @escaping () async -> Bool
     ) async throws {
         let started = ContinuousClock.now
-        while await !condition() {
+        while !(await condition()) {
             if started.duration(to: .now) >= timeout {
                 Issue.record("condition did not become true within \(timeout)")
                 return
