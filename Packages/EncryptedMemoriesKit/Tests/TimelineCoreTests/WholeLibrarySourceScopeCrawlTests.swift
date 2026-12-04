@@ -14,7 +14,8 @@ import Testing
     @Suite(.serialized) @MainActor struct WholeLibrarySourceScopeCrawlTests {
         @Test(.timeLimit(.minutes(1)))
         func aGrowingSourceScopeChecksAndLoadsOnlyTheNewPhoto() async throws {
-            let fixture = try await CrawlFixture.loaded(photoCount: 12, withSources: true)
+            let fixture = try await CrawlFixture.loaded(
+                photoCount: 12, withSources: true, configuration: .init(downloadConcurrencyLimit: 1))
             let before = await fixture.counts()
             let added = crawlItem("scope-added")
 
@@ -58,7 +59,8 @@ import Testing
         func aPhotoThatOnlyAnotherSourceAddsJoinsTheRunningCrawl() async throws {
             // No fixture sources and no refresh: the update coordinator never hears of the album photo, so only the
             // crawl can load it.
-            let fixture = try await CrawlFixture.loaded(photoCount: 8)
+            let fixture = try await CrawlFixture.loaded(
+                photoCount: 8, configuration: .init(downloadConcurrencyLimit: 1))
             let graph = LibrarySourceGraph()
             let library = LibrarySource(id: SourceID("crawl-two-sources-library"), capabilities: .readThumbnail)
             let album = LibrarySource(id: SourceID("crawl-two-sources-album"), capabilities: .readThumbnail)
@@ -354,7 +356,11 @@ import Testing
 
         @Test(.timeLimit(.minutes(1)))
         func aPhotoThatJoinsAfterTheCrawlWasStoppedIsCrawled() async throws {
-            let fixture = try await CrawlFixture.loaded(photoCount: 12, withSources: true)
+            // One download worker: the coverage check starts only after the last photo is recorded. With several
+            // workers it can start while another one still downloads and then scan the disk, which this test
+            // counts, on a loaded machine.
+            let fixture = try await CrawlFixture.loaded(
+                photoCount: 12, withSources: true, configuration: .init(downloadConcurrencyLimit: 1))
             // A stop outside reconciliation empties the crawl list but keeps its position at the end of the library.
             await fixture.feed.stopPrefetch()
             // One photo older and one newer than the library: whatever the crawl order, one of them sorts before the

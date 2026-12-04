@@ -3109,6 +3109,8 @@ struct ThumbnailFeedCoreTests {
                 retention: second.thumbnailRetentionScope)
 
             try await Self.waitUntil { await loader.requestCount(for: grown) >= 2 }
+            // The loader counts a request when it starts; the thumbnail reaches the disk a moment later.
+            try await Self.waitUntil { cache.hasUsableDiskData(grown) }
             #expect(cache.hasUsableDiskData(grown), "the retried thumbnail must land on disk")
             #expect(await feed.coverageRefreshStartCountForTesting() >= 2, "growth reopens the coverage check")
             await feed.stopPrefetch()
@@ -3144,6 +3146,8 @@ struct ThumbnailFeedCoreTests {
                 retention: second.thumbnailRetentionScope)
 
             try await Self.waitUntil { await loader.requestCount(for: grown) >= 2 }
+            // The loader counts a request when it starts; the thumbnail reaches the disk a moment later.
+            try await Self.waitUntil { cache.hasUsableDiskData(grown) }
             #expect(cache.hasUsableDiskData(grown), "the retried thumbnail must land on disk")
             try await Task.sleep(for: .milliseconds(300))
             #expect(await loader.requestCount(for: grown) == 2, "the newcomer gets exactly one further request")
