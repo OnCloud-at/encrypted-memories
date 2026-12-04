@@ -1125,6 +1125,63 @@ final class BackupStatusProjectorTests: XCTestCase {
         await projector.stop()
     }
 
+    /// The status names a next attempt and a reason only when both rows that decide them were read. A failed read of
+    /// either row leaves the outstanding items without a time and a reason: the later re-check of a draft row must not
+    /// hide a runnable row that is due now (#1619). Each case uses its own store, so no case sees the failure of
+    /// another case. After an unknown runnable read the draft read does not run, even when a fault waits for it.
+    func testAFailedReadOfEitherEarliestRowLeavesTheOutstandingItemsWithoutATimeOrReason() async throws {
+        final class StatementLog {
+            var draftReads = 0
+        }
+        let due = Date(timeIntervalSince1970: 1_000_000)
+        var runnable = entry(id: "due", state: .discovered)
+        runnable.updatedAt = due
+        var draft = entry(id: "draft", state: .blockedByDraft)
+        draft.updatedAt = due.addingTimeInterval(300)
+        draft.lastError =
+            BackupIssueRecord(
+                kind: .remoteDraft, detail: "pending upload", nextAttemptAt: draft.updatedAt
+            ).persistedValue
+        let runnableRead = "UNION ALL"
+        let draftRead = "state='blockedByDraft' ORDER BY"
+        let countOnly = BackupOutstandingSnapshot(count: 2)
+        // `failing` names the reads that a fault interrupts; `draftReads` is how often the draft read starts.
+        let cases: [(name: String, failing: [String], expected: BackupOutstandingSnapshot, draftReads: Int)] = [
+            ("both reads complete", [], BackupOutstandingSnapshot(count: 2, issue: .unknown, nextAttemptAt: due), 1),
+            ("runnable read unknown, draft row found", [runnableRead], countOnly, 0),
+            ("draft read unknown, runnable row found", [draftRead], countOnly, 1),
+            ("runnable read unknown: the draft read does not run", [runnableRead, draftRead], countOnly, 0),
+        ]
+        for (index, testCase) in cases.enumerated() {
+            let store = try XCTUnwrap(
+                UploadBackupSyncQueueManifestStore(url: tempDirectory.appendingPathComponent("case-\(index).sqlite")))
+            defer { store.close() }
+            XCTAssertTrue(store.upsert(runnable))
+            XCTAssertTrue(store.upsert(draft))
+            let projector = BackupStatusProjector(queue: store, coalescingInterval: 0)
+            let generation = UUID()
+            let context = BackupStatusProjectionContext(isRunning: false)
+            await projector.start(generation: generation, context: context) { _ in }
+            let failing = testCase.failing
+            let log = StatementLog()
+            // One shot more than the failing reads keeps the fault watching every statement after its last shot.
+            let fault = try SQLiteReadInterrupt(
+                in: store,
+                matches: { sql in
+                    if sql.contains(draftRead) { log.draftReads += 1 }
+                    return failing.contains { sql.contains($0) }
+                },
+                shots: failing.count + 1)
+            let projection = await projector.projectNow(context: context, generation: generation, revision: 1)
+            fault.stop()
+            await projector.stop()
+
+            XCTAssertEqual(fault.fired, !failing.isEmpty, testCase.name)
+            XCTAssertEqual(log.draftReads, testCase.draftReads, testCase.name)
+            XCTAssertEqual(projection?.progress.outstanding, testCase.expected, testCase.name)
+        }
+    }
+
     private func entry(
         id: String,
         state: UploadBackupSyncQueueState

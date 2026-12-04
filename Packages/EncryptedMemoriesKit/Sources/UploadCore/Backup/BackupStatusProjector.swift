@@ -490,12 +490,16 @@ public actor BackupStatusProjector {
         guard count > 0 else { return BackupOutstandingSnapshot() }
         guard !isRunning else { return BackupOutstandingSnapshot(count: count) }
 
-        var candidates: [(Date, BackupIssueKind)] = []
-        // A row that cannot be read leaves out its candidate: the status then names no time or reason for it (#1154).
+        // The time and the reason need both rows. A failed read of either leaves out both, because the other row alone
+        // can name a later time than a row that is due now (#1154, #1619).
         // A row that no claim may take now, for example of a drive that is away, sets no time (#1583).
-        if case .found(let entry) = StoreLookup(catching: {
-            try queue.decisionEarliestRunnableEntry(admittingFiles: files)
-        }) {
+        let runnable = StoreLookup(catching: { try queue.decisionEarliestRunnableEntry(admittingFiles: files) })
+        if case .unknown = runnable { return BackupOutstandingSnapshot(count: count) }
+        let draft = StoreLookup(catching: { try queue.decisionEarliestEntry(in: .blockedByDraft) })
+        if case .unknown = draft { return BackupOutstandingSnapshot(count: count) }
+
+        var candidates: [(Date, BackupIssueKind)] = []
+        if case .found(let entry) = runnable {
             let record = BackupIssueRecord.decode(entry.lastError)
             candidates.append(
                 (
@@ -503,7 +507,7 @@ public actor BackupStatusProjector {
                     record.map { $0.isUnprovenServiceWait ? .unknown : $0.kind } ?? .unknown
                 ))
         }
-        if case .found(let entry) = StoreLookup(catching: { try queue.decisionEarliestEntry(in: .blockedByDraft) }) {
+        if case .found(let entry) = draft {
             let record = BackupIssueRecord.decode(entry.lastError)
             if let due = BackupFailedItem.effectiveNextAttempt(record, entry: entry) {
                 candidates.append((due, .remoteDraft))
