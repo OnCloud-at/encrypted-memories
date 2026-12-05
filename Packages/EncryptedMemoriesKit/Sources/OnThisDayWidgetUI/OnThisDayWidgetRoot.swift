@@ -91,6 +91,12 @@ struct OnThisDayWidgetScene {
     let layout: Layout
     let kind: Kind
 
+    /// A scene with a given text, for the tests that render a state in each language.
+    init(family: WidgetFamily, kind: Kind) {
+        layout = Layout(family: family)
+        self.kind = kind
+    }
+
     init(entry: OnThisDayEntry, family: WidgetFamily, locale: Locale = .current) {
         layout = Layout(family: family)
         // A photo that does not decode shows the artwork with the hint to open the app.
@@ -116,11 +122,16 @@ struct OnThisDayWidgetScene {
 
 /// The widget's texts: its hints and the existing On This Day texts.
 enum OnThisDayWidgetText {
+    /// The widget's own short text for a library without a photo from an earlier year: the On This Day area's sentence
+    /// does not fit the Lock Screen widget.
+    static let noEarlierPhotosKey = "widget.onthisday.no_earlier_photos"
+
     static func message(for content: OnThisDayWidgetContent) -> String {
         switch content {
         case .off: L10n.string("widget.off")
         case .openApp, .photos, .otherDayPhotos, .locked, .preparing: L10n.string("widget.onthisday.open_app")
         case .noMemories: OnThisDayCopy.noMemories
+        case .noEarlierPhotos: L10n.string(String.LocalizationValue(noEarlierPhotosKey))
         }
     }
 }

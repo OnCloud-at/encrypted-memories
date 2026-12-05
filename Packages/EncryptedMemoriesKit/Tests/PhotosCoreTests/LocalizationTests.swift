@@ -175,6 +175,10 @@ final class LocalizationTests: XCTestCase {
                 "widget.off", "Turn on widgets in the app's privacy settings.",
                 "Schalte Widgets in den Datenschutz-Einstellungen der App ein."
             ),
+            (
+                "widget.onthisday.no_earlier_photos", "No memories from earlier years yet",
+                "Noch keine Erinnerungen aus früheren Jahren"
+            ),
         ]
         for (key, english, german) in texts {
             XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)

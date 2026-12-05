@@ -50,6 +50,7 @@ final class OnThisDayWidgetRenderTests: XCTestCase {
             ("locked", entry(.locked)),
             ("openApp", entry(.openApp)),
             ("noMemories", entry(.noMemories)),
+            ("noEarlierPhotos", entry(.noEarlierPhotos)),
             ("off", entry(.off)),
         ]
     }
@@ -86,7 +87,7 @@ final class OnThisDayWidgetRenderTests: XCTestCase {
     func testTheTextOnTheArtworkKeepsItsContrastAndStaysOffTheMark() throws {
         let result = try OnThisDayWidgetTextCheck.run(textSize: .large, named: "default-text")
         print("CONTRAST-BEGIN\n\(result.lines.joined(separator: "\n"))\nCONTRAST-END")
-        XCTAssertEqual(result.lines.count, 36)
+        XCTAssertEqual(result.lines.count, 42)
         XCTAssertTrue(
             result.failures.isEmpty,
             "\(result.failures.count) texts fall below 4.5:1 or overlap the mark:\n"

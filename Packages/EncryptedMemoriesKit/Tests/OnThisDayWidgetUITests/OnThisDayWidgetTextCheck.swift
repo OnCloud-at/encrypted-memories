@@ -22,6 +22,7 @@ enum OnThisDayWidgetTextCheck {
         ("locked", entry(.locked)),
         ("openApp", entry(.openApp)),
         ("noMemories", entry(.noMemories)),
+        ("noEarlierPhotos", entry(.noEarlierPhotos)),
         ("off", entry(.off)),
     ]
 

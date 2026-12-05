@@ -54,7 +54,8 @@ public struct OnThisDayWidgetFolder: Sendable {
     ///   exists but cannot be read (before the first unlock after a restart): `.locked`. Any other Keychain error, for
     ///   example a missing entitlement: `.preparing` with `keychainFailed`. A key without a manifest, a manifest without
     ///   a key, a manifest that does not open, and the "preparing" manifest: `.preparing`. Neither is ever `.off`.
-    /// - A manifest of today: today's photos, or `.noMemories`. A manifest of another day (earlier, later, or of another
+    /// - A manifest of today: today's photos, or `.noMemories` (`.noEarlierPhotos` when the library has no photo from an
+    ///   earlier year). A manifest of another day (earlier, later, or of another
     ///   time zone): that day's photos as `.otherDayPhotos`, with no day limit, until the app writes the folder again.
     ///   Without a photo that opens, both show `.openApp`.
     /// - `includePhotos` false reads the manifest only and no photo file: the Lock Screen families get the years, or
@@ -101,7 +102,10 @@ public struct OnThisDayWidgetFolder: Sendable {
         if manifest.isPreparing { return (.preparing, nil) }
         guard manifest.version == OnThisDayWidgetManifest.currentVersion else { return (.openApp, nil) }
         let isToday = manifest.isValid(at: now, timeZone: timeZone)
-        if isToday, !manifest.hasMemories { return (.noMemories, manifest.validUntil) }
+        if isToday, !manifest.hasMemories {
+            // A manifest without the field reads as a library with earlier photos.
+            return (manifest.hasEarlierPhotos == false ? .noEarlierPhotos : .noMemories, manifest.validUntil)
+        }
         var dayCalendar = calendar
         dayCalendar.timeZone = TimeZone(identifier: manifest.timeZoneIdentifier) ?? timeZone
         let photos = manifest.photos.compactMap { entry -> OnThisDayWidgetPhoto? in

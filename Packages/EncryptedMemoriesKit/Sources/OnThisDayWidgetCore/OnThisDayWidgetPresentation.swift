@@ -47,7 +47,7 @@ public enum OnThisDayWidgetPresentation: Equatable, Sendable {
         case .otherDayPhotos(let otherDay):
             photos = otherDay
             isEarlier = true
-        case .off, .locked, .preparing, .openApp, .noMemories:
+        case .off, .locked, .preparing, .openApp, .noMemories, .noEarlierPhotos:
             self = .message(content)
             return
         }

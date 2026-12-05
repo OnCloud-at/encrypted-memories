@@ -159,6 +159,54 @@ import Testing
         #expect(photos.first?.captureDay?.start == Self.day(2023, 12, 4).start)
     }
 
+    /// A day without memories in a library without a photo from an earlier year reads as `.noEarlierPhotos`; another
+    /// day of such a library shows the open-app text, and a manifest written before the field existed reads as a
+    /// library with earlier photos.
+    @Test func aLibraryWithoutAnEarlierYearReadsAsNoEarlierPhotos() throws {
+        let world = try World()
+        let stored = Self.day(2026, 12, 4)
+        let inside = stored.start.addingTimeInterval(3_600)
+        #expect(world.write(stored, years: [], hasMemories: false, hasEarlierPhotos: false))
+        #expect(
+            world.folder.read(now: inside, timeZone: Self.vienna, calendar: Self.calendar).content == .noEarlierPhotos)
+        let later = stored.end.addingTimeInterval(3_600)
+        #expect(world.folder.read(now: later, timeZone: Self.vienna, calendar: Self.calendar).content == .openApp)
+        #expect(world.write(stored, years: [], hasMemories: false, hasEarlierPhotos: true))
+        #expect(world.folder.read(now: inside, timeZone: Self.vienna, calendar: Self.calendar).content == .noMemories)
+
+        // The manifest of an earlier build has no such field.
+        #expect(world.write(stored, years: [], hasMemories: false, hasEarlierPhotos: false))
+        let keys = try #require(try world.folder.storedKeys())
+        let name = OnThisDayWidgetFolder.manifestName
+        let url = try #require(world.folder.url).appendingPathComponent(name)
+        let plain = try #require(OnThisDayWidgetFolder.open(try Data(contentsOf: url), name: name, keys: keys))
+        var json = try #require(try JSONSerialization.jsonObject(with: plain) as? [String: Any])
+        #expect(json["hasEarlierPhotos"] as? Bool == false, "the field is stored")
+        json.removeValue(forKey: "hasEarlierPhotos")
+        try OnThisDayWidgetFolder.seal(try JSONSerialization.data(withJSONObject: json), name: name, keys: keys)
+            .write(to: url)
+        #expect(world.folder.read(now: inside, timeZone: Self.vienna, calendar: Self.calendar).content == .noMemories)
+    }
+
+    /// A manifest exactly as the build before this field wrote it, a day without memories: the widget shows "No
+    /// memories on this day", never the text for a library without earlier photos.
+    @Test func aManifestOfTheEarlierBuildReadsAsALibraryWithEarlierPhotos() throws {
+        let world = try World()
+        let stored = Self.day(2026, 12, 4)
+        #expect(world.write(stored, years: [], hasMemories: false, hasEarlierPhotos: false))
+        let keys = try #require(try world.folder.storedKeys())
+        let name = OnThisDayWidgetFolder.manifestName
+        let url = try #require(world.folder.url).appendingPathComponent(name)
+        let earlierBuild = """
+            {"version":1,"isPreparing":false,"validFrom":\(stored.start.timeIntervalSinceReferenceDate),\
+            "validUntil":\(stored.end.timeIntervalSinceReferenceDate),"timeZoneIdentifier":"Europe/Vienna",\
+            "hasMemories":false,"photos":[]}
+            """
+        try OnThisDayWidgetFolder.seal(Data(earlierBuild.utf8), name: name, keys: keys).write(to: url)
+        let now = stored.start.addingTimeInterval(3_600)
+        #expect(world.folder.read(now: now, timeZone: Self.vienna, calendar: Self.calendar).content == .noMemories)
+    }
+
     // MARK: Presentation
 
     /// A photo of an earlier day shows its capture date on the Home Screen and the Lock Screen, never a number of
@@ -252,7 +300,7 @@ import Testing
         let carriesPhoto: Bool
         switch entry.content {
         case .photos, .otherDayPhotos: carriesPhoto = true
-        case .off, .locked, .preparing, .openApp, .noMemories: carriesPhoto = false
+        case .off, .locked, .preparing, .openApp, .noMemories, .noEarlierPhotos: carriesPhoto = false
         }
         #expect(AppRouteURL.url(for: presentation.route).scheme == "encryptedmemories", "\(label)")
         switch state {
@@ -261,7 +309,7 @@ import Testing
         case .locked, .keychainError, .keyWithoutManifest, .manifestWithoutKey, .unreadableManifest, .corruptManifest,
             .hiddenMemoryPlaceholder:
             #expect(!carriesPhoto, "\(label): \(entry.content)")
-        case .noMemories:
+        case .noMemories, .noEarlierPhotos:
             #expect(!carriesPhoto, "\(label): \(entry.content)")
         case .photoFilesGone:
             // The Lock Screen reads the manifest only and shows the years or the dates; nothing draws a photo.
@@ -288,7 +336,8 @@ import Testing
 
     enum FolderState: CaseIterable {
         case noAppGroup, off, signedOut, locked, keychainError, keyWithoutManifest, manifestWithoutKey
-        case unreadableManifest, corruptManifest, hiddenMemoryPlaceholder, noMemories, photoFilesGone, photos
+        case unreadableManifest, corruptManifest, hiddenMemoryPlaceholder, noMemories, noEarlierPhotos, photoFilesGone
+        case photos
 
         var hasPhotos: Bool { self == .photos }
     }
@@ -342,6 +391,8 @@ import Testing
                 _ = store.writePreparing(generation: store.newWriteGeneration())
             case .noMemories:
                 _ = write(day, years: [], hasMemories: false)
+            case .noEarlierPhotos:
+                _ = write(day, years: [], hasMemories: false, hasEarlierPhotos: false)
             case .photoFilesGone:
                 _ = write(day, years: [1, 2])
                 for name in try FileManager.default.contentsOfDirectory(atPath: url.path)
@@ -353,9 +404,12 @@ import Testing
             }
         }
 
-        func write(_ day: DateInterval, years: [Int], hasMemories: Bool = true) -> Bool {
+        func write(
+            _ day: DateInterval, years: [Int], hasMemories: Bool = true, hasEarlierPhotos: Bool = true
+        ) -> Bool {
             store.write(
                 day: day, timeZone: OnThisDayWidgetEarlierDayTests.vienna, hasMemories: hasMemories,
+                hasEarlierPhotos: hasEarlierPhotos,
                 photos: years.map {
                     OnThisDayWidgetStore.Photo(
                         yearsAgo: $0, uid: PhotoUID(volumeID: "v", nodeID: "photo-\($0)"),

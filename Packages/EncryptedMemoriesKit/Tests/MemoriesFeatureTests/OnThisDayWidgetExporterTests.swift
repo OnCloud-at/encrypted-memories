@@ -45,6 +45,25 @@ import TimelineCore
             #expect(world.content() == .noMemories)
         }
 
+        /// An empty library has no photo from an earlier year: the export writes `.noEarlierPhotos`.
+        @Test func anEmptyLibraryWritesNoEarlierPhotos() async throws {
+            let world = try World(enabled: true)
+            await world.show([])
+            #expect(world.content() == .noEarlierPhotos)
+        }
+
+        /// A library without a photo from an earlier year, with the On This Day area's answer, writes
+        /// `.noEarlierPhotos`; the first photo from an earlier year, on another day, turns it into "No memories on this
+        /// day".
+        @Test func aLibraryWithoutAnEarlierYearWritesNoEarlierPhotos() async throws {
+            let world = try World(enabled: true)
+            let thisYear = world.item("this-year", 2026, day: 3)
+            await world.show([thisYear])
+            #expect(world.content() == .noEarlierPhotos)
+            await world.show([world.item("last-year", 2025, day: 3), thisYear])
+            #expect(world.content() == .noMemories)
+        }
+
         @Test func aLoadingInventoryWritesNoDay() async throws {
             let world = try World(enabled: true)
             await world.show([world.item("a", 2025)], authority: .hydrating)
@@ -159,7 +178,7 @@ import TimelineCore
         /// app".
         @Test func aNewDayWithEqualStacksWritesTheNewDay() async throws {
             let world = try World(enabled: true)
-            await world.show([])
+            await world.show([world.item("other-day", 2025, day: 3)])
             #expect(world.content() == .noMemories)
             world.clock.now = world.clock.now.addingTimeInterval(86_400)
             world.exporter.referenceContextChanged()
@@ -873,7 +892,9 @@ import TimelineCore
             let memory = world.item("a", 2025)
             world.hide(memory)
             await world.show([memory])
-            #expect(world.content() == .noMemories, "a day whose only memory is hidden has none for the widget")
+            #expect(
+                world.content() == .noEarlierPhotos,
+                "a library whose only earlier photo is hidden has none for the widget, as in the area")
 
             world.showAgain(memory)
             await world.settleHiddenChange()
@@ -947,7 +968,7 @@ import TimelineCore
             let memory = world.item("a", 2025)
             world.hide(memory)
             await world.show([memory])
-            #expect(world.content() == .noMemories)
+            #expect(world.content() == .noEarlierPhotos)
 
             await world.show([memory], authority: .hydrating)
             world.showAgain(memory)

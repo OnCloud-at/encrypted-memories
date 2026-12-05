@@ -49,7 +49,8 @@ public final class OnThisDayWidgetStore: @unchecked Sendable {
     /// writes nothing, and so does every write after a delete.
     public func newWriteGeneration() -> CacheWriterGeneration.Token { generation.invalidate() }
 
-    /// Replaces the folder's content with `photos` for `day`. Returns false when nothing was written: the generation
+    /// Replaces the folder's content with `photos` for `day`. `hasEarlierPhotos` false says that the library has no
+    /// photo from an earlier year. Returns false when nothing was written: the generation
     /// changed (a delete ran), there is no folder, or a file could not be written.
     ///
     /// The earlier photo files go first, so the folder stays within `OnThisDayWidgetLimits.maxFolderBytes` also while
@@ -58,7 +59,7 @@ public final class OnThisDayWidgetStore: @unchecked Sendable {
     /// export succeeds. Beyond the six photos, a photo that does not fit is left out and the smaller ones after it stay.
     @discardableResult
     public func write(
-        day: DateInterval, timeZone: TimeZone, hasMemories: Bool, photos: [Photo],
+        day: DateInterval, timeZone: TimeZone, hasMemories: Bool, hasEarlierPhotos: Bool, photos: [Photo],
         generation token: CacheWriterGeneration.Token
     ) -> Bool {
         write(generation: token) { url, keys in
@@ -80,7 +81,8 @@ public final class OnThisDayWidgetStore: @unchecked Sendable {
                         linkToken: OnThisDayWidgetLink.token(for: photo.uid, keys: keys)))
             }
             return OnThisDayWidgetManifest(
-                day: day, timeZoneIdentifier: timeZone.identifier, hasMemories: hasMemories, photos: entries)
+                day: day, timeZoneIdentifier: timeZone.identifier, hasMemories: hasMemories,
+                hasEarlierPhotos: hasEarlierPhotos, photos: entries)
         }
     }
 

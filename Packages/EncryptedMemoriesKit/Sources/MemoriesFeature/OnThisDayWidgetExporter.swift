@@ -439,6 +439,7 @@ public final class OnThisDayWidgetExporter {
             _ = binding.model?.dayID
             _ = binding.model?.hiddenMemories.isUnknown
             _ = binding.model?.hiddenMemories.hiddenUIDs
+            _ = binding.model?.nextMemory
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.trackContent()
@@ -462,6 +463,8 @@ public final class OnThisDayWidgetExporter {
         let request = ExportRequest(
             ownerID: Self.ownerID(id), day: day, timeZone: model.displayCalendar.timeZone,
             hasMemories: !stacks.isEmpty,
+            // The same answer as the On This Day area: a library without a photo from an earlier year.
+            hasEarlierPhotos: model.nextMemory != .noEarlierPhotos,
             cards: Self.cards(of: stacks).map { ExportRequest.Card(yearsAgo: $0.yearsAgo, uid: $0.uid) })
         guard request != lastRequest else { return }
         lastRequest = request
@@ -605,8 +608,8 @@ private final class Worker: @unchecked Sendable {
         markOwner(request.ownerID)
         guard
             store.write(
-                day: request.day, timeZone: request.timeZone, hasMemories: request.hasMemories, photos: photos,
-                generation: store.newWriteGeneration())
+                day: request.day, timeZone: request.timeZone, hasMemories: request.hasMemories,
+                hasEarlierPhotos: request.hasEarlierPhotos, photos: photos, generation: store.newWriteGeneration())
         else {
             storedContent = nil
             return ExportResult(changed: true, missing: missing, failed: true)
@@ -627,6 +630,7 @@ private struct ExportRequest: Equatable, Sendable {
     let day: DateInterval
     let timeZone: TimeZone
     let hasMemories: Bool
+    let hasEarlierPhotos: Bool
     let cards: [Card]
 }
 

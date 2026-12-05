@@ -55,6 +55,10 @@ import WidgetKit
                 .init(date: now, content: .noMemories), .init(date: midnight, content: .openApp),
             ])
         #expect(
+            OnThisDayWidgetTimeline.entries(content: .noEarlierPhotos, validUntil: midnight, now: now) == [
+                .init(date: now, content: .noEarlierPhotos), .init(date: midnight, content: .openApp),
+            ])
+        #expect(
             OnThisDayWidgetTimeline.entries(content: .off, validUntil: midnight, now: now) == [
                 .init(date: now, content: .off)
             ])
@@ -65,7 +69,7 @@ import WidgetKit
         let photo = OnThisDayWidgetPhoto(yearsAgo: 4, jpeg: Data([4]))
         #expect(OnThisDayWidgetPresentation(content: photos, photoIndex: 1, surface: .lockScreen) == .years(4))
         #expect(OnThisDayWidgetPresentation(content: photos, photoIndex: 1, surface: .homeScreen) == .photo(photo))
-        for content in [OnThisDayWidgetContent.off, .openApp, .noMemories] {
+        for content in [OnThisDayWidgetContent.off, .openApp, .noMemories, .noEarlierPhotos] {
             for surface in [OnThisDayWidgetPresentation.Surface.lockScreen, .homeScreen] {
                 #expect(
                     OnThisDayWidgetPresentation(content: content, photoIndex: nil, surface: surface)
@@ -116,7 +120,7 @@ import WidgetKit
         #expect(route(linked, 2, .homeScreen) == .onThisDay, "a photo without a token")
         for surface in [Surface.lockScreen, .homeScreen] {
             #expect(route(.off, nil, surface) == .privacySettings, "the off state links to the Widgets switch")
-            for content in [OnThisDayWidgetContent.locked, .preparing, .openApp, .noMemories] {
+            for content in [OnThisDayWidgetContent.locked, .preparing, .openApp, .noMemories, .noEarlierPhotos] {
                 #expect(route(content, nil, surface) == .onThisDay)
             }
         }
@@ -131,7 +135,7 @@ import WidgetKit
         #expect(
             OnThisDayWidgetTimeline.nextReload(content: .preparing, keychainFailed: true, now: now)
                 == now.addingTimeInterval(3_600))
-        for content in [OnThisDayWidgetContent.off, .preparing, .openApp, .noMemories, photos] {
+        for content in [OnThisDayWidgetContent.off, .preparing, .openApp, .noMemories, .noEarlierPhotos, photos] {
             #expect(OnThisDayWidgetTimeline.nextReload(content: content, now: now) == nil)
         }
         for content in [OnThisDayWidgetContent.locked, .preparing] {
@@ -154,7 +158,7 @@ import WidgetKit
         let uid = PhotoUID(volumeID: "v", nodeID: "four")
         #expect(
             store.write(
-                day: day, timeZone: .gmt, hasMemories: true,
+                day: day, timeZone: .gmt, hasMemories: true, hasEarlierPhotos: true,
                 photos: [OnThisDayWidgetStore.Photo(yearsAgo: 4, uid: uid, jpeg: jpeg)],
                 generation: store.newWriteGeneration()))
         let reads = Recorder<String>()

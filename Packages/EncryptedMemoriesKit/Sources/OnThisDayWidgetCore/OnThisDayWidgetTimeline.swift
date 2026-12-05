@@ -57,7 +57,7 @@ public enum OnThisDayWidgetTimeline {
             }
             return entries
         case .otherDayPhotos: return [Entry(date: now, content: .openApp)]
-        case .openApp, .noMemories, .photos: break
+        case .openApp, .noMemories, .noEarlierPhotos, .photos: break
         }
         guard let validUntil, now < validUntil else { return [Entry(date: now, content: .openApp)] }
         guard case .photos(let photos) = content, !photos.isEmpty else {

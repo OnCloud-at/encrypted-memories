@@ -178,7 +178,8 @@ import Testing
         #expect(fixture.store.erase())
         #expect(
             !fixture.store.write(
-                day: day, timeZone: timeZone, hasMemories: true, photos: [photo(1)], generation: generation))
+                day: day, timeZone: timeZone, hasMemories: true, hasEarlierPhotos: true, photos: [photo(1)],
+                generation: generation))
         #expect(!FileManager.default.fileExists(atPath: fixture.folder.path))
         #expect(fixture.keychain.storedItems.isEmpty)
     }
@@ -190,10 +191,12 @@ import Testing
         let newer = fixture.store.newWriteGeneration()
         #expect(
             fixture.store.write(
-                day: day, timeZone: timeZone, hasMemories: true, photos: [photo(3)], generation: newer))
+                day: day, timeZone: timeZone, hasMemories: true, hasEarlierPhotos: true, photos: [photo(3)],
+                generation: newer))
         #expect(
             !fixture.store.write(
-                day: day, timeZone: timeZone, hasMemories: true, photos: [photo(1)], generation: older))
+                day: day, timeZone: timeZone, hasMemories: true, hasEarlierPhotos: true, photos: [photo(1)],
+                generation: older))
         #expect(fixture.store.folder.read(now: day.start, timeZone: timeZone).content == fixture.expected([photo(3)]))
     }
 
@@ -201,7 +204,7 @@ import Testing
         let store = OnThisDayWidgetStore(folder: OnThisDayWidgetFolder(url: nil, keychain: MemoryKeychainStore()))
         #expect(
             !store.write(
-                day: day, timeZone: timeZone, hasMemories: true, photos: [photo(1)],
+                day: day, timeZone: timeZone, hasMemories: true, hasEarlierPhotos: true, photos: [photo(1)],
                 generation: store.newWriteGeneration()))
         #expect(store.folder.read(now: day.start, timeZone: timeZone).content == .off)
     }
@@ -373,8 +376,8 @@ import Testing
 
         func write(_ day: DateInterval, hasMemories: Bool = true, photos: [OnThisDayWidgetStore.Photo]) -> Bool {
             store.write(
-                day: day, timeZone: TimeZone(identifier: "Europe/Vienna")!, hasMemories: hasMemories, photos: photos,
-                generation: store.newWriteGeneration())
+                day: day, timeZone: TimeZone(identifier: "Europe/Vienna")!, hasMemories: hasMemories,
+                hasEarlierPhotos: true, photos: photos, generation: store.newWriteGeneration())
         }
 
         /// What the widget reads back for `photos` of the written day: their years, their JPEG, their link token under
