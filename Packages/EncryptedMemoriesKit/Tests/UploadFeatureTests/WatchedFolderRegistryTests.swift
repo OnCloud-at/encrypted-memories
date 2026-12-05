@@ -705,6 +705,453 @@ final class WatchedFolderRegistryTests: XCTestCase {
         XCTAssertEqual(reads(drive), [true, true, true, true], "a folder without a recorded volume blocks nothing")
     }
 
+    /// Another drive than the folder's own one is at the folder's path (#1643), for example after a move to a new Mac,
+    /// a restore or a format. The folder says so and offers that drive. Using it records the drive as the folder's
+    /// volume, saves only the volumes, and the folder's files are read there from then on. An offer goes when the
+    /// folder's own drive is back, when no drive is there, and when the volume cannot be read.
+    func testAFolderOnAnotherDriveOffersToUseThatDrive() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark]) { _ in
+            .resolved(path: self.drive, isStale: false)
+        }
+        let id = try XCTUnwrap(registry.folders.first?.id)
+        func folder() -> WatchedFolder? { registry.folders.first { $0.id == id } }
+        func reads(on volume: String) -> Bool {
+            scope(registry).claimFilter(rootExists: { _ in true }, volumeAt: { _ in volume }).admits(
+                path: file(in: drive))
+        }
+        XCTAssertFalse(
+            registry.useConnectedDrive(for: id, expected: "NEW-DRIVE", current: "NEW-DRIVE"), "nothing to use")
+        XCTAssertTrue(registry.admit(volume: "OLD-DRIVE", of: id))
+        XCTAssertNil(folder()?.notice)
+
+        XCTAssertFalse(registry.admit(volume: "NEW-DRIVE", of: id))
+        XCTAssertEqual(folder()?.connectedVolume, "NEW-DRIVE")
+        XCTAssertEqual(folder()?.notice, .otherDriveConnected)
+        XCTAssertFalse(reads(on: "NEW-DRIVE"))
+
+        XCTAssertTrue(registry.admit(volume: "OLD-DRIVE", of: id), "the folder's own drive is back")
+        XCTAssertNil(folder()?.connectedVolume)
+        XCTAssertNil(folder()?.notice)
+        XCTAssertFalse(registry.admit(volume: nil, of: id))
+        XCTAssertNil(folder()?.connectedVolume, "a volume that cannot be read is no drive to use")
+        XCTAssertFalse(registry.admit(volume: "NEW-DRIVE", of: id))
+        XCTAssertTrue(registry.apply(.unresolved, to: id))
+        XCTAssertEqual(folder()?.notice, .driveNotConnected, "no drive is there any more")
+        XCTAssertNil(folder()?.connectedVolume)
+
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: id))
+        XCTAssertFalse(registry.admit(volume: "NEW-DRIVE", of: id))
+        let before = registry
+        XCTAssertTrue(registry.useConnectedDrive(for: id, expected: "NEW-DRIVE", current: "NEW-DRIVE"))
+
+        XCTAssertEqual(folder()?.volume, "NEW-DRIVE")
+        XCTAssertNil(folder()?.connectedVolume)
+        XCTAssertNil(folder()?.notice)
+        XCTAssertTrue(registry.onlyVolumesNeedSaving(since: before), "only the volumes are saved")
+        XCTAssertTrue(reads(on: "NEW-DRIVE"), "the folder's files are read on the drive in use")
+        XCTAssertFalse(reads(on: "OLD-DRIVE"))
+        XCTAssertTrue(registry.admit(volume: "NEW-DRIVE", of: id))
+        XCTAssertFalse(
+            registry.useConnectedDrive(for: id, expected: "NEW-DRIVE", current: "NEW-DRIVE"), "nothing left to use")
+    }
+
+    /// The person confirms a drive (#1643), and the app reads the drive at the folder's path again. Only the drive that
+    /// the person was asked about, still connected, is used. The folder's own drive back ends the offer; another
+    /// drive becomes the new offer; a volume that cannot be read ends it. Nothing is used in these cases.
+    func testUsingTheConnectedDriveReadsTheDriveAgain() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark]) { _ in
+            .resolved(path: self.drive, isStale: false)
+        }
+        let id = try XCTUnwrap(registry.folders.first?.id)
+        func folder() -> WatchedFolder? { registry.folders.first { $0.id == id } }
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: id))
+        XCTAssertFalse(registry.admit(volume: "CARD-B", of: id))
+
+        XCTAssertFalse(registry.useConnectedDrive(for: id, expected: "CARD-B", current: "CARD-A"))
+        XCTAssertEqual(folder()?.volume, "CARD-A", "the folder's own drive is back")
+        XCTAssertNil(folder()?.notice)
+
+        XCTAssertFalse(registry.admit(volume: "CARD-B", of: id))
+        XCTAssertFalse(registry.useConnectedDrive(for: id, expected: "CARD-B", current: "CARD-C"))
+        XCTAssertEqual(folder()?.volume, "CARD-A")
+        XCTAssertEqual(folder()?.connectedVolume, "CARD-C", "the drive that is there now is offered")
+
+        XCTAssertFalse(registry.useConnectedDrive(for: id, expected: "CARD-C", current: nil))
+        XCTAssertEqual(folder()?.volume, "CARD-A")
+        XCTAssertNil(folder()?.connectedVolume)
+        XCTAssertEqual(folder()?.notice, .driveNotConnected, "no readable drive is there")
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: id))
+
+        XCTAssertFalse(registry.admit(volume: "CARD-C", of: id))
+        XCTAssertTrue(registry.useConnectedDrive(for: id, expected: "CARD-C", current: "CARD-C"))
+        XCTAssertEqual(folder()?.volume, "CARD-C")
+    }
+
+    /// The scan of a pass decides the offer (#1643): another drive is offered and not scanned; the folder's own drive
+    /// is scanned and ends an earlier offer; a volume that cannot be read means that the drive is not connected. A
+    /// bookmark that resolves to another path ends an offer too.
+    func testTheScanOfAPassDecidesTheOffer() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark]) { _ in
+            .resolved(path: self.drive, isStale: false)
+        }
+        let id = try XCTUnwrap(registry.folders.first?.id)
+        func folder() -> WatchedFolder? { registry.folders.first { $0.id == id } }
+        XCTAssertTrue(registry.noteVolumeForScan("CARD-A", of: id), "the first scan records the drive")
+
+        XCTAssertFalse(registry.noteVolumeForScan("CARD-B", of: id))
+        XCTAssertEqual(folder()?.notice, .otherDriveConnected)
+        XCTAssertTrue(registry.needsAttention)
+
+        XCTAssertTrue(registry.noteVolumeForScan("CARD-A", of: id), "the folder's own drive is scanned")
+        XCTAssertNil(folder()?.connectedVolume)
+        XCTAssertNil(folder()?.notice)
+        XCTAssertFalse(registry.needsAttention)
+
+        XCTAssertFalse(registry.noteVolumeForScan(nil, of: id))
+        XCTAssertEqual(folder()?.notice, .driveNotConnected)
+        XCTAssertNil(folder()?.connectedVolume)
+
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: id))
+        XCTAssertFalse(registry.noteVolumeForScan("CARD-B", of: id))
+        XCTAssertTrue(registry.apply(.resolved(path: "/Volumes/Drive-1583 1/Photos", isStale: false), to: id))
+        XCTAssertNil(folder()?.connectedVolume, "a drive found at another path is no offer")
+    }
+
+    /// A drive that another registered folder recorded at the same location is that folder's own drive (#1643): it is
+    /// never offered, a scan finds this folder's drive not connected, and it cannot be used for this folder, also when
+    /// the offer came before the other folder recorded the drive.
+    func testAnotherFoldersDriveAtTheSameLocationIsNeverOffered() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : self.disk, isStale: false)
+        }
+        let cardA = cardOf(driveBookmark, in: registry)
+        let cardB = cardOf(diskBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: cardB))
+        func folder() -> WatchedFolder? { registry.folders.first { $0.id == cardA } }
+
+        XCTAssertFalse(registry.admit(volume: "CARD-B", of: cardA), "card B's folder has no volume yet")
+        XCTAssertEqual(folder()?.connectedVolume, "CARD-B")
+        XCTAssertTrue(registry.admit(volume: "CARD-B", of: cardB), "card B's folder records card B at the same path")
+        XCTAssertFalse(registry.useConnectedDrive(for: cardA, expected: "CARD-B", current: "CARD-B"))
+        XCTAssertEqual(folder()?.volume, "CARD-A")
+        XCTAssertNil(folder()?.connectedVolume)
+
+        XCTAssertFalse(registry.admit(volume: "CARD-B", of: cardA))
+        XCTAssertNil(folder()?.connectedVolume)
+        XCTAssertFalse(registry.noteVolumeForScan("CARD-B", of: cardA))
+        XCTAssertEqual(folder()?.notice, .driveNotConnected)
+    }
+
+    /// Two folders at two paths of one drive get a new UUID together, for example after a move to a new Mac (#1643).
+    /// Each folder offers the new drive, and the person can use it for one folder and then for the other: another
+    /// folder at another path does not own the drive.
+    func testTwoFoldersOfOneDriveCanBothUseItsNewIdentity() throws {
+        let scans = "/Volumes/Drive-1583/Scans"
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : scans, isStale: false)
+        }
+        let camera = cardOf(driveBookmark, in: registry)
+        let scanned = cardOf(diskBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "OLD-DISK", of: camera))
+        XCTAssertTrue(registry.admit(volume: "OLD-DISK", of: scanned))
+
+        XCTAssertFalse(registry.admit(volume: "NEW-DISK", of: camera))
+        XCTAssertFalse(registry.admit(volume: "NEW-DISK", of: scanned))
+        XCTAssertTrue(registry.useConnectedDrive(for: camera, expected: "NEW-DISK", current: "NEW-DISK"))
+
+        XCTAssertFalse(registry.admit(volume: "NEW-DISK", of: scanned), "an access start after the first use")
+        XCTAssertEqual(registry.folders.first { $0.id == scanned }?.notice, .otherDriveConnected)
+        XCTAssertTrue(registry.useConnectedDrive(for: scanned, expected: "NEW-DISK", current: "NEW-DISK"))
+        XCTAssertEqual(registry.folders.map(\.volume), ["NEW-DISK", "NEW-DISK"])
+    }
+
+    /// A held folder whose own drive was swapped for another one before a pass never waits for another folder (#1643),
+    /// also while another folder holds its location: its own drive is not there, so removing the other folder would
+    /// not let it back up. The pass decides what its row says (the offer, or "Drive not connected").
+    func testAFolderOnAnotherDriveNeverWaitsForItself() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark]) { _ in
+            .resolved(path: self.drive, isStale: false)
+        }
+        let id = try XCTUnwrap(registry.folders.first?.id)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: id))
+        let held = [id: URL(fileURLWithPath: drive)]
+        let exists: (String) -> Bool = { $0.hasPrefix(self.drive) }
+
+        registry.noteWaitingFolders(held: held, rootExists: exists, volumeAt: { _ in "CARD-B" })
+
+        XCTAssertFalse(registry.folders[0].waitsForOtherFolder)
+        XCTAssertNil(registry.folders[0].notice)
+
+        let cardA = Data("card A".utf8)
+        let cardB = Data("card B".utf8)
+        var shared = WatchedFolderRegistry(
+            savedBookmarks: [cardA, cardB],
+            savedPaths: [cardA.base64EncodedString(): [drive], cardB.base64EncodedString(): [drive]],
+            savedVolumes: [cardA.base64EncodedString(): "CARD-A", cardB.base64EncodedString(): "CARD-B"]
+        ) { $0 == cardA ? .unresolved : .resolved(path: self.drive, isStale: false) }
+        let b = cardOf(cardB, in: shared)
+        let heldB = [b: URL(fileURLWithPath: drive)]
+
+        shared.noteWaitingFolders(held: heldB, rootExists: { _ in true }, volumeAt: { _ in "CARD-C" })
+
+        let folderB = try XCTUnwrap(shared.folders.first { $0.id == b })
+        XCTAssertFalse(folderB.waitsForOtherFolder, "card A's folder holds the path, but card B's drive is not there")
+        XCTAssertNil(folderB.notice)
+        shared.noteWaitingFolders(held: heldB, rootExists: { _ in true }, volumeAt: { _ in "CARD-B" })
+        XCTAssertEqual(shared.folders.first { $0.id == b }?.notice, .waitsForOtherFolder, "card B's own drive is back")
+    }
+
+    /// Using a new drive never releases a location that another registered folder holds (#1641, #1643): the folder
+    /// then waits. While a folder offers a drive, the offer wins over a wait; a bookmark that needs renewal wins over
+    /// both.
+    func testUsingANewDriveKeepsABlockedLocationBlocked() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : self.disk, isStale: false)
+        }
+        let cardA = cardOf(driveBookmark, in: registry)
+        let cardB = cardOf(diskBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: cardA))
+        XCTAssertTrue(registry.admit(volume: "CARD-B", of: cardB))
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: cardB))
+        XCTAssertTrue(registry.apply(.unresolved, to: cardB))
+        XCTAssertFalse(registry.admit(volume: "CARD-C", of: cardA))
+        XCTAssertTrue(registry.useConnectedDrive(for: cardA, expected: "CARD-C", current: "CARD-C"))
+
+        let held = [cardA: URL(fileURLWithPath: drive)]
+        let exists: (String) -> Bool = { $0.hasPrefix(self.drive + "/") }
+        XCTAssertFalse(
+            scope(registry).claimFilter(rootExists: exists, volumeAt: { _ in "CARD-C" }).admits(path: file(in: drive)),
+            "card B's folder still holds the location")
+        XCTAssertTrue(registry.noteWaitingFolders(held: held, rootExists: exists, volumeAt: { _ in "CARD-C" }))
+        XCTAssertEqual(registry.folders.first { $0.id == cardA }?.notice, .waitsForOtherFolder)
+
+        let both = WatchedFolder(
+            bookmark: driveBookmark, path: drive, needsRenewal: false, connectedVolume: "CARD-D",
+            waitsForOtherFolder: true)
+        XCTAssertEqual(both.notice, .otherDriveConnected)
+        var stale = both
+        stale.needsRenewal = true
+        XCTAssertEqual(stale.notice, .mustBeAddedAgain)
+    }
+
+    /// Card A's folder moved to "Drive-1583 1" and keeps the drive path as an earlier path; card B's folder is healthy
+    /// at the drive path (#1641, #1643). Card B's folder waits, and its line says that another folder used the location
+    /// before: connecting a drive does not free it. The same holds while card A's drive is away but the location is
+    /// only its earlier path.
+    func testAFolderThatWaitsForAFolderThatUsedItsLocationBeforeSaysSo() throws {
+        let renamed = "/Volumes/Drive-1583 1/Photos"
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            $0 == self.driveBookmark ? .resolved(path: self.drive, isStale: false) : .unresolved
+        }
+        let cardA = cardOf(driveBookmark, in: registry)
+        let cardB = cardOf(diskBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: renamed, isStale: false), to: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: cardB))
+        XCTAssertTrue(registry.admit(volume: "CARD-B", of: cardB))
+        let held = [cardB: URL(fileURLWithPath: drive)]
+        let volumeAt: (String) -> String? = { $0.hasPrefix(self.drive) ? "CARD-B" : "CARD-A" }
+        func notice(_ id: WatchedFolder.ID) -> WatchedFolderNotice? { registry.folders.first { $0.id == id }?.notice }
+
+        registry.noteWaitingFolders(held: held, rootExists: { _ in true }, volumeAt: volumeAt)
+        XCTAssertNil(notice(cardA), "card A's folder is healthy at its new path")
+        XCTAssertEqual(notice(cardB), .waitsForOtherFolderHoldingLocation)
+        XCTAssertTrue(registry.needsAttention)
+
+        XCTAssertTrue(registry.apply(.unresolved, to: cardA))
+        registry.noteWaitingFolders(held: held, rootExists: { _ in true }, volumeAt: volumeAt)
+        XCTAssertEqual(notice(cardA), .driveNotConnected)
+        XCTAssertEqual(
+            notice(cardB), .waitsForOtherFolderHoldingLocation,
+            "its drive would come back at its new path, which does not free this location")
+    }
+
+    /// The offer line (line 2) only when the other folder's "Use This Drive…" is on screen and would end the wait
+    /// (#1643): its row shows the offer, the location is its current path, and the drive there is the offered one.
+    /// (a) An offer at its new path while the location is only its earlier path, and (b) an offer kept after its
+    /// bookmark needs renewal ("must be added again", no button) give the neutral line 3.
+    func testTheOfferLineOnlyWhenTheOtherFoldersButtonEndsTheWait() throws {
+        let renamed = "/Volumes/Drive-1583 1/Photos"
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            $0 == self.driveBookmark ? .resolved(path: self.drive, isStale: false) : .unresolved
+        }
+        let cardA = cardOf(driveBookmark, in: registry)
+        let cardB = cardOf(diskBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: renamed, isStale: false), to: cardA))
+        XCTAssertFalse(registry.admit(volume: "CARD-C", of: cardA), "card A's folder offers card C at its new path")
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: cardB))
+        XCTAssertTrue(registry.admit(volume: "CARD-B", of: cardB))
+        let held = [cardB: URL(fileURLWithPath: drive)]
+        let volumeAt: (String) -> String? = { $0.hasPrefix(self.drive) ? "CARD-B" : "CARD-C" }
+        func notice(_ id: WatchedFolder.ID) -> WatchedFolderNotice? { registry.folders.first { $0.id == id }?.notice }
+
+        registry.noteWaitingFolders(held: held, rootExists: { _ in true }, volumeAt: volumeAt)
+        XCTAssertEqual(notice(cardA), .otherDriveConnected)
+        XCTAssertEqual(notice(cardB), .waitsForOtherFolderHoldingLocation, "(a) the offer is at another path")
+    }
+
+    /// (b), (c) and (d) of the offer line (#1643), with a watched folder inside another one on a disk with a new UUID.
+    /// Line 2 while the inner folder offers, at its path, the drive that is there. Line 3 while (b) its bookmark needs
+    /// renewal ("must be added again", no button) or (c) the drive at its path is not the offered one. (d) An offer of
+    /// a drive that another folder at the same path owns gives line 3 too: the confirmation refuses it.
+    func testTheOfferLineNeedsTheButtonTheOfferedDriveAndNoOwner() throws {
+        let inner = disk + "/Scans"
+        var registry = WatchedFolderRegistry(savedBookmarks: [diskBookmark, driveBookmark]) {
+            .resolved(path: $0 == self.diskBookmark ? self.disk : inner, isStale: false)
+        }
+        let outerID = cardOf(diskBookmark, in: registry)
+        let innerID = cardOf(driveBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "OLD-DISK", of: outerID))
+        XCTAssertTrue(registry.admit(volume: "OLD-DISK", of: innerID))
+        XCTAssertFalse(registry.admit(volume: "NEW-DISK", of: outerID))
+        XCTAssertTrue(registry.useConnectedDrive(for: outerID, expected: "NEW-DISK", current: "NEW-DISK"))
+        let held = [outerID: URL(fileURLWithPath: disk)]
+        func notice(_ id: WatchedFolder.ID) -> WatchedFolderNotice? { registry.folders.first { $0.id == id }?.notice }
+        func note() {
+            registry.noteWaitingFolders(held: held, rootExists: { _ in true }, volumeAt: { _ in "NEW-DISK" })
+        }
+
+        XCTAssertFalse(registry.admit(volume: "NEW-DISK", of: innerID))
+        note()
+        XCTAssertEqual(notice(outerID), .waitsForOtherFolderToUseDrive)
+
+        XCTAssertFalse(registry.admit(volume: "OTHER-DISK", of: innerID))
+        note()
+        XCTAssertEqual(notice(outerID), .waitsForOtherFolderHoldingLocation, "(c) another drive is offered")
+
+        XCTAssertFalse(registry.admit(volume: "NEW-DISK", of: innerID))
+        XCTAssertTrue(registry.apply(.resolved(path: inner, isStale: true), to: innerID))
+        note()
+        XCTAssertEqual(notice(innerID), .mustBeAddedAgain)
+        XCTAssertEqual(notice(outerID), .waitsForOtherFolderHoldingLocation, "(b) no button on the other row")
+    }
+
+    /// (d): card A's folder offered card B before card B's folder recorded card B at the same path. The confirmation
+    /// refuses that offer, so card B's folder, waiting there, gets line 3, not the offer line (#1643).
+    func testTheOfferLineNeverPointsAtARefusedOffer() throws {
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            $0 == self.driveBookmark ? .resolved(path: self.drive, isStale: false) : .unresolved
+        }
+        let cardA = cardOf(driveBookmark, in: registry)
+        let cardB = cardOf(diskBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: cardA))
+        XCTAssertFalse(registry.admit(volume: "CARD-B", of: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: cardB))
+        XCTAssertTrue(registry.admit(volume: "CARD-B", of: cardB))
+        XCTAssertEqual(registry.folders.first { $0.id == cardA }?.notice, .otherDriveConnected)
+
+        registry.noteWaitingFolders(
+            held: [cardB: URL(fileURLWithPath: drive)], rootExists: { _ in true }, volumeAt: { _ in "CARD-B" })
+
+        XCTAssertEqual(registry.folders.first { $0.id == cardB }?.notice, .waitsForOtherFolderHoldingLocation)
+    }
+
+    /// After a relaunch with card A's drive away, card A's folder has no current path, and its row shows its last
+    /// known path (#1643). Card B's folder, waiting at that path, shows line 1, as before the relaunch.
+    func testTheAwayLineUsesThePathThatTheOtherRowShows() throws {
+        let cardA = Data("card A".utf8)
+        let cardB = Data("card B".utf8)
+        var registry = WatchedFolderRegistry(
+            savedBookmarks: [cardA, cardB],
+            savedPaths: [cardA.base64EncodedString(): [drive], cardB.base64EncodedString(): [drive]],
+            savedVolumes: [cardA.base64EncodedString(): "CARD-A", cardB.base64EncodedString(): "CARD-B"]
+        ) { $0 == cardA ? .unresolved : .resolved(path: self.drive, isStale: false) }
+        let a = cardOf(cardA, in: registry)
+        let b = cardOf(cardB, in: registry)
+        XCTAssertNil(registry.folders.first { $0.id == a }?.path)
+        XCTAssertEqual(registry.folders.first { $0.id == a }?.shownPath, drive)
+
+        registry.noteWaitingFolders(
+            held: [b: URL(fileURLWithPath: drive)], rootExists: { _ in true }, volumeAt: { _ in "CARD-B" })
+
+        XCTAssertEqual(registry.folders.first { $0.id == a }?.notice, .driveNotConnected)
+        XCTAssertEqual(registry.folders.first { $0.id == b }?.notice, .waitsForOtherFolder)
+    }
+
+    /// A location that no other folder holds gives no waiting line (#1643): no line could name the other folder. Here
+    /// the folder's own earlier path inside its current one is on another volume. The scan still skips the folder.
+    func testNoWaitingLineWithoutAnotherFolder() throws {
+        let inner = disk + "/Sub"
+        var registry = WatchedFolderRegistry(savedBookmarks: [diskBookmark]) { _ in
+            .resolved(path: inner, isStale: false)
+        }
+        let id = cardOf(diskBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "DISK", of: id))
+        XCTAssertTrue(registry.apply(.resolved(path: disk, isStale: false), to: id))
+        let held = [id: URL(fileURLWithPath: disk)]
+        let volumeAt: (String) -> String? = { $0.hasPrefix(inner) ? "CARD" : "DISK" }
+
+        registry.noteWaitingFolders(held: held, rootExists: { _ in true }, volumeAt: volumeAt)
+
+        XCTAssertFalse(registry.folders[0].waitsForOtherFolder)
+        XCTAssertFalse(
+            registry.scope(readable: held).admitsScan(ofFolderAt: disk, rootExists: { _ in true }, volumeAt: volumeAt),
+            "the scan still skips the folder")
+    }
+
+    /// A watched folder inside another one on the same disk, and the disk gets a new UUID (#1643). Both folders offer
+    /// the new drive. After the outer folder uses it, the outer folder waits for the inner one, and its line points at
+    /// the inner folder's "Use This Drive…", because the inner folder offers the drive that is there. After the inner
+    /// folder uses it too, neither waits.
+    func testAFolderThatWaitsForAnotherFolderOfferingTheDriveSaysSo() throws {
+        let inner = disk + "/Scans"
+        var registry = WatchedFolderRegistry(savedBookmarks: [diskBookmark, driveBookmark]) {
+            .resolved(path: $0 == self.diskBookmark ? self.disk : inner, isStale: false)
+        }
+        let outerID = cardOf(diskBookmark, in: registry)
+        let innerID = cardOf(driveBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "OLD-DISK", of: outerID))
+        XCTAssertTrue(registry.admit(volume: "OLD-DISK", of: innerID))
+        XCTAssertFalse(registry.admit(volume: "NEW-DISK", of: outerID))
+        XCTAssertFalse(registry.admit(volume: "NEW-DISK", of: innerID))
+        XCTAssertTrue(registry.useConnectedDrive(for: outerID, expected: "NEW-DISK", current: "NEW-DISK"))
+        func notice(_ id: WatchedFolder.ID) -> WatchedFolderNotice? { registry.folders.first { $0.id == id }?.notice }
+
+        registry.noteWaitingFolders(
+            held: [outerID: URL(fileURLWithPath: disk)], rootExists: { _ in true }, volumeAt: { _ in "NEW-DISK" })
+
+        XCTAssertEqual(notice(outerID), .waitsForOtherFolderToUseDrive)
+        XCTAssertEqual(notice(innerID), .otherDriveConnected)
+        XCTAssertTrue(registry.needsAttention)
+
+        XCTAssertTrue(registry.useConnectedDrive(for: innerID, expected: "NEW-DISK", current: "NEW-DISK"))
+        registry.noteWaitingFolders(
+            held: [outerID: URL(fileURLWithPath: disk), innerID: URL(fileURLWithPath: inner)],
+            rootExists: { _ in true }, volumeAt: { _ in "NEW-DISK" })
+        XCTAssertNil(notice(outerID))
+        XCTAssertNil(notice(innerID))
+        XCTAssertFalse(registry.needsAttention)
+    }
+
+    /// The folder of card B waits while card A's folder holds the shared path (#1641), and says so (#1643). Card A's
+    /// folder says that its drive is not connected. Without card A's folder, card B's folder no longer waits.
+    func testAFolderThatWaitsForAnotherFolderSaysSo() throws {
+        let renamed = "/Volumes/Drive-1583 1/Photos"
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : renamed, isStale: false)
+        }
+        let cardA = cardOf(driveBookmark, in: registry)
+        let cardB = cardOf(diskBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: cardA))
+        XCTAssertTrue(registry.admit(volume: "CARD-B", of: cardB))
+        XCTAssertTrue(registry.apply(.unresolved, to: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: cardB))
+        let held = [cardB: URL(fileURLWithPath: drive)]
+        let exists: (String) -> Bool = { $0.hasPrefix(self.drive + "/") }
+
+        XCTAssertTrue(registry.noteWaitingFolders(held: held, rootExists: exists, volumeAt: { _ in "CARD-B" }))
+
+        XCTAssertEqual(registry.folders.first { $0.id == cardB }?.notice, .waitsForOtherFolder)
+        XCTAssertEqual(registry.folders.first { $0.id == cardA }?.notice, .driveNotConnected)
+        XCTAssertFalse(registry.noteWaitingFolders(held: held, rootExists: exists, volumeAt: { _ in "CARD-B" }))
+
+        registry.remove(cardA)
+        XCTAssertTrue(registry.noteWaitingFolders(held: held, rootExists: exists, volumeAt: { _ in "CARD-B" }))
+        XCTAssertNil(registry.folders.first { $0.id == cardB }?.notice)
+    }
+
     /// An earlier path counts too (#1641). Card A's folder was read at the drive path, then card A was mounted as
     /// "Drive-1583 1", so its rows at the drive path wait under its earlier path. Card B's folder holds the drive path
     /// now: the rows at the earlier path are not read on card B. Card A's files at its current path are read.

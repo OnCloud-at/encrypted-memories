@@ -50,6 +50,8 @@ final class FolderBackupController {
     /// A scan failure is not a queue item. Keep it as run-local state so a drained prefix cannot
     /// be presented as a complete backup, without polluting the durable queue with a fake row.
     private var hasFolderEnumerationFailure = false
+    /// True when a pass must start once the running one ends, for example after a folder uses a new drive (#1643).
+    private var passAfterThisOne = false
     /// The skipped-file count of the run that scans now, and the count of the last finished scan, which the status
     /// shows. A file with a type that the app does not back up never enters the queue.
     private var scanSkippedFiles: FolderBackupSkippedFiles?
@@ -147,7 +149,10 @@ final class FolderBackupController {
         else { return }
         lastAppliedStatusProjectionRevision = projection.revision
         let projected = skippedCount.applied(to: projection.status)
-        status = hasFolderEnumerationFailure ? projected.afterFolderEnumerationFailure() : projected
+        // A folder that offers another drive or waits for another folder needs the person, also before a pass (#1643).
+        status =
+            hasFolderEnumerationFailure || registry.needsAttention
+            ? projected.afterFolderEnumerationFailure() : projected
     }
 
     // MARK: - Folder registry (bookmarks are the App-side boundary)
@@ -166,6 +171,34 @@ final class FolderBackupController {
         case .failure(let failure):
             lastMessage = failure.message
         }
+    }
+
+    /// What the person is asked before a folder uses the drive at its location (#1643): the folder's path, the drive
+    /// that it offers, and how many of its files are not backed up yet (nil when the queue cannot say). Nil when the
+    /// folder offers no drive.
+    func connectedDriveQuestion(for id: WatchedFolder.ID) -> ConnectedDriveQuestion? {
+        guard let folder = registry.folders.first(where: { $0.id == id }), let offered = folder.connectedVolume else {
+            return nil
+        }
+        return ConnectedDriveQuestion(
+            folderID: id, folderPath: folder.shownPath, offeredVolume: offered,
+            notBackedUpCount: queueStore?.notBackedUpFileCount(underRoots: registry.paths(of: id)))
+    }
+
+    /// The person confirmed the drive of `question` (#1643). The app reads the drive at the folder's path again: the
+    /// folder uses it only while it is still the drive that the person was asked about. A pass starts after a change,
+    /// or after the pass that runs now.
+    func useConnectedDrive(_ question: ConnectedDriveQuestion) {
+        let current = registry.folders.first { $0.id == question.folderID }?.path.flatMap(Self.volume(atPath:))
+        var used = false
+        updateRegistry { registry in
+            let before = registry
+            used = registry.useConnectedDrive(
+                for: question.folderID, expected: question.offeredVolume, current: current)
+            return registry != before
+        }
+        guard used else { return }
+        if isSyncing { passAfterThisOne = true } else { syncNow() }
     }
 
     func removeFolder(_ id: WatchedFolder.ID) {
@@ -203,11 +236,17 @@ final class FolderBackupController {
         }
     }
 
-    /// Changes the folder list, saves it when its bookmarks or paths changed, and updates the folder access.
+    /// Changes the folder list, saves it when its bookmarks or paths changed (or only its volumes when only they
+    /// changed), and updates the folder access.
     private func updateRegistry(_ change: (inout WatchedFolderRegistry) -> Bool) {
         let before = registry
+        defer { if registry.needsAttention != before.needsAttention { refreshFromQueue() } }
         guard change(&registry) else { return }
-        if registry.needsSaving(since: before) { persistFolders() }
+        if registry.needsSaving(since: before) {
+            persistFolders()
+        } else if registry.onlyVolumesNeedSaving(since: before) {
+            UserDefaults.standard.set(registry.volumesToSave, forKey: Self.volumesDefaultsKey)
+        }
         refreshFolderAccess()
     }
 
@@ -255,8 +294,9 @@ final class FolderBackupController {
                     bookmarkDataIsStale: &stale
                 ), url.startAccessingSecurityScopedResource()
             else { continue }
-            // The folder records its volume now, or another drive at its path is not read (#1628).
-            guard registry.admit(volume: Self.volume(atPath: url.path), of: folder.id) else {
+            // The folder records its volume now, or another drive at its path is not read (#1628). The row says why at
+            // once, as after a pass: the offer of another drive, or "Drive not connected" (#1643).
+            guard registry.noteVolumeForScan(Self.volume(atPath: url.path), of: folder.id) else {
                 url.stopAccessingSecurityScopedResource()
                 continue
             }
@@ -268,6 +308,9 @@ final class FolderBackupController {
             UserDefaults.standard.set(registry.volumesToSave, forKey: Self.volumesDefaultsKey)
         }
         pendingAccess.setScope(registry.scope(readable: accessedFolders))
+        // A folder that waits for another folder at its location says so in Settings (#1641, #1643).
+        registry.noteWaitingFolders(held: accessedFolders, volumeAt: Self.volume(atPath:))
+        if registry.needsAttention != before.needsAttention { refreshFromQueue() }
     }
 
     // MARK: - Pending grid
@@ -372,18 +415,34 @@ final class FolderBackupController {
                     continue
                 }
                 accessedURLs.append(url)
-                // Another drive at the folder's path is not connected: its files are not scanned (#1628).
-                guard folder.admits(volume: Self.volume(atPath: url.path)) else {
-                    self?.applyResolution(.unresolved, to: folder.id)
-                    self?.recordFolderEnumerationFailure(
-                        Self.localizedFolderError(failureClass: .missing, name: folder.shownPath))
+                // Another drive at the folder's path: its files are not scanned (#1628). Settings offers that drive for
+                // the folder, and the folder's own drive ends an earlier offer (#1643). A volume that cannot be read,
+                // and another folder's own drive, count as a drive that is not connected.
+                let volume = Self.volume(atPath: url.path)
+                var scannable = false
+                self?.updateRegistry { registry in
+                    let before = registry
+                    scannable = registry.noteVolumeForScan(volume, of: folder.id)
+                    return registry != before
+                }
+                guard scannable else {
+                    if volume == nil {
+                        self?.recordFolderEnumerationFailure(
+                            Self.localizedFolderError(failureClass: .missing, name: folder.shownPath))
+                    } else {
+                        self?.markFolderNeedsAttention()
+                    }
                     continue
                 }
                 // Another registered folder whose card is not there holds this path: a scan would write this drive's
                 // files over that folder's rows (#1641). The folder waits.
+                // Its row says so (#1643), and the backup does not count as complete.
                 guard
                     self?.pendingAccess.scope.admitsScan(ofFolderAt: url.path, volumeAt: Self.volume(atPath:)) != false
-                else { continue }
+                else {
+                    self?.markFolderNeedsAttention()
+                    continue
+                }
                 // A folder that resolves cleanly is readable again, before the pass claims its rows.
                 self?.applyResolution(.resolved(path: url.path, isStale: false), to: folder.id)
                 do {
@@ -487,11 +546,17 @@ final class FolderBackupController {
     }
 
     private func recordFolderEnumerationFailure(_ message: String) {
+        markFolderNeedsAttention()
+        reportSyncMessage(message)
+    }
+
+    /// A scan that skipped a folder: the backup needs attention and never reads as complete. The folder's row in
+    /// Settings says why (#1643).
+    private func markFolderNeedsAttention() {
         // A scan with a folder that it could not read keeps the skipped count of the last complete scan.
         scanSkippedFiles?.markIncomplete()
         hasFolderEnumerationFailure = true
         status = status.afterFolderEnumerationFailure()
-        reportSyncMessage(message)
     }
 
     private func finishScanPhase(stopped: Bool = false) {
@@ -514,6 +579,10 @@ final class FolderBackupController {
         isSyncing = false
         isScanning = false
         refreshFromQueue()
+        if passAfterThisOne {
+            passAfterThisOne = false
+            syncNow()
+        }
     }
 
     private func requestRunnerStop() {
@@ -539,4 +608,14 @@ final class FolderBackupController {
             )
         }
     }
+}
+
+/// The question before a watched folder uses the drive at its location (#1643).
+struct ConnectedDriveQuestion: Identifiable, Equatable {
+    let folderID: WatchedFolder.ID
+    let folderPath: String
+    let offeredVolume: String
+    /// The folder's files that are not backed up yet, nil when the queue cannot say.
+    let notBackedUpCount: Int?
+    var id: WatchedFolder.ID { folderID }
 }

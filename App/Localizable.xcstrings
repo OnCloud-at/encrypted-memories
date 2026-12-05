@@ -142,6 +142,100 @@
         "de": { "stringUnit": { "state": "translated", "value": "Zugriff muss erneuert werden - bitte Ordner erneut hinzufügen" } }
       }
     },
+    "settings.backup_folder_other_drive": {
+      "extractionState": "manual",
+      "comment": "Shown under a watched folder when another drive than the folder's own one is connected at the folder's location, for example after a move to a new Mac, a restore or a format.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Another drive is connected at this location" } },
+        "de": { "stringUnit": { "state": "translated", "value": "An diesem Speicherort ist ein anderes Laufwerk verbunden" } }
+      }
+    },
+    "settings.backup_folder_use_drive": {
+      "extractionState": "manual",
+      "comment": "Button under a watched folder on another drive. It asks before the folder uses the connected drive.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use This Drive…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dieses Laufwerk verwenden…" } }
+      }
+    },
+    "settings.backup_folder_use_drive_title %@": {
+      "extractionState": "manual",
+      "comment": "Title of the question before a watched folder uses the drive that is connected at its location. %@ is the folder's path.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use the connected drive for “%@”?" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Verbundenes Laufwerk für „%@“ verwenden?" } }
+      }
+    },
+    "settings.backup_folder_use_drive_message": {
+      "extractionState": "manual",
+      "comment": "Message of the question before a watched folder uses the connected drive, when the number of waiting photos is not known.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Photos of this folder from the earlier drive that are not backed up yet and that the connected drive does not hold are removed from the backup. Nothing is deleted from your drives or from Proton Drive. Choose this only if the connected drive holds this folder’s photos, for example after a move to a new Mac, a restore or a copy to a new drive." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fotos dieses Ordners vom früheren Laufwerk, die noch nicht gesichert sind und die das verbundene Laufwerk nicht enthält, werden aus der Sicherung entfernt. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } }
+      }
+    },
+    "settings.backup_folder_use_drive_message_none": {
+      "extractionState": "manual",
+      "comment": "Message of the question before a watched folder uses the connected drive, when no photo of the folder waits for the backup.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No photo of this folder that the app found on the earlier drive waits for the backup. Nothing is deleted from your drives or from Proton Drive. Choose this only if the connected drive holds this folder’s photos, for example after a move to a new Mac, a restore or a copy to a new drive." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Kein Foto dieses Ordners, das die App auf dem früheren Laufwerk gefunden hat, wartet auf die Sicherung. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } }
+      }
+    },
+    "settings.backup_folder_use_drive_message %lld": {
+      "extractionState": "manual",
+      "comment": "Message of the question before a watched folder uses the connected drive. %lld is the number of the folder's photos that are not backed up yet.",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld photo of this folder from the earlier drive is not backed up yet. If the connected drive does not hold it, it is removed from the backup. Nothing is deleted from your drives or from Proton Drive. Choose this only if the connected drive holds this folder’s photos, for example after a move to a new Mac, a restore or a copy to a new drive." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld photos of this folder from the earlier drive are not backed up yet. Those that the connected drive does not hold are removed from the backup. Nothing is deleted from your drives or from Proton Drive. Choose this only if the connected drive holds this folder’s photos, for example after a move to a new Mac, a restore or a copy to a new drive." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Foto dieses Ordners vom früheren Laufwerk ist noch nicht gesichert. Enthält das verbundene Laufwerk es nicht, wird es aus der Sicherung entfernt. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos dieses Ordners vom früheren Laufwerk sind noch nicht gesichert. Die Fotos, die das verbundene Laufwerk nicht enthält, werden aus der Sicherung entfernt. Auf deinen Laufwerken und in Proton Drive wird nichts gelöscht. Wähle dies nur, wenn das verbundene Laufwerk die Fotos dieses Ordners enthält, zum Beispiel nach dem Umzug auf einen neuen Mac, einer Wiederherstellung oder einer Kopie auf ein neues Laufwerk." } }
+            }
+          }
+        }
+      }
+    },
+    "settings.backup_folder_use_drive_confirm": {
+      "extractionState": "manual",
+      "comment": "Confirms that a watched folder uses the drive that is connected at its location.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Use This Drive" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dieses Laufwerk verwenden" } }
+      }
+    },
+    "settings.backup_folder_waits_for_other_folder_before": {
+      "extractionState": "manual",
+      "comment": "Shown under a watched folder that waits because another folder in the list also holds its location in any other way, for example a folder that moved to another path.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting: another folder in this list also holds this location. To back up here, remove the other folder." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wartet: Ein anderer Ordner in dieser Liste belegt diesen Ort ebenfalls. Entferne zum Sichern hier den anderen Ordner." } }
+      }
+    },
+    "settings.backup_folder_waits_for_other_folder_drive": {
+      "extractionState": "manual",
+      "comment": "Shown under a watched folder that waits because every other folder that holds its location offers, at that location, the drive connected there. Only the person knows whether that drive holds the other folder's photos. The quoted button name must equal settings.backup_folder_use_drive.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting: another folder in this list uses this location and offers the drive that is connected here. If this drive holds that folder’s photos, choose “Use This Drive…” there; otherwise remove that folder." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wartet: Ein anderer Ordner in dieser Liste verwendet diesen Ort und bietet das hier verbundene Laufwerk an. Enthält dieses Laufwerk die Fotos des anderen Ordners, wähle dort „Dieses Laufwerk verwenden…“; sonst entferne den anderen Ordner." } }
+      }
+    },
+    "settings.backup_folder_waits_for_other_folder": {
+      "extractionState": "manual",
+      "comment": "Shown under a watched folder that waits because every other folder that holds its location shows Drive not connected there. The quoted name must equal settings.backup_folder_not_connected.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Waiting: another folder in this list uses this location, and its drive is not connected. To back up here, remove the folder marked “Drive not connected”." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wartet: Ein anderer Ordner in dieser Liste verwendet diesen Ort, und sein Laufwerk ist nicht verbunden. Entferne zum Sichern hier den Ordner mit „Laufwerk nicht verbunden“." } }
+      }
+    },
     "settings.backup_folder_error_permission %@": {
       "extractionState": "manual",
       "comment": "Shown when a registered backup folder cannot be read. %@ is the affected name.",
