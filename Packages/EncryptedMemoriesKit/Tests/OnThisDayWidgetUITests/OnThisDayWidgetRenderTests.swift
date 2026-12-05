@@ -109,6 +109,30 @@ final class OnThisDayWidgetRenderTests: XCTestCase {
         XCTAssertEqual(label(.photos([photo])), OnThisDayCopy.yearsAgo(3))
     }
 
+    /// The view draws the bitmap that its timeline decoded, for today's photo and for a photo of another day, and does
+    /// not decode such a photo again: a photo whose JPEG does not decode still draws its timeline's bitmap.
+    func testTheViewDrawsTheTimelinesBitmap() throws {
+        let bitmap = try XCTUnwrap(
+            OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: widgetSampleJPEG()).image, "the sample decodes")
+        let photo = OnThisDayWidgetPhoto(yearsAgo: 3, jpeg: Data([0xFF, 0xD8, 0x00, 0x01]), decoded: bitmap)
+        let scene = OnThisDayWidgetScene(entry: Self.entry(.photos([photo]), photoIndex: 0), family: .systemSmall)
+        guard case .photo(let drawn, _) = scene.kind else {
+            XCTFail("the timeline's bitmap is not drawn: \(scene.kind)")
+            return
+        }
+        XCTAssertTrue(drawn === bitmap)
+
+        let otherDay = OnThisDayWidgetPhoto(
+            yearsAgo: 3, jpeg: Data([0xFF, 0xD8, 0x00, 0x01]), captureDay: Self.captureDay, decoded: bitmap)
+        let otherDayScene = OnThisDayWidgetScene(
+            entry: Self.entry(.otherDayPhotos([otherDay]), photoIndex: 0), family: .systemSmall)
+        guard case .photo(let drawnOtherDay, _) = otherDayScene.kind else {
+            XCTFail("the timeline's bitmap of another day is not drawn: \(otherDayScene.kind)")
+            return
+        }
+        XCTAssertTrue(drawnOtherDay === bitmap)
+    }
+
     /// Preparing and locked show the title and the artwork unredacted: the placeholder redaction changes no pixel.
     func testPreparingAndLockedShowTheTitleUnredacted() throws {
         for state in Self.states where ["preparing", "locked"].contains(state.name) {

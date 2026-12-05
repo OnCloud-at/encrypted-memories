@@ -112,14 +112,53 @@ public struct OnThisDayWidgetPhoto: Equatable, Sendable {
     /// The day the photo was taken, from the stored day and the number of years; nil where it is not known. A photo of
     /// another day than today shows it instead of its number of years.
     public let captureDay: OnThisDayWidgetCaptureDay?
+    /// The JPEG decoded once for a whole timeline (`OnThisDayWidgetTimeline.timeline`), which every entry of that
+    /// timeline shares; nil before. Not part of the photo's equality.
+    public let decoded: CGImage?
 
     public init(
-        yearsAgo: Int, jpeg: Data?, linkToken: String? = nil, captureDay: OnThisDayWidgetCaptureDay? = nil
+        yearsAgo: Int, jpeg: Data?, linkToken: String? = nil, captureDay: OnThisDayWidgetCaptureDay? = nil,
+        decoded: CGImage? = nil
     ) {
         self.yearsAgo = yearsAgo
         self.jpeg = jpeg
         self.linkToken = linkToken
         self.captureDay = captureDay
+        self.decoded = decoded
+    }
+
+    /// The same photo with `decoder`'s image of its JPEG; a photo without a JPEG stays as it is.
+    func decoding(with decoder: OnThisDayWidgetPhotoDecoder) -> OnThisDayWidgetPhoto {
+        guard let jpeg else { return self }
+        return OnThisDayWidgetPhoto(
+            yearsAgo: yearsAgo, jpeg: jpeg, linkToken: linkToken, captureDay: captureDay, decoded: decoder.decode(jpeg))
+    }
+
+    public static func == (lhs: OnThisDayWidgetPhoto, rhs: OnThisDayWidgetPhoto) -> Bool {
+        lhs.yearsAgo == rhs.yearsAgo && lhs.jpeg == rhs.jpeg && lhs.linkToken == rhs.linkToken
+            && lhs.captureDay == rhs.captureDay
+    }
+}
+
+/// Decodes the opened JPEG of a stored photo into the bitmap that the widget draws. Injectable, so a test can count
+/// the decodes.
+public struct OnThisDayWidgetPhotoDecoder: Sendable {
+    public let decode: @Sendable (Data) -> CGImage?
+
+    public init(decode: @escaping @Sendable (Data) -> CGImage?) {
+        self.decode = decode
+    }
+
+    /// An ImageIO thumbnail of at most `OnThisDayWidgetLimits.maxPixelSize` on its longest side, decoded at once rather
+    /// than at each draw, so one bitmap of at most 600 x 600 pixels serves every entry.
+    public static let downsampling = OnThisDayWidgetPhotoDecoder { jpeg in
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: OnThisDayWidgetLimits.maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
 

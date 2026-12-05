@@ -108,7 +108,9 @@ public struct OnThisDayWidgetFolder: Sendable {
         }
         var dayCalendar = calendar
         dayCalendar.timeZone = TimeZone(identifier: manifest.timeZoneIdentifier) ?? timeZone
-        let photos = manifest.photos.compactMap { entry -> OnThisDayWidgetPhoto? in
+        // At most `maxPhotos`, also when a manifest names more: a timeline holds no more bitmaps than that.
+        let photos = manifest.photos.prefix(OnThisDayWidgetLimits.maxPhotos).compactMap {
+            entry -> OnThisDayWidgetPhoto? in
             let captureDay = OnThisDayWidgetCaptureDay(
                 storedDay: manifest.validFrom, yearsAgo: entry.yearsAgo, calendar: dayCalendar)
             guard includePhotos else {

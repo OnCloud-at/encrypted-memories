@@ -51,8 +51,9 @@ public struct OnThisDayWidgetEntryView: View {
     }
 }
 
-/// What one entry draws in one family. A shown photo is decoded when the scene is made, that is for each new root
-/// view.
+/// What one entry draws in one family. A shown photo uses the bitmap that its timeline decoded once. A photo without such
+/// a bitmap, because no timeline built it (a test or a preview) or because the timeline's decode failed, is decoded when
+/// the scene is made.
 struct OnThisDayWidgetScene {
     enum Layout: Equatable {
         /// systemSmall, systemMedium, systemLarge and every family that this code does not know: the artwork.
@@ -105,9 +106,11 @@ struct OnThisDayWidgetScene {
         case .message(.openApp) where entry.isGallerySample:
             kind = .sample(yearsAgo: 1)
         case .photo(let photo):
-            kind = photo.image.map { .photo($0, label: OnThisDayCopy.yearsAgo(photo.yearsAgo)) } ?? openApp
+            kind =
+                (photo.decoded ?? photo.image).map { .photo($0, label: OnThisDayCopy.yearsAgo(photo.yearsAgo)) }
+                ?? openApp
         case .otherDayPhoto(let photo, let captureDay):
-            kind = photo.image.map { .photo($0, label: captureDay.label(locale: locale)) } ?? openApp
+            kind = (photo.decoded ?? photo.image).map { .photo($0, label: captureDay.label(locale: locale)) } ?? openApp
         case .years(let years):
             kind = .photoLabel(short: years.formatted(.number.locale(locale)), long: OnThisDayCopy.yearsAgo(years))
         case .captureDay(let captureDay):
