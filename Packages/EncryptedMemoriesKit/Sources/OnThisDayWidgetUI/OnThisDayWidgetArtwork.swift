@@ -64,9 +64,11 @@ enum OnThisDayWidgetPart: Hashable {
     case text
     case mark
     case symbol
+    case scrim
 }
 
-/// The frames of the text, the calendar mark and the Lock Screen symbol, read by the render tests from the layout.
+/// The frames of the text, the calendar mark, the Lock Screen symbol and the scrim under a photo's label, read by the
+/// render tests from the layout.
 struct OnThisDayWidgetPartFrames: PreferenceKey {
     static var defaultValue: [OnThisDayWidgetPart: Anchor<CGRect>] { [:] }
 

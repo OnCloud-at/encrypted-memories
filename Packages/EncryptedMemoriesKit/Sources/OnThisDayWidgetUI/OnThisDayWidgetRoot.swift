@@ -78,10 +78,10 @@ struct OnThisDayWidgetScene {
         /// A Home Screen photo over the artwork, with its label: today's number of years, or another day's capture
         /// date.
         case photo(CGImage, label: String)
-        /// The gallery's sample: the artwork with a number of years.
-        case sample(yearsAgo: Int)
+        /// The gallery's sample: the artwork with a number of years and its text.
+        case sample(yearsAgo: Int, label: String)
         /// Preparing or locked: the title, never redacted.
-        case title
+        case title(String)
         /// A state's text.
         case message(String)
         /// The shown photo on the Lock Screen, which never draws a photo: a short label for the circular family (the
@@ -91,20 +91,24 @@ struct OnThisDayWidgetScene {
 
     let layout: Layout
     let kind: Kind
+    /// The largest text size of the card of this family (`OnThisDayWidgetSceneContent.cardTextSizeLimit(for:)`).
+    let cardTextSizeLimit: DynamicTypeSize
 
     /// A scene with a given text, for the tests that render a state in each language.
     init(family: WidgetFamily, kind: Kind) {
         layout = Layout(family: family)
+        cardTextSizeLimit = OnThisDayWidgetSceneContent.cardTextSizeLimit(for: family)
         self.kind = kind
     }
 
     init(entry: OnThisDayEntry, family: WidgetFamily, locale: Locale = .current) {
         layout = Layout(family: family)
+        cardTextSizeLimit = OnThisDayWidgetSceneContent.cardTextSizeLimit(for: family)
         // A photo that does not decode shows the artwork with the hint to open the app.
         let openApp = Kind.message(OnThisDayWidgetText.message(for: .openApp))
         switch entry.presentation(in: family) {
         case .message(.openApp) where entry.isGallerySample:
-            kind = .sample(yearsAgo: 1)
+            kind = .sample(yearsAgo: 1, label: OnThisDayCopy.yearsAgo(1))
         case .photo(let photo):
             kind =
                 (photo.decoded ?? photo.image).map { .photo($0, label: OnThisDayCopy.yearsAgo(photo.yearsAgo)) }
@@ -116,7 +120,7 @@ struct OnThisDayWidgetScene {
         case .captureDay(let captureDay):
             kind = .photoLabel(short: captureDay.yearLabel(locale: locale), long: captureDay.label(locale: locale))
         case .message(.locked), .message(.preparing):
-            kind = .title
+            kind = .title(OnThisDayCopy.title)
         case .message(let content):
             kind = .message(OnThisDayWidgetText.message(for: content))
         }
