@@ -1,5 +1,5 @@
 diff --git a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
-index e22b354..bca89d8 100644
+index 3620258..0f0105e 100644
 --- a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 +++ b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 @@ -242,0 +243,39 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
@@ -203,13 +203,13 @@ index e22b354..bca89d8 100644
 @@ -559 +573 @@ extension EncryptedMemoriesClient {
 -        try await cancelOperation(identifier: .removePhotosFromAlbum(cancellationToken))
 +        try await cancelCancellableRequest(identifier: .removePhotosFromAlbum(cancellationToken))
-@@ -596,5 +609,0 @@ extension EncryptedMemoriesClient {
+@@ -597,5 +610,0 @@ extension EncryptedMemoriesClient {
 -        let cancellationTokenSource = try await createCancellationTokenSource(.enumerateNodes(cancellationToken), logger)
 -        defer {
 -            freeCancellationTokenSourceIfNeeded(identifier: .enumerateNodes(cancellationToken))
 -        }
 -
-@@ -602,14 +611,10 @@ extension EncryptedMemoriesClient {
+@@ -603,14 +612,10 @@ extension EncryptedMemoriesClient {
 -        let request = Proton_Drive_Sdk_DrivePhotosClientEnumerateNodesRequest.with {
 -            $0.clientHandle = Int64(clientHandle)
 -            $0.nodeUids = nodeUids.map(\.sdkCompatibleIdentifier)
@@ -234,7 +234,7 @@ index e22b354..bca89d8 100644
 +                    $0.cancellationTokenSourceHandle = Int64(tokenHandle)
 +                }
 +            }, state: WeakReference(value: callbackState), scope: .ownerManaged, owner: callbackState)
-@@ -619 +624 @@ extension EncryptedMemoriesClient {
+@@ -620 +625 @@ extension EncryptedMemoriesClient {
 -        try await cancelOperation(identifier: .enumerateNodes(cancellationToken))
 +        try await cancelCancellableRequest(identifier: .enumerateNodes(cancellationToken))
 diff --git a/Sources/Client/ProtonDriveClient/EventEnumerationCancellationState.swift b/Sources/Client/ProtonDriveClient/EventEnumerationCancellationState.swift
@@ -247,7 +247,7 @@ index b8d0022..2754016 100644
 @@ -29,0 +30 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
 +        await requestCancellation.waitForDispatch()
 diff --git a/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift b/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
-index 9cc8032..9f5ea6d 100644
+index 8b75a41..e0c7f93 100644
 --- a/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
 +++ b/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
 @@ -83 +83 @@ public actor ProtonDriveClient: Sendable, ProtonSDKClient {
@@ -362,7 +362,7 @@ index 9cc8032..9f5ea6d 100644
 @@ -551 +582 @@ extension ProtonDriveClient {
 -        try await cancelOperation(identifier: .getMyFilesRootFolder(cancellationToken))
 +        try await cancelCancellableRequest(identifier: .getMyFilesRootFolder(cancellationToken))
-@@ -555,12 +586,9 @@ extension ProtonDriveClient {
+@@ -556,12 +587,9 @@ extension ProtonDriveClient {
 -        let cancellationTokenSource = try await createCancellationTokenSource(.getNode(cancellationToken), logger)
 -        defer {
 -            freeCancellationTokenSourceIfNeeded(identifier: .getNode(cancellationToken))
@@ -384,16 +384,16 @@ index 9cc8032..9f5ea6d 100644
 +                    $0.cancellationTokenSourceHandle = Int64(tokenHandle)
 +                }
 +            }, state: ())
-@@ -572 +600 @@ extension ProtonDriveClient {
+@@ -573 +601 @@ extension ProtonDriveClient {
 -        try await cancelOperation(identifier: .getNode(cancellationToken))
 +        try await cancelCancellableRequest(identifier: .getNode(cancellationToken))
-@@ -613,5 +640,0 @@ extension ProtonDriveClient {
+@@ -614,5 +641,0 @@ extension ProtonDriveClient {
 -        let cancellationTokenSource = try await createCancellationTokenSource(.enumerateFolderChildren(cancellationToken), logger)
 -        defer {
 -            freeCancellationTokenSourceIfNeeded(identifier: .enumerateFolderChildren(cancellationToken))
 -        }
 -
-@@ -619,14 +642,10 @@ extension ProtonDriveClient {
+@@ -620,14 +643,10 @@ extension ProtonDriveClient {
 -        let request = Proton_Drive_Sdk_DriveClientEnumerateFolderChildrenRequest.with {
 -            $0.clientHandle = Int64(clientHandle)
 -            $0.folderUid = folderUid.sdkCompatibleIdentifier
@@ -418,31 +418,31 @@ index 9cc8032..9f5ea6d 100644
 +                    $0.cancellationTokenSourceHandle = Int64(tokenHandle)
 +                }
 +            }, state: WeakReference(value: callbackState), scope: .ownerManaged, owner: callbackState)
-@@ -636 +655 @@ extension ProtonDriveClient {
+@@ -637 +656 @@ extension ProtonDriveClient {
 -        try await cancelOperation(identifier: .enumerateFolderChildren(cancellationToken))
 +        try await cancelCancellableRequest(identifier: .enumerateFolderChildren(cancellationToken))
-@@ -656 +675 @@ extension ProtonDriveClient {
+@@ -657 +676 @@ extension ProtonDriveClient {
 -        activeEventEnumerations[identifier] = cancellationState
 +        activeEnumerations[identifier] = cancellationState
-@@ -678 +697 @@ extension ProtonDriveClient {
+@@ -679 +698 @@ extension ProtonDriveClient {
 -            await releaseEventEnumeration(
 +            await releaseEnumeration(
-@@ -684 +703 @@ extension ProtonDriveClient {
+@@ -685 +704 @@ extension ProtonDriveClient {
 -            await releaseEventEnumeration(
 +            await releaseEnumeration(
-@@ -691 +710 @@ extension ProtonDriveClient {
+@@ -692 +711 @@ extension ProtonDriveClient {
 -            await releaseEventEnumeration(
 +            await releaseEnumeration(
-@@ -702 +721 @@ extension ProtonDriveClient {
+@@ -703 +722 @@ extension ProtonDriveClient {
 -        guard let state = activeEventEnumerations.removeValue(forKey: identifier) else {
 +        guard let state = activeEnumerations.removeValue(forKey: identifier) else {
-@@ -1008,5 +1026,0 @@ extension ProtonDriveClient {
+@@ -1009,5 +1027,0 @@ extension ProtonDriveClient {
 -        let cancellationTokenSource = try await createCancellationTokenSource(.enumerateDevices(cancellationToken), logger)
 -        defer {
 -            freeCancellationTokenSourceIfNeeded(identifier: .enumerateDevices(cancellationToken))
 -        }
 -
-@@ -1014,13 +1028,9 @@ extension ProtonDriveClient {
+@@ -1015,13 +1029,9 @@ extension ProtonDriveClient {
 -        let request = Proton_Drive_Sdk_DriveClientEnumerateDevicesRequest.with {
 -            $0.clientHandle = Int64(clientHandle)
 -            $0.cancellationTokenSourceHandle = Int64(cancellationTokenSource.handle)
@@ -465,10 +465,10 @@ index 9cc8032..9f5ea6d 100644
 +                    $0.yieldAction = Int64(ObjectHandle(callback: cDeviceEnumerationCallback))
 +                }
 +            }, state: WeakReference(value: callbackState), scope: .ownerManaged, owner: callbackState)
-@@ -1030 +1040 @@ extension ProtonDriveClient {
+@@ -1031 +1041 @@ extension ProtonDriveClient {
 -        try await cancelOperation(identifier: .enumerateDevices(cancellationToken))
 +        try await cancelCancellableRequest(identifier: .enumerateDevices(cancellationToken))
-@@ -1034,14 +1044,10 @@ extension ProtonDriveClient {
+@@ -1035,14 +1045,10 @@ extension ProtonDriveClient {
 -        let cancellationTokenSource = try await createCancellationTokenSource(.createDevice(cancellationToken), logger)
 -        defer {
 -            freeCancellationTokenSourceIfNeeded(identifier: .createDevice(cancellationToken))
@@ -493,7 +493,7 @@ index 9cc8032..9f5ea6d 100644
 +                    $0.cancellationTokenSourceHandle = Int64(tokenHandle)
 +                }
 +            }, state: ())
-@@ -1052 +1058 @@ extension ProtonDriveClient {
+@@ -1053 +1059 @@ extension ProtonDriveClient {
 -        try await cancelOperation(identifier: .createDevice(cancellationToken))
 +        try await cancelCancellableRequest(identifier: .createDevice(cancellationToken))
 diff --git a/Sources/Plumbing/InternalTypes.swift b/Sources/Plumbing/InternalTypes.swift
@@ -504,7 +504,7 @@ index aa09d2c..c91ab06 100644
 +
 +extension WeakReference: @unchecked Sendable where T: Sendable {}
 diff --git a/Sources/Plumbing/SDKRequestHandler.swift b/Sources/Plumbing/SDKRequestHandler.swift
-index 96d39e7..96616d9 100644
+index 27ba8b4..cfe9ee4 100644
 --- a/Sources/Plumbing/SDKRequestHandler.swift
 +++ b/Sources/Plumbing/SDKRequestHandler.swift
 @@ -11,0 +12,38 @@ enum SDKRequestHandler {

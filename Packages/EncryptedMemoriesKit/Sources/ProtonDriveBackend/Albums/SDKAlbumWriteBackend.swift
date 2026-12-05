@@ -36,7 +36,7 @@ enum SDKAlbumWriteError: Error, Equatable {
     case missingResult(PhotoUID)
 }
 
-/// `AlbumWriteBackend` over the album calls of SDK 0.33.1. The SDK runs the album cryptography.
+/// `AlbumWriteBackend` over the album calls of SDK 0.34.0. The SDK runs the album cryptography.
 ///
 /// An album identifier is a bare node identifier of an album in the account's own Photos volume, so every
 /// call addresses `ownVolumeID()`. Shared albums stay read-only (`AlbumsRepository.rejectSharedAlbumTarget`).
@@ -45,7 +45,7 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
     static let alreadyInAlbumCode = 2_500
     /// The SDK refuses a photo whose parent already is the album before it sends a request. The SDK sends the
     /// simple name of the exception type (`Type.Name`, no namespace) as the error type, with the undefined
-    /// domain and no code (upstream `ExceptionExtensions.ToProtoError`, `InteropErrorConverter`, tag cs/v0.33.1).
+    /// domain and no code (upstream `ExceptionExtensions.ToProtoError`, `InteropErrorConverter`, tag cs/v0.34.0).
     static let alreadyInAlbumErrorType = "PhotoAlreadyInTargetException"
 
     private let client: any SDKAlbumWriteClient

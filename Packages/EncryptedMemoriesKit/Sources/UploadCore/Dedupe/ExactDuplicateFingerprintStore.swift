@@ -48,7 +48,8 @@ public final class ExactDuplicateFingerprintStore: @unchecked Sendable {
             CREATE TABLE fingerprint_context(id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL);
             CREATE TABLE fingerprint(link_id TEXT PRIMARY KEY, payload BLOB NOT NULL);
             """
-        let version = SQLiteUserVersion(version: 1)
+        // Version 2: capture times of version 1 came from an SDK that shifted them by the device's UTC offset.
+        let version = SQLiteUserVersion(version: 2)
         guard
             let db = SQLiteStoreSchemaGate.openRebuildableStore(
                 at: url.standardized, schemaSQL: schema, policy: policy,

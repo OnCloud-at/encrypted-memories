@@ -27,7 +27,7 @@ struct SDKCapabilities {
     /// Upload capabilities, as the UI sees them (the wired SDK uploader). Single source of truth.
     var upload = UploadBackendCapabilities.sdkUploader
 
-    /// The app reads the album catalog, sharing and membership through SDK 0.33.1 and sends the five album writes
+    /// The app reads the album catalog, sharing and membership through SDK 0.34.0 and sends the five album writes
     /// (create, cover, delete, add, remove) through its album calls. Direct Photos HTTP remains for two uses: Album
     /// Sync creates albums and attaches photos through the album write service, and the photos of an owned album are
     /// listed over HTTP.

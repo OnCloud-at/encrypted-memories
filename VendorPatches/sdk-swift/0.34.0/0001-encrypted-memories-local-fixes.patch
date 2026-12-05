@@ -1,5 +1,5 @@
 diff --git a/Package.swift b/Package.swift
-index e903e4e..5ad9f0d 100644
+index 1a87f4e..182d7d5 100644
 --- a/Package.swift
 +++ b/Package.swift
 @@ -3,0 +4 @@
@@ -117,7 +117,7 @@ index f8ba40e..220a08a 100644
 +        await freeTask().value
 +    }
 diff --git a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
-index a939fca..7208f22 100644
+index bfc9520..8ca2de7 100644
 --- a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 +++ b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 @@ -69,0 +70,2 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
@@ -182,18 +182,10 @@ index a939fca..7208f22 100644
 +                "Proton_Drive_Sdk_DrivePhotosClientFreeRequest failed: \(error)",
 +                category: "EncryptedMemoriesClient.freeEncryptedMemoriesClient"
 +            )
-@@ -639,0 +671 @@ extension EncryptedMemoriesClient {
-+        overrideExistingDraft: Bool = false,
-@@ -655,0 +688 @@ extension EncryptedMemoriesClient {
-+            overrideExistingDraft: overrideExistingDraft,
-@@ -670,0 +704 @@ extension EncryptedMemoriesClient {
+@@ -677,0 +709 @@ extension EncryptedMemoriesClient {
 +        try operation.claimStart()
-@@ -692,0 +727 @@ extension EncryptedMemoriesClient {
-+        overrideExistingDraft: Bool = false,
-@@ -715,0 +751 @@ extension EncryptedMemoriesClient {
-+            overrideExistingDraft: overrideExistingDraft,
 diff --git a/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift b/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
-index ebeac55..0d07de1 100644
+index f836431..f55d13b 100644
 --- a/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
 +++ b/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
 @@ -368,0 +369 @@ extension ProtonDriveClient {
@@ -318,21 +310,19 @@ index 367242f..f6b161f 100644
 +        activeDownloads[cancellationToken] = activeDownload
 +        return activeDownload
 diff --git a/Sources/FileOperations/Uploads/PhotoUploadsManager.swift b/Sources/FileOperations/Uploads/PhotoUploadsManager.swift
-index 9c487da..3944e58 100644
+index 8e915e6..6eacc2b 100644
 --- a/Sources/FileOperations/Uploads/PhotoUploadsManager.swift
 +++ b/Sources/FileOperations/Uploads/PhotoUploadsManager.swift
-@@ -9 +9 @@ actor PhotoUploadsManager {
+@@ -12 +12 @@ actor PhotoUploadsManager {
 -    private var activeUploads: [UUID: CancellationTokenSource] = [:]
 +    private var activeUploads: [UUID: ActiveUploadState] = [:]
-@@ -18 +18,4 @@ actor PhotoUploadsManager {
+@@ -24 +24,4 @@ actor PhotoUploadsManager {
 -            $0.free()
 +            let activeUpload = $0
 +            guard !activeUpload.ownsOperation() else { return }
 +            activeUpload.cancellation.requestCancellation()
 +            Task { await activeUpload.releaseResources() }
-@@ -32,0 +36 @@ actor PhotoUploadsManager {
-+        overrideExistingDraft: Bool,
-@@ -37,27 +41,56 @@ actor PhotoUploadsManager {
+@@ -44,28 +47,56 @@ actor PhotoUploadsManager {
 -        let cancellationTokenSource = try await CancellationTokenSource(logger: logger)
 -        activeUploads[cancellationToken] = cancellationTokenSource
 -
@@ -347,6 +337,7 @@ index 9c487da..3944e58 100644
 -            mainPhotoUid: mainPhotoUid,
 -            tags: tags,
 -            additionalMetadata: additionalMetadata,
+-            overrideExistingDraft: overrideExistingDraft,
 -            cancellationHandle: cancellationHandle
 -        )
 -
@@ -416,71 +407,67 @@ index 9c487da..3944e58 100644
 +            removeUpload(cancellationToken, ifSameAs: activeUpload)
 +            throw error
 +        }
-@@ -73 +106,3 @@ actor PhotoUploadsManager {
+@@ -81 +112,3 @@ actor PhotoUploadsManager {
 -        expectedSHA1: Data? = nil
 +        expectedSHA1: Data? = nil,
 +        activeUpload: ActiveUploadState,
 +        transaction: UploadResourceTransaction
-@@ -74,0 +110 @@ actor PhotoUploadsManager {
+@@ -82,0 +116 @@ actor PhotoUploadsManager {
 +        try activeUpload.cancellation.check()
-@@ -86,0 +123,3 @@ actor PhotoUploadsManager {
+@@ -94,0 +129,3 @@ actor PhotoUploadsManager {
 +        activeUpload.setBufferCleanup(deallocateBuffers)
 +        transaction.add(stage: .buffers) { activeUpload.releaseBuffers() }
 +        try activeUpload.cancellation.check()
-@@ -111,0 +151,8 @@ actor PhotoUploadsManager {
-+            let logger = self.logger
-+            transaction.add(stage: .controller) {
-+                await UploadOperation.freeUploadController(Int64(uploadControllerHandle), logger: logger)
-+            }
-+            transaction.addRollbackOnly(stage: .controller) {
-+                await disposeUploadController(Int64(uploadControllerHandle), logger: logger)
-+            }
+@@ -119,0 +157,8 @@ actor PhotoUploadsManager {
++        let logger = self.logger
++        transaction.add(stage: .controller) {
++            await UploadOperation.freeUploadController(Int64(uploadControllerHandle), logger: logger)
++        }
++        transaction.addRollbackOnly(stage: .controller) {
++            await disposeUploadController(Int64(uploadControllerHandle), logger: logger)
++        }
 +        try activeUpload.cancellation.check()
-@@ -113 +160 @@ actor PhotoUploadsManager {
+@@ -121 +166 @@ actor PhotoUploadsManager {
 -        return UploadOperation(
 +        let operation = UploadOperation(
-@@ -118,0 +166,2 @@ actor PhotoUploadsManager {
+@@ -126,0 +172,2 @@ actor PhotoUploadsManager {
 +            cancellationLatch: activeUpload.cancellation,
 +            resourceTransaction: transaction,
-@@ -124,3 +173 @@ actor PhotoUploadsManager {
+@@ -132,3 +179 @@ actor PhotoUploadsManager {
 -                guard let self else { return }
 -                deallocateBuffers()
 -                await self.freeCancellationTokenSourceIfNeeded(cancellationToken: cancellationToken)
 +                await self?.finishUpload(cancellationToken, ifSameAs: activeUpload)
-@@ -128,0 +176 @@ actor PhotoUploadsManager {
+@@ -136,0 +182 @@ actor PhotoUploadsManager {
 +        return operation
-@@ -133 +181 @@ actor PhotoUploadsManager {
+@@ -141 +187 @@ actor PhotoUploadsManager {
 -        guard let uploadCancellationToken = activeUploads[cancellationToken] else {
 +        guard let activeUpload = activeUploads[cancellationToken] else {
-@@ -137 +185,5 @@ actor PhotoUploadsManager {
+@@ -145 +191,5 @@ actor PhotoUploadsManager {
 -        try await uploadCancellationToken.cancel()
 +        activeUpload.cancellation.requestCancellation()
 +        guard activeUpload.cancellation.claimNativeCancellation() else { return }
 +        guard let cancellationTask = activeUpload.beginNativeCancellation() else { return }
 +        try await cancellationTask.value
 +    }
-@@ -139,2 +191,4 @@ actor PhotoUploadsManager {
+@@ -147,2 +197,4 @@ actor PhotoUploadsManager {
 -        activeUploads[cancellationToken] = nil
 -        uploadCancellationToken.free()
 +    private func beginUpload(_ cancellationToken: UUID) -> ActiveUploadState {
 +        let activeUpload = ActiveUploadState()
 +        activeUploads[cancellationToken] = activeUpload
 +        return activeUpload
-@@ -143,2 +197,2 @@ actor PhotoUploadsManager {
+@@ -151,2 +203,2 @@ actor PhotoUploadsManager {
 -    private func freeCancellationTokenSourceIfNeeded(cancellationToken: UUID) {
 -        guard let cancellationTokenSource = activeUploads[cancellationToken] else { return }
 +    private func removeUpload(_ cancellationToken: UUID, ifSameAs activeUpload: ActiveUploadState) {
 +        guard activeUploads[cancellationToken] === activeUpload else { return }
-@@ -146 +200,4 @@ actor PhotoUploadsManager {
+@@ -154 +206,4 @@ actor PhotoUploadsManager {
 -        cancellationTokenSource.free()
 +    }
 +
 +    private func finishUpload(_ cancellationToken: UUID, ifSameAs activeUpload: ActiveUploadState) {
 +        removeUpload(cancellationToken, ifSameAs: activeUpload)
-@@ -158,0 +216 @@ actor PhotoUploadsManager {
-+        overrideExistingDraft: Bool,
-@@ -175,0 +234 @@ actor PhotoUploadsManager {
-+            $0.overrideExistingDraftByOtherClient = overrideExistingDraft
 diff --git a/Sources/FileOperations/Uploads/UploadLifecycleSupport.swift b/Sources/FileOperations/Uploads/UploadLifecycleSupport.swift
 new file mode 100644
 index 0000000..825b19a
@@ -1114,7 +1101,7 @@ index c1f6f71..a7743d1 100644
 +    }
 +
 diff --git a/Sources/Plumbing/SDKRequestHandler.swift b/Sources/Plumbing/SDKRequestHandler.swift
-index 6f33a01..96d39e7 100644
+index e93d6ee..27ba8b4 100644
 --- a/Sources/Plumbing/SDKRequestHandler.swift
 +++ b/Sources/Plumbing/SDKRequestHandler.swift
 @@ -7,0 +8,31 @@ enum SDKRequestHandler {
