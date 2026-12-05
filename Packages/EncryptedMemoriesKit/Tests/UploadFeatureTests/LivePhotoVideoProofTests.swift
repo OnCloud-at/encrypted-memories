@@ -439,14 +439,7 @@ final class LivePhotoVideoProofPipelineTests: XCTestCase {
         _ descriptor: UploadResourceDescriptor? = nil, failure: UploadError.InternalFailure = .remoteCopyNotFinal,
         file: StaticString = #filePath, line: UInt = #line
     ) async {
-        do {
-            let result = try await pipeline.resolve(descriptor ?? video())
-            XCTFail("expected \(failure), got \(result.decision)", file: file, line: line)
-        } catch UploadError.internalFailure(let thrown) {
-            XCTAssertEqual(thrown, failure, file: file, line: line)
-        } catch {
-            XCTFail("expected \(failure), got \(error)", file: file, line: line)
-        }
+        await assertCheckFails(pipeline, descriptor ?? video(), with: failure, file: file, line: line)
         XCTAssertNil(store.record(for: (descriptor ?? video()).source)?.outcome, file: file, line: line)
     }
 
@@ -472,6 +465,7 @@ final class LivePhotoVideoProofPipelineTests: XCTestCase {
 
             XCTAssertEqual(result.decision, .upload, "\(String(describing: row.linkState))")
         }
+        XCTAssertTrue(checker.relatedLookups.isEmpty, "a plain video never reads the list of its main photo")
     }
 
     func testAVideoWhoseCopyIsActiveWithoutItsPhotoStateWaits() async throws {
@@ -570,6 +564,144 @@ final class LivePhotoVideoProofPipelineTests: XCTestCase {
         let result = try await pipeline.resolve(seriesMember())
 
         XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "member-copy"))
+    }
+
+    // MARK: - The related list and the read of a copy disagree (#1657)
+
+    /// The video of a replacing edit reads a row without LinkState also when the related list of its main photo leaves
+    /// it out: the list may not name another device's unfinished upload under the main photo (#1657). The read decides
+    /// as for a plain video: an unfinished copy waits, a copy under the main photo settles, a copy elsewhere leaves.
+    func testAVideoOfAReplacingEditReadsARowWithoutLinkStateThatTheListLeavesOut() async throws {
+        checker.relatedLinkIDsByMainLinkID["live-main"] = []
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("unlisted")]
+        checker.linkVisibilityByID["unlisted"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: "live-main", hasExplicitState: true, hasExplicitPhotoState: true,
+            isExplicitDraft: true)
+        await assertTheVideoWaits(video(replacesEarlierUpload: true))
+
+        checker.linkVisibilityByID["unlisted"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "live-main", hasExplicitState: true, hasExplicitPhotoState: true)
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        let settled = try await pipeline.resolve(video(replacesEarlierUpload: true))
+        XCTAssertEqual(settled.decision, .skip(.activeDuplicate, remoteLinkID: "unlisted"))
+
+        store.forgetRemoteLinks(["unlisted"], of: video().source)
+        checker.linkVisibilityByID["unlisted"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "other-main", hasExplicitState: true, hasExplicitPhotoState: true)
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        let elsewhere = try await pipeline.resolve(video(replacesEarlierUpload: true))
+        await pipeline.uploadDidFail(video(replacesEarlierUpload: true))
+        XCTAssertEqual(elsewhere.decision, .upload, "the list and the read agree: the copy is not this video")
+    }
+
+    /// A row without LinkState and without a link (absent or empty) cannot be read: the video of a replacing edit waits
+    /// for it, as the edited main photo does (#1657, #1673).
+    func testAVideoOfAReplacingEditWaitsForARowWithoutLinkStateAndWithoutALink() async throws {
+        checker.relatedLinkIDsByMainLinkID["live-main"] = []
+        for link in [nil, ""] as [String?] {
+            checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [
+                RemotePhotoDuplicate(
+                    nameHash: "nh(IMG_1.MOV)", contentHash: videoContentHash, linkState: nil, linkID: link)
+            ]
+            pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+
+            await assertTheVideoWaits(video(replacesEarlierUpload: true))
+        }
+    }
+
+    /// A burst member and the video of a replacing edit prove a copy with an explicit LinkState through the related
+    /// list of their main photo. A row without LinkState is proven through the role that its read states. When the
+    /// list names the copy and the read names another main photo, the two answers disagree: the row waits, so the
+    /// check never uploads a second copy where the check of the explicit row settles.
+    private func assertTheCopyWaitsOnDisagreement(
+        _ resource: UploadResourceDescriptor, copy: String, file: StaticString = #filePath, line: UInt = #line
+    ) async throws {
+        let main = try XCTUnwrap(resource.mainRemoteLinkID, file: file, line: line)
+        checker.relatedLinkIDsByMainLinkID[main] = [copy]
+        let standalone = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+        let underAnotherMain = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "other-main", hasExplicitState: true, hasExplicitPhotoState: true)
+        let conflicts = PhotoDiagnostics.shared.counter("upload.omittedStateRoleConflict")
+        for state in [standalone, underAnotherMain] {
+            checker.linkVisibilityByID[copy] = state
+            checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow(copy)]
+            pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+
+            await assertTheVideoWaits(resource, file: file, line: line)
+
+            // The same copy with an explicit LinkState settles through the list.
+            checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [activeRow(copy)]
+            pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+            let explicit = try await pipeline.resolve(resource)
+            XCTAssertEqual(explicit.decision, .skip(.activeDuplicate, remoteLinkID: copy), file: file, line: line)
+            store.forgetRemoteLinks([copy], of: resource.source)
+        }
+        XCTAssertEqual(
+            PhotoDiagnostics.shared.counter("upload.omittedStateRoleConflict"), conflicts + 2, file: file, line: line)
+        XCTAssertEqual(
+            PhotoDiagnostics.shared.supportSnapshot().counters["upload.omittedStateRoleConflict"], conflicts + 2,
+            "the support export carries the disagreements", file: file, line: line)
+    }
+
+    func testABurstMemberWaitsWhenItsMainPhotosListAndTheReadOfItsCopyDisagree() async throws {
+        try await assertTheCopyWaitsOnDisagreement(seriesMember(), copy: "member-copy")
+    }
+
+    func testAVideoOfAReplacingEditWaitsWhenItsMainPhotosListAndTheReadOfItsCopyDisagree() async throws {
+        try await assertTheCopyWaitsOnDisagreement(video(replacesEarlierUpload: true), copy: "edit-video")
+    }
+
+    /// The list answers once in a check: the read of the explicit rows and the read of the row without LinkState
+    /// share it.
+    func testABurstMemberReadsTheListOfItsMainPhotoOnceForBothKindsOfRows() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("unfinished"), activeRow("standalone")]
+        checker.relatedLinkIDsByMainLinkID["series-main"] = []
+        checker.linkVisibilityByID["unfinished"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+
+        let result = try await pipeline.resolve(seriesMember())
+        await pipeline.uploadDidFail(seriesMember())
+
+        XCTAssertEqual(result.decision, .upload, "neither the list nor the read names the copy under the main photo")
+        XCTAssertEqual(checker.relatedLookups, ["series-main"])
+    }
+
+    /// A list that cannot be read proves nothing: the member waits like after a failed state read (#1673), and a
+    /// network failure ends the check with its own error.
+    func testAFailedListReadKeepsTheCopyOfABurstMemberWaiting() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("member-copy")]
+        checker.linkVisibilityByID["member-copy"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+        checker.relatedLookupError = UploadError.internalFailure(.relatedPhotosUnavailable)
+
+        await assertTheVideoWaits(seriesMember())
+
+        checker.relatedLookupError = URLError(.notConnectedToInternet)
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        do {
+            let retried = try await pipeline.resolve(seriesMember())
+            XCTFail("a network failure decides nothing, got \(retried.decision)")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
+        }
+    }
+
+    /// A related list whose read failed is not read again in the same check: a second row that needs it waits without
+    /// another request, and the failure counts once.
+    func testAFailedListReadIsNotRepeatedForASecondRowInTheSameCheck() async throws {
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [statelessRow("copy-a"), statelessRow("copy-b")]
+        for link in ["copy-a", "copy-b"] {
+            checker.linkVisibilityByID[link] = RemoteLinkVisibility(
+                isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+        }
+        checker.relatedLookupError = UploadError.internalFailure(.relatedPhotosUnavailable)
+        let failures = PhotoDiagnostics.shared.counter("upload.omittedStateReadFailed")
+
+        await assertTheVideoWaits(seriesMember())
+
+        XCTAssertEqual(checker.relatedLookups, ["series-main"], "the failed list is read once in the check")
+        XCTAssertEqual(PhotoDiagnostics.shared.counter("upload.omittedStateReadFailed"), failures + 1)
     }
 
     func testTheNameAndTheContentLookupReadTheRoleOfACopyOnce() async throws {
