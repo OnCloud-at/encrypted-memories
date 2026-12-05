@@ -555,6 +555,29 @@ extension DriveSessionStubSuite {
                 "an explicit state without role data is the pattern that #988 counts as kept")
         }
 
+        /// Only an explicit State 0 marks an unfinished upload; an omitted State never does (#1631).
+        @Test func linkVisibilityMarksOnlyAnExplicitStateZeroAsADraft() async throws {
+            StubURLProtocol.reset()
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata",
+                json: #"""
+                    {"Code":1000,"Links":[
+                        {"LinkID":"draft","Type":2,"State":0},
+                        {"LinkID":"active","Type":2,"State":1},
+                        {"LinkID":"unstated","Type":2}
+                    ]}
+                    """#)
+
+            let links = try await makeSession().fetchLinkVisibility(
+                shareID: "share1", linkIDs: ["draft", "active", "unstated"])
+
+            #expect(links["draft"]?.isExplicitDraft == true)
+            #expect(links["draft"]?.hasExplicitState == true)
+            #expect(links["draft"]?.isActive == false)
+            #expect(links["active"]?.isExplicitDraft == false)
+            #expect(links["unstated"]?.isExplicitDraft == false, "an omitted State is never a draft")
+        }
+
         @Test func theInitializerDefaultsToNoExplicitState() {
             let legacy = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
             #expect(legacy.hasExplicitState == false, "the safety signal must default to false (fail-closed)")

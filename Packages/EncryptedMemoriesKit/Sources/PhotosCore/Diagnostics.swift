@@ -201,6 +201,14 @@ public final class PhotoDiagnostics: @unchecked Sendable {
         "timeline.refresh.applied",
         "timeline.refresh.snapshotHit",
         "timeline.refresh.unchangedSkip",
+        "upload.clientLedger.decodeFailed",
+        "upload.clientLedger.invalidIdentity",
+        "upload.clientLedger.noUserID",
+        "upload.clientLedger.readFailed",
+        "upload.clientLedger.writeFailed",
+        "upload.draftReplacement.keptForeign",
+        "upload.draftReplacement.keptMissingCondition",
+        "upload.draftReplacement.replaced",
     ]
 
     private let lock = NSLock()

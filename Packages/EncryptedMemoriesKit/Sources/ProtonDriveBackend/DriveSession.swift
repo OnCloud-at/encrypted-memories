@@ -481,7 +481,8 @@ extension DriveSession {
                     mainPhotoLinkID: link.fileProperties?.activeRevision?.photo?.mainPhotoLinkID,
                     hasExplicitState: link.state != nil,
                     trashTime: link.trashed,
-                    hasExplicitPhotoState: link.state != nil && link.fileProperties?.activeRevision?.photo != nil)
+                    hasExplicitPhotoState: link.state != nil && link.fileProperties?.activeRevision?.photo != nil,
+                    isExplicitDraft: link.state == 0)
             }
         }
         return result
@@ -864,6 +865,8 @@ private struct AlbumPhotosResponse: Decodable {
 // MARK: - Account data (users / addresses)
 
 struct AccountData {
+    /// The stable Proton user ID. It stays the same across sign-ins, unlike the session UID.
+    let userID: String?
     let userKeys: [Key]
     let addresses: [Address]
     let accountInfo: DriveAccountInfoSnapshot
@@ -912,12 +915,13 @@ extension DriveSession {
         return account
     }
 
-    private static func decodeAccountData(users: Data, addresses: Data) throws -> AccountData {
+    static func decodeAccountData(users: Data, addresses: Data) throws -> AccountData {
         let u = try JSONDecoder().decode(UsersResponse.self, from: users)
         let a = try JSONDecoder().decode(AddressesResponse.self, from: addresses)
         // The primary address is the lowest-ordered one (Proton lists the account's main address first).
         let primaryEmail = a.addresses.min(by: { ($0.order ?? 0) < ($1.order ?? 0) })?.email
         return AccountData(
+            userID: u.user.id.flatMap { $0.isEmpty ? nil : $0 },
             userKeys: u.user.keys.map(makeKey),
             addresses: a.addresses.map(makeAddress),
             accountInfo: DriveAccountInfoSnapshot(
@@ -979,6 +983,7 @@ private struct UsersResponse: Decodable {
     let user: UserBody
     enum CodingKeys: String, CodingKey { case user = "User" }
     struct UserBody: Decodable {
+        let id: String?
         let keys: [CoreKeyDTO]
         let usedSpace: Int64?
         let maxSpace: Int64?
@@ -986,6 +991,7 @@ private struct UsersResponse: Decodable {
         let maxDriveSpace: Int64?
         let maxBaseSpace: Int64?
         enum CodingKeys: String, CodingKey {
+            case id = "ID"
             case keys = "Keys"
             case usedSpace = "UsedSpace"
             case maxSpace = "MaxSpace"

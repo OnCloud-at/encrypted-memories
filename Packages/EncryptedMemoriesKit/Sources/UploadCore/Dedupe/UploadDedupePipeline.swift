@@ -22,6 +22,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     private let checker: any UploadDuplicateChecking
     private let resourceCoordinator: LibraryResourceCoordinator
     private let currentClientUID: String?
+    /// This installation's earlier upload client identities of the account, see `UploadDraftReplacementRule`.
+    private let clientLedger: (any UploadClientUIDLedgerReading)?
     private let batchSize: Int
     private let replacementJournal: (any EditReplacementJournaling)?
     private let now: @Sendable () -> Date
@@ -86,6 +88,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         checker: any UploadDuplicateChecking,
         resourceCoordinator: LibraryResourceCoordinator = .shared,
         currentClientUID: String? = nil,
+        clientLedger: (any UploadClientUIDLedgerReading)? = nil,
         batchSize: Int = UploadDedupePipeline.protonDuplicateBatchSize,
         replacementJournal: (any EditReplacementJournaling)? = nil,
         now: @Sendable @escaping () -> Date = { Date() }
@@ -95,6 +98,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         self.checker = checker
         self.resourceCoordinator = resourceCoordinator
         self.currentClientUID = currentClientUID
+        self.clientLedger = clientLedger
         self.batchSize = max(1, batchSize)
         self.replacementJournal = replacementJournal
         self.now = now
@@ -455,11 +459,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         }
         let nameDecision: UploadDuplicateDecision
         do {
+            let omittedStates = Set(remoteItems.filter { $0.linkState == nil }.compactMap(\.linkID))
             nameDecision = try await verifiedNameDecision(
                 nameCandidates.items,
                 primary: .init(source: descriptor.source, nameHash: nameHash, contentHash: contentHash),
-                isRoot: isRoot, mainRemoteLinkID: descriptor.mainRemoteLinkID,
-                omittedStates: Set(remoteItems.filter { $0.linkState == nil }.compactMap(\.linkID)),
+                isRoot: isRoot, mainRemoteLinkID: descriptor.mainRemoteLinkID, omittedStates: omittedStates,
+                draft: .init(descriptor: descriptor, nameKey: nameKey, answer: remoteItems),
                 reads: &relatedReads)
         } catch {
             releasePendingUploadClaims(ownedBy: descriptor)
@@ -516,7 +521,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         if let remoteContent = adopted {
                             decision = decisionForRemoteContent(
                                 remoteContent,
-                                replacingNameHash: nameDecision == .uploadReplacingDraft ? nameHash : nil)
+                                replacingNameHash: nameDecision == .uploadReplacingDraft ? nameHash : nil,
+                                approvedDraftLinkID: relatedReads.approvedDraftLinkID)
                             break
                         }
                     }
@@ -864,6 +870,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         try Task.checkCancellation()
                         relatedReads.askedLinks.formUnion(unasked)
                         relatedReads.visibility.merge(read) { _, new in new }
+                        relatedReads.noteAnswered(unasked, at: now())
                     }
                     let stated = toProve.filter { relatedReads.visibility[$0]?.hasExplicitPhotoState == true }
                     guard toProve.subtracting(stated).isSubset(of: trashedToProve) else {
@@ -907,6 +914,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             visibility = try await checker.linkVisibility(of: asked.sorted())
             relatedReads.askedLinks.formUnion(asked)
             relatedReads.visibility.merge(visibility) { _, new in new }
+            relatedReads.noteAnswered(asked, at: now())
         }
         try Task.checkCancellation()
         func isLiveMain(_ linkID: String) -> Bool {
@@ -1089,6 +1097,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 try Task.checkCancellation()
                 reads.askedLinks.formUnion(unasked)
                 reads.visibility.merge(read) { _, new in new }
+                reads.noteAnswered(unasked, at: now())
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -1130,6 +1139,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         try Task.checkCancellation()
         reads.askedLinks.formUnion(unasked)
         reads.visibility.merge(read) { _, new in new }
+        reads.noteAnswered(unasked, at: now())
     }
 
     /// Takes the state of `linkID` for this check from `prime` while that answer is at most `primedStateLifetime`
@@ -1141,6 +1151,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         guard !isCurrentPrimedState(linkID) else {
             reads.askedLinks.insert(linkID)
             reads.visibility[linkID] = rootVisibility[linkID]
+            reads.answeredAt[linkID] = rootVisibilityReadAt[linkID]
             return
         }
         let read: [String: RemoteLinkVisibility]
@@ -1176,6 +1187,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         try Task.checkCancellation()
         reads.askedLinks.insert(linkID)
         reads.visibility[linkID] = read[linkID]
+        reads.answeredAt[linkID] = now()
     }
 
     /// Whether a complete read answered for `linkID` at most `primedStateLifetime` ago.
@@ -1216,11 +1228,14 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// diagnostics and keeps the decision unknown.
     private func verifiedNameDecision(
         _ items: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, isRoot: Bool,
-        mainRemoteLinkID: String?, omittedStates: Set<String>, reads: inout RelatedProofReads
+        mainRemoteLinkID: String?, omittedStates: Set<String>, draft: DraftReplacementContext,
+        reads: inout RelatedProofReads
     ) async throws -> UploadDuplicateDecision {
         var items = items
         var readOmittedStates = false
         var omittedStateReadFailed = false
+        // Rows without LinkState that the read of this check proved final: a proven state or a final copy elsewhere.
+        var provenFinal: Set<String> = []
         while true {
             let decision = UploadDuplicateDecisionPolicy.decide(
                 primary: primary, remoteItems: items, currentClientUID: currentClientUID)
@@ -1244,6 +1259,14 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             case .skip(.inconsistentRemoteState, let linkID?) where omittedStates.contains(linkID):
                 guard !readOmittedStates else {
                     if omittedStateReadFailed { return decision }
+                    // An explicit draft of an earlier sign-in of this installation can be replaced (#1631). Every
+                    // other answer that is not final keeps the row waiting.
+                    if let row = items.first(where: { $0.linkID == linkID }),
+                        reads.visibility[linkID].map({ $0.hasExplicitState && $0.isExplicitDraft }) == true,
+                        try await replacesEarlierDraft(row, among: items, provenFinal, primary, draft, &reads)
+                    {
+                        return .uploadReplacingDraft
+                    }
                     throw UploadError.internalFailure(.remoteCopyNotFinal)
                 }
                 readOmittedStates = true
@@ -1251,6 +1274,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     of: items, primary: primary, isRoot: isRoot, mainRemoteLinkID: mainRemoteLinkID,
                     omittedStates: omittedStates, reads: &reads)
                 omittedStateReadFailed = read.failed
+                provenFinal.formUnion(read.answers.filter { $0.value != .notFinal }.keys)
                 items = items.compactMap { item in
                     guard item.linkState == nil, let link = item.linkID, let answer = read.answers[link] else {
                         return item
@@ -1266,6 +1290,14 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         return item
                     }
                 }
+            case .skip(.draftExists, _):
+                // A draft of an earlier sign-in of this installation can be replaced (#1631); any other draft stays.
+                if let row = items.first(where: { $0.nameHash == primary.nameHash && $0.linkState == .draft }),
+                    try await replacesEarlierDraft(row, among: items, provenFinal, primary, draft, &reads)
+                {
+                    return .uploadReplacingDraft
+                }
+                return decision
             default:
                 return decision
             }
@@ -1337,11 +1369,92 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         return .proven(.active)
     }
 
+    /// What the draft rule needs to know about the upload that the check decides.
+    private struct DraftReplacementContext {
+        let descriptor: UploadResourceDescriptor
+        let nameKey: String
+        /// The full duplicates answer, before any role or replacement filter.
+        let answer: [RemotePhotoDuplicate]
+        /// The links that the duplicates answer itself lists as drafts (LinkState 0) or without a LinkState.
+        var listedDrafts: Set<String> { Set(answer.filter { $0.linkState == .draft }.compactMap(\.linkID)) }
+        var omittedStates: Set<String> { Set(answer.filter { $0.linkState == nil }.compactMap(\.linkID)) }
+    }
+
+    /// Applies `UploadDraftReplacementRule` to the same-name draft `row` and writes its diagnostic line. Only a draft
+    /// of this installation that passes the free checks costs a state read; a failed read keeps the draft.
+    private func replacesEarlierDraft(
+        _ row: RemotePhotoDuplicate, among items: [RemotePhotoDuplicate], _ provenFinal: Set<String>,
+        _ primary: UploadDuplicateDecisionPolicy.Resource, _ context: DraftReplacementContext,
+        _ reads: inout RelatedProofReads
+    ) async throws -> Bool {
+        let linkID = row.linkID.flatMap { $0.isEmpty ? nil : $0 }
+        let ledger = clientLedger?.recordedClientUIDs() ?? []
+        // Every other row of this name must be final, so the replacement cannot reach another unfinished upload. The
+        // check reads the full duplicates answer as well as the rows of this check: a role or replacement filter can
+        // drop an unfinished row from the rows of this check, but the SDK replaces by name. A row without LinkState
+        // that the read of this check proved final (a proven state or a final copy elsewhere) is no unfinished upload.
+        func othersAreFinal(in rows: [RemotePhotoDuplicate]) -> Bool {
+            rows.allSatisfy {
+                $0.nameHash != primary.nameHash || (linkID != nil && $0.linkID == linkID)
+                    || $0.linkState == .active || $0.linkState == .trashed
+                    || ($0.linkState == nil && $0.linkID.map(provenFinal.contains) == true)
+            }
+        }
+        let othersFinal = othersAreFinal(in: items) && othersAreFinal(in: context.answer)
+        // The row condition reads the duplicates answer itself. A row that this check made unknown after its own read,
+        // for example a listed active copy that the read shows as a draft, is no listed draft.
+        var facts = UploadDraftReplacementRule.Facts(
+            rowIsDraftOrOmitted: linkID.map {
+                context.listedDrafts.contains($0) || context.omittedStates.contains($0)
+            } ?? false,
+            stateReadIsFresh: false, stateIsExplicitDraft: false, answeredInPhotosShare: false,
+            clientUIDInLedger: row.clientUID.map(ledger.contains) ?? false,
+            clientUIDIsCurrent: row.clientUID != nil && row.clientUID == currentClientUID,
+            nameHashMatches: row.nameHash == primary.nameHash,
+            contentHashMatches: row.contentHash == primary.contentHash,
+            otherSameNameRowsAreFinal: linkID != nil && othersFinal,
+            holdsNameClaim: pendingNameUploads[context.nameKey]?.owner.isValid(for: context.descriptor) == true,
+            admittedNow: !Task.isCancelled,
+            localFileReadable: FileManager.default.isReadableFile(atPath: context.descriptor.fileURL.path))
+        var candidate = facts
+        candidate.stateReadIsFresh = true
+        candidate.stateIsExplicitDraft = true
+        candidate.answeredInPhotosShare = true
+        if let linkID, UploadDraftReplacementRule.verdict(candidate) == .replaced {
+            do {
+                try await readPrimedState(linkID, reads: &reads)
+            } catch {
+                // A cancellation, a temporary Proton failure and a network failure end the check with their own
+                // error, like every other read of the check. Any other failure keeps the draft.
+                try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
+                if case UploadError.retryableBackend = error { throw error }
+                if BackupSyncRunner.isTransientNetwork(error) { throw error }
+            }
+            let state = reads.visibility[linkID]
+            let age = reads.answeredAt[linkID].map { now().timeIntervalSince($0) }
+            facts.stateReadIsFresh = age.map { $0 >= 0 && $0 <= Self.primedStateLifetime } ?? false
+            facts.stateIsExplicitDraft =
+                state.map { $0.hasExplicitState && $0.isExplicitDraft && !$0.isActive && $0.trashTime == nil } ?? false
+            facts.answeredInPhotosShare = state != nil
+        }
+        guard UploadDraftReplacementRule.decide(facts, clientUID: row.clientUID) == .replaced else { return false }
+        reads.approvedDraftLinkID = linkID
+        return true
+    }
+
     /// What one resolve learned about the copies that could prove a secondary or a matching copy.
     private struct RelatedProofReads {
         var relatedByMain: [String: Set<String>] = [:]
         var visibility: [String: RemoteLinkVisibility] = [:]
         var askedLinks: Set<String> = []
+        /// When the read of this check answered for each asked link.
+        var answeredAt: [String: Date] = [:]
+        /// The draft that `UploadDraftReplacementRule` allowed this upload to replace.
+        var approvedDraftLinkID: String?
+
+        mutating func noteAnswered(_ links: some Sequence<String>, at date: Date) {
+            for link in links { answeredAt[link] = date }
+        }
         var restoredMemberChecked = false
         var restoredMemberLinkID: String?
         var restoredMemberIsUnderDestination = false
@@ -1474,8 +1587,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
 
     private func decisionForRemoteContent(
         _ remote: RemotePhotoDuplicate,
-        replacingNameHash: String?
+        replacingNameHash: String?,
+        approvedDraftLinkID: String? = nil
     ) -> UploadDuplicateDecision {
+        // The content lookup finds the draft that the name rule allowed this upload to replace.
+        let isApprovedDraft =
+            approvedDraftLinkID != nil && remote.linkID == approvedDraftLinkID && remote.nameHash == replacingNameHash
         switch remote.linkState {
         case .draft:
             if let currentClientUID,
@@ -1484,10 +1601,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             {
                 return .uploadReplacingDraft
             }
+            if isApprovedDraft { return .uploadReplacingDraft }
             return .skip(.draftExists, remoteLinkID: remote.linkID)
         case .trashed:
             return .skip(.trashedDuplicate, remoteLinkID: remote.linkID)
         case nil:
+            if isApprovedDraft { return .uploadReplacingDraft }
             return .skip(.inconsistentRemoteState, remoteLinkID: remote.linkID)
         case .active:
             guard let linkID = remote.linkID, !linkID.isEmpty else {
