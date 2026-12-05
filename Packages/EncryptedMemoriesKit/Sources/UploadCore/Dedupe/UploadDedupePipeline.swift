@@ -464,6 +464,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 nameCandidates.items,
                 primary: .init(source: descriptor.source, nameHash: nameHash, contentHash: contentHash),
                 isRoot: isRoot, mainRemoteLinkID: descriptor.mainRemoteLinkID, omittedStates: omittedStates,
+                listedUnder: isBurstMember || descriptor.requiresRelatedMatch ? descriptor.mainRemoteLinkID : nil,
+                trashIsEarlierVersion: nameCandidates.provesLive,
                 draft: .init(descriptor: descriptor, nameKey: nameKey, answer: remoteItems),
                 reads: &relatedReads)
         } catch {
@@ -828,17 +830,19 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         }
         if descriptor.source.resource.isBurstMember {
             return (
-                try await burstMemberCandidates(remoteItems, contentHash: contentHash, descriptor: descriptor), false
+                try await burstMemberCandidates(
+                    remoteItems, contentHash: contentHash, descriptor: descriptor, reads: &relatedReads),
+                false
             )
         }
         if descriptor.needsRelatedProof {
             // A secondary of a replacing edit counts only a copy under its main photo. A plain secondary drops active
             // and trashed copies elsewhere: a trashed copy is a deletion by the person only when it belongs to this
-            // photo. A row without State stays unknown; a draft keeps its normal protection.
-            // Only a row with these bytes can decide the secondary, so only such a row is checked.
+            // photo. A row without State stays for both, and `verifiedNameDecision` reads its role: the related list
+            // can leave out another device's unfinished upload under the main photo (#1657). A draft keeps its normal
+            // protection. Only a row with these bytes can decide the secondary, so only such a row is checked.
             let countsOnlyUnderTheMainPhoto: (RemotePhotoDuplicate) -> Bool = {
-                descriptor.requiresRelatedMatch
-                    ? $0.linkState != .draft : $0.linkState == .active || $0.linkState == .trashed
+                $0.linkState == .active || $0.linkState == .trashed
             }
             let toProve = Set(
                 remoteItems.filter { countsOnlyUnderTheMainPhoto($0) && $0.contentHash == contentHash }
@@ -851,13 +855,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             if !toProve.isEmpty, let mainLinkID = descriptor.mainRemoteLinkID {
                 if descriptor.requiresRelatedMatch {
                     // The main photo of a replacing edit is the upload that just finished, so its list can be read.
-                    if let read = relatedReads.relatedByMain[mainLinkID] {
-                        relatedLinkIDs = read
-                    } else {
-                        relatedLinkIDs = try await checker.relatedPhotoLinkIDs(ofMainLinkID: mainLinkID)
-                        try Task.checkCancellation()
-                        relatedReads.relatedByMain[mainLinkID] = relatedLinkIDs
-                    }
+                    relatedLinkIDs = try await relatedPhotos(of: mainLinkID, reads: &relatedReads)
                 } else {
                     // The main photo can be in the trash, and the server refuses its list then. The role of each copy
                     // answers in that case too. Every active copy with these bytes needs an answer that states its
@@ -983,11 +981,23 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         // backup replaced, not a deletion by the person. An active copy counts only as a main photo: the hidden
         // original under the photo that this upload replaces, or a related file of a trashed photo, is no backup.
         let scope = replacement.superseded.union(replacement.retired).union(replacement.gone)
+        // A row with these bytes whose state the answer left out can be another device's unfinished upload of this
+        // edit. It stays, so `verifiedNameDecision` reads its state before the photo uploads (#1657). Only a link that
+        // an active state could never make adoptable leaves, as the same row with an explicit active state does: a
+        // photo of another asset, or an earlier version that this upload replaces.
+        let neverAdoptable = replacement.knownForeignLinks.union(
+            replacement.superseded.subtracting(replacement.liveHeads))
         // Lineage contract: the guard above proves an active holder, and only an inactive named link drops out here.
         return (
             remoteItems.filter { item in
                 guard item.linkState != .draft else { return true }
-                guard item.linkState == .active, let linkID = item.linkID else { return false }
+                guard let state = item.linkState else {
+                    guard item.contentHash == contentHash, let linkID = item.linkID, !linkID.isEmpty else {
+                        return true
+                    }
+                    return !neverAdoptable.contains(linkID)
+                }
+                guard state == .active, let linkID = item.linkID else { return false }
                 return item.contentHash == contentHash ? adoptable.contains(linkID) : !scope.contains(linkID)
             }, true
         )
@@ -1230,15 +1240,22 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// the backup waits as well. Every other unknown answer keeps the decision unknown and parks. Each wait for the
     /// copy and each parked unknown answer writes one debug line with booleans and an error class only, see
     /// `UploadInconsistentAnswerNote`; a replaced draft writes the line of `UploadDraftReplacementRule` instead.
+    ///
+    /// `listedUnder` names the main photo whose related list proves a copy with an explicit LinkState, see
+    /// `omittedStateAnswers`. `trashIsEarlierVersion` is true when `candidates` proved the photo of a replacing edit
+    /// live: a copy in the trash is then an earlier version that the backup replaced, and it leaves the rows, as the
+    /// same row with an explicit LinkState does (#1657).
     private func verifiedNameDecision(
         _ items: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, isRoot: Bool,
-        mainRemoteLinkID: String?, omittedStates: Set<String>, draft: DraftReplacementContext,
-        reads: inout RelatedProofReads
+        mainRemoteLinkID: String?, omittedStates: Set<String>, listedUnder: String?, trashIsEarlierVersion: Bool,
+        draft: DraftReplacementContext, reads: inout RelatedProofReads
     ) async throws -> UploadDuplicateDecision {
         var items = items
         var readOmittedStates = false
         var omittedStateReadFailed = false
         var omittedStateReadError: String?
+        // A read of this check placed a copy elsewhere while the related list named it (#1657).
+        var omittedStateRoleConflict = false
         // Rows without LinkState that the read of this check proved final: a proven state or a final copy elsewhere.
         var provenFinal: Set<String> = []
         // A row of the duplicate answer without LinkState: its link is one the answer left the state out for, or it has
@@ -1278,7 +1295,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         if unlinked { PhotoDiagnostics.shared.increment("upload.omittedStateWithoutLink") }
                         UploadInconsistentAnswerNote(
                             omittedStateReadFailed: omittedStateReadFailed, linkIDPresent: !unlinked,
-                            stateReadRan: true, readError: omittedStateReadError, waits: true
+                            stateReadRan: true, readError: omittedStateReadError, waits: true,
+                            roleConflict: omittedStateRoleConflict
                         ).emit()
                         throw UploadError.internalFailure(.remoteCopyNotFinal)
                     }
@@ -1292,7 +1310,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     }
                     UploadInconsistentAnswerNote(
                         omittedStateReadFailed: false, linkIDPresent: true, stateReadRan: true, readError: nil,
-                        waits: true
+                        waits: true, roleConflict: omittedStateRoleConflict
                     ).emit()
                     throw UploadError.internalFailure(.remoteCopyNotFinal)
                 }
@@ -1301,15 +1319,18 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 readOmittedStates = true
                 let read = try await omittedStateAnswers(
                     of: items, primary: primary, isRoot: isRoot, mainRemoteLinkID: mainRemoteLinkID,
-                    omittedStates: omittedStates, reads: &reads)
+                    omittedStates: omittedStates, listedUnder: listedUnder, reads: &reads)
                 omittedStateReadFailed = read.failure != nil
                 omittedStateReadError = read.failure
+                omittedStateRoleConflict = read.roleConflict
                 provenFinal.formUnion(read.answers.filter { $0.value != .notFinal }.keys)
                 items = items.compactMap { item in
                     guard item.linkState == nil, let link = item.linkID, let answer = read.answers[link] else {
                         return item
                     }
                     switch answer {
+                    case .proven(.trashed) where trashIsEarlierVersion:
+                        return nil
                     case .proven(let state):
                         return RemotePhotoDuplicate(
                             nameHash: item.nameHash, contentHash: item.contentHash, linkState: state,
@@ -1346,30 +1367,46 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// each completed read proves. A cancellation, a temporary Proton failure and a network failure end the check with
     /// their own error. Any other failure counts in the diagnostics, its row keeps no answer, and `failure` names the
     /// class of the first such error. An empty link is never sent: its row keeps no answer and waits.
+    ///
+    /// A burst member and the secondary of a replacing edit prove a copy with an explicit LinkState through the related
+    /// list of their main photo (`listedUnder`); a row without LinkState is proven through the role that its read
+    /// states. A copy that the read places elsewhere while that list names it gets two answers that disagree. It waits
+    /// instead of leaving the rows, so the check never uploads a second copy where the check of the explicit row
+    /// settles (#1657). The list is read once in the check, also when that read fails, and a failed list read counts
+    /// once, like a failed state read.
     private func omittedStateAnswers(
         of items: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, isRoot: Bool,
-        mainRemoteLinkID: String?, omittedStates: Set<String>, reads: inout RelatedProofReads
-    ) async throws -> (answers: [String: OmittedStateAnswer], failure: String?) {
+        mainRemoteLinkID: String?, omittedStates: Set<String>, listedUnder: String?, reads: inout RelatedProofReads
+    ) async throws -> (answers: [String: OmittedStateAnswer], failure: String?, roleConflict: Bool) {
         var answers: [String: OmittedStateAnswer] = [:]
         var failure: String?
+        var roleConflict = false
         for item in items where item.linkState == nil && primary.matchesNameAndBytes(of: item) {
             guard let link = item.linkID, !link.isEmpty, omittedStates.contains(link), answers[link] == nil else {
                 continue
             }
             do {
                 try await readPrimedState(link, reads: &reads)
+                var answer = Self.omittedStateAnswer(
+                    reads.visibility[link], isRoot: isRoot, mainRemoteLinkID: mainRemoteLinkID)
+                if answer == .elsewhere, let listedUnder,
+                    try await relatedPhotos(of: listedUnder, reads: &reads).contains(link)
+                {
+                    PhotoDiagnostics.shared.increment("upload.omittedStateRoleConflict")
+                    roleConflict = true
+                    answer = .notFinal
+                }
+                answers[link] = answer
             } catch {
                 try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
                 if case UploadError.retryableBackend = error { throw error }
                 if BackupSyncRunner.isTransientNetwork(error) { throw error }
+                guard !(error is RelatedListReadFailedBefore) else { continue }
                 PhotoDiagnostics.shared.increment("upload.omittedStateReadFailed")
                 failure = failure ?? UploadInconsistentAnswerNote.errorClass(of: error)
-                continue
             }
-            answers[link] = Self.omittedStateAnswer(
-                reads.visibility[link], isRoot: isRoot, mainRemoteLinkID: mainRemoteLinkID)
         }
-        return (answers, failure)
+        return (answers, failure, roleConflict)
     }
 
     /// What one completed read says about a copy whose state the duplicate answer left out.
@@ -1485,6 +1522,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// What one resolve learned about the copies that could prove a secondary or a matching copy.
     private struct RelatedProofReads {
         var relatedByMain: [String: Set<String>] = [:]
+        /// The related lists whose read failed in this check: they are not read again (#1657).
+        var failedRelatedLists: Set<String> = []
         var visibility: [String: RemoteLinkVisibility] = [:]
         var askedLinks: Set<String> = []
         /// When the read of this check answered for each asked link.
@@ -1505,16 +1544,37 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     private func burstMemberCandidates(
         _ remoteItems: [RemotePhotoDuplicate],
         contentHash: String,
-        descriptor: UploadResourceDescriptor
+        descriptor: UploadResourceDescriptor,
+        reads: inout RelatedProofReads
     ) async throws -> [RemotePhotoDuplicate] {
         let hasActiveContentMatch = remoteItems.contains { $0.linkState == .active && $0.contentHash == contentHash }
         var relatedLinkIDs: Set<String> = []
         if hasActiveContentMatch, let mainLinkID = descriptor.mainRemoteLinkID {
-            relatedLinkIDs = try await checker.relatedPhotoLinkIDs(ofMainLinkID: mainLinkID)
+            relatedLinkIDs = try await relatedPhotos(of: mainLinkID, reads: &reads)
         }
         return UploadDuplicateDecisionPolicy.burstMemberCandidates(
             remoteItems, contentHash: contentHash, relatedLinkIDs: relatedLinkIDs)
     }
+
+    /// The related photos of `mainLinkID`, read at most once in this check.
+    /// A failed read is not repeated in the check: a later call throws `RelatedListReadFailedBefore`.
+    private func relatedPhotos(of mainLinkID: String, reads: inout RelatedProofReads) async throws -> Set<String> {
+        if let read = reads.relatedByMain[mainLinkID] { return read }
+        guard !reads.failedRelatedLists.contains(mainLinkID) else { throw RelatedListReadFailedBefore() }
+        let read: Set<String>
+        do {
+            read = try await checker.relatedPhotoLinkIDs(ofMainLinkID: mainLinkID)
+        } catch {
+            reads.failedRelatedLists.insert(mainLinkID)
+            throw error
+        }
+        try Task.checkCancellation()
+        reads.relatedByMain[mainLinkID] = read
+        return read
+    }
+
+    /// The related list of this check failed already; its first failure counted and named its class.
+    private struct RelatedListReadFailedBefore: Error {}
 
     /// Validates a manifest-proven resource after a secondary failure. Permanent deletion needs complete metadata
     /// absence and an independent complete all-state duplicate miss. Unknown evidence never authorizes an upload.
@@ -2053,6 +2113,8 @@ struct UploadInconsistentAnswerNote: Equatable {
     var readError: String?
     /// The photo waits for the copy (`remoteCopyNotFinal`); otherwise the unknown decision parks it as before.
     var waits: Bool
+    /// A read of this check placed a copy elsewhere while the related list of the main photo named it (#1657).
+    var roleConflict = false
 
     var fields: [String: String] {
         [
@@ -2060,7 +2122,7 @@ struct UploadInconsistentAnswerNote: Equatable {
             "linkIDPresent": linkIDPresent ? "1" : "0",
             "stateReadRan": stateReadRan ? "1" : "0",
             "readError": readError ?? "none",
-            "outcome": waits ? "waits" : "parks",
+            "outcome": waits ? (roleConflict ? "waits-role-conflict" : "waits") : "parks",
         ]
     }
 

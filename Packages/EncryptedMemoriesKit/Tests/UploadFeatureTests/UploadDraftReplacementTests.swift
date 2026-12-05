@@ -308,13 +308,7 @@ final class UploadDraftReplacementPipelineTests: XCTestCase {
         _ pipeline: UploadDedupePipeline, _ d: UploadResourceDescriptor, file: StaticString = #filePath,
         line: UInt = #line
     ) async {
-        do {
-            let result = try await pipeline.resolve(d)
-            XCTFail("the copy is not final, so the check must wait; got \(result.decision)", file: file, line: line)
-        } catch UploadError.internalFailure(.remoteCopyNotFinal) {
-        } catch {
-            XCTFail("expected remoteCopyNotFinal, got \(error)", file: file, line: line)
-        }
+        await assertCheckFails(pipeline, d, file: file, line: line)
     }
 
     func testADraftOfAnEarlierSignInWithEqualBytesIsReplaced() async throws {
@@ -744,17 +738,59 @@ final class UploadDraftReplacementPipelineTests: XCTestCase {
         XCTAssertEqual(result.decision, .skip(.draftExists, remoteLinkID: draftLink))
     }
 
-    /// The related-copy check of a replacing edit's secondary drops a row without LinkState that is not under its main
-    /// photo. The SDK replaces by name, so that unfinished row still keeps the own earlier draft.
-    func testAnUnfinishedRowThatARoleFilterDropsStillKeepsTheDraft() async throws {
+    /// A row without LinkState next to the own earlier draft of a replacing edit's secondary is read, also when the
+    /// related list of the main photo leaves it out (#1657). An unfinished row keeps the video waiting, and the draft
+    /// is not replaced while it is unfinished.
+    func testAnUnfinishedRowNextToTheDraftOfAReplacingEditsSecondaryKeepsItWaiting() async throws {
         let d = try localFile(
             name: "IMG_7.MOV", resource: .livePairedVideo, mainRemoteLinkID: "main-photo", requiresRelatedMatch: true)
         let identity = try await identity(of: d)
         let unfinished = draftRow(identity, linkState: nil, clientUID: foreign, linkID: "other-unfinished")
         serve([draftRow(identity), unfinished], for: identity, state: explicitDraftState)
-        let missing = PhotoDiagnostics.shared.counter("upload.draftReplacement.keptMissingCondition")
+        let replaced = PhotoDiagnostics.shared.counter("upload.draftReplacement.replaced")
 
-        let result = try await pipeline().resolve(d)
+        await assertWaitsForTheCopy(pipeline(), d)
+
+        XCTAssertEqual(PhotoDiagnostics.shared.counter("upload.draftReplacement.replaced"), replaced)
+    }
+
+    /// The check of an edit whose photo is proven live drops a row without LinkState of an earlier version that this
+    /// upload replaces. The SDK replaces by name, so that row of the full duplicates answer still keeps the own earlier
+    /// draft (#1631, #1657).
+    func testAnEarlierVersionThatTheLiveEditDropsStillKeepsTheDraft() async throws {
+        let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: directory))
+        let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "asset-7")
+        func version(_ file: String, at second: TimeInterval) throws -> UploadResourceDescriptor {
+            let url = directory.appendingPathComponent(file)
+            try Data(file.utf8).write(to: url)
+            return UploadResourceDescriptor(
+                source: source, fileURL: url, filename: "IMG_7.HEIC", fileSize: Int64(file.utf8.count),
+                modificationDate: Date(timeIntervalSince1970: second))
+        }
+        let original = try version("original.HEIC", at: 1_700_000_000)
+        let edit = try version("edited-version.HEIC", at: 1_700_000_100)
+        let plain = UploadDedupePipeline(store: store, hasher: hasher, checker: checker, replacementJournal: journal)
+        let first = try await plain.resolve(original)
+        try await plain.recordUploaded(original, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "old")
+        let contentHash = "ch(\(UploadContentSHA1.hexString(digest: FakeHasher.digest(ofSeed: edit.fileURL.path))))"
+        let editIdentity = UploadIdentity(
+            correctedName: "IMG_7.HEIC", nameHash: first.identity.nameHash, sha1Hex: "", sha1Digest: Data(),
+            contentHash: contentHash)
+        try journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "earlier-same-bytes"), for: source)
+        checker.linkVisibilityByID["old"] = .some(
+            RemoteLinkVisibility(
+                isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true))
+        serve(
+            [
+                draftRow(editIdentity),
+                draftRow(editIdentity, linkState: nil, clientUID: foreign, linkID: "earlier-same-bytes"),
+            ], for: editIdentity, state: explicitDraftState)
+        let missing = PhotoDiagnostics.shared.counter("upload.draftReplacement.keptMissingCondition")
+        let pipeline = UploadDedupePipeline(
+            store: store, hasher: hasher, checker: checker, currentClientUID: current,
+            clientLedger: UploadClientUIDLedger(storage: ledgerStorage), replacementJournal: journal)
+
+        let result = try await pipeline.resolve(edit)
 
         XCTAssertEqual(result.decision, .skip(.draftExists, remoteLinkID: draftLink))
         XCTAssertEqual(PhotoDiagnostics.shared.counter("upload.draftReplacement.keptMissingCondition"), missing + 1)

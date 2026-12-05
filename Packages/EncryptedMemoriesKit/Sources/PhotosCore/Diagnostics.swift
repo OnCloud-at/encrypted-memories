@@ -210,6 +210,7 @@ public final class PhotoDiagnostics: @unchecked Sendable {
         "upload.draftReplacement.keptMissingCondition",
         "upload.draftReplacement.replaced",
         "upload.omittedStateReadFailed",
+        "upload.omittedStateRoleConflict",
         "upload.omittedStateWithoutLink",
     ]
 
