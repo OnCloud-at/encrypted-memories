@@ -185,6 +185,7 @@ public final class PhotoDiagnostics: @unchecked Sendable {
         "perf.videoPrefetchScheduled",
         "recentlyDeleted.cacheReadUnknown",
         "recentlyDeleted.cacheWriteBlocked",
+        "scopeRecovery.purgeIncomplete",
         "smartSearch.catalogProtectionFailed",
         "thumb.decodedUpgrade",
         "thumb.directLoadOverlapsBatch",

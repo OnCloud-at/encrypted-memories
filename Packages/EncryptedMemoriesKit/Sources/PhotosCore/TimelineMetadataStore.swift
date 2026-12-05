@@ -142,21 +142,30 @@ public enum LibraryDatabaseLocation {
 
     /// Removes the per-account library directory (database, WAL sidecars, and anything a future feature parked next
     /// to them). Returns whether the directory existed and was removed. With `kept` file names, only the other entries
-    /// of the directory are removed and the directory stays; it then returns whether every other entry was removed.
+    /// of the directory are removed and the directory stays; it then returns whether no other entry is left. A
+    /// directory that never existed has no other entry, so that is a success; an unreadable directory or an entry that
+    /// stays (a busy file) is a failure that the caller must handle.
     @discardableResult
     public static func purgeAccountData(
         uid: String, in base: URL = defaultBaseDirectory(), keeping kept: Set<String> = []
     ) -> Bool {
         let directory = accountDirectory(uid: uid, in: base)
         let fileManager = FileManager.default
-        guard fileManager.fileExists(atPath: directory.path) else { return false }
-        guard !kept.isEmpty else { return (try? fileManager.removeItem(at: directory)) != nil }
-        guard let entries = try? fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+        guard !kept.isEmpty else {
+            guard fileManager.fileExists(atPath: directory.path) else { return false }
+            return (try? fileManager.removeItem(at: directory)) != nil
+        }
+        let entries: [URL]
+        do {
+            entries = try fileManager.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return true
+        } catch {
             return false
         }
         var removedAll = true
         for entry in entries where !kept.contains(entry.lastPathComponent) {
-            if (try? fileManager.removeItem(at: entry)) == nil { removedAll = false }
+            if !LocalFileRemoval.removeIfPresent(entry, fileManager: fileManager) { removedAll = false }
         }
         return removedAll
     }

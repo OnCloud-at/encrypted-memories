@@ -44,10 +44,13 @@ enum AccountDataCache {
         return (u, a)
     }
 
-    /// Erases the cached account blobs (wired to sign-out + "delete cache").
-    static func clear(uid: String, in baseDirectory: URL) {
-        try? FileManager.default.removeItem(at: file(uid: uid, kind: "users", in: baseDirectory))
-        try? FileManager.default.removeItem(at: file(uid: uid, kind: "addresses", in: baseDirectory))
+    /// Erases the cached account blobs of a Drive scope recovery. Sign-out removes them with the whole cache root
+    /// (`BackupLocalDataPurge`). Returns true when neither blob is left; the recovery purge uses the result.
+    @discardableResult
+    static func clear(uid: String, in baseDirectory: URL) -> Bool {
+        let users = LocalFileRemoval.removeIfPresent(file(uid: uid, kind: "users", in: baseDirectory))
+        let addresses = LocalFileRemoval.removeIfPresent(file(uid: uid, kind: "addresses", in: baseDirectory))
+        return users && addresses
     }
 
     private static func seal(_ data: Data, to url: URL, using key: SymmetricKey) {

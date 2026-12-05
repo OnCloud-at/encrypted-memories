@@ -204,19 +204,29 @@ final class MobileScopeRecoveryCoordinator {
 @MainActor
 struct MobileScopeRecoveryDriver {
     let isCurrent: @MainActor @Sendable () -> Bool
+    /// Runs first, before any owner stops: from here a stop anywhere in the recovery leaves the purge pending.
+    let recoveryStarted: @MainActor @Sendable () -> Void
     let joinRetry: @MainActor @Sendable () async -> Void
     let retireOwners: @MainActor @Sendable () async -> Void
-    let purgeLostScope: @MainActor @Sendable () async -> Void
+    /// Returns whether the purge left nothing of the lost scope behind.
+    let purgeLostScope: @MainActor @Sendable () async -> Bool
+    /// Runs instead of `rebuild` when the purge was partial: the recovery is not done, and Retry runs the purge again.
+    let purgeFailed: @MainActor @Sendable () -> Void
     let rebuild: @MainActor @Sendable () -> Void
 
     func run() async {
         guard !Task.isCancelled, isCurrent() else { return }
+        recoveryStarted()
         await joinRetry()
         guard !Task.isCancelled, isCurrent() else { return }
         await retireOwners()
         guard !Task.isCancelled, isCurrent() else { return }
-        await purgeLostScope()
+        let purged = await purgeLostScope()
         guard !Task.isCancelled, isCurrent() else { return }
+        guard purged else {
+            purgeFailed()
+            return
+        }
         rebuild()
     }
 }
@@ -994,6 +1004,9 @@ final class MobileLibraryModel {
             isCurrent: { [weak self] in
                 self?.scopeRecoveryIsCurrent(identity) == true
             },
+            recoveryStarted: {
+                ProtonDriveBackendFactory.markScopeRecoveryStarted(uid: failedSession.uid)
+            },
             joinRetry: {
                 await activeRetry?.value
             },
@@ -1001,7 +1014,7 @@ final class MobileLibraryModel {
                 await self?.retireForRetry(advanceLoadToken: false)
             },
             purgeLostScope: { [weak self] in
-                guard let self else { return }
+                guard let self else { return false }
                 if let source = self.thumbnailSupportSource {
                     SupportDiagnosticsSources.shared.unregisterThumbnailCaches(source)
                     self.thumbnailSupportSource = nil
@@ -1009,13 +1022,23 @@ final class MobileLibraryModel {
                 self.cacheContext = nil
                 self.thumbnailCache = nil
                 self.originalsCache = nil
-                await Task.detached(priority: .utility) {
+                return await Task.detached(priority: .utility) {
                     activeThumbnailCache?.clearForSignOut()
                     activeOriginalsCache?.clearForSignOut()
                     locationStore.clear()
-                    ProtonDriveBackendFactory.purgeLocalAccountDataForScopeRecovery(
+                    return ProtonDriveBackendFactory.purgeLocalAccountDataForScopeRecovery(
                         uid: failedSession.uid, policy: policy)
                 }.value
+            },
+            purgeFailed: { [weak self] in
+                guard let self else { return }
+                // The cause is not classified, so Retry stays: it opens the account, and the opening repeats the purge.
+                // The driver calls this right after its `isCurrent()` check, without a suspension, so no newer session
+                // or load can have replaced this recovery. The current `loadToken` is therefore the right generation;
+                // the recovery's own `prepare` step advanced it past the generation that the failing load captured.
+                self.isRecoveringScope = false
+                self.handleAccountOpenFailure(
+                    ScopeRecoveryPurgeIncompleteError(), session: failedSession, loadGeneration: self.loadToken)
             },
             rebuild: { [weak self] in
                 guard let self else { return }
