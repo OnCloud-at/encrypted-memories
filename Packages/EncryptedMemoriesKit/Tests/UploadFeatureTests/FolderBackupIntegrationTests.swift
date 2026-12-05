@@ -707,6 +707,62 @@ final class FolderBackupIntegrationTests: XCTestCase {
         XCTAssertEqual(try queueStore.entry(for: new.source, revision: new.revision)?.state, .completed)
     }
 
+    /// Two watched cards with the same name (#1641). Card A's folder holds `new.jpg` and `sent.jpg` (with a receipt) at
+    /// the folder path; card B's folder was added at "Photos 1". Card B alone then mounts at the folder path, and its
+    /// folder moves there. No pass claims, reads or uploads a file there, every row stays as stored with its receipt,
+    /// and the scan of card B's folder is refused. Card A back alone still waits while card B's folder is registered;
+    /// without it, card A's file uploads once and the file with a receipt does not upload.
+    func testAPathThatAnotherWatchedCardTakesOverKeepsTheRowsOfTheFirstCard() async throws {
+        let (new, sent) = try await queueNewAndSentFiles()
+        let cardBPath = tempDir.appendingPathComponent("Photos 1", isDirectory: true).path
+        let cardABookmark = Data("card A".utf8)
+        let cardBBookmark = Data("card B".utf8)
+        var registry = WatchedFolderRegistry(savedBookmarks: [cardABookmark, cardBBookmark]) {
+            .resolved(path: $0 == cardABookmark ? self.folder.path : cardBPath, isStale: false)
+        }
+        let cardA = try XCTUnwrap(registry.folders.first { $0.bookmark == cardABookmark }?.id)
+        let cardB = try XCTUnwrap(registry.folders.first { $0.bookmark == cardBBookmark }?.id)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: cardA))
+        XCTAssertTrue(registry.admit(volume: "CARD-B", of: cardB))
+        let driveA = tempDir.appendingPathComponent("Card A", isDirectory: true)
+        try FileManager.default.moveItem(at: folder, to: driveA)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("bytes of card B".utf8).write(to: folder.appendingPathComponent("new.jpg"))
+        XCTAssertTrue(registry.apply(.unresolved, to: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: folder.path, isStale: false), to: cardB))
+        let scope = ScopeBox(registryScope(registry))
+        let volume = VolumeBox("CARD-B")
+        let trailBefore = trailEvents(of: [new.source, sent.source])
+
+        XCTAssertFalse(scope.scope.admitsScan(ofFolderAt: folder.path, volumeAt: volume.reader))
+        for usesClaimFilter in [true, false] {
+            await runBounded(makeRunner(scope: scope, usesClaimFilter: usesClaimFilter, volumes: volume))
+
+            XCTAssertTrue(uploader.requests.isEmpty)
+            XCTAssertEqual(try queueStore.entry(for: new.source, revision: new.revision), new)
+            XCTAssertEqual(try queueStore.entry(for: sent.source, revision: sent.revision), sent)
+            XCTAssertEqual(
+                [reads.reads(of: new.source), reads.reads(of: sent.source)], usesClaimFilter ? [0, 0] : [1, 1])
+            XCTAssertEqual(trailEvents(of: [new.source, sent.source]), trailBefore)
+        }
+
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.moveItem(at: driveA, to: folder)
+        volume.current = "CARD-A"
+        XCTAssertTrue(registry.apply(.unresolved, to: cardB))
+        XCTAssertTrue(registry.apply(.resolved(path: folder.path, isStale: false), to: cardA))
+        scope.scope = registryScope(registry)
+        await runBounded(makeRunner(scope: scope, volumes: volume))
+        XCTAssertTrue(uploader.requests.isEmpty, "card A waits while card B's folder holds the path")
+
+        registry.remove(cardB)
+        scope.scope = registryScope(registry)
+        XCTAssertTrue(scope.scope.admitsScan(ofFolderAt: folder.path, volumeAt: volume.reader))
+        await runBounded(makeRunner(scope: scope, volumes: volume))
+        XCTAssertEqual(uploader.requests.map(\.name), ["new.jpg"], "the file with a receipt never uploads again")
+        XCTAssertEqual(try queueStore.entry(for: new.source, revision: new.revision)?.state, .completed)
+    }
+
     /// The drive is swapped after the read of a file and before its hash, and the other drive lacks the file: the
     /// missing file proves nothing, so the row returns as it was stored (#1628).
     func testAFileWhoseDriveIsSwappedAfterItsReadKeepsItsRow() async throws {
