@@ -130,7 +130,8 @@ final class EditReplacementTests: XCTestCase {
         filename: String,
         bytes: String,
         mainRemoteLinkID: String? = nil,
-        requiresRelatedMatch: Bool = false
+        requiresRelatedMatch: Bool = false,
+        externalIdentifier: String? = nil
     ) -> UploadResourceDescriptor {
         UploadResourceDescriptor(
             source: source,
@@ -140,7 +141,8 @@ final class EditReplacementTests: XCTestCase {
             modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
             precomputedSHA1Digest: digest(bytes),
             mainRemoteLinkID: mainRemoteLinkID,
-            requiresRelatedMatch: requiresRelatedMatch
+            requiresRelatedMatch: requiresRelatedMatch,
+            externalIdentifier: externalIdentifier
         )
     }
 
@@ -701,6 +703,247 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertEqual(
             result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "trashed-since"),
             "unknown state blocks upload without manufacturing a deletion")
+    }
+
+    // MARK: - A copy of the edit without a state (#1657)
+
+    /// The answers of a state read: an active main photo, an unfinished upload, a trashed photo, a related file.
+    private let liveMain = RemoteLinkVisibility(
+        isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+    private let unfinishedUpload = RemoteLinkVisibility(
+        isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true,
+        isExplicitDraft: true)
+    private let trashedMain = RemoteLinkVisibility(
+        isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1_700_000_000,
+        hasExplicitPhotoState: true)
+    private let relatedFile = RemoteLinkVisibility(
+        isActive: true, mainPhotoLinkID: "another-photo", hasExplicitState: true, hasExplicitPhotoState: true)
+
+    /// The photo was backed up as "old", and the server shows "old" as an active main photo. The person edited the
+    /// photo, so the edit replaces "old". The duplicate answer lists `rows` for the edit's name. The read of `copy`
+    /// answers `state`; a nil `state` answers without the link.
+    private func liveEdit(
+        rows: [RemotePhotoDuplicate], copy: String = "other-device", state: RemoteLinkVisibility?,
+        externalIdentifier: String? = nil
+    ) async throws -> UploadResourceDescriptor {
+        try await upload(descriptor(asset, filename: "IMG_1.HEIC", bytes: "original"), as: "old")
+        checker.linkVisibilityByID["old"] = .some(liveMain)
+        checker.remoteItemsByNameHash["nh(IMG_1.JPG)"] = rows
+        checker.linkVisibilityByID[copy] = .some(state)
+        return descriptor(asset, filename: "IMG_1.JPG", bytes: "rotated", externalIdentifier: externalIdentifier)
+    }
+
+    /// A row of the edit's name and bytes, by default without LinkState: another device's upload of the same edit.
+    private func editRow(
+        _ linkID: String? = "other-device", state: RemotePhotoDuplicate.LinkState? = nil
+    ) -> RemotePhotoDuplicate {
+        RemotePhotoDuplicate(
+            nameHash: "nh(IMG_1.JPG)", contentHash: contentHash("rotated"), linkState: state, linkID: linkID)
+    }
+
+    /// Asserts that the check of `edit` waits for the copy and records neither a backup nor a deletion.
+    private func assertTheEditWaits(
+        _ edit: UploadResourceDescriptor, file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        await assertCheckFails(pipeline, edit, file: file, line: line)
+        XCTAssertNil(store.record(for: asset)?.outcome, "nothing is recorded", file: file, line: line)
+        XCTAssertEqual(
+            journal.entry(for: asset).superseded, [PhotoUID(volumeID: "vol", nodeID: "old")],
+            "the photo that the edit replaces stays the only target", file: file, line: line)
+    }
+
+    func testAnEditWaitsForAnotherDevicesUnfinishedUploadOfTheSameEdit() async throws {
+        let edit = try await liveEdit(rows: [editRow()], state: unfinishedUpload)
+
+        await assertTheEditWaits(edit)
+    }
+
+    func testAnEditWaitsWhileTheReadOfTheCopyProvesNothing() async throws {
+        let noState = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: false, hasExplicitPhotoState: false)
+        let noRole = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: false)
+        let edit = try await liveEdit(rows: [editRow()], state: nil)
+        await assertTheEditWaits(edit)
+        for state in [noState, noRole] {
+            checker.linkVisibilityByID["other-device"] = .some(state)
+            await pipeline.invalidateCachedRemoteState()
+
+            await assertTheEditWaits(edit)
+        }
+    }
+
+    func testAnEditSettlesOnAnotherDevicesFinishedCopyOfTheSameEdit() async throws {
+        let edit = try await liveEdit(rows: [editRow()], state: liveMain)
+
+        let result = try await pipeline.resolve(edit)
+
+        XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "other-device"))
+        XCTAssertTrue(try XCTUnwrap(store.record(for: asset)).provesUpload)
+        XCTAssertNil(result.lineage, "nothing uploads, so nothing is replaced")
+    }
+
+    /// The same check runs again while the copy is unfinished, then after the other device finished it. Every wait
+    /// releases its claims, so a check of the same photo on the same pipeline runs at once.
+    func testARepeatedCheckWaitsUntilTheOtherDeviceFinishesAndThenSettles() async throws {
+        let edit = try await liveEdit(rows: [editRow()], state: unfinishedUpload)
+        await assertTheEditWaits(edit)
+        let resolver = try XCTUnwrap(pipeline)
+        let again = expectation(description: "the repeated check does not wait for a claim")
+        let repeated = Task { () -> (any Error)? in
+            defer { again.fulfill() }
+            do {
+                _ = try await resolver.resolve(edit)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        await fulfillment(of: [again], timeout: 2)
+        await resolver.uploadDidFail(edit)  // Unblock a broken implementation after the assertion.
+        let repeatedError = await repeated.value
+        guard case .internalFailure(.remoteCopyNotFinal)? = repeatedError as? UploadError else {
+            return XCTFail("the repeated check waits for the copy as well, got \(String(describing: repeatedError))")
+        }
+
+        checker.linkVisibilityByID["other-device"] = .some(liveMain)
+        await pipeline.invalidateCachedRemoteState()
+        let settled = try await pipeline.resolve(edit)
+
+        XCTAssertEqual(settled.decision, .skip(.activeDuplicate, remoteLinkID: "other-device"))
+    }
+
+    /// A read that fails for another reason than the network proves nothing: the edit waits, nothing uploads (#1673).
+    func testAFailedReadOfTheCopyKeepsTheEditWaiting() async throws {
+        let edit = try await liveEdit(rows: [editRow()], state: liveMain)
+        failReadsAfterTheFirst(with: UploadError.internalFailure(.linkVisibilityIncomplete))
+        let failures = PhotoDiagnostics.shared.counter("upload.omittedStateReadFailed")
+
+        await assertTheEditWaits(edit)
+
+        XCTAssertEqual(PhotoDiagnostics.shared.counter("upload.omittedStateReadFailed"), failures + 1)
+    }
+
+    /// A network failure of that read ends the check with its own error, so the backup retries without an attempt.
+    func testANetworkFailureOfTheReadOfTheCopyEndsTheCheck() async throws {
+        let edit = try await liveEdit(rows: [editRow()], state: liveMain)
+        failReadsAfterTheFirst(with: URLError(.notConnectedToInternet))
+
+        do {
+            let result = try await pipeline.resolve(edit)
+            XCTFail("a network failure decides nothing, got \(result.decision)")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
+        }
+        XCTAssertNil(store.record(for: asset)?.outcome)
+    }
+
+    func testACancelledReadOfTheCopyEndsTheCheckAndReleasesItsClaims() async throws {
+        let edit = try await liveEdit(rows: [editRow()], state: liveMain)
+        let resolver = try XCTUnwrap(pipeline)
+        let checker = try XCTUnwrap(checker)
+        let holder = CancellableTaskHolder()
+        // The first read proves the replaced photo live; the second is the read of the copy.
+        checker.onVisibilityLookup = { if checker.linkVisibilityCallCount == 1 { holder.cancel() } }
+        let task = Task { try await resolver.resolve(edit) }
+        holder.set(task)
+
+        do {
+            let result = try await task.value
+            XCTFail("a cancelled check decides nothing, got \(result.decision)")
+        } catch {
+            XCTAssertTrue(UploadError.isCancellation(error), "got \(error)")
+        }
+        checker.onVisibilityLookup = nil
+        XCTAssertNil(store.record(for: asset)?.outcome)
+
+        let settled = expectation(description: "the next check does not wait for a claim of the cancelled one")
+        let next = Task {
+            let result = try await resolver.resolve(edit)
+            settled.fulfill()
+            return result
+        }
+        await fulfillment(of: [settled], timeout: 2)
+        await resolver.uploadDidFail(edit)  // Unblock a broken implementation after the assertion.
+        let result = try await next.value
+        XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "other-device"))
+    }
+
+    /// A row without a state and without a link (absent or empty) cannot be read; the edit waits, as a photo that
+    /// replaces nothing does (#1673).
+    func testARowWithoutAStateAndWithoutALinkKeepsTheEditWaiting() async throws {
+        let edit = try await liveEdit(rows: [editRow(nil)], state: nil)
+        await assertTheEditWaits(edit)
+
+        checker.remoteItemsByNameHash["nh(IMG_1.JPG)"] = [editRow("")]
+        await pipeline.invalidateCachedRemoteState()
+        await assertTheEditWaits(edit)
+    }
+
+    /// The photo is live, so a copy in the trash is an earlier version that the backup replaced, not a deletion by
+    /// the person; a related file of another photo is no backup. Both rules hold for a row without LinkState after
+    /// its read, as for the same row with an explicit LinkState, and the edit uploads.
+    func testATrashedCopyAndARelatedFileLetTheEditUploadWithOrWithoutALinkState() async throws {
+        let edit = try await liveEdit(rows: [], state: nil)
+        let cases: [(RemotePhotoDuplicate.LinkState, RemoteLinkVisibility)] = [
+            (.trashed, trashedMain), (.active, relatedFile),
+        ]
+        for (explicit, state) in cases {
+            for row in [editRow(), editRow(state: explicit)] {
+                checker.remoteItemsByNameHash["nh(IMG_1.JPG)"] = [row]
+                checker.linkVisibilityByID["other-device"] = .some(state)
+                await pipeline.invalidateCachedRemoteState()
+
+                let result = try await pipeline.resolve(edit)
+                await pipeline.uploadDidFail(edit)
+
+                XCTAssertEqual(result.decision, .upload, "\(explicit) \(String(describing: row.linkState))")
+            }
+        }
+    }
+
+    /// An earlier upload of this photo that the edit replaces never settles the edit, whatever its state, with or
+    /// without LinkState: the backup moves it to the trash itself.
+    func testAnEarlierUploadThatTheEditReplacesNeverSettlesItWithOrWithoutALinkState() async throws {
+        let edit = try await liveEdit(rows: [], copy: "earlier-upload", state: liveMain)
+        try journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "earlier-upload"), for: asset)
+        for row in [editRow("earlier-upload"), editRow("earlier-upload", state: .active)] {
+            checker.remoteItemsByNameHash["nh(IMG_1.JPG)"] = [row]
+            await pipeline.invalidateCachedRemoteState()
+
+            let result = try await pipeline.resolve(edit)
+            await pipeline.uploadDidFail(edit)
+
+            XCTAssertEqual(result.decision, .upload, "\(String(describing: row.linkState))")
+        }
+    }
+
+    /// A photo of another asset with the edit's name and bytes never settles the edit, with or without LinkState.
+    func testAPhotoOfAnotherAssetNeverSettlesTheEditWithOrWithoutALinkState() async throws {
+        let edit = try await liveEdit(rows: [], copy: "other-asset", state: liveMain, externalIdentifier: "cloud-1")
+        checker.externalIdentifierByMainLinkID = ["old": "cloud-1", "other-asset": "cloud-2"]
+        let lastUpload = try XCTUnwrap(store.record(for: asset))
+        for row in [editRow("other-asset"), editRow("other-asset", state: .active)] {
+            // Each check starts from the manifest row of "old". This device adopted the photo of another asset earlier;
+            // its iCloud identifier names the other asset, so the check leaves it out of the targets.
+            XCTAssertTrue(store.upsert(lastUpload))
+            try journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "other-asset"), for: asset)
+            checker.remoteItemsByNameHash["nh(IMG_1.JPG)"] = [row]
+            await pipeline.invalidateCachedRemoteState()
+
+            let result = try await pipeline.resolve(edit)
+            await pipeline.uploadDidFail(edit)
+
+            XCTAssertEqual(result.decision, .upload, "\(String(describing: row.linkState))")
+        }
+    }
+
+    /// The first state read of the check (the replaced photo) answers; every later read throws `error`.
+    private func failReadsAfterTheFirst(with error: any Error) {
+        let checker = checker!
+        checker.onVisibilityLookup = {
+            if checker.linkVisibilityCallCount >= 1 { checker.linkVisibilityError = error }
+        }
     }
 
     // MARK: - Replacement

@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import XCTest
 
 @testable import UploadCore
 
@@ -56,5 +57,26 @@ extension UploadRemoteContentIndexStore {
     /// One record of `remoteContentRecords`.
     func remoteContentRecord(contentHash: String, hashKeyEpoch: String) -> UploadRemoteContentIndexRecord? {
         remoteContentRecords(contentHash: contentHash, hashKeyEpoch: hashKeyEpoch, limit: 1).first
+    }
+}
+
+extension XCTestCase {
+    /// Expects the check of `descriptor` to end with `failure`: by default the wait for a copy at Proton that is not
+    /// final yet (#1627). A wrong decision that uploads bytes releases its claims, so a later check of the same pipeline
+    /// fails instead of waiting for them.
+    func assertCheckFails(
+        _ pipeline: UploadDedupePipeline, _ descriptor: UploadResourceDescriptor,
+        with failure: UploadError.InternalFailure = .remoteCopyNotFinal, file: StaticString = #filePath,
+        line: UInt = #line
+    ) async {
+        do {
+            let result = try await pipeline.resolve(descriptor)
+            XCTFail("expected \(failure), got \(result.decision)", file: file, line: line)
+            if result.decision.uploadsBytes { await pipeline.uploadDidFail(descriptor) }
+        } catch UploadError.internalFailure(let thrown) {
+            XCTAssertEqual(thrown, failure, file: file, line: line)
+        } catch {
+            XCTFail("expected \(failure), got \(error)", file: file, line: line)
+        }
     }
 }

@@ -258,6 +258,13 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
     var linkActivityProvider: (@Sendable (String) -> Bool)?
     var linkVisibilityError: Error?
     var onVisibilityLookup: (@Sendable () -> Void)?
+    /// The iCloud identifier of each main link for the lineage reads. A link without an entry answers incomplete,
+    /// like the default of the protocol.
+    var externalIdentifierByMainLinkID: [String: String] = [:]
+
+    func externalIdentifier(ofMainLink linkID: String) async throws -> (identifier: String?, complete: Bool) {
+        lock.withLock { externalIdentifierByMainLinkID[linkID].map { ($0, true) } ?? (nil, false) }
+    }
     private var visibilityReadCount = 0
 
     func remoteContentIndexHealth() async throws -> UploadRemoteContentIndexHealth {
@@ -1930,6 +1937,10 @@ final class UploadDedupePipelineTests: XCTestCase {
             omittedStateReadFailed: false, linkIDPresent: true, stateReadRan: false, readError: nil, waits: false)
         XCTAssertEqual(parks.fields["readError"], "none")
         XCTAssertEqual(parks.fields["outcome"], "parks")
+        // A wait after the related list and the read of a copy disagreed has its own outcome (#1657).
+        var conflict = note
+        conflict.roleConflict = true
+        XCTAssertEqual(conflict.fields["outcome"], "waits-role-conflict")
 
         let secret = "link-123 hash-abc"
         let classes: [(any Error, String)] = [
@@ -2180,14 +2191,7 @@ final class UploadDedupePipelineTests: XCTestCase {
         _ descriptor: UploadResourceDescriptor, failure: UploadError.InternalFailure = .remoteCopyNotFinal,
         file: StaticString = #filePath, line: UInt = #line
     ) async {
-        do {
-            let result = try await pipeline.resolve(descriptor)
-            XCTFail("expected \(failure), got \(result.decision)", file: file, line: line)
-        } catch UploadError.internalFailure(let thrown) {
-            XCTAssertEqual(thrown, failure, file: file, line: line)
-        } catch {
-            XCTFail("expected \(failure), got \(error)", file: file, line: line)
-        }
+        await assertCheckFails(pipeline, descriptor, with: failure, file: file, line: line)
     }
 
     func testTrashedOutcomeIsRecordedButRecheckedEveryRun() async throws {
@@ -3316,7 +3320,7 @@ extension UploadDedupePipelineTests {
 }
 
 /// Holds a task so that a fake can cancel it while the task waits in the fake.
-private final class CancellableTaskHolder: @unchecked Sendable {
+final class CancellableTaskHolder: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<UploadPreflightResult, Error>?
     private var cancelRequested = false
