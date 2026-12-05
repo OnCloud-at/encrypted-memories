@@ -18,6 +18,9 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         /// The shown text, and the font that the card draws it in.
         let text: String
         let font: Font
+        /// Whether the card draws this state over a photo: then a scrim lies under the label, and otherwise none does.
+        /// Decided here from the state, not from the card's own rule for it.
+        var hasScrim = false
     }
 
     struct Device {
@@ -116,7 +119,7 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
             return State(name: name, kind: .message(text), text: text, font: message)
         }
         func photo(_ name: String, _ text: String) -> State {
-            State(name: name, kind: .photo(Self.photo(), label: text), text: text, font: label)
+            State(name: name, kind: .photo(Self.photo(), label: text), text: text, font: label, hasScrim: true)
         }
         let title = text("onthisday.title", language)
         return [
@@ -131,7 +134,7 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
             photo("capture-month", days.month.label(locale: locale)),
             State(
                 name: "sample", kind: .sample(yearsAgo: 1, label: yearsAgo(1, language)),
-                text: yearsAgo(1, language), font: label),
+                text: yearsAgo(1, language), font: label, hasScrim: true),
         ]
     }
 
@@ -207,7 +210,7 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         }
         // The scrim grows with the label, and stops growing where the label stops.
         // A photo card has a scrim under its label; a card without a photo has none.
-        if state.kind.showsYearsOnCard {
+        if state.hasScrim {
             guard let scrim = frames[.scrim],
                 let reference = laidOutFrames(scene: scene, size: device.size, textSize: drawn)[.scrim]
             else { return .offScrim("no scrim") }
@@ -251,6 +254,19 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         print("SHRUNK-BEGIN\n\(shrunk.joined(separator: "\n"))\nSHRUNK-END")
         XCTAssertEqual(checked, 2 * 10 * Self.devices.count * 12)
         XCTAssertTrue(failures.isEmpty, "\(failures.count) bad texts:\n" + failures.joined(separator: "\n"))
+    }
+
+    /// The text size limit of each family: the small widget stops at xxLarge, because at 141 points the German hint to
+    /// turn widgets on is cut at xxxLarge, and the medium and the large widget stop at xxxLarge. A lower limit shrinks
+    /// the text without a cut, so the test above cannot see it.
+    func testEachFamilyLimitsTheCardTextSizeToItsValue() {
+        let expected: [(family: WidgetFamily, limit: DynamicTypeSize)] = [
+            (.systemSmall, .xxLarge), (.systemMedium, .xxxLarge), (.systemLarge, .xxxLarge),
+        ]
+        for item in expected {
+            let scene = OnThisDayWidgetScene(family: item.family, kind: .message(""))
+            XCTAssertEqual(scene.cardTextSizeLimit, item.limit, "\(item.family)")
+        }
     }
 
     /// The renders of the evidence: every state in both languages on the small and the medium widgets, at the default

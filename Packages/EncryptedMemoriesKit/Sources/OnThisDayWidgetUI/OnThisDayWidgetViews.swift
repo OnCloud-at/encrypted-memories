@@ -99,8 +99,8 @@ struct OnThisDayWidgetSceneContent: View {
     static let labelFont = Font.headline
 
     /// The largest text size of the Home Screen card of `family`: above it, the text stays at this size. Apple lists
-    /// the small widget at 141 points on the smallest iPhone screen and on the iPad. There the text column measures
-    /// 97 to 100 points inside the margins, and the German hint to turn widgets on still fits at xxLarge after it
+    /// the small widget at 141 points on the smallest iPhone screen and on the iPad. There the text column is 109
+    /// points wide inside the margins, and the German hint to turn widgets on still fits at xxLarge after it
     /// shrinks to `cardTextMinimumScale`, and no longer at xxxLarge, where the system cuts it. The medium and the
     /// large widget have room for xxxLarge, the size of the Lock Screen widgets. Text up to the limit is as large as
     /// the person set it, and VoiceOver reads the full text at every size.
