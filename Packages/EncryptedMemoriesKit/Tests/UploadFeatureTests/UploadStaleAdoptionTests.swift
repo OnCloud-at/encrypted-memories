@@ -180,7 +180,7 @@ final class UploadStaleAdoptionTests: XCTestCase {
     }
 
     /// A copy in a state that is neither active nor in the trash is unknown: the photo neither uploads nor counts as
-    /// deleted by the person.
+    /// deleted by the person, and it waits for the copy instead of parking (#1678).
     func testANameRowOfACopyInAnotherInactiveStateIsUnknown() async throws {
         let server = EditScenarioServer()
         let clock = StepClock()
@@ -190,9 +190,14 @@ final class UploadStaleAdoptionTests: XCTestCase {
         clock.advance(by: UploadDedupePipeline.primedStateLifetime + 1)
         server.setVisibility(RemoteLinkVisibility(isActive: false, mainPhotoLinkID: nil), for: copy.nodeID)
 
-        let result = try await checks.resolve(photo)
+        let waits = PhotoDiagnostics.shared.counter("upload.stateUnknownAfterRead")
 
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: copy.nodeID))
+        await assertCheckFails(checks, photo)
+
+        XCTAssertEqual(PhotoDiagnostics.shared.counter("upload.stateUnknownAfterRead"), waits + 1)
+        XCTAssertEqual(
+            PhotoDiagnostics.shared.supportSnapshot().counters["upload.stateUnknownAfterRead"], waits + 1,
+            "the support export carries the waits")
     }
 
     // MARK: - A name row from prime

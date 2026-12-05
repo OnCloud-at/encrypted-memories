@@ -1636,8 +1636,30 @@ final class UploadDedupePipelineTests: XCTestCase {
         checker.remoteItemsByContentHash[first.identity.contentHash] = .init(
             nameHash: "other-name", contentHash: first.identity.contentHash, linkState: nil, linkID: "unknown")
         pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        let waits = PhotoDiagnostics.shared.counter("upload.stateUnknownAfterRead")
+
+        // The copy stays unknown, so the photo waits for it, counts the wait and records no deletion (#1678).
+        await assertWaitsForTheRemoteCopy(d)
+        XCTAssertNotEqual(store.record(for: d.source)?.outcome, "duplicateTrashed")
+        XCTAssertEqual(PhotoDiagnostics.shared.counter("upload.stateUnknownAfterRead"), waits + 1)
+    }
+
+    /// A content row without a state and with an empty link names no copy that a read could prove or wait for: it
+    /// keeps the unknown answer that parks, as an active row without a link does (#1677, #1678).
+    func testAContentRowWithoutAStateAndWithAnEmptyLinkParks() async throws {
+        let d = descriptor()
+        let first = try await pipeline.resolve(d)
+        await pipeline.uploadDidFail(d)
+        checker.remoteItemsByContentHash[first.identity.contentHash] = .init(
+            nameHash: "other-name", contentHash: first.identity.contentHash, linkState: nil, linkID: "")
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        let waits = PhotoDiagnostics.shared.counter("upload.stateUnknownAfterRead")
+
         let result = try await pipeline.resolve(d)
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "unknown"))
+
+        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: ""))
+        XCTAssertEqual(PhotoDiagnostics.shared.counter("upload.stateUnknownAfterRead"), waits)
+        XCTAssertNotEqual(store.record(for: d.source)?.outcome, "duplicateTrashed")
     }
 
     /// A duplicate row whose LinkState the server left out is resolved by one bounded state read: a proven
@@ -1872,7 +1894,37 @@ final class UploadDedupePipelineTests: XCTestCase {
             pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
 
             await assertWaitsForTheRemoteCopy(d)
+
+            // A sibling that the read proves final elsewhere leaves the rows; the row without a link then decides
+            // alone and waits, it is never ignored.
+            checker.linkVisibilityByID["sibling"] = RemoteLinkVisibility(
+                isActive: true, mainPhotoLinkID: "another-photo", hasExplicitState: true, hasExplicitPhotoState: true)
+            pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+
+            await assertWaitsForTheRemoteCopy(d)
         }
+    }
+
+    /// An active row with an empty link names no copy that a read could prove: it never counts as the backup, and
+    /// the photo neither uploads nor records a link (#1677).
+    func testAnActiveRowWithAnEmptyLinkNeverSettlesThePhoto() async throws {
+        let d = descriptor()
+        let first = try await pipeline.resolve(d)
+        await pipeline.uploadDidFail(d)
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash, linkState: .active,
+                linkID: "")
+        ]
+        checker.linkVisibilityByID[""] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: true)
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+
+        let result = try await pipeline.resolve(d)
+
+        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: nil))
+        XCTAssertFalse(store.record(for: d.source)?.provesUpload ?? false)
+        XCTAssertNil(store.record(for: d.source)?.remoteLinkID)
     }
 
     /// A failed read of one row does not hide a sibling row that the same check proves active: the photo settles.
@@ -1926,7 +1978,7 @@ final class UploadDedupePipelineTests: XCTestCase {
     func testTheNoteOfAnUnknownAnswerHoldsBooleansAndAnErrorClassOnly() {
         let note = UploadInconsistentAnswerNote(
             omittedStateReadFailed: true, linkIDPresent: false, stateReadRan: true,
-            readError: "internalFailure.linkVisibilityIncomplete", waits: true)
+            readError: "internalFailure.linkVisibilityIncomplete", outcome: .waits)
         XCTAssertEqual(
             note.fields,
             [
@@ -1934,13 +1986,16 @@ final class UploadDedupePipelineTests: XCTestCase {
                 "readError": "internalFailure.linkVisibilityIncomplete", "outcome": "waits",
             ])
         let parks = UploadInconsistentAnswerNote(
-            omittedStateReadFailed: false, linkIDPresent: true, stateReadRan: false, readError: nil, waits: false)
+            omittedStateReadFailed: false, linkIDPresent: true, stateReadRan: false, readError: nil, outcome: .parks)
         XCTAssertEqual(parks.fields["readError"], "none")
         XCTAssertEqual(parks.fields["outcome"], "parks")
         // A wait after the related list and the read of a copy disagreed has its own outcome (#1657).
         var conflict = note
-        conflict.roleConflict = true
+        conflict.outcome = .waitsRoleConflict
         XCTAssertEqual(conflict.fields["outcome"], "waits-role-conflict")
+        // A wait on a copy that the check made unknown after its own read has its own outcome too (#1678).
+        conflict.outcome = .waitsUnknownAfterRead
+        XCTAssertEqual(conflict.fields["outcome"], "waits-unknown-after-read")
 
         let secret = "link-123 hash-abc"
         let classes: [(any Error, String)] = [

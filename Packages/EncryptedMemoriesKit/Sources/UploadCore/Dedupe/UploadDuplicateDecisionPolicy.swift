@@ -30,6 +30,13 @@ public enum UploadDuplicateDecisionPolicy {
         remoteItems: [RemotePhotoDuplicate],
         currentClientUID: String? = nil
     ) -> UploadDuplicateDecision {
+        // An empty link counts like a missing one in every branch: it names no copy that a read could prove (#1677).
+        let remoteItems = remoteItems.map { item in
+            guard item.linkID?.isEmpty == true else { return item }
+            return RemotePhotoDuplicate(
+                nameHash: item.nameHash, contentHash: item.contentHash, linkState: item.linkState, linkID: nil,
+                clientUID: item.clientUID)
+        }
         // Disjoint name hashes need no content comparison.
         let localNameHashes = Set([primary.nameHash] + secondaries.map(\.nameHash))
         guard remoteItems.contains(where: { localNameHashes.contains($0.nameHash) }) else {

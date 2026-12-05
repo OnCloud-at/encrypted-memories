@@ -345,9 +345,7 @@ final class UploadDraftReplacementPipelineTests: XCTestCase {
         let identity = try await identity(of: d)
         serve([draftRow(identity, linkState: .active)], for: identity, state: explicitDraftState)
 
-        let result = try await pipeline().resolve(d)
-
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: draftLink))
+        await assertWaitsForTheCopy(pipeline(), d)
     }
 
     func testADraftOutsideTheLedgerStaysForeignWithoutAStateRead() async throws {
