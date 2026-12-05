@@ -1030,6 +1030,70 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         }
     }
 
+    /// Another registered folder recorded another card at the path of a readable folder (#1641): the claim, the next
+    /// runnable date, the earliest runnable row, `admits(path:)` and the file read leave its rows alone. With the
+    /// recorded card at the path, all of them take the rows as before.
+    func testAClaimTakesNoFileOfAPathThatAnotherFoldersCardHolds() async throws {
+        let drive = tempDir.appendingPathComponent("EOS_DIGITAL/DCIM", isDirectory: true)
+        try FileManager.default.createDirectory(at: drive, withIntermediateDirectories: true)
+        let file = UploadSourceIdentity.file(drive.appendingPathComponent("IMG_0001.CR3"))
+        let photoLibrarySource = source("photo-library")
+        let scope = WatchedFolderScope(
+            readable: [drive], registered: [drive.path], volumes: [drive: "CARD-B"],
+            registeredVolumes: [drive.path: "CARD-A"])
+        for (index, (volume, admitted)) in [("CARD-A", false), ("CARD-B", false), (nil, false)].enumerated() {
+            let name = String(describing: volume)
+            let store = try XCTUnwrap(
+                UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("held-\(index).sqlite")))
+            defer { store.close() }
+            XCTAssertTrue(
+                store.upsertBatch(
+                    [(file, 100.0), (photoLibrarySource, 130.0)].map { source, date in
+                        UploadBackupSyncQueueEntry(
+                            source: source, revision: revision(1), originalFilename: source.identifier,
+                            updatedAt: Date(timeIntervalSince1970: date))
+                    }))
+            let filter = scope.claimFilter(volumeAt: { _ in volume })
+            XCTAssertEqual(filter.admits(path: file.identifier), admitted, name)
+            let entry = try XCTUnwrap(try store.entry(for: file, revision: revision(1)))
+            do {
+                _ = try await FileBackupResourceResolver(scope: { scope }, volumeAt: { _ in volume }).resolve(entry)
+                XCTFail("\(name): the read takes the file of another card")
+            } catch is BackupSourceLocationUnavailableError {}
+            XCTAssertEqual(
+                try store.decisionEarliestRunnableEntry(admittingFiles: filter)?.updatedAt,
+                Date(timeIntervalSince1970: 130), name)
+            XCTAssertEqual(
+                try store.decisionNextRunnableDate(excludingSourcesOf: [], admittingFiles: filter),
+                Date(timeIntervalSince1970: 130), name)
+            let claimed = try XCTUnwrap(
+                store.claimRunnable(
+                    limit: 10, claimedAt: Date(timeIntervalSince1970: 200), excludingSourcesOf: [],
+                    admittingFiles: filter), name)
+            XCTAssertEqual(Set(claimed.map(\.source)), [photoLibrarySource], name)
+            XCTAssertEqual(try store.entry(for: file, revision: revision(1)), entry, name)
+        }
+
+        let agreed = WatchedFolderScope(
+            readable: [drive], registered: [drive.path], volumes: [drive: "CARD-A"],
+            registeredVolumes: [drive.path: "CARD-A"])
+        let store = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("agreed.sqlite")))
+        defer { store.close() }
+        XCTAssertTrue(
+            store.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: file, revision: revision(1), originalFilename: "IMG_0001.CR3",
+                    updatedAt: Date(timeIntervalSince1970: 100))))
+        let filter = agreed.claimFilter(volumeAt: { _ in "CARD-A" })
+        XCTAssertTrue(filter.admits(path: file.identifier))
+        let claimed = try XCTUnwrap(
+            store.claimRunnable(
+                limit: 10, claimedAt: Date(timeIntervalSince1970: 200), excludingSourcesOf: [],
+                admittingFiles: filter))
+        XCTAssertEqual(claimed.map(\.source), [file])
+    }
+
     /// A claimed row returns exactly as it was stored, receipt included, while it is still claimed; a row that moved on
     /// stays as it is (#1583).
     func testARestoredClaimKeepsTheStoredRowAndLeavesARowThatMovedOn() throws {

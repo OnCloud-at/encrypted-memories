@@ -379,6 +379,11 @@ final class FolderBackupController {
                         Self.localizedFolderError(failureClass: .missing, name: folder.shownPath))
                     continue
                 }
+                // Another registered folder whose card is not there holds this path: a scan would write this drive's
+                // files over that folder's rows (#1641). The folder waits.
+                guard
+                    self?.pendingAccess.scope.admitsScan(ofFolderAt: url.path, volumeAt: Self.volume(atPath:)) != false
+                else { continue }
                 // A folder that resolves cleanly is readable again, before the pass claims its rows.
                 self?.applyResolution(.resolved(path: url.path, isStale: false), to: folder.id)
                 do {

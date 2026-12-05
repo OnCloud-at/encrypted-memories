@@ -289,7 +289,12 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
         return WatchedFolderScope(
             readable: Array(readable.values),
             registered: isKnown ? folders.flatMap { [$0.displayPath] + $0.formerPaths } : nil,
-            recordedVolumes: readable.compactMap { id, url in volumes[id].map { (url, $0) } })
+            recordedVolumes: readable.compactMap { id, url in volumes[id].map { (url, $0) } },
+            registeredVolumes: folders.flatMap { folder in
+                folder.volume.map { volume in
+                    ([folder.displayPath] + folder.formerPaths).filter { $0.hasPrefix("/") }.map { ($0, volume) }
+                } ?? []
+            })
     }
 
     private static func update(

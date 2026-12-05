@@ -649,6 +649,135 @@ final class WatchedFolderRegistryTests: XCTestCase {
         }
     }
 
+    /// Two watched cards with the same name (#1641). Card A's folder was added at the drive path and card B's folder
+    /// at "Drive-1583 1". Both mounted: each folder is read on its own card. Card B alone mounts at the drive path, and
+    /// its folder moves there: the path still holds card A's folder, whose card is not there, so no entry point reads
+    /// a file there: the claim filter, `readableURL`, `location` and the scan. Card A alone then waits for card B's
+    /// folder in turn. Without card B's folder, card A is read again. A folder without a recorded volume blocks nothing.
+    func testAnotherRegisteredFolderAtThePathKeepsItsFilesOffTheWrongCard() throws {
+        let renamed = "/Volumes/Drive-1583 1/Photos"
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : renamed, isStale: false)
+        }
+        let cardA = try XCTUnwrap(registry.folders.first { $0.bookmark == driveBookmark }?.id)
+        let cardB = try XCTUnwrap(registry.folders.first { $0.bookmark == diskBookmark }?.id)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: cardA))
+        XCTAssertTrue(registry.admit(volume: "CARD-B", of: cardB))
+        var mounted: [String: String] = [drive: "CARD-A", renamed: "CARD-B"]
+        let volumeAt: (String) -> String? = { root in mounted.first { root.hasPrefix($0.key + "/") }?.value }
+        let exists: (String) -> Bool = { root in mounted.keys.contains { root.hasPrefix($0 + "/") } }
+        func reads(_ path: String) -> [Bool] {
+            let current = scope(registry)
+            let file = file(in: path)
+            return [
+                current.claimFilter(rootExists: exists, volumeAt: volumeAt).admits(path: file),
+                current.readableURL(forPath: file, rootExists: exists, volumeAt: volumeAt) != nil,
+                current.location(ofPath: file, rootExists: exists, volumeAt: volumeAt) != .unavailable,
+                current.admitsScan(ofFolderAt: path, rootExists: exists, volumeAt: volumeAt),
+            ]
+        }
+
+        XCTAssertEqual(reads(drive), [true, true, true, true], "both cards mounted: card A")
+        XCTAssertEqual(reads(renamed), [true, true, true, true], "both cards mounted: card B")
+
+        mounted = [drive: "CARD-B"]
+        XCTAssertTrue(registry.apply(.unresolved, to: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: cardB))
+        XCTAssertEqual(registry.readableFolders.map(\.id), [cardB])
+        XCTAssertEqual(reads(drive), [false, false, false, false], "card B alone at card A's path")
+
+        mounted = [drive: "CARD-A"]
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: cardA))
+        XCTAssertTrue(registry.apply(.unresolved, to: cardB))
+        XCTAssertEqual(reads(drive), [false, false, false, false], "card A alone waits for card B's folder")
+
+        registry.remove(cardB)
+        XCTAssertEqual(reads(drive), [true, true, true, true], "without card B's folder, card A is read")
+
+        var older = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            .resolved(path: $0 == self.driveBookmark ? self.drive : renamed, isStale: false)
+        }
+        XCTAssertTrue(older.admit(volume: "CARD-B", of: cardOf(diskBookmark, in: older)))
+        XCTAssertTrue(older.apply(.unresolved, to: cardOf(driveBookmark, in: older)))
+        XCTAssertTrue(older.apply(.resolved(path: drive, isStale: false), to: cardOf(diskBookmark, in: older)))
+        mounted = [drive: "CARD-B"]
+        registry = older
+        XCTAssertEqual(reads(drive), [true, true, true, true], "a folder without a recorded volume blocks nothing")
+    }
+
+    /// An earlier path counts too (#1641). Card A's folder was read at the drive path, then card A was mounted as
+    /// "Drive-1583 1", so its rows at the drive path wait under its earlier path. Card B's folder holds the drive path
+    /// now: the rows at the earlier path are not read on card B. Card A's files at its current path are read.
+    func testAnEarlierPathOfAFolderIsNotReadOnAnotherCard() throws {
+        let renamed = "/Volumes/Drive-1583 1/Photos"
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            $0 == self.driveBookmark ? .resolved(path: self.drive, isStale: false) : .unresolved
+        }
+        let cardA = cardOf(driveBookmark, in: registry)
+        let cardB = cardOf(diskBookmark, in: registry)
+        XCTAssertTrue(registry.admit(volume: "CARD-A", of: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: renamed, isStale: false), to: cardA))
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: cardB))
+        XCTAssertTrue(registry.admit(volume: "CARD-B", of: cardB))
+        XCTAssertEqual(registry.folders.first { $0.id == cardA }?.formerPaths, [drive])
+        let mounted = [drive: "CARD-B", renamed: "CARD-A"]
+        let volumeAt: (String) -> String? = { root in mounted.first { root.hasPrefix($0.key + "/") }?.value }
+        let filter = scope(registry).claimFilter(rootExists: { _ in true }, volumeAt: volumeAt)
+
+        XCTAssertFalse(filter.admits(path: file(in: drive)), "card A's rows at its earlier path are not read on card B")
+        XCTAssertTrue(filter.admits(path: file(in: renamed)))
+    }
+
+    /// A watched folder inside another watched folder (#1641). While the inner folder is there on another volume, its
+    /// files are not read and the outer folder is not scanned; the outer folder's other files are read. An inner folder
+    /// that is gone blocks nothing.
+    func testAnInnerFolderOnAnotherVolumeBlocksOnlyWhileItIsThere() throws {
+        let inner = disk + "/Card"
+        var registry = WatchedFolderRegistry(savedBookmarks: [diskBookmark, driveBookmark]) {
+            .resolved(path: $0 == self.diskBookmark ? self.disk : inner, isStale: false)
+        }
+        XCTAssertTrue(registry.admit(volume: "DISK", of: cardOf(diskBookmark, in: registry)))
+        XCTAssertTrue(registry.admit(volume: "CARD", of: cardOf(driveBookmark, in: registry)))
+        XCTAssertTrue(registry.apply(.unresolved, to: cardOf(driveBookmark, in: registry)))
+        var innerThere = true
+        let volumeAt: (String) -> String? = { _ in "DISK" }
+        let exists: (String) -> Bool = { $0.hasPrefix(inner + "/") ? innerThere : true }
+        let current = scope(registry)
+
+        XCTAssertFalse(current.claimFilter(rootExists: exists, volumeAt: volumeAt).admits(path: file(in: inner)))
+        XCTAssertTrue(current.claimFilter(rootExists: exists, volumeAt: volumeAt).admits(path: file(in: disk)))
+        XCTAssertFalse(current.admitsScan(ofFolderAt: disk, rootExists: exists, volumeAt: volumeAt))
+
+        innerThere = false
+        XCTAssertTrue(current.claimFilter(rootExists: exists, volumeAt: volumeAt).admits(path: file(in: disk)))
+        XCTAssertTrue(current.admitsScan(ofFolderAt: disk, rootExists: exists, volumeAt: volumeAt))
+    }
+
+    /// A readable folder inside a blocked outer folder is refused too (#1641), also on its own recorded volume: the
+    /// outer folder's rows may lie under the inner path, and another drive holds the outer path now (fail closed).
+    func testAReadableFolderInsideABlockedOuterFolderIsRefused() throws {
+        let inner = drive + "/Inner"
+        var registry = WatchedFolderRegistry(savedBookmarks: [driveBookmark, diskBookmark]) {
+            $0 == self.driveBookmark ? .unresolved : .resolved(path: inner, isStale: false)
+        }
+        let outer = cardOf(driveBookmark, in: registry)
+        XCTAssertTrue(registry.apply(.resolved(path: drive, isStale: false), to: outer))
+        XCTAssertTrue(registry.admit(volume: "OUTER", of: outer))
+        XCTAssertTrue(registry.apply(.unresolved, to: outer))
+        XCTAssertTrue(registry.admit(volume: "INNER", of: cardOf(diskBookmark, in: registry)))
+        let volumeAt: (String) -> String? = { $0.hasPrefix(inner + "/") ? "INNER" : "OTHER" }
+        let current = scope(registry)
+
+        XCTAssertEqual(registry.readableFolders.map(\.path), [inner])
+        XCTAssertFalse(current.claimFilter(rootExists: { _ in true }, volumeAt: volumeAt).admits(path: file(in: inner)))
+        XCTAssertNil(current.readableURL(forPath: file(in: inner), rootExists: { _ in true }, volumeAt: volumeAt))
+        XCTAssertFalse(current.admitsScan(ofFolderAt: inner, rootExists: { _ in true }, volumeAt: volumeAt))
+    }
+
+    private func cardOf(_ bookmark: Data, in registry: WatchedFolderRegistry) -> WatchedFolder.ID {
+        registry.folders.first { $0.bookmark == bookmark }!.id
+    }
+
     /// Two folders that the app holds at one path keep every recorded volume: a folder without one does not make the
     /// path readable on any drive, and two folders that recorded different volumes make it readable on none (#1628).
     func testTwoFoldersHeldAtOnePathKeepEveryRecordedVolume() throws {

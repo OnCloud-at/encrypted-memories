@@ -373,6 +373,35 @@ import UploadCore
         await fixture.shutdown()
     }
 
+    /// Issue #1641: another registered folder recorded card A at the path where card B is now. "Return to backup"
+    /// counts no file as returned or gone, reads none and queues none; the file is not readable and its place is
+    /// unavailable. With card A at the path, the missing file counts as gone and the other one is queued.
+    @Test func aPathThatAnotherFoldersCardHoldsNeitherReturnsNorReadsItsFiles() async throws {
+        var fixture = try ReturnFixture()
+        defer { fixture.remove() }
+        let present = try fixture.makeReadableFile("Watched/photo.heic", bytes: "bytes of card B")
+        let missing = fixture.path("Watched/only-on-card-a.heic")
+        let watched = URL(fileURLWithPath: fixture.path("Watched"))
+        let scope = WatchedFolderScope(
+            readable: [watched], registered: [watched.path], registeredVolumes: [watched.path: "CARD-A"])
+
+        for volume in ["CARD-B", nil] {
+            #expect(scope.readableURL(forPath: present, volumeAt: { _ in volume }) == nil)
+            #expect(scope.location(ofPath: present, volumeAt: { _ in volume }) == .unavailable)
+            let batch = await FolderBackupCatalog.returnToBackup(
+                paths: [present, missing], scope: scope, volumeAt: { _ in volume }, engine: fixture.engine)
+
+            #expect(batch == FolderBackupCatalog.ReturnBatch(returnedPaths: [], queuedCount: 0))
+            #expect(try fixture.queueRowCount(for: present) == 0)
+        }
+
+        let batch = await FolderBackupCatalog.returnToBackup(
+            paths: [present, missing], scope: scope, volumeAt: { _ in "CARD-A" }, engine: fixture.engine)
+
+        #expect(batch == FolderBackupCatalog.ReturnBatch(returnedPaths: [present, missing], queuedCount: 1))
+        await fixture.shutdown()
+    }
+
     /// A folder root matches whole path components only: `/Volumes/A2` is not inside `/Volumes/A`.
     @Test func aSiblingFolderWithTheSamePrefixIsOutside() {
         let scope = WatchedFolderScope(readable: [], registered: ["/Volumes/A"])

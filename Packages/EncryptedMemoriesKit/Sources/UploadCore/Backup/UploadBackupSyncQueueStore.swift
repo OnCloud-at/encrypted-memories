@@ -2381,7 +2381,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
 
         /// The rule of `BackupFileClaimFilter.admits(path:)`: a folder row in a present readable folder, or one that no
-        /// readable or registered folder holds while every registered folder is known.
+        /// readable or registered folder holds while every registered folder is known, and never one below a root that
+        /// another volume holds now (#1641).
         private var fileClause: String {
             guard let files else { return "" }
             func anyPrefix(_ count: Int) -> String {
@@ -2391,13 +2392,15 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             }
             let outside =
                 files.registeredRoots.map { "NOT (\(anyPrefix(files.readableRoots.count + $0.count)))" } ?? "0"
-            return "\n  AND (source_kind<>? OR (\(anyPrefix(files.presentRoots.count))) OR (\(outside)))"
+            return "\n  AND (source_kind<>? OR (((\(anyPrefix(files.presentRoots.count))) OR (\(outside)))"
+                + " AND NOT (\(anyPrefix(files.blockedRoots.count)))))"
         }
 
         /// The roots in the order of `fileClause`, each bound twice.
         var fileRoots: [String] {
             guard let files else { return [] }
             return files.presentRoots + (files.registeredRoots.map { files.readableRoots + $0 } ?? [])
+                + files.blockedRoots
         }
     }
 
