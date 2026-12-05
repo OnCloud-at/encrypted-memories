@@ -127,11 +127,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// `library-v1.sqlite`, except the files that the signed-in account keeps through a recovery
     /// (`LibraryDatabaseLocation.scopeRecoveryKeptFileNames`). Sign-out, account removal and the deletion of local
     /// data remove the whole directory (`BackupLocalDataPurge`).
-    static func purgeMetadataForScopeRecovery(uid: String, policy: ProtonDriveBackendPolicy) {
-        SDKMetadataStore.purgeMetadata(in: policy.sdkCacheDirectory, uid: uid)
-        LibraryDatabaseLocation.purgeAccountData(
+    /// Returns true when nothing but the kept files is left. Both parts always run, so one failure leaves the other
+    /// part purged.
+    static func purgeMetadataForScopeRecovery(uid: String, policy: ProtonDriveBackendPolicy) -> Bool {
+        let sdkStore = SDKMetadataStore.purgeMetadataCompletely(in: policy.sdkCacheDirectory, uid: uid)
+        let accountDirectory = LibraryDatabaseLocation.purgeAccountData(
             uid: uid, in: policy.libraryDatabaseBaseDirectory,
             keeping: LibraryDatabaseLocation.scopeRecoveryKeptFileNames)
+        return sdkStore && accountDirectory
     }
 
     /// Dependencies built by sign-in before the bridge starts serving the account.

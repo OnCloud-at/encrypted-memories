@@ -472,12 +472,15 @@ final class AppModel {
         facade = nil
         libraryReady = false
 
+        // From here a stop anywhere in the teardown leaves the purge pending for the next opening of the account.
+        ProtonDriveBackendFactory.markScopeRecoveryStarted(uid: session.uid)
+
         let coordinator: AccountTeardownCoordinator
         do {
             coordinator = try active.makeCoordinator(signingOut: false) {
-                await Task.detached(priority: .utility) {
-                    ProtonDriveBackendFactory.purgeLocalAccountDataForScopeRecovery(uid: session.uid, policy: policy)
-                }.value
+                // A partial purge fails the teardown: the recovery is not done, and Retry runs the purge again.
+                try await ProtonDriveBackendFactory.purgeLocalAccountDataForScopeRecoveryOrThrow(
+                    uid: session.uid, policy: policy)
             }
         } catch {
             preconditionFailure("Duplicate scope recovery owner identifier")

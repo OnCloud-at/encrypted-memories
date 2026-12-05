@@ -32,7 +32,7 @@ import Testing
         #expect(hiddenStore.save(hidden, forAccount: uid))
         #expect(seenStore.save(OnThisDaySeenRecord(dayID: "d"), forAccount: uid))
 
-        DriveSDKBridge.purgeMetadataForScopeRecovery(uid: uid, policy: policy)
+        #expect(DriveSDKBridge.purgeMetadataForScopeRecovery(uid: uid, policy: policy))
 
         #expect(hiddenStore.record(forAccount: uid) == .found(hidden))
         #expect(seenStore.record(forAccount: uid) == .absent)

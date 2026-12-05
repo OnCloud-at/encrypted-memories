@@ -19,6 +19,17 @@ public enum SDKMetadataStore {
         remove(metadataFileNames(uid: uid), in: directory)
     }
 
+    /// Deletes every metadata file for `uid` under `directory`. Returns true when none is left: each file was removed
+    /// or never there. False when a file stays, for example because it is busy.
+    public static func purgeMetadataCompletely(in directory: URL, uid: String) -> Bool {
+        var complete = true
+        for name in metadataFileNames(uid: uid)
+        where !LocalFileRemoval.removeIfPresent(directory.appendingPathComponent(name)) {
+            complete = false
+        }
+        return complete
+    }
+
     private static func sqliteFamily(base: String) -> [String] {
         [base, base + "-wal", base + "-shm"]
     }
