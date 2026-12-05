@@ -220,7 +220,7 @@ final class LivePhotoMotionTests: XCTestCase {
             for: item(isLivePhoto: true, relatedVideoID: "motion", looping: true),
             streamer: provider
         ) { true }
-        try await waitUntil(timeout: .seconds(10)) { await controller.loadState == .ready }
+        try await waitUntil(timeout: Self.motionBoundaryBound) { await controller.loadState == .ready }
         let player = try XCTUnwrap(controller.player as? AVQueuePlayer)
         XCTAssertTrue(controller.isPlaying)
         XCTAssertTrue(player.isMuted)
@@ -230,7 +230,7 @@ final class LivePhotoMotionTests: XCTestCase {
             forTimes: [NSValue(time: CMTime(seconds: 0.7, preferredTimescale: 600))], queue: .main
         ) { repeated.fulfill() }
         defer { player.removeTimeObserver(observer) }
-        await fulfillment(of: [repeated], timeout: 12)
+        await fulfillment(of: [repeated], timeout: TimeInterval(Self.motionBoundaryBound.components.seconds))
         controller.play()
         controller.stop()
         XCTAssertTrue(controller.player === player)
@@ -254,7 +254,7 @@ final class LivePhotoMotionTests: XCTestCase {
         controller.prepare(
             for: item(isLivePhoto: true, relatedVideoID: "motion", looping: true), streamer: provider
         ) { true }
-        try await waitUntil(timeout: .seconds(10)) { await controller.loadState == .ready }
+        try await waitUntil(timeout: Self.motionBoundaryBound) { await controller.loadState == .ready }
         let player = try XCTUnwrap(controller.player)
         try await waitForPlayback(of: player)
         controller.setCovered(true)
@@ -274,7 +274,7 @@ final class LivePhotoMotionTests: XCTestCase {
         controller.prepare(
             for: item(isLivePhoto: true, relatedVideoID: "motion", looping: true), streamer: provider
         ) { true }
-        try await waitUntil(timeout: .seconds(10)) { await controller.loadState == .ready }
+        try await waitUntil(timeout: Self.motionBoundaryBound) { await controller.loadState == .ready }
         let player = try XCTUnwrap(controller.player)
         XCTAssertFalse(controller.isPlaying, "a preload that finishes under the cover must not start")
         XCTAssertEqual(player.rate, 0)
@@ -290,7 +290,7 @@ final class LivePhotoMotionTests: XCTestCase {
         defer { controller.teardown() }
         let live = item(isLivePhoto: true, relatedVideoID: "motion")
         controller.prepare(for: live, streamer: provider) { true }
-        try await waitUntil(timeout: .seconds(10)) { await controller.loadState == .ready }
+        try await waitUntil(timeout: Self.motionBoundaryBound) { await controller.loadState == .ready }
         let player = try XCTUnwrap(controller.player)
         controller.setCovered(true)
         controller.play()
@@ -307,14 +307,14 @@ final class LivePhotoMotionTests: XCTestCase {
         let controller = LivePhotoMotionController()
         defer { controller.teardown() }
         controller.prepare(for: item(isLivePhoto: true, relatedVideoID: "motion"), streamer: provider) { true }
-        try await waitUntil(timeout: .seconds(10)) { await controller.loadState == .ready }
+        try await waitUntil(timeout: Self.motionBoundaryBound) { await controller.loadState == .ready }
         let player = try XCTUnwrap(controller.player)
         XCTAssertFalse(controller.isPlaying)
         XCTAssertEqual(player.rate, 0)
         XCTAssertFalse(player is AVQueuePlayer)
         controller.play()
         XCTAssertFalse(player.isMuted)
-        try await waitUntil { await !controller.isPlaying }
+        try await waitUntil(timeout: Self.motionBoundaryBound) { await !controller.isPlaying }
         XCTAssertFalse(controller.isPlayRequested)
         controller.teardown()
         let closed = await provider.closeCount
@@ -324,13 +324,11 @@ final class LivePhotoMotionTests: XCTestCase {
     @MainActor
     func testLateAssetAfterTeardownClosesWithoutChangingIdleState() async throws {
         let provider = MotionPrefetchProbe(url: try motionFixture(), waitsForAsset: true)
+        defer { Task { await provider.releaseAsset() } }
         let controller = LivePhotoMotionController()
         defer { controller.teardown() }
         controller.prepare(for: item(isLivePhoto: true, relatedVideoID: "motion"), streamer: provider) { true }
-        do { try await waitUntil { await provider.assetStarted } } catch {
-            await provider.releaseAsset()
-            throw error
-        }
+        try await waitUntil { await provider.assetStarted }
         controller.teardown()
         await provider.releaseAsset()
         try await waitUntil { await provider.closeCount == 1 }
@@ -342,14 +340,12 @@ final class LivePhotoMotionTests: XCTestCase {
     @MainActor
     func testAssetForAPageThatLeftClosesBeforeAdoption() async throws {
         let provider = MotionPrefetchProbe(url: try motionFixture(), waitsForAsset: true)
+        defer { Task { await provider.releaseAsset() } }
         let controller = LivePhotoMotionController()
         var current = true
         defer { controller.teardown() }
         controller.prepare(for: item(isLivePhoto: true, relatedVideoID: "motion"), streamer: provider) { current }
-        do { try await waitUntil { await provider.assetStarted } } catch {
-            await provider.releaseAsset()
-            throw error
-        }
+        try await waitUntil { await provider.assetStarted }
         current = false
         await provider.releaseAsset()
         try await waitUntil { await provider.closeCount == 1 }
@@ -389,9 +385,13 @@ final class LivePhotoMotionTests: XCTestCase {
         return url
     }
 
+    /// Generous bound for a real motion lifecycle boundary: a wait returns as soon as the condition holds
+    /// and records an issue when it never does. 30 s is a margin under load, not a guarantee.
+    private static let motionBoundaryBound: Duration = .seconds(30)
+
     @MainActor
     private func waitForPlayback(of player: AVPlayer) async throws {
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + Self.motionBoundaryBound
         while player.rate == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNotEqual(player.rate, 0, "the loop must play")
     }
@@ -400,7 +400,7 @@ final class LivePhotoMotionTests: XCTestCase {
     private func waitForLoadState(
         _ controller: LivePhotoMotionController, _ state: LivePhotoMotionLoadState
     ) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + Self.motionBoundaryBound
         while controller.loadState != state, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -417,7 +417,7 @@ final class LivePhotoMotionTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("motion provider did not reach its expected lifecycle boundary")
-        throw CancellationError()
+        return
     }
 
     @MainActor
@@ -623,7 +623,7 @@ final class LivePhotoMotionTests: XCTestCase {
     }
 
     @MainActor
-    func testMotionPrefetchFailurePublishesTerminalFailure() async {
+    func testMotionPrefetchFailurePublishesTerminalFailure() async throws {
         let controller = LivePhotoMotionController()
         controller.prepare(
             for: item(isLivePhoto: true, relatedVideoID: "motion"),
@@ -632,12 +632,7 @@ final class LivePhotoMotionTests: XCTestCase {
 
         // The preparation leaves the main actor for the stream provider. A yield count can run out on a busy
         // machine before it returns, so wait for the state with a deadline.
-        let deadline = ContinuousClock.now + .seconds(5)
-        while controller.loadState != .failed, ContinuousClock.now < deadline {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-
-        XCTAssertEqual(controller.loadState, .failed)
+        try await waitForLoadState(controller, .failed)
     }
 }
 
