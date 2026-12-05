@@ -21,6 +21,8 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         /// Whether the card draws this state over a photo: then a scrim lies under the label, and otherwise none does.
         /// Decided here from the state, not from the card's own rule for it.
         var hasScrim = false
+        /// Whether this is the sample of the widget gallery, which shows its mark beside its text at every size.
+        var isSample = false
     }
 
     struct Device {
@@ -67,6 +69,10 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
     static let exportedDevices = [
         "small-141", "small-148", "small-170", "medium-292x141", "medium-321x148", "large-292x311", "large-321x324",
     ]
+
+    /// The smallest side in points at which the calendar mark is drawn: marks of 15 points or less are specks that no
+    /// longer read as a calendar, marks of 20 points or more do (measured on every state, widget size and text size).
+    static let minimumMarkSide: CGFloat = 16
 
     static let languages: [(name: String, locale: Locale)] = [
         ("en", Locale(identifier: "en_US")), ("de", Locale(identifier: "de_DE")),
@@ -134,7 +140,7 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
             photo("capture-month", days.month.label(locale: locale)),
             State(
                 name: "sample", kind: .sample(yearsAgo: 1, label: yearsAgo(1, language)),
-                text: yearsAgo(1, language), font: label, hasScrim: true),
+                text: yearsAgo(1, language), font: label, hasScrim: true, isSample: true),
         ]
     }
 
@@ -188,6 +194,8 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         case tooLarge(String)
         /// A photo's label reaches above the scrim that keeps it legible on a bright photo.
         case offScrim(String)
+        /// The calendar mark is smaller than the smallest side at which it is drawn.
+        case speck(String)
     }
 
     static func outcome(of state: State, in device: Device, at textSize: DynamicTypeSize) -> Outcome {
@@ -209,6 +217,13 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
             if width > laidOut.width + 0.5 { return .cut("\(part) is \(width) wide in \(laidOut.width)") }
         }
         // The scrim grows with the label, and stops growing where the label stops.
+        // Beside a state's text the calendar mark is absent or at least `minimumMarkSide` points: a smaller mark is a
+        // speck. The mark of the gallery's sample keeps its size.
+        if !state.isSample, let mark = frames[.mark], mark.width > 0.5,
+            min(mark.width, mark.height) < Self.minimumMarkSide - 0.5
+        {
+            return .speck("mark \(mark.width) x \(mark.height)")
+        }
         // A photo card has a scrim under its label; a card without a photo has none.
         if state.hasScrim {
             guard let scrim = frames[.scrim],
@@ -246,6 +261,7 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
                         case .cut(let reason): failures.append("\(name): cut, \(reason)")
                         case .tooLarge(let reason): failures.append("\(name): too large, \(reason)")
                         case .offScrim(let reason): failures.append("\(name): off the scrim, \(reason)")
+                        case .speck(let reason): failures.append("\(name): speck, \(reason)")
                         }
                     }
                 }
@@ -267,6 +283,11 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
             let scene = OnThisDayWidgetScene(family: item.family, kind: .message(""))
             XCTAssertEqual(scene.cardTextSizeLimit, item.limit, "\(item.family)")
         }
+    }
+
+    /// The smallest side of the calendar mark is the value that the test above checks against.
+    func testTheCalendarMarkHasItsMinimumSide() {
+        XCTAssertEqual(OnThisDayWidgetMark.minimumSide, Self.minimumMarkSide)
     }
 
     /// The renders of the evidence: every state in both languages on the small and the medium widgets, at the default

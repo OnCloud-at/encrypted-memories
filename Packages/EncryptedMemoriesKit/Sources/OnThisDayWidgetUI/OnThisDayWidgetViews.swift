@@ -117,7 +117,7 @@ struct OnThisDayWidgetSceneContent: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .layoutPriority(2)
                 Spacer(minLength: 0)
-                OnThisDayWidgetMark(maxSide: markSide(in: proxy.size))
+                OnThisDayWidgetMark(maxSide: markSide(in: proxy.size), shownFrom: OnThisDayWidgetMark.minimumSide)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                     .layoutPriority(1)
             }
