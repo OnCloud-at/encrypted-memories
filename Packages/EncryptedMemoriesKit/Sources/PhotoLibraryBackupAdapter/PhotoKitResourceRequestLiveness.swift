@@ -5,8 +5,14 @@ import Foundation
 ///
 /// Data callbacks run under the same lock as terminal resolution. A timeout therefore waits for an
 /// in-progress chunk to finish, cancels the native request, and only then resumes the continuation;
-/// cleanup can never race a late writer or SHA accumulator update. Progress or received bytes reset
-/// the monotonic inactivity deadline, so large resources may run indefinitely while making progress.
+/// cleanup can never race a late writer or SHA accumulator update. Only real progress resets the monotonic
+/// deadlines: a received chunk, or a progress fraction above the highest one since the transfer (re)started. A
+/// repeated fraction is not progress, so zero-progress callbacks cannot keep a request alive; a lower fraction
+/// means Photos started the transfer again, and the fractions after it count from there. Large resources may run
+/// indefinitely while they move. The inactivity deadline (`stallTimeout`) applies to every request; the shorter
+/// optional no-progress deadline (`noProgressTimeout`) ends a request with network access that does not move, for
+/// example one that Photos keeps in its availability ("make available") change, with its own error (#1674). The
+/// resolver sets it for every request with network access, also a copy for upload of an original on the device.
 final class PhotoKitResourceRequestLivenessGuard<RequestID: Sendable>: @unchecked Sendable {
     static var defaultStallTimeout: TimeInterval { 180 }
     static var defaultPollInterval: TimeInterval { 5 }
@@ -21,9 +27,11 @@ final class PhotoKitResourceRequestLivenessGuard<RequestID: Sendable>: @unchecke
     private let lock = NSLock()
     private let stallTimeout: TimeInterval
     private let pollInterval: TimeInterval
+    private let noProgressTimeout: TimeInterval?
     private let automaticallyStartsWatchdog: Bool
     private let now: @Sendable () -> TimeInterval
     private let timeoutError: @Sendable () -> Error
+    private let noProgressError: @Sendable () -> Error
     private let requestAdmission: @Sendable () throws -> Void
     private let cancelRequest: @Sendable (RequestID) -> Void
 
@@ -31,12 +39,17 @@ final class PhotoKitResourceRequestLivenessGuard<RequestID: Sendable>: @unchecke
     private var result: Result<Void, Error>?
     private var requestID: RequestID?
     private var cancelWhenRegistered = false
-    private var lastActivity: TimeInterval
+    /// The last real progress: the start of the request, a received chunk, or a higher fraction.
+    private var lastProgress: TimeInterval
+    /// The highest progress fraction since the transfer (re)started. It starts at 0, so a callback that reports 0
+    /// is never progress.
+    private var highestFraction = 0.0
     private var watchdogTask: Task<Void, Never>?
 
     init(
         stallTimeout: TimeInterval = PhotoKitResourceRequestLivenessGuard.defaultStallTimeout,
         pollInterval: TimeInterval = PhotoKitResourceRequestLivenessGuard.defaultPollInterval,
+        noProgressTimeout: TimeInterval? = nil,
         automaticallyStartsWatchdog: Bool = true,
         requestAdmission: @Sendable @escaping () throws -> Void = {},
         now: @Sendable @escaping () -> TimeInterval = {
@@ -45,16 +58,21 @@ final class PhotoKitResourceRequestLivenessGuard<RequestID: Sendable>: @unchecke
         timeoutError: @Sendable @escaping () -> Error = {
             URLError(.timedOut)
         },
+        noProgressError: @Sendable @escaping () -> Error = {
+            URLError(.timedOut)
+        },
         cancelRequest: @Sendable @escaping (RequestID) -> Void
     ) {
         self.stallTimeout = max(0.01, stallTimeout)
         self.pollInterval = max(0.01, min(pollInterval, stallTimeout))
+        self.noProgressTimeout = noProgressTimeout.map { max(0.01, $0) }
         self.automaticallyStartsWatchdog = automaticallyStartsWatchdog
         self.requestAdmission = requestAdmission
         self.now = now
         self.timeoutError = timeoutError
+        self.noProgressError = noProgressError
         self.cancelRequest = cancelRequest
-        lastActivity = now()
+        lastProgress = now()
     }
 
     deinit {
@@ -87,7 +105,7 @@ final class PhotoKitResourceRequestLivenessGuard<RequestID: Sendable>: @unchecke
         if result == nil {
             do {
                 try operation()
-                lastActivity = now()
+                lastProgress = now()
             } catch {
                 action = finishLocked(.failure(error), cancelUnderlyingRequest: true)
             }
@@ -96,10 +114,19 @@ final class PhotoKitResourceRequestLivenessGuard<RequestID: Sendable>: @unchecke
         perform(action)
     }
 
-    func markActivity() {
+    /// A PhotoKit progress callback. Only a fraction above the highest one since the transfer (re)started is
+    /// progress. A lower fraction restarts the count without being progress itself, so a transfer that Photos
+    /// starts again from 0 counts as moving once it rises again. A value outside 0...1 (also NaN or infinity) is
+    /// ignored: it is no progress and never becomes the maximum, which would switch the bound off.
+    func markProgress(_ fraction: Double) {
         lock.withLock {
-            guard result == nil else { return }
-            lastActivity = now()
+            guard result == nil, (0...1).contains(fraction) else { return }
+            if fraction > highestFraction {
+                highestFraction = fraction
+                lastProgress = now()
+            } else if fraction < highestFraction {
+                highestFraction = fraction
+            }
         }
     }
 
@@ -115,12 +142,14 @@ final class PhotoKitResourceRequestLivenessGuard<RequestID: Sendable>: @unchecke
     /// it with a manual clock so liveness coverage does not depend on wall-clock sleeps.
     @discardableResult
     func checkForStall() -> Bool {
-        let timeoutError = timeoutError()
         let action: FinishAction? = lock.withLock {
-            guard result == nil,
-                max(0, now() - lastActivity) >= stallTimeout
-            else { return nil }
-            return finishLocked(.failure(timeoutError), cancelUnderlyingRequest: true)
+            guard result == nil else { return nil }
+            let idle = max(0, now() - lastProgress)
+            if let noProgressTimeout, idle >= noProgressTimeout {
+                return finishLocked(.failure(noProgressError()), cancelUnderlyingRequest: true)
+            }
+            guard idle >= stallTimeout else { return nil }
+            return finishLocked(.failure(timeoutError()), cancelUnderlyingRequest: true)
         }
         perform(action)
         return action != nil
@@ -134,7 +163,7 @@ final class PhotoKitResourceRequestLivenessGuard<RequestID: Sendable>: @unchecke
         let immediate: Result<Void, Error>? = lock.withLock {
             if let result { return result }
             self.continuation = continuation
-            lastActivity = now()
+            lastProgress = now()
             return nil
         }
         if let immediate {

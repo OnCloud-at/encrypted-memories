@@ -138,6 +138,10 @@ public actor BackupSyncRunner {
     private var runningSources: [String: RunningSource] = [:]
     /// An interrupted source waits for the next drain, even when a concurrent scan makes it due again.
     private var deferredSources: [String: UploadSourceIdentity] = [:]
+    /// Whether this pass already took a row whose last Photos request stalled (#1674).
+    private var tookStalledRow = false
+    /// The folder files that this round of the pass may claim, for the check whether other work waits (#1674).
+    private var roundFileClaimFilter: BackupFileClaimFilter?
     /// At most 128 deferred-source SQL parameters, plus the current upload pool, before the next drain.
     private static let maxDeferredSourcesPerDrain = 64
     /// Photos whose local read failed in a background pass (#274). Nil: every claim keeps the normal order.
@@ -378,6 +382,8 @@ public actor BackupSyncRunner {
         claimedItemCount = 0
         runningSources = [:]
         deferredSources = [:]
+        tookStalledRow = false
+        roundFileClaimFilter = nil
         localReadFailureDeferrals = []
         localReadFailureListAttempted = false
         schedulerWakePending = false
@@ -595,6 +601,7 @@ public actor BackupSyncRunner {
 
                 // Checked once per round, off this actor: a stalled network volume must not block it (#1583).
                 let files = await fileClaimFilterOffActor()
+                roundFileClaimFilter = files
                 if runningSources.count < limit {
                     // A failed claim changed nothing. A later health check can pass again, so only the claim's own
                     // result shows it; the pass ends as unknown instead of retrying the claim at once (#1004). The pass
@@ -1122,6 +1129,18 @@ public actor BackupSyncRunner {
             return
         }
 
+        // A row whose last Photos request stalled held the one heavy-work permit until its bound. While other photos wait,
+        // a pass takes at most one such row; the others wait their stall wait once more, without an attempt and without
+        // a new count, so several of them cannot keep every other photo waiting (#1674). With nothing else to run, the
+        // row runs.
+        if Self.lastPhotosWaitStalled(checkingEntry) {
+            if tookStalledRow, otherWorkWaits(besides: checkingEntry.source) {
+                waitBehindOtherPhotos(checkingEntry, from: persistedState)
+                return
+            }
+            tookStalledRow = true
+        }
+
         // A background pass takes the photos on the device first (#274). Only a row that the claim checked against the
         // list and found unlisted (`absent`) can wait; `unknown` reads as today. A source waits at most once per pass,
         // so another revision from the same claim reads at once instead of waiting again.
@@ -1209,7 +1228,9 @@ public actor BackupSyncRunner {
                     } else {
                         readyAt = nil
                     }
-                    preserveDismissedSourceRecheck(checkingEntry, failedRead: failedRead, readyAt: readyAt)
+                    preserveDismissedSourceRecheck(
+                        checkingEntry, failedRead: failedRead, readyAt: readyAt,
+                        stalledRequest: Self.isStalledSourceRequest(error))
                 }
                 return
             }
@@ -2214,7 +2235,9 @@ public actor BackupSyncRunner {
                     return .cancelled
                 }
                 if UploadError.isCancellation(error) { return .failed(remaining: remaining, error: error) }
-                lastError = error
+                // A secondary whose Photos request stalled held the heavy-work permit until its bound, so the row
+                // takes the stall wait even when a later secondary fails another way (#1674).
+                if lastError.map(Self.isStalledSourceRequest) != true { lastError = error }
             }
         }
         return remaining == 0
@@ -2482,6 +2505,19 @@ public actor BackupSyncRunner {
             updatedAt: max(eligibleAt, now()))
     }
 
+    /// A row whose last Photos request stalled, skipped because this pass already took one while other photos wait. It
+    /// waits its stall wait again with the same count, so it is not runnable at once and other photos take the slots.
+    private func waitBehindOtherPhotos(_ entry: UploadBackupSyncQueueEntry, from oldState: UploadBackupSyncQueueState) {
+        guard var issue = BackupIssueRecord.decode(entry.lastError) else {
+            revert(entry, from: oldState)
+            return
+        }
+        let eligibleAt = now().addingTimeInterval(
+            stalledSourceRequestWait(afterAttempts: max(1, issue.automaticRetryAttempt)))
+        issue.nextAttemptAt = eligibleAt
+        deferSource(entry, from: oldState, until: eligibleAt, issue: issue)
+    }
+
     /// A PhotoKit identity pass streams every resource. Metadata or a partial compound is insufficient.
     private static func provesReturnedSource(
         _ resolved: BackupResolvedResource, for entry: UploadBackupSyncQueueEntry
@@ -2516,7 +2552,8 @@ public actor BackupSyncRunner {
     }
 
     private func preserveDismissedSourceRecheck(
-        _ entry: UploadBackupSyncQueueEntry, failedRead: Bool = false, readyAt: Date? = nil
+        _ entry: UploadBackupSyncQueueEntry, failedRead: Bool = false, readyAt: Date? = nil,
+        stalledRequest: Bool = false
     ) {
         guard var issue = BackupIssueRecord.decode(entry.lastError) else {
             stopRequested = true
@@ -2524,6 +2561,11 @@ public actor BackupSyncRunner {
         }
         if failedRead {
             issue = automaticRetryIssue(kind: issue.kind, detail: issue.detail, previous: issue)
+            if stalledRequest {
+                // A stalled Photos request held the heavy-work permit until its bound: the same wait as a row (#1674).
+                issue.nextAttemptAt = now().addingTimeInterval(
+                    stalledSourceRequestWait(afterAttempts: issue.automaticRetryAttempt))
+            }
         } else {
             // Policy denial and cancellation owe the same check, without spending a Photos read attempt.
             let deferredUntil = now().addingTimeInterval(
@@ -2654,18 +2696,24 @@ public actor BackupSyncRunner {
         }
         // Photos cannot hand out the file yet: it waits for iCloud, an offline library volume, or an interrupted read.
         // That says nothing about the Proton connection, so the network streak stays and photos on the device keep
-        // their concurrency. The row waits like a network retry, without an attempt.
-        if case UploadError.sourceUnavailable = error {
+        // their concurrency. The row waits like a network retry, without an attempt. A Photos request that made no
+        // progress held the one heavy-work permit until its bound, so that row waits at least five minutes,
+        // doubling, before it can hold the permit again (#1674).
+        if case UploadError.sourceUnavailable(_, let stalledRequest) = error {
             let detail = BackupItemOutcome.sourceUnavailableDetail
             let attempt = min(32, Self.sourceWaits(of: entry, detail: detail) + 1)
-            let eligibleAt = now().addingTimeInterval(configuration.retry.delay(afterAttempts: attempt))
+            let delay =
+                stalledRequest
+                ? stalledSourceRequestWait(afterAttempts: attempt) : configuration.retry.delay(afterAttempts: attempt)
+            let eligibleAt = now().addingTimeInterval(delay)
             let earlier = BackupIssueRecord.decode(entry.lastError)
             deferSource(
                 entry, from: oldState, until: eligibleAt,
                 issue: BackupIssueRecord(
                     kind: .unknown, detail: detail, nextAttemptAt: eligibleAt, automaticRetryAttempt: attempt,
                     waitingSince: BackupItemOutcome.waitStart(
-                        continuing: earlier, sameWait: earlier?.detail == detail, now: now())))
+                        continuing: earlier, sameWait: earlier?.detail == detail, now: now()),
+                    stalledRequest: stalledRequest ? true : nil))
             return
         }
         // Photos reports the file as missing. A short iCloud fault can report that too, so the row checks again
@@ -3027,6 +3075,21 @@ public actor BackupSyncRunner {
     /// How long an item that did not fit into the Proton account waits before the next automatic check.
     static let accountStorageRecheckInterval: TimeInterval = 6 * 3600
 
+    /// The first wait of a row whose Photos request made no progress within its bound (#1674). That request held the
+    /// one heavy-work permit for the whole bound while every other photo waited, so the row must not take the permit
+    /// again after the regular one-second backoff: five minutes keeps the permit share of one stalled photo at about
+    /// one sixth (a 60-second bound plus one 5-second poll per 365 seconds), and the doubling waits lower it further.
+    static let stalledSourceRequestWaitFloor: TimeInterval = 300
+
+    /// The wait after the `attempts`-th Photos wait of a row whose last request stalled: the floor, doubled for each
+    /// earlier wait of the same kind, and never below the regular backoff. It stays inside `longestRegularRetryWait`, so
+    /// a drain that waits for its retries also waits for this one.
+    private func stalledSourceRequestWait(afterAttempts attempts: Int) -> TimeInterval {
+        let exponent = Double(min(max(1, attempts), 32) - 1)
+        let floor = Self.stalledSourceRequestWaitFloor * pow(2, exponent)
+        return min(longestRegularRetryWait, max(floor, configuration.retry.delay(afterAttempts: attempts)))
+    }
+
     /// How often a photo that Photos reports as missing is checked again before it counts as gone, and the first wait.
     /// The waits double: one, two, and four hours.
     static let reportedMissingRechecks = 3
@@ -3047,6 +3110,46 @@ public actor BackupSyncRunner {
         kind: .sourceMissing, detail: BackupItemOutcome.sourceReportedMissingDetail,
         automaticRetryAttempt: reportedMissingRechecks
     ).persistedValue
+
+    /// The waits for Photos that a row already spent (`backup.issue_source_unavailable`). A photo library resolver
+    /// lengthens the no-progress bound of its networked requests with them (#1674). The check of a dismissed photo keeps
+    /// its own reason and counts its failed reads in that record, so those count instead.
+    public static func photosWaits(of entry: UploadBackupSyncQueueEntry) -> Int {
+        if entry.isDismissedSourceRecheck {
+            return BackupIssueRecord.decode(entry.lastError)?.automaticRetryAttempt ?? 0
+        }
+        return sourceWaits(of: entry, detail: BackupItemOutcome.sourceUnavailableDetail)
+    }
+
+    /// True for a row whose last wait for Photos came from a request that made no progress within its bound (#1674).
+    static func lastPhotosWaitStalled(_ entry: UploadBackupSyncQueueEntry) -> Bool {
+        guard let record = BackupIssueRecord.decode(entry.lastError) else { return false }
+        return record.detail == BackupItemOutcome.sourceUnavailableDetail && record.stalledRequest == true
+    }
+
+    /// Whether another photo of this pass runs, or another row is runnable now that this pass may claim, besides
+    /// `source`. Rows that the pass set aside and folder files that the round may not claim do not count. A read that
+    /// fails counts as waiting, so the limit holds.
+    private func otherWorkWaits(besides source: UploadSourceIdentity) -> Bool {
+        let key = Self.sourceKey(kind: source.kind, identifier: source.identifier)
+        if runningSources.keys.contains(where: { $0 != key }) { return true }
+        let excluded = runningSources.values.map(\.source) + Array(deferredSources.values) + [source]
+        do {
+            guard
+                let next = try queue.decisionNextRunnableDate(
+                    excludingSourcesOf: excluded, admittingFiles: roundFileClaimFilter)
+            else { return false }
+            return next <= now()
+        } catch {
+            return true
+        }
+    }
+
+    /// True for a Photos request that made no progress within its bound and so held the heavy-work permit (#1674).
+    static func isStalledSourceRequest(_ error: any Error) -> Bool {
+        if case UploadError.sourceUnavailable(_, true) = error { return true }
+        return false
+    }
 
     /// The waits that a row already spent for the reason `detail`; another reason starts again at zero.
     private static func sourceWaits(of entry: UploadBackupSyncQueueEntry, detail: String) -> Int {

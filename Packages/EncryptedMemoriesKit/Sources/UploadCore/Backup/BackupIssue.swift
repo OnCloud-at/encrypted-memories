@@ -81,6 +81,10 @@ public struct BackupIssueRecord: Codable, Sendable, Equatable {
     /// errors between two checks, so the doubling wait and the week to the park keep their count. Older builds ignore
     /// the field.
     public var remoteCopyWait: RemoteCopyWait?
+    /// True when this wait for Photos came from a request that made no progress within its bound (#1674): such a
+    /// row held the heavy-work permit that long, so a pass takes at most one of them while other photos wait. Nil for
+    /// every other wait. Older builds ignore the field.
+    public var stalledRequest: Bool?
 
     public struct RemoteCopyWait: Codable, Sendable, Equatable {
         public var since: Date
@@ -99,7 +103,8 @@ public struct BackupIssueRecord: Codable, Sendable, Equatable {
         automaticRetryAttempt: Int = 0,
         serviceRejection: BackupServiceRejection? = nil,
         waitingSince: Date? = nil,
-        remoteCopyWait: RemoteCopyWait? = nil
+        remoteCopyWait: RemoteCopyWait? = nil,
+        stalledRequest: Bool? = nil
     ) {
         self.kind = kind
         self.detail = detail
@@ -108,6 +113,7 @@ public struct BackupIssueRecord: Codable, Sendable, Equatable {
         self.serviceRejection = serviceRejection
         self.waitingSince = waitingSince
         self.remoteCopyWait = remoteCopyWait
+        self.stalledRequest = stalledRequest
     }
 
     /// The kind says remoteService, but nothing proves a temporary Proton wait: only that wait counts automatic

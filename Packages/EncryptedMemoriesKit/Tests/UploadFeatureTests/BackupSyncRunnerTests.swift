@@ -129,6 +129,21 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
     private var mismatchOnceSecondaries: Set<String> = []
     private var materializeCounts: [String: Int] = [:]
     private var slowIdentifiers: Set<String> = []
+    /// Copies for upload that fail, by key: the identifier for the main file, "identifier#name" for a secondary.
+    private var copyFailures: [String: (error: any Error, left: Int)] = [:]
+
+    /// The next `times` copies for upload of `key` throw `error`, as the photo library resolver's export does.
+    func setCopyFailure(_ error: any Error, times: Int, for key: String) {
+        lock.withLock { copyFailures[key] = (error, times) }
+    }
+
+    private func consumeCopyFailure(_ key: String) -> (any Error)? {
+        lock.withLock {
+            guard let failure = copyFailures[key], failure.left > 0 else { return nil }
+            copyFailures[key] = (failure.error, failure.left - 1)
+            return failure.error
+        }
+    }
     private var activeResolves: [String: Int] = [:]
     private var peakResolves: [String: Int] = [:]
 
@@ -421,6 +436,7 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
                     if copyFails {
                         throw BackupTempFileStore.BackupTempFileError.needsFreeSpace(requiredBytes: 1 << 34)
                     }
+                    if let error = consumeCopyFailure(id) { throw error }
                     return UploadResourceDescriptor(
                         source: entry.source,
                         fileURL: URL(fileURLWithPath: entry.source.identifier + ".materialized"),
@@ -467,6 +483,7 @@ final class ScriptedBackupResolver: BackupResourceResolving, @unchecked Sendable
                                 materializeCounts[key, default: 0] += 1
                                 return mismatchOnceSecondaries.remove(key) != nil
                             }
+                            if let error = consumeCopyFailure(key) { throw error }
                             return UploadResourceDescriptor(
                                 source: descriptor.source, fileURL: URL(fileURLWithPath: key + ".materialized"),
                                 filename: name, fileSize: 2, modificationDate: modified,
@@ -1964,6 +1981,369 @@ final class BackupSyncRunnerTests: XCTestCase {
     private func storedRecord(of entry: UploadBackupSyncQueueEntry) throws -> BackupIssueRecord {
         let row = try queueStore.entry(for: entry.source, revision: entry.revision)
         return try XCTUnwrap(BackupIssueRecord.decode(row?.lastError))
+    }
+
+    /// A Photos request that never moves holds the one heavy-work permit only until its no-progress bound: then the
+    /// other photo gets the permit and uploads, and the stalled photo waits five minutes, then longer, without an
+    /// attempt (#1674). Whether the pass claims the stalled photo again depends on whether the other upload still runs
+    /// when it parks, so the test checks every wait instead of a fixed count.
+    func testAStalledPhotosRequestFreesTheOnePermitAndWaitsFiveMinutesWithoutAnAttempt() async throws {
+        let stalledEntry = seedEntry("edited.heic", ageSeconds: 600)
+        let other = seedEntry("other.jpg")
+        let stalling = StallingPhotoKitResolver(inner: resolver, stalled: stalledEntry.source.identifier)
+        let coordinator = LibraryResourceCoordinator(runtimeState: LibraryRuntimeState())
+        let runner = makeRunner(resolver: stalling, retry: BackupRetryPolicy(), resourceCoordinator: coordinator)
+        let started = ContinuousClock.now
+        let progress = await runner.runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(30), "nobody waited for the inactivity bound")
+        XCTAssertEqual(progress.uploaded, 1)
+        XCTAssertEqual(state(of: other), .completed, "the other photo gets the permit and uploads")
+        XCTAssertEqual(stalling.peakConcurrentResolves, 1, "one heavy-work permit: the resolves never overlap")
+        let stalls = stalling.stalledResolveCount
+        XCTAssertTrue((1...3).contains(stalls), "\(stalls) stalls")
+        // Each further claim of the stalled photo follows one wait of at least five minutes, and no shorter wait runs.
+        XCTAssertEqual(clock.sleeps.filter { $0 >= 300 }.count, stalls - 1, "sleeps \(clock.sleeps)")
+        XCTAssertTrue(clock.sleeps.allSatisfy { $0 >= 300 }, "sleeps \(clock.sleeps)")
+        XCTAssertEqual(stalling.cancellations.values, Array(repeating: 77, count: stalls), "each bound cancelled")
+        let row = try XCTUnwrap(queueStore.entry(for: stalledEntry.source, revision: stalledEntry.revision))
+        XCTAssertEqual(row.state, .discovered, "the photo waits; nothing uploads without its resource")
+        XCTAssertEqual(row.attempts, 0, "a stalled request does not use up an attempt")
+        let issue = try XCTUnwrap(BackupIssueRecord.decode(row.lastError))
+        XCTAssertEqual(issue.detail, BackupItemOutcome.sourceUnavailableDetail, "the same reason as every iCloud wait")
+        XCTAssertEqual(issue.automaticRetryAttempt, stalls)
+        XCTAssertEqual(issue.nextAttemptAt, clock.now.addingTimeInterval([300, 600, 900][stalls - 1]))
+    }
+
+    /// Each further stall of the same photo doubles its wait up to the longest regular retry wait, so one stalled photo
+    /// holds the permit for an ever smaller share of the time. A regular iCloud wait keeps its one-second start.
+    func testRepeatedStalledPhotosRequestsWaitFiveTenThenFifteenMinutes() async throws {
+        let entry = seedEntry("stalled.heic")
+        resolver.set(
+            .failure(UploadError.sourceUnavailable("stalled.heic", stalledRequest: true), times: 4),
+            for: entry.source.identifier)
+        let runner = makeRunner(retry: BackupRetryPolicy())
+        var waits: [TimeInterval] = []
+        for _ in 0..<4 {
+            _ = await runner.runUntilDrained(mode: .eligibleOnly)
+            let next = try XCTUnwrap(storedRecord(of: entry).nextAttemptAt)
+            let wait = next.timeIntervalSince(clock.now)
+            waits.append(wait)
+            clock.advance(by: wait + 1)
+        }
+        XCTAssertEqual(waits, [300, 600, 900, 900])
+        XCTAssertEqual(try storedRecord(of: entry).stalledRequest, true, "the wait records that it came from a stall")
+        XCTAssertEqual(try queueStore.entry(for: entry.source, revision: entry.revision)?.attempts, 0)
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: entry), .completed)
+        XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 5)
+    }
+
+    /// A record of a row whose last Photos request stalled, due now.
+    private var stalledWait: String {
+        BackupIssueRecord(
+            kind: .unknown, detail: BackupItemOutcome.sourceUnavailableDetail,
+            nextAttemptAt: clock.now.addingTimeInterval(-60), automaticRetryAttempt: 1, stalledRequest: true
+        ).persistedValue
+    }
+
+    /// Runs one eligible-only pass and stops it when it has not ended by itself within `timeout`. Returns whether it
+    /// ended by itself, so a pass that would cycle through stalled photos forever fails instead of hanging.
+    private func eligiblePassEndsByItself(_ runner: BackupSyncRunner, timeout: Duration = .seconds(20)) async -> Bool {
+        let ended = StartSignal()
+        let pass = Task {
+            _ = await runner.runUntilDrained(mode: .eligibleOnly)
+            ended.mark()
+        }
+        let endedByItself = await pollUntil(timeout: timeout) { ended.isStarted }
+        if !endedByItself { await runner.stop() }
+        await pass.value
+        return endedByItself
+    }
+
+    /// Six photos whose Photos requests stall must not keep an older photo waiting: while other photos wait, a pass
+    /// takes one of them, and the others return to the queue without an attempt (#1674).
+    func testSixStalledPhotosDoNotKeepAnOlderPhotoWaiting() async throws {
+        let normal = seedEntry("normal.jpg", ageSeconds: 600)
+        let stalled = (1...6).map {
+            seedEntry("stalled-\($0).heic", revisionOffset: Int64($0) * 1_000_000, lastError: stalledWait)
+        }
+        let stalling = StallingPhotoKitResolver(inner: resolver, stalled: Set(stalled.map(\.source.identifier)))
+        let runner = makeRunner(
+            resolver: stalling, retry: BackupRetryPolicy(),
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()))
+
+        let endedByItself = await eligiblePassEndsByItself(runner)
+
+        XCTAssertTrue(endedByItself, "the pass does not cycle through the stalled photos forever")
+        XCTAssertEqual(state(of: normal), .completed, "the older photo uploads in the first pass")
+        let order = stalling.resolveOrder
+        // The six stalled photos are newer and are claimed first; only one of them runs before the older photo.
+        let normalIndex = try XCTUnwrap(order.firstIndex(of: normal.source.identifier), "order \(order)")
+        XCTAssertLessThanOrEqual(normalIndex, 1, "order \(order)")
+        XCTAssertEqual(stalling.peakConcurrentResolves, 1)
+        for entry in stalled {
+            let row = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+            XCTAssertEqual(row.state, .discovered, "a stalled photo waits; nothing uploads without its resource")
+            XCTAssertEqual(row.attempts, 0, "neither a stall nor a skip uses up an attempt")
+            XCTAssertEqual(BackupIssueRecord.decode(row.lastError)?.stalledRequest, true)
+        }
+    }
+
+    /// A stalled photo that a pass skips while other photos wait waits its stall wait once more, with the same count,
+    /// so it does not take a slot again at once (#1674).
+    func testASkippedStalledPhotoWaitsItsStallWaitAgainWithTheSameCount() async throws {
+        let normal = seedEntry("normal.jpg", ageSeconds: 600)
+        let wait = stalledWait
+        let first = seedEntry("first.heic", revisionOffset: 2_000_000, lastError: wait)
+        let skipped = seedEntry("skipped.heic", revisionOffset: 1_000_000, lastError: wait)
+        let stalling = StallingPhotoKitResolver(
+            inner: resolver, stalled: [first.source.identifier, skipped.source.identifier])
+        let runner = makeRunner(
+            resolver: stalling, retry: BackupRetryPolicy(), throttle: BackupThrottlePolicy(baseConcurrency: 1),
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()))
+        let started = clock.now
+
+        let endedByItself = await eligiblePassEndsByItself(runner)
+
+        XCTAssertTrue(endedByItself)
+        XCTAssertEqual(state(of: normal), .completed)
+        XCTAssertEqual(stalling.stalledResolveCount(of: first.source.identifier), 1)
+        XCTAssertEqual(stalling.stalledResolveCount(of: skipped.source.identifier), 0, "the second stalled photo waits")
+        let row = try XCTUnwrap(queueStore.entry(for: skipped.source, revision: skipped.revision))
+        XCTAssertEqual(row.attempts, 0)
+        var expected = try XCTUnwrap(BackupIssueRecord.decode(wait))
+        expected.nextAttemptAt = started.addingTimeInterval(300)
+        XCTAssertEqual(BackupIssueRecord.decode(row.lastError), expected, "the same count, five more minutes")
+        XCTAssertEqual(row.updatedAt, started.addingTimeInterval(300))
+    }
+
+    /// Without other photos, stalled photos still each get their turn: a pass takes one while another waits, and the
+    /// last one when nothing else is runnable; a later pass takes the skipped one after its wait (#1674).
+    func testOnlyStalledPhotosEachGetTheirTurn() async throws {
+        let stalled = (1...3).map {
+            seedEntry("only-\($0).heic", revisionOffset: Int64($0) * 1_000_000, lastError: stalledWait)
+        }
+        let ids = stalled.map(\.source.identifier)
+        let stalling = StallingPhotoKitResolver(inner: resolver, stalled: Set(ids))
+        let runner = makeRunner(
+            resolver: stalling, retry: BackupRetryPolicy(), throttle: BackupThrottlePolicy(baseConcurrency: 1),
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()))
+
+        let firstEnded = await eligiblePassEndsByItself(runner)
+        // Newest first: the newest runs, the middle one waits for a later pass, the oldest has nothing behind it.
+        XCTAssertTrue(firstEnded)
+        XCTAssertEqual(ids.map { stalling.stalledResolveCount(of: $0) }, [1, 0, 1])
+        // The skipped one waits five minutes; the two that ran wait ten.
+        clock.advance(by: 301)
+        let secondEnded = await eligiblePassEndsByItself(runner)
+        XCTAssertTrue(secondEnded)
+        XCTAssertEqual(ids.map { stalling.stalledResolveCount(of: $0) }, [1, 1, 1], "every stalled photo had its turn")
+    }
+
+    /// The limit applies only while other photos wait: two stalled photos alone both run in one pass (#1674).
+    func testTwoStalledPhotosAloneBothRunInOnePass() async throws {
+        let stalled = (1...2).map {
+            seedEntry("alone-\($0).heic", revisionOffset: Int64($0) * 1_000_000, lastError: stalledWait)
+        }
+        let stalling = StallingPhotoKitResolver(inner: resolver, stalled: Set(stalled.map(\.source.identifier)))
+        let runner = makeRunner(
+            resolver: stalling, retry: BackupRetryPolicy(), throttle: BackupThrottlePolicy(baseConcurrency: 1),
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()))
+
+        let endedByItself = await eligiblePassEndsByItself(runner)
+
+        XCTAssertTrue(endedByItself)
+        XCTAssertEqual(stalling.stalledResolveCount, 2)
+    }
+
+    /// A stalled photo whose request now succeeds leaves nothing else waiting, so the next stalled photo runs in the
+    /// same pass (#1674).
+    func testAfterAStalledPhotoUploadsTheNextStalledPhotoRunsInTheSamePass() async throws {
+        let wait = stalledWait
+        let recovered = seedEntry("recovered.heic", ageSeconds: 600, lastError: wait)
+        let still = seedEntry("still.heic", lastError: wait)
+        let stalling = StallingPhotoKitResolver(inner: resolver, stalled: [still.source.identifier])
+        let runner = makeRunner(
+            resolver: stalling, retry: BackupRetryPolicy(), throttle: BackupThrottlePolicy(baseConcurrency: 1),
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()))
+
+        let endedByItself = await eligiblePassEndsByItself(runner)
+
+        XCTAssertTrue(endedByItself)
+        XCTAssertEqual(stalling.resolveOrder, [recovered.source.identifier, still.source.identifier])
+        XCTAssertEqual(state(of: recovered), .completed)
+        XCTAssertEqual(stalling.stalledResolveCount(of: still.source.identifier), 1, "nothing else waits, so it runs")
+    }
+
+    /// Each pass may take one stalled photo again: the limit starts over with every pass (#1674).
+    func testEachPassMayTakeOneStalledPhotoAgain() async throws {
+        let first = seedEntry("first.heic", lastError: stalledWait)
+        // Due only after the first pass.
+        let second = seedEntry("second.heic", ageSeconds: -100, revisionOffset: 1_000_000, lastError: stalledWait)
+        let later = seedEntry("later.jpg", ageSeconds: -100)
+        let stalling = StallingPhotoKitResolver(
+            inner: resolver, stalled: [first.source.identifier, second.source.identifier])
+        let runner = makeRunner(
+            resolver: stalling, retry: BackupRetryPolicy(), throttle: BackupThrottlePolicy(baseConcurrency: 1),
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()))
+
+        let firstEnded = await eligiblePassEndsByItself(runner)
+        XCTAssertTrue(firstEnded)
+        XCTAssertEqual(stalling.stalledResolveCount(of: first.source.identifier), 1)
+        clock.advance(by: 101)
+        let secondEnded = await eligiblePassEndsByItself(runner)
+
+        XCTAssertTrue(secondEnded)
+        XCTAssertEqual(
+            stalling.stalledResolveCount(of: second.source.identifier), 1,
+            "the next pass takes the first stalled photo it claims, also while another photo waits")
+        XCTAssertEqual(state(of: later), .completed)
+    }
+
+    /// A folder file that the pass may not claim (its folder is not reachable) is no other work: the next stalled photo
+    /// runs (#1674).
+    func testAFolderFileThatThePassMayNotClaimDoesNotHoldBackAStalledPhoto() async throws {
+        let newer = seedEntry("s-newer.heic", revisionOffset: 1_000_000, lastError: stalledWait)
+        let older = seedEntry("s-older.heic", lastError: stalledWait)
+        let unreachable = seedEntry("g/file.jpg")
+        let stalling = StallingPhotoKitResolver(
+            inner: resolver, stalled: [newer.source.identifier, older.source.identifier])
+        stalling.claimFilter = BackupFileClaimFilter(
+            presentRoots: ["/backup/s-"], readableRoots: ["/backup/g/"], registeredRoots: ["/backup/g/"],
+            blockedRoots: [])
+        let runner = makeRunner(
+            resolver: stalling, retry: BackupRetryPolicy(), throttle: BackupThrottlePolicy(baseConcurrency: 1),
+            resourceCoordinator: LibraryResourceCoordinator(runtimeState: LibraryRuntimeState()))
+
+        let endedByItself = await eligiblePassEndsByItself(runner)
+
+        XCTAssertTrue(endedByItself)
+        XCTAssertEqual(stalling.stalledResolveCount, 2, "nothing else that the pass may claim waits")
+        XCTAssertFalse(stalling.resolveOrder.contains(unreachable.source.identifier), "the folder file is not claimed")
+        XCTAssertEqual(state(of: unreachable), .discovered)
+    }
+
+    /// The check of a dismissed photo counts its failed reads in its own record; they lengthen its no-progress bound,
+    /// so a photo whose first byte takes 70 seconds passes its check on the next try (#1674).
+    func testTheCheckOfADismissedPhotoGetsTheLongerBoundOnItsNextTry() async throws {
+        let entry = seedLibraryEntry("IMG_1674.HEIC")
+        let reason = BackupIssueRecord(kind: .sourceMissing, detail: "backup.issue_source_missing").persistedValue
+        XCTAssertTrue(
+            queueStore.updateState(
+                source: entry.source, revision: entry.revision, state: .discovered, attempts: 0, lastError: reason,
+                updatedAt: clock.now.addingTimeInterval(-60)))
+        let firstTry = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        XCTAssertTrue(firstTry.isDismissedSourceRecheck)
+        XCTAssertEqual(BackupSyncRunner.photosWaits(of: firstTry), 0)
+        let stalling = StallingPhotoKitResolver(inner: resolver, stalled: entry.source.identifier)
+        _ = await makeRunner(resolver: stalling, retry: BackupRetryPolicy()).runUntilDrained(mode: .eligibleOnly)
+        let secondTry = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        XCTAssertTrue(secondTry.isDismissedSourceRecheck, "the check keeps the dismissal")
+        XCTAssertEqual(BackupSyncRunner.photosWaits(of: secondTry), 1)
+
+        // A read whose first byte comes after 70 seconds: cut on the first try, received on the next.
+        let cancellations = RequestCancellations()
+        let uptime = ManualUptime()
+        var results: [String] = []
+        for (index, row) in [firstTry, secondTry].enumerated() {
+            let received = ReceivedBytes()
+            do {
+                try await PhotoLibraryResourceResolver.requestData(
+                    for: PHAssetResource(), networkAccessAllowed: true,
+                    progressGate: PhotoLibraryResourceResolver.FractionProgressGate { _ in },
+                    photosWaits: BackupSyncRunner.photosWaits(of: row),
+                    seam: PhotoLibraryNotLocalResourceBoundTests.firstByteSeam(
+                        id: PHAssetResourceDataRequestID(90 + index), after: 70, clock: uptime,
+                        cancellations: cancellations)
+                ) { received.append($0) }
+                results.append(received.value == Data([7]) ? "received" : "empty")
+            } catch is PhotoLibraryResourceResolver.NotLocalResourceNoProgressError {
+                results.append("stalled")
+            }
+        }
+        XCTAssertEqual(results, ["stalled", "received"])
+    }
+
+    /// The photo library resolver lengthens its no-progress bound with the row's stored Photos waits; other waits do
+    /// not count (#1674).
+    func testThePhotosWaitsOfARowComeFromItsStoredPhotosWait() throws {
+        let photos = BackupIssueRecord(
+            kind: .unknown, detail: BackupItemOutcome.sourceUnavailableDetail, automaticRetryAttempt: 2)
+        let waiting = seedEntry("waiting.heic", lastError: photos.persistedValue)
+        let network = seedEntry(
+            "network.heic",
+            lastError: BackupIssueRecord(kind: .network, detail: "offline", automaticRetryAttempt: 3).persistedValue)
+        let fresh = seedEntry("fresh.heic")
+        XCTAssertEqual(BackupSyncRunner.photosWaits(of: waiting), 2)
+        XCTAssertEqual(BackupSyncRunner.photosWaits(of: network), 0)
+        XCTAssertEqual(BackupSyncRunner.photosWaits(of: fresh), 0)
+    }
+
+    /// The copy for upload of a photo whose Photos request stalls waits like a stalled check, without an attempt and
+    /// without an upload (#1674).
+    func testAStalledCopyForUploadWaitsFiveMinutesWithoutAnAttempt() async throws {
+        let entry = seedEntry("copy.heic")
+        let id = entry.source.identifier
+        resolver.setDeferredMaterialization(for: id)
+        resolver.setCopyFailure(UploadError.sourceUnavailable("copy.heic", stalledRequest: true), times: 1, for: id)
+
+        _ = await makeRunner(retry: BackupRetryPolicy()).runUntilDrained(mode: .eligibleOnly)
+
+        let row = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        XCTAssertEqual(row.attempts, 0)
+        let issue = try storedRecord(of: entry)
+        XCTAssertEqual(issue.detail, BackupItemOutcome.sourceUnavailableDetail)
+        XCTAssertEqual(issue.nextAttemptAt, clock.now.addingTimeInterval(300))
+        XCTAssertEqual(resolver.materializeCount(for: id), 1)
+        XCTAssertTrue(uploader.requests.isEmpty, "nothing uploads without the resource")
+    }
+
+    /// A secondary whose Photos request stalled decides the row's wait, also when a later secondary fails with a
+    /// regular Photos wait (#1674).
+    func testAStalledSecondaryDecidesTheWaitEvenWhenALaterOneFailsOtherwise() async throws {
+        let entry = seedEntry("live.heic")
+        let id = entry.source.identifier
+        resolver.setSecondaries(["live.mov", "Adjustments.plist"], for: id)
+        resolver.setSecondaryResource(.photoKit(role: "adjustmentData", ordinal: 0), forName: "Adjustments.plist")
+        resolver.setDeferredSecondary("live.mov", of: id)
+        resolver.setDeferredSecondary("Adjustments.plist", of: id)
+        resolver.setCopyFailure(
+            UploadError.sourceUnavailable("live.mov", stalledRequest: true), times: 1, for: "\(id)#live.mov")
+        resolver.setCopyFailure(
+            UploadError.sourceUnavailable("Adjustments.plist"), times: 1, for: "\(id)#Adjustments.plist")
+
+        _ = await makeRunner(retry: BackupRetryPolicy()).runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(resolver.materializeCount(for: "\(id)#live.mov"), 1)
+        XCTAssertEqual(resolver.materializeCount(for: "\(id)#Adjustments.plist"), 1, "the later secondary ran")
+        let row = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        XCTAssertEqual(row.attempts, 0)
+        let issue = try storedRecord(of: entry)
+        XCTAssertEqual(issue.detail, BackupItemOutcome.sourceUnavailableDetail)
+        XCTAssertEqual(issue.nextAttemptAt, clock.now.addingTimeInterval(300), "the stall wait, not one second")
+    }
+
+    /// The check of a photo that the person dismissed waits five minutes after a stalled Photos request, like a row,
+    /// and keeps its dismissal (#1674).
+    func testAStalledCheckOfADismissedPhotoWaitsFiveMinutes() async throws {
+        let entry = seedLibraryEntry("IMG_1674.HEIC")
+        let reason = BackupIssueRecord(kind: .sourceMissing, detail: "backup.issue_source_missing").persistedValue
+        XCTAssertTrue(
+            queueStore.updateState(
+                source: entry.source, revision: entry.revision, state: .discovered, attempts: 0, lastError: reason,
+                updatedAt: clock.now.addingTimeInterval(-60)))
+        resolver.set(
+            .failure(UploadError.sourceUnavailable("IMG_1674.HEIC", stalledRequest: true), times: 1),
+            for: entry.source.identifier)
+
+        _ = await makeRunner(retry: BackupRetryPolicy()).runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(resolver.resolveCount(for: entry.source.identifier), 1)
+        let kept = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        XCTAssertTrue(kept.isDismissedSourceRecheck, "the dismissed photo keeps its check")
+        XCTAssertEqual(BackupIssueRecord.decode(kept.lastError)?.kind, .sourceMissing)
+        XCTAssertEqual(kept.updatedAt, clock.now.addingTimeInterval(300))
     }
 
     /// A wait for iCloud keeps the moment it began while it continues, so the backup can tell a wait that never ends.
