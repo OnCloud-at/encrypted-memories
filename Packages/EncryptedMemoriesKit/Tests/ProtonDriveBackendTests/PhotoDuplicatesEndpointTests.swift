@@ -67,6 +67,28 @@ extension DriveSessionStubSuite {
             #expect(entries[3].linkID == nil)
         }
 
+        /// The duplicate check reads no empty link, and a LinkState that the app does not know is no state (#1677).
+        @Test func anEmptyLinkAndAnUnknownLinkStateReachTheCheckAsMissing() async throws {
+            StubURLProtocol.reset()
+            StubURLProtocol.route(
+                "POST /drive/volumes/vol1/photos/duplicates",
+                json: #"""
+                    {"Code":1000,"DuplicateHashes":[
+                        {"Hash":"h1","ContentHash":"c1","LinkState":1,"LinkID":""},
+                        {"Hash":"h2","ContentHash":"c2","LinkState":3,"LinkID":"l2"},
+                        {"Hash":"h3","ContentHash":"c3","LinkState":1,"LinkID":"l3"}
+                    ]}
+                    """#)
+
+            let entries = try await makeSession().findPhotoDuplicates(
+                volumeID: "vol1", nameHashes: ["h1", "h2", "h3"])
+            let rows = entries.map(ProtonUploadDedupeService.remoteDuplicate)
+
+            #expect(rows.map(\.linkID) == [nil, "l2", "l3"])
+            #expect(rows.map(\.linkState) == [.active, nil, .active])
+            #expect(rows.map(\.nameHash) == ["h1", "h2", "h3"])
+        }
+
         @Test func emptyHashListNeverHitsTheNetwork() async throws {
             StubURLProtocol.reset()
             let entries = try await makeSession().findPhotoDuplicates(volumeID: "vol1", nameHashes: [])

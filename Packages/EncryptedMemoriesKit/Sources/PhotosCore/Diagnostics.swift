@@ -212,6 +212,7 @@ public final class PhotoDiagnostics: @unchecked Sendable {
         "upload.omittedStateReadFailed",
         "upload.omittedStateRoleConflict",
         "upload.omittedStateWithoutLink",
+        "upload.stateUnknownAfterRead",
     ]
 
     private let lock = NSLock()

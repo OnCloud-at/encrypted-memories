@@ -161,15 +161,19 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             throw UploadError.retryableBackend(code: code, message: message)
         }
         DebugLog.log("[Dedupe] duplicates query hashes=\(nameHashes.count) matches=\(entries.count)")
-        return entries.map { entry in
-            RemotePhotoDuplicate(
-                nameHash: entry.hash,
-                contentHash: entry.contentHash,
-                linkState: entry.linkState.flatMap(RemotePhotoDuplicate.LinkState.init(rawValue:)),
-                linkID: entry.linkID,
-                clientUID: entry.clientUID
-            )
-        }
+        return entries.map(Self.remoteDuplicate)
+    }
+
+    /// One row of the duplicates answer for the duplicate check. A LinkState that the app does not know is no state,
+    /// and an empty LinkID is no link: the check never reads it (#1677).
+    static func remoteDuplicate(_ entry: PhotoDuplicateEntry) -> RemotePhotoDuplicate {
+        RemotePhotoDuplicate(
+            nameHash: entry.hash,
+            contentHash: entry.contentHash,
+            linkState: entry.linkState.flatMap(RemotePhotoDuplicate.LinkState.init(rawValue:)),
+            linkID: entry.linkID.flatMap { $0.isEmpty ? nil : $0 },
+            clientUID: entry.clientUID
+        )
     }
 
     func findExactActiveDuplicates(correctedName: String, sha1Digest: Data) async throws -> [PhotoUID] {

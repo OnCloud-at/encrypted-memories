@@ -2397,8 +2397,11 @@ final class BackupSyncRunnerTests: XCTestCase {
                 nameHash: hashes.nameHash, contentHash: hashes.contentHash, linkState: .active, linkID: "in-proton")
         ]
 
-        // Proton may hold this still with its Live Photo tag.
-        try await assertKeepsTheEndOfAMissingPhoto(entry, runner: omittingRunner(try makeReplacementHarness()))
+        // Proton holds this still, perhaps with its Live Photo tag: the read of the check shows it active. A copy
+        // whose read is neither active nor in the trash waits instead (#1678).
+        let harness = try makeReplacementHarness()
+        harness.remote.active.insert(PhotoUID(volumeID: "vol", nodeID: "in-proton"))
+        try await assertKeepsTheEndOfAMissingPhoto(entry, runner: omittingRunner(harness))
     }
 
     func testAStillThatThisDeviceBackedUpKeepsTodaysEndWhenItsVideoIsMissing() async throws {

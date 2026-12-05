@@ -525,6 +525,19 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                                 remoteContent,
                                 replacingNameHash: nameDecision == .uploadReplacingDraft ? nameHash : nil,
                                 approvedDraftLinkID: relatedReads.approvedDraftLinkID)
+                            // A copy of the content lookup without a state proves nothing either: the photo waits for
+                            // it, as in the name check, instead of parking (#1678). The content lookup of the app lists
+                            // only active copies, so such a copy is one that the check made unknown after its own read.
+                            // Behind a draft, the draft keeps protecting the name.
+                            if case .skip(.inconsistentRemoteState, let link?) = decision, !link.isEmpty {
+                                PhotoDiagnostics.shared.increment("upload.stateUnknownAfterRead")
+                                UploadInconsistentAnswerNote(
+                                    omittedStateReadFailed: false, linkIDPresent: true,
+                                    stateReadRan: relatedReads.askedLinks.contains(link), readError: nil,
+                                    outcome: .waitsUnknownAfterRead
+                                ).emit()
+                                throw UploadError.internalFailure(.remoteCopyNotFinal)
+                            }
                             break
                         }
                     }
@@ -1237,8 +1250,9 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// `remoteCopyNotFinal`, and the backup waits for the copy. A read that failed for another reason proves nothing
     /// either: it counts in the diagnostics, and the backup waits for the copy too (#1673). A row without a link (nil
     /// or empty) cannot be read at all: the other rows are read first, and when the row without a link still decides,
-    /// the backup waits as well. Every other unknown answer keeps the decision unknown and parks. Each wait for the
-    /// copy and each parked unknown answer writes one debug line with booleans and an error class only, see
+    /// the backup waits as well. A row that the check itself made unknown after its own read waits too (#1678); only
+    /// an active row without a link parks. Each wait for the copy and each parked unknown answer writes one debug line
+    /// with booleans and an error class only, see
     /// `UploadInconsistentAnswerNote`; a replaced draft writes the line of `UploadDraftReplacementRule` instead.
     ///
     /// `listedUnder` names the main photo whose related list proves a copy with an explicit LinkState, see
@@ -1256,6 +1270,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         var omittedStateReadError: String?
         // A read of this check placed a copy elsewhere while the related list named it (#1657).
         var omittedStateRoleConflict = false
+        // The check read the state of a row without LinkState.
+        var omittedStateReadRan = false
         // Rows without LinkState that the read of this check proved final: a proven state or a final copy elsewhere.
         var provenFinal: Set<String> = []
         // A row of the duplicate answer without LinkState: its link is one the answer left the state out for, or it has
@@ -1295,8 +1311,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         if unlinked { PhotoDiagnostics.shared.increment("upload.omittedStateWithoutLink") }
                         UploadInconsistentAnswerNote(
                             omittedStateReadFailed: omittedStateReadFailed, linkIDPresent: !unlinked,
-                            stateReadRan: true, readError: omittedStateReadError, waits: true,
-                            roleConflict: omittedStateRoleConflict
+                            stateReadRan: omittedStateReadRan, readError: omittedStateReadError,
+                            outcome: omittedStateRoleConflict ? .waitsRoleConflict : .waits
                         ).emit()
                         throw UploadError.internalFailure(.remoteCopyNotFinal)
                     }
@@ -1309,8 +1325,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         return .uploadReplacingDraft
                     }
                     UploadInconsistentAnswerNote(
-                        omittedStateReadFailed: false, linkIDPresent: true, stateReadRan: true, readError: nil,
-                        waits: true, roleConflict: omittedStateRoleConflict
+                        omittedStateReadFailed: false, linkIDPresent: true, stateReadRan: omittedStateReadRan,
+                        readError: nil, outcome: omittedStateRoleConflict ? .waitsRoleConflict : .waits
                     ).emit()
                     throw UploadError.internalFailure(.remoteCopyNotFinal)
                 }
@@ -1323,6 +1339,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 omittedStateReadFailed = read.failure != nil
                 omittedStateReadError = read.failure
                 omittedStateRoleConflict = read.roleConflict
+                omittedStateReadRan = read.readRan
                 provenFinal.formUnion(read.answers.filter { $0.value != .notFinal }.keys)
                 items = items.compactMap { item in
                     guard item.linkState == nil, let link = item.linkID, let answer = read.answers[link] else {
@@ -1341,12 +1358,24 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         return item
                     }
                 }
-            case .skip(.inconsistentRemoteState, let linkID):
-                // An unknown state that the pipeline itself made, for example a copy listed active whose read shows
-                // another state, or an active row without a link: the decision stays unknown and parks as before.
+            case .skip(.inconsistentRemoteState, let linkID?):
+                // A row that the check itself made unknown after its own read keeps its link: a copy listed active
+                // whose read shows a state that is neither active nor in the trash, or an unknown copy of a replacing
+                // edit. Its read proves nothing, so the photo waits for the copy like for every other unproven row
+                // (#1627) instead of parking and using up its attempts (#1678).
+                PhotoDiagnostics.shared.increment("upload.stateUnknownAfterRead")
                 UploadInconsistentAnswerNote(
-                    omittedStateReadFailed: omittedStateReadFailed, linkIDPresent: linkID.map { !$0.isEmpty } ?? false,
-                    stateReadRan: readOmittedStates, readError: omittedStateReadError, waits: false
+                    omittedStateReadFailed: omittedStateReadFailed, linkIDPresent: !linkID.isEmpty,
+                    stateReadRan: omittedStateReadRan, readError: omittedStateReadError,
+                    outcome: .waitsUnknownAfterRead
+                ).emit()
+                throw UploadError.internalFailure(.remoteCopyNotFinal)
+            case .skip(.inconsistentRemoteState, nil):
+                // An active row without a link: the answer names a final copy that no read can find. The decision
+                // stays unknown and parks as before.
+                UploadInconsistentAnswerNote(
+                    omittedStateReadFailed: omittedStateReadFailed, linkIDPresent: false,
+                    stateReadRan: omittedStateReadRan, readError: omittedStateReadError, outcome: .parks
                 ).emit()
                 return decision
             case .skip(.draftExists, _):
@@ -1377,14 +1406,16 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     private func omittedStateAnswers(
         of items: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, isRoot: Bool,
         mainRemoteLinkID: String?, omittedStates: Set<String>, listedUnder: String?, reads: inout RelatedProofReads
-    ) async throws -> (answers: [String: OmittedStateAnswer], failure: String?, roleConflict: Bool) {
+    ) async throws -> (answers: [String: OmittedStateAnswer], failure: String?, roleConflict: Bool, readRan: Bool) {
         var answers: [String: OmittedStateAnswer] = [:]
         var failure: String?
         var roleConflict = false
+        var readRan = false
         for item in items where item.linkState == nil && primary.matchesNameAndBytes(of: item) {
             guard let link = item.linkID, !link.isEmpty, omittedStates.contains(link), answers[link] == nil else {
                 continue
             }
+            readRan = true
             do {
                 try await readPrimedState(link, reads: &reads)
                 var answer = Self.omittedStateAnswer(
@@ -1406,7 +1437,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 failure = failure ?? UploadInconsistentAnswerNote.errorClass(of: error)
             }
         }
-        return (answers, failure, roleConflict)
+        return (answers, failure, roleConflict, readRan)
     }
 
     /// What one completed read says about a copy whose state the duplicate answer left out.
@@ -2107,14 +2138,24 @@ struct UploadInconsistentAnswerNote: Equatable {
     var omittedStateReadFailed: Bool
     /// The deciding row has a link.
     var linkIDPresent: Bool
-    /// The check ran the reads of the rows without LinkState that have a link.
+    /// The check read the state of at least one row without LinkState, also from a primed read. False when no such
+    /// row has a link.
     var stateReadRan: Bool
     /// The class of the first failed read, for example `internalFailure.linkVisibilityIncomplete` or `DecodingError`.
     var readError: String?
-    /// The photo waits for the copy (`remoteCopyNotFinal`); otherwise the unknown decision parks it as before.
-    var waits: Bool
-    /// A read of this check placed a copy elsewhere while the related list of the main photo named it (#1657).
-    var roleConflict = false
+    /// What the check does with the photo.
+    var outcome: Outcome
+
+    enum Outcome: String {
+        /// The photo waits for the copy (`remoteCopyNotFinal`).
+        case waits
+        /// It waits because a read placed a copy elsewhere while the related list of the main photo named it (#1657).
+        case waitsRoleConflict = "waits-role-conflict"
+        /// It waits because the check's own read made a listed copy unknown (#1678).
+        case waitsUnknownAfterRead = "waits-unknown-after-read"
+        /// The unknown decision parks the photo: an active row without a link.
+        case parks
+    }
 
     var fields: [String: String] {
         [
@@ -2122,7 +2163,7 @@ struct UploadInconsistentAnswerNote: Equatable {
             "linkIDPresent": linkIDPresent ? "1" : "0",
             "stateReadRan": stateReadRan ? "1" : "0",
             "readError": readError ?? "none",
-            "outcome": waits ? (roleConflict ? "waits-role-conflict" : "waits") : "parks",
+            "outcome": outcome.rawValue,
         ]
     }
 
@@ -2146,7 +2187,8 @@ struct UploadInconsistentAnswerNote: Equatable {
     }
 
     /// The name of an enumeration case and its integer values; nil for a value that is no enumeration, and for a case
-    /// without values whose type describes itself, because that description can carry any text.
+    /// without values whose type describes itself, because that description can carry any text. A type that writes
+    /// itself through `TextOutputStreamable` would still print its text; no type of the app conforms.
     static func caseName(of value: Any) -> String? {
         let mirror = Mirror(reflecting: value)
         guard mirror.displayStyle == .enum else { return nil }

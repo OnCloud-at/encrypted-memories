@@ -642,14 +642,17 @@ final class UploadDraftContentLookupTests: XCTestCase {
             store: harness.identities, checker: harness.server, currentClientUID: "this-uploader",
             replacementJournal: harness.journal)
 
-        let result = try await pipeline.resolve(descriptor)
-
-        XCTAssertEqual(
-            result.decision,
-            blocked
-                ? .skip(.draftExists, remoteLinkID: draft?.nodeID)
-                : .skip(
-                    explicitPhotoState ? .activeDuplicate : .inconsistentRemoteState, remoteLinkID: active.nodeID))
+        if blocked || explicitPhotoState {
+            let result = try await pipeline.resolve(descriptor)
+            XCTAssertEqual(
+                result.decision,
+                blocked
+                    ? .skip(.draftExists, remoteLinkID: draft?.nodeID)
+                    : .skip(.activeDuplicate, remoteLinkID: active.nodeID))
+        } else {
+            // The copy without a photo state stays unknown, so the photo waits for it (#1678).
+            await assertCheckFails(pipeline, descriptor)
+        }
         XCTAssertEqual(harness.server.contentLookupCount, 1)
         let journal = harness.journal.entry(for: source)
         if blocked || !explicitPhotoState {

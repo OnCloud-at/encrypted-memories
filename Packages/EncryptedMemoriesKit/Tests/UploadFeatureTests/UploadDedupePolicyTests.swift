@@ -140,6 +140,32 @@ final class UploadDuplicateDecisionPolicyTests: XCTestCase {
         }
     }
 
+    /// An empty link counts like a missing one in every branch: no decision names it, and an active row without a
+    /// usable link proves no backup (#1677).
+    func testAnEmptyLinkCountsLikeAMissingOneInEveryBranch() {
+        let cases: [(RemotePhotoDuplicate.LinkState?, UploadDuplicateDecision)] = [
+            (.active, .skip(.inconsistentRemoteState, remoteLinkID: nil)),
+            (.trashed, .skip(.trashedDuplicate, remoteLinkID: nil)),
+            (nil, .skip(.inconsistentRemoteState, remoteLinkID: nil)),
+        ]
+        for (state, expected) in cases {
+            for link in ["", nil] as [String?] {
+                let remote = [
+                    RemotePhotoDuplicate(nameHash: "nh-p", contentHash: "ch-p", linkState: state, linkID: link)
+                ]
+                XCTAssertEqual(
+                    UploadDuplicateDecisionPolicy.decide(primary: primary, remoteItems: remote), expected,
+                    "\(String(describing: state)) \(String(describing: link))")
+            }
+        }
+        let draft = [
+            RemotePhotoDuplicate(nameHash: "nh-p", contentHash: "ch-p", linkState: .draft, linkID: "", clientUID: "x")
+        ]
+        XCTAssertEqual(
+            UploadDuplicateDecisionPolicy.decide(primary: primary, remoteItems: draft),
+            .skip(.draftExists, remoteLinkID: nil))
+    }
+
     func testMissingLinkStateIsUnknownAndNeverClassifiedAsDeleted() {
         let remote = [RemotePhotoDuplicate(nameHash: "nh-p", contentHash: "ch-p", linkState: nil, linkID: "l1")]
         XCTAssertEqual(

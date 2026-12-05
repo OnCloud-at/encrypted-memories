@@ -586,8 +586,8 @@ final class EditReplacementTests: XCTestCase {
         checker.linkVisibilityByID["unknown"] = .some(nil)
         checker.linkVisibilityByID["cross-name"] = .some(nil)
         let d = descriptor(asset, filename: "IMG_1.JPG", bytes: "rotated")
-        let result = try await pipeline.resolve(d)
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "unknown"))
+        // The unknown copy blocks the upload: the photo waits for it (#1678).
+        await assertCheckFails(pipeline, d)
         XCTAssertNotEqual(store.record(for: asset)?.outcome, "duplicateTrashed")
         checker.remoteItemsByNameHash = [:]
         checker.remoteItemsByContentHash = [:]
@@ -606,8 +606,7 @@ final class EditReplacementTests: XCTestCase {
         ]
         checker.linkVisibilityByID["unproven"] = .init(
             isActive: true, mainPhotoLinkID: nil, hasExplicitPhotoState: false)
-        let result = try await pipeline.resolve(descriptor(asset, filename: "IMG_1.JPG", bytes: "rotated"))
-        XCTAssertEqual(result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "unproven"))
+        await assertCheckFails(pipeline, descriptor(asset, filename: "IMG_1.JPG", bytes: "rotated"))
         XCTAssertFalse(try XCTUnwrap(store.record(for: asset)).provesUpload)
     }
 
@@ -624,11 +623,9 @@ final class EditReplacementTests: XCTestCase {
             isActive: true, mainPhotoLinkID: "some-main", hasExplicitPhotoState: false)
         let d = descriptor(asset, filename: "IMG_1.JPG", bytes: "rotated")
 
-        let unasked = try await pipeline.resolve(d)
-
-        XCTAssertEqual(
-            unasked.decision, .skip(.inconsistentRemoteState, remoteLinkID: "unproven"),
-            "a role without a state proves no related file, so the unknown copy is no deletion question")
+        // A role without a state proves no related file, so the unknown copy is no deletion question: the photo
+        // waits for it (#1678).
+        await assertCheckFails(pipeline, d)
 
         // Consent for exactly this version must not upload past an unknown copy either.
         try journal.backUpAgain(
@@ -636,24 +633,28 @@ final class EditReplacementTests: XCTestCase {
         let journalBefore = journal.entry(for: asset)
         await pipeline.invalidateCachedRemoteState()
 
-        let consented = try await pipeline.resolve(d)
+        await assertCheckFails(pipeline, d)
 
-        XCTAssertEqual(consented.decision, .skip(.inconsistentRemoteState, remoteLinkID: "unproven"))
-        XCTAssertFalse(consented.decision.uploadsBytes, "the unknown copy blocks a second upload")
         XCTAssertNotEqual(store.record(for: asset)?.outcome, "duplicateTrashed", "no deletion is claimed")
         XCTAssertFalse(store.record(for: asset)?.provesUpload ?? false)
         XCTAssertEqual(journal.entry(for: asset), journalBefore, "the journal settles and consumes nothing")
         let resolver = try XCTUnwrap(pipeline)
         let finished = expectation(description: "a second resolve obtains the released claims")
-        let retry = Task {
-            let result = try await resolver.resolve(d)
-            finished.fulfill()
-            return result
+        let retry = Task { () -> (any Error)? in
+            defer { finished.fulfill() }
+            do {
+                _ = try await resolver.resolve(d)
+                return nil
+            } catch {
+                return error
+            }
         }
         await fulfillment(of: [finished], timeout: 2)
         await resolver.uploadDidFail(d)  // Unblock a broken implementation after the assertion.
-        let retried = try await retry.value
-        XCTAssertEqual(retried.decision, .skip(.inconsistentRemoteState, remoteLinkID: "unproven"))
+        let retryError = await retry.value
+        guard case .internalFailure(.remoteCopyNotFinal)? = retryError as? UploadError else {
+            return XCTFail("the second check waits as well, got \(String(describing: retryError))")
+        }
     }
 
     func testReplacementVisibilityWithAnExplicitStateKeepsRelatedFilesAndLiveMainPhotos() async throws {
@@ -698,11 +699,9 @@ final class EditReplacementTests: XCTestCase {
         // Inactive visibility alone distinguishes neither trash, draft nor permanent deletion.
         checker.linkVisibilityByID["trashed-since"] = RemoteLinkVisibility(isActive: false, mainPhotoLinkID: nil)
 
-        let result = try await pipeline.resolve(descriptor(asset, filename: "IMG_1.JPG", bytes: "rotated"))
-
-        XCTAssertEqual(
-            result.decision, .skip(.inconsistentRemoteState, remoteLinkID: "trashed-since"),
-            "unknown state blocks upload without manufacturing a deletion")
+        // The unknown state blocks the upload without manufacturing a deletion: the photo waits (#1678).
+        await assertCheckFails(pipeline, descriptor(asset, filename: "IMG_1.JPG", bytes: "rotated"))
+        XCTAssertNotEqual(store.record(for: asset)?.outcome, "duplicateTrashed")
     }
 
     // MARK: - A copy of the edit without a state (#1657)
