@@ -824,9 +824,14 @@ private func waitUntil(
         )
         let driver = MobileScopeRecoveryDriver(
             isCurrent: { coordinator.activeIdentity == identity },
+            recoveryStarted: { state.record("started") },
             joinRetry: { state.record("join-retry") },
             retireOwners: { state.record("retire") },
-            purgeLostScope: { state.record("purge") },
+            purgeLostScope: {
+                state.record("purge")
+                return true
+            },
+            purgeFailed: { state.record("purge-failed") },
             rebuild: { state.record("rebuild") }
         )
 
@@ -841,7 +846,39 @@ private func waitUntil(
         #expect(coordinator.activeIdentity == identity)
         #expect(state.events == ["clear-projection"])
         #expect(await coordinator.joinIfActive())
-        #expect(state.events == ["clear-projection", "join-retry", "retire", "purge", "rebuild"])
+        #expect(state.events == ["clear-projection", "started", "join-retry", "retire", "purge", "rebuild"])
+        #expect(!coordinator.isActive)
+    }
+
+    @Test func aPartialPurgeStopsTheRecoveryWithoutRebuildingAndReportsTheFailure() async {
+        let coordinator = MobileScopeRecoveryCoordinator()
+        let state = MobileScopeRecoveryTestState()
+        let identity = MobileScopeRecoveryIdentity(
+            failedSession: ProtonSession(
+                uid: "account-a", accessToken: "access-a", refreshToken: "refresh-a", keyPassword: "key-a"),
+            failedLoadGeneration: 10,
+            requestID: 1
+        )
+        let driver = MobileScopeRecoveryDriver(
+            isCurrent: { coordinator.activeIdentity == identity },
+            recoveryStarted: { state.record("started") },
+            joinRetry: { state.record("join-retry") },
+            retireOwners: { state.record("retire") },
+            purgeLostScope: {
+                state.record("purge")
+                return false
+            },
+            purgeFailed: { state.record("purge-failed") },
+            rebuild: { state.record("rebuild") }
+        )
+
+        #expect(
+            coordinator.schedule(
+                identity: identity, prepare: { state.record("clear-projection") },
+                operation: { await driver.run() }))
+        #expect(await coordinator.joinIfActive())
+
+        #expect(state.events == ["clear-projection", "started", "join-retry", "retire", "purge", "purge-failed"])
         #expect(!coordinator.isActive)
     }
 
@@ -897,12 +934,17 @@ private func waitUntil(
         )
         let oldDriver = MobileScopeRecoveryDriver(
             isCurrent: { state.oldIdentityIsCurrent && coordinator.activeIdentity == oldIdentity },
+            recoveryStarted: { state.record("old-started") },
             joinRetry: {
                 state.record("old-join")
                 await latch.block("old-join")
             },
             retireOwners: { state.record("old-retire") },
-            purgeLostScope: { state.record("old-purge") },
+            purgeLostScope: {
+                state.record("old-purge")
+                return true
+            },
+            purgeFailed: { state.record("old-purge-failed") },
             rebuild: { state.record("old-rebuild") }
         )
         #expect(
@@ -935,6 +977,7 @@ private func waitUntil(
         await latch.release("old-join")
         await oldTask?.value
 
+        #expect(state.events.contains("old-started"))
         #expect(!state.events.contains("old-retire"))
         #expect(!state.events.contains("old-purge"))
         #expect(!state.events.contains("old-rebuild"))
