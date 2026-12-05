@@ -7,9 +7,13 @@ import XCTest
 /// Series (burst) upload planning over platform-neutral descriptions: no PhotoKit, no photo access.
 final class PhotoBurstUploadPlannerTests: XCTestCase {
     private let baseDate = Date(timeIntervalSince1970: 1_700_000_000)
+    /// The series that every test plans; a photo's own identifier can differ from it (#1625).
+    private let series = "SERIES"
 
     private func asset(
         _ number: Int,
+        ownSeries: String? = "SERIES",
+        shownOnItsOwn: Bool = false,
         userPick: Bool = false,
         representsBurst: Bool = false,
         filename: String? = nil,
@@ -25,8 +29,10 @@ final class PhotoBurstUploadPlannerTests: XCTestCase {
                 isLivePhoto: false, isVideo: false,
                 resources: resources ?? [.init(role: .originalPhoto, originalFilename: name, mimeType: "image/heic")]
             ),
+            burstIdentifier: ownSeries,
             isUserPick: userPick,
-            representsBurst: representsBurst
+            representsBurst: representsBurst,
+            isShownOnItsOwn: shownOnItsOwn
         )
     }
 
@@ -34,27 +40,33 @@ final class PhotoBurstUploadPlannerTests: XCTestCase {
 
     func testUserPickIsTheMainPhotoBeforeTheRepresentative() throws {
         let plan = try XCTUnwrap(
-            PhotoBurstUploadPlanner.plan(for: [
-                asset(1, representsBurst: true), asset(2), asset(3, userPick: true),
-            ]))
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [
+                    asset(1, representsBurst: true), asset(2), asset(3, userPick: true),
+                ]))
         XCTAssertEqual(plan.mainLocalIdentifier, "asset-3")
         XCTAssertEqual(plan.members.map(\.localIdentifier), ["asset-1", "asset-2"])
     }
 
     func testEarliestUserPickWinsWhenTheUserPickedSeveral() throws {
         let plan = try XCTUnwrap(
-            PhotoBurstUploadPlanner.plan(for: [
-                asset(4, userPick: true), asset(1, representsBurst: true), asset(2, userPick: true), asset(3),
-            ]))
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [
+                    asset(4, userPick: true), asset(1, representsBurst: true), asset(2, userPick: true), asset(3),
+                ]))
         XCTAssertEqual(plan.mainLocalIdentifier, "asset-2", "the choice must not depend on the fetch order")
     }
 
     func testRepresentativeIsTheFallbackAndTheFirstPhotoIsTheLastResort() throws {
         let representative = try XCTUnwrap(
-            PhotoBurstUploadPlanner.plan(for: [asset(1), asset(2, representsBurst: true), asset(3)]))
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series, fetched: [asset(1), asset(2, representsBurst: true), asset(3)]))
         XCTAssertEqual(representative.mainLocalIdentifier, "asset-2")
 
-        let unmarked = try XCTUnwrap(PhotoBurstUploadPlanner.plan(for: [asset(3), asset(1), asset(2)]))
+        let unmarked = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(forSeries: series, fetched: [asset(3), asset(1), asset(2)]))
         XCTAssertEqual(unmarked.mainLocalIdentifier, "asset-1")
     }
 
@@ -64,9 +76,11 @@ final class PhotoBurstUploadPlannerTests: XCTestCase {
         let broken = asset(
             5, resources: [.init(role: .adjustmentData, originalFilename: "Adjustments.plist", mimeType: nil)])
         let plan = try XCTUnwrap(
-            PhotoBurstUploadPlanner.plan(for: [
-                asset(10), asset(2, representsBurst: true), broken, asset(9),
-            ]))
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [
+                    asset(10), asset(2, representsBurst: true), broken, asset(9),
+                ]))
         XCTAssertEqual(
             plan.members.map(\.uploadFilename), ["IMG_0009.HEIC", "IMG_0010.HEIC"],
             "members follow the numeric filename order that assigns their resource ordinals")
@@ -75,21 +89,23 @@ final class PhotoBurstUploadPlannerTests: XCTestCase {
 
     func testMembersWithTheSameFilenameStayDistinct() throws {
         let plan = try XCTUnwrap(
-            PhotoBurstUploadPlanner.plan(for: [
-                asset(1, representsBurst: true, filename: "MAIN.HEIC"),
-                asset(2, filename: "SAME.HEIC"), asset(3, filename: "same.heic"),
-            ]))
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [
+                    asset(1, representsBurst: true, filename: "MAIN.HEIC"),
+                    asset(2, filename: "SAME.HEIC"), asset(3, filename: "same.heic"),
+                ]))
         XCTAssertEqual(Set(plan.members.map { $0.uploadFilename.lowercased() }).count, 2)
     }
 
     func testASinglePhotoIsNotASeries() {
-        XCTAssertNil(PhotoBurstUploadPlanner.plan(for: [asset(1, representsBurst: true)]))
-        XCTAssertNil(PhotoBurstUploadPlanner.plan(for: []))
+        XCTAssertNil(PhotoBurstUploadPlanner.plan(forSeries: series, fetched: [asset(1, representsBurst: true)]))
+        XCTAssertNil(PhotoBurstUploadPlanner.plan(forSeries: series, fetched: []))
     }
 
     func testMainPhotoCarriesItsMembersAsRelatedResources() throws {
         let assets = [asset(1, representsBurst: true), asset(2), asset(3)]
-        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(for: assets))
+        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(forSeries: series, fetched: assets))
         let main = PhotoBurstUploadPlanner.applying(plan, to: assets[0].info)
 
         let export = try XCTUnwrap(PhotoBackupAssetPlanner.exportPlan(for: main))
@@ -104,7 +120,7 @@ final class PhotoBurstUploadPlannerTests: XCTestCase {
     func testOnlyTheMainPhotoIsABackupCandidate() throws {
         // PhotoKit's default fetch returns the representative and every user pick, so both surface as assets.
         let assets = [asset(1, representsBurst: true), asset(2, userPick: true), asset(3)]
-        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(for: assets))
+        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(forSeries: series, fetched: assets))
 
         let representative = PhotoBurstUploadPlanner.applying(plan, to: assets[0].info)
         XCTAssertNil(
@@ -116,7 +132,7 @@ final class PhotoBurstUploadPlannerTests: XCTestCase {
 
     func testSeriesRoleSurvivesTheCatalogRoundTrip() throws {
         let assets = [asset(1, representsBurst: true), asset(2), asset(3)]
-        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(for: assets))
+        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(forSeries: series, fetched: assets))
         for descriptor in assets {
             let info = PhotoBurstUploadPlanner.applying(plan, to: descriptor.info)
             let replayed = PhotoLibraryCatalogMapper.info(
@@ -132,7 +148,7 @@ final class PhotoBurstUploadPlannerTests: XCTestCase {
 
     func testRepresentativeBackedUpAloneIsQueuedAgainForItsMissingMembers() async throws {
         let assets = [asset(1, representsBurst: true), asset(2), asset(3)]
-        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(for: assets))
+        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(forSeries: series, fetched: assets))
         let uploadedAlone = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: assets[0].info))
         let asSeries = try XCTUnwrap(
             PhotoBackupAssetPlanner.candidate(for: PhotoBurstUploadPlanner.applying(plan, to: assets[0].info)))
@@ -155,7 +171,7 @@ final class PhotoBurstUploadPlannerTests: XCTestCase {
 
     func testCompleteSeriesIsNotQueuedAgain() async throws {
         let assets = [asset(1, representsBurst: true), asset(2)]
-        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(for: assets))
+        let plan = try XCTUnwrap(PhotoBurstUploadPlanner.plan(forSeries: series, fetched: assets))
         let series = try XCTUnwrap(
             PhotoBackupAssetPlanner.candidate(for: PhotoBurstUploadPlanner.applying(plan, to: assets[0].info)))
         let index = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
@@ -163,5 +179,129 @@ final class PhotoBurstUploadPlannerTests: XCTestCase {
 
         let decision = try await index.classify(series.snapshot)
         XCTAssertEqual(decision, .alreadyBackedUp)
+    }
+
+    // MARK: Photos that the series fetch returns but that name no series themselves (#1625)
+
+    func testAFetchedPhotoWithoutItsOwnSeriesIdentifierIsNotAMember() throws {
+        let plan = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [
+                    asset(1, representsBurst: true), asset(2), asset(3, ownSeries: nil, shownOnItsOwn: true), asset(4),
+                ]))
+        XCTAssertEqual(plan.mainLocalIdentifier, "asset-1")
+        XCTAssertEqual(
+            plan.members.map(\.localIdentifier), ["asset-2", "asset-4"],
+            "Photos shows the photo on its own, so it backs up on its own and never as a member")
+    }
+
+    func testAFetchedPhotoOfAnotherSeriesIsNotAMember() throws {
+        let plan = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [
+                    asset(1, representsBurst: true), asset(2, ownSeries: "OTHER", shownOnItsOwn: true), asset(3),
+                ]))
+        XCTAssertEqual(plan.members.map(\.localIdentifier), ["asset-3"])
+    }
+
+    func testAPhotoWithoutItsOwnSeriesIdentifierNeverBecomesTheMain() throws {
+        // No pick and no representative: the earliest photo of the series is the main, and the earliest
+        // fetched photo names no series.
+        let plan = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [
+                    asset(0, ownSeries: nil, shownOnItsOwn: true), asset(1), asset(2), asset(3),
+                ]))
+        XCTAssertEqual(plan.mainLocalIdentifier, "asset-1")
+        XCTAssertEqual(plan.members.map(\.localIdentifier), ["asset-2", "asset-3"])
+    }
+
+    func testASeriesWhoseOnlyOtherPhotoNamesNoSeriesIsNoSeries() {
+        XCTAssertNil(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [
+                    asset(1, representsBurst: true), asset(2, ownSeries: nil, shownOnItsOwn: true),
+                ]),
+            "the representative alone uploads as a plain photo")
+    }
+
+    func testAPhotoThatReportsTheSeriesIdentifierStaysAMemberWithoutAPick() throws {
+        // If PhotoKit reports the identifier for a photo without a pick, nothing changes for it.
+        let plan = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(forSeries: series, fetched: [asset(1, representsBurst: true), asset(2)]))
+        XCTAssertEqual(plan.members.map(\.localIdentifier), ["asset-2"])
+    }
+
+    func testAHiddenFrameWithoutItsOwnSeriesIdentifierStaysAMember() throws {
+        // Photos hides the frame in the collapsed series, so it belongs to the series whatever its own identifier says.
+        let plan = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series, fetched: [asset(1, representsBurst: true), asset(2, ownSeries: nil), asset(3)]))
+        XCTAssertEqual(plan.members.map(\.localIdentifier), ["asset-2", "asset-3"])
+    }
+
+    func testAHiddenFrameWithAnotherSeriesIdentifierStaysAMember() throws {
+        let plan = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series, fetched: [asset(1, representsBurst: true), asset(2, ownSeries: "OTHER")]))
+        XCTAssertEqual(plan.members.map(\.localIdentifier), ["asset-2"])
+    }
+
+    func testAPhotoThatNamesTheSeriesStaysAMemberAlsoWhenItIsShownOnItsOwn() throws {
+        let plan = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [asset(1, representsBurst: true), asset(2, shownOnItsOwn: true, userPick: true)]))
+        XCTAssertEqual(plan.mainLocalIdentifier, "asset-2", "a user pick that Photos shows stays the main")
+        XCTAssertEqual(plan.members.map(\.localIdentifier), ["asset-1"])
+    }
+
+    func testAHiddenFrameWithoutItsOwnSeriesIdentifierNeverBecomesTheMain() throws {
+        // No pick and no representative: the earliest photo that names the series is the main.
+        let plan = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [asset(0, ownSeries: nil), asset(1), asset(2, ownSeries: "OTHER"), asset(3)]))
+        XCTAssertEqual(plan.mainLocalIdentifier, "asset-1")
+        XCTAssertEqual(plan.members.map(\.localIdentifier), ["asset-0", "asset-2", "asset-3"])
+    }
+
+    func testAPickOrRepresentativeThatDoesNotNameTheSeriesNeverBecomesTheMain() throws {
+        let pick = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [asset(0, ownSeries: nil, userPick: true), asset(1), asset(2, representsBurst: true)]))
+        XCTAssertEqual(pick.mainLocalIdentifier, "asset-2", "the representative that names the series")
+        let representative = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series, fetched: [asset(0, ownSeries: nil, representsBurst: true), asset(1), asset(2)]))
+        XCTAssertEqual(representative.mainLocalIdentifier, "asset-1", "the earliest photo that names the series")
+    }
+
+    func testAPickOrRepresentativeOfAnotherSeriesNeverBecomesTheMain() throws {
+        // A hidden frame that names another series is kept as a member, like one with a nil identifier.
+        let pick = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [asset(0, ownSeries: "OTHER", userPick: true), asset(1), asset(2, representsBurst: true)]))
+        XCTAssertEqual(pick.mainLocalIdentifier, "asset-2", "the representative that names the series")
+        XCTAssertEqual(pick.members.map(\.localIdentifier), ["asset-0", "asset-1"])
+        let representative = try XCTUnwrap(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series,
+                fetched: [asset(0, ownSeries: "OTHER", representsBurst: true), asset(1), asset(2)]))
+        XCTAssertEqual(representative.mainLocalIdentifier, "asset-1", "the earliest photo that names the series")
+        XCTAssertEqual(representative.members.map(\.localIdentifier), ["asset-0", "asset-2"])
+    }
+
+    func testASeriesWithoutAPhotoThatNamesItIsNoSeries() {
+        XCTAssertNil(
+            PhotoBurstUploadPlanner.plan(
+                forSeries: series, fetched: [asset(1, ownSeries: nil), asset(2, ownSeries: "OTHER")]),
+            "every photo stays plain or is planned in its own series")
     }
 }

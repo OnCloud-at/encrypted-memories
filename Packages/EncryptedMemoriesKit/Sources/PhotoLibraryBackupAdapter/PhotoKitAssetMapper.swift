@@ -2,6 +2,19 @@ import Foundation
 import Photos
 import UniformTypeIdentifiers
 
+/// The burst properties of one photo that series planning reads; `PHAsset` in the app, a fake library in tests.
+protocol PhotoKitBurstPhoto {
+    var localIdentifier: String { get }
+    var burstIdentifier: String? { get }
+    var isUserPick: Bool { get }
+    var representsBurst: Bool { get }
+}
+
+extension PHAsset: PhotoKitBurstPhoto {
+    /// `PHAssetBurstSelectionType.userPick`: the person marked this photo as a favorite of its series.
+    var isUserPick: Bool { burstSelectionTypes.contains(.userPick) }
+}
+
 /// The only place PhotoKit types become `PhotoBackupAssetInfo`. Reads local metadata only -
 /// `PHAssetResource.assetResources(for:)` is synchronous and never triggers downloads.
 enum PhotoKitAssetMapper {
@@ -65,20 +78,52 @@ enum PhotoKitAssetMapper {
     }
 
     private static func burstPlan(withBurstIdentifier burstIdentifier: String) -> PhotoBurstUploadPlan? {
-        let options = PHFetchOptions()
-        options.includeAllBurstAssets = true
-        let fetch = PHAsset.fetchAssets(withBurstIdentifier: burstIdentifier, options: options)
-        var descriptors: [PhotoBurstAssetDescriptor] = []
-        descriptors.reserveCapacity(fetch.count)
-        fetch.enumerateObjects { member, _, _ in
-            descriptors.append(
-                PhotoBurstAssetDescriptor(
-                    info: assetInfo(for: member, cloudIdentifier: nil),
-                    isUserPick: member.burstSelectionTypes.contains(.userPick),
-                    representsBurst: member.representsBurst
-                ))
+        seriesPlan(
+            withBurstIdentifier: burstIdentifier,
+            fetchSeries: { identifier in
+                let options = PHFetchOptions()
+                options.includeAllBurstAssets = true
+                let fetch = PHAsset.fetchAssets(withBurstIdentifier: identifier, options: options)
+                var assets: [PHAsset] = []
+                assets.reserveCapacity(fetch.count)
+                fetch.enumerateObjects { member, _, _ in assets.append(member) }
+                return assets
+            },
+            shownOnTheirOwn: { identifiers in
+                // Without options: a frame of a collapsed series is not returned. A photo in the Hidden album is
+                // returned, so it leaves the series; the library scan leaves it out (`includeHiddenAssets` is false).
+                var shown: Set<String> = []
+                PHAsset.fetchAssets(withLocalIdentifiers: identifiers, options: nil)
+                    .enumerateObjects { asset, _, _ in shown.insert(asset.localIdentifier) }
+                return shown
+            },
+            info: { assetInfo(for: $0, cloudIdentifier: nil) })
+    }
+
+    /// The one series planning of the scan (`info(for:)`) and of the upload (`burstPlan(for:)`), so both agree on
+    /// the main and its members. Each photo of the series fetch carries its own burst identifier into the plan.
+    /// Only for the photos whose own identifier differs, `shownOnTheirOwn` asks PhotoKit's by-identifier fetch
+    /// without options which of them are not frames of the collapsed series. It runs once per planning (once per
+    /// series and scan chunk, twice per upload resolve) and not at all when every photo names the series (#1625).
+    static func seriesPlan<Photo: PhotoKitBurstPhoto>(
+        withBurstIdentifier burstIdentifier: String,
+        fetchSeries: (String) -> [Photo],
+        shownOnTheirOwn: ([String]) -> Set<String>,
+        info: (Photo) -> PhotoBackupAssetInfo
+    ) -> PhotoBurstUploadPlan? {
+        let photos = fetchSeries(burstIdentifier)
+        let outside = photos.filter { $0.burstIdentifier != burstIdentifier }.map(\.localIdentifier)
+        let shown = outside.isEmpty ? [] : shownOnTheirOwn(outside)
+        let descriptors = photos.map { photo in
+            PhotoBurstAssetDescriptor(
+                info: info(photo),
+                burstIdentifier: photo.burstIdentifier,
+                isUserPick: photo.isUserPick,
+                representsBurst: photo.representsBurst,
+                isShownOnItsOwn: shown.contains(photo.localIdentifier)
+            )
         }
-        return PhotoBurstUploadPlanner.plan(for: descriptors)
+        return PhotoBurstUploadPlanner.plan(forSeries: burstIdentifier, fetched: descriptors)
     }
 
     /// One asset by identifier, series members included. The default fetch hides every photo of a series

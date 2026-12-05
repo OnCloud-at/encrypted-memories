@@ -7119,6 +7119,34 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(state(of: entry), .completed)
     }
 
+    func testASeriesThatLosesAMemberIsQueuedOnceMoreAndUploadsNothing() async throws {
+        // An earlier plan carried a photo that Photos shows on its own (IMG_0002) as a member (#1625).
+        let entry = seedEntry("IMG_0001.HEIC")
+        resolver.setBurstMembers(["IMG_0002.HEIC", "IMG_0003.HEIC"], for: entry.source.identifier)
+        _ = await makeRunner(tagAdder: SpyTagAdder()).runUntilDrained()
+        XCTAssertEqual(uploader.requests.map(\.name), ["IMG_0001.HEIC", "IMG_0002.HEIC", "IMG_0003.HEIC"])
+        XCTAssertEqual(state(of: entry), .completed)
+
+        // The main is read again without that photo, so IMG_0003 moves from ordinal 1 to ordinal 0, and its saved
+        // row names another file. Proton lists IMG_0003 as a related photo of the main.
+        let member = testUID("IMG_0003.HEIC").nodeID
+        checker.remoteItemsByNameHash["nh(IMG_0003.HEIC)"] = [
+            RemotePhotoDuplicate(
+                nameHash: "nh(IMG_0003.HEIC)",
+                contentHash: expectedContentHash(path: "/backup/IMG_0001.HEIC#IMG_0003.HEIC"),
+                linkState: .active,
+                linkID: member
+            )
+        ]
+        checker.relatedLinkIDsByMainLinkID[testUID("IMG_0001.HEIC").nodeID] = [member]
+        resolver.setBurstMembers(["IMG_0003.HEIC"], for: entry.source.identifier)
+        let replanned = seedEntry("IMG_0001.HEIC", revisionOffset: 1)
+        _ = await makeRunner(tagAdder: SpyTagAdder()).runUntilDrained()
+
+        XCTAssertEqual(uploader.requests.count, 3, "the main and its remaining member upload nothing again")
+        XCTAssertEqual(state(of: replanned)?.isTerminalSuccess, true)
+    }
+
     func testRemotelyTrashedSeriesMemberSkipsOnlyThatMember() async throws {
         let entry = seedEntry("IMG_0001.HEIC")
         resolver.setBurstMembers(["IMG_0002.HEIC", "IMG_0003.HEIC"], for: entry.source.identifier)
