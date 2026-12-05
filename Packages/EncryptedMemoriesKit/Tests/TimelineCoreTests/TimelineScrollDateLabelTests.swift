@@ -1229,52 +1229,89 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         }
     }
 
-    @Test func onlyRegionsInTheTrailingColumnMoveTheLabel() {
+    @Test func onlyRegionsReachingTheLabelFrameMoveTheLabel() {
         let verticalFold = CGRect(x: 455, y: 0, width: 40, height: 669)  // Open device: crease in the middle.
         let tabletopFold = CGRect(x: 0, y: 310, width: 951, height: 50)
         let leadingCamera = CGRect(x: 20, y: 0, width: 60, height: 30)
         let bands = TimelineScrollDateLabelGeometry.bands(
             avoiding: [tabletopFold, verticalFold, leadingCamera], trailingColumnFrom: 700, trailingEdge: 951)
         #expect(bands == [310...360])
-        // The crease of an open 867 pt wide grid lies outside the label column, whatever the column width.
-        let columnMinX = TimelineScrollDateLabelMotion.columnMinX(width: 867, trailingInset: 0)
-        #expect(columnMinX > verticalFold.maxX)
+        // The crease of an open 867 pt wide grid lies left of the label's span for a label up to about 278 pt wide:
+        // the span reaches 851 - 78 (slide) - 278 = 495, the crease's trailing edge. This test uses an 80 pt span.
+        let labelTrailingEdge = 867 - TimelineScrollDateLabelMotion.indicatorGap
+        #expect(labelTrailingEdge - 80 > verticalFold.maxX)
         let foldBands = TimelineScrollDateLabelGeometry.bands(
-            avoiding: [verticalFold], trailingColumnFrom: columnMinX, trailingEdge: 867)
+            avoiding: [verticalFold], trailingColumnFrom: labelTrailingEdge - 80, trailingEdge: labelTrailingEdge)
         #expect(foldBands.isEmpty)
     }
 
+    /// The slide reach that the band check uses is the farthest slide of the drag offset: no contact position slides
+    /// the label farther, and a contact far to the left reaches it exactly.
+    @Test func theMaximumSlideIsTheFarthestDragOffset() {
+        let normalRight: CGFloat = 836
+        let thumbLeft: CGFloat = 843
+        let reach = TimelineScrollDateLabelGeometry.maximumIndicatorSlide(
+            normalRightX: normalRight, thumbLeftX: thumbLeft)
+        #expect(reach > 0)
+        var farthest: CGFloat = 0
+        for contactX in stride(from: CGFloat(-200), through: 1_000, by: 1) {
+            let offset = TimelineScrollDateLabelGeometry.indicatorDragOffset(
+                normalRightX: normalRight, thumbLeftX: thumbLeft, contactX: contactX, contactRadius: 18)
+            #expect(offset <= reach + 0.0001, "contact \(contactX) slides \(offset), beyond the reach \(reach)")
+            farthest = max(farthest, offset)
+        }
+        #expect(abs(farthest - reach) < 0.0001)
+        // A thumb far right of the resting edge never pulls the label left of it.
+        #expect(
+            TimelineScrollDateLabelGeometry.maximumIndicatorSlide(normalRightX: 100, thumbLeftX: 500) == 0)
+    }
+
+    /// The band filter is strict: a region that only touches the label's trailing or leading edge, or has no
+    /// height, cannot cover the label. A region that overlaps the frame by any amount does.
+    @Test func onlyARegionOverlappingTheLabelFrameProducesABand() {
+        let touchingTrailing = CGRect(x: 377, y: 100, width: 40, height: 50)
+        let touchingLeading = CGRect(x: 257, y: 200, width: 40, height: 50)
+        let noHeight = CGRect(x: 320, y: 300, width: 20, height: 0)
+        let overlapping = CGRect(x: 370, y: 400, width: 40, height: 50)
+        let bands = TimelineScrollDateLabelGeometry.bands(
+            avoiding: [touchingTrailing, touchingLeading, noHeight, overlapping],
+            trailingColumnFrom: 297, trailingEdge: 377)
+        #expect(bands == [400...450])
+    }
+
     /// A camera plateau on the trailing side edge of a phone in landscape is a full-height strip inside the
-    /// trailing safe-area inset. The label's trailing edge stops at `width - inset - indicatorGap`, left of that
-    /// strip, so the strip must not remove all room from the track (#1605). In portrait the same occlusion sits
-    /// above the top safe area and never reaches the track.
+    /// trailing safe-area inset. The label's trailing edge stops one indicator gap left of the inset's leading
+    /// edge, so the strip lies entirely beyond the label's frame and must not remove all room from the track
+    /// (#1605). In portrait the same occlusion sits above the top safe area and never reaches the track.
     @Test func aLandscapeSideOcclusionInsideTheTrailingInsetLeavesRoomForTheLabel() {
         let width: CGFloat = 956
         let trailingInset: CGFloat = 62
         let height: CGFloat = 440
         let safeBottom: CGFloat = 21
         let sideOcclusion = CGRect(x: width - trailingInset, y: 0, width: trailingInset, height: height)
-        let columnMinX = TimelineScrollDateLabelMotion.columnMinX(width: width, trailingInset: trailingInset)
+        let labelTrailingEdge = width - trailingInset - TimelineScrollDateLabelMotion.indicatorGap
         let bands = TimelineScrollDateLabelGeometry.bands(
-            avoiding: [sideOcclusion], trailingColumnFrom: columnMinX, trailingEdge: width - trailingInset)
-        #expect(bands.isEmpty, "a region inside the trailing safe-area inset never holds the label; bands \(bands)")
+            avoiding: [sideOcclusion], trailingColumnFrom: labelTrailingEdge - 80, trailingEdge: labelTrailingEdge)
+        #expect(bands.isEmpty, "a region beyond the label's trailing edge never holds the label; bands \(bands)")
         let center = TimelineScrollDateLabelGeometry.centerY(
             thumbTop: 0, thumbLength: height - safeBottom, viewportTop: 0, viewportBottom: height - safeBottom,
             labelHeight: 33, avoiding: bands)
         #expect(center == (height - safeBottom) / 2)
     }
 
-    /// Portrait stays unchanged: the camera island reaches into the trailing column and keeps its band, which
-    /// lies above the top safe area, so the track still places the label below it.
-    @Test func aPortraitCameraIslandKeepsItsBandAboveTheSafeAreaTop() {
+    /// Portrait stays unchanged: the camera island lies above the top safe area. It produces no band only for this
+    /// test's own span (the trailing edge minus 80 pt). On a 393 pt wide iPhone the presenter's span, with the slide
+    /// reach, is about 199 to 377 and does include the island at x 134 to 259. Its band 11...48 is harmless: it lies
+    /// above the safe-area top 59, so the track starts below it and the label stays at the thumb center.
+    @Test func aPortraitCameraIslandStaysLeftOfTheLabelFrame() {
         let width: CGFloat = 393
         let safeTop: CGFloat = 59
         let island = CGRect(x: 134, y: 11, width: 125, height: 37)
-        let columnMinX = TimelineScrollDateLabelMotion.columnMinX(width: width, trailingInset: 0)
+        let labelTrailingEdge = width - TimelineScrollDateLabelMotion.indicatorGap
         let bands = TimelineScrollDateLabelGeometry.bands(
-            avoiding: [island], trailingColumnFrom: columnMinX, trailingEdge: width)
-        #expect(bands == [11...48])
-        // The band lies above the safe-area top, so the track starts below it and the thumb center wins.
+            avoiding: [island], trailingColumnFrom: labelTrailingEdge - 80, trailingEdge: labelTrailingEdge)
+        #expect(bands.isEmpty)
+        // The label is placed at the thumb center, below the safe-area top.
         let center = TimelineScrollDateLabelGeometry.centerY(
             thumbTop: safeTop, thumbLength: 700, viewportTop: safeTop, viewportBottom: 800, labelHeight: 33,
             avoiding: bands)

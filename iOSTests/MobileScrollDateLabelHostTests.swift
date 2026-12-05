@@ -1,3 +1,4 @@
+import GridCore
 import PhotosCore
 import TimelineAppleAdapter
 import TimelineCore
@@ -83,12 +84,58 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
         return grid.convert(rect, from: grid.scrollView)
     }
 
+    /// The thumb geometry the presenter placed the label from: the rectangle that native scroll layout forwarded last.
+    private func presenterThumb(on grid: UIKitTimelineGridHostView) throws -> CGRect {
+        try XCTUnwrap(grid.scrollDateLabel.indicatorDragObserver.thumbRect)
+    }
+
     private func nativeIndicator(on grid: UIKitTimelineGridHostView) throws -> UIView {
         let rect = try XCTUnwrap(grid.scrollView.verticalIndicatorRect)
         return try XCTUnwrap(
             grid.scrollView.subviews.first {
                 $0.convert($0.bounds, to: grid.scrollView) == rect
             })
+    }
+
+    /// Injects reserved regions through the real path: the next layout reads them in `currentReservedRegionLayout`,
+    /// exactly where the app reads the system's own regions on iOS 27.1+. The host layout resets the content size of
+    /// this item-less grid, so a test that needs a thumb position calls `scrollThumb` after the injection.
+    private func injectReservedRegions(_ frames: [CGRect], on grid: UIKitTimelineGridHostView) {
+        grid.injectedReservedRegionsForTesting = frames.map { ReservedRegionArea(frame: $0, isActive: true) }
+        grid.setNeedsLayout()
+        grid.layoutIfNeeded()
+    }
+
+    /// Puts the native thumb at `fraction` of the scroll range and makes the label visible, as a brisk scroll does.
+    private func scrollThumb(toFraction fraction: CGFloat, on grid: UIKitTimelineGridHostView) throws {
+        grid.scrollView.contentSize = CGSize(width: grid.bounds.width, height: 10_000)
+        let low = -grid.scrollView.contentInset.top
+        let high = 10_000 + grid.scrollView.contentInset.bottom - grid.bounds.height
+        grid.scrollView.setContentOffset(CGPoint(x: 0, y: low + fraction * (high - low)), animated: false)
+        grid.scrollView.flashScrollIndicators()
+        grid.scrollView.layoutIfNeeded()
+        try showLabel(on: grid)
+        grid.scrollDateLabel.layout()
+    }
+
+    /// A landscape host without a trailing side inset: an iPad in landscape reports no trailing safe-area inset.
+    private func landscapeHostWithoutTrailingInset() throws -> UIKitTimelineGridHostView {
+        hosted?.close()
+        let hosted = HostedTestWindow(scene: try XCTUnwrap(UIApplication.shared.foregroundWindowScene))
+        self.hosted = hosted
+        let window = hosted.window
+        window.frame = CGRect(x: 0, y: 0, width: 852, height: 393)  // Landscape-shaped, like an iPad in landscape.
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        let grid = UIKitTimelineGridHostView(frame: controller.view.bounds)
+        controller.view.addSubview(grid)
+        window.layoutIfNeeded()
+        grid.setScrollDateLabelEnabled(true, reduceMotion: true)
+        try showLabel(on: grid)
+        XCTAssertGreaterThan(grid.bounds.width, grid.bounds.height, "SETUP: the host is landscape")
+        XCTAssertEqual(grid.safeAreaInsets.right, 0, "SETUP: no trailing safe-area inset, as on an iPad")
+        return grid
     }
 
     func testATapOnTheRightPhotoAtRestDoesNotShowOrSlideTheLabel() throws {
@@ -194,18 +241,21 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
         let grid = try hostInWindow()
         try showLabel(on: grid)
         grid.window?.layoutIfNeeded()
-        let columnMinX = TimelineScrollDateLabelMotion.columnMinX(
-            width: grid.bounds.width, trailingInset: grid.safeAreaInsets.right)
+        let labelTrailingEdge = normalLabelRight(on: grid)
+        // The span the label can occupy: its resting frame and the slide of a held thumb to the left of it.
+        let reach = try slideReach(on: grid)
         let bands = TimelineScrollDateLabelGeometry.bands(
             avoiding: grid.reservedRegionLayout.exclusions,
-            trailingColumnFrom: columnMinX, trailingEdge: grid.bounds.width - grid.safeAreaInsets.right)
+            trailingColumnFrom: labelTrailingEdge - grid.scrollDateLabel.view.bounds.width - reach,
+            trailingEdge: labelTrailingEdge)
         // A reserved region inside a safe-area inset (the camera of an iPhone with iOS 27.1 or later) does not move
         // the label, which stays inside the safe area anyway. Only a band across the safe area would.
         let safeTop = grid.safeAreaInsets.top
         let safeBottom = grid.bounds.height - grid.safeAreaInsets.bottom
         XCTAssertFalse(
             bands.contains { $0.upperBound > safeTop && $0.lowerBound < safeBottom },
-            "SETUP: no reserved region reaches the label column inside the safe area; bands \(bands), "
+            "SETUP: no reserved region reaches the label's span (resting frame and slide) inside the safe area; "
+                + "bands \(bands), "
                 + "safe area \(safeTop)...\(safeBottom)")
         for fraction in [CGFloat(0), 0.25, 0.5, 0.75, 1] {
             grid.scrollView.contentSize = CGSize(width: grid.bounds.width, height: 10_000)
@@ -1179,8 +1229,8 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
     }
 
     /// A landscape host with a camera plateau (or a vertical bar) on the trailing side edge: that side strip is a
-    /// full-height reserved region inside the trailing safe-area inset. The label's trailing edge stops left of
-    /// the inset, so the strip must not leave the label no room and hide it (#1605).
+    /// full-height reserved region inside the trailing safe-area inset. The label's trailing edge stops left of the
+    /// inset, so the strip must not leave the label no room and hide it (#1605, #1606).
     func testALandscapeSideRegionInsideTheTrailingInsetStillPlacesTheLabel() throws {
         hosted?.close()
         let hosted = HostedTestWindow(scene: try XCTUnwrap(UIApplication.shared.foregroundWindowScene))
@@ -1203,20 +1253,198 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
         // The occlusion spans the trailing side edge, entirely inside the trailing safe-area inset (iOS 27.1+).
         let sideOcclusion = CGRect(
             x: grid.bounds.width - trailingInset, y: 0, width: trailingInset, height: grid.bounds.height)
-        grid.scrollDateLabel.setAvoidedBands(
-            TimelineScrollDateLabelGeometry.bands(
-                avoiding: [sideOcclusion],
-                trailingColumnFrom: TimelineScrollDateLabelMotion.columnMinX(
-                    width: grid.bounds.width, trailingInset: trailingInset),
-                trailingEdge: grid.bounds.width - trailingInset))
-        grid.scrollDateLabel.layout()
+        injectReservedRegions([sideOcclusion], on: grid)
         let label = grid.scrollDateLabel.view
-        XCTAssertEqual(label.alpha, 1, "the label stays opaque in landscape beside the thumb")
+        XCTAssertEqual(label.alpha, 1, accuracy: 0.01, "the label stays opaque in landscape beside the thumb")
         XCTAssertTrue(
             grid.bounds.contains(label.frame),
             "the label stays inside the host in landscape, got \(label.frame) in \(grid.bounds)")
         XCTAssertEqual(label.frame.maxX, normalLabelRight(on: grid), accuracy: 1, "clear of the side strip")
         XCTAssertGreaterThan(label.frame.midX, grid.bounds.midX, "the label sits on the indicator side")
+    }
+
+    /// The other landscape orientation puts the camera plateau on the leading side edge. That full-height region
+    /// never reaches the label on the trailing side, so it neither moves nor hides the label.
+    func testALandscapeSideRegionOnTheLeadingEdgeDoesNotTouchTheLabel() throws {
+        hosted?.close()
+        let hosted = HostedTestWindow(scene: try XCTUnwrap(UIApplication.shared.foregroundWindowScene))
+        self.hosted = hosted
+        let window = hosted.window
+        window.frame = CGRect(x: 0, y: 0, width: 852, height: 393)  // iPhone in landscape, camera side leading
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 62, bottom: 21, right: 21)
+        let grid = UIKitTimelineGridHostView(frame: controller.view.bounds)
+        controller.view.addSubview(grid)
+        window.layoutIfNeeded()
+        grid.setScrollDateLabelEnabled(true, reduceMotion: true)
+        try showLabel(on: grid)
+        XCTAssertGreaterThan(grid.bounds.width, grid.bounds.height, "SETUP: the host is landscape")
+        let leadingOcclusion = CGRect(x: 0, y: 0, width: 62, height: grid.bounds.height)
+        injectReservedRegions([leadingOcclusion], on: grid)
+        let label = grid.scrollDateLabel.view
+        XCTAssertEqual(label.alpha, 1, accuracy: 0.01, "the leading region does not hide the label")
+        XCTAssertEqual(label.frame.maxX, normalLabelRight(on: grid), accuracy: 1, "the label keeps its normal edge")
+        XCTAssertFalse(leadingOcclusion.intersects(label.frame), "the label stays clear of the leading region")
+    }
+
+    /// An iPad in landscape has no trailing safe-area inset, so a full-height camera region at its trailing edge is
+    /// not hidden behind an inset. The check runs on where the label actually is: the region would cover the label's
+    /// normal frame, so the label moves one indicator gap left of it and stays visible (#1626).
+    func testAFullHeightTrailingRegionWithoutAnInsetMovesTheLabelClearOfIt() throws {
+        let grid = try landscapeHostWithoutTrailingInset()
+        let camera = CGRect(x: grid.bounds.width - 59, y: 0, width: 59, height: grid.bounds.height)
+        injectReservedRegions([camera], on: grid)
+        let label = grid.scrollDateLabel.view
+        XCTAssertEqual(
+            label.alpha, 1, accuracy: 0.01,
+            "a full-height trailing region without an inset must not hide the label")
+        XCTAssertTrue(
+            grid.bounds.contains(label.frame),
+            "the label stays inside the host, got \(label.frame) in \(grid.bounds)")
+        XCTAssertEqual(
+            label.frame.maxX, camera.minX - TimelineScrollDateLabelMotion.indicatorGap, accuracy: 1,
+            "the label moved left of the camera region, one gap clear")
+        XCTAssertFalse(camera.intersects(label.frame), "the label is not covered by the region")
+    }
+
+    /// A trailing region narrower than the indicator gap lies entirely beyond the label's trailing edge, so it can
+    /// never cover the label: the check uses the label's own frame, not the safe-area edge (#1626).
+    func testATrailingRegionInsideTheIndicatorGapDoesNotHideTheLabel() throws {
+        let grid = try landscapeHostWithoutTrailingInset()
+        let strip = CGRect(x: grid.bounds.width - 10, y: 0, width: 10, height: grid.bounds.height)
+        injectReservedRegions([strip], on: grid)
+        let label = grid.scrollDateLabel.view
+        XCTAssertEqual(label.alpha, 1, accuracy: 0.01, "the narrow strip cannot cover the label")
+        XCTAssertEqual(label.frame.maxX, normalLabelRight(on: grid), accuracy: 1, "the label keeps its normal edge")
+        XCTAssertFalse(strip.intersects(label.frame), "the strip stays beyond the label's trailing edge")
+    }
+
+    /// A region over the whole host leaves no room beside the indicator. The label would have to move outside the host,
+    /// so it hides instead of sitting out of sight (#1626).
+    func testARegionOverTheWholeHostHidesTheLabelInsteadOfMovingItOutside() throws {
+        let grid = try landscapeHostWithoutTrailingInset()
+        injectReservedRegions([grid.bounds], on: grid)
+        XCTAssertEqual(grid.scrollDateLabel.view.alpha, 0, accuracy: 0.01, "no room inside the host hides the label")
+    }
+
+    /// A region that overlaps only part of the label's height stays a vertical band: the label dodges it and stays
+    /// visible. The old and the new outcome are the same in this case.
+    func testARegionOverlappingPartOfTheLabelHeightMovesItOutVertically() throws {
+        let grid = try landscapeHostWithoutTrailingInset()
+        try scrollThumb(toFraction: 0.5, on: grid)
+        let thumb = try presenterThumb(on: grid)
+        let region = CGRect(x: grid.bounds.width - 40, y: thumb.midY - 20, width: 40, height: 40)
+        injectReservedRegions([region], on: grid)
+        try scrollThumb(toFraction: 0.5, on: grid)
+        XCTAssertEqual(try presenterThumb(on: grid).midY, thumb.midY, accuracy: 0.01, "SETUP: the thumb is unchanged")
+        let label = grid.scrollDateLabel.view
+        XCTAssertEqual(label.alpha, 1, accuracy: 0.01, "the label stays visible beside the thumb")
+        XCTAssertNotEqual(label.frame.midY, thumb.midY, accuracy: 1, "the label left the thumb's height")
+        XCTAssertFalse(region.intersects(label.frame), "the label dodged the region vertically")
+    }
+
+    /// The farthest left that a held thumb slides the label from its resting frame.
+    private func slideReach(on grid: UIKitTimelineGridHostView) throws -> CGFloat {
+        TimelineScrollDateLabelGeometry.maximumIndicatorSlide(
+            normalRightX: normalLabelRight(on: grid), thumbLeftX: try presenterThumb(on: grid).minX)
+    }
+
+    /// A region left of everything the label can reach, resting or fully slid, never touches it: the label stays
+    /// beside the thumb instead of dodging a band it cannot cover (#1626).
+    func testARegionBeyondTheSlideReachDoesNotMoveTheLabel() throws {
+        let grid = try landscapeHostWithoutTrailingInset()
+        try scrollThumb(toFraction: 0.5, on: grid)
+        let thumb = try presenterThumb(on: grid)
+        let restingMinX = normalLabelRight(on: grid) - grid.scrollDateLabel.view.bounds.width
+        let region = CGRect(
+            x: restingMinX - (try slideReach(on: grid)) - 60, y: thumb.midY - 20, width: 20, height: 40)
+        injectReservedRegions([region], on: grid)
+        try scrollThumb(toFraction: 0.5, on: grid)
+        XCTAssertEqual(try presenterThumb(on: grid).midY, thumb.midY, accuracy: 0.01, "SETUP: the thumb is unchanged")
+        let label = grid.scrollDateLabel.view
+        XCTAssertEqual(label.alpha, 1, accuracy: 0.01)
+        XCTAssertEqual(label.frame.midY, thumb.midY, accuracy: 0.01, "the label stays beside the thumb")
+        XCTAssertFalse(region.intersects(label.frame), "the region does not touch the label")
+    }
+
+    /// While a finger holds the thumb, the label slides left of its resting frame. A region inside that reach lies
+    /// under the slid label unless the label dodges it, so the slid frame must stay clear of the region (#1626).
+    func testAHeldThumbSlidesTheLabelClearOfARegionInItsReach() throws {
+        let grid = try landscapeHostWithoutTrailingInset()
+        try scrollThumb(toFraction: 0.5, on: grid)
+        let thumb = try presenterThumb(on: grid)
+        let reach = try slideReach(on: grid)
+        XCTAssertGreaterThan(reach, 40, "SETUP: the slide is long enough to reach the region")
+        let restingMinX = normalLabelRight(on: grid) - grid.scrollDateLabel.view.bounds.width
+        // Left of the resting frame, inside the slide: only a slid label can lie under it.
+        let region = CGRect(x: restingMinX - 40, y: thumb.midY - 20, width: 20, height: 40)
+        injectReservedRegions([region], on: grid)
+        try scrollThumb(toFraction: 0.5, on: grid)
+        XCTAssertEqual(try presenterThumb(on: grid).midY, thumb.midY, accuracy: 0.01, "SETUP: the thumb is unchanged")
+        let presenter = grid.scrollDateLabel
+        presenter.indicatorDragObserver.contactBegan(at: CGPoint(x: thumb.midX, y: thumb.midY), radius: 18)
+        presenter.indicatorDragObserver.contactMoved(at: CGPoint(x: thumb.midX - 300, y: thumb.midY), radius: 18)
+        XCTAssertTrue(presenter.controller.policy.isIndicatorDragging, "SETUP: a finger holds the thumb")
+        let label = presenter.view
+        XCTAssertEqual(-label.transform.tx, reach, accuracy: 1, "SETUP: the label slid its full reach")
+        XCTAssertEqual(label.alpha, 1, accuracy: 0.01, "the label stays visible")
+        XCTAssertFalse(region.intersects(label.frame), "the slid label is not under the region, frame \(label.frame)")
+        presenter.indicatorDragObserver.finishContact()
+    }
+
+    /// The bands follow the label's span: a longer month text widens the span, and a region at its far edge becomes a
+    /// band that the shorter text did not reach. The bands are cached per span, so a stale cache would miss it.
+    func testALongerMonthTextRebuildsTheBandsForItsWiderSpan() throws {
+        let grid = try landscapeHostWithoutTrailingInset()
+        let presenter = grid.scrollDateLabel
+        try scrollThumb(toFraction: 0.5, on: grid)
+        let thumb = try presenterThumb(on: grid)
+        let reach = try slideReach(on: grid)
+        presenter.setText("May 2026")
+        let narrow = presenter.view.fittingSize.width
+        presenter.setText("September 2026")
+        let wide = presenter.view.fittingSize.width
+        XCTAssertGreaterThan(wide - narrow, 8, "SETUP: the texts differ in width")
+        // Just left of the shorter text's span, inside the longer text's span.
+        let edge = normalLabelRight(on: grid) - narrow - reach - 2
+        let region = CGRect(x: edge - 10, y: thumb.midY - 20, width: 10, height: 40)
+        injectReservedRegions([region], on: grid)
+        try scrollThumb(toFraction: 0.5, on: grid)
+        presenter.setText("May 2026")
+        presenter.layout()
+        XCTAssertEqual(presenter.view.frame.midY, thumb.midY, accuracy: 0.01, "the shorter span misses the region")
+        presenter.setText("September 2026")
+        presenter.layout()
+        XCTAssertNotEqual(
+            presenter.view.frame.midY, thumb.midY, accuracy: 1,
+            "the wider span reaches the region and the label dodges")
+    }
+
+    /// Portrait stays unchanged: the camera island sits above the top safe area and left of the label's frame, so it
+    /// neither moves nor hides the label.
+    func testAPortraitCameraIslandLeavesTheLabelBesideTheThumb() throws {
+        hosted?.close()
+        let hosted = HostedTestWindow(scene: try XCTUnwrap(UIApplication.shared.foregroundWindowScene))
+        self.hosted = hosted
+        let window = hosted.window
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        let grid = UIKitTimelineGridHostView(frame: controller.view.bounds)
+        controller.view.addSubview(grid)
+        window.layoutIfNeeded()
+        grid.setScrollDateLabelEnabled(true, reduceMotion: true)
+        XCTAssertGreaterThan(grid.bounds.height, grid.bounds.width, "SETUP: the host is portrait")
+        let island = CGRect(x: grid.bounds.width / 2 - 62, y: 11, width: 125, height: 37)
+        injectReservedRegions([island], on: grid)
+        try scrollThumb(toFraction: 0.5, on: grid)
+        let thumb = try presenterThumb(on: grid)
+        let label = grid.scrollDateLabel.view
+        XCTAssertEqual(label.alpha, 1, accuracy: 0.01, "the island does not hide the label in portrait")
+        XCTAssertEqual(label.frame.midY, thumb.midY, accuracy: 0.01, "the label stays beside the thumb")
+        XCTAssertFalse(island.intersects(label.frame), "the island does not touch the label")
     }
 }
 

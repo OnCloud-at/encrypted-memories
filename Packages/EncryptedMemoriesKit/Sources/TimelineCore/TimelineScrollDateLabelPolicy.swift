@@ -228,14 +228,6 @@ public enum TimelineScrollDateLabelMotion {
     public static let indicatorMaximumFingerGap: CGFloat = 87.80379838123918
     /// Points between the label's trailing edge and the scroll host's trailing edge, clear of the indicator.
     public static let indicatorGap: CGFloat = 16
-    /// Width of the trailing column that the label can occupy, from the trailing edge, including the indicator gap.
-    /// Reserved regions outside this column, such as the crease of an open iPhone Duo, never move the label.
-    public static let columnWidth: CGFloat = 240
-
-    /// The leading edge of the label column in a scroll host of `width` points with a trailing safe-area inset.
-    public static func columnMinX(width: CGFloat, trailingInset: CGFloat) -> CGFloat {
-        width - trailingInset - columnWidth
-    }
 }
 
 /// Placement and native-thumb contact geometry shared by the scroll date label adapters.
@@ -252,6 +244,13 @@ public enum TimelineScrollDateLabelGeometry {
                 contactX - radius - TimelineScrollDateLabelMotion.indicatorFingerGap,
                 thumbLeftX - TimelineScrollDateLabelMotion.indicatorMaximumFingerGap))
         return normalRightX - right
+    }
+
+    /// The farthest that `indicatorDragOffset` slides the label left of its resting trailing edge `normalRightX`
+    /// while a finger holds a thumb whose leading edge is at `thumbLeftX`: the label never passes
+    /// `thumbLeftX - indicatorMaximumFingerGap`. A reserved region inside this reach can lie under the label.
+    public static func maximumIndicatorSlide(normalRightX: CGFloat, thumbLeftX: CGFloat) -> CGFloat {
+        max(0, normalRightX - (thumbLeftX - TimelineScrollDateLabelMotion.indicatorMaximumFingerGap))
     }
 
     /// Adapters pass their actual thumb and rendered opacity. The contact envelope includes the
@@ -338,13 +337,15 @@ public enum TimelineScrollDateLabelGeometry {
         return result
     }
 
-    /// The vertical bands of reserved regions that reach into the trailing label column (x from `columnMinX` to
-    /// `trailingEdge`, the leading edge of the trailing safe-area inset), sorted by their top edge. A vertical fold
-    /// in the middle of an open device stays out of the column, so it never moves the label; a horizontal fold
-    /// (tabletop) or a camera does. A region that lies entirely inside the trailing safe-area inset
-    /// (`minX >= trailingEdge`) never covers the label either: the label's trailing edge stops at
-    /// `trailingEdge - indicatorGap`. In landscape such a side strip (a camera plateau or a vertical bar) spans the
-    /// full height of the host and would otherwise leave no free segment, hiding the label (#1605).
+    /// The vertical bands of the reserved regions that reach into the label's own x-range, from `columnMinX` (the
+    /// label's leading edge) to `trailingEdge` (its trailing edge), sorted by their top edge. The caller passes
+    /// the edges of the label's actual frame, so a region produces a band exactly when it can cover the label: a
+    /// region that lies entirely beyond the label's trailing edge (`minX >= trailingEdge`), for example inside the
+    /// trailing safe-area inset or inside the indicator gap, never covers it. A vertical fold in the middle of an
+    /// open device stays left of the label's leading edge, so it never moves the label; a horizontal fold
+    /// (tabletop) or a camera does. In landscape a full-height side strip (a camera plateau or a vertical bar)
+    /// would otherwise leave no free segment and hide the label (#1605, #1626). The comparison is strict:
+    /// touching edges do not count.
     public static func bands(
         avoiding exclusions: [CGRect], trailingColumnFrom columnMinX: CGFloat, trailingEdge: CGFloat
     ) -> [ClosedRange<CGFloat>] {
