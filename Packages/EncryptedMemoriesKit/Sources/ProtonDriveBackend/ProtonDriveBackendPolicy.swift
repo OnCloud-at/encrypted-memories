@@ -67,6 +67,22 @@ public enum ProtonDriveBackendFactory {
         store: SessionKeychainStore,
         policy: ProtonDriveBackendPolicy
     ) async throws -> ProtonClientFacade {
+        try await makeFacade(
+            session: session, store: store, policy: policy, defaults: .standard,
+            openBridge: { session, store, policy in
+                try await DriveSDKBridge(session: session, store: store, policy: policy)
+            })
+    }
+
+    /// `openBridge` is the seam: the step that starts the Drive SDK bridge and so contacts Proton. The public overload
+    /// passes the real one; a test passes a stand-in to prove what runs before the bridge opens.
+    static func makeFacade(
+        session: ProtonSession,
+        store: SessionKeychainStore,
+        policy: ProtonDriveBackendPolicy,
+        defaults: UserDefaults,
+        openBridge: (ProtonSession, SessionKeychainStore, ProtonDriveBackendPolicy) async throws -> DriveSDKBridge
+    ) async throws -> ProtonClientFacade {
         #if ENCRYPTED_MEMORIES_UPGRADE_TEST
             if UpgradeTestProbe.isRequested {
                 return try await ProtonClientFacade.makeUpgradeTestFacade(
@@ -76,9 +92,9 @@ public enum ProtonDriveBackendFactory {
         // A scope recovery whose purge did not finish runs it again first; the account opens no store on its leftovers.
         let uid = session.uid
         try await Task.detached(priority: .utility) {
-            try retryPendingScopeRecoveryPurge(uid: uid, policy: policy)
+            try retryPendingScopeRecoveryPurge(uid: uid, policy: policy, defaults: defaults)
         }.value
-        let bridge = try await DriveSDKBridge(session: session, store: store, policy: policy)
+        let bridge = try await openBridge(session, store, policy)
         await bridge.startTrashedSeriesRestoreReplay()
         let accountDataDirectory = bridge.uploadManifestURL.deletingLastPathComponent()
         let sourceInventoryStore = LibrarySourceInventoryStore(
