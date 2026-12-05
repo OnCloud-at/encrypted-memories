@@ -9,7 +9,8 @@ struct OnThisDayWidgetBackdrop: View {
     let scene: OnThisDayWidgetScene
 
     /// A dark gradient under the photo's label, from this opacity at the bottom edge to clear, so that the white
-    /// text stays legible on a bright photo.
+    /// text stays legible on a bright photo. Its height is `scrimHeight` at the default text size and grows with the
+    /// label up to the card's text size limit, so that a label of two larger lines lies on it.
     static let scrimOpacity: Double = 0.45
     static let scrimHeight: CGFloat = 64
 
@@ -30,18 +31,30 @@ struct OnThisDayWidgetBackdrop: View {
                         .clipped()
                 }
                 if scene.kind.showsYearsOnCard {
-                    LinearGradient(
-                        colors: [.black.opacity(Self.scrimOpacity), .clear], startPoint: .bottom, endPoint: .top
-                    )
-                    .frame(height: Self.scrimHeight)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    OnThisDayWidgetScrim().frame(maxHeight: .infinity, alignment: .bottom)
                 }
             }
+            .dynamicTypeSize(...scene.cardTextSizeLimit)
         case .circular:
             AccessoryWidgetBackground()
         case .rectangular:
             Color.clear
         }
+    }
+}
+
+/// The dark gradient at the bottom edge of a photo card, as high as the label needs: `scrimHeight` at the default
+/// text size, scaled like the label's font.
+struct OnThisDayWidgetScrim: View {
+    @ScaledMetric(relativeTo: .headline) private var height = OnThisDayWidgetBackdrop.scrimHeight
+
+    var body: some View {
+        LinearGradient(
+            colors: [.black.opacity(OnThisDayWidgetBackdrop.scrimOpacity), .clear], startPoint: .bottom,
+            endPoint: .top
+        )
+        .frame(height: height)
+        .anchorPreference(key: OnThisDayWidgetPartFrames.self, value: .bounds) { [.scrim: $0] }
     }
 }
 
@@ -53,7 +66,7 @@ struct OnThisDayWidgetSceneContent: View {
 
     var body: some View {
         switch scene.layout {
-        case .card: card
+        case .card: card.dynamicTypeSize(...scene.cardTextSizeLimit)
         case .circular: circular
         case .rectangular: rectangular
         }
@@ -62,24 +75,37 @@ struct OnThisDayWidgetSceneContent: View {
     @ViewBuilder private var card: some View {
         switch scene.kind {
         case .photo(_, let label):
-            Self.cardText(label, font: .headline, lineLimit: 2)
+            Self.cardText(label, font: Self.labelFont, lineLimit: 2)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-        case .sample(let years):
+        case .sample(_, let label):
             GeometryReader { proxy in
                 HStack(alignment: .bottom, spacing: 8) {
-                    Self.cardText(OnThisDayCopy.yearsAgo(years), font: .headline, lineLimit: 2).layoutPriority(2)
+                    Self.cardText(label, font: Self.labelFont, lineLimit: 2).layoutPriority(2)
                     Spacer(minLength: 0)
                     OnThisDayWidgetMark(maxSide: Self.markSide(in: proxy.size)).layoutPriority(1)
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
             }
         case .photoLabel(_, let long):
-            Self.textOverMark(long, font: .headline)
-        case .title:
-            Self.textOverMark(OnThisDayCopy.title, font: .headline).unredacted()
+            Self.textOverMark(long, font: Self.labelFont)
+        case .title(let text):
+            Self.textOverMark(text, font: Self.labelFont).unredacted()
         case .message(let text):
             Self.textOverMark(text, font: Self.messageFont)
         }
+    }
+
+    /// The font of a photo's label and of the title.
+    static let labelFont = Font.headline
+
+    /// The largest text size of the Home Screen card of `family`: above it, the text stays at this size. Apple lists
+    /// the small widget at 141 points on the smallest iPhone screen and on the iPad. There the text column measures
+    /// 97 to 100 points inside the margins, and the German hint to turn widgets on still fits at xxLarge after it
+    /// shrinks to `cardTextMinimumScale`, and no longer at xxxLarge, where the system cuts it. The medium and the
+    /// large widget have room for xxxLarge, the size of the Lock Screen widgets. Text up to the limit is as large as
+    /// the person set it, and VoiceOver reads the full text at every size.
+    static func cardTextSizeLimit(for family: WidgetFamily) -> DynamicTypeSize {
+        family == .systemSmall ? .xxLarge : .xxxLarge
     }
 
     /// A state's text at the top and the calendar mark at the bottom edge, never over each other: the text takes the
@@ -109,20 +135,23 @@ struct OnThisDayWidgetSceneContent: View {
             .foregroundStyle(.white)
             .shadow(radius: 3)
             .lineLimit(lineLimit)
-            .minimumScaleFactor(0.8)
+            .minimumScaleFactor(cardTextMinimumScale)
             .anchorPreference(key: OnThisDayWidgetPartFrames.self, value: .bounds) { [.text: $0] }
     }
+
+    /// The text of the card shrinks to this share of its size before it is cut.
+    static let cardTextMinimumScale: CGFloat = 0.8
 
     @ViewBuilder private var circular: some View {
         switch scene.kind {
         case .photoLabel(let short, let long):
             Self.symbolOverText(short, accessibilityLabel: long)
-        case .sample(let years):
-            Self.symbolOverText(years.formatted(), accessibilityLabel: OnThisDayCopy.yearsAgo(years))
+        case .sample(let years, let label):
+            Self.symbolOverText(years.formatted(), accessibilityLabel: label)
         case .photo(_, let label):
             Self.symbol.font(.title2).accessibilityLabel(label)
-        case .title:
-            Self.symbol.font(.title2).accessibilityLabel(OnThisDayCopy.title)
+        case .title(let text):
+            Self.symbol.font(.title2).accessibilityLabel(text)
         case .message(let text):
             Self.symbol.font(.title2).accessibilityLabel(text)
         }
@@ -132,10 +161,10 @@ struct OnThisDayWidgetSceneContent: View {
         switch scene.kind {
         case .photoLabel(_, let long), .photo(_, let long):
             Self.label(long)
-        case .sample(let years):
-            Self.label(OnThisDayCopy.yearsAgo(years))
-        case .title:
-            Self.label(OnThisDayCopy.title).unredacted()
+        case .sample(_, let label):
+            Self.label(label)
+        case .title(let text):
+            Self.label(text).unredacted()
         case .message(let text):
             Self.label(text)
         }
