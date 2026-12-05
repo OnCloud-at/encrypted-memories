@@ -39,7 +39,8 @@ struct OnThisDayWidget: Widget {
 }
 
 #if os(iOS)
-    /// The Lock Screen widget: never a photo, only the calendar symbol and the number of years, or the state's text.
+    /// The Lock Screen widget: never a photo, only the calendar symbol with the number of years, the capture date of
+    /// another day's photo, or the state's text.
     struct OnThisDayLockScreenWidget: Widget {
         var body: some WidgetConfiguration {
             StaticConfiguration(

@@ -54,9 +54,14 @@ public struct OnThisDayWidgetFolder: Sendable {
     ///   exists but cannot be read (before the first unlock after a restart): `.locked`. Any other Keychain error, for
     ///   example a missing entitlement: `.preparing` with `keychainFailed`. A key without a manifest, a manifest without
     ///   a key, a manifest that does not open, and the "preparing" manifest: `.preparing`. Neither is ever `.off`.
-    /// - `includePhotos` false reads the manifest only and no photo file: the Lock Screen families get the years.
+    /// - A manifest of today: today's photos, or `.noMemories`. A manifest of another day (earlier, later, or of another
+    ///   time zone): that day's photos as `.otherDayPhotos`, with no day limit, until the app writes the folder again.
+    ///   Without a photo that opens, both show `.openApp`.
+    /// - `includePhotos` false reads the manifest only and no photo file: the Lock Screen families get the years, or
+    ///   the capture dates.
+    /// - `calendar` gives each photo its capture day, in the stored day's time zone.
     public func read(
-        now: Date, timeZone: TimeZone = .current, includePhotos: Bool = true
+        now: Date, timeZone: TimeZone = .current, calendar: Calendar = .current, includePhotos: Bool = true
     ) -> (content: OnThisDayWidgetContent, validUntil: Date?, keychainFailed: Bool) {
         guard let url else { return (.off, nil, false) }
         let manifestURL = url.appendingPathComponent(Self.manifestName)
@@ -72,13 +77,14 @@ public struct OnThisDayWidgetFolder: Sendable {
         } catch {
             return (.preparing, nil, true)
         }
-        let stored = read(in: url, keys: keys, now: now, timeZone: timeZone, includePhotos: includePhotos)
+        let stored = read(
+            in: url, keys: keys, now: now, timeZone: timeZone, calendar: calendar, includePhotos: includePhotos)
         return (stored.content, stored.validUntil, false)
     }
 
     /// The content of the folder at `url` under `keys`.
     private func read(
-        in url: URL, keys: Keys, now: Date, timeZone: TimeZone, includePhotos: Bool
+        in url: URL, keys: Keys, now: Date, timeZone: TimeZone, calendar: Calendar, includePhotos: Bool
     ) -> (content: OnThisDayWidgetContent, validUntil: Date?) {
         let manifestURL = url.appendingPathComponent(Self.manifestName)
         let blob: Data
@@ -93,16 +99,26 @@ public struct OnThisDayWidgetFolder: Sendable {
             let manifest = try? JSONDecoder().decode(OnThisDayWidgetManifest.self, from: plain)
         else { return (.preparing, nil) }
         if manifest.isPreparing { return (.preparing, nil) }
-        guard manifest.isValid(at: now, timeZone: timeZone) else { return (.openApp, nil) }
-        guard manifest.hasMemories else { return (.noMemories, manifest.validUntil) }
+        guard manifest.version == OnThisDayWidgetManifest.currentVersion else { return (.openApp, nil) }
+        let isToday = manifest.isValid(at: now, timeZone: timeZone)
+        if isToday, !manifest.hasMemories { return (.noMemories, manifest.validUntil) }
+        var dayCalendar = calendar
+        dayCalendar.timeZone = TimeZone(identifier: manifest.timeZoneIdentifier) ?? timeZone
         let photos = manifest.photos.compactMap { entry -> OnThisDayWidgetPhoto? in
-            guard includePhotos else { return OnThisDayWidgetPhoto(yearsAgo: entry.yearsAgo, jpeg: nil) }
+            let captureDay = OnThisDayWidgetCaptureDay(
+                storedDay: manifest.validFrom, yearsAgo: entry.yearsAgo, calendar: dayCalendar)
+            guard includePhotos else {
+                return OnThisDayWidgetPhoto(yearsAgo: entry.yearsAgo, jpeg: nil, captureDay: captureDay)
+            }
             guard let blob = try? readFile(url.appendingPathComponent(entry.fileName)),
                 let jpeg = Self.open(blob, name: entry.fileName, keys: keys)
             else { return nil }
-            return OnThisDayWidgetPhoto(yearsAgo: entry.yearsAgo, jpeg: jpeg, linkToken: entry.linkToken)
+            return OnThisDayWidgetPhoto(
+                yearsAgo: entry.yearsAgo, jpeg: jpeg, linkToken: entry.linkToken, captureDay: captureDay)
         }
-        return (photos.isEmpty ? .openApp : .photos(photos), manifest.validUntil)
+        if photos.isEmpty { return (.openApp, isToday ? manifest.validUntil : nil) }
+        // The photos of another day stay, with their capture date, until the app writes the folder again.
+        return isToday ? (.photos(photos), manifest.validUntil) : (.otherDayPhotos(photos), nil)
     }
 
     /// The two keys derived from the stored widget key with HKDF-SHA256: one seals the files, the other makes the link
