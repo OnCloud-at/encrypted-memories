@@ -633,6 +633,31 @@ final class ProjectHygieneTests: XCTestCase {
         return scan
     }
 
+    /// The waiting lines of a watched folder quote a button and a line of the same row by name (#1643). Each quote
+    /// equals the shipped text in English and German, so the person finds what the line names.
+    func testTheFolderWaitingLinesQuoteTheShippedNames() throws {
+        let data = try Data(contentsOf: repoRoot.appendingPathComponent("App/Localizable.xcstrings"))
+        let catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let strings = try XCTUnwrap(catalog["strings"] as? [String: Any])
+        func value(_ key: String, _ language: String) throws -> String {
+            let entry = try XCTUnwrap(strings[key] as? [String: Any], key)
+            let localizations = try XCTUnwrap(entry["localizations"] as? [String: Any], key)
+            let localization = try XCTUnwrap(localizations[language] as? [String: Any], "\(key) \(language)")
+            let unit = try XCTUnwrap(localization["stringUnit"] as? [String: Any], "\(key) \(language)")
+            return try XCTUnwrap(unit["value"] as? String, "\(key) \(language)")
+        }
+        for (language, open, close) in [("en", "“", "”"), ("de", "„", "“")] {
+            let button = try value("settings.backup_folder_use_drive", language)
+            let notConnected = try value("settings.backup_folder_not_connected", language)
+            XCTAssertTrue(
+                try value("settings.backup_folder_waits_for_other_folder_drive", language)
+                    .contains(open + button + close), language)
+            XCTAssertTrue(
+                try value("settings.backup_folder_waits_for_other_folder", language)
+                    .contains(open + notConnected + close), language)
+        }
+    }
+
     private func packageCatalogKeys() throws -> Set<String> {
         let data = try Data(
             contentsOf: repoRoot.appendingPathComponent(

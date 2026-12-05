@@ -1094,6 +1094,64 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         XCTAssertEqual(claimed.map(\.source), [file])
     }
 
+    /// The question before a folder uses a new drive counts the folder's files that are not backed up yet (#1643): every
+    /// state but a backup, a respected remote deletion and a dismissed failure, below the folder's paths only.
+    func testTheNotBackedUpCountOfAFolderCountsOnlyItsWaitingFiles() throws {
+        let store = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("count.sqlite")))
+        defer { store.close() }
+        let states: [(String, UploadBackupSyncQueueState)] = [
+            ("/Volumes/CARD/DCIM/a.jpg", .discovered), ("/Volumes/CARD/DCIM/b.jpg", .failed),
+            ("/Volumes/CARD/DCIM/c.jpg", .needsRemoteReconciliation), ("/Volumes/CARD/DCIM/d.jpg", .completed),
+            ("/Volumes/CARD/DCIM/e.jpg", .alreadyBackedUp), ("/Volumes/CARD/DCIM/f.jpg", .dismissedFailure),
+            ("/Volumes/CARD/DCIM/g.jpg", .skippedRemoteDeletion), ("/Volumes/CARD/DCIM2/h.jpg", .discovered),
+            ("/Volumes/OLD/DCIM/i.jpg", .paused),
+        ]
+        XCTAssertTrue(
+            store.upsertBatch(
+                states.map { path, state in
+                    UploadBackupSyncQueueEntry(
+                        source: .file(URL(fileURLWithPath: path)), revision: revision(1), originalFilename: path,
+                        state: state, updatedAt: Date(timeIntervalSince1970: 100))
+                }
+                    + [
+                        UploadBackupSyncQueueEntry(
+                            source: source("/Volumes/CARD/DCIM/photo-library"), revision: revision(1),
+                            originalFilename: "x", updatedAt: Date(timeIntervalSince1970: 100))
+                    ]))
+
+        XCTAssertEqual(store.notBackedUpFileCount(underRoots: ["/Volumes/CARD/DCIM"]), 3)
+        XCTAssertEqual(store.notBackedUpFileCount(underRoots: ["/Volumes/CARD/DCIM/", "/Volumes/OLD/DCIM"]), 4)
+        XCTAssertEqual(store.notBackedUpFileCount(underRoots: []), 0)
+    }
+
+    /// The question counts the rows of every path of the folder (#1643), as the Mac app asks: the registry's paths of
+    /// the folder (`paths(of:)`), current and earlier, go to the queue count. A drive that came back as "CARD 1" keeps
+    /// its rows at "CARD" counted, and another folder's rows are not counted.
+    func testTheQuestionCountsTheRowsOfEveryPathOfTheFolder() throws {
+        let store = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("paths-count.sqlite")))
+        defer { store.close() }
+        let earlier = "/Volumes/CARD/DCIM"
+        let current = "/Volumes/CARD 1/DCIM"
+        let other = "/Users/Shared/Scans"
+        var registry = WatchedFolderRegistry(savedBookmarks: [Data("card".utf8), Data("scans".utf8)]) {
+            .resolved(path: $0 == Data("card".utf8) ? earlier : other, isStale: false)
+        }
+        let card = try XCTUnwrap(registry.folders.first { $0.bookmark == Data("card".utf8) }?.id)
+        XCTAssertTrue(registry.apply(.resolved(path: current, isStale: false), to: card))
+        XCTAssertTrue(
+            store.upsertBatch(
+                [earlier + "/a.jpg", earlier + "/b.jpg", current + "/c.jpg", other + "/d.jpg"].map { path in
+                    UploadBackupSyncQueueEntry(
+                        source: .file(URL(fileURLWithPath: path)), revision: revision(1), originalFilename: path,
+                        updatedAt: Date(timeIntervalSince1970: 100))
+                }))
+
+        XCTAssertEqual(Set(registry.paths(of: card)), [current, earlier])
+        XCTAssertEqual(store.notBackedUpFileCount(underRoots: registry.paths(of: card)), 3)
+    }
+
     /// A claimed row returns exactly as it was stored, receipt included, while it is still claimed; a row that moved on
     /// stays as it is (#1583).
     func testARestoredClaimKeepsTheStoredRowAndLeavesARowThatMovedOn() throws {

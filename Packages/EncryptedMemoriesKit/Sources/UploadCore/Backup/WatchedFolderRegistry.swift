@@ -23,10 +23,21 @@ public struct WatchedFolder: Identifiable, Equatable, Sendable {
     /// then: in a list that an older version saved, for a folder that the person just added, and on a volume without a
     /// persistent UUID. The app saves it beside the bookmark (`WatchedFolderRegistry.volumesToSave`).
     public var volume: String?
+    /// The volume that the app found at the folder's path at its last access start while it is not `volume`, for example
+    /// after a move to a new Mac, a restore or a format (#1643). The person may use it for the folder. Not saved.
+    public var connectedVolume: String?
+    /// True while another registered folder holds the folder's location, so the folder waits
+    /// (`WatchedFolderScope.admitsScan`, #1641); `waitReason` says why. Not saved.
+    public var waitsForOtherFolder: Bool
+    /// Why the folder waits while `waitsForOtherFolder` holds (#1643): what the other folders that hold its location
+    /// do now, so the line says what is true and what helps. Not saved.
+    public var waitReason: WatchedFolderWaitReason
 
     public init(
         id: UUID = UUID(), bookmark: Data, path: String?, needsRenewal: Bool, formerPaths: [String] = [],
-        isDisconnected: Bool = false, recordedPath: String? = nil, volume: String? = nil
+        isDisconnected: Bool = false, recordedPath: String? = nil, volume: String? = nil,
+        connectedVolume: String? = nil, waitsForOtherFolder: Bool = false,
+        waitReason: WatchedFolderWaitReason = .otherFolderAway
     ) {
         self.id = id
         self.bookmark = bookmark
@@ -36,6 +47,9 @@ public struct WatchedFolder: Identifiable, Equatable, Sendable {
         self.isDisconnected = isDisconnected
         self.recordedPath = recordedPath
         self.volume = volume
+        self.connectedVolume = connectedVolume
+        self.waitsForOtherFolder = waitsForOtherFolder
+        self.waitReason = waitReason
     }
 
     /// True when the app may read the folder on the volume `current` that holds its path now, nil when that volume
@@ -53,9 +67,18 @@ public struct WatchedFolder: Identifiable, Equatable, Sendable {
     public var shownPath: String { path ?? formerPaths.last ?? recordedPath ?? "?" }
 
     /// The line that the folder list shows under the folder, nil while the app reads the folder.
+    /// The first that holds: a bookmark that needs renewal, another drive to use, a wait for another folder. Another
+    /// drive wins over a wait: using it never releases a location that another folder holds (#1641), and the folder
+    /// then waits.
     public var notice: WatchedFolderNotice? {
-        guard needsRenewal else { return nil }
-        return isDisconnected ? .driveNotConnected : .mustBeAddedAgain
+        if needsRenewal { return isDisconnected ? .driveNotConnected : .mustBeAddedAgain }
+        if connectedVolume != nil { return .otherDriveConnected }
+        guard waitsForOtherFolder else { return nil }
+        switch waitReason {
+        case .otherFolderAway: return .waitsForOtherFolder
+        case .otherFolderOffersDrive: return .waitsForOtherFolderToUseDrive
+        case .otherFolderAlsoHoldsLocation: return .waitsForOtherFolderHoldingLocation
+        }
     }
 }
 
@@ -66,6 +89,43 @@ public enum WatchedFolderNotice: Sendable, Equatable {
     case driveNotConnected
     /// The bookmark resolved, but the app may not read the folder with it: the person adds the folder again.
     case mustBeAddedAgain
+    /// Another drive than the folder's own one is connected at the folder's path (#1643). The person may use it for the
+    /// folder (`WatchedFolderRegistry.useConnectedDrive(for:)`).
+    case otherDriveConnected
+    /// Another registered folder whose drive is not there holds the folder's path, so the folder waits (#1641).
+    case waitsForOtherFolder
+    /// The folder waits for another folder that offers the drive connected at the shared location, for example a
+    /// watched folder inside this one on the same disk with a new UUID (#1643). That folder's "Use This Drive…" can end
+    /// the wait, if that drive holds its photos.
+    case waitsForOtherFolderToUseDrive
+    /// The folder waits for another folder that also holds its location, for example a folder that moved to another
+    /// path and keeps the location as an earlier one (#1641, #1643): removing the other folder frees it.
+    case waitsForOtherFolderHoldingLocation
+}
+
+extension WatchedFolderNotice {
+    /// True for each line of a folder that waits for another folder (#1641, #1643).
+    public var isWait: Bool {
+        switch self {
+        case .waitsForOtherFolder, .waitsForOtherFolderToUseDrive, .waitsForOtherFolderHoldingLocation: true
+        case .driveNotConnected, .mustBeAddedAgain, .otherDriveConnected: false
+        }
+    }
+}
+
+/// What the other folders that hold a waiting folder's location do now (#1643). With several of them, each statement
+/// holds for every one, and removing one frees the location only when it was the last one there.
+public enum WatchedFolderWaitReason: Sendable, Equatable {
+    /// Each of them shows "Drive not connected", and the location is the path that its row shows. Removing them frees
+    /// the location; connecting a drive does not always, because the drive can mount under another name.
+    case otherFolderAway
+    /// Each of them shows the offer, the location is its current path, the drive there is the drive that it offers,
+    /// and no other folder at that path owns that drive. Its "Use This Drive…" can end the wait, but only the person knows
+    /// whether that drive holds its photos. With several of them, each one needs it.
+    case otherFolderOffersDrive
+    /// Any other case, for example a folder that moved to another path and holds the location as an earlier one, or
+    /// two folders that wait for each other: removing the other folders frees the location.
+    case otherFolderAlsoHoldsLocation
 }
 
 /// What the app learned when it resolved one bookmark.
@@ -198,14 +258,134 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
         }
     }
 
+    /// The person confirmed that the drive at the folder's path now holds the folder (#1643): that drive becomes the
+    /// folder's volume, and the folder's files, also the ones that wait for its earlier drive, are read there from now
+    /// on. The app saves only the volumes (`onlyVolumesNeedSaving(since:)`). Returns false when no other drive was found
+    /// at the folder's last access start.
+    ///
+    /// `expected` is the drive that the person was asked about, and `current` the drive at the folder's path now, read
+    /// again when the person confirms, nil when it cannot be read. The folder uses the drive only while both are the
+    /// drive that the folder offers. Otherwise nothing is used, and the offer follows `current` (`admit(volume:of:)`):
+    /// the person was asked about another drive than the one that is connected now.
+    public mutating func useConnectedDrive(for id: WatchedFolder.ID, expected: String, current: String?) -> Bool {
+        guard let index = folders.firstIndex(where: { $0.id == id }) else { return false }
+        guard folders[index].connectedVolume == expected, current == expected,
+            !isOwnedByAnotherFolder(expected, at: index)
+        else {
+            // Only a folder with a recorded volume has an offer to follow; this never records a volume. The row shows
+            // what is there now, as a scan would: the offer, nothing for the folder's own drive, or "Drive not
+            // connected".
+            if folders[index].volume != nil { _ = noteVolumeForScan(current, of: id) }
+            return false
+        }
+        folders[index].volume = expected
+        folders[index].connectedVolume = nil
+        return true
+    }
+
+    /// True when another registered folder recorded `volume` at the same location as the folder at `index`: the same
+    /// current path, compared exactly (#1643). That drive is the other folder's own drive. Two folders at different
+    /// paths may share a drive, for example two folders on one disk that got a new UUID together; a folder inside
+    /// another one is not at the same location.
+    private func isOwnedByAnotherFolder(_ volume: String, at index: Int) -> Bool {
+        let folder = folders[index]
+        return folders.contains { $0.id != folder.id && $0.volume == volume && $0.displayPath == folder.displayPath }
+    }
+
+    /// The paths that may hold rows of the folder `id`: its current path and its earlier paths (#1643).
+    public func paths(of id: WatchedFolder.ID) -> [String] {
+        guard let folder = folders.first(where: { $0.id == id }) else { return [] }
+        return ([folder.displayPath] + folder.formerPaths).filter { $0.hasPrefix("/") }
+    }
+
+    /// True while a folder offers another drive or waits for another folder (#1643): the backup then needs the
+    /// person's attention and never reads as complete.
+    public var needsAttention: Bool {
+        folders.contains { $0.notice == .otherDriveConnected || $0.notice?.isWait == true }
+    }
+
+    /// The scan of a pass found the volume `current` at the path of the folder `id` (#1643), nil when it cannot be read.
+    /// Returns true when the scan may read the folder. On the folder's own drive, an earlier offer goes away. Another
+    /// drive that no other folder recorded is offered (`admit(volume:of:)`). A volume that cannot be read, and another
+    /// folder's own drive, mean that the folder's drive is not connected.
+    public mutating func noteVolumeForScan(_ current: String?, of id: WatchedFolder.ID) -> Bool {
+        guard let index = folders.firstIndex(where: { $0.id == id }) else { return false }
+        if admit(volume: current, of: id) { return true }
+        if folders[index].connectedVolume == nil {
+            Self.update(&folders[index], with: .unresolved, lastKnownPath: { _ in nil })
+        }
+        return false
+    }
+
+    /// Marks each folder of `held` (the folders whose access the app holds, at their URLs) that waits because another
+    /// registered folder holds its path (`WatchedFolderScope.admitsScan`, #1641), and clears the mark of every other
+    /// folder. Returns true when a mark changed.
+    @discardableResult
+    public mutating func noteWaitingFolders(
+        held: [WatchedFolder.ID: URL], rootExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+        volumeAt: (String) -> String? = { _ in nil }
+    ) -> Bool {
+        let scope = scope(readable: held)
+        // Only a folder whose own drive is at its path waits for another folder. Another drive at its path is the
+        // offer's case (`admit(volume:of:)`), never a wait.
+        var waiting: [WatchedFolder.ID: WatchedFolderWaitReason] = [:]
+        for (id, url) in held where folders.first(where: { $0.id == id })?.admits(volume: volumeAt(url.path)) == true {
+            let roots = Set(scope.blockingRoots(ofFolderAt: url.path, rootExists: rootExists, volumeAt: volumeAt))
+            guard !roots.isEmpty else { continue }
+            // The other folders that hold a blocked root, and what the line can say about them: each one is away at
+            // the location that its row shows, or each one offers, at its current path, the drive that is there, or
+            // else they hold the location in some other way.
+            let blockers = folders.filter { other in
+                other.id != id && paths(of: other.id).contains { roots.contains(WatchedFolderScope.root($0)) }
+            }
+            // No other folder holds the location: no line can name one. The scan still skips the folder, and the
+            // backup needs attention after the pass.
+            guard !blockers.isEmpty else { continue }
+            if blockers.allSatisfy({ blocker in
+                let current = WatchedFolderScope.root(blocker.displayPath)
+                guard blocker.notice == .otherDriveConnected, roots.contains(current),
+                    let offered = blocker.connectedVolume, volumeAt(current) == offered,
+                    let index = folders.firstIndex(where: { $0.id == blocker.id })
+                else { return false }
+                // The confirmation refuses a drive that another folder at the same path owns (`useConnectedDrive`).
+                return !isOwnedByAnotherFolder(offered, at: index)
+            }) {
+                waiting[id] = .otherFolderOffersDrive
+            } else if blockers.allSatisfy({
+                $0.notice == .driveNotConnected && roots.contains(WatchedFolderScope.root($0.shownPath))
+            }) {
+                waiting[id] = .otherFolderAway
+            } else {
+                waiting[id] = .otherFolderAlsoHoldsLocation
+            }
+        }
+        var changed = false
+        for index in folders.indices {
+            let waits = waiting[folders[index].id] != nil
+            let reason = waiting[folders[index].id] ?? .otherFolderAway
+            if folders[index].waitsForOtherFolder != waits || folders[index].waitReason != reason {
+                folders[index].waitsForOtherFolder = waits
+                folders[index].waitReason = reason
+                changed = true
+            }
+        }
+        return changed
+    }
+
     /// The app started the access to the folder `id`, whose path is now on the volume `current`, nil when that volume
     /// cannot be read. A folder without a recorded volume records it, and is read; a folder with one is read only on it
-    /// (`WatchedFolder.admits(volume:)`). The recorded volume never changes: a folder that the person adds again gets a
-    /// new one (#1628). Returns false when the app must not read the folder.
+    /// (`WatchedFolder.admits(volume:)`). This never changes a recorded volume. Only the person changes it: by adding
+    /// the folder again (#1628), or with `useConnectedDrive(for:expected:current:)` (#1643). Returns false when the app
+    /// must not read the folder.
     public mutating func admit(volume current: String?, of id: WatchedFolder.ID) -> Bool {
         guard let index = folders.firstIndex(where: { $0.id == id }) else { return false }
         if folders[index].volume == nil { folders[index].volume = current }
-        return folders[index].admits(volume: current)
+        let admitted = folders[index].admits(volume: current)
+        // Another drive at the folder's path is offered to the person (#1643). A volume that cannot be read is not, and
+        // neither is a drive that another registered folder recorded at the same location: it is that folder's drive.
+        let ownedByAnotherFolder = current.map { isOwnedByAnotherFolder($0, at: index) } ?? false
+        folders[index].connectedVolume = admitted || ownedByAnotherFolder ? nil : current
+        return admitted
     }
 
     /// True when the paths of a known folder list differ from `savedPaths`, the value that the app loaded: the launch
@@ -310,11 +490,14 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
             let recorded = [recordedPath].compactMap { $0 }
             let earlier = recorded + folder.formerPaths + [folder.path].compactMap { $0 }
             folder.formerPaths = formerPaths(earlier, besides: path, keeping: recorded)
+            // A drive found at another path is no offer for this one (#1643).
+            if folder.path != path { folder.connectedVolume = nil }
             folder.path = path
             folder.needsRenewal = isStale
         case .unresolved:
             folder.needsRenewal = true
             folder.isDisconnected = true
+            folder.connectedVolume = nil
         }
     }
 
@@ -334,7 +517,8 @@ public struct WatchedFolderRegistry: Sendable, Equatable {
             }
             var kept = merged[index].needsRenewal && !folder.needsRenewal ? folder : merged[index]
             let other = kept.id == folder.id ? merged[index] : folder
-            // A recorded volume is never dropped; the kept folder's own volume comes first (#1628).
+            // The kept folder keeps its own volume, or takes the other's when it has none. When both have one, the other
+            // folder's volume is dropped (#1628); its rows then wait for the kept folder's drive.
             kept.volume = kept.volume ?? other.volume
             kept.formerPaths = Self.formerPaths(
                 kept.formerPaths + other.formerPaths, besides: path,

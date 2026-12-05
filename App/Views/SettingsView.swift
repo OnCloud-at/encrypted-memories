@@ -140,6 +140,8 @@ private struct BackupSettingsTab: View {
     let uploadCoordinator: UploadCoordinator?
     let appModel: AppModel
     @State private var showsExcludedPhotos = false
+    /// The question about the drive at a folder's location (#1643).
+    @State private var connectedDriveQuestion: ConnectedDriveQuestion?
 
     /// Apple Photos items through PhotoKit, watched-folder files through QuickLook.
     private var excludedThumbnail: @Sendable (PhotoUID) async -> CGImage? {
@@ -190,6 +192,12 @@ private struct BackupSettingsTab: View {
                                     switch notice {
                                     case .driveNotConnected: Text("settings.backup_folder_not_connected")
                                     case .mustBeAddedAgain: Text("settings.backup_folder_stale")
+                                    case .otherDriveConnected: Text("settings.backup_folder_other_drive")
+                                    case .waitsForOtherFolder: Text("settings.backup_folder_waits_for_other_folder")
+                                    case .waitsForOtherFolderToUseDrive:
+                                        Text("settings.backup_folder_waits_for_other_folder_drive")
+                                    case .waitsForOtherFolderHoldingLocation:
+                                        Text("settings.backup_folder_waits_for_other_folder_before")
                                     }
                                 }
                                 .font(.system(size: 11))
@@ -197,6 +205,13 @@ private struct BackupSettingsTab: View {
                             }
                         }
                         Spacer()
+                        if folder.notice == .otherDriveConnected {
+                            Button("settings.backup_folder_use_drive") {
+                                connectedDriveQuestion = backup.connectedDriveQuestion(for: folder.id)
+                            }
+                            .controlSize(.small)
+                            .disabled(backup.isSyncing)
+                        }
                         Button(role: .destructive) {
                             backup.removeFolder(folder.id)
                         } label: {
@@ -262,6 +277,21 @@ private struct BackupSettingsTab: View {
         .formStyle(.grouped)
         .sheet(isPresented: $showsExcludedPhotos) {
             MacExcludedPhotosSheet(appModel: appModel, thumbnail: excludedThumbnail)
+        }
+        .alert(
+            connectedDriveQuestion.map { Text("settings.backup_folder_use_drive_title \($0.folderPath)") } ?? Text(""),
+            isPresented: Binding(
+                get: { connectedDriveQuestion != nil }, set: { if !$0 { connectedDriveQuestion = nil } }),
+            presenting: connectedDriveQuestion
+        ) { question in
+            Button(L10n.string("action.cancel"), role: .cancel) {}
+            Button("settings.backup_folder_use_drive_confirm") { backup.useConnectedDrive(question) }
+        } message: { question in
+            switch question.notBackedUpCount {
+            case nil: Text("settings.backup_folder_use_drive_message")
+            case 0?: Text("settings.backup_folder_use_drive_message_none")
+            case let count?: Text("settings.backup_folder_use_drive_message \(count)")
+            }
         }
     }
 

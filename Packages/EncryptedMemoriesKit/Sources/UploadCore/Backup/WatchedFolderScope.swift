@@ -86,10 +86,18 @@ public struct WatchedFolderScope: Sendable, Equatable {
         ofFolderAt path: String, rootExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
         volumeAt: (String) -> String? = { _ in nil }
     ) -> Bool {
+        blockingRoots(ofFolderAt: path, rootExists: rootExists, volumeAt: volumeAt).isEmpty
+    }
+
+    /// The blocked roots that hold the folder at `path`, or lie inside it (`blockedRoots`, #1641). Empty when the app may
+    /// scan the folder.
+    public func blockingRoots(
+        ofFolderAt path: String, rootExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+        volumeAt: (String) -> String? = { _ in nil }
+    ) -> [String] {
         let folder = Self.root(path)
         return blockedRoots(
-            where: { $0.hasPrefix(folder) || folder.hasPrefix($0) }, rootExists: rootExists, volumeAt: volumeAt
-        ).isEmpty
+            where: { $0.hasPrefix(folder) || folder.hasPrefix($0) }, rootExists: rootExists, volumeAt: volumeAt)
     }
 
     /// The roots of registered folders that another volume holds now (#1641): the root exists, and the volume there is
@@ -155,7 +163,7 @@ public struct WatchedFolderScope: Sendable, Equatable {
         return recorded.allSatisfy { WatchedFolderVolume.admits(recorded: $0, current: current) }
     }
 
-    private static func root(_ path: String) -> String {
+    static func root(_ path: String) -> String {
         let standardized = URL(fileURLWithPath: path).standardizedFileURL.path
         return standardized.hasSuffix("/") ? standardized : standardized + "/"
     }

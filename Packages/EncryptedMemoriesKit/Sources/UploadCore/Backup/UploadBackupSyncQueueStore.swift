@@ -1692,6 +1692,44 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
+    /// The folder files below any of `roots` that are not backed up yet (#1643): every state but a backup, a respected
+    /// remote deletion and a dismissed failure. Each root is a folder path; the count uses it with a trailing slash. Nil
+    /// after a failed read.
+    public func notBackedUpFileCount(underRoots roots: [String]) -> Int? {
+        let prefixes = roots.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        guard !prefixes.isEmpty else { return 0 }
+        let anyPrefix = Array(repeating: "substr(source_id, 1, length(?))=?", count: prefixes.count)
+            .joined(separator: " OR ")
+        return connection.withLock {
+            var stmt: OpaquePointer?
+            guard
+                requireOperational(
+                    sqlite3_prepare_v2(
+                        db,
+                        """
+                        SELECT COUNT(*) FROM backup_sync_queue
+                        WHERE source_kind=? AND state NOT IN ('alreadyBackedUp','completed','skippedRemoteDeletion',
+                          'dismissedFailure') AND (\(anyPrefix));
+                        """,
+                        -1, &stmt, nil) == SQLITE_OK)
+            else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            do {
+                try connection.bindText(stmt, 1, UploadSourceIdentity.Kind.fileURL.rawValue)
+                var parameter: Int32 = 2
+                for prefix in prefixes {
+                    try connection.bindText(stmt, parameter, prefix)
+                    try connection.bindText(stmt, parameter + 1, prefix)
+                    parameter += 2
+                }
+            } catch {
+                return nil
+            }
+            guard requireOperational(sqlite3_step(stmt) == SQLITE_ROW) else { return nil }
+            return Int(sqlite3_column_int64(stmt, 0))
+        }
+    }
+
     public func count() -> Int? {
         connection.withLock {
             var stmt: OpaquePointer?
