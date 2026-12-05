@@ -1127,9 +1127,16 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_equal 2, boot.fetch("timeout-minutes"), name
       refute boot.key?("id"), "No step may depend on the start of the simulator in #{name}"
       assert_nil boot["if"], name
-      # The boot finishes before the test bundles build, in both jobs.
       build = steps.index { |step| step.dig("env", "IOS_TEST_ACTION") == "build-for-testing" }
-      assert_operator steps.index(boot), :<, build, name
+      if name == "ios-verification"
+        # The hosted tests job starts the simulator after the build and before the tests (#1694): a simulator that
+        # idles through the compile takes memory from the compiler on a runner with 7 GiB and no swap.
+        assert_operator build, :<, steps.index(boot), name
+        assert_operator steps.index(boot), :<, steps.index(test_step), name
+      else
+        # The boot of the UI job finishes before the test bundles build.
+        assert_operator steps.index(boot), :<, build, name
+      end
       job.fetch("outputs", {}).each_value { |value| refute_includes value, boot.fetch("name"), name }
       steps.each { |step| refute_includes step["if"].to_s, "Start the simulator", name }
     end
@@ -1155,6 +1162,22 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal true, ios_start.fetch("continue-on-error")
     assert_equal 2, ios_start.fetch("timeout-minutes")
     assert_operator ios_steps.index(ios_start), :<, ios_prepare, "The iOS job records the runner state before prepare"
+  end
+
+  # The runner of the iOS job lost contact with GitHub in four queue runs (#1694). The sampler prints its state into the
+  # log of the steps that were running at that time. It must wrap exactly these two commands and change nothing else.
+  def test_the_ios_job_samples_the_runner_during_the_build_and_the_hosted_tests
+    steps = @workflow.fetch("jobs").fetch("ios-verification").fetch("steps")
+    sampler = "bash .github/scripts/run_with_runner_samples.sh"
+    build = steps.find { |step| step["id"] == "test-build" }
+    tests = steps.find { |step| step["id"] == "tests" }
+    assert_equal "#{sampler} bash ./scripts/verify-ios-app-tests.sh", build.fetch("run")
+    assert_equal "#{sampler} bash ./scripts/verify-ios-app-tests.sh", tests.fetch("run")
+    assert_equal ["test-build", "tests"], steps.select { |step| step["run"].to_s.include?("run_with_runner_samples.sh") }.map { |step| step["id"] }
+    # A step with the sampler keeps its own result: no continue-on-error, and the sampler is a plain prefix of the command.
+    [build, tests].each { |step| refute step.key?("continue-on-error"), step.fetch("name") }
+    path = File.expand_path("run_with_runner_samples.sh", __dir__)
+    assert File.executable?(path), "The sampler script must be executable"
   end
 
   def test_the_test_steps_keep_a_result_bundle_so_that_a_run_without_tests_fails

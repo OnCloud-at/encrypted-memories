@@ -356,13 +356,6 @@ jobs:
           # A queue run saves to its own temporary branch (gh-readonly-queue/...), which no other run can read.
           save-cache: ${{ github.event_name != 'merge_group' }}
           measure-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_cache }}
-      - name: Start the simulator
-        continue-on-error: true
-        timeout-minutes: 2
-        env:
-          IOS_TEST_ACTION: boot-simulator
-          IOS_TEST_BOOT_RECORD: ${{ runner.temp }}/simulator-udid
-        run: bash ./scripts/verify-ios-app-tests.sh
       - name: Verify iOS shared architecture
         id: architecture
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -373,6 +366,9 @@ jobs:
         env:
           SKIP_XCODEGEN: "1"
         run: DERIVED_DATA_PATH="$HOME/Developer/xcode/EncryptedMemories/core-gate-dd.noindex/iOS" bash ./scripts/verify-ios-app-shell.sh
+      # The runner of this job has 7 GiB of memory and no swap. In four queue runs of 2026-12-05 it lost contact with
+      # GitHub at the end of this build or at the start of the tests (#1694). The sampler prints the memory and the
+      # load every 30 seconds into the log of both steps, so that the next loss shows the state before it.
       - name: Build the app and both simulator test bundles once
         id: test-build
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -380,6 +376,15 @@ jobs:
           IOS_TEST_ACTION: build-for-testing
           IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
           IOS_TEST_PREPARED: "1"
+        run: bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
+      # The build needs no booted device, so the simulator starts after it: a booted simulator that idles through the
+      # whole compile takes memory from the compiler. The test run below waits until the boot is complete.
+      - name: Start the simulator
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          IOS_TEST_ACTION: boot-simulator
+          IOS_TEST_BOOT_RECORD: ${{ runner.temp }}/simulator-udid
         run: bash ./scripts/verify-ios-app-tests.sh
       - name: Run all hosted tests without building
         id: tests
@@ -390,7 +395,7 @@ jobs:
           IOS_TEST_PREPARED: "1"
           IOS_TEST_RESULT_BUNDLE_PATH: ${{ runner.temp }}/ios-hosted.xcresult
           IOS_TEST_BOOT_RECORD: ${{ runner.temp }}/simulator-udid
-        run: bash ./scripts/verify-ios-app-tests.sh
+        run: bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
       - name: Report simulator test counts
         if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
         env:
