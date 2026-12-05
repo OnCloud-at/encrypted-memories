@@ -222,16 +222,44 @@
       "comment": "Items that wait for an automatic retry.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Will be re-checked later: %lld" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Werden später erneut geprüft: %lld" } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Will be re-checked later: %lld" } },
+              "other": { "stringUnit": { "state": "translated", "value": "Will be re-checked later: %lld" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Wird später erneut geprüft: %lld" } },
+              "other": { "stringUnit": { "state": "translated", "value": "Werden später erneut geprüft: %lld" } }
+            }
+          }
+        }
       }
     },
     "settings.backup_row_failed %lld": {
       "comment": "Items that need attention after a backup failure.",
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Need attention: %lld" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Benötigen Aufmerksamkeit: %lld" } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Needs attention: %lld" } },
+              "other": { "stringUnit": { "state": "translated", "value": "Need attention: %lld" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Benötigt Aufmerksamkeit: %lld" } },
+              "other": { "stringUnit": { "state": "translated", "value": "Benötigen Aufmerksamkeit: %lld" } }
+            }
+          }
+        }
       }
     },
     "action.delete": {

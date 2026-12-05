@@ -907,8 +907,36 @@
     },
     "library.save_to_library_partial %lld %lld": {
       "localizations": {
-        "de": { "stringUnit": { "state": "translated", "value": "%1$lld von %2$lld Fotos konnten nicht gesichert werden" } },
-        "en": { "stringUnit": { "state": "translated", "value": "%1$lld of %2$lld photos couldn’t be saved" } }
+        "en": {
+          "stringUnit": { "state": "translated", "value": "%1$lld of %2$#@photoCount@" },
+          "substitutions": {
+            "photoCount": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": { "stringUnit": { "state": "translated", "value": "%lld photo couldn’t be saved" } },
+                  "other": { "stringUnit": { "state": "translated", "value": "%lld photos couldn’t be saved" } }
+                }
+              }
+            }
+          }
+        },
+        "de": {
+          "stringUnit": { "state": "translated", "value": "%1$lld von %2$#@photoCount@" },
+          "substitutions": {
+            "photoCount": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": { "stringUnit": { "state": "translated", "value": "%lld Foto konnte nicht gesichert werden" } },
+                  "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos konnten nicht gesichert werden" } }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "library.save_to_library_failed": {
@@ -1378,15 +1406,71 @@
     "error.album_partial_add %lld %lld": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%1$lld of %2$lld items were added." } },
-        "de": { "stringUnit": { "state": "translated", "value": "%1$lld von %2$lld Objekten wurden hinzugefügt." } }
+        "en": {
+          "stringUnit": { "state": "translated", "value": "%1$lld of %2$#@itemCount@" },
+          "substitutions": {
+            "itemCount": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": { "stringUnit": { "state": "translated", "value": "%lld item was added." } },
+                  "other": { "stringUnit": { "state": "translated", "value": "%lld items were added." } }
+                }
+              }
+            }
+          }
+        },
+        "de": {
+          "stringUnit": { "state": "translated", "value": "%1$lld von %2$#@itemCount@" },
+          "substitutions": {
+            "itemCount": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": { "stringUnit": { "state": "translated", "value": "%lld Objekt wurde hinzugefügt." } },
+                  "other": { "stringUnit": { "state": "translated", "value": "%lld Objekten wurden hinzugefügt." } }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "error.batch_action_incomplete %lld %lld": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The change could not be confirmed for %1$lld of %2$lld items." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die Änderung konnte für %1$lld von %2$lld Objekten nicht bestätigt werden." } }
+        "en": {
+          "stringUnit": { "state": "translated", "value": "The change could not be confirmed for %1$lld of %2$#@itemCount@." },
+          "substitutions": {
+            "itemCount": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": { "stringUnit": { "state": "translated", "value": "%lld item" } },
+                  "other": { "stringUnit": { "state": "translated", "value": "%lld items" } }
+                }
+              }
+            }
+          }
+        },
+        "de": {
+          "stringUnit": { "state": "translated", "value": "Die Änderung konnte für %1$lld von %2$#@itemCount@ nicht bestätigt werden." },
+          "substitutions": {
+            "itemCount": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": { "stringUnit": { "state": "translated", "value": "%lld Objekt" } },
+                  "other": { "stringUnit": { "state": "translated", "value": "%lld Objekten" } }
+                }
+              }
+            }
+          }
+        }
       }
     },
     "error.album_backend": {
@@ -1407,8 +1491,22 @@
     "backup.detail_attention %lld": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld files not backed up yet" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%lld Dateien noch nicht gesichert" } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld file not backed up yet" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld files not backed up yet" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Datei noch nicht gesichert" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Dateien noch nicht gesichert" } }
+            }
+          }
+        }
       }
     },
     "backup.detail_preparing_index_indeterminate": {
@@ -1422,8 +1520,22 @@
       "extractionState": "manual",
       "comment": "Non-blocking warning when legacy remote photos lack encrypted exact-content hashes.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld existing photos could not be checked for exact duplicates. Backup continues and may create duplicates." } },
-        "de": { "stringUnit": { "state": "translated", "value": "%lld vorhandene Fotos konnten nicht auf exakte Duplikate geprüft werden. Das Backup läuft weiter und kann Duplikate erzeugen." } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld existing photo could not be checked for exact duplicates. Backup continues and may create duplicates." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld existing photos could not be checked for exact duplicates. Backup continues and may create duplicates." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld vorhandenes Foto konnte nicht auf exakte Duplikate geprüft werden. Das Backup läuft weiter und kann Duplikate erzeugen." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld vorhandene Fotos konnten nicht auf exakte Duplikate geprüft werden. Das Backup läuft weiter und kann Duplikate erzeugen." } }
+            }
+          }
+        }
       }
     },
     "backup.detail_waiting %lld": {
@@ -1892,15 +2004,19 @@
       "comment": "Informational completed-backup detail. Proton proved these exact files existed and were deleted there, so automatic backup deliberately did not recreate them.",
       "localizations": {
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld previously backed-up items were not recreated because they were deleted in Proton Drive"
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld previously backed-up item was not recreated because it was deleted in Proton Drive" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld previously backed-up items were not recreated because they were deleted in Proton Drive" } }
+            }
           }
         },
         "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld früher gesicherte Objekte wurden nicht erneut angelegt, da sie in Proton Drive gelöscht wurden"
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld früher gesichertes Objekt wurde nicht erneut angelegt, da es in Proton Drive gelöscht wurde" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld früher gesicherte Objekte wurden nicht erneut angelegt, da sie in Proton Drive gelöscht wurden" } }
+            }
           }
         }
       }
@@ -2250,16 +2366,44 @@
       "extractionState": "manual",
       "comment": "Ready search detail. Number of remaining photos and videos that will be indexed automatically.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The remaining %lld photos and videos will be indexed automatically later." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die übrigen %lld Fotos und Videos werden später automatisch indexiert." } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld photo or video will be indexed automatically later." } },
+              "other": { "stringUnit": { "state": "translated", "value": "The remaining %lld photos and videos will be indexed automatically later." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Foto oder Video wird später automatisch indexiert." } },
+              "other": { "stringUnit": { "state": "translated", "value": "Die übrigen %lld Fotos und Videos werden später automatisch indexiert." } }
+            }
+          }
+        }
       }
     },
     "mlsearch.ready_count %lld": {
       "extractionState": "manual",
       "comment": "Ready search detail. Number of photos that can be searched.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld photos and videos are searchable." } },
-        "de": { "stringUnit": { "state": "translated", "value": "%lld Fotos und Videos sind durchsuchbar." } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld photo or video is searchable." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld photos and videos are searchable." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Foto oder Video ist durchsuchbar." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos und Videos sind durchsuchbar." } }
+            }
+          }
+        }
       }
     },
     "mlsearch.status_switching": {
@@ -2573,8 +2717,22 @@
       "extractionState": "manual",
       "comment": "Album sync completed detail: how many of this album's photos are in the Proton album.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld photos in the album" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%lld Fotos im Album" } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld photo in the album" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld photos in the album" } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Foto im Album" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos im Album" } }
+            }
+          }
+        }
       }
     },
     "albumsync.detail_needs_attention %lld": {
@@ -5593,15 +5751,33 @@
       "extractionState": "manual",
       "localizations": {
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$lld of %2$lld photos scanned. Places appear as they are found."
+          "stringUnit": { "state": "translated", "value": "%1$lld of %2$#@photoCount@ scanned. Places appear as they are found." },
+          "substitutions": {
+            "photoCount": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": { "stringUnit": { "state": "translated", "value": "%lld photo" } },
+                  "other": { "stringUnit": { "state": "translated", "value": "%lld photos" } }
+                }
+              }
+            }
           }
         },
         "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%1$lld von %2$lld Fotos durchsucht. Orte erscheinen, sobald sie gefunden werden."
+          "stringUnit": { "state": "translated", "value": "%1$lld von %2$#@photoCount@ durchsucht. Orte erscheinen, sobald sie gefunden werden." },
+          "substitutions": {
+            "photoCount": {
+              "argNum": 2,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": { "stringUnit": { "state": "translated", "value": "%lld Foto" } },
+                  "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos" } }
+                }
+              }
+            }
           }
         }
       }
