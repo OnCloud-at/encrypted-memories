@@ -79,10 +79,13 @@ struct OnThisDayWidgetSceneContent: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
         case .sample(_, let label):
             GeometryReader { proxy in
-                HStack(alignment: .bottom, spacing: 8) {
+                HStack(alignment: .bottom, spacing: Self.markSpacing) {
                     Self.cardText(label, font: Self.labelFont, lineLimit: 2).layoutPriority(2)
                     Spacer(minLength: 0)
-                    OnThisDayWidgetMark(maxSide: Self.markSide(in: proxy.size)).layoutPriority(1)
+                    OnThisDayWidgetMark(
+                        maxSide: Self.markSide(in: proxy.size), shownFrom: OnThisDayWidgetMark.sampleMinimumSide
+                    )
+                    .layoutPriority(1)
                 }
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .bottom)
             }
@@ -94,6 +97,9 @@ struct OnThisDayWidgetSceneContent: View {
             Self.textOverMark(text, font: Self.messageFont)
         }
     }
+
+    /// The gap in points between a text and the calendar mark beside or under it.
+    static let markSpacing: CGFloat = 8
 
     /// The font of a photo's label and of the title.
     static let labelFont = Font.headline
@@ -112,7 +118,7 @@ struct OnThisDayWidgetSceneContent: View {
     /// room it needs first, and the mark shrinks into what is left, down to nothing.
     private static func textOverMark(_ text: String, font: Font) -> some View {
         GeometryReader { proxy in
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: markSpacing) {
                 cardText(text, font: font, lineLimit: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .layoutPriority(2)

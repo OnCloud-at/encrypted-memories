@@ -39,9 +39,9 @@ struct OnThisDayWidgetArtworkFill: View {
 }
 
 /// The calendar mark of the artwork: the On This Day symbol in translucent white, at most `maxSide` points, never
-/// redacted. It shrinks when its text needs the room. Beside a state's text it also gives way to the text when the
-/// room is smaller than `OnThisDayWidgetMark.minimumSide` (`shownFrom`): a smaller mark is a speck that no longer
-/// reads as a calendar.
+/// redacted. It shrinks when its text needs the room. It also gives way to the text when the room is smaller than
+/// `shownFrom` (`minimumSide` beside a state's text, `sampleMinimumSide` beside the sample's text): a smaller mark is
+/// a speck that no longer reads as a calendar.
 struct OnThisDayWidgetMark: View {
     let maxSide: CGFloat
     /// The smallest side in points at which the mark is drawn; 0 draws it at every size.
@@ -51,10 +51,16 @@ struct OnThisDayWidgetMark: View {
     static let share: CGFloat = 0.56
     static let opacity: Double = 0.22
 
-    /// The smallest side in points at which the mark beside a state's text is drawn. Measured on every state, widget
-    /// size and text size of the tests, the marks that the text leaves room for are either 15 points or less, or 20
-    /// points or more; at 18 points the mark still reads as a calendar, at 10 points it does not.
+    /// The smallest side in points at which the mark beside a state's text is drawn. There the mark sits alone in an
+    /// empty corner under a block of text, and a small one reads as something left over, not as an icon. Measured on
+    /// every state, widget size and text size of the tests, such a mark is 15 points or smaller (1 to 9 points, and 11
+    /// to 15 points) or 20 points or larger; 16 lies in that gap.
     static let minimumSide: CGFloat = 16
+
+    /// The smallest side in points at which the mark beside the sample's text in the widget gallery is drawn. There
+    /// the mark sits next to the label as an icon, and from 10 points it reads as one: at the default text size on the
+    /// smallest widgets it measures 11 to 13 points. Its marks of 1 to 9 points are specks.
+    static let sampleMinimumSide: CGFloat = 10
 
     var body: some View {
         OnThisDayWidgetMarkVisibility(minimumSide: shownFrom) {

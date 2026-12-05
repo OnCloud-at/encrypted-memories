@@ -21,8 +21,16 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         /// Whether the card draws this state over a photo: then a scrim lies under the label, and otherwise none does.
         /// Decided here from the state, not from the card's own rule for it.
         var hasScrim = false
-        /// Whether this is the sample of the widget gallery, which shows its mark beside its text at every size.
+        /// Whether this is the sample of the widget gallery, which shows its mark beside its text and hides it below a
+        /// smaller side.
         var isSample = false
+
+        /// The smallest side in points at which the card draws the mark of this state.
+        var markFrom: CGFloat {
+            isSample
+                ? OnThisDayWidgetHomeScreenTextTests.minimumSampleMarkSide
+                : OnThisDayWidgetHomeScreenTextTests.minimumMarkSide
+        }
     }
 
     struct Device {
@@ -70,9 +78,15 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         "small-141", "small-148", "small-170", "medium-292x141", "medium-321x148", "large-292x311", "large-321x324",
     ]
 
-    /// The smallest side in points at which the calendar mark is drawn: marks of 15 points or less are specks that no
-    /// longer read as a calendar, marks of 20 points or more do (measured on every state, widget size and text size).
+    /// The smallest side in points at which the calendar mark beside a state's text is drawn: there it sits alone in an
+    /// empty corner under a block of text, and a small one reads as something left over. Measured on every state,
+    /// widget size and text size, such a mark is 15 points or smaller (47 layouts of 1 to 9 points, 87 of 11 to 15
+    /// points) or 20 points or larger; 16 lies in that gap.
     static let minimumMarkSide: CGFloat = 16
+
+    /// The same for the sample of the widget gallery: its mark sits next to the label as an icon and reads as one from
+    /// 10 points. Its marks of 11 to 15 points (48 layouts) stay, its marks of 1 to 9 points (54 layouts) are specks.
+    static let minimumSampleMarkSide: CGFloat = 10
 
     static let languages: [(name: String, locale: Locale)] = [
         ("en", Locale(identifier: "en_US")), ("de", Locale(identifier: "de_DE")),
@@ -196,6 +210,8 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         case offScrim(String)
         /// The calendar mark is smaller than the smallest side at which it is drawn.
         case speck(String)
+        /// The text leaves room for the calendar mark and the card draws none.
+        case noMark(String)
     }
 
     static func outcome(of state: State, in device: Device, at textSize: DynamicTypeSize) -> Outcome {
@@ -216,14 +232,27 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
             let width = wholeSize(part, font: state.font, textSize: drawn, width: nil).width * scale
             if width > laidOut.width + 0.5 { return .cut("\(part) is \(width) wide in \(laidOut.width)") }
         }
-        // The scrim grows with the label, and stops growing where the label stops.
-        // Beside a state's text the calendar mark is absent or at least `minimumMarkSide` points: a smaller mark is a
-        // speck. The mark of the gallery's sample keeps its size.
-        if !state.isSample, let mark = frames[.mark], mark.width > 0.5,
-            min(mark.width, mark.height) < Self.minimumMarkSide - 0.5
-        {
+        // The calendar mark is absent or at least `markFrom` points: a smaller mark is a speck.
+        let mark = frames[.mark].flatMap { $0.width > 0.5 ? $0 : nil }
+        if let mark, min(mark.width, mark.height) < state.markFrom - 0.5 {
             return .speck("mark \(mark.width) x \(mark.height)")
         }
+        // The mark is drawn where the text leaves room for it: under a state's text (the room is what the text leaves
+        // of the height) and beside the sample's text (what it leaves of the width), less the two gaps of the stack
+        // (text to spacer, spacer to mark), and no larger than the mark's own largest side. A margin of 2 points
+        // keeps the rounding of the layout out of the comparison.
+        let margin = OnThisDayWidgetRoot.testContentMargin
+        let content = CGSize(width: device.size.width - 2 * margin, height: device.size.height - 2 * margin)
+        let room =
+            state.isSample
+            ? content.width - laidOut.width - 2 * OnThisDayWidgetSceneContent.markSpacing
+            : content.height - laidOut.height - 2 * OnThisDayWidgetSceneContent.markSpacing
+        let expected = min(OnThisDayWidgetMark.share * min(content.width, content.height), room)
+        let hasMark = !state.hasScrim || state.isSample
+        if hasMark, mark == nil, expected >= state.markFrom + 2 {
+            return .noMark("room for a mark of \(expected) points, none drawn")
+        }
+        // The scrim grows with the label, and stops growing where the label stops.
         // A photo card has a scrim under its label; a card without a photo has none.
         if state.hasScrim {
             guard let scrim = frames[.scrim],
@@ -262,6 +291,7 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
                         case .tooLarge(let reason): failures.append("\(name): too large, \(reason)")
                         case .offScrim(let reason): failures.append("\(name): off the scrim, \(reason)")
                         case .speck(let reason): failures.append("\(name): speck, \(reason)")
+                        case .noMark(let reason): failures.append("\(name): no mark, \(reason)")
                         }
                     }
                 }
@@ -288,17 +318,22 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
     /// The smallest side of the calendar mark is the value that the test above checks against.
     func testTheCalendarMarkHasItsMinimumSide() {
         XCTAssertEqual(OnThisDayWidgetMark.minimumSide, Self.minimumMarkSide)
+        XCTAssertEqual(OnThisDayWidgetMark.sampleMinimumSide, Self.minimumSampleMarkSide)
     }
 
-    /// The renders of the evidence: every state in both languages on the small and the medium widgets, at the default
-    /// and the largest accessibility text size, in light and dark. Written to `ON_THIS_DAY_WIDGET_RENDER_DIR` when it
-    /// is set.
-    func testExportEveryStateAtTheDefaultAndTheLargestTextSize() throws {
+    /// The renders of the evidence: every state in both languages on the small, the medium and the large widgets, at
+    /// the default text size, one step above it (xLarge) and the largest accessibility size, in light and dark.
+    /// Written to `ON_THIS_DAY_WIDGET_RENDER_DIR` when it is set. The assertions of the other tests guard the layout;
+    /// these renders are the evidence that a person looks at.
+    func testExportTheRendersOfEveryStateAsEvidence() throws {
         guard WidgetPixelStats.exportDirectory != nil else { return }
         for language in Self.languages {
             for state in Self.states(language: language.name, locale: language.locale) {
                 for device in Self.devices where Self.exportedDevices.contains(device.name) {
-                    for (sizeName, textSize) in [("default", DynamicTypeSize.large), ("largest", .accessibility5)] {
+                    let textSizes: [(String, DynamicTypeSize)] = [
+                        ("default", .large), ("xlarge", .xLarge), ("largest", .accessibility5),
+                    ]
+                    for (sizeName, textSize) in textSizes {
                         for (schemeName, scheme) in [("light", ColorScheme.light), ("dark", .dark)] {
                             let scene = OnThisDayWidgetScene(family: device.family, kind: state.kind)
                             let content = ZStack {
