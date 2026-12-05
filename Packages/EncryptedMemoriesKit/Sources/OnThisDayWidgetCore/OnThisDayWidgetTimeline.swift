@@ -19,6 +19,9 @@ public enum OnThisDayWidgetTimeline {
 
     /// One photo shows for this long.
     public static let rotation: TimeInterval = 3600
+    /// At most this many photo entries per timeline, plus the entry at the end of the day; the widget then asks for the
+    /// next timeline. Each entry is a rendered view that WidgetKit can keep, so fewer entries hold less memory.
+    public static let maxPhotoEntries = OnThisDayWidgetLimits.maxPhotos
     /// A later photo entry comes at least this long after the one before it. The entry at the end of the day comes
     /// at its time also when the last photo entry is closer, for example when `now` is a few minutes before midnight.
     public static let minimumSpacing: TimeInterval = 300
@@ -32,14 +35,28 @@ public enum OnThisDayWidgetTimeline {
     /// never a photo file.
     public static func timeline(
         folder: OnThisDayWidgetFolder, surface: OnThisDayWidgetPresentation.Surface, now: Date,
-        timeZone: TimeZone = .current, calendar: Calendar = .current
+        timeZone: TimeZone = .current, calendar: Calendar = .current,
+        decoder: OnThisDayWidgetPhotoDecoder = .downsampling
     ) -> (entries: [Entry], nextReload: Date?) {
         let stored = folder.read(now: now, timeZone: timeZone, calendar: calendar, includePhotos: surface.drawsPhotos)
+        let content = decoded(stored.content, with: decoder)
         return (
-            entries(content: stored.content, validUntil: stored.validUntil, now: now),
-            nextReload(
-                content: stored.content, keychainFailed: stored.keychainFailed, validUntil: stored.validUntil, now: now)
+            entries(content: content, validUntil: stored.validUntil, now: now),
+            nextReload(content: content, keychainFailed: stored.keychainFailed, validUntil: stored.validUntil, now: now)
         )
+    }
+
+    /// `content` with each photo's JPEG decoded once; every entry of the timeline shares these bitmaps.
+    static func decoded(
+        _ content: OnThisDayWidgetContent, with decoder: OnThisDayWidgetPhotoDecoder
+    )
+        -> OnThisDayWidgetContent
+    {
+        switch content {
+        case .photos(let photos): .photos(photos.map { $0.decoding(with: decoder) })
+        case .otherDayPhotos(let photos): .otherDayPhotos(photos.map { $0.decoding(with: decoder) })
+        case .off, .locked, .preparing, .openApp, .noMemories, .noEarlierPhotos: content
+        }
     }
 
     /// The entries from `now` on. `validUntil` is the end of the stored day, nil when the content belongs to no day.
@@ -71,7 +88,7 @@ public enum OnThisDayWidgetTimeline {
             entries.append(Entry(date: date, content: content, photoIndex: index))
             date = date.addingTimeInterval(rotation)
             index = (index + 1) % photos.count
-        } while validUntil.timeIntervalSince(date) >= minimumSpacing
+        } while validUntil.timeIntervalSince(date) >= minimumSpacing && entries.count < maxPhotoEntries
         // From the end of the day the same photos show their capture date, never a number of years.
         entries.append(Entry(date: validUntil, content: .otherDayPhotos(photos), photoIndex: index))
         return entries
@@ -85,7 +102,8 @@ public enum OnThisDayWidgetTimeline {
 
     /// When the widget asks for its next timeline by itself:
     /// - after `lockedRetry` while the folder is locked, and after `keychainFailureRetry` after another Keychain error;
-    /// - for today's photos an hour after the end of the day, and for the photos of another day after one round of
+    /// - for today's photos after their last entry, at most `maxPhotoEntries` hours on, or an hour after the end of the
+    ///   day, whichever comes first; for the photos of another day after one round of
     ///   them, so their photos keep turning until the app writes the next day;
     /// - otherwise never, because only the app ends every other state, and it reloads every timeline when it writes or
     ///   deletes.
@@ -96,7 +114,10 @@ public enum OnThisDayWidgetTimeline {
         if keychainFailed { return now.addingTimeInterval(keychainFailureRetry) }
         switch content {
         case .photos(let photos) where !photos.isEmpty:
-            return validUntil.map { $0.addingTimeInterval(rotation) }
+            // After the last photo entry, at most `maxPhotoEntries` hours on, or an hour after the end of the day.
+            let afterTheEntries = now.addingTimeInterval(Double(maxPhotoEntries) * rotation)
+            // Without the end of the day the timeline shows no photo and waits for the app.
+            return validUntil.map { min($0.addingTimeInterval(rotation), afterTheEntries) }
         case .otherDayPhotos(let photos) where !photos.isEmpty:
             return now.addingTimeInterval(Double(photos.count) * rotation)
         default:
