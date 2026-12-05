@@ -36,6 +36,36 @@ class WorkingCopyDigestTests(unittest.TestCase):
             self.assertEqual(build_apps.working_copy_digest(repo), clean)
 
 
+    def assert_vendor_file_changes_the_digest(self, files, changed, added=None):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            git = lambda *args: subprocess.run(['git', *args], cwd=repo, check=True, capture_output=True)
+            git('init', '-q')
+            for relative, text in files.items():
+                (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+                (repo / relative).write_text(text)
+            git('add', '.')
+            git('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '-m', 'base')
+            clean = build_apps.working_copy_digest(repo)
+            original = (repo / changed).read_text()
+            (repo / changed).write_text(original + 'changed\n')
+            self.assertNotEqual(build_apps.working_copy_digest(repo), clean, changed)
+            (repo / changed).write_text(original)
+            self.assertEqual(build_apps.working_copy_digest(repo), clean)
+            if added:
+                (repo / added).write_text('--- a\n+++ b\n')
+                self.assertNotEqual(build_apps.working_copy_digest(repo), clean, added)
+
+    def test_a_change_or_a_new_file_of_a_vendored_sdk_patch_makes_a_new_build(self):
+        patch_file = 'VendorPatches/sdk-swift/0.0.0/0001-fixture.patch'
+        self.assert_vendor_file_changes_the_digest({patch_file: '--- a\n+++ b\n'}, patch_file,
+                                                   added='VendorPatches/sdk-swift/0.0.0/0002-new.patch')
+
+    def test_a_change_of_the_pinned_sdk_commit_makes_a_new_build(self):
+        pin_file = 'VendorPatches/sdk-swift/0.0.0/UPSTREAM_COMMIT'
+        self.assert_vendor_file_changes_the_digest({pin_file: 'a' * 40 + '\n'}, pin_file)
+
+
 class UpgradeTestProjectTests(unittest.TestCase):
     def rewrite(self, text):
         with tempfile.TemporaryDirectory() as directory:
