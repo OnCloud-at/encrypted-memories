@@ -39,23 +39,63 @@ struct OnThisDayWidgetArtworkFill: View {
 }
 
 /// The calendar mark of the artwork: the On This Day symbol in translucent white, at most `maxSide` points, never
-/// redacted. It shrinks when its text needs the room.
+/// redacted. It shrinks when its text needs the room. It also gives way to the text when the room is smaller than
+/// `shownFrom` (`minimumSide` beside a state's text, `sampleMinimumSide` beside the sample's text): a smaller mark is
+/// a speck that no longer reads as a calendar.
 struct OnThisDayWidgetMark: View {
     let maxSide: CGFloat
+    /// The smallest side in points at which the mark is drawn; 0 draws it at every size.
+    var shownFrom: CGFloat = 0
 
     /// The side of the mark as a share of the shorter side of the content, and its opacity.
     static let share: CGFloat = 0.56
     static let opacity: Double = 0.22
 
+    /// The smallest side in points at which the mark beside a state's text is drawn. There the mark sits alone in an
+    /// empty corner under a block of text, and a small one reads as something left over, not as an icon. Measured on
+    /// every state, widget size and text size of the tests, such a mark is 15 points or smaller (1 to 9 points, and 11
+    /// to 15 points) or 20 points or larger; 16 lies in that gap.
+    static let minimumSide: CGFloat = 16
+
+    /// The smallest side in points at which the mark beside the sample's text in the widget gallery is drawn. There
+    /// the mark sits next to the label as an icon, and from 10 points it reads as one: at the default text size on the
+    /// smallest widgets it measures 11 to 13 points. Its marks of 1 to 9 points are specks.
+    static let sampleMinimumSide: CGFloat = 10
+
     var body: some View {
-        Image(systemName: "calendar")
-            .resizable()
-            .scaledToFit()
-            .foregroundStyle(.white.opacity(Self.opacity))
-            .anchorPreference(key: OnThisDayWidgetPartFrames.self, value: .bounds) { [.mark: $0] }
-            .frame(maxWidth: maxSide, maxHeight: maxSide, alignment: .bottomTrailing)
-            .unredacted()
-            .accessibilityHidden(true)
+        OnThisDayWidgetMarkVisibility(minimumSide: shownFrom) {
+            Image(systemName: "calendar")
+                .resizable()
+                .scaledToFit()
+                .foregroundStyle(.white.opacity(Self.opacity))
+                .anchorPreference(key: OnThisDayWidgetPartFrames.self, value: .bounds) { [.mark: $0] }
+        }
+        .frame(maxWidth: maxSide, maxHeight: maxSide, alignment: .bottomTrailing)
+        .unredacted()
+        .accessibilityHidden(true)
+    }
+}
+
+/// Lays out its one subview, and gives it no room when the smaller side of the size that it would take is below
+/// `minimumSide`.
+private struct OnThisDayWidgetMarkVisibility: Layout {
+    let minimumSide: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        visibleSize(proposal, subviews) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let subview = subviews.first else { return }
+        let hidden = ProposedViewSize(width: 0, height: 0)
+        subview.place(at: bounds.origin, proposal: visibleSize(proposal, subviews) == nil ? hidden : proposal)
+    }
+
+    private func visibleSize(_ proposal: ProposedViewSize, _ subviews: Subviews) -> CGSize? {
+        guard let size = subviews.first?.sizeThatFits(proposal), min(size.width, size.height) >= minimumSide else {
+            return nil
+        }
+        return size
     }
 }
 
