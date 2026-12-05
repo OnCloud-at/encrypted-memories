@@ -187,11 +187,29 @@ final class ExactDuplicateFingerprintStoreTests: XCTestCase {
         let current = try XCTUnwrap(reopened.prepare(scope: scope, eventID: "event"))
         XCTAssertNil(reopened.fingerprints(for: group.members, in: current))
         reopened.close()
-        try changeDatabase("PRAGMA user_version=2;")
+        try changeDatabase("PRAGMA user_version=3;")
         let unknownVersion = try open()
         defer { unknownVersion.close() }
         let reset = try XCTUnwrap(unknownVersion.prepare(scope: scope, eventID: "event"))
         XCTAssertNil(unknownVersion.fingerprints(for: [second], in: reset))
+    }
+
+    /// Rows of version 1 hold capture times that the Proton Drive SDK before 0.34.0 shifted by the device's UTC
+    /// offset. Such a store comes back empty, so the next scan reads every photo again instead of comparing a shifted
+    /// time with a real one.
+    func testAStoreOfVersionOneComesBackEmpty() throws {
+        let store = try open()
+        let snapshot = try XCTUnwrap(store.prepare(scope: scope, eventID: "event"))
+        XCTAssertTrue(store.store([first: details(), second: details()], for: snapshot))
+        store.close()
+        try changeDatabase("PRAGMA user_version=1;")
+
+        let reopened = try open()
+        defer { reopened.close() }
+        XCTAssertEqual(reopened.facts(ofLinks: [first, second], in: snapshot), .absent)
+        let current = try XCTUnwrap(reopened.prepare(scope: scope, eventID: "event"))
+        XCTAssertNotEqual(current, snapshot)
+        XCTAssertEqual(reopened.facts(ofLinks: [first, second], in: current), .found([:]))
     }
 
     func testOneReadReturnsTheDetailsOfEveryCompleteGroupAndLeavesTheOthersOut() throws {

@@ -1,0 +1,174 @@
+diff --git a/Tests/FileNodeTrashTimeTests.swift b/Tests/FileNodeTrashTimeTests.swift
+new file mode 100644
+index 0000000..cc7eebe
+--- /dev/null
++++ b/Tests/FileNodeTrashTimeTests.swift
+@@ -0,0 +1,28 @@
++import SwiftProtobuf
++import Testing
++@testable import ProtonDriveSDK
++
++@Suite("File trash-time decoding")
++struct FileNodeTrashTimeTests {
++    @Test func absentTrashTimeStaysNil() throws {
++        let file = try FileNode(sdkFileNode: makeFile())
++        #expect(file.trashTime == nil)
++    }
++
++    @Test func presentTrashTimeIsPreserved() throws {
++        var source = makeFile()
++        source.trashTime = Google_Protobuf_Timestamp(seconds: 42)
++        let file = try FileNode(sdkFileNode: source)
++        #expect(file.trashTime == 42)
++    }
++
++    private func makeFile() -> Proton_Drive_Sdk_FileNode {
++        var file = Proton_Drive_Sdk_FileNode()
++        file.uid = "volume~file"
++        file.name = Proton_Drive_Sdk_StringResult.with { $0.value = "claim.json" }
++        file.directRole = .inherited
++        file.activeRevision.uid = "volume~file~revision"
++        file.activeRevision.state = .active
++        return file
++    }
++}
+diff --git a/Tests/NodeContractTests.swift b/Tests/NodeContractTests.swift
+new file mode 100644
+index 0000000..6863761
+--- /dev/null
++++ b/Tests/NodeContractTests.swift
+@@ -0,0 +1,70 @@
++import CProtonDriveSDK
++import Foundation
++import SwiftProtobuf
++import Testing
++@testable import ProtonDriveSDK
++
++/// The app relies on these SDK answers: a missing node is `nil`, a failed thumbnail keeps the error that the
++/// native core reported, and an unset author email is `nil` instead of an empty string.
++@Suite("Node and thumbnail answers")
++struct NodeContractTests {
++    @Test func emptyResponseResolvesAnOptionalNodeRequestToNil() throws {
++        let recorder = OptionalNodeRecorder()
++        let box = BoxedCompletionBlock<Proton_Drive_Sdk_Node?, Void>({ recorder.record($0) }, state: ())
++        let handle = CallbackHandleRegistry.shared.register(box)
++        defer { CallbackHandleRegistry.shared.remove(handle) }
++
++        let bytes = ByteArray(data: try Proton_Drive_Sdk_Response().serializedData())
++        defer { bytes.deallocate() }
++        sdkResponseCallbackWithState(handle, bytes)
++
++        let result = try #require(recorder.result)
++        guard case .success(let node) = result else {
++            Issue.record("expected a successful answer, got \(result)")
++            return
++        }
++        #expect(node == nil)
++    }
++
++    @Test func failedThumbnailKeepsTheReportedError() throws {
++        var protoError = Proton_Drive_Sdk_Error()
++        protoError.type = "System.IO.IOException"
++        protoError.message = "block missing"
++        protoError.domain = .unknownIo
++        var thumbnail = Proton_Drive_Sdk_FileThumbnail()
++        thumbnail.fileUid = "volume~node"
++        thumbnail.error = protoError
++
++        let delivered = try #require(ThumbnailDataWithId(fileThumbnail: thumbnail))
++
++        guard case .failure(let error) = delivered.result else {
++            Issue.record("expected a thumbnail error")
++            return
++        }
++        #expect(error.type == "System.IO.IOException")
++        #expect(error.message == "block missing")
++        #expect(error.domain == .unknownIo)
++    }
++
++    @Test func unsetAuthorEmailIsNil() {
++        var value = Proton_Drive_Sdk_AuthorResult()
++        value.value = Proton_Drive_Sdk_Author()
++        var unverified = Proton_Drive_Sdk_AuthorResult()
++        unverified.error = Proton_Drive_Sdk_SignatureVerificationError.with { $0.message = "unsigned" }
++
++        #expect(Author(result: value).emailAddress == nil)
++        #expect(Author(result: unverified).emailAddress == nil)
++        #expect(Author(result: unverified).signatureVerificationError == "unsigned")
++    }
++}
++
++private final class OptionalNodeRecorder: @unchecked Sendable {
++    private let lock = NSLock()
++    private var stored: Result<Proton_Drive_Sdk_Node?, any Error>?
++
++    func record(_ result: Result<Proton_Drive_Sdk_Node?, any Error>) {
++        lock.withLock { stored = result }
++    }
++
++    var result: Result<Proton_Drive_Sdk_Node?, any Error>? { lock.withLock { stored } }
++}
+diff --git a/Tests/PhotoDraftOverrideTests.swift b/Tests/PhotoDraftOverrideTests.swift
+new file mode 100644
+index 0000000..61f5537
+--- /dev/null
++++ b/Tests/PhotoDraftOverrideTests.swift
+@@ -0,0 +1,58 @@
++import Foundation
++import Testing
++@testable import ProtonDriveSDK
++
++/// A draft replacement deletes the unfinished upload of another client only when the photo uploader request carries
++/// the flag, so each upload must send exactly the value that its caller chose.
++@Suite("Photo draft override")
++struct PhotoDraftOverrideTests {
++    @Test func photoUploaderRequestCarriesAnOverride() async throws {
++        try await expectUploaderRequest(overridingExistingDraft: true)
++    }
++
++    @Test func photoUploaderRequestCarriesNoOverrideWhenNoneWasChosen() async throws {
++        try await expectUploaderRequest(overridingExistingDraft: false)
++    }
++
++    private func expectUploaderRequest(overridingExistingDraft override: Bool) async throws {
++        let recorder = UploaderRequestRecorder()
++        let manager = PhotoUploadsManager(clientHandle: 1, logger: nil) { request in
++            recorder.record(request)
++            throw StopBeforeUpload()
++        }
++
++        await #expect(throws: StopBeforeUpload.self) {
++            _ = try await manager.uploadPhotoOperation(
++                name: "photo.jpg",
++                fileURL: URL(fileURLWithPath: "/dev/null"),
++                fileSize: 1,
++                modificationTime: "2026-12-05T10:00:00+01:00",
++                captureTime: Date(timeIntervalSince1970: 1_700_000_000),
++                mainPhotoUid: nil,
++                mediaType: "image/jpeg",
++                thumbnails: [],
++                tags: [],
++                additionalMetadata: [],
++                overrideExistingDraft: override,
++                cancellationToken: UUID(),
++                progressCallback: { _ in }
++            )
++        }
++
++        #expect(recorder.requests.map(\.overrideExistingDraftByOtherClient) == [override])
++        #expect(recorder.requests.map(\.name) == ["photo.jpg"])
++    }
++}
++
++private struct StopBeforeUpload: Error {}
++
++private final class UploaderRequestRecorder: @unchecked Sendable {
++    private let lock = NSLock()
++    private var stored: [Proton_Drive_Sdk_DrivePhotosClientGetPhotoUploaderRequest] = []
++
++    func record(_ request: Proton_Drive_Sdk_DrivePhotosClientGetPhotoUploaderRequest) {
++        lock.withLock { stored.append(request) }
++    }
++
++    var requests: [Proton_Drive_Sdk_DrivePhotosClientGetPhotoUploaderRequest] { lock.withLock { stored } }
++}

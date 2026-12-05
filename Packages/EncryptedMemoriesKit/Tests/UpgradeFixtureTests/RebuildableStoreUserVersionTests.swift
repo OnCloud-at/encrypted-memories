@@ -27,7 +27,7 @@ final class RebuildableStoreUserVersionTests: XCTestCase {
 
         let expected: [(file: String, marker: Int32)] = [
             (PhotoNameStore.databaseFileName, 1), ("timeline-order.sqlite", 1), ("ml-index.sqlite", 5),
-            ("ml-derived.sqlite", 7), (ExactDuplicateFingerprintStore.databaseFileName, 1),
+            ("ml-derived.sqlite", 7), (ExactDuplicateFingerprintStore.databaseFileName, 2),
             ("remote-lineage.sqlite", 2),
         ]
         for (file, marker) in expected {

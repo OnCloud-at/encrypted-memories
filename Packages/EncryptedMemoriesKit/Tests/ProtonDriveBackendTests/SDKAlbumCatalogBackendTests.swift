@@ -380,6 +380,61 @@ struct SDKAlbumCatalogBackendTests {
         #expect(await client.getNodeCalls == 1)
     }
 
+    // The SDK answers a UID without a node with nil. Every read that needs the node fails: absence proves nothing.
+
+    @Test func relatedFileSourceFailsForAMissingNode() async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        await #expect(throws: CocoaError(.fileReadUnknown)) {
+            try await SDKPhotoMetadataReader.relatedFileSource(
+                for: PhotoUID(volumeID: "volume", nodeID: "missing"), client: client)
+        }
+        #expect(await client.getNodeCalls == 1)
+    }
+
+    @Test func nodeFactsFailForAMissingNode() async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let present = photoNode(id: "present", albumIDs: [])
+        await client.configureNodes([present.uid.sdkCompatibleIdentifier: DriveNode(photoNode: present)])
+        let error = await #expect(throws: SDKAlbumCatalogError.self) {
+            try await SDKAlbumCatalogBackend(client: client).nodeFacts(
+                of: [PhotoUID(volumeID: "volume", nodeID: "present"), PhotoUID(volumeID: "volume", nodeID: "missing")])
+        }
+        guard case .missingNode(let node)? = error else {
+            Issue.record("expected a missing node, got \(String(describing: error))")
+            return
+        }
+        #expect(node == AlbumNodeIdentifier(volumeID: "volume", nodeID: "missing"))
+    }
+
+    @Test func albumMembershipsFailForAMissingNode() async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let error = await #expect(throws: SDKAlbumCatalogError.self) {
+            try await SDKAlbumCatalogBackend(client: client)
+                .albumMemberships(for: [PhotoUID(volumeID: "volume", nodeID: "missing")])
+        }
+        guard case .missingNode(let node)? = error else {
+            Issue.record("expected a missing node, got \(String(describing: error))")
+            return
+        }
+        #expect(node == AlbumNodeIdentifier(volumeID: "volume", nodeID: "missing"))
+    }
+
+    @Test func ownedCatalogFailsForAMissingAlbumNode() async throws {
+        let client = FakeSDKPhotoCatalogClient()
+        let present = albumNode(id: "present", name: .success("Present"), photoCount: 1, coverID: nil)
+        let missing = SDKNodeUid(volumeID: "volume", nodeID: "missing")
+        await client.configureOwned(
+            [present.uid, missing], nodes: [present.uid.sdkCompatibleIdentifier: .init(albumNode: present)])
+        let error = await #expect(throws: SDKAlbumCatalogError.self) {
+            try await SDKAlbumCatalogBackend(client: client).listAlbums()
+        }
+        guard case .missingNode(let node)? = error else {
+            Issue.record("expected a missing node, got \(String(describing: error))")
+            return
+        }
+        #expect(node == AlbumNodeIdentifier(volumeID: "volume", nodeID: "missing"))
+    }
+
     @Test func ownedCatalogMapsSDKMetadataSortsAndKeepsDegradedNodesVisible() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let z = albumNode(id: "z", name: .success("Zoo"), photoCount: 7, coverID: "cover-z")

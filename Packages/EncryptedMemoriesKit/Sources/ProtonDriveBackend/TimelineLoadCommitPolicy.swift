@@ -275,17 +275,26 @@ enum TimelineInventorySource: Equatable {
 
 /// Versioned envelope for the event token paired with a persisted Photos inventory. A contract bump invalidates
 /// only fast-path validation and forces one authoritative listing; the cached rows remain visible while it runs.
+/// v3: rows that the Proton Drive SDK before 0.34.0 enumerated hold capture times shifted by the device's UTC offset.
+/// `LibraryChangeMonitorSeedPolicy` reads the same envelope and changes with it.
 enum TimelineInventoryValidationTokenPolicy {
-    private static let prefix = "photos-inventory-v2:"
+    private static let envelopeStem = "photos-inventory-v"
+    private static let prefix = envelopeStem + "3:"
 
     static func persistedToken(remoteEventToken: String) -> String {
         prefix + remoteEventToken
     }
 
+    /// The event cursor of any envelope `photos-inventory-v<digits>:`, also of an earlier or a later build, so a saved
+    /// cursor stays valid. Such a token never equals a current one unless it carries the current envelope.
     static func remoteEventToken(from persistedToken: String?) -> String? {
         guard let persistedToken else { return nil }
-        guard persistedToken.hasPrefix(prefix) else { return persistedToken }
-        return String(persistedToken.dropFirst(prefix.count))
+        guard persistedToken.hasPrefix(envelopeStem) else { return persistedToken }
+        let afterStem = persistedToken.dropFirst(envelopeStem.count)
+        let version = afterStem.prefix(while: { $0.isASCII && $0.isNumber })
+        let rest = afterStem.dropFirst(version.count)
+        guard !version.isEmpty, rest.first == ":" else { return persistedToken }
+        return String(rest.dropFirst())
     }
 }
 

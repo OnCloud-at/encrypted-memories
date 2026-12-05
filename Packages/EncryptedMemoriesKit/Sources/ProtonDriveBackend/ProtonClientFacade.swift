@@ -116,7 +116,7 @@ public final class ProtonClientFacade {
         identityComposition: UploadIdentityResolverComposition,
         settlementStore: (any UploadManualSettlementStoreProtocol)?
     ) -> ProtonClientFacade {
-        // Albums: SDK 0.33.1 is the catalog/sharing/membership reader and sends the five album writes
+        // Albums: SDK 0.34.0 is the catalog/sharing/membership reader and sends the five album writes
         // (create, cover, delete, add, remove). Direct Photos HTTP remains for two uses: Album Sync creates albums and
         // attaches photos through the album write service, and the photos of an owned album are listed over HTTP.
         // Recently Deleted lists photos that left every inventory. The coordinator authorizes their

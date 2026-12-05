@@ -141,6 +141,14 @@ struct TimelineLocalRebuildTests {
         }
     }
 
+    /// Rows saved under the v2 envelope may hold capture times that the SDK before 0.34.0 shifted by the device's
+    /// UTC offset. The same cursor in that envelope is not this load's inventory, so the load lists the library.
+    @Test func aStoredInventoryOfTheV2EnvelopeIsNotUsed() {
+        let reads = Reads()
+        #expect(Self.plan(Self.conditions(), storedToken: "photos-inventory-v2:\(Self.cursor)", reads: reads) == nil)
+        #expect(reads.tokenReads == 1 && reads.itemReads == 0)
+    }
+
     @Test func aLivePhotoWithAnUnreadMotionKeepsTheListing() {
         // The Live control shows, but no video is named: a listing reads the related types again for it.
         let unread = [Self.item("a"), Self.item("live", live: true, related: nil)]
@@ -291,7 +299,7 @@ struct TimelineLocalRebuildTests {
             !TimelineLocalRebuild.isEligible(
                 Self.conditions(basis: next, revisions: after), storedValidationToken: store.validationToken()))
         // A save for another cursor makes the stored inventory unusable.
-        #expect(store.save(items, validationToken: "photos-inventory-v2:event-8").succeeded)
+        #expect(store.save(items, validationToken: "photos-inventory-v3:event-8").succeeded)
         #expect(!TimelineLocalRebuild.isEligible(conditions, storedValidationToken: store.validationToken()))
         // A changed save without a new mark voids the mark, so the next load reads the types again.
         #expect(store.save(items + [Self.item("d", at: 4)], validationToken: Self.persistedToken).succeeded)
@@ -300,18 +308,18 @@ struct TimelineLocalRebuildTests {
 
     @Test func theSourcePolicyChoosesTheStoreOnlyWhereTheSDKCacheWasChosen() {
         func source(
-            cached: String?, current: String = "photos-inventory-v2:event-7", pending: Bool = false,
+            cached: String?, current: String = "photos-inventory-v3:event-7", pending: Bool = false,
             unmaterialized: Bool = false, local: Bool
         ) -> TimelineInventorySource {
             TimelineInventorySourcePolicy.decide(
                 cachedEventToken: cached, currentEventToken: current, hasPendingLocalUploads: pending,
                 hasUnmaterializedLocalEvidence: unmaterialized, canRebuildLocally: local)
         }
-        let same = "photos-inventory-v2:event-7"
+        let same = "photos-inventory-v3:event-7"
         #expect(source(cached: same, local: true) == .localStore)
         #expect(source(cached: same, local: false) == .sdkCache)
         // Whatever sent the load to a listing before still does.
-        #expect(source(cached: "photos-inventory-v2:event-6", local: true) == .authoritativePhotosList)
+        #expect(source(cached: "photos-inventory-v3:event-6", local: true) == .authoritativePhotosList)
         #expect(source(cached: nil, local: true) == .authoritativePhotosList)
         #expect(source(cached: same, pending: true, local: true) == .authoritativePhotosList)
         #expect(source(cached: same, unmaterialized: true, local: true) == .authoritativePhotosList)
