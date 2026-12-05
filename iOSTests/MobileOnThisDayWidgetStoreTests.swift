@@ -26,7 +26,7 @@ final class MobileOnThisDayWidgetStoreTests: XCTestCase {
         let day = DateInterval(start: Date(timeIntervalSince1970: 1_795_824_000), duration: 86_400)
         XCTAssertTrue(
             store.write(
-                day: day, timeZone: TimeZone(identifier: "Europe/Vienna")!, hasMemories: true,
+                day: day, timeZone: TimeZone(identifier: "Europe/Vienna")!, hasMemories: true, hasEarlierPhotos: true,
                 photos: [
                     OnThisDayWidgetStore.Photo(
                         yearsAgo: 1, uid: PhotoUID(volumeID: "v", nodeID: "a"), jpeg: Data(repeating: 1, count: 2_000)),
@@ -59,7 +59,7 @@ final class MobileOnThisDayWidgetStoreTests: XCTestCase {
         let day = DateInterval(start: Calendar.current.startOfDay(for: .now), duration: 86_400)
         XCTAssertTrue(
             store.write(
-                day: day, timeZone: .current, hasMemories: true,
+                day: day, timeZone: .current, hasMemories: true, hasEarlierPhotos: true,
                 photos: [
                     .init(yearsAgo: 1, uid: PhotoUID(volumeID: "v", nodeID: "a"), jpeg: Data(repeating: 1, count: 500))
                 ],

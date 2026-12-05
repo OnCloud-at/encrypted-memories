@@ -78,7 +78,7 @@ struct OnThisDayWidgetSceneContent: View {
         case .title:
             Self.textOverMark(OnThisDayCopy.title, font: .headline).unredacted()
         case .message(let text):
-            Self.textOverMark(text, font: .footnote)
+            Self.textOverMark(text, font: Self.messageFont)
         }
     }
 
@@ -154,6 +154,10 @@ struct OnThisDayWidgetSceneContent: View {
         .accessibilityLabel(accessibilityLabel)
     }
 
+    /// The font of a state's text on the artwork, and of the text of the rectangular Lock Screen widget.
+    static let messageFont = Font.footnote
+    static let accessoryFont = Font.caption
+
     /// The largest text size of the Lock Screen widgets: above it, the year no longer fits the circle and a date no
     /// longer fits one line of the rectangle.
     static let accessoryTextSizeLimit = DynamicTypeSize.xxxLarge
@@ -165,7 +169,7 @@ struct OnThisDayWidgetSceneContent: View {
         } icon: {
             symbol
         }
-        .font(.caption)
+        .font(Self.accessoryFont)
         .dynamicTypeSize(...accessoryTextSizeLimit)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)

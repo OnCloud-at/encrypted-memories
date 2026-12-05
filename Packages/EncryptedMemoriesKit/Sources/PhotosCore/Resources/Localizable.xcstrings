@@ -7956,6 +7956,14 @@
         "en": { "stringUnit": { "state": "translated", "value": "Open the app to see today's memories." } },
         "de": { "stringUnit": { "state": "translated", "value": "Öffne die App, um die heutigen Erinnerungen zu sehen." } }
       }
+    },
+    "widget.onthisday.no_earlier_photos": {
+      "comment": "Shown in the On This Day widget on a day without memories while the library has no photo from an earlier year that is not hidden: true both for an empty library and for one whose earlier photos are all hidden. Short, so it fits the Lock Screen widget.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No memories from earlier years yet" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Noch keine Erinnerungen aus früheren Jahren" } }
+      }
     }
   },
   "version": "1.0"

@@ -2,7 +2,9 @@ import Foundation
 import ImageIO
 
 /// The index of the widget folder: the day it is valid for and one entry per stored photo. It holds no photo name, no
-/// account identifier and no Proton identifier; the day and the number of years together reveal the capture day.
+/// account identifier and no Proton identifier; the day and the number of years together reveal the capture day. On a
+/// day without memories it also holds one bit about the whole library: whether a photo from an earlier year that is
+/// not hidden exists (`hasEarlierPhotos`). It never says whether a hidden photo exists.
 public struct OnThisDayWidgetManifest: Codable, Equatable, Sendable {
     public struct Photo: Codable, Equatable, Sendable {
         /// Calendar years between the photo's day and the manifest's day. Always at least 1.
@@ -32,16 +34,23 @@ public struct OnThisDayWidgetManifest: Codable, Equatable, Sendable {
     public let timeZoneIdentifier: String
     /// True when the day has memories, also while none of their thumbnails is stored yet.
     public let hasMemories: Bool
+    /// False when the library has no photo that is not hidden from a year before the stored day's, the On This Day
+    /// area's answer; then a day without memories shows the widget's own text for it. Nil in a manifest written before
+    /// this field existed, which reads as true.
+    public let hasEarlierPhotos: Bool?
     /// The stored photos, newest year first.
     public let photos: [Photo]
 
-    public init(day: DateInterval, timeZoneIdentifier: String, hasMemories: Bool, photos: [Photo]) {
+    public init(
+        day: DateInterval, timeZoneIdentifier: String, hasMemories: Bool, hasEarlierPhotos: Bool, photos: [Photo]
+    ) {
         version = Self.currentVersion
         isPreparing = false
         validFrom = day.start
         validUntil = day.end
         self.timeZoneIdentifier = timeZoneIdentifier
         self.hasMemories = hasMemories
+        self.hasEarlierPhotos = hasEarlierPhotos
         self.photos = photos
     }
 
@@ -55,6 +64,7 @@ public struct OnThisDayWidgetManifest: Codable, Equatable, Sendable {
         validUntil = .distantPast
         timeZoneIdentifier = ""
         hasMemories = false
+        hasEarlierPhotos = nil
         photos = []
     }
 
@@ -80,6 +90,9 @@ public enum OnThisDayWidgetContent: Equatable, Sendable {
     case openApp
     /// A confirmed day without memories.
     case noMemories
+    /// A confirmed day without memories in a library without a photo that is not hidden from an earlier year: the
+    /// widget's own short text for it (`OnThisDayWidgetText.noEarlierPhotosKey`).
+    case noEarlierPhotos
     /// Today's photos, newest year first.
     case photos([OnThisDayWidgetPhoto])
     /// The photos of the last stored day when that day is not today, newest year first: usually an earlier day; also
