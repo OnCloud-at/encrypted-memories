@@ -1224,8 +1224,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// see `omittedStateAnswers`. A proven state takes the row's place; a final copy elsewhere leaves the rows, as the
     /// same answer with an explicit LinkState does; the rows then decide again. An unproven row stays in the rows, so
     /// the photo never uploads past it. When every read completed and no row decides the photo, the check throws
-    /// `remoteCopyNotFinal`, and the backup waits for the copy. A read that failed for another reason counts in the
-    /// diagnostics and keeps the decision unknown.
+    /// `remoteCopyNotFinal`, and the backup waits for the copy. A read that failed for another reason proves nothing
+    /// either: it counts in the diagnostics, and the backup waits for the copy too (#1673). A row without a link (nil
+    /// or empty) cannot be read at all: the other rows are read first, and when the row without a link still decides,
+    /// the backup waits as well. Every other unknown answer keeps the decision unknown and parks. Each wait for the
+    /// copy and each parked unknown answer writes one debug line with booleans and an error class only, see
+    /// `UploadInconsistentAnswerNote`; a replaced draft writes the line of `UploadDraftReplacementRule` instead.
     private func verifiedNameDecision(
         _ items: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, isRoot: Bool,
         mainRemoteLinkID: String?, omittedStates: Set<String>, draft: DraftReplacementContext,
@@ -1234,8 +1238,18 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         var items = items
         var readOmittedStates = false
         var omittedStateReadFailed = false
+        var omittedStateReadError: String?
         // Rows without LinkState that the read of this check proved final: a proven state or a final copy elsewhere.
         var provenFinal: Set<String> = []
+        // A row of the duplicate answer without LinkState: its link is one the answer left the state out for, or it has
+        // no link. A nil link decides only when no active row of this name and these bytes exists, because the policy
+        // prefers an active row; every row that the check makes unknown keeps the link that it read.
+        func isOmitted(_ linkID: String?) -> Bool {
+            guard let linkID else {
+                return !items.contains { $0.linkState == .active && primary.matchesNameAndBytes(of: $0) }
+            }
+            return omittedStates.contains(linkID)
+        }
         while true {
             let decision = UploadDuplicateDecisionPolicy.decide(
                 primary: primary, remoteItems: items, currentClientUID: currentClientUID)
@@ -1256,24 +1270,40 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         linkState: state.trashTime == nil ? nil : .trashed, linkID: item.linkID,
                         clientUID: item.clientUID)
                 }
-            case .skip(.inconsistentRemoteState, let linkID?) where omittedStates.contains(linkID):
+            case .skip(.inconsistentRemoteState, let linkID) where isOmitted(linkID):
+                let unlinked = linkID?.isEmpty ?? true
                 guard !readOmittedStates else {
-                    if omittedStateReadFailed { return decision }
+                    // A failed read and a row without a link prove nothing; the photo waits for the copy (#1673).
+                    if omittedStateReadFailed || unlinked {
+                        if unlinked { PhotoDiagnostics.shared.increment("upload.omittedStateWithoutLink") }
+                        UploadInconsistentAnswerNote(
+                            omittedStateReadFailed: omittedStateReadFailed, linkIDPresent: !unlinked,
+                            stateReadRan: true, readError: omittedStateReadError, waits: true
+                        ).emit()
+                        throw UploadError.internalFailure(.remoteCopyNotFinal)
+                    }
                     // An explicit draft of an earlier sign-in of this installation can be replaced (#1631). Every
                     // other answer that is not final keeps the row waiting.
-                    if let row = items.first(where: { $0.linkID == linkID }),
+                    if let linkID, let row = items.first(where: { $0.linkID == linkID }),
                         reads.visibility[linkID].map({ $0.hasExplicitState && $0.isExplicitDraft }) == true,
                         try await replacesEarlierDraft(row, among: items, provenFinal, primary, draft, &reads)
                     {
                         return .uploadReplacingDraft
                     }
+                    UploadInconsistentAnswerNote(
+                        omittedStateReadFailed: false, linkIDPresent: true, stateReadRan: true, readError: nil,
+                        waits: true
+                    ).emit()
                     throw UploadError.internalFailure(.remoteCopyNotFinal)
                 }
+                // Every row without LinkState that has a link is read first, also when the deciding row has none: a
+                // proven copy of another row can still settle the photo.
                 readOmittedStates = true
                 let read = try await omittedStateAnswers(
                     of: items, primary: primary, isRoot: isRoot, mainRemoteLinkID: mainRemoteLinkID,
                     omittedStates: omittedStates, reads: &reads)
-                omittedStateReadFailed = read.failed
+                omittedStateReadFailed = read.failure != nil
+                omittedStateReadError = read.failure
                 provenFinal.formUnion(read.answers.filter { $0.value != .notFinal }.keys)
                 items = items.compactMap { item in
                     guard item.linkState == nil, let link = item.linkID, let answer = read.answers[link] else {
@@ -1290,6 +1320,14 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                         return item
                     }
                 }
+            case .skip(.inconsistentRemoteState, let linkID):
+                // An unknown state that the pipeline itself made, for example a copy listed active whose read shows
+                // another state, or an active row without a link: the decision stays unknown and parks as before.
+                UploadInconsistentAnswerNote(
+                    omittedStateReadFailed: omittedStateReadFailed, linkIDPresent: linkID.map { !$0.isEmpty } ?? false,
+                    stateReadRan: readOmittedStates, readError: omittedStateReadError, waits: false
+                ).emit()
+                return decision
             case .skip(.draftExists, _):
                 // A draft of an earlier sign-in of this installation can be replaced (#1631); any other draft stays.
                 if let row = items.first(where: { $0.nameHash == primary.nameHash && $0.linkState == .draft }),
@@ -1306,16 +1344,18 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
 
     /// Reads each row with this name and these bytes whose state the duplicate answer left out, once, and says what
     /// each completed read proves. A cancellation, a temporary Proton failure and a network failure end the check with
-    /// their own error. Any other failure counts in the diagnostics, and its row keeps no answer.
+    /// their own error. Any other failure counts in the diagnostics, its row keeps no answer, and `failure` names the
+    /// class of the first such error. An empty link is never sent: its row keeps no answer and waits.
     private func omittedStateAnswers(
         of items: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, isRoot: Bool,
         mainRemoteLinkID: String?, omittedStates: Set<String>, reads: inout RelatedProofReads
-    ) async throws -> (answers: [String: OmittedStateAnswer], failed: Bool) {
+    ) async throws -> (answers: [String: OmittedStateAnswer], failure: String?) {
         var answers: [String: OmittedStateAnswer] = [:]
-        var failed = false
-        for item in items
-        where item.linkState == nil && item.nameHash == primary.nameHash && item.contentHash == primary.contentHash {
-            guard let link = item.linkID, omittedStates.contains(link), answers[link] == nil else { continue }
+        var failure: String?
+        for item in items where item.linkState == nil && primary.matchesNameAndBytes(of: item) {
+            guard let link = item.linkID, !link.isEmpty, omittedStates.contains(link), answers[link] == nil else {
+                continue
+            }
             do {
                 try await readPrimedState(link, reads: &reads)
             } catch {
@@ -1323,13 +1363,13 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 if case UploadError.retryableBackend = error { throw error }
                 if BackupSyncRunner.isTransientNetwork(error) { throw error }
                 PhotoDiagnostics.shared.increment("upload.omittedStateReadFailed")
-                failed = true
+                failure = failure ?? UploadInconsistentAnswerNote.errorClass(of: error)
                 continue
             }
             answers[link] = Self.omittedStateAnswer(
                 reads.visibility[link], isRoot: isRoot, mainRemoteLinkID: mainRemoteLinkID)
         }
-        return (answers, failed)
+        return (answers, failure)
     }
 
     /// What one completed read says about a copy whose state the duplicate answer left out.
@@ -1998,4 +2038,61 @@ private struct UploadReplacementScope {
     var candidateVisibility: [String: RemoteLinkVisibility]?
 
     var isEmpty: Bool { superseded.isEmpty && retired.isEmpty && gone.isEmpty }
+}
+
+/// What one unknown answer of the name rows (`.skip(.inconsistentRemoteState)`) rests on. It writes one debug line with
+/// booleans and an error class only: no link, no hash, no name, no message (#1673).
+struct UploadInconsistentAnswerNote: Equatable {
+    /// A state read of a row without LinkState failed for another reason than the network or a cancellation.
+    var omittedStateReadFailed: Bool
+    /// The deciding row has a link.
+    var linkIDPresent: Bool
+    /// The check ran the reads of the rows without LinkState that have a link.
+    var stateReadRan: Bool
+    /// The class of the first failed read, for example `internalFailure.linkVisibilityIncomplete` or `DecodingError`.
+    var readError: String?
+    /// The photo waits for the copy (`remoteCopyNotFinal`); otherwise the unknown decision parks it as before.
+    var waits: Bool
+
+    var fields: [String: String] {
+        [
+            "omittedStateReadFailed": omittedStateReadFailed ? "1" : "0",
+            "linkIDPresent": linkIDPresent ? "1" : "0",
+            "stateReadRan": stateReadRan ? "1" : "0",
+            "readError": readError ?? "none",
+            "outcome": waits ? "waits" : "parks",
+        ]
+    }
+
+    func emit() {
+        PhotoDiagnostics.shared.emitDebug("UploadInconsistentAnswer", fields)
+    }
+
+    /// An enumeration's type and case, with the integer values of the case, such as an API code; any other error's
+    /// domain and code. Never a text value or a message: a description can carry server text, so it is never read.
+    static func errorClass(of error: any Error) -> String {
+        if case UploadError.internalFailure(let failure) = error {
+            return "internalFailure." + (caseName(of: failure) ?? "unknown")
+        }
+        let mirror = Mirror(reflecting: error)
+        guard mirror.displayStyle == .enum else {
+            let bridged = error as NSError
+            return "\(bridged.domain).\(bridged.code)"
+        }
+        let type = String(describing: Swift.type(of: error))
+        return caseName(of: error).map { "\(type).\($0)" } ?? type
+    }
+
+    /// The name of an enumeration case and its integer values; nil for a value that is no enumeration, and for a case
+    /// without values whose type describes itself, because that description can carry any text.
+    static func caseName(of value: Any) -> String? {
+        let mirror = Mirror(reflecting: value)
+        guard mirror.displayStyle == .enum else { return nil }
+        guard let payload = mirror.children.first, let label = payload.label else {
+            guard !(value is CustomStringConvertible), !(value is CustomDebugStringConvertible) else { return nil }
+            return String(describing: value)
+        }
+        let values = [payload.value] + Mirror(reflecting: payload.value).children.map(\.value)
+        return ([label] + values.compactMap { $0 as? Int }.map(String.init)).joined(separator: ".")
+    }
 }

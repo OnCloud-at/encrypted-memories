@@ -17,6 +17,11 @@ public enum UploadDuplicateDecisionPolicy {
             self.nameHash = nameHash
             self.contentHash = contentHash
         }
+
+        /// Whether `row` has this resource's name and bytes.
+        func matchesNameAndBytes(of row: RemotePhotoDuplicate) -> Bool {
+            row.nameHash == nameHash && row.contentHash == contentHash
+        }
     }
 
     public static func decide(

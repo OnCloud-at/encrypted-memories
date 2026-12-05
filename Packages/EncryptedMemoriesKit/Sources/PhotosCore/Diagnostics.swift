@@ -209,6 +209,8 @@ public final class PhotoDiagnostics: @unchecked Sendable {
         "upload.draftReplacement.keptForeign",
         "upload.draftReplacement.keptMissingCondition",
         "upload.draftReplacement.replaced",
+        "upload.omittedStateReadFailed",
+        "upload.omittedStateWithoutLink",
     ]
 
     private let lock = NSLock()

@@ -626,6 +626,29 @@ final class UploadDraftReplacementPipelineTests: XCTestCase {
         await pipeline.uploadDidFail(d)
     }
 
+    /// A failed read of another row of this name and these bytes proves nothing, so the own earlier draft is not
+    /// replaced: the photo waits for the copy (#1673).
+    func testAFailedReadOfAnotherRowKeepsTheEarlierDraftWaiting() async throws {
+        let d = try localFile()
+        let identity = try await identity(of: d)
+        let other = draftRow(identity, linkState: nil, clientUID: foreign, linkID: "unreadable-copy")
+        serve([draftRow(identity, linkState: nil), other], for: identity, state: explicitDraftState)
+        let pipeline = pipeline()
+        let checker = try XCTUnwrap(checker)
+        let reads = checker.linkVisibilityCallCount
+        // The read of the own draft answers; the read of the other row fails.
+        checker.onVisibilityLookup = {
+            if checker.linkVisibilityCallCount > reads {
+                checker.linkVisibilityError = UploadError.internalFailure(.linkVisibilityIncomplete)
+            }
+        }
+        let replaced = PhotoDiagnostics.shared.counter("upload.draftReplacement.replaced")
+
+        await assertWaitsForTheCopy(pipeline, d)
+
+        XCTAssertEqual(PhotoDiagnostics.shared.counter("upload.draftReplacement.replaced"), replaced)
+    }
+
     /// The same shape with a row whose read states no role stays unfinished and keeps the own draft.
     func testARowThatTheCheckCannotProveFinalStillKeepsTheDraft() async throws {
         let d = try localFile()
