@@ -30,7 +30,8 @@ TEST_BUNDLE = SHIPPING_BUNDLE + '.upgrade-test'
 APP_TARGETS = ['EncryptedMemories', 'EncryptedMemoriesMobile']
 # The sources of a working-copy build: a change below any of them makes a new build.
 WORKING_COPY_APP_PATHS = ['App', 'iOSApp', 'iOSWidget', 'Shared', 'Packages', 'project.yml',
-                          'scripts/update-proton-sdk.sh', 'scripts/build-paths.sh']
+                          'scripts/update-proton-sdk.sh', 'scripts/build-paths.sh',
+                          'VendorPatches']
 
 
 @dataclass(frozen=True)
