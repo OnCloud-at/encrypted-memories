@@ -87,6 +87,12 @@ enum ProtonFailureClassifier {
         guard let sdkError = error as? ProtonDriveSDKError else {
             return UploadCore.UploadError.backend(message)
         }
+        // A file of the same name exists and is no draft: the SDK resolves a draft conflict itself (#1648).
+        if let conflict = firstSDKValue(error, map: { $0.additionalErrorData as? NodeNameConflictErrorData }),
+            !conflict.isFileDraft
+        {
+            return UploadCore.UploadRemoteNameConflictError(message: message)
+        }
         if let fileSystemError = fileSystemError(error),
             let mapped = uploadFileSystemError(fileSystemError, filename: filename)
         {
