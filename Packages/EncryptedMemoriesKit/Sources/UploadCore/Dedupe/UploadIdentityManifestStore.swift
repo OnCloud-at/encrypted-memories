@@ -4,8 +4,10 @@ import SQLite3
 
 /// App-owned SQLite manifest of upload identities (`upload-manifest-v1.sqlite`): the persistence
 /// behind "don't rehash unchanged files" and "remember known duplicates across runs". Lives next
-/// to `library-v1.sqlite` in the per-account directory, so sign-out purge covers it wholesale
-/// (`LibraryDatabaseLocation.purgeAccountData` removes the directory).
+/// to `library-v1.sqlite` in the per-account directory under `Application Support/EncryptedMemories`, so the
+/// sign-out purge covers it wholesale: `BackupLocalDataPurge.claimSignOutPurge` claims the purge roots, and
+/// `Claim.perform` removes that whole root directory after the account stores have closed. A Drive scope recovery
+/// removes it through `LibraryDatabaseLocation.purgeAccountData`.
 ///
 /// Same platform posture as `TimelineMetadataStore`: raw system SQLite (WAL), platform tuning
 /// injected via `LibraryDatabasePolicy`, and fail-closed preservation when the on-disk schema is
