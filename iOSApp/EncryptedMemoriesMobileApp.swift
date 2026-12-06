@@ -29,6 +29,8 @@ struct EncryptedMemoriesMobileApp: App {
         if let domain = Bundle.main.bundleIdentifier {
             BackupLocalDataPurge.prepareRequestedResetForLaunch(persistentDomainName: domain)
         }
+        // No stager exists yet, so every drag-out folder in the temporary directory is a leftover of an earlier run.
+        Task.detached(priority: .utility) { DragOutStager.sweepAbandonedSessions() }
         if BackupLocalDataPurge.isPurgePending() {
             PhotoBackupBackgroundCoordinator.shared.backupStopped()
             AppleSmartSearchBackgroundCoordinator.shared.stop()

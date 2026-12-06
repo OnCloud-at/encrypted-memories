@@ -512,6 +512,22 @@ final class BackupLocalDataPurgeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
 
+    func testSignOutRemovesTheDragOutFolderWithEverySessionInIt() throws {
+        let roots = BackupLocalDataPurge.localDataRoots(widgetFolder: nil)
+        XCTAssertTrue(roots.contains(DragOutStager.sharedStagingDirectory()))
+        let parent = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dragout-purge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let folder = DragOutStager.sharedStagingDirectory(temporaryDirectory: parent)
+        for _ in 0..<2 {
+            let session = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+            try Data("left".utf8).write(to: session.appendingPathComponent("IMG_0001.HEIC"))
+        }
+        XCTAssertTrue(BackupLocalDataPurge.purgeAllLocalAccountData(roots: [folder]).succeeded)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
     func testEmptyingRelatedFileStagingKeepsTheFolderAndNeverFollowsLinks() throws {
         let parent = FileManager.default.temporaryDirectory
             .appendingPathComponent("related-staging-\(UUID().uuidString)", isDirectory: true)
