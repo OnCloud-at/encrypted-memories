@@ -2433,7 +2433,11 @@ public actor BackupSyncRunner {
         _ entry: UploadBackupSyncQueueEntry, from oldState: UploadBackupSyncQueueState, key: String,
         endsExecutionOnPermanentPark: Bool
     ) {
-        let attempts = entry.attempts + 1
+        // The draft wait counts its own rounds: a row whose last record is a counted failure for another reason, for
+        // example a failed row that runs again with one attempt left (#1715), starts the draft count again. A wait that
+        // spends no attempt in between (network, Proton, storage) keeps the count.
+        let restartsDraftCount = BackupIssueRecord.decode(entry.lastError)?.spentAnAttempt ?? false
+        let attempts = (restartsDraftCount ? 0 : entry.attempts) + 1
         if configuration.retry.shouldPark(attempts: attempts) {
             persist(
                 entry, from: oldState, to: .failedPermanent, attempts: attempts,
@@ -2818,11 +2822,12 @@ public actor BackupSyncRunner {
         // typically another device's unfinished upload (#1609). A library pass waits for it without an attempt: the
         // wait doubles from the retry cap up to six hours, spread by the jitter so that rows which started together
         // do not recheck together, because each recheck reads the whole original again. The wait keeps its start and
-        // count across other errors between two checks. After a week of waiting the row parks like an ordinary
-        // failure, so the person sees it and can try again. A one-shot drain that the person waits for (an album or a
-        // folder backup) takes the finite attempts instead and ends (#1627). Back Up Now rechecks a waiting row at
-        // once.
+        // count across other errors between two checks. After a week of waiting the row parks as not available: the
+        // record keeps the start of the wait, so the recheck after the next launch or Back Up Now parks it again at
+        // once instead of starting another week, and the status no longer waits for it (#1712). A one-shot drain that
+        // the person waits for (an album or a folder backup) takes the finite attempts instead and ends (#1627).
         var parksNow = false
+        var endedRemoteCopyWait: BackupIssueRecord.RemoteCopyWait?
         if case UploadError.internalFailure(.remoteCopyNotFinal) = error, drainMode == .eligibleOnly {
             let earlier = BackupIssueRecord.decode(entry.lastError)
             // A row that the build before this field counted keeps that count while its record shows this wait.
@@ -2850,6 +2855,7 @@ public actor BackupSyncRunner {
                 return
             }
             parksNow = true
+            endedRemoteCopyWait = .init(since: since, waits: waits)
         }
 
         let attempts = entry.attempts + 1
@@ -2863,6 +2869,14 @@ public actor BackupSyncRunner {
             }
         if parksNow || configuration.retry.shouldPark(attempts: attempts) {
             var record = BackupIssueRecord(kind: issue, detail: message)
+            if let endedRemoteCopyWait {
+                record.remoteCopyWait = endedRemoteCopyWait
+                record.remoteCopyUnavailable = true
+            } else {
+                // Another error during the recheck of an unfinished copy keeps the start of its wait, so the next
+                // recheck does not start another week (#1712).
+                record.remoteCopyWait = BackupIssueRecord.decode(entry.lastError)?.remoteCopyWait
+            }
             var parked = UploadBackupSyncQueueState.failed
             if case UploadError.serviceRejected = error {
                 let refusal = BackupServiceRejection.afterPark(earlierRefusal, at: now())

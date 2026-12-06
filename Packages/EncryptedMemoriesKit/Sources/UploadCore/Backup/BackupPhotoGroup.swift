@@ -28,6 +28,11 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
         state: UploadBackupSyncQueueState, record: BackupIssueRecord?, sourceKind: UploadSourceIdentity.Kind
     ) -> Self {
         let kind = record?.kind
+        // A copy at Proton that stayed unfinished for a week (#1712): not available until it becomes final. A recheck
+        // after a launch or Back Up Now parks the row again at once, so it never keeps the backup waiting.
+        if record?.remoteCopyUnavailable == true, state != .alreadyBackedUp, state != .completed {
+            return .notAvailable
+        }
         switch state {
         case .alreadyBackedUp, .completed:
             return .backedUp
@@ -45,8 +50,8 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
             if let kind, personFixableIssues.contains(kind) { return .needsPerson }
             if kind == .deletedElsewhere || kind == .remoteDeletion { return .deletedInProton }
             if kind == .unsupported || kind == .sourceMissing { return .notAvailable }
-            // Only the photo library runs every failed row again at its next launch (`requeueFailed`). A folder file runs
-            // again only when the person backs up now, so it waits for nothing by itself.
+            // Only the photo library runs every failed row again by itself: at its next launch and every six hours
+            // while it runs (#1715). A folder file runs again only when the person backs up now: it waits for nothing.
             return sourceKind == .photoLibraryAsset ? .waiting : .other
         case .failedPermanent, .sourceMissing:
             switch kind ?? (state == .sourceMissing ? .sourceMissing : .remoteDraftStale) {

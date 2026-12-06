@@ -316,6 +316,9 @@ public final class PhotoLibraryBackupController {
     /// Previously failed items receive one fresh attempt on the first pass of each app launch.
     /// Permanently invalid items are not retried on every pass.
     private var didAutoRetryFailedThisLaunch = false
+    /// When a pass start last ran the failed rows again by itself (#1715). Any later pass start runs them again once
+    /// `BackupAutomaticRetryPlanner.failedRowRetryInterval` has passed, so a busy app does not postpone them.
+    private var lastAutomaticFailedRequeueAt: Date?
     private var lastProjectedProgress = BackupSyncProgress()
     private var executionOpportunityIssue: BackupExecutionOpportunityIssue?
     private let identityResolver: (any UploadIdentityResolving)?
@@ -693,8 +696,9 @@ public final class PhotoLibraryBackupController {
         isEnabled = true
         defaults.set(true, forKey: Self.enabledDefaultsKey)
         startObservingChanges()
-        // Re-enabling is an explicit user action. Give failed items a fresh start.
-        queueStore?.requeueFailed(updatedAt: Date())
+        // Re-enabling is an explicit user action. Give failed items a fresh start, also the ones that an automatic run
+        // already moved with one attempt left (#1715).
+        queueStore?.makeRetryableWorkEligible(updatedAt: Date())
         refreshFromQueue()
         if isSyncing {
             pendingSyncAfterStop = true
@@ -1418,10 +1422,19 @@ public final class PhotoLibraryBackupController {
         }
         onAdmitted?(runID)
 
-        // Retry previously failed items once per launch.
+        // Retry previously failed items at the first pass of a launch and then at the first pass after each retry
+        // interval, with one attempt each (#1715).
+        let requeueTime = Date()
+        if BackupAutomaticRetryPlanner.runsFailedRowsAgain(lastRun: lastAutomaticFailedRequeueAt, now: requeueTime) {
+            let skipsEndedRemoteCopyWaits = BackupAutomaticRetryPlanner.skipsEndedRemoteCopyWaits(
+                lastRun: lastAutomaticFailedRequeueAt)
+            lastAutomaticFailedRequeueAt = requeueTime
+            queueStore.requeueFailed(
+                updatedAt: requeueTime, attempts: BackupAutomaticRetryPlanner.automaticRequeueAttempts(retryPolicy),
+                skippingEndedRemoteCopyWaits: skipsEndedRemoteCopyWaits)
+        }
         if !didAutoRetryFailedThisLaunch {
             didAutoRetryFailedThisLaunch = true
-            queueStore.requeueFailed(updatedAt: Date())
             reopenStoppedRefusals(in: queueStore, at: Date())
         }
         logPassStart(owner: owner, scanOnly: scanOnly)
@@ -3067,8 +3080,14 @@ public final class PhotoLibraryBackupController {
             catalogStore?.isOperational() == true
         else { return }
         let p = progress ?? lastProjectedProgress
-        guard p.hasOutstandingWork else { return }  // No work remains.
         let currentTime = Date()
+        let failedRowsWake = BackupAutomaticRetryPlanner.nextFailedRowRetry(
+            relaunchRetries: p.relaunchRetries, lastRun: lastAutomaticFailedRequeueAt ?? currentTime,
+            jitter: .random(in: 0...1))
+        guard p.hasOutstandingWork else {
+            scheduleFailedRowRetry(at: failedRowsWake)
+            return
+        }
         if p.isPausedByPolicy, p.isWaitingForWiFi, runtimeSignals.current().waitsForWiFi {
             // Wi-Fi returning or the mobile-data setting ends this wait and starts the next pass; a timer would only
             // repeat the whole pass while every upload still waits for Wi-Fi. A wait that already ended keeps the
@@ -3078,7 +3097,7 @@ public final class PhotoLibraryBackupController {
             return
         }
         guard
-            let wakeAt = BackupAutomaticRetryPlanner.nextAttempt(
+            let dueWorkWake = BackupAutomaticRetryPlanner.nextAttempt(
                 outstandingCount: p.outstanding.count,
                 queueDate: p.outstanding.nextAttemptAt,
                 consecutiveNoProgressRuns: consecutiveNoProgressRuns,
@@ -3086,6 +3105,8 @@ public final class PhotoLibraryBackupController {
                 retryPolicy: retryPolicy
             )
         else { return }
+        // Work that waits for hours never postpones the failed rows; the earlier date is never later than before.
+        let wakeAt = BackupAutomaticRetryPlanner.earliestWake(dueWork: dueWorkWake, failedRows: failedRowsWake)
         nextAutomaticAttemptAt = wakeAt
         var scheduledProgress = p
         scheduledProgress.outstanding.nextAttemptAt = wakeAt
@@ -3095,6 +3116,20 @@ public final class PhotoLibraryBackupController {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self, !Task.isCancelled, self.isEnabled, !self.isUserPaused, !self.isSyncing else { return }
             self.nextAutomaticAttemptAt = nil
+            self.syncNow()
+        }
+    }
+
+    /// Failed rows run again by themselves while the app runs (#1715): when no other work is due, a pass starts once
+    /// the retry interval has passed, and its start runs them again with one attempt each. Without such a row nothing
+    /// is scheduled. The wake is not `nextAutomaticAttemptAt`: on iOS that date would hold back the background request
+    /// for new photos by hours.
+    private func scheduleFailedRowRetry(at wakeAt: Date?) {
+        guard let wakeAt else { return }
+        autoResumeTask = Task { @MainActor [weak self] in
+            let delay = max(0, wakeAt.timeIntervalSinceNow)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.isEnabled, !self.isUserPaused, !self.isSyncing else { return }
             self.syncNow()
         }
     }

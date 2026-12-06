@@ -1108,13 +1108,17 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
-    /// Resets every parked `.failed` row back to runnable with a fresh retry budget. Called when
-    /// the user explicitly asks to back up again (or re-enables backup), so a manual "back up now"
-    /// actually retries the items behind a "needs attention" state instead of being a no-op.
+    /// Resets every parked `.failed` row back to runnable with `attempts` already used: 0 gives the whole retry budget
+    /// (turning the backup on), a higher value leaves fewer attempts (the automatic runs of #1715 leave one).
     /// The reason stays, so the photo keeps its place in the problem list until the runner tries it again.
     @discardableResult
-    private func requeueFailedUnobserved(updatedAt: Date) -> Int {
+    private func requeueFailedUnobserved(updatedAt: Date, attempts: Int, skippingEndedRemoteCopyWaits: Bool) -> Int {
         connection.withLock {
+            var exclusion = ""
+            if skippingEndedRemoteCopyWaits {
+                guard let ended = endedRemoteCopyWaitRowIDsLocked() else { return 0 }
+                if !ended.isEmpty { exclusion = "AND rowid NOT IN (\(ended.map(String.init).joined(separator: ",")))" }
+            }
             var stmt: OpaquePointer?
             guard
                 requireOperational(
@@ -1122,21 +1126,75 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                         db,
                         """
                         UPDATE backup_sync_queue
-                        SET state = 'discovered', attempts = 0, updated_at = ?
-                        WHERE state = 'failed';
+                        SET state = 'discovered', attempts = ?, updated_at = ?
+                        WHERE state = 'failed' \(exclusion);
                         """,
                         -1, &stmt, nil
                     ) == SQLITE_OK)
             else { return 0 }
             defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_double(stmt, 1, updatedAt.timeIntervalSince1970)
+            sqlite3_bind_int64(stmt, 1, Int64(max(0, attempts)))
+            sqlite3_bind_double(stmt, 2, updatedAt.timeIntervalSince1970)
             guard requireOperational(sqlite3_step(stmt) == SQLITE_DONE) else { return 0 }
             return Int(sqlite3_changes(db))
         }
     }
 
-    /// Atomic manual retry: failed work receives a fresh retry budget, while draft/network-backed-off
-    /// work keeps its attempt history but becomes due now. Successful and non-retryable rows never move.
+    /// The rowids of runnable rows (discovered or queued) with attempts whose record shows a failure that spent an
+    /// attempt; nil when the read could not run. Call it with the connection lock held.
+    private func runnableRowIDsWithASpentAttemptLocked() -> [Int64]? {
+        var stmt: OpaquePointer?
+        guard
+            requireOperational(
+                sqlite3_prepare_v2(
+                    db,
+                    """
+                    SELECT rowid, last_error FROM backup_sync_queue
+                    WHERE state IN ('discovered', 'queuedForUpload') AND attempts > 0;
+                    """,
+                    -1, &stmt, nil
+                ) == SQLITE_OK)
+        else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        var rowIDs: [Int64] = []
+        var stepResult = sqlite3_step(stmt)
+        while stepResult == SQLITE_ROW {
+            if BackupIssueRecord.decode(columnText(stmt, 1))?.spentAnAttempt == true {
+                rowIDs.append(sqlite3_column_int64(stmt, 0))
+            }
+            stepResult = sqlite3_step(stmt)
+        }
+        guard requireOperational(stepResult == SQLITE_DONE) else { return nil }
+        return rowIDs
+    }
+
+    /// The rowids of failed rows whose wait for a copy at Proton ended after a week (#1712); nil when the read could
+    /// not run. Call it with the connection lock held.
+    private func endedRemoteCopyWaitRowIDsLocked() -> [Int64]? {
+        var stmt: OpaquePointer?
+        guard
+            requireOperational(
+                sqlite3_prepare_v2(
+                    db, "SELECT rowid, last_error FROM backup_sync_queue WHERE state = 'failed';", -1, &stmt, nil
+                ) == SQLITE_OK)
+        else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        var rowIDs: [Int64] = []
+        var stepResult = sqlite3_step(stmt)
+        while stepResult == SQLITE_ROW {
+            if BackupIssueRecord.decode(columnText(stmt, 1))?.remoteCopyUnavailable == true {
+                rowIDs.append(sqlite3_column_int64(stmt, 0))
+            }
+            stepResult = sqlite3_step(stmt)
+        }
+        guard requireOperational(stepResult == SQLITE_DONE) else { return nil }
+        return rowIDs
+    }
+
+    /// Atomic manual retry: failed work receives a fresh retry budget, also a failed row that an automatic run already
+    /// made runnable with one attempt left (#1715): a runnable row whose record shows a failure that spent an attempt.
+    /// Draft and network or Proton waits keep their attempt history but become due now. Successful and non-retryable
+    /// rows never move.
     @discardableResult
     private func makeRetryableWorkEligibleUnobserved(updatedAt: Date) -> Int {
         connection.withLock {
@@ -1144,10 +1202,15 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                 withDurableCommitsRecordingSetup { () -> Int? in
                     var count = 0
                     let committed = connection.immediateTransaction {
-                        guard let markers = dismissedSourceRecheckRowIDsLocked() else { return false }
+                        guard let markers = dismissedSourceRecheckRowIDsLocked(),
+                            let spent = runnableRowIDsWithASpentAttemptLocked()
+                        else { return false }
                         let exclusion =
                             markers.isEmpty
                             ? "" : "AND rowid NOT IN (\(markers.map(String.init).joined(separator: ",")))"
+                        let freshBudget =
+                            spent.isEmpty
+                            ? "" : "WHEN rowid IN (\(spent.map(String.init).joined(separator: ","))) THEN 0"
                         var stmt: OpaquePointer?
                         guard
                             requireOperational(
@@ -1159,7 +1222,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                                         WHEN state IN ('failed', 'blockedByDraft') THEN 'discovered'
                                         ELSE state
                                       END,
-                                      attempts = CASE WHEN state = 'failed' THEN 0 ELSE attempts END,
+                                      attempts = CASE WHEN state = 'failed' THEN 0 \(freshBudget) ELSE attempts END,
                                       updated_at = ?
                                     WHERE state IN (
                                       'failed', 'blockedByDraft', 'discovered', 'queuedForUpload',
@@ -2344,8 +2407,11 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     }
 
     @discardableResult
-    public func requeueFailed(updatedAt: Date) -> Int {
-        let changed = requeueFailedUnobserved(updatedAt: updatedAt)
+    public func requeueFailed(
+        updatedAt: Date, attempts: Int = 0, skippingEndedRemoteCopyWaits: Bool = false
+    ) -> Int {
+        let changed = requeueFailedUnobserved(
+            updatedAt: updatedAt, attempts: attempts, skippingEndedRemoteCopyWaits: skippingEndedRemoteCopyWaits)
         if changed > 0 { notify(.all) }
         return changed
     }

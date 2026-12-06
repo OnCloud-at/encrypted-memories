@@ -175,6 +175,45 @@ final class BackupPhotoGroupTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(store.photoGroupCounts()).backedUp, 1)
     }
 
+    /// #1715: while the app runs, failed rows that run again by themselves get a wake once per interval when nothing
+    /// else is due, so a waiting status is true; each such run leaves them one attempt.
+    func testFailedRowsRunAgainOncePerIntervalWithOneAttempt() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let interval = BackupAutomaticRetryPlanner.failedRowRetryInterval
+        XCTAssertEqual(interval, 6 * 3600)
+        XCTAssertEqual(
+            BackupAutomaticRetryPlanner.nextFailedRowRetry(relaunchRetries: 1, lastRun: now, jitter: 0),
+            now.addingTimeInterval(interval * 0.9))
+        XCTAssertEqual(
+            BackupAutomaticRetryPlanner.nextFailedRowRetry(relaunchRetries: 3, lastRun: now, jitter: 1),
+            now.addingTimeInterval(interval))
+        XCTAssertNil(
+            BackupAutomaticRetryPlanner.nextFailedRowRetry(relaunchRetries: 0, lastRun: now, jitter: 0),
+            "nothing runs again by itself")
+        // Work that waits for hours never postpones the failed rows, and the wake is never later than the work's.
+        let failedRows = now.addingTimeInterval(interval)
+        XCTAssertEqual(
+            BackupAutomaticRetryPlanner.earliestWake(
+                dueWork: now.addingTimeInterval(2 * interval), failedRows: failedRows),
+            failedRows)
+        XCTAssertEqual(
+            BackupAutomaticRetryPlanner.earliestWake(dueWork: now.addingTimeInterval(60), failedRows: failedRows),
+            now.addingTimeInterval(60))
+        XCTAssertEqual(
+            BackupAutomaticRetryPlanner.earliestWake(dueWork: now.addingTimeInterval(60), failedRows: nil),
+            now.addingTimeInterval(60))
+        XCTAssertEqual(BackupAutomaticRetryPlanner.automaticRequeueAttempts(BackupRetryPolicy(maxAttempts: 8)), 7)
+        // Any pass start after the interval runs them again, so a busy app does not postpone them.
+        XCTAssertTrue(BackupAutomaticRetryPlanner.runsFailedRowsAgain(lastRun: nil, now: now), "the first pass")
+        XCTAssertFalse(
+            BackupAutomaticRetryPlanner.runsFailedRowsAgain(lastRun: now, now: now.addingTimeInterval(3_600)))
+        XCTAssertTrue(
+            BackupAutomaticRetryPlanner.runsFailedRowsAgain(lastRun: now, now: now.addingTimeInterval(interval)))
+        // #1712: only the first run of a launch rechecks a copy at Proton that ended its week.
+        XCTAssertFalse(BackupAutomaticRetryPlanner.skipsEndedRemoteCopyWaits(lastRun: nil), "the first run")
+        XCTAssertTrue(BackupAutomaticRetryPlanner.skipsEndedRemoteCopyWaits(lastRun: now), "a later run")
+    }
+
     func testAnEmptyQueueCountsNoPhoto() throws {
         XCTAssertEqual(try XCTUnwrap(store.photoGroupCounts()), BackupPhotoGroupCounts())
     }
