@@ -398,7 +398,9 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             // an upload, so fail closed with the original detailed-lookup error.
             var exactMatches: [PhotoUID] = []
             do {
-                if !isBurstMember && !requiresRelatedMatch && replacement.isEmpty {
+                // A series main photo waits for the detailed rows: the exact rows carry no role, so they cannot show the
+                // stack that holds its frame, and a standalone copy would win over it (#1716).
+                if !isBurstMember && !requiresRelatedMatch && replacement.isEmpty && !descriptor.isSeriesMain {
                     exactMatches = try await checker.findExactActiveDuplicates(
                         correctedName: corrected, sha1Digest: sha1Digest)
                 }
@@ -585,7 +587,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             if decision != .awaitDeletionCheck {
                 try replacementJournal?.clearDeletionCheck(for: descriptor.source)
             }
-            try persist(decision, in: &record, readFrom: cached)
+            try persist(decision, in: &record, readFrom: cached, seriesStacks: relatedReads.seriesStacks)
         } catch {
             releasePendingUploadClaims(ownedBy: descriptor)
             throw error
@@ -908,7 +910,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             return (
                 try await rootEligible(
                     remoteItems, contentHash: contentHash, requiresActiveMain: requiresActiveMain,
-                    reads: &relatedReads),
+                    seriesMemberSHA1Hex: descriptor.seriesMemberSHA1Hex, reads: &relatedReads),
                 false
             )
         }
@@ -1019,16 +1021,69 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// A main photo with no replacement never adopts a related file of another photo: a burst frame, the original
     /// under an edited photo, or a paired video. Those bytes do not make a photo of their own, so the primary
     /// uploads as its own photo. With a replacement, `candidates` already counts only live main photos.
+    ///
+    /// The main photo of a series is the exception for a frame (#1716). The person can make another frame of a series
+    /// that Proton holds the main photo: a pick, a removed pick, or a deleted main photo. Proton then holds the new main
+    /// photo only as a related file of the earlier main photo, and it has no write that moves related files to another
+    /// main photo. Such a row stands for the main photo that holds it, so the series keeps its one stack and its frames
+    /// settle as its related files. Only a main photo that holds this series counts as its stack, see `holdsSeries`;
+    /// the related file of another photo with the same bytes, such as the original under an edited copy, stays out. The
+    /// stack counts like any main photo: its own state decides, and `seriesStacks` keeps the manifest fast path from
+    /// adopting it, see `persist`. These rows come first, so the stack wins over a standalone photo with the same bytes,
+    /// which stays untouched.
     private func rootEligible(
         _ remoteItems: [RemotePhotoDuplicate], contentHash: String, requiresActiveMain: Bool,
-        reads: inout RelatedProofReads
+        seriesMemberSHA1Hex: Set<String>, reads: inout RelatedProofReads
     ) async throws -> [RemotePhotoDuplicate] {
         let matches = Set(
             remoteItems.filter { $0.linkState == .active && $0.contentHash == contentHash }.compactMap(\.linkID))
         guard !matches.isEmpty else { return remoteItems }
         let related = try await relatedLinks(among: matches, requiresActiveMain: requiresActiveMain, reads: &reads)
         guard !related.isEmpty else { return remoteItems }
-        return remoteItems.filter { item in item.linkID.map { !related.contains($0) } ?? true }
+        var stacks: [RemotePhotoDuplicate] = []
+        var others: [RemotePhotoDuplicate] = []
+        for item in remoteItems {
+            guard let linkID = item.linkID, related.contains(linkID) else {
+                others.append(item)
+                continue
+            }
+            // Outside a series no frame proves a stack, so the row leaves, as before.
+            guard let stack = (reads.visibility[linkID] ?? rootVisibility[linkID])?.mainPhotoLinkID,
+                try await holdsSeries(stack, memberSHA1Hex: seriesMemberSHA1Hex, reads: &reads)
+            else { continue }
+            reads.seriesStacks.insert(stack)
+            stacks.append(
+                RemotePhotoDuplicate(
+                    nameHash: item.nameHash, contentHash: item.contentHash, linkState: item.linkState,
+                    linkID: stack, clientUID: nil))
+        }
+        return stacks + others
+    }
+
+    /// Whether main photo `stack` holds the series of these frames: the bytes of a frame are `stack` itself (the earlier
+    /// main photo) or a related file of it. The roles come from state reads, so a stack in the trash answers as well. A
+    /// failed read fails the check. Each answer is kept for the check. Without frames (a photo outside a series), no
+    /// main photo holds the series.
+    private func holdsSeries(
+        _ stack: String, memberSHA1Hex: Set<String>, reads: inout RelatedProofReads
+    ) async throws -> Bool {
+        guard !memberSHA1Hex.isEmpty else { return false }
+        if let known = reads.seriesProofs[stack] { return known }
+        var holds = false
+        for sha1Hex in memberSHA1Hex.sorted() where !holds {
+            let content = try await checker.contentHash(forSHA1Hex: sha1Hex)
+            let rows = try await checker.findDuplicates(contentHash: content, limit: Self.rootMatchBound)
+            try Task.checkCancellation()
+            let links = Set(rows.filter { $0.linkState == .active && $0.contentHash == content }.compactMap(\.linkID))
+            if links.contains(stack) {
+                holds = true
+            } else if !links.isEmpty {
+                try await readInThisCheck(links, reads: &reads)
+                holds = links.contains { reads.visibility[$0]?.mainPhotoLinkID == stack }
+            }
+        }
+        reads.seriesProofs[stack] = holds
+        return holds
     }
 
     /// The manifest row whose remote link this resource may adopt. For a root, a primary row proves no main photo:
@@ -1568,6 +1623,10 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         var restoredMemberChecked = false
         var restoredMemberLinkID: String?
         var restoredMemberIsUnderDestination = false
+        /// The main photos that stand for a series main photo through a frame that they hold, see `rootEligible`.
+        var seriesStacks: Set<String> = []
+        /// Whether a main photo holds the series of this check, see `holdsSeries`.
+        var seriesProofs: [String: Bool] = [:]
     }
 
     /// Applies the burst-member rule. The server names the related photos of the member's main photo only when
@@ -1582,6 +1641,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         var relatedLinkIDs: Set<String> = []
         if hasActiveContentMatch, let mainLinkID = descriptor.mainRemoteLinkID {
             relatedLinkIDs = try await relatedPhotos(of: mainLinkID, reads: &reads)
+            // The main photo itself holds the bytes of a frame that was the main photo of the series before (#1716).
+            relatedLinkIDs.insert(mainLinkID)
         }
         return UploadDuplicateDecisionPolicy.burstMemberCandidates(
             remoteItems, contentHash: contentHash, relatedLinkIDs: relatedLinkIDs)
@@ -1683,11 +1744,21 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// Persists only outcomes that remain useful across runs. Active duplicates are trusted by the
     /// manifest fast path. Trashed rows are diagnostic only and are rechecked because users can
     /// restore or permanently delete them. Draft/deleted states stay transient.
+    ///
+    /// A series main photo that counts through the stack that holds it as a frame (`seriesStacks`, see `rootEligible`)
+    /// keeps the stack as `seriesStack`: the stack is another photo's main file, not a copy of these bytes. Album sync
+    /// reads that link. Only a check of the photo as the main of its series adopts the stack, never the manifest fast
+    /// path, another photo with these bytes, or a check after the photo left its series.
     private func persist(
         _ decision: UploadDuplicateDecision, in record: inout UploadIdentityRecord,
-        readFrom cached: UploadIdentityRecord?
+        readFrom cached: UploadIdentityRecord?, seriesStacks: Set<String> = []
     ) throws {
         switch decision {
+        case .skip(.activeDuplicate, let remoteLinkID?) where seriesStacks.contains(remoteLinkID):
+            record.outcome = UploadIdentityManifestStore.Outcome.seriesStack.rawValue
+            record.remoteLinkID = remoteLinkID
+            record.updatedAt = now()
+            try persistRecord(record, readFrom: cached)
         case .skip(.activeDuplicate, let remoteLinkID):
             record.outcome = UploadIdentityManifestStore.Outcome.duplicateActive.rawValue
             record.remoteLinkID = remoteLinkID

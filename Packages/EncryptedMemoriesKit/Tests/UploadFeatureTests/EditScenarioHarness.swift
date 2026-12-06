@@ -36,6 +36,10 @@ final class EditScenarioLibrary: UploadBackupAssetCatalog, PhotoLibraryAssetEnum
         var deleted = false
         var omitOriginal = false
         var livePlaybackOff = false
+        /// The burst series of the photo, with the burst properties that `PhotoKitAssetMapper` reads.
+        var burstIdentifier: String?
+        var isUserPick = false
+        var representsBurst = false
 
         var source: UploadSourceIdentity {
             UploadSourceIdentity(kind: .photoLibraryAsset, identifier: identifier)
@@ -105,6 +109,64 @@ final class EditScenarioLibrary: UploadBackupAssetCatalog, PhotoLibraryAssetEnum
         }
     }
 
+    /// Adds a burst series of `identifiers` in capture order. `representative` is the photo that Photos shows for the
+    /// collapsed series.
+    func addSeries(_ series: String, identifiers: [String], representative: String) {
+        lock.withLock {
+            for (index, identifier) in identifiers.enumerated() {
+                var asset = Asset(
+                    identifier: identifier, basename: "IMG_\(series)_\(index + 1)",
+                    original: Data("original-\(identifier)".utf8))
+                asset.burstIdentifier = series
+                asset.representsBurst = identifier == representative
+                assets[identifier] = asset
+            }
+        }
+    }
+
+    /// The person marks `identifier` as a pick of its series, or removes the pick.
+    func pick(_ identifier: String, _ picked: Bool = true) {
+        lock.withLock { assets[identifier]?.isUserPick = picked }
+    }
+
+    /// Photos' "Keep Only Favorites": the pick stays as a photo of its own and the other photos of its series leave.
+    func keepOnlyPick(_ identifier: String) {
+        lock.withLock {
+            guard let series = assets[identifier]?.burstIdentifier else { return }
+            for (other, asset) in assets where asset.burstIdentifier == series && other != identifier {
+                assets[other]?.deleted = true
+            }
+            assets[identifier]?.burstIdentifier = nil
+            assets[identifier]?.isUserPick = false
+            assets[identifier]?.representsBurst = false
+        }
+    }
+
+    /// The plan of the series of `asset` over the photos that are still in the library, like
+    /// `PhotoKitAssetMapper.burstPlan`. Call it while holding the lock.
+    private func seriesPlan(of asset: Asset) -> PhotoBurstUploadPlan? {
+        guard let series = asset.burstIdentifier else { return nil }
+        let fetched = assets.values.filter { !$0.deleted && $0.burstIdentifier == series }
+            .sorted { $0.identifier < $1.identifier }
+            .map {
+                PhotoBurstAssetDescriptor(
+                    info: $0.info, burstIdentifier: series, isUserPick: $0.isUserPick,
+                    representsBurst: $0.representsBurst, isShownOnItsOwn: false)
+            }
+        return PhotoBurstUploadPlanner.plan(forSeries: series, fetched: fetched)
+    }
+
+    /// The photo as a scan sees it: a series photo carries the plan of its series. Call it while holding the lock.
+    private func plannedInfo(_ asset: Asset) -> PhotoBackupAssetInfo {
+        guard let plan = seriesPlan(of: asset) else { return asset.info }
+        return PhotoBurstUploadPlanner.applying(plan, to: asset.info)
+    }
+
+    /// The photo `identifier` as a scan sees it now.
+    func plannedInfo(_ identifier: String) throws -> PhotoBackupAssetInfo {
+        try XCTUnwrap(lock.withLock { assets[identifier].map(plannedInfo) })
+    }
+
     func shareCloudIdentifier(_ identifier: String, between assetIDs: [String]) {
         lock.withLock { for assetID in assetIDs { assets[assetID]?.cloudIdentifier = identifier } }
     }
@@ -164,8 +226,8 @@ final class EditScenarioLibrary: UploadBackupAssetCatalog, PhotoLibraryAssetEnum
     }
 
     func candidate(_ identifier: String = "asset-1") throws -> UploadBackupAssetCandidate {
-        let asset = try XCTUnwrap(lock.withLock { assets[identifier] })
-        return try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: asset.info))
+        let info = try XCTUnwrap(lock.withLock { assets[identifier].map(plannedInfo) })
+        return try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: info))
     }
 
     func publishRender(_ bytes: String, identifier: String = "asset-1") {
@@ -192,7 +254,10 @@ final class EditScenarioLibrary: UploadBackupAssetCatalog, PhotoLibraryAssetEnum
     }
 
     func candidates() -> AsyncThrowingStream<UploadBackupAssetCandidate, any Error> {
-        let candidates = snapshot.filter { !$0.deleted }.compactMap { PhotoBackupAssetPlanner.candidate(for: $0.info) }
+        let infos = lock.withLock {
+            assets.values.sorted { $0.identifier < $1.identifier }.filter { !$0.deleted }.map(plannedInfo)
+        }
+        let candidates = infos.compactMap { PhotoBackupAssetPlanner.candidate(for: $0) }
         return AsyncThrowingStream { continuation in
             for candidate in candidates { continuation.yield(candidate) }
             continuation.finish()
@@ -202,8 +267,11 @@ final class EditScenarioLibrary: UploadBackupAssetCatalog, PhotoLibraryAssetEnum
     func infoChunks(
         identifiers: [String]?, startOffset: Int, chunkSize: Int
     ) -> AsyncThrowingStream<[PhotoBackupAssetInfo], any Error> {
-        let infos = snapshot.filter { !$0.deleted && (identifiers?.contains($0.identifier) ?? true) }
-            .dropFirst(identifiers == nil ? startOffset : 0).map(\.info)
+        let infos = lock.withLock {
+            assets.values.sorted { $0.identifier < $1.identifier }
+                .filter { !$0.deleted && (identifiers?.contains($0.identifier) ?? true) }
+                .dropFirst(identifiers == nil ? startOffset : 0).map(plannedInfo)
+        }
         return AsyncThrowingStream { continuation in
             for offset in stride(from: 0, to: infos.count, by: chunkSize) {
                 continuation.yield(Array(infos[offset..<min(offset + chunkSize, infos.count)]))
@@ -220,10 +288,11 @@ final class EditScenarioLibrary: UploadBackupAssetCatalog, PhotoLibraryAssetEnum
         }
         // The production resolver maps the asset without its cloud identifier, so the resolved candidate carries no
         // external identity; only the candidates of a scan do. PhotoLibraryResourceResolver.swift:47.
-        var resolvedInfo = asset.info
+        let info = lock.withLock { plannedInfo(asset) }
+        var resolvedInfo = info
         resolvedInfo.cloudIdentifier = nil
         let candidate = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: resolvedInfo))
-        let plan = try XCTUnwrap(PhotoBackupAssetPlanner.exportPlan(for: asset.info))
+        let plan = try XCTUnwrap(PhotoBackupAssetPlanner.exportPlan(for: info))
         // The real planner supplies edit fingerprints and every secondary resource role.
         // PhotoBackupAssetPlan.swift:213-217, 251-288, 325-332.
         // Mirror PhotoLibraryResourceResolver.swift:78-81, 106-111, 187-194:
@@ -279,11 +348,20 @@ final class EditScenarioLibrary: UploadBackupAssetCatalog, PhotoLibraryAssetEnum
         case .fullSizePairedVideo: bytes = try XCTUnwrap(asset.renderedPairedVideo)
         case .originalPhoto: bytes = asset.original
         case .adjustmentData: bytes = try XCTUnwrap(asset.adjustmentData)
+        case .burstMember:
+            // The bytes of a series member come from the member's own photo, like `PhotoLibraryResourceResolver`.
+            let member = lock.withLock { () -> Asset? in
+                guard let plan = seriesPlan(of: asset), plan.members.indices.contains(item.ordinal) else { return nil }
+                return assets[plan.members[item.ordinal].localIdentifier]
+            }
+            bytes = try XCTUnwrap(member).original
         default: throw UploadError.backend("The scenario has no bytes for resource \(item.role.rawValue)")
         }
         let assetDirectory = directory.appendingPathComponent(asset.identifier, isDirectory: true)
-        let url = assetDirectory.appendingPathComponent(
-            materialize ? "\(asset.generation)-\(item.role.rawValue)" : ".not-materialized")
+        let fileName =
+            item.role == .burstMember
+            ? "\(asset.generation)-\(item.role.rawValue)\(item.ordinal)" : "\(asset.generation)-\(item.role.rawValue)"
+        let url = assetDirectory.appendingPathComponent(materialize ? fileName : ".not-materialized")
         if materialize {
             try FileManager.default.createDirectory(at: assetDirectory, withIntermediateDirectories: true)
             try bytes.write(to: url)

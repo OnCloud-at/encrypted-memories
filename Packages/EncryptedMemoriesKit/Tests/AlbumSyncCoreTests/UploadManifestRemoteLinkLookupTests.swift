@@ -54,6 +54,20 @@ import UploadCore
         await lookup.shutdown()
     }
 
+    /// The main photo of a changed series names its stack, whose own main file has other bytes (#1716).
+    @Test func mapsASeriesStackWithoutContent() async throws {
+        let (store, url) = try makeManifest()
+        store.upsert(record(assetID: "new-main", resource: .primary, linkID: "l-stack", outcome: .seriesStack))
+        store.close()
+
+        let lookup = try #require(UploadManifestRemoteLinkLookup(manifestURL: url, policy: .conservative))
+        let links = await lookup.remoteLinks(for: ["new-main"])
+        #expect(links["new-main"]?.uid.nodeID == "l-stack")
+        #expect(links["new-main"]?.sha1Hex == nil)
+        #expect(links["new-main"]?.isTrashed == false)
+        await lookup.shutdown()
+    }
+
     @Test func mapsDuplicateOutcomesAndSkipsUnfinishedRows() async throws {
         let (store, url) = try makeManifest()
         store.upsert(record(assetID: "uploaded", resource: .primary, linkID: "l-1", outcome: .uploaded))

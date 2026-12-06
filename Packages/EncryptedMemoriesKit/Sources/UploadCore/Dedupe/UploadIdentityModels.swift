@@ -123,6 +123,11 @@ public struct UploadResourceDescriptor: Sendable {
     public let originalSHA1Hex: Set<String>
     /// Queue revision for a deletion choice. Runtime only; absent for manual uploads.
     public let backupRevision: UploadBackupRevision?
+    /// SHA-1 (hex) of each frame of the series whose main photo this primary is. Empty outside a series. The duplicate
+    /// check uses it to prove that a stack in Proton holds this series. Runtime only; never persisted.
+    public let seriesMemberSHA1Hex: Set<String>
+    /// The primary of a series whose frames upload as its related photos.
+    var isSeriesMain: Bool { !seriesMemberSHA1Hex.isEmpty }
 
     public init(
         source: UploadSourceIdentity,
@@ -140,7 +145,8 @@ public struct UploadResourceDescriptor: Sendable {
         photoLibraryCreationDate: Date? = nil,
         externalIdentifierIsUnique: Bool = false,
         originalSHA1Hex: Set<String> = [],
-        backupRevision: UploadBackupRevision? = nil
+        backupRevision: UploadBackupRevision? = nil,
+        seriesMemberSHA1Hex: Set<String> = []
     ) {
         self.source = source
         self.fileURL = fileURL
@@ -158,6 +164,7 @@ public struct UploadResourceDescriptor: Sendable {
         self.externalIdentifierIsUnique = externalIdentifierIsUnique
         self.originalSHA1Hex = originalSHA1Hex
         self.backupRevision = backupRevision
+        self.seriesMemberSHA1Hex = seriesMemberSHA1Hex
     }
 
     /// A secondary of a main photo, for example the video of a Live Photo, counts as saved only through a remote
@@ -181,12 +188,12 @@ public struct UploadResourceDescriptor: Sendable {
     /// Carries the primary's existing metadata into the shared duplicate check.
     public func withPhotoLibraryIdentity(
         identifier: String?, edited: Bool, editTime: Date? = nil, creationDate: Date? = nil,
-        isUnique: Bool = false, originalSHA1Hex: Set<String> = []
+        isUnique: Bool = false, originalSHA1Hex: Set<String> = [], seriesMemberSHA1Hex: Set<String> = []
     ) -> UploadResourceDescriptor {
         copy(
             externalIdentifier: identifier, isEditedPhoto: edited, photoLibraryEditTime: editTime,
             photoLibraryCreationDate: creationDate, externalIdentifierIsUnique: isUnique,
-            originalSHA1Hex: originalSHA1Hex)
+            originalSHA1Hex: originalSHA1Hex, seriesMemberSHA1Hex: seriesMemberSHA1Hex)
     }
 
     private func copy(
@@ -199,7 +206,8 @@ public struct UploadResourceDescriptor: Sendable {
         photoLibraryCreationDate: Date? = nil,
         externalIdentifierIsUnique: Bool? = nil,
         originalSHA1Hex: Set<String>? = nil,
-        backupRevision: UploadBackupRevision? = nil
+        backupRevision: UploadBackupRevision? = nil,
+        seriesMemberSHA1Hex: Set<String>? = nil
     ) -> UploadResourceDescriptor {
         UploadResourceDescriptor(
             source: source,
@@ -217,7 +225,8 @@ public struct UploadResourceDescriptor: Sendable {
             photoLibraryCreationDate: photoLibraryCreationDate ?? self.photoLibraryCreationDate,
             externalIdentifierIsUnique: externalIdentifierIsUnique ?? self.externalIdentifierIsUnique,
             originalSHA1Hex: originalSHA1Hex ?? self.originalSHA1Hex,
-            backupRevision: backupRevision ?? self.backupRevision
+            backupRevision: backupRevision ?? self.backupRevision,
+            seriesMemberSHA1Hex: seriesMemberSHA1Hex ?? self.seriesMemberSHA1Hex
         )
     }
 }

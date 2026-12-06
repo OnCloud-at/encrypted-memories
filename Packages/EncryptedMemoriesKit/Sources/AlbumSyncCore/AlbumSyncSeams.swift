@@ -163,6 +163,11 @@ public final class UploadManifestRemoteLinkLookup: AlbumSyncRemoteLinkLookup, @u
                     sha1Hex: record.sha1Hex.isEmpty ? nil : record.sha1Hex,
                     isTrashed: true
                 )
+            case .seriesStack:
+                // The stack holds this photo as a frame; its own main file has other bytes, so no content is named.
+                result[identifier] = AlbumSyncRemoteLink(
+                    uid: PhotoUID(volumeID: record.remoteVolumeID ?? "", nodeID: linkID), sha1Hex: nil,
+                    isTrashed: false)
             }
         }
         return result
