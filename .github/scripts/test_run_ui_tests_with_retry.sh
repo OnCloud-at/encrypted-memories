@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests of run_ui_tests_with_retry.sh and runner_state.sh with a fake test command and a fake xcrun.
+# Tests of run_ui_tests_with_retry.sh, runner_state.sh and run_with_runner_samples.sh with a fake test command and a fake xcrun.
 #
 # Matched strings, as defined in the wrapper:
 #   bootstrap failure: a line that starts with "<Name>-Runner (<pid>) encountered an error (Early unexpected exit,
@@ -296,6 +296,51 @@ GITHUB_STEP_SUMMARY="$summary_file" bash "$state" end > /dev/null
 contains 'state: summary' "$summary_file" '== runner state (end) =='
 GITHUB_STEP_SUMMARY=/nonexistent/summary bash "$state" end > /dev/null 2>&1
 expect 'state with an unwritable summary: exit' 0 "$?"
+
+# 11. The sampler prints one line of the runner state while a command runs, for the job that loses its runner (#1694).
+# A line that reaches the streamed log before the runner dies is the only record of that moment.
+sampler="$here/run_with_runner_samples.sh"
+new_case sample
+sample_output="$(GITHUB_STEP_SUMMARY="$work/sample-summary" bash "$state" sample)"; sample_status=$?
+expect 'sample: exit' 0 "$sample_status"
+printf '%s\n' "$sample_output" > "$work/sample-output"
+expect 'sample: one line' 1 "$(wc -l < "$work/sample-output" | tr -d ' ')"
+contains 'sample: prefix' "$work/sample-output" '[runner-sample] '
+contains 'sample: load' "$work/sample-output" 'load='
+contains 'sample: free disk' "$work/sample-output" 'disk_free='
+lacks 'sample: names only, no path' "$work/sample-output" '/'
+[[ ! -e "$work/sample-summary" ]] || fail 'sample: a sample must not write the step summary'
+bare_sample="$(env PATH=/nonexistent /bin/bash "$state" sample)"; bare_sample_status=$?
+expect 'sample without any tool: exit' 0 "$bare_sample_status"
+printf '%s\n' "$bare_sample" | grep -q -F '[runner-sample] ' || fail 'sample without any tool: prefix'
+
+# The wrapper passes the exit status and the output of the command through, and prints samples while it runs.
+new_case sampler_status
+for code in 0 7 127; do
+  command_output="$(RUNNER_SAMPLE_SECONDS=1 bash "$sampler" bash -c "echo command-output; sleep 3; exit $code")"
+  expect "sampler: exit status $code of the command" "$code" "$?"
+  printf '%s\n' "$command_output" > "$case_dir/output-$code"
+  contains "sampler: output of the command ($code)" "$case_dir/output-$code" 'command-output'
+  (( $(grep -c -F '[runner-sample] ' "$case_dir/output-$code") >= 2 )) || fail "sampler: fewer than two samples during a 3 s command ($code)"
+done
+RUNNER_SAMPLE_SECONDS=1 bash "$sampler" /nonexistent/command > /dev/null 2>&1
+expect 'sampler: a missing command gives 127' 127 "$?"
+
+# The sampler ends with the command: the step must not wait for the interval, and no sample follows the end.
+new_case sampler_stop
+started_at=$SECONDS
+stop_output="$(RUNNER_SAMPLE_SECONDS=30 bash "$sampler" bash -c 'sleep 1')"
+(( SECONDS - started_at < 15 )) || fail 'sampler: the step waited for the sampling interval after the command ended'
+expect 'sampler: only the first sample of a 1 s command at a 30 s interval' 1 "$(printf '%s\n' "$stop_output" | grep -c -F '[runner-sample] ')"
+
+# A sampler that fails or hangs never changes the result of the step.
+new_case sampler_broken
+cp "$sampler" "$case_dir/run_with_runner_samples.sh"
+printf '#!/bin/bash\nexit 3\n' > "$case_dir/runner_state.sh"
+RUNNER_SAMPLE_SECONDS=1 bash "$case_dir/run_with_runner_samples.sh" bash -c 'sleep 2; exit 5' > /dev/null 2>&1
+expect 'sampler: a failing sample does not hide the exit status of the command' 5 "$?"
+RUNNER_SAMPLE_SECONDS=1 bash "$case_dir/run_with_runner_samples.sh" bash -c 'exit 0' > /dev/null 2>&1
+expect 'sampler: a failing sample does not fail a successful command' 0 "$?"
 
 expect 'the real step summary was not written' "$real_summary_size" "$(file_size "$real_summary")"
 expect 'the real step output was not written' "$real_output_size" "$(file_size "$real_output")"

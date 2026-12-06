@@ -173,8 +173,9 @@ else
 fi
 export DEVELOPER_DIR
 
-# CI starts the simulator after the prepare step, while the test bundles build, so the boot is done when the
-# tests start. The wait below still covers a boot that has not finished.
+# CI starts the simulator before the tests run: the UI job after the prepare step, while the test bundles build, so the
+# boot is done when the tests start; the hosted tests job after the build, so that the simulator does not take memory
+# from the compiler (#1694). The wait below covers a boot that has not finished.
 if [[ "$ACTION" == "boot-simulator" ]]; then
   if [[ -z "$SIMULATOR_UDID" ]]; then
     echo "[ios-tests] no simulator to start."
