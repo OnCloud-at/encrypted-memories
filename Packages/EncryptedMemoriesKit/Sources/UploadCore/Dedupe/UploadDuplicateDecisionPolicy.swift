@@ -22,6 +22,15 @@ public enum UploadDuplicateDecisionPolicy {
         func matchesNameAndBytes(of row: RemotePhotoDuplicate) -> Bool {
             row.nameHash == nameHash && row.contentHash == contentHash
         }
+
+        /// Whether `row` is an unlinked mark of this resource (#1648): it has this name and these bytes, no link (nil
+        /// or empty), no LinkState and no client identity. It names no copy that a read could prove. Proton's own iOS
+        /// client reads this shape as a photo that the person deleted, so it is no proof of a copy and no permission
+        /// to upload either.
+        func isUnlinkedMark(_ row: RemotePhotoDuplicate) -> Bool {
+            matchesNameAndBytes(of: row) && (row.linkID?.isEmpty ?? true) && row.linkState == nil
+                && row.clientUID == nil
+        }
     }
 
     public static func decide(

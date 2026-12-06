@@ -590,6 +590,21 @@ public struct PhotoUploadRequest: Sendable {
 
 // MARK: - Errors
 
+/// Proton refused a new photo because another file holds its name: the answer `AlreadyExists` (code 2500) of a file
+/// creation whose conflicting node is no draft. The SDK resolves a draft conflict itself. The refused upload created
+/// nothing. The library backup returns a photo that the person chose to back up again to the person's question
+/// (#1648); every other path treats it as the backend error with the same text, as before.
+public struct UploadRemoteNameConflictError: LocalizedError, Equatable, Sendable {
+    public let message: String
+
+    public init(message: String) { self.message = message }
+
+    public var errorDescription: String? { message }
+
+    /// The error that every path outside the person's question keeps.
+    public var backendError: UploadError { .backend(message) }
+}
+
 public enum UploadError: LocalizedError, Equatable {
     case unsupportedFile(String)
     case fileMissing(String)

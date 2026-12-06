@@ -868,15 +868,20 @@ final class EditReplacementTests: XCTestCase {
         XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "other-device"))
     }
 
-    /// A row without a state and without a link (absent or empty) cannot be read; the edit waits, as a photo that
-    /// replaces nothing does (#1673).
-    func testARowWithoutAStateAndWithoutALinkKeepsTheEditWaiting() async throws {
+    /// A row without a state, without a link (absent or empty) and without a client identity is an unlinked mark: a
+    /// copy of these bytes that is gone. The photo is live, so the mark is an earlier version, as a copy in the trash
+    /// is, and the edit uploads without a question (#1648; it waited before, #1673).
+    func testAnUnlinkedMarkOfALiveEditIsAnEarlierVersion() async throws {
         let edit = try await liveEdit(rows: [editRow(nil)], state: nil)
-        await assertTheEditWaits(edit)
+        for link in ["", nil] as [String?] {
+            checker.remoteItemsByNameHash["nh(IMG_1.JPG)"] = [editRow(link)]
+            await pipeline.invalidateCachedRemoteState()
 
-        checker.remoteItemsByNameHash["nh(IMG_1.JPG)"] = [editRow("")]
-        await pipeline.invalidateCachedRemoteState()
-        await assertTheEditWaits(edit)
+            let result = try await pipeline.resolve(edit)
+            if result.decision.uploadsBytes { await pipeline.uploadDidFail(edit) }
+
+            XCTAssertEqual(result.decision, .upload, "\(String(describing: link))")
+        }
     }
 
     /// The photo is live, so a copy in the trash is an earlier version that the backup replaced, not a deletion by
