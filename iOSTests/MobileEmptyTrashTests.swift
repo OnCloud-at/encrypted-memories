@@ -1,6 +1,7 @@
 import Foundation
 import PhotoLibraryBackupAdapter
 import PhotosCore
+import SQLite3
 import Testing
 import UploadCore
 
@@ -90,9 +91,15 @@ import UploadCore
             #expect(store.sourceState(for: source)?.listedInTrash == true)
 
             if storeFails {
-                store.close()
+                // Another connection holds the write lock, so the removal fails with SQLITE_BUSY while the store
+                // stays readable. A closed store would not do: every later publish of the pending coordinator then
+                // shows empty lists, and its throttled publish lands before or after the check depending on the
+                // speed of the runner (#1722).
+                let lock = try WriteLock(url: pending.storeURL)
                 await #expect(throws: CancellationError.self) { try await model.emptyTrash() }
+                lock.release()
                 #expect(emptied.current == 0, "a failed pending removal must stop before Proton")
+                #expect(store.sourceState(for: source)?.listedInTrash == true)
                 #expect(model.pendingTrash.localUIDs == [source.localUID])
             } else {
                 try await model.emptyTrash()
@@ -116,6 +123,27 @@ import UploadCore
 
         #expect(checks.current == 0)
         #expect(model.pendingGrid == nil)
+    }
+
+    /// A second connection that holds the write lock of a database until `release()`.
+    private final class WriteLock {
+        private var handle: OpaquePointer?
+
+        init(url: URL) throws {
+            try #require(sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+            // The store may be in the middle of its own write; wait for it instead of failing.
+            sqlite3_busy_timeout(handle, 10_000)
+            try #require(sqlite3_exec(handle, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK)
+        }
+
+        func release() {
+            guard let handle else { return }
+            sqlite3_exec(handle, "ROLLBACK;", nil, nil, nil)
+            sqlite3_close(handle)
+            self.handle = nil
+        }
+
+        deinit { release() }
     }
 
     private func eventually(_ condition: () -> Bool) async -> Bool {

@@ -49,6 +49,8 @@ struct SettledPendingRemote: PendingRemoteEffects {
     let store: PendingBackupManifestStore
     private let controller: PhotoLibraryBackupController
     let session: PendingGridSession
+    /// The database file of `store`.
+    var storeURL: URL { directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName) }
 
     /// `prepare` runs on the controller before the model installs it.
     init(
