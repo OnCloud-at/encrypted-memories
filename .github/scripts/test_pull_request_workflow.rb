@@ -1110,6 +1110,19 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_includes hygiene.fetch("run"), "bash .github/scripts/test_run_ui_tests_with_retry.sh"
   end
 
+  # Two compile jobs on the 3 CPUs of the hosted iOS runner (#1694). Every other job keeps the default of xcodebuild.
+  def test_only_the_hosted_ios_job_limits_the_compile_jobs
+    jobs = @workflow.fetch("jobs")
+    assert_equal "2", jobs.fetch("ios-verification").fetch("env").fetch("ENCRYPTED_MEMORIES_XCODEBUILD_JOBS")
+    jobs.each do |name, job|
+      next if name == "ios-verification"
+      refute_includes job.fetch("env", {}).keys, "ENCRYPTED_MEMORIES_XCODEBUILD_JOBS", name
+      job.fetch("steps", []).each do |step|
+        refute_includes step.fetch("env", {}).keys, "ENCRYPTED_MEMORIES_XCODEBUILD_JOBS", name
+      end
+    end
+  end
+
   def test_both_simulator_jobs_boot_the_simulator_after_prepare_and_never_depend_on_it
     %w[ios-verification ios-ui-verification].each do |name|
       job = @workflow.fetch("jobs").fetch(name)

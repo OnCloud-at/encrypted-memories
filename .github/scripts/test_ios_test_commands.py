@@ -23,7 +23,7 @@ ENCRYPTED_MEMORIES_XCODE_SOURCE_PACKAGES="$TEST_ROOT/packages"
 ENCRYPTED_MEMORIES_XCODE_PACKAGE_CACHE="$TEST_ROOT/cache"
 encryptedmemories_acquire_build_lock() { :; }
 encryptedmemories_pin_generated_project_packages() { :; }
-''' + self.resolver_function())
+''' + self.resolver_function() + self.jobs_function())
         (self.root / 'BuildSupport').mkdir()
         (self.root / 'BuildSupport/Package.resolved').write_text('{}')
         pinned = self.root / 'EncryptedMemories.xcodeproj/project.xcworkspace/xcshareddata/swiftpm'
@@ -65,12 +65,20 @@ if sys.argv[1:2] == ['xcodebuild']:
             command.chmod(0o755)
 
     @staticmethod
-    def resolver_function():
-        """The real package-resolve helper of scripts/build-paths.sh, so the script under test runs it unchanged."""
+    def build_paths_function(name):
+        """A real helper of scripts/build-paths.sh, so the script under test runs it unchanged."""
         text = (Path(__file__).resolve().parents[2] / 'scripts/build-paths.sh').read_text()
-        match = re.search(r'^encryptedmemories_resolve_xcode_packages\(\) \{.*?^\}\n', text, re.S | re.M)
-        assert match, 'encryptedmemories_resolve_xcode_packages is missing in scripts/build-paths.sh'
+        match = re.search(r'^' + name + r'\(\) \{.*?^\}\n', text, re.S | re.M)
+        assert match, name + ' is missing in scripts/build-paths.sh'
         return match.group(0)
+
+    @classmethod
+    def resolver_function(cls):
+        return cls.build_paths_function('encryptedmemories_resolve_xcode_packages')
+
+    @classmethod
+    def jobs_function(cls):
+        return cls.build_paths_function('encryptedmemories_set_xcodebuild_jobs_args')
 
     def tearDown(self):
         self.scratch.cleanup()
@@ -78,7 +86,7 @@ if sys.argv[1:2] == ['xcodebuild']:
     def run_script(self, mode='hosted', **options):
         environment = dict(os.environ)
         for key in list(environment):
-            if key.startswith('IOS_TEST_'):
+            if key.startswith('IOS_TEST_') or key == 'ENCRYPTED_MEMORIES_XCODEBUILD_JOBS':
                 del environment[key]
         environment.update(TEST_ROOT=str(self.root), PATH=str(self.root / 'bin') + ':' + os.environ['PATH'])
         environment.update(TEST_BOOT_EXIT="0", TEST_PATCH_RUNTIME="0", TEST_TOTAL="7", TEST_XCRESULT_EXIT="0",
@@ -569,6 +577,134 @@ if sys.argv[1:2] == ['xcodebuild']:
                 self.assertEqual(result.returncode, 64)
                 self.assertIn('diagnostics require one simulator', result.stderr)
                 self.assertFalse(any(command and command[0] == 'xcodebuild' for command in self.commands))
+
+
+    def test_the_job_limit_reaches_every_xcodebuild_run_that_compiles(self):
+        prepared = dict(IOS_TEST_ACTION='build-for-testing', IOS_TEST_SCHEME='EncryptedMemoriesMobileCI',
+                        IOS_TEST_PREPARED='1')
+        for mode, options in [('hosted', {}), ('ui', {}), ('hosted', prepared)]:
+            with self.subTest(mode=mode, options=options):
+                result = self.run_script(mode, ENCRYPTED_MEMORIES_XCODEBUILD_JOBS='2', **options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                invocation = self.commands[-1]
+                self.assertEqual(invocation[invocation.index('-jobs') + 1], '2')
+                self.assertEqual(invocation.count('-jobs'), 1)
+                # The package resolution runs no compile job.
+                for command in self.commands:
+                    if '-resolvePackageDependencies' in command:
+                        self.assertNotIn('-jobs', command)
+
+    def test_an_unset_or_empty_job_limit_adds_nothing(self):
+        for options in [{}, {'ENCRYPTED_MEMORIES_XCODEBUILD_JOBS': ''}]:
+            with self.subTest(options=options):
+                result = self.run_script('hosted', **options)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(self.commands)
+                for command in self.commands:
+                    self.assertNotIn('-jobs', command)
+
+    def test_a_test_run_from_the_test_run_file_builds_nothing_and_takes_no_job_limit(self):
+        self.write_xctestrun('EncryptedMemoriesMobileCI_iphonesimulator27.0-arm64.xctestrun')
+        result = self.run_script('hosted', ENCRYPTED_MEMORIES_XCODEBUILD_JOBS='2',
+                                 IOS_TEST_ACTION='test-without-building', IOS_TEST_SCHEME='EncryptedMemoriesMobileCI',
+                                 IOS_TEST_PREPARED='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('-xctestrun', self.commands[-1])
+        self.assertNotIn('-jobs', self.commands[-1])
+
+    def test_an_invalid_job_limit_stops_before_xcodebuild(self):
+        for value in ['0', '-1', '2x', 'two', '2.5', ' 2', '02']:
+            with self.subTest(value=value):
+                result = self.run_script('hosted', ENCRYPTED_MEMORIES_XCODEBUILD_JOBS=value)
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertIn('ENCRYPTED_MEMORIES_XCODEBUILD_JOBS must be a positive integer', result.stderr)
+                self.assertFalse(any(command and command[0] == 'xcodebuild' for command in self.commands))
+                self.assertFalse(any('xcodebuild' in command for command in self.commands))
+
+
+class AppBuildScriptsJobLimit(unittest.TestCase):
+    """The shell build and the universal core build take the same limit from scripts/build-paths.sh."""
+
+    def setUp(self):
+        self.repo = Path(__file__).resolve().parents[2]
+        build_root = Path.home() / 'Developer/xcode/EncryptedMemories'
+        build_root.mkdir(parents=True, exist_ok=True)
+        self.scratch = tempfile.TemporaryDirectory(prefix='ci-jobs-test-', dir=build_root)
+        self.addCleanup(self.scratch.cleanup)
+        self.root = Path(self.scratch.name)
+        (self.root / 'scripts').mkdir()
+        (self.root / 'bin').mkdir()
+        (self.root / 'Packages/EncryptedMemoriesKit').mkdir(parents=True)
+        for name in ['verify-app-shell.sh', 'verify-universal-core.sh']:
+            shutil.copy(self.repo / 'scripts' / name, self.root / 'scripts')
+        (self.root / 'scripts/build-paths.sh').write_text('''ENCRYPTED_MEMORIES_BUILD_ROOT="$TEST_ROOT"
+ENCRYPTED_MEMORIES_SPM_SCRATCH="$TEST_ROOT/spm"
+ENCRYPTED_MEMORIES_SWIFTPM_CACHE="$TEST_ROOT/swiftpm-cache"
+ENCRYPTED_MEMORIES_XCODE_SOURCE_PACKAGES="$TEST_ROOT/packages"
+ENCRYPTED_MEMORIES_XCODE_PACKAGE_CACHE="$TEST_ROOT/cache"
+encryptedmemories_acquire_build_lock() { :; }
+encryptedmemories_pin_generated_project_packages() { :; }
+''' + IOSTestCommands.resolver_function() + IOSTestCommands.jobs_function())
+        launcher = '''#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ['TEST_ROOT'] + '/commands.jsonl', 'a') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\\n')
+'''
+        for name in ['xcrun', 'xcodebuild', 'xcodegen']:
+            command = self.root / 'bin' / name
+            command.write_text(launcher.replace('sys.argv[1:]', "['" + name + "'] + sys.argv[1:]"))
+            command.chmod(0o755)
+
+    def run_script(self, script, *arguments, **options):
+        environment = {key: value for key, value in os.environ.items() if key != 'ENCRYPTED_MEMORIES_XCODEBUILD_JOBS'}
+        environment.update(TEST_ROOT=str(self.root), PATH=str(self.root / 'bin') + ':' + os.environ['PATH'],
+                           SKIP_XCODEGEN='1')
+        environment.update(options)
+        (self.root / 'commands.jsonl').write_text('')
+        result = subprocess.run(['bash', str(self.root / 'scripts' / script), *arguments],
+                                env=environment, capture_output=True, text=True)
+        logged = [json.loads(line) for line in (self.root / 'commands.jsonl').read_text().splitlines()]
+        builds = [command for command in logged
+                  if 'xcodebuild' in command[:2] and 'build' in command and '-resolvePackageDependencies' not in command]
+        return result, logged, builds
+
+    def test_the_shell_build_takes_the_limit(self):
+        for platform in ['ios', 'macos']:
+            with self.subTest(platform=platform):
+                result, _logged, builds = self.run_script('verify-app-shell.sh', platform,
+                                                          ENCRYPTED_MEMORIES_XCODEBUILD_JOBS='2')
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(builds), 1)
+                self.assertEqual(builds[0][builds[0].index('-jobs') + 1], '2')
+
+    def test_the_core_build_takes_the_limit_for_every_scheme(self):
+        result, logged, builds = self.run_script('verify-universal-core.sh', 'build-ios',
+                                                 ENCRYPTED_MEMORIES_XCODEBUILD_JOBS='2')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertGreater(len(builds), 10)
+        for command in builds:
+            self.assertEqual(command.count('-jobs'), 1, command)
+            self.assertEqual(command[command.index('-jobs') + 1], '2')
+        for command in logged:
+            if '-resolvePackageDependencies' in command:
+                self.assertNotIn('-jobs', command)
+
+    def test_without_the_variable_both_builds_add_nothing(self):
+        for script, argument in [('verify-app-shell.sh', 'ios'), ('verify-universal-core.sh', 'build-ios')]:
+            with self.subTest(script=script):
+                result, logged, builds = self.run_script(script, argument)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(builds)
+                for command in logged:
+                    self.assertNotIn('-jobs', command)
+
+    def test_an_invalid_limit_stops_both_builds_before_any_compile(self):
+        for script, argument in [('verify-app-shell.sh', 'ios'), ('verify-universal-core.sh', 'build-ios')]:
+            with self.subTest(script=script):
+                result, _logged, builds = self.run_script(script, argument, ENCRYPTED_MEMORIES_XCODEBUILD_JOBS='0')
+                self.assertEqual(result.returncode, 64, result.stderr)
+                self.assertIn('must be a positive integer', result.stderr)
+                self.assertEqual(builds, [])
 
 
 class PackageLockSelectionTests(unittest.TestCase):

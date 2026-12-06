@@ -27,6 +27,8 @@ case "$PREPARED" in
   0|1) ;;
   *) echo "[ios-tests] IOS_TEST_PREPARED must be 0 or 1." >&2; exit 64 ;;
 esac
+# An invalid ENCRYPTED_MEMORIES_XCODEBUILD_JOBS fails here, before any command runs.
+encryptedmemories_set_xcodebuild_jobs_args
 if [[ -n "${IOS_TEST_PARALLEL_WORKERS:-}" && ! "$IOS_TEST_PARALLEL_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
   echo "[ios-tests] IOS_TEST_PARALLEL_WORKERS must be a positive integer." >&2
   exit 64
@@ -255,7 +257,9 @@ else
   # An unsigned test host has no Keychain entitlement, so sign-out claim purging fails with
   # errSecMissingEntitlement. Ad-hoc signing gives the hosted app its entitlement locally, as
   # scripts/upgrade-test/build_apps.py already does for upgrade builds.
+  # Only this branch compiles (build-for-testing, or an unprepared test run); the test run file branch builds nothing.
   set -- xcrun xcodebuild \
+    ${ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS[@]+"${ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS[@]}"} \
     -project "$ROOT/EncryptedMemories.xcodeproj" \
     -scheme "$SCHEME" \
     -destination "$DESTINATION" \
