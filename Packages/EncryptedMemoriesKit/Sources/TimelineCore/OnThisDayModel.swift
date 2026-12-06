@@ -14,6 +14,19 @@ public struct OnThisDayLibrary: Sendable {
         self.authority = authority
         self.isAvailable = isAvailable
     }
+
+    /// The library holds a complete inventory: the current listing, or the saved listing of an earlier launch while
+    /// the current one cannot finish, for example without a connection. A listing that succeeds later replaces it, and
+    /// the memories follow. Nothing removes or hides data on this answer: it only chooses what On This Day and the
+    /// widget show. A first listing that still runs is not complete, and neither is a saved library without photos:
+    /// like the library grid (`LibraryEmptyPolicy`), a saved zero is no proof of an empty library.
+    var isComplete: Bool {
+        switch authority {
+        case .authoritative: true
+        case .cached: !snapshot.isEmpty
+        case .hydrating: false
+        }
+    }
 }
 
 /// What the memories area can show.
@@ -22,7 +35,7 @@ public enum OnThisDayContent: Equatable, Sendable {
     case unavailable
     /// The inventory is still loading. The stacks hold the matches known so far and may grow.
     case loading([OnThisDayStack])
-    /// The inventory is complete. Empty stacks confirm a day without memories.
+    /// The inventory is complete (`OnThisDayLibrary.isComplete`). Empty stacks confirm a day without memories.
     case ready([OnThisDayStack])
 
     public var stacks: [OnThisDayStack] {
@@ -674,8 +687,7 @@ public final class OnThisDayModel {
                 in: library.snapshot, referenceDate: reference, calendar: calendar, excluding: hidden)
         // Each sync step of the library recomputes. An equal value notifies no observer (the Observable macro compares
         // Equatable values), so an unchanged result leaves the control and the area alone.
-        content =
-            library.authority == .authoritative && !hiddenMemories.isUnknown ? .ready(stacks) : .loading(stacks)
+        content = library.isComplete && !hiddenMemories.isUnknown ? .ready(stacks) : .loading(stacks)
         searchNextMemory(in: library.snapshot, after: reference, calendar: calendar, excluding: hidden)
         keepShownCards(in: stacks)
         if let playingUID, !stacks.contains(where: { shownUID(in: $0) == playingUID }) {

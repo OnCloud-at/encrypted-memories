@@ -39,7 +39,7 @@ Hidden memories are kept on this device for this account. Signing out or deletin
 
 ## When there are no memories
 
-- While the Library still loads, On This Day says **Putting your memories together while the library loads …**.
+- While the Library loads for the first time on this device, On This Day says **Putting your memories together while the library loads …**.
 - When no earlier year has photos from this day, On This Day says **No memories on this day** and names the next day that has memories. A later day of this year shows without its year, for example **Next memories on December 12**. A day of a later year, or a day whose month and day are on or before today's, also shows its year, for example **Next memories on January 12, 2027**.
 - When your Library has no photos from an earlier year yet, On This Day says **Memories appear here once your library has photos from an earlier year.**
 - Without a connection, On This Day uses the Library as this device already has it. When the Library cannot load and this device has none of it, the calendar button is dimmed.
