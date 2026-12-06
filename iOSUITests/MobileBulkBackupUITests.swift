@@ -15,9 +15,7 @@ final class MobileBulkBackupUITests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 30))
         settings.tap()
         app.buttons["backup.settings"].tap()
-        let attention = app.buttons["backup.failedItems"]
-        XCTAssertTrue(attention.waitForExistence(timeout: 10))
-        attention.tap()
+        XCTAssertTrue(app.openBackupProblemList(timeout: 10))
         let bulk = app.buttons["backup.bulk.backUpAgain"]
         XCTAssertTrue(bulk.waitForExistence(timeout: 10))
         XCTAssertTrue(bulk.isEnabled)

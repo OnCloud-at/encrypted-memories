@@ -4,8 +4,9 @@ import XCTest
 
 @testable import UploadCore
 
-/// Only a parked row that waits for the person's decision or for a cause that only the person can fix raises the
-/// orange attention line. Every other row that is not backed up shows in a calm line that opens the same list.
+/// Only a parked row whose cause only the person can fix makes the status a warning (#1706). A deletion decision, a
+/// final row and a photo that is no longer on the device are calm; a failed row that the next launch runs again keeps
+/// the status waiting.
 final class BackupAttentionSplitTests: XCTestCase {
     private var directory: URL!
     private var store: UploadBackupSyncQueueManifestStore!
@@ -49,6 +50,7 @@ final class BackupAttentionSplitTests: XCTestCase {
     // MARK: - Queue summary
 
     func testTheSummaryCountsOnlyPersonFixableParkedRowsAsAttention() throws {
+        // Every group gets its own count, so a swapped mapping cannot pass.
         seed("permission", count: 1, state: .failed, record: .init(kind: .permission, detail: ""))
         seed("deleted", count: 2, state: .failedPermanent, record: .init(kind: .deletedElsewhere, detail: ""))
         seed("local", count: 3, state: .failed, record: .init(kind: .localState, detail: ""))
@@ -64,15 +66,27 @@ final class BackupAttentionSplitTests: XCTestCase {
         let summary = try XCTUnwrap(store.summary())
         XCTAssertEqual(summary.failed, 1 + 2 + 3 + 4 + 5 + 8 + 11)
         XCTAssertEqual(summary.sourceMissing, 7)
-        XCTAssertEqual(summary.attention, 1 + 2, "a failure of the app's own state is calm")
+        XCTAssertEqual(summary.attention, 1 + 8, "a deletion decision and a failure of the app's own state are calm")
+        XCTAssertEqual(summary.attentionIssue, .deviceStorage, "a full device is named before Photos access")
+        XCTAssertEqual(summary.relaunchRetries, 3 + 4 + 11, "failed rows run again at the next launch")
+        XCTAssertEqual(summary.listedParked, 2 + 5, "deletion choices and final rows; missing photos are not listed")
+        XCTAssertEqual(summary.finalParked, 5, "the final rows without a deletion choice")
         XCTAssertEqual(summary.dismissedFailures, 10)
         XCTAssertEqual(summary.waiting, 9)
         XCTAssertEqual(try XCTUnwrap(store.summary()), summary, "a second read gives the same split")
 
         let status = BackupStatus(progress: BackupSyncProgress(summary: summary), isScanning: false)
-        XCTAssertEqual(status.needsAttentionCount, 3)
-        XCTAssertEqual(status.notBackedUpCount, 3 + 4 + 5 + 7 + 8 + 11)
-        XCTAssertEqual(status.notBackedUpFailedCount, 3 + 4 + 5 + 8 + 11, "missing photos have their own line")
+        XCTAssertEqual(status.needsAttentionCount, 9)
+        XCTAssertEqual(status.phase, .needsAttention)
+        XCTAssertTrue(status.hasPhotosNotBackedUp)
+
+        let groups = try XCTUnwrap(store.photoGroupCounts())
+        XCTAssertEqual(groups.needsPerson, 1 + 8 + 9)
+        XCTAssertEqual(groups.waiting, 3 + 4 + 11)
+        XCTAssertEqual(groups.deletedInProton, 2)
+        XCTAssertEqual(groups.other, 5)
+        XCTAssertEqual(groups.notAvailable, 7 + 10)
+        XCTAssertEqual(groups.backedUp, 0)
     }
 
     func testTheSameStoredErrorInAnotherStateIsJudgedByThatState() throws {
@@ -110,7 +124,6 @@ final class BackupAttentionSplitTests: XCTestCase {
         let failed = calm.afterFolderEnumerationFailure()
         XCTAssertEqual(failed.phase, .needsAttention)
         XCTAssertEqual(failed.needsAttentionCount, 1)
-        XCTAssertEqual(failed.notBackedUpCount, 3, "the calm photos keep their count")
         XCTAssertEqual(failed.afterFolderEnumerationFailure(), failed, "a second failure report adds nothing")
         XCTAssertNil(failed.fractionCompleted)
         let empty = BackupStatus().afterFolderEnumerationFailure()
@@ -119,14 +132,25 @@ final class BackupAttentionSplitTests: XCTestCase {
         XCTAssertEqual(BackupStatusPresentation(empty).accessory, .attention)
     }
 
-    /// A pass that checks photos while their total is unknown reads "Checking" and shows no calm line yet.
-    func testAStatusThatChecksPhotosShowsNoCalmLine() {
+    /// A pass that checks photos while their total is unknown reads "Checking" and shows no info yet.
+    func testAStatusThatChecksPhotosShowsNoInfo() {
         var status = BackupStatus(progress: progress(total: 10, uploaded: 7, failed: 2), isScanning: false)
-        XCTAssertEqual(status.phase, .completed)
+        status.photoGroups = groups(backedUp: 7, other: 2)
         status.photoDisplayProgress = BackupPhotoDisplayProgress(isTotalKnown: false, isChecking: true, fraction: nil)
         let display = BackupStatusPresentation(status)
         XCTAssertTrue(display.isActive)
-        XCTAssertNil(display.localizedNotBackedUp)
+        XCTAssertTrue(display.infoLines.isEmpty)
+    }
+
+    private func groups(
+        backedUp: Int, notAvailable: Int = 0, deleted: Int = 0, other: Int = 0
+    ) -> BackupPhotoGroupCounts {
+        var counts = BackupPhotoGroupCounts()
+        counts.backedUp = backedUp
+        counts.notAvailable = notAvailable
+        counts.deletedInProton = deleted
+        counts.other = other
+        return counts
     }
 
     /// The skipped-file line names the file type, never Proton, and shows only when the scan skipped a file.
@@ -166,14 +190,14 @@ final class BackupAttentionSplitTests: XCTestCase {
         XCTAssertEqual(try line("de", 3), "3 Dateien übersprungen: Dateityp nicht unterstützt")
     }
 
-    func testAPausedStatusShowsNoCalmLine() {
+    func testAPausedStatusShowsNoInfo() {
         var raw = progress(total: 10, uploaded: 5, waiting: 3, failed: 2)
         raw.isRunning = true
         raw.isPausedByPolicy = true
-        let status = BackupStatus(progress: raw, isScanning: false)
+        var status = BackupStatus(progress: raw, isScanning: false)
+        status.photoGroups = groups(backedUp: 5, other: 2)
         XCTAssertEqual(status.phase, .paused)
-        XCTAssertEqual(status.notBackedUpCount, 2)
-        XCTAssertNil(BackupStatusPresentation(status).localizedNotBackedUp)
+        XCTAssertTrue(BackupStatusPresentation(status).infoLines.isEmpty)
     }
 
     /// A stored error is free text, so ten thousand parked rows are ten thousand groups. Both reads must count them
@@ -209,22 +233,52 @@ final class BackupAttentionSplitTests: XCTestCase {
         return progress
     }
 
-    func testCalmRowsNeverClaimThatAllFilesAreBackedUp() {
-        let status = BackupStatus(
-            progress: progress(total: 10, uploaded: 7, failed: 2, sourceMissing: 1), isScanning: false)
+    /// #1706: photos that the backup leaves out calmly end in "All backed up" with one total and an info, never a
+    /// warning or "x of y".
+    func testCalmRowsEndInAFinishedBackupWithOneTotalAndAnInfo() throws {
+        var raw = progress(total: 10, uploaded: 7, failed: 2, sourceMissing: 1)
+        raw.listedParked = 2
+        var status = BackupStatus(progress: raw, isScanning: false)
+        status.photoGroups = groups(backedUp: 7, notAvailable: 1, deleted: 1, other: 1)
         XCTAssertEqual(status.phase, .completed)
         XCTAssertEqual(status.needsAttentionCount, 0)
-        XCTAssertEqual(status.notBackedUpCount, 3)
-        XCTAssertEqual(status.titleKey, "backup.phase_completed_with_omissions")
-        XCTAssertEqual(status.localizedTitle, L10n.string("backup.phase_completed_with_omissions"))
+        XCTAssertEqual(status.titleKey, "backup.phase_completed")
 
         let display = BackupStatusPresentation(status)
-        XCTAssertEqual(display.headlineKey, "backup.phase_completed_with_omissions")
-        XCTAssertEqual(display.accessory, .notice)
-        XCTAssertNil(display.localizedAttention)
-        XCTAssertEqual(display.localizedNotBackedUp, L10n.string("backup.progress_not_backed_up \(3)"))
+        XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_completed"))
+        XCTAssertEqual(display.accessory, .success)
+        XCTAssertNil(display.localizedReviewAction)
+        XCTAssertEqual(display.localizedSubtitle, L10n.string("backup.detail_photos \(7)"))
+        XCTAssertEqual(display.infoLines.map(\.group), [.notAvailable, .deletedInProton, .other])
+        XCTAssertEqual(display.infoLines.map(\.opensList), [false, true, false], "no listed final row yet")
+        var withFinalRow = status
+        withFinalRow.finalParked = 1
+        XCTAssertEqual(
+            BackupStatusPresentation(withFinalRow).infoLines.map(\.opensList), [false, true, true],
+            "a final row keeps its visible reason in the list")
+        XCTAssertEqual(
+            display.infoLines.map(\.text),
+            [
+                L10n.string("backup.info_not_available \(1)"), L10n.string("backup.info_deleted_in_proton \(1)"),
+                L10n.string("backup.info_other \(1)"),
+            ])
         XCTAssertEqual(
             BackupSettingsSummary(isAvailable: true, isEnabled: true, isUserPaused: false, display: display), .on)
+    }
+
+    /// A failed row that the next launch runs again keeps the backup waiting: never "All backed up" while a retry is due.
+    func testAFailedRowThatRunsAgainKeepsTheBackupWaiting() {
+        var raw = progress(total: 10, uploaded: 9, failed: 1)
+        raw.relaunchRetries = 1
+        let status = BackupStatus(progress: raw, isScanning: false)
+        XCTAssertEqual(status.phase, .waiting)
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(display.accessory, .waiting)
+        XCTAssertNotEqual(display.headlineKey, "backup.phase_completed")
+        XCTAssertNil(display.localizedReviewAction)
+        XCTAssertEqual(
+            display.localizedWaitingDetail, L10n.string("backup.detail_waiting \(1)"),
+            "the waiting line opens the list with the failed photo")
     }
 
     func testCalmRowsNextToWaitingWorkKeepTheWaitingHeadline() {
@@ -232,21 +286,22 @@ final class BackupAttentionSplitTests: XCTestCase {
         XCTAssertEqual(status.phase, .waiting)
         let display = BackupStatusPresentation(status)
         XCTAssertEqual(display.accessory, .waiting)
-        XCTAssertEqual(display.notBackedUpCount, 1)
-        XCTAssertNil(display.localizedAttention)
+        XCTAssertNil(display.localizedReviewAction)
     }
 
-    func testAttentionRowsStayOrangeAndTheCalmRowsKeepTheirOwnLine() {
-        let status = BackupStatus(
+    func testAttentionRowsWarnWithOneActionAndNoCount() {
+        var status = BackupStatus(
             progress: progress(total: 10, uploaded: 5, failed: 4, sourceMissing: 1, attention: 2), isScanning: false)
+        status.photoGroups = groups(backedUp: 5, notAvailable: 1)
+        status.photoGroups?.needsPerson = 2
         XCTAssertEqual(status.phase, .needsAttention)
         XCTAssertEqual(status.needsAttentionCount, 2)
-        XCTAssertEqual(status.notBackedUpCount, 3)
         let display = BackupStatusPresentation(status)
         XCTAssertEqual(display.accessory, .attention)
         XCTAssertEqual(display.attentionCount, 2)
-        XCTAssertEqual(display.localizedAttention, L10n.string("backup.progress_attention \(2)"))
-        XCTAssertEqual(display.localizedNotBackedUp, L10n.string("backup.progress_not_backed_up \(3)"))
+        XCTAssertEqual(display.localizedReviewAction, L10n.string("backup.action_review"))
+        XCTAssertEqual(display.localizedSubtitle, L10n.string("counts.backed_up \(L10n.ofTotal(5, of: 7))"))
+        XCTAssertEqual(display.infoLines.map(\.group), [.notAvailable])
         XCTAssertEqual(
             BackupSettingsSummary(isAvailable: true, isEnabled: true, isUserPaused: false, display: display),
             .incomplete)
@@ -255,14 +310,30 @@ final class BackupAttentionSplitTests: XCTestCase {
     func testAnAttentionCountAboveTheParkedRowsIsCappedAtThem() {
         let status = BackupStatus(progress: progress(total: 4, uploaded: 3, failed: 1, attention: 5), isScanning: false)
         XCTAssertEqual(status.needsAttentionCount, 1)
-        XCTAssertEqual(status.notBackedUpCount, 0)
     }
 
-    func testARunningPassShowsNoCalmLineBeforeTheSummarySortsTheRows() {
-        let status = BackupStatus(
+    func testARunningPassShowsNoInfoBeforeTheSummarySortsTheRows() {
+        var status = BackupStatus(
             progress: progress(total: 10, uploaded: 5, waiting: 3, failed: 2, isRunning: true), isScanning: false)
+        status.photoGroups = groups(backedUp: 5, other: 2)
         XCTAssertTrue(status.isActive)
-        XCTAssertNil(BackupStatusPresentation(status).localizedNotBackedUp)
+        var display = BackupStatusPresentation(status)
+        XCTAssertTrue(display.infoLines.isEmpty)
+        display.photoGroups = groups(backedUp: 5, other: 2)
+        XCTAssertTrue(display.infoLines.isEmpty, "an active status shows no info, also with photo counts")
+    }
+
+    /// #1706: with no backed-up photo, the finished status has no count line, but the info still offers the list.
+    func testAFinishedBackupWithoutBackedUpPhotosKeepsTheInfo() {
+        var raw = progress(total: 3, uploaded: 0, failed: 3)
+        raw.listedParked = 3
+        var status = BackupStatus(progress: raw, isScanning: false)
+        status.photoGroups = groups(backedUp: 0, deleted: 3)
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(display.headlineKey, "backup.phase_completed")
+        XCTAssertNil(display.localizedSubtitle)
+        XCTAssertEqual(display.infoLines.map(\.group), [.deletedInProton])
+        XCTAssertEqual(display.infoLines.first?.opensList, true)
     }
 
     func testAFullProtonStorageAsksThePersonWhileItsRowsWait() {
@@ -278,7 +349,22 @@ final class BackupAttentionSplitTests: XCTestCase {
         raw.outstanding = BackupOutstandingSnapshot(count: 3, issue: .deviceStorage)
         let device = BackupStatusPresentation(BackupStatus(progress: raw, isScanning: false))
         XCTAssertEqual(device.headlineKey, "backup.phase_waiting_storage")
-        XCTAssertEqual(device.accessory, .waiting, "device storage stays calm")
+        XCTAssertEqual(device.accessory, .attention, "only the person can free space on the device")
+
+        // At rest the waiting line counts photos; photos that wait for the person keep it as the way into the list.
+        var resting = BackupStatus(progress: raw, isScanning: false)
+        var counted = groups(backedUp: 7)
+        counted.needsPerson = 3
+        resting.photoGroups = counted
+        resting.outstandingIssue = .accountStorage
+        let full = BackupStatusPresentation(resting)
+        XCTAssertEqual(full.headlineKey, "backup.phase_waiting_account_storage")
+        XCTAssertEqual(full.localizedWaitingDetail, L10n.string("backup.detail_waiting \(3)"))
+
+        raw.outstanding = BackupOutstandingSnapshot(count: 3, issue: .permission)
+        let access = BackupStatusPresentation(BackupStatus(progress: raw, isScanning: false))
+        XCTAssertEqual(access.headlineKey, "backup.phase_photo_access")
+        XCTAssertEqual(access.accessory, .attention, "only the person can allow access to the photos")
     }
 
     func testTheWaitingLineNamesProtonOnlyForATemporaryProtonWait() {

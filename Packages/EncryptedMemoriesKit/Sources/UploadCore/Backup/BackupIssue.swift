@@ -29,6 +29,8 @@ public enum BackupIssueCategory: String, Sendable, Equatable {
 /// Both native hosts use this order and the same membership rules.
 public enum BackupIssueSection: String, CaseIterable, Sendable, Identifiable {
     case actionNeeded
+    /// Photos whose backup was removed from Proton Drive: a calm choice, never a warning.
+    case deletedInProton
     case continuesByItself
     case notPossible
 

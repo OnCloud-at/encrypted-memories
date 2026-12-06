@@ -26,6 +26,11 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         case notice
     }
 
+    /// The headlines of a wait whose cause only the person can fix.
+    static let personHeadlineKeys: Set<String> = [
+        "backup.phase_waiting_account_storage", "backup.phase_waiting_storage", "backup.phase_photo_access",
+    ]
+
     /// Stable phase-level geometry for compact platform rows. Per-file transfer changes never alter
     /// this value; only entering or leaving an active known-total pass changes the row height.
     public enum DetailLayout: String, Sendable, Equatable {
@@ -45,23 +50,22 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     public var photoTotalIsKnown: Bool?
 
     // Subtitle inputs kept raw so the localized strings are compiler-checked, not built from a
-    // dynamic key. `backedUp`/`total` render "<n> of <m>"; `attentionCount` drives the optional
-    // attention line.
+    // dynamic key. `backedUp`/`total` render "<n> of <m>"; `attentionCount` drives the review action.
     public var backedUp: Int
     public var total: Int
+    /// Rows whose cause only the person can fix. The headline names the cause; the action line opens the list.
     public var attentionCount: Int
-    /// Rows that are not backed up although nothing the person can fix is known; never worded as attention.
-    public var notBackedUpCount: Int
     /// Retryable work waiting on external state. It may open details, but is never worded as failure.
     public var waitingCount: Int
-    /// Exact-content matches deliberately not restored after Proton reported them deleted.
-    public var skippedRemoteDeletions: Int
     public var nextAttemptAt: Date?
+    /// Photos per group while no pass runs. Nil while a pass runs and for surfaces without photo counts.
+    public var photoGroups: BackupPhotoGroupCounts?
+    /// Final rows that the problem list shows with their reason, so the "Other" line opens the list.
+    public var listsFinalRows = false
     /// Rows still to work on (waiting, checking, uploading). See `BackupStatus.remainingCount`.
     public var remainingCount = 0
     /// Smoothed upload speed; only set while the phase checks or uploads.
     public var uploadSpeedBytesPerSecond: Double?
-    public var degradedDedupeUnresolvedCount: Int
     public var executionOpportunityIssue: BackupExecutionOpportunityIssue?
     /// True while a large first backup runs: the host shows how to make it faster (#275).
     public var showsLargeBackupHint = false
@@ -84,11 +88,8 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         backedUp: Int = 0,
         total: Int = 0,
         attentionCount: Int = 0,
-        notBackedUpCount: Int = 0,
         waitingCount: Int = 0,
-        skippedRemoteDeletions: Int = 0,
         nextAttemptAt: Date? = nil,
-        degradedDedupeUnresolvedCount: Int = 0,
         executionOpportunityIssue: BackupExecutionOpportunityIssue? = nil
     ) {
         self.headlineKey = headlineKey
@@ -98,11 +99,8 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         self.backedUp = backedUp
         self.total = total
         self.attentionCount = attentionCount
-        self.notBackedUpCount = max(0, notBackedUpCount)
         self.waitingCount = waitingCount
-        self.skippedRemoteDeletions = skippedRemoteDeletions
         self.nextAttemptAt = nextAttemptAt
-        self.degradedDedupeUnresolvedCount = max(0, degradedDedupeUnresolvedCount)
         self.executionOpportunityIssue = executionOpportunityIssue
     }
 
@@ -114,47 +112,43 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         case .scanning:
             self.init(
                 headlineKey: "backup.phase_scanning", isActive: true, accessory: .activity,
-                progressFraction: nil, backedUp: status.backedUp, total: backupTarget,
-                skippedRemoteDeletions: status.skippedRemoteDeletions)
+                progressFraction: nil, backedUp: status.backedUp, total: backupTarget)
 
         case .checking:
             self.init(
                 headlineKey: status.titleKey,
                 isActive: true, accessory: .activity,
                 progressFraction: status.fractionCompleted,
-                backedUp: status.backedUp, total: backupTarget,
-                skippedRemoteDeletions: status.skippedRemoteDeletions)
+                backedUp: status.backedUp, total: backupTarget)
 
         case .uploading:
             self.init(
                 headlineKey: "backup.phase_uploading",
                 isActive: true, accessory: .activity,
                 progressFraction: status.fractionCompleted,
-                backedUp: status.backedUp, total: backupTarget,
-                skippedRemoteDeletions: status.skippedRemoteDeletions)
+                backedUp: status.backedUp, total: backupTarget)
 
         case .paused:
             self.init(
                 headlineKey: "backup.phase_paused", isActive: false, accessory: .paused,
                 progressFraction: status.fractionCompleted,
-                backedUp: status.backedUp, total: backupTarget,
-                skippedRemoteDeletions: status.skippedRemoteDeletions)
+                backedUp: status.backedUp, total: backupTarget)
 
         case .waitingForWiFi:
             self.init(
                 headlineKey: "backup.phase_waiting_wifi", isActive: false, accessory: .waitingForWiFi,
                 progressFraction: status.fractionCompleted,
                 backedUp: status.backedUp, total: backupTarget,
-                attentionCount: status.needsAttentionCount,
-                skippedRemoteDeletions: status.skippedRemoteDeletions)
+                attentionCount: status.needsAttentionCount)
 
         case .waiting:
-            let waitingCount = status.waitingCount
-            // Only waits of a week or longer remain: the calm line counts them, and the row promises no retry. A pending
+            // Failed rows that the next launch runs again also wait, and the list shows them.
+            let waitingCount = status.waitingCount + status.relaunchRetries
+            // Only waits of a week or longer remain: the row names no cause and promises no retry time. A pending
             // Photos recheck and a stored index preparation problem are shorter waits that keep their headline and time.
             let onlyLongWaits =
-                waitingCount == 0 && status.longWaitingCount > 0 && status.pendingSourceRechecks == 0
-                && status.remoteIndexPreparationIssue == nil
+                status.longWaitingCount > 0 && status.longWaitingCount >= waitingCount
+                && status.pendingSourceRechecks == 0 && status.remoteIndexPreparationIssue == nil
             let headlineKey: String
             if status.hasOnlyDismissedSourceRechecks {
                 headlineKey = status.titleKey
@@ -167,45 +161,41 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                     case .remoteService: "backup.phase_waiting_proton"
                     case .deviceStorage: "backup.phase_waiting_storage"
                     case .accountStorage: "backup.phase_waiting_account_storage"
+                    case .permission: "backup.phase_photo_access"
                     case .remoteDraft: "backup.phase_waiting_draft"
-                    case .deletedElsewhere: "backup.phase_attention"
                     default: "backup.phase_waiting"
                     }
             }
-            // A full Proton storage is the person's to fix, so its wait asks the person.
+            // A full Proton storage, a full device or missing Photos access is the person's to fix, so its wait asks the
+            // person.
+            let asksPerson = Self.personHeadlineKeys.contains(headlineKey)
             self.init(
                 headlineKey: headlineKey, isActive: false,
-                accessory: headlineKey == "backup.phase_waiting_account_storage" ? .attention : .waiting,
+                accessory: asksPerson ? .attention : .waiting,
                 progressFraction: status.fractionCompleted,
                 backedUp: status.backedUp, total: backupTarget,
                 waitingCount: waitingCount,
-                skippedRemoteDeletions: status.skippedRemoteDeletions,
                 nextAttemptAt: onlyLongWaits ? nil : status.nextAttemptAt)
 
         case .completed:
             self.init(
-                headlineKey: status.hasOmissions
-                    ? "backup.phase_completed_with_omissions"
-                    : status.skippedRemoteDeletions > 0
-                        ? "backup.phase_completed_with_remote_deletions"
-                        : "backup.phase_completed",
-                isActive: false,
-                accessory: status.hasOmissions ? .notice : .success,
-                progressFraction: nil,
-                backedUp: status.backedUp,
-                total: backupTarget,
-                skippedRemoteDeletions: status.skippedRemoteDeletions
-            )
+                headlineKey: "backup.phase_completed", isActive: false, accessory: .success,
+                progressFraction: nil, backedUp: status.backedUp, total: backupTarget)
 
         case .needsAttention:
+            // Only a cause that the person can fix gets here; the headline names it. A queue-wide index or service
+            // interruption leaves scheduled work, never this state.
+            let headlineKey: String =
+                switch status.attentionIssue {
+                case .accountStorage: "backup.phase_waiting_account_storage"
+                case .deviceStorage: "backup.phase_waiting_storage"
+                case .permission: "backup.phase_photo_access"
+                default: "backup.section_action_needed"
+                }
             self.init(
-                headlineKey: "backup.phase_attention", isActive: false, accessory: .attention,
+                headlineKey: headlineKey, isActive: false, accessory: .attention,
                 progressFraction: nil, backedUp: status.backedUp, total: backupTarget,
-                // Only terminal item failures belong under "couldn't be backed up". A
-                // queue-wide index/service interruption can leave a large discovered backlog;
-                // those rows are still scheduled work, not failed photos.
                 attentionCount: status.needsAttentionCount,
-                skippedRemoteDeletions: status.skippedRemoteDeletions,
                 nextAttemptAt: status.nextAttemptAt)
 
         case .idle:
@@ -218,9 +208,6 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         // A speed belongs to a sending phase only; a stale value never shows while paused or waiting.
         if status.phase == .checking || status.phase == .uploading {
             uploadSpeedBytesPerSecond = status.uploadSpeedBytesPerSecond
-        }
-        if status.remoteContentIndexHealth.shouldWarn {
-            degradedDedupeUnresolvedCount = status.remoteContentIndexHealth.unresolvedCount
         }
         if let photo = status.photoDisplayProgress {
             photoTotalIsKnown = photo.isTotalKnown
@@ -238,17 +225,25 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 }
             }
         }
-        // A running pass changes the parked counts before the summary sorts them, so only a resting status shows them.
-        // This follows the photo progress, which can make the status active.
-        if !isActive && status.phase != .paused {
-            notBackedUpCount = status.notBackedUpCount
+        // A resting status counts photos, never queue rows: each photo once, by its newest revision. "x of y" then
+        // compares the backed-up photos with the photos that are backed up or still worked on; photos that the backup
+        // leaves out are the info's to explain. This follows the photo progress, which can make the status active.
+        // A photo total that no scan has confirmed since launch stays hidden, as above.
+        if !isActive && status.phase != .paused && photoTotalIsKnown != false, let groups = status.photoGroups {
+            photoGroups = groups
+            listsFinalRows = status.finalParked > 0
+            backedUp = groups.backedUp
+            total = groups.backedUp + groups.waiting + groups.needsPerson
+            // Photos that wait for the person (a full storage, Photos access) stay in the waiting line, the one way in.
+            if status.phase == .waiting { waitingCount = groups.waiting + groups.needsPerson }
         }
         // The large first backup guide (#275): its hint while it runs, its headline once after a plain completion.
         let guide = status.firstBackupGuide
         // A status that asks the person (for example a full Proton storage) shows no hint about speed.
         showsLargeBackupHint =
             guide == .running && status.phase != .completed && status.phase != .idle && accessory != .attention
-        if guide == .completedUnseen, headlineKey == "backup.phase_completed" {
+        // "All <n> files backed up." claims every file: a backup that left one out keeps the plain completion.
+        if guide == .completedUnseen, headlineKey == "backup.phase_completed", !status.hasOmissions {
             headlineKey = "backup.phase_first_completed"
         }
     }
@@ -272,42 +267,76 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         case "backup.phase_waiting_draft": return L10n.string("backup.phase_waiting_draft")
         case "backup.phase_completed": return L10n.string("backup.phase_completed")
         case "backup.phase_first_completed": return L10n.string("backup.phase_first_completed")
-        case "backup.phase_completed_with_remote_deletions":
-            return L10n.string("backup.phase_completed_with_remote_deletions")
-        case "backup.phase_completed_with_omissions":
-            return L10n.string("backup.phase_completed_with_omissions")
-        case "backup.phase_attention":
-            return attentionCount > 0
-                ? L10n.string("backup.phase_not_backed_up \(attentionCount)") : L10n.string("backup.phase_attention")
+        case "backup.phase_photo_access": return L10n.string("backup.phase_photo_access")
+        case "backup.section_action_needed": return L10n.string("backup.section_action_needed")
+        case "backup.phase_attention": return L10n.string("backup.phase_attention")
         default: return L10n.string("backup.phase_idle")
         }
     }
 
-    /// "<n> of <m> backed up", or "All <n> files backed up." after a first backup. Nil when there is no honest total
-    /// yet (scanning, idle, or a photo total that no scan has confirmed since launch): "All <n>" also claims a total.
+    /// "<n> of <m> backed up" while work remains, "<n> photos" once all is backed up, or "All <n> files backed up."
+    /// after a first backup. A finished backup never compares two numbers: the info explains what the backup left out.
+    /// Nil when there is no honest total yet (scanning, idle, a photo total that no scan has confirmed since launch, or
+    /// a finished backup whose photos could not be counted).
     public var localizedSubtitle: String? {
-        guard total > 0 else { return nil }
-        if headlineKey == "backup.phase_first_completed" {
+        switch headlineKey {
+        case "backup.phase_first_completed":
+            guard total > 0 else { return nil }
             return L10n.string("backup.detail_first_completed \(backedUp)")
+        case "backup.phase_completed":
+            guard photoGroups != nil, backedUp > 0 else { return nil }
+            return L10n.string("backup.detail_photos \(backedUp)")
+        default:
+            guard total > 0 else { return nil }
+            return L10n.string("counts.backed_up \(L10n.ofTotal(backedUp, of: total))")
         }
-        return L10n.string("counts.backed_up \(L10n.ofTotal(backedUp, of: total))")
     }
 
-    /// Shown only when something actually needs the user; nil otherwise.
-    public var localizedAttention: String? {
-        guard attentionCount > 0 else { return nil }
-        return L10n.string("backup.progress_attention \(attentionCount)")
+    /// The one action of a status that asks the person: it opens the list with the photos and their cause.
+    public var localizedReviewAction: String? {
+        attentionCount > 0 ? L10n.string("backup.action_review") : nil
     }
+
+    /// One line of the info beside the count: photos that the backup leaves out, in one of three groups.
+    public struct InfoLine: Equatable, Sendable, Identifiable {
+        public let group: BackupPhotoGroup
+        public let text: String
+        /// The line opens the problem list: there the person can back the photos up again or read why the backup
+        /// ended. The info is the one entry to that list for photos that need nothing from the person.
+        public let opensList: Bool
+        public var id: BackupPhotoGroup { group }
+    }
+
+    /// The photos that a resting status leaves out, each counted once; empty when there are none, so the info shows
+    /// only for a gap. The lines add up to all photos that are neither backed up nor still worked on.
+    public var infoLines: [InfoLine] {
+        guard !isActive, accessory != .paused, let groups = photoGroups else { return [] }
+        var lines: [InfoLine] = []
+        if groups.notAvailable > 0 {
+            lines.append(
+                InfoLine(
+                    group: .notAvailable, text: L10n.string("backup.info_not_available \(groups.notAvailable)"),
+                    opensList: false))
+        }
+        if groups.deletedInProton > 0 {
+            lines.append(
+                InfoLine(
+                    group: .deletedInProton,
+                    text: L10n.string("backup.info_deleted_in_proton \(groups.deletedInProton)"), opensList: true))
+        }
+        if groups.other > 0 {
+            lines.append(
+                InfoLine(
+                    group: .other, text: L10n.string("backup.info_other \(groups.other)"), opensList: listsFinalRows))
+        }
+        return lines
+    }
+
+    public static var localizedInfoTitle: String { L10n.string("backup.info_title") }
 
     /// Why the backup waits, where the row has room for a second line.
     public var localizedWaitingForWiFiDetail: String? {
         accessory == .waitingForWiFi ? L10n.string("backup.detail_waiting_wifi") : nil
-    }
-
-    /// Calm and tappable: the rows that are not backed up without anything the person can fix. Nil when none.
-    public var localizedNotBackedUp: String? {
-        guard notBackedUpCount > 0 else { return nil }
-        return L10n.string("backup.progress_not_backed_up \(notBackedUpCount)")
     }
 
     /// Names Proton only while the rows wait for a temporary Proton failure to end.
@@ -334,22 +363,6 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         case .schedulerCapacity, .immediateRunIneligible, .unknown, nil:
             return nil
         }
-    }
-
-    public var localizedDedupeWarning: String? {
-        guard degradedDedupeUnresolvedCount > 0 else { return nil }
-        return L10n.string("backup.warning_dedupe_degraded \(degradedDedupeUnresolvedCount)")
-    }
-
-    /// Informational, never an attention state: Proton proved the exact files existed and were
-    /// deleted there, so automatic backup intentionally did not recreate them.
-    public var localizedRemoteDeletionDetail: String? {
-        guard skippedRemoteDeletions > 0 else { return nil }
-        return L10n.string("backup.detail_respected_remote_deletions \(skippedRemoteDeletions)")
-    }
-
-    public var localizedRetryDetail: String? {
-        BackupRetryPresentation.localizedDescription(for: nextAttemptAt)
     }
 
     /// "3,766 left · 3.2 MB/s", or "3,766 left" without a speed. Only in the progress layout, so the row reserves

@@ -183,7 +183,8 @@ import UploadCore
         var goal = PhotoLibraryContinuedBackupGoal()
         _ = goal.update(status: status(remaining: 3, failed: 1), catalog: nil)
         // The app shows the problem too, also one from before the start; the card agrees with it.
-        let settled = status(phase: .needsAttention, remaining: 0, backedUp: 3, failed: 1)
+        var settled = status(phase: .needsAttention, remaining: 0, backedUp: 3, failed: 1)
+        settled.needsAttentionCount = 1
         let end = PhotoLibraryContinuedBackupEnd.after(goal: goal, settled: settled, didExpire: false, backupRuns: true)
         #expect(end == .needsAttention)
         #expect(!end.reportsSuccess)

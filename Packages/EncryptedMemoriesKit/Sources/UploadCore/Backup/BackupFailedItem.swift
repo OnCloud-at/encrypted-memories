@@ -84,6 +84,7 @@ extension BackupIssueSection {
     public var localizedTitle: String {
         switch self {
         case .actionNeeded: L10n.string("backup.section_action_needed")
+        case .deletedInProton: L10n.string("backup.section_deleted_in_proton")
         case .continuesByItself: L10n.string("backup.section_continues_by_itself")
         case .notPossible: L10n.string("backup.section_not_possible")
         }

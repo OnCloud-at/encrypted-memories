@@ -1,0 +1,100 @@
+import Foundation
+
+/// The one group of a photo that every backup surface shows: the status, its info, the problem list and the system
+/// card. A photo belongs to the group of its newest stored revision. Only `needsPerson` is a warning; every other group
+/// is calm or silent.
+public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
+    case backedUp
+    /// Work that continues by itself: checks, uploads, waits for a connection, Proton or Photos, and failed rows that the
+    /// app runs again at its next launch.
+    case waiting
+    /// A cause that only the person can fix: Photos access, the Proton storage, or the storage of this device.
+    case needsPerson
+    /// Provably impossible: the photo is no longer on this device, or its file type cannot be backed up.
+    case notAvailable
+    /// The backup was removed from Proton Drive; the person can back the photo up again or keep it deleted.
+    case deletedInProton
+    /// No further automatic attempt: hidden or held by the person, kept deleted, or ended after several tries or a
+    /// refusal.
+    case other
+
+    /// Causes that only the person can fix. A failure of the app's own state is not one of them: a restart does not
+    /// reliably fix it, so its row stays calm.
+    static let personFixableIssues: Set<BackupIssueKind> = [.permission, .accountStorage, .deviceStorage]
+
+    /// The group of one stored row. `record` is the decoded `last_error` of the row.
+    public static func of(state: UploadBackupSyncQueueState, record: BackupIssueRecord?) -> Self {
+        let kind = record?.kind
+        switch state {
+        case .alreadyBackedUp, .completed:
+            return .backedUp
+        case .paused:
+            // The person holds the row; it is no work that the backup owes.
+            return .other
+        case .discovered, .checking, .hashing, .duplicateChecking, .queuedForUpload, .uploading, .finalizing,
+            .needsRemoteReconciliation, .blockedByDraft:
+            // A photo that left the device and waits only for its check whether it came back is not shown as work.
+            if kind == .sourceMissing { return .notAvailable }
+            return kind.map(personFixableIssues.contains) == true ? .needsPerson : .waiting
+        case .failed:
+            // `requeueFailed` runs every failed row again at the next launch. A file type that cannot be backed up and a
+            // photo that left the device stay impossible after that retry, so they never keep the backup waiting.
+            if let kind, personFixableIssues.contains(kind) { return .needsPerson }
+            if kind == .deletedElsewhere || kind == .remoteDeletion { return .deletedInProton }
+            if kind == .unsupported || kind == .sourceMissing { return .notAvailable }
+            return .waiting
+        case .failedPermanent, .sourceMissing:
+            switch kind ?? (state == .sourceMissing ? .sourceMissing : .remoteDraftStale) {
+            case .deletedElsewhere: return .deletedInProton
+            case .sourceMissing, .unsupported: return .notAvailable
+            default: return state == .sourceMissing ? .notAvailable : .other
+            }
+        case .dismissedFailure, .skippedRemoteDeletion:
+            return .other
+        }
+    }
+
+    /// The group of a photo with several rows at its newest revision (one per resource): the most urgent one.
+    static func merged(_ lhs: Self, _ rhs: Self) -> Self {
+        let order: [Self] = [.needsPerson, .waiting, .deletedInProton, .other, .notAvailable, .backedUp]
+        return order.firstIndex(of: lhs)! <= order.firstIndex(of: rhs)! ? lhs : rhs
+    }
+}
+
+/// Photos per group, each photo counted once by its newest revision.
+public struct BackupPhotoGroupCounts: Sendable, Equatable {
+    public var backedUp = 0
+    public var waiting = 0
+    public var needsPerson = 0
+    public var notAvailable = 0
+    public var deletedInProton = 0
+    public var other = 0
+
+    public init() {}
+
+    public subscript(group: BackupPhotoGroup) -> Int {
+        get {
+            switch group {
+            case .backedUp: backedUp
+            case .waiting: waiting
+            case .needsPerson: needsPerson
+            case .notAvailable: notAvailable
+            case .deletedInProton: deletedInProton
+            case .other: other
+            }
+        }
+        set {
+            switch group {
+            case .backedUp: backedUp = newValue
+            case .waiting: waiting = newValue
+            case .needsPerson: needsPerson = newValue
+            case .notAvailable: notAvailable = newValue
+            case .deletedInProton: deletedInProton = newValue
+            case .other: other = newValue
+            }
+        }
+    }
+
+    /// Photos that are neither backed up nor still worked on: the gap that the info explains.
+    public var excluded: Int { notAvailable + deletedInProton + other }
+}

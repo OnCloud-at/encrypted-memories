@@ -1557,6 +1557,64 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
+    /// Photos per `BackupPhotoGroup`, each photo (source kind and identifier, over all its resources) counted once by
+    /// the rows of its newest revision. Nil when the read could not run completely: a caller never shows a partial
+    /// count. The rows come in primary-key order, so the read needs no sort.
+    public func photoGroupCounts() -> BackupPhotoGroupCounts? {
+        typealias PhotoRow = (
+            kind: String, id: String, revision: Int64, state: UploadBackupSyncQueueState, error: String?
+        )
+        // The rows are copied under the lock and judged after it: their stored errors are decoded one by one.
+        let rows: [PhotoRow]? = connection.withLock {
+            var stmt: OpaquePointer?
+            guard
+                requireOperational(
+                    sqlite3_prepare_v2(
+                        db,
+                        """
+                        SELECT source_kind, source_id, revision_us, state,
+                               CASE WHEN state IN ('alreadyBackedUp','completed') THEN NULL ELSE last_error END
+                        FROM backup_sync_queue ORDER BY source_kind, source_id, resource, revision_us;
+                        """,
+                        -1, &stmt, nil
+                    ) == SQLITE_OK)
+            else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            var rows: [PhotoRow] = []
+            var stepResult = sqlite3_step(stmt)
+            while stepResult == SQLITE_ROW {
+                guard let kind = columnText(stmt, 0), let id = columnText(stmt, 1),
+                    let state = columnText(stmt, 3).flatMap(UploadBackupSyncQueueState.init(rawValue:))
+                else {
+                    connection.markFailed()
+                    return nil
+                }
+                rows.append((kind, id, sqlite3_column_int64(stmt, 2), state, columnText(stmt, 4)))
+                stepResult = sqlite3_step(stmt)
+            }
+            guard requireOperational(stepResult == SQLITE_DONE) else { return nil }
+            return rows
+        }
+        guard let rows else { return nil }
+        var counts = BackupPhotoGroupCounts()
+        var photo: (kind: String, id: String, revision: Int64, group: BackupPhotoGroup)?
+        for row in rows {
+            let group = BackupPhotoGroup.of(state: row.state, record: BackupIssueRecord.decode(row.error))
+            if let current = photo, current.kind == row.kind, current.id == row.id {
+                if row.revision > current.revision {
+                    photo = (row.kind, row.id, row.revision, group)
+                } else if row.revision == current.revision {
+                    photo = (row.kind, row.id, row.revision, BackupPhotoGroup.merged(current.group, group))
+                }
+            } else {
+                if let current = photo { counts[current.group] += 1 }
+                photo = (row.kind, row.id, row.revision, group)
+            }
+        }
+        if let current = photo { counts[current.group] += 1 }
+        return counts
+    }
+
     /// A group of waiting rows that share one stored error, copied out of the lock to be judged after it.
     private typealias WaitingGroup = (state: UploadBackupSyncQueueState, count: Int, lastError: String)
     /// What `summary(now:)` reads under the lock: the counts, the parked rows and the groups of waiting rows.
@@ -1604,9 +1662,25 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             let isLong = BackupItemOutcome.isLongWait(state: group.state, record: record, now: now)
             return isLong ? count + group.count : count
         }
-        summary.attention = parked.reduce(0) { count, row in
-            BackupItemOutcome.raisesAttention(state: row.0, record: BackupIssueRecord.decode(row.1)) ? count + 1 : count
+        var attentionKinds: [BackupIssueKind: Int] = [:]
+        for (state, lastError) in parked {
+            let record = BackupIssueRecord.decode(lastError)
+            switch BackupPhotoGroup.of(state: state, record: record) {
+            case .needsPerson:
+                summary.attention += 1
+                if let kind = record?.kind { attentionKinds[kind, default: 0] += 1 }
+            case .waiting:
+                summary.relaunchRetries += 1
+            case .notAvailable, .backedUp:
+                break
+            case .deletedInProton:
+                summary.listedParked += 1
+            case .other:
+                summary.listedParked += 1
+                summary.finalParked += 1
+            }
         }
+        summary.attentionIssue = UploadBackupSyncQueueSummary.attentionIssue(of: attentionKinds)
         return summary
     }
 

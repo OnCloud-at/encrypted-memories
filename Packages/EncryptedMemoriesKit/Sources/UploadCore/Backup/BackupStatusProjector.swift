@@ -126,6 +126,8 @@ public actor BackupStatusProjector {
     private var lastPublishedAt = Date.distantPast
     /// The last queue summary and the change token read before it. A runner tick whose token is unchanged reuses it.
     private var cachedSummary: (token: UploadBackupSyncQueueChangeToken, summary: UploadBackupSyncQueueSummary)?
+    /// The photo groups of the last read at rest, reused while the queue is unchanged.
+    private var cachedPhotoGroups: (token: UploadBackupSyncQueueChangeToken, counts: BackupPhotoGroupCounts)?
     private var speedEstimator = BackupUploadSpeedEstimator()
     private var photoDisplayCycleID: UUID?
     private var photoDisplayHighWatermark: Double?
@@ -231,6 +233,7 @@ public actor BackupStatusProjector {
         lastRawPhase = nil
         lastPublishedAt = .distantPast
         cachedSummary = nil
+        cachedPhotoGroups = nil
         speedEstimator.reset()
         photoDisplayCycleID = nil
         photoDisplayHighWatermark = nil
@@ -439,6 +442,8 @@ public actor BackupStatusProjector {
             speedEstimator.reset()
         }
         decoratePhotoDisplay(&status)
+        // The photo counts read the whole queue, so only a resting status reads them; a running one shows its progress.
+        if !context.isRunning { status.photoGroups = photoGroups(token: token) }
         status.firstBackupGuide = firstBackupGuide?.update(with: status)
         let projection = BackupStatusProjection(
             generation: generation,
@@ -451,6 +456,17 @@ public actor BackupStatusProjector {
             await handler(projection)
         }
         return projection
+    }
+
+    private func photoGroups(token: UploadBackupSyncQueueChangeToken?) -> BackupPhotoGroupCounts? {
+        if let token, let cached = cachedPhotoGroups, cached.token == token { return cached.counts }
+        let counts = queue.photoGroupCounts()
+        if let token, let counts {
+            cachedPhotoGroups = (token, counts)
+        } else {
+            cachedPhotoGroups = nil
+        }
+        return counts
     }
 
     /// One runtime watermark for the whole photo display cycle. Resource turnover and runner

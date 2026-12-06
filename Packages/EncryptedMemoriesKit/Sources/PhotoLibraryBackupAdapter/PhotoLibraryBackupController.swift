@@ -933,15 +933,23 @@ public final class PhotoLibraryBackupController {
         }
     }
 
-    /// Hides a permanent item warning without ever changing the backup-success count. True when the row was dismissed.
-    /// A row that cannot be read is not dismissed: the person sees the local-state message that the deletion choice
-    /// shows. A row that is gone needs no dismissal and stays silent.
+    /// Hides a permanent problem of one photo without ever changing the backup-success count: the row and the other
+    /// listed `revisions` of the same photo, newest first, so no older revision takes the photo's place in the list.
+    /// True when the row of `item` was dismissed. A row that cannot be read is not dismissed: the person sees the
+    /// local-state message that the deletion choice shows. A row that is gone needs no dismissal and stays silent.
     @discardableResult
-    public func dismissFailedItem(_ item: BackupFailedItem) -> Bool {
-        guard item.isDismissable,
-            let source = item.source,
-            let revision = item.revision, let queueStore
-        else { return false }
+    public func dismissFailedItem(_ item: BackupFailedItem, revisions: Set<UploadBackupRevision> = []) -> Bool {
+        guard let revision = item.revision else { return false }
+        guard dismissFailedRevision(item, revision: revision) else { return false }
+        for older in revisions.subtracting([revision]).sorted(by: >) {
+            // Each revision passes the same checks: an older row that changed or is no longer final stays as it is.
+            _ = dismissFailedRevision(item, revision: older)
+        }
+        return true
+    }
+
+    private func dismissFailedRevision(_ item: BackupFailedItem, revision: UploadBackupRevision) -> Bool {
+        guard item.isDismissable, let source = item.source, let queueStore else { return false }
         let lookup: StoreLookup<UploadBackupSyncQueueEntry>
         do { lookup = try queueStore.decisionEntry(for: source, revision: revision) } catch { lookup = .unknown }
         switch lookup {
@@ -1960,7 +1968,7 @@ public final class PhotoLibraryBackupController {
         /// Seeds the three native sections without PhotoKit or a network connection.
         /// `failedKinds` adds one parked row per kind, after its attempts, named "<kind> failed fixture.heic".
         public func installFailedItemsFixtureForTesting(
-            kinds: [BackupIssueKind] = [.network, .accountStorage, .deletedElsewhere, .unsupported],
+            kinds: [BackupIssueKind] = [.network, .accountStorage, .deletedElsewhere, .remoteService],
             failedKinds: [BackupIssueKind] = []
         ) -> Bool {
             guard let queueStore, pendingReplacementJournal != nil else { return false }
@@ -2591,6 +2599,10 @@ public final class PhotoLibraryBackupController {
             (.init("waitedForWiFi"), .flag(ended.waitedForWiFi)),
             (.init("pausedByPolicy"), .flag(ended.pausedByPolicy)),
         ]
+        // The status shows no line for photos that the duplicate check could not read; support reads their count here.
+        if progress.remoteContentIndexHealth.shouldWarn {
+            fields.append((.init("dedupeUnresolved"), .count(progress.remoteContentIndexHealth.unresolvedCount)))
+        }
         // Before the first status projection the pass has no counts to compare with.
         guard let start = ended.progressAtStart else {
             fields.append((.init("baseline"), .word("none")))
@@ -2831,6 +2843,8 @@ public final class PhotoLibraryBackupController {
             for: snapshot, fraction: status.photoDisplayProgress?.fraction)
         // Only the projector moves the large first backup guide on; a direct status keeps its stored step (#275).
         snapshot.firstBackupGuide = firstBackupGuide.state
+        // Only the projector reads the photo counts, off the main actor; a resting direct status keeps the last ones.
+        snapshot.photoGroups = projectionContext.isRunning ? nil : status.photoGroups
         status = snapshot
     }
 
