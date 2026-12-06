@@ -2021,6 +2021,50 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertNil(UploadInconsistentAnswerNote.caseName(of: secret), "no enumeration")
     }
 
+    /// The line of a photo that waits on a row without a link counts what the answer holds for the name, as numbers and
+    /// booleans only (#1648). A row with a link counts as linked; an empty link counts as none.
+    func testTheAnswerShapeOfAnUnlinkedWaitHoldsCountsAndBooleansOnly() {
+        let primary = UploadDuplicateDecisionPolicy.Resource(
+            source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "photo"), nameHash: "name-hash",
+            contentHash: "content-hash")
+        let unlinked = RemotePhotoDuplicate(
+            nameHash: "name-hash", contentHash: "content-hash", linkState: nil, linkID: nil, clientUID: "client-now")
+        let otherName = RemotePhotoDuplicate(
+            nameHash: "other-name", contentHash: "content-hash", linkState: .active, linkID: "link-9",
+            clientUID: "client-old")
+
+        let withoutLink = UploadUnlinkedAnswerShape(
+            answer: [unlinked, otherName], primary: primary, currentClientUID: "client-now", ledger: ["client-old"])
+
+        XCTAssertEqual(
+            withoutLink.fields,
+            [
+                "answerRows": "1", "answerLinkStatePresent": "0", "answerLinkIDPresent": "0",
+                "answerClientUIDPresent": "1", "answerContentHashPresent": "1", "answerDuplicates": "1",
+                "unlinkedClientUIDIsCurrent": "1", "unlinkedClientUIDInLedger": "0",
+            ])
+
+        let emptyLink = RemotePhotoDuplicate(
+            nameHash: "name-hash", contentHash: "content-hash", linkState: nil, linkID: "", clientUID: "client-old")
+        let linked = RemotePhotoDuplicate(
+            nameHash: "name-hash", contentHash: nil, linkState: .draft, linkID: "link-1", clientUID: nil)
+
+        let withLink = UploadUnlinkedAnswerShape(
+            answer: [emptyLink, linked], primary: primary, currentClientUID: "client-now", ledger: ["client-old"])
+
+        XCTAssertEqual(
+            withLink.fields,
+            [
+                "answerRows": "2", "answerLinkStatePresent": "1", "answerLinkIDPresent": "1",
+                "answerClientUIDPresent": "1", "answerContentHashPresent": "1", "answerDuplicates": "1",
+                "unlinkedClientUIDIsCurrent": "0", "unlinkedClientUIDInLedger": "1",
+            ])
+        let line = withoutLink.fields.merging(withLink.fields) { $1 }.values.joined(separator: " ")
+        for secret in ["name-hash", "content-hash", "link-", "client-", "other-name"] {
+            XCTAssertFalse(line.contains(secret), secret)
+        }
+    }
+
     /// A value of the shape that a future internal failure could carry.
     private enum ProbePayload {
         case text(String)

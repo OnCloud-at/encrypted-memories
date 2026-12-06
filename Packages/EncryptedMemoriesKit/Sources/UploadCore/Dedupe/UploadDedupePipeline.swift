@@ -1308,12 +1308,21 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 guard !readOmittedStates else {
                     // A failed read and a row without a link prove nothing; the photo waits for the copy (#1673).
                     if omittedStateReadFailed || unlinked {
-                        if unlinked { PhotoDiagnostics.shared.increment("upload.omittedStateWithoutLink") }
-                        UploadInconsistentAnswerNote(
+                        let note = UploadInconsistentAnswerNote(
                             omittedStateReadFailed: omittedStateReadFailed, linkIDPresent: !unlinked,
                             stateReadRan: omittedStateReadRan, readError: omittedStateReadError,
-                            outcome: omittedStateRoleConflict ? .waitsRoleConflict : .waits
-                        ).emit()
+                            outcome: omittedStateRoleConflict ? .waitsRoleConflict : .waits)
+                        if unlinked {
+                            PhotoDiagnostics.shared.increment("upload.omittedStateWithoutLink")
+                            // The line also counts what the answer holds for this name (#1648).
+                            note.emit(answer: {
+                                UploadUnlinkedAnswerShape(
+                                    answer: draft.answer, primary: primary, currentClientUID: currentClientUID,
+                                    ledger: clientLedger?.recordedClientUIDs() ?? [])
+                            })
+                        } else {
+                            note.emit()
+                        }
                         throw UploadError.internalFailure(.remoteCopyNotFinal)
                     }
                     // An explicit draft of an earlier sign-in of this installation can be replaced (#1631). Every
@@ -2171,6 +2180,12 @@ struct UploadInconsistentAnswerNote: Equatable {
         PhotoDiagnostics.shared.emitDebug("UploadInconsistentAnswer", fields)
     }
 
+    /// Writes the line with the counts of `answer` added. The answer is built only when debug logs are on.
+    func emit(answer: () -> UploadUnlinkedAnswerShape) {
+        PhotoDiagnostics.shared.emitDebug(
+            "UploadInconsistentAnswer", fields: { fields.merging(answer().fields) { current, _ in current } })
+    }
+
     /// An enumeration's type and case, with the integer values of the case, such as an API code; any other error's
     /// domain and code. Never a text value or a message: a description can carry server text, so it is never read.
     static func errorClass(of error: any Error) -> String {
@@ -2198,5 +2213,59 @@ struct UploadInconsistentAnswerNote: Equatable {
         }
         let values = [payload.value] + Mirror(reflecting: payload.value).children.map(\.value)
         return ([label] + values.compactMap { $0 as? Int }.map(String.init)).joined(separator: ".")
+    }
+}
+
+/// What the duplicates answer holds for the name of a photo that waits on a row without LinkState and without a link
+/// (#1648). Counts and booleans only: no name, hash, link, client identity or text.
+struct UploadUnlinkedAnswerShape: Equatable {
+    /// The rows of the answer with this name.
+    var rows = 0
+    /// The rows with this name that state a LinkState.
+    var linkStatePresent = 0
+    /// The rows with this name that have a link; an empty link counts as none.
+    var linkIDPresent = 0
+    /// The rows with this name that have a client identity.
+    var clientUIDPresent = 0
+    /// The rows with this name that have a content hash.
+    var contentHashPresent = 0
+    /// The rows with this name and these bytes: Proton's duplicates of the photo.
+    var duplicates = 0
+    /// A row with this name and these bytes, without LinkState and without a link, has this installation's current
+    /// client identity.
+    var unlinkedClientUIDIsCurrent = false
+    /// Such a row has a client identity of this installation's earlier sign-ins.
+    var unlinkedClientUIDInLedger = false
+
+    init(
+        answer: [RemotePhotoDuplicate], primary: UploadDuplicateDecisionPolicy.Resource, currentClientUID: String?,
+        ledger: Set<String>
+    ) {
+        for row in answer where row.nameHash == primary.nameHash {
+            rows += 1
+            if row.linkState != nil { linkStatePresent += 1 }
+            let linked = row.linkID.map { !$0.isEmpty } ?? false
+            if linked { linkIDPresent += 1 }
+            if row.clientUID != nil { clientUIDPresent += 1 }
+            if row.contentHash != nil { contentHashPresent += 1 }
+            guard primary.matchesNameAndBytes(of: row) else { continue }
+            duplicates += 1
+            guard row.linkState == nil, !linked, let clientUID = row.clientUID else { continue }
+            if clientUID == currentClientUID { unlinkedClientUIDIsCurrent = true }
+            if ledger.contains(clientUID) { unlinkedClientUIDInLedger = true }
+        }
+    }
+
+    var fields: [String: String] {
+        [
+            "answerRows": String(rows),
+            "answerLinkStatePresent": String(linkStatePresent),
+            "answerLinkIDPresent": String(linkIDPresent),
+            "answerClientUIDPresent": String(clientUIDPresent),
+            "answerContentHashPresent": String(contentHashPresent),
+            "answerDuplicates": String(duplicates),
+            "unlinkedClientUIDIsCurrent": unlinkedClientUIDIsCurrent ? "1" : "0",
+            "unlinkedClientUIDInLedger": unlinkedClientUIDInLedger ? "1" : "0",
+        ]
     }
 }
