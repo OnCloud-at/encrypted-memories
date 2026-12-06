@@ -176,10 +176,8 @@
                     switch result {
                     case .success(let url):
                         progress.completedUnitCount = progress.totalUnitCount
-                        // Mark delivered before handing the URL to the system: the drag session can
-                        // end (and cleanup run) as soon as `completion` runs, which would otherwise
-                        // delete the file while the destination is still copying it.
-                        await sessionStager.markDelivered(uid: uid)
+                        // The file options are empty, so the system copies the file for the receiver.
+                        // The staged file stays until the session cleanup removes it after the grace.
                         completion(url, false, nil)
                     case .failure(let failure):
                         completion(nil, false, Self.nsError(for: failure))
@@ -273,9 +271,7 @@
             let files = OutboundMedia.files(for: items)
             beginStagingIfNeeded(for: files.map(\.item))
             sessionItemUIDs = Set(items.map(\.uid))
-            Self.logger.notice(
-                "Drag began: \(items.count, privacy: .public) item(s), nodes=\(items.map(\.uid.nodeID), privacy: .public)"
-            )
+            Self.logger.notice("Drag began: \(items.count, privacy: .public) item(s)")
             hapticFeedback.impactOccurred()
             return files.map { makeDragItem(for: $0, stager: stager) }
         }

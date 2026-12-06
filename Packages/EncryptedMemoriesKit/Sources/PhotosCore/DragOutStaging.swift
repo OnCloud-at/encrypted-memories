@@ -13,8 +13,9 @@ public enum DragOutStagingFailure: Error, Sendable, Equatable {
 ///
 /// Strategy A: `beginPreflight`+staging start immediately at drag begin, bounded by
 /// `maxConcurrentWrites`. Completed items sit as stable plaintext files inside
-/// `stagingDirectory` until delivery or cleanup. Plaintext lives only as transient files on
-/// disk; `finishAndCleanup()` removes everything not marked delivered.
+/// `stagingDirectory` until cleanup. Plaintext lives only as transient files on disk; the receiver of a
+/// drop gets its own copy (`NSItemProvider` file options `[]`), so `finishAndCleanup()` removes every
+/// file of the session, handed-over ones included.
 public actor DragOutStager {
     private let fileProvider: any OriginalFileProvider
     private let stagingDirectory: URL
@@ -28,7 +29,6 @@ public actor DragOutStager {
         case pending
         case running(Task<Void, Never>)
         case staged(URL)
-        case delivered(URL?)
         case failed(DragOutStagingFailure)
     }
 
@@ -38,7 +38,6 @@ public actor DragOutStager {
     private var progressHandler: (@Sendable (PhotoUID, Double) -> Void)?
     /// Nonisolated progress fan-out; updated from the actor whenever the handler changes.
     private let progressRelay = ProgressRelay()
-    private var deliveredUIDs: Set<PhotoUID> = []
     /// True once `beginPrefetch` entered this stager; distinguishes "registry not built yet"
     /// from "job already cleaned up" in `awaitStaged`.
     private var didBeginPrefetch = false
@@ -68,14 +67,48 @@ public actor DragOutStager {
         self.removeLocationWhenSharing = removeLocationWhenSharing
     }
 
+    deinit {
+        // A stager that goes away without a cleanup leaves its files for the next sweep.
+        DragOutSessionRegistry.shared.remove(stagingDirectory)
+    }
+
+    /// The shared `DragOut` folder of the temporary directory: it holds one subfolder for each drag session. Sign-out
+    /// removes it, and `sweepAbandonedSessions` empties it of sessions that no stager owns.
+    public static func sharedStagingDirectory(
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory
+    ) -> URL {
+        temporaryDirectory.standardizedFileURL.appendingPathComponent("DragOut", isDirectory: true)
+    }
+
     /// A fresh staging directory for one drag session, below the shared `DragOut` folder of the temporary
     /// directory. A per-session subdirectory keeps concurrent sessions from sweeping each other's in-flight
-    /// downloads: the orphan sweep removes stale `.download` files, and a second drag that reused the shared
-    /// directory could delete the files of the first session.
+    /// downloads: a cleanup removes only the folder of its own session.
     public static func makeSessionStagingDirectory() -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("DragOut", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        sharedStagingDirectory().appendingPathComponent(UUID().uuidString, isDirectory: true)
+    }
+
+    /// Removes every entry of the shared `DragOut` folder that no live stager owns: the files that a session left
+    /// behind when the app ended before its cleanup ran, or when its stager went away without one. A session that
+    /// still stages, and one that waits for its delivery grace, stays untouched. Links are removed, never followed.
+    /// Returns false when an entry could not be removed.
+    @discardableResult
+    public static func sweepAbandonedSessions(
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory
+    ) -> Bool {
+        let root = sharedStagingDirectory(temporaryDirectory: temporaryDirectory)
+        guard
+            let entries = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: nil)
+        else { return !FileManager.default.fileExists(atPath: root.path) }
+        var swept = true
+        for entry in entries where !DragOutSessionRegistry.shared.contains(entry) {
+            do {
+                try TransientPlaintextPurge.removeWithoutFollowingLinks(at: entry, boundary: root)
+            } catch {
+                swept = false
+            }
+        }
+        return swept
     }
 
     // MARK: - Public API
@@ -91,6 +124,7 @@ public actor DragOutStager {
         // final job state, never the half-filled registry of an in-progress call.
         didBeginPrefetch = true
         isCancelled = false
+        DragOutSessionRegistry.shared.insert(stagingDirectory)
         var totalKnownBytes: Int64? = 0
         for item in items {
             if let size = size(for: item) {
@@ -142,13 +176,11 @@ public actor DragOutStager {
         var parkedTooLong = 0
         while true {
             switch jobs[uid] {
-            case .staged(let url), .delivered(let url?):
+            case .staged(let url):
                 if FileManager.default.fileExists(atPath: url.path) {
                     return .success(url)
                 }
                 // File vanished underneath us; cleanup took it.
-                return .failure(.cancelled)
-            case .delivered(nil):
                 return .failure(.cancelled)
             case .failed(let failure):
                 return .failure(failure)
@@ -179,30 +211,10 @@ public actor DragOutStager {
         progressRelay.update(handler)
     }
 
-    /// One item is being dragged; the system asks for delivery now. Stops cleanup from
-    /// deleting this item's staged file.
-    public func markDelivered(uid: PhotoUID) {
-        deliveredUIDs.insert(uid)
-        // Promote an already-staged item so cleanup spares its file.
-        if case .staged(let url) = jobs[uid] { jobs[uid] = .delivered(url) }
-    }
-
-    /// Drag session ended: cancel in-flight work and delete every staged file not marked delivered.
+    /// Drag session ended: cancel in-flight work and delete every staged file, also the ones that a load handed to
+    /// the system. The caller waits its delivery grace first; the receiver of a drop holds its own copy by then.
     public func finishAndCleanup() async {
-        isCancelled = true
-        cancelJobsLocked()
-        for (_, state) in jobs {
-            // Delivered files belong to the drag destination; cleanup must not touch them.
-            if case .staged(let url) = state {
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
-        jobs.removeAll()
-        queue.removeAll()
-        deliveredUIDs.removeAll()
-        removeOrphanDownloadFiles()
-        // Last: this await lets finishing jobs into the actor, and the registry is already empty then.
-        await endStillNameSession()
+        await cancelAll()
     }
 
     /// Cancel everything (drag cancelled) and delete all staged files.
@@ -210,16 +222,15 @@ public actor DragOutStager {
         isCancelled = true
         cancelJobsLocked()
         for (_, state) in jobs {
-            switch state {
-            case .staged(let url), .delivered(let url?):
+            if case .staged(let url) = state {
                 try? FileManager.default.removeItem(at: url)
-            default:
-                break
             }
         }
         jobs.removeAll()
         queue.removeAll()
         removeOrphanDownloadFiles()
+        // From here no file of the session is left, so a sweep may take the folder.
+        DragOutSessionRegistry.shared.remove(stagingDirectory)
         // Last: this await lets finishing jobs into the actor, and the registry is already empty then.
         await endStillNameSession()
     }
@@ -333,7 +344,12 @@ public actor DragOutStager {
             // A late cancellation finishes an already-failed/removed job; never resurrect state.
             if case .running = jobs[uid] { jobs[uid] = .failed(failure) }
         } else if let finalURL {
-            jobs[uid] = deliveredUIDs.contains(uid) ? .delivered(finalURL) : .staged(finalURL)
+            if case .running = jobs[uid] {
+                jobs[uid] = .staged(finalURL)
+            } else {
+                // The session was cleaned up while this job finished. Nothing owns the file now, so it must not stay.
+                try? FileManager.default.removeItem(at: finalURL)
+            }
         }
         pumpQueue()
     }
@@ -383,6 +399,36 @@ public actor DragOutStager {
     /// Serialises unique final-name reservation (case-insensitive, mirroring the platform
     /// exporters) so concurrent stagings cannot clobber each other.
     private let names = UniqueNames()
+}
+
+// MARK: - Live sessions
+
+/// The session folders that a stager owns right now, for the whole process. A sweep of the shared `DragOut` folder
+/// leaves these alone: a session registers before it creates its folder and leaves the registry after its cleanup
+/// removed its files.
+private final class DragOutSessionRegistry: @unchecked Sendable {
+    static let shared = DragOutSessionRegistry()
+
+    private let lock = NSLock()
+    private var paths: Set<String> = []
+
+    func insert(_ directory: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        paths.insert(directory.standardizedFileURL.path)
+    }
+
+    func remove(_ directory: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        paths.remove(directory.standardizedFileURL.path)
+    }
+
+    func contains(_ directory: URL) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return paths.contains(directory.standardizedFileURL.path)
+    }
 }
 
 // MARK: - Progress relay

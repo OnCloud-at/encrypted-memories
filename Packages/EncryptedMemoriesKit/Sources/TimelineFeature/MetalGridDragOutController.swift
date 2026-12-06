@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 /// the plaintext staged file stays available for the rest of the session (another receiver could
 /// still demand it). macOS resolves file promises only after the dragging session ends, so the
 /// controller tears the session down on a grace delay (see `teardownGraceNanoseconds`) instead of
-/// immediately; the grace cleanup deletes every staged file that was not delivered.
+/// immediately; the grace cleanup deletes every staged file.
 /// The delivered copy is therefore a transient plaintext duplicate that exists only from delivery
 /// until the destination takes ownership (plus the bounded grace window).
 ///

@@ -537,7 +537,10 @@ final class DragOutTests: XCTestCase {
         XCTAssertEqual(result, .failure(.cancelled))
     }
 
-    func testFinishAndCleanupSparesDeliveredAndDeletesOthers() async throws {
+    /// The load handler of a drag hands the staged URL to the system through `awaitStaged`; the system copies the file
+    /// for the receiver (file options `[]`). After the session, the stager's own copy must not stay on disk, whether a
+    /// load took it or not.
+    func testFinishAndCleanupDeletesTheFilesThatALoadTookAndTheOnesNoLoadTook() async throws {
         let directory = stagingDirectory
         let provider = FakeFileProvider(bytes: 32)
         let stager = DragOutStager(
@@ -545,15 +548,115 @@ final class DragOutTests: XCTestCase {
             removeLocationWhenSharing: { false })
 
         _ = await stager.beginPrefetch(items: [item(6), item(7)])
-        let deliveredURL = try await stager.awaitStaged(uid: uid(6)).get()
-        _ = try await stager.awaitStaged(uid: uid(7)).get()
+        let handedOver = try await stager.awaitStaged(uid: uid(6)).get()
+        // Staged by the pump, but no load asked for this one.
+        for _ in 0..<400 where stagedFiles(in: directory).count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(stagedFiles(in: directory).count, 2)
 
-        await stager.markDelivered(uid: uid(6))
         await stager.finishAndCleanup()
 
-        XCTAssertTrue(FileManager.default.fileExists(atPath: deliveredURL.path), "marked-delivered file must survive")
-        let remaining = stagedFiles(in: directory)
-        XCTAssertEqual(remaining, [deliveredURL.lastPathComponent])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: handedOver.path), "a handed-over file must not stay")
+        XCTAssertEqual(stagedFiles(in: directory), [], "no staged copy of the session may stay")
+    }
+
+    /// A provider that ignores the cancellation can end its write after the cleanup. The stager owns no job any more
+    /// then, so the file that the job completes must not stay on disk.
+    func testAJobThatFinishesAfterTheCleanupLeavesNoFileBehind() async throws {
+        let directory = stagingDirectory
+        let provider = CancellationIgnoringFileProvider()
+        let stager = DragOutStager(
+            fileProvider: provider, stagingDirectory: directory, safetyMarginBytes: 0,
+            removeLocationWhenSharing: { false })
+        _ = await stager.beginPrefetch(items: [item(9)])
+        _ = await provider.started.first { _ in true }
+
+        await stager.finishAndCleanup()
+        provider.release()
+        _ = await provider.finished.first { _ in true }
+
+        // The job still names, moves and reports its file; give it the time that these steps need.
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(stagedFiles(in: directory), [], "a file that a cleaned-up job completed must not stay")
+    }
+
+    // MARK: - Sweep of abandoned sessions
+
+    private func makeTemporaryDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DragOutTests", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+
+    private func leaveSession(named name: String, in temporaryDirectory: URL) throws -> URL {
+        let session = DragOutStager.sharedStagingDirectory(temporaryDirectory: temporaryDirectory)
+            .appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: session, withIntermediateDirectories: true)
+        try Data("plaintext".utf8).write(to: session.appendingPathComponent("IMG_0001.HEIC"))
+        return session
+    }
+
+    func testTheSweepRemovesSessionsThatNoStagerOwns() throws {
+        let temporary = try makeTemporaryDirectory()
+        let first = try leaveSession(named: UUID().uuidString, in: temporary)
+        let second = try leaveSession(named: UUID().uuidString, in: temporary)
+
+        XCTAssertTrue(DragOutStager.sweepAbandonedSessions(temporaryDirectory: temporary))
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: first.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.path))
+    }
+
+    func testTheSweepOfAMissingFolderSucceedsAndCreatesNothing() throws {
+        let temporary = try makeTemporaryDirectory()
+
+        XCTAssertTrue(DragOutStager.sweepAbandonedSessions(temporaryDirectory: temporary))
+
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: DragOutStager.sharedStagingDirectory(temporaryDirectory: temporary).path))
+    }
+
+    func testTheSweepLeavesTheSessionOfALiveStagerAndTakesItAfterItsCleanup() async throws {
+        let temporary = try makeTemporaryDirectory()
+        let live = DragOutStager.sharedStagingDirectory(temporaryDirectory: temporary)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let stager = DragOutStager(
+            fileProvider: FakeFileProvider(bytes: 32), stagingDirectory: live, safetyMarginBytes: 0,
+            removeLocationWhenSharing: { false })
+        _ = await stager.beginPrefetch(items: [item(8)])
+        let staged = try await stager.awaitStaged(uid: uid(8)).get()
+        let abandoned = try leaveSession(named: UUID().uuidString, in: temporary)
+
+        XCTAssertTrue(DragOutStager.sweepAbandonedSessions(temporaryDirectory: temporary))
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staged.path), "a live session must keep its file")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
+
+        await stager.finishAndCleanup()
+        XCTAssertEqual(stagedFiles(in: live), [])
+        try Data("late".utf8).write(to: live.appendingPathComponent("late.jpg"))
+
+        XCTAssertTrue(DragOutStager.sweepAbandonedSessions(temporaryDirectory: temporary))
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: live.path), "a finished session is no longer owned")
+    }
+
+    func testTheSweepNeverFollowsALinkOutOfTheFolder() throws {
+        let temporary = try makeTemporaryDirectory()
+        let outside = try makeTemporaryDirectory()
+        let survivor = outside.appendingPathComponent("must-survive.txt")
+        try Data("private".utf8).write(to: survivor)
+        let root = DragOutStager.sharedStagingDirectory(temporaryDirectory: temporary)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let link = root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+
+        XCTAssertTrue(DragOutStager.sweepAbandonedSessions(temporaryDirectory: temporary))
+
+        XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: survivor.path))
     }
 
     // MARK: - Concurrency cap
@@ -710,5 +813,57 @@ private final class PreflightSizedProvider: OriginalFileProvider, SizedOriginalF
     func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
         guard let metadata = metadataByUID[uid] else { throw CocoaError(.fileNoSuchFile) }
         return metadata
+    }
+}
+
+/// Waits for `release()` without honoring the cancellation, then writes its file and returns.
+private final class CancellationIgnoringFileProvider: OriginalFileProvider, @unchecked Sendable {
+    private let startedContinuation: AsyncStream<Void>.Continuation
+    let started: AsyncStream<Void>
+    private let finishedContinuation: AsyncStream<Void>.Continuation
+    let finished: AsyncStream<Void>
+    private let state = OSAllocatedUnfairLock(initialState: GateState())
+
+    private struct GateState {
+        var released = false
+        var waiter: CheckedContinuation<Void, Never>?
+    }
+
+    init() {
+        var started: AsyncStream<Void>.Continuation!
+        self.started = AsyncStream<Void> { started = $0 }
+        self.startedContinuation = started
+        var finished: AsyncStream<Void>.Continuation!
+        self.finished = AsyncStream<Void> { finished = $0 }
+        self.finishedContinuation = finished
+    }
+
+    func release() {
+        let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.released = true
+            defer { state.waiter = nil }
+            return state.waiter
+        }
+        waiter?.resume()
+    }
+
+    func writeOriginal(
+        for uid: PhotoUID,
+        to destination: URL,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        startedContinuation.yield(())
+        startedContinuation.finish()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumeNow = state.withLock { state -> Bool in
+                if state.released { return true }
+                state.waiter = continuation
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+        try Data(repeating: 0xAB, count: 32).write(to: destination)
+        finishedContinuation.yield(())
+        finishedContinuation.finish()
     }
 }
