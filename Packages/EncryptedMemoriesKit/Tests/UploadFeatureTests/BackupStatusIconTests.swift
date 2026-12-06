@@ -25,4 +25,12 @@ import UploadCore
             #expect(BackupStatusIcon.spins(accessory) == (accessory == .activity), "only activity spins: \(accessory)")
         }
     }
+
+    /// The icon takes its symbol as its view identity (#1706), so no other accessory may share the spinning symbol.
+    @Test func noOtherAccessorySharesTheSpinningSymbol() {
+        let spinning = BackupStatusIcon.symbolName(for: .activity)
+        for (accessory, _, _) in table where accessory != .activity {
+            #expect(BackupStatusIcon.symbolName(for: accessory) != spinning, "\(accessory)")
+        }
+    }
 }
