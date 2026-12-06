@@ -457,12 +457,24 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             releasePendingUploadClaims(ownedBy: descriptor)
             throw error
         }
+        // An unlinked mark of this photo is no copy (#1648). Where the person's deletion choice can settle it, it
+        // leaves the rows, and the photo's question below takes its place. Everywhere else it stays a row that waits.
+        let primaryResource = UploadDuplicateDecisionPolicy.Resource(
+            source: descriptor.source, nameHash: nameHash, contentHash: contentHash)
+        let markHandling = unlinkedMarkHandling(for: descriptor)
+        var nameItems = nameCandidates.items
+        var unlinkedMark = false
+        if markHandling != .waits {
+            let count = nameItems.count
+            nameItems.removeAll { primaryResource.isUnlinkedMark($0) }
+            unlinkedMark = nameItems.count != count
+        }
         let nameDecision: UploadDuplicateDecision
         do {
             let omittedStates = Set(remoteItems.filter { $0.linkState == nil }.compactMap(\.linkID))
             nameDecision = try await verifiedNameDecision(
-                nameCandidates.items,
-                primary: .init(source: descriptor.source, nameHash: nameHash, contentHash: contentHash),
+                nameItems,
+                primary: primaryResource,
                 isRoot: isRoot, mainRemoteLinkID: descriptor.mainRemoteLinkID, omittedStates: omittedStates,
                 listedUnder: isBurstMember || descriptor.requiresRelatedMatch ? descriptor.mainRemoteLinkID : nil,
                 trashIsEarlierVersion: nameCandidates.provesLive,
@@ -564,7 +576,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             if decision.uploadsBytes, preservesKnownDeletion, relatedReads.restoredMemberLinkID == nil {
                 decision = .skip(.deletedRemotely, remoteLinkID: cached?.remoteLinkID)
             }
-            if decision.uploadsBytes, !replacement.isEmpty, !provesLive,
+            // The person decides about a deleted earlier upload of an edit, and about an unlinked mark of this photo
+            // (#1648), in the same question: Keep deleted or Back up again. A photo that `candidates` proved live is in
+            // Proton, so the mark is an earlier version that the backup replaced, like a trashed copy (#1657); the
+            // check of a live photo also ends every earlier choice, so a question could never be answered.
+            let asksAboutMark = unlinkedMark && markHandling == .asksPerson && !provesLive
+            if decision.uploadsBytes, asksAboutMark || (!replacement.isEmpty && !provesLive),
                 descriptor.source.kind == .photoLibraryAsset, descriptor.source.resource == .primary,
                 descriptor.mainRemoteLinkID == nil, let replacementJournal
             {
@@ -592,6 +609,29 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         }
         if !decision.uploadsBytes { releasePendingUploadClaims(ownedBy: descriptor) }
         return try result(decision)
+    }
+
+    /// What an unlinked mark of a resource (#1648, `UploadDuplicateDecisionPolicy.Resource.isUnlinkedMark`) does.
+    private enum UnlinkedMarkHandling: Equatable {
+        /// The mark stays a row that the photo waits for, as before #1648. This applies to every source whose deletion
+        /// choice has no place to show: manual uploads, folders and a pipeline without the replacement journal.
+        case waits
+        /// The main photo of a library backup: the person decides whether it stays deleted (Keep deleted) or backs up
+        /// again (Back up again).
+        case asksPerson
+        /// A related resource, such as the video of a Live Photo, of a main photo that the person chose to back up
+        /// again for this revision: the choice covers the whole photo.
+        case followsMainConsent
+    }
+
+    private func unlinkedMarkHandling(for descriptor: UploadResourceDescriptor) -> UnlinkedMarkHandling {
+        guard let replacementJournal, descriptor.source.kind == .photoLibraryAsset else { return .waits }
+        if descriptor.source.resource == .primary {
+            return descriptor.mainRemoteLinkID == nil ? .asksPerson : .waits
+        }
+        guard let revision = descriptor.backupRevision else { return .waits }
+        let main = UploadSourceIdentity(kind: descriptor.source.kind, identifier: descriptor.source.identifier)
+        return replacementJournal.entry(for: main).backUpAgainRevision == revision ? .followsMainConsent : .waits
     }
 
     /// Complete lineage reads can discover a live main without a local manifest. Failed or incomplete reads leave
@@ -1250,10 +1290,11 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
     /// `remoteCopyNotFinal`, and the backup waits for the copy. A read that failed for another reason proves nothing
     /// either: it counts in the diagnostics, and the backup waits for the copy too (#1673). A row without a link (nil
     /// or empty) cannot be read at all: the other rows are read first, and when the row without a link still decides,
-    /// the backup waits as well. A row that the check itself made unknown after its own read waits too (#1678); only
-    /// an active row without a link parks. Each wait for the copy and each parked unknown answer writes one debug line
-    /// with booleans and an error class only, see
-    /// `UploadInconsistentAnswerNote`; a replaced draft writes the line of `UploadDraftReplacementRule` instead.
+    /// the backup waits as well; an unlinked mark without a client identity leaves the rows before this check where the
+    /// person's deletion choice can settle it (#1648). A row that the check itself made unknown after its own read
+    /// waits too (#1678); only an active row without a link parks. Each wait for the copy and each parked unknown
+    /// answer writes one debug line with booleans and an error class only, see `UploadInconsistentAnswerNote`; a
+    /// replaced draft writes the line of `UploadDraftReplacementRule` instead.
     ///
     /// `listedUnder` names the main photo whose related list proves a copy with an explicit LinkState, see
     /// `omittedStateAnswers`. `trashIsEarlierVersion` is true when `candidates` proved the photo of a replacing edit

@@ -152,6 +152,20 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
 
     func failNextTrash() { lock.withLock { failTrash = true } }
 
+    /// Rows that the duplicates answer lists next to the links, such as an unlinked mark (#1648).
+    func addDuplicateRow(_ row: RemotePhotoDuplicate) { lock.withLock { extraDuplicateRows.append(row) } }
+    private var extraDuplicateRows: [RemotePhotoDuplicate] = []
+
+    /// The person deleted the photo in Proton with no link left, so the safety rules count its skip as kept deletion.
+    func recordPersonDeletionWithoutLinks(of assetID: String) { lock.withLock { deletedAssets[assetID] = [] } }
+
+    /// While set, every upload request, or with `relatedOnly` every upload of a related file, fails with this error
+    /// before the server creates anything.
+    func refuseUploads(with error: (any Error)?, relatedOnly: Bool = false) {
+        lock.withLock { uploadRefusal = error.map { ($0, relatedOnly) } }
+    }
+    private var uploadRefusal: (error: any Error, relatedOnly: Bool)?
+
     /// The next duplicate trash moves its photos and then fails, like a partial answer or a lost response.
     func applyNextTrashThenFail() { lock.withLock { failTrashAfterApplying = true } }
     private var failTrashAfterApplying = false
@@ -420,6 +434,9 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         onProgress: @Sendable @escaping (UploadProgress) -> Void
     ) async throws -> PhotoUID {
         lock.withLock { uploadRequests += 1 }
+        if let refusal = lock.withLock({ uploadRefusal }), !refusal.relatedOnly || request.mainPhotoUID != nil {
+            throw refusal.error
+        }
         let digest = try UploadContentSHA1.digest(ofFileAt: request.fileURL)
         guard request.expectedSHA1 == digest else {
             throw UploadError.backend("The scenario upload bytes do not match the pipeline identity")
@@ -504,6 +521,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
             // Trashed mains and active orphaned related files remain visible to duplicate checks.
             // The seam has no deleted link state. A permanently deleted link is absent remotely.
             orderedLinks().filter { $0.state != .deleted && nameHashes.contains($0.nameHash) }.map(\.duplicate)
+                + extraDuplicateRows.filter { nameHashes.contains($0.nameHash) }
         }
     }
 

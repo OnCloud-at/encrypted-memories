@@ -20,6 +20,11 @@ extension UploadError: FailureClassifiable {
     }
 }
 
+extension UploadRemoteNameConflictError: FailureClassifiable {
+    /// The cause of the backend error that it replaces.
+    public var failureCause: FailureCause { backendError.failureCause }
+}
+
 extension FolderEnumerationError: FailureClassifiable {
     public var failureCause: FailureCause {
         switch failureClass {
