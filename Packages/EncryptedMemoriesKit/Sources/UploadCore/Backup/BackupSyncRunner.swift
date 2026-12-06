@@ -2705,15 +2705,20 @@ public actor BackupSyncRunner {
             let delay =
                 stalledRequest
                 ? stalledSourceRequestWait(afterAttempts: attempt) : configuration.retry.delay(afterAttempts: attempt)
-            let eligibleAt = now().addingTimeInterval(delay)
+            var eligibleAt = now().addingTimeInterval(delay)
             let earlier = BackupIssueRecord.decode(entry.lastError)
+            let since = BackupItemOutcome.waitStart(
+                continuing: earlier, sameWait: earlier?.detail == detail, now: now())
+            // A one-shot drain (an album sync) waits for the photo at most the longest regular wait in all. Then the row
+            // keeps its reason and waits like a long park, so the drain ends without it; the next sync tries it (#1719).
+            if drainMode == .waitForScheduledRetries, eligibleAt.timeIntervalSince(since) > longestRegularRetryWait {
+                eligibleAt = now().addingTimeInterval(Self.accountStorageRecheckInterval)
+            }
             deferSource(
                 entry, from: oldState, until: eligibleAt,
                 issue: BackupIssueRecord(
                     kind: .unknown, detail: detail, nextAttemptAt: eligibleAt, automaticRetryAttempt: attempt,
-                    waitingSince: BackupItemOutcome.waitStart(
-                        continuing: earlier, sameWait: earlier?.detail == detail, now: now()),
-                    stalledRequest: stalledRequest ? true : nil))
+                    waitingSince: since, stalledRequest: stalledRequest ? true : nil))
             return
         }
         // Photos reports the file as missing. A short iCloud fault can report that too, so the row checks again

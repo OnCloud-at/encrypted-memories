@@ -7,6 +7,34 @@ import XCTest
 
 @testable import PhotoLibraryBackupAdapter
 
+/// A Proton album that only records the photos attached to it.
+final class AlbumSyncRecordingRemote: AlbumSyncRemoteAlbumOps, @unchecked Sendable {
+    private let lock = NSLock()
+    private var members: Set<String> = []
+    var memberLinkIDs: Set<String> { lock.withLock { members } }
+    func listAlbums() async throws -> [AlbumSyncRemoteAlbum] { [] }
+    func createAlbum(name: String) async throws -> String { "remote-album" }
+    func childMainLinkIDs(albumID: String) async throws -> Set<String> { memberLinkIDs }
+    func attach(_ photos: [AlbumSyncAttachCandidate], albumID: String) async throws -> AlbumSyncAttachResult {
+        lock.withLock { members.formUnion(photos.map(\.uid.nodeID)) }
+        var result = AlbumSyncAttachResult()
+        result.attached = photos.count
+        return result
+    }
+}
+
+/// Streams fixed candidates instead of scanning PhotoKit. Only this seam is faked; the album executor,
+/// its dedupe pipeline, its runner and the settle logic all run for real.
+struct FixedAlbumCandidates: UploadBackupAssetCatalog {
+    let items: [UploadBackupAssetCandidate]
+    func candidates() -> AsyncThrowingStream<UploadBackupAssetCandidate, any Error> {
+        AsyncThrowingStream { continuation in
+            for item in items { continuation.yield(item) }
+            continuation.finish()
+        }
+    }
+}
+
 /// Album Sync reports an album as complete only when every resource of each photo is saved. A Live Photo whose
 /// video stays blocked behind a foreign draft keeps showing as a problem.
 ///
@@ -78,21 +106,6 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
         func albumContents(albumID: String) async throws -> AlbumSyncLocalAlbumContents { .present(identifiers) }
     }
 
-    private final class RemoteAlbum: AlbumSyncRemoteAlbumOps, @unchecked Sendable {
-        private let lock = NSLock()
-        private var members: Set<String> = []
-        var memberLinkIDs: Set<String> { lock.withLock { members } }
-        func listAlbums() async throws -> [AlbumSyncRemoteAlbum] { [] }
-        func createAlbum(name: String) async throws -> String { "remote-album" }
-        func childMainLinkIDs(albumID: String) async throws -> Set<String> { memberLinkIDs }
-        func attach(_ photos: [AlbumSyncAttachCandidate], albumID: String) async throws -> AlbumSyncAttachResult {
-            lock.withLock { members.formUnion(photos.map(\.uid.nodeID)) }
-            var result = AlbumSyncAttachResult()
-            result.attached = photos.count
-            return result
-        }
-    }
-
     private func seedPhoto(_ name: String, secondaries: [String] = []) -> UploadBackupSyncQueueEntry {
         let entry = UploadBackupSyncQueueEntry(
             source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: name),
@@ -104,7 +117,9 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
         return entry
     }
 
-    private func syncAlbum(_ entries: [UploadBackupSyncQueueEntry]) async throws -> (AlbumSyncReport, RemoteAlbum) {
+    private func syncAlbum(
+        _ entries: [UploadBackupSyncQueueEntry]
+    ) async throws -> (AlbumSyncReport, AlbumSyncRecordingRemote) {
         let runner = BackupSyncRunner(
             queue: queueStore, preflight: UploadBackupPreflightIndex(store: stateStore, now: { [clock] in clock!.now }),
             resolver: resolver,
@@ -117,7 +132,7 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
                 retry: BackupRetryPolicy(baseDelay: 1, maxDelay: 64, maxAttempts: 4),
                 throttle: BackupThrottlePolicy(baseConcurrency: 2)),
             throttleInputs: { .unconstrained }, clock: clock, now: { [clock] in clock!.now })
-        let remote = RemoteAlbum()
+        let remote = AlbumSyncRecordingRemote()
         let lookup = try XCTUnwrap(UploadManifestRemoteLinkLookup(manifestURL: manifestURL, policy: .conservative))
         let albumRunner = AlbumSyncRunner(
             localSource: LocalAlbum(identifiers: entries.map(\.source.identifier)),
@@ -184,18 +199,6 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
 
     // MARK: - Live Photo indicator through the real album executor (issue 888)
 
-    /// Streams fixed candidates instead of scanning PhotoKit. Only this seam is faked; the executor,
-    /// its dedupe pipeline, its runner and the settle logic all run for real.
-    private struct FixedCandidates: UploadBackupAssetCatalog {
-        let items: [UploadBackupAssetCandidate]
-        func candidates() -> AsyncThrowingStream<UploadBackupAssetCandidate, any Error> {
-            AsyncThrowingStream { continuation in
-                for item in items { continuation.yield(item) }
-                continuation.finish()
-            }
-        }
-    }
-
     /// Arms one failure of the receipt write on the executor's own queue at the first resolve, while the drain runs.
     private final class ReceiptWriteFault: BackupResourceResolving, @unchecked Sendable {
         let inner: ScriptedBackupResolver
@@ -232,7 +235,7 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
                 store: manifest, hasher: hasher, checker: checker, now: { [clock] in clock!.now }),
             uploader: uploader,
             resourceResolver: faulting,
-            proofCatalog: FixedCandidates(items: [
+            proofCatalog: FixedAlbumCandidates(items: [
                 UploadBackupAssetCandidate(
                     snapshot: UploadBackupAssetSnapshot(
                         source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "photo"),
@@ -266,7 +269,7 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
             uploader: uploader,
             tagAdder: tagAdder,
             resourceResolver: resolver,
-            proofCatalog: FixedCandidates(items: [
+            proofCatalog: FixedAlbumCandidates(items: [
                 UploadBackupAssetCandidate(
                     snapshot: UploadBackupAssetSnapshot(
                         source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "live"),

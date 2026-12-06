@@ -220,7 +220,9 @@ public final class PhotoAlbumBackupExecutor: AlbumSyncBackupExecuting, @unchecke
         let catalog = injectedProofCatalog ?? PhotoLibraryBackupCatalog(localIdentifiers: localIdentifiers)
         _ = try await engine.scan(catalog)
         let carried = carry(refusals, into: queueStore)
-        _ = await runner.runUntilDrained(workIntent: .userInitiated)
+        // The one-shot drain waits for retries. A photo that Photos cannot hand out stops waiting after a bound, so the
+        // album attaches the photos that are backed up and lists that photo; the next sync tries it again (#1719).
+        _ = await runner.runUntilDrained(mode: .waitForScheduledRetries, workIntent: .userInitiated)
         writeBack(refusals, carry: carried, from: queueStore, localIdentifiers: localIdentifiers)
         try await runner.checkCancellation()
         try Task.checkCancellation()
