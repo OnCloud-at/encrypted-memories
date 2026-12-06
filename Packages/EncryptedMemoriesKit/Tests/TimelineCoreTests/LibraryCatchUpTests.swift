@@ -92,7 +92,7 @@ import Testing
     func seedProbeCannotCertifyAnEventNewerThanTheValidatedSnapshot() async {
         let provider = WarmLaunchProvider(remoteRevision: "b")
         let validation = await TimelineCacheValidationPolicy.validate(
-            snapshot: CachedTimelineSnapshot(sections: [], validationToken: "photos-inventory-v2:a"),
+            snapshot: CachedTimelineSnapshot(sections: [], validationToken: "photos-inventory-v3:a"),
             repository: provider)
         #expect(validation.monitorBaseline == "a#media=2#order=3", "The seed must still describe published a")
         let monitor = LibraryChangeMonitor()
@@ -116,7 +116,7 @@ import Testing
     func unknownLocalRevisionFormatLeavesTheValidatedSeedUnacknowledged(observed: String) async {
         let provider = WarmLaunchProvider(observedMonitorToken: observed)
         let validation = await TimelineCacheValidationPolicy.validate(
-            snapshot: CachedTimelineSnapshot(sections: [], validationToken: "photos-inventory-v2:a"),
+            snapshot: CachedTimelineSnapshot(sections: [], validationToken: "photos-inventory-v3:a"),
             repository: provider)
         #expect(validation.monitorBaseline == "", "An unknown local revision must not certify the cached projection")
         let monitor = LibraryChangeMonitor()
@@ -352,18 +352,18 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func stored110ValidationTokenSeedsAnUnchangedMonitorWithoutListing() async throws {
+    func storedValidationTokenSeedsAnUnchangedMonitorWithoutListing() async throws {
         let provider = WarmLaunchProvider()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("library-v1.sqlite")
         let predecessor = try #require(TimelineMetadataStore(url: url))
-        #expect(predecessor.save([], validationToken: "photos-inventory-v2:a").succeeded)
+        #expect(predecessor.save([], validationToken: "photos-inventory-v3:a").succeeded)
         predecessor.close()
         let reopened = try #require(TimelineMetadataStore(url: url))
         defer { reopened.close() }
-        #expect(reopened.validationToken() == "photos-inventory-v2:a")
+        #expect(reopened.validationToken() == "photos-inventory-v3:a")
         let cached = CachedTimelineSnapshot(sections: [], validationToken: reopened.validationToken())
         let validation = await TimelineCacheValidationPolicy.validate(snapshot: cached, repository: provider)
         let monitor = LibraryChangeMonitor()
@@ -377,10 +377,10 @@ import Testing
         }
         await provider.waitForProbes(3)
         await monitor.stop()
-        #expect(await provider.listings == 0, "A validated 1.1.0 token must not force a full listing")
+        #expect(await provider.listings == 0, "A validated saved token must not force a full listing")
         #expect(await provider.validations == 1, "Seed conversion must retain the validated snapshot cursor")
         #expect(
-            reopened.validationToken() == "photos-inventory-v2:a", "The first launch must not rewrite the 1.1.0 token")
+            reopened.validationToken() == "photos-inventory-v3:a", "The first launch must not rewrite the saved token")
     }
 }
 
@@ -421,7 +421,7 @@ private actor WarmLaunchProvider: PhotosRepository, LibraryChangeTokenProvider {
     }
     func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String {
         validations += 1
-        return "photos-inventory-v2:a"
+        return "photos-inventory-v3:a"
     }
     func libraryChangeToken() async throws -> String {
         probes += 1
@@ -597,9 +597,9 @@ private actor HeldWarmStartRepository: PhotosRepository, LibraryChangeTokenProvi
 
     func cachedTimelineSnapshot() async -> CachedTimelineSnapshot? {
         cachedReads += 1
-        return CachedTimelineSnapshot(sections: sections(), validationToken: "photos-inventory-v2:a")
+        return CachedTimelineSnapshot(sections: sections(), validationToken: "photos-inventory-v3:a")
     }
-    func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String { "photos-inventory-v2:a" }
+    func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String { "photos-inventory-v3:a" }
     func libraryChangeToken() async throws -> String {
         probes += 1
         if cachedReads > 0, !seedProbeHeld {

@@ -68,6 +68,56 @@ import Testing
         #expect(TimelineInventoryValidationTokenPolicy.remoteEventToken(from: current) == "event-4")
     }
 
+    /// A cache saved under the v2 envelope may hold capture times that the Proton Drive SDK before 0.34.0 shifted by
+    /// the device's UTC offset. It keeps its event cursor, but neither the fast path nor the local rebuild accepts it,
+    /// so the next load lists the library once. The saved rows stay visible while that listing runs.
+    @Test func aV2CacheKeepsItsCursorAndTakesOneAuthoritativeListing() {
+        let saved = "photos-inventory-v2:event-4"
+        let current = TimelineInventoryValidationTokenPolicy.persistedToken(remoteEventToken: "event-4")
+
+        #expect(TimelineInventoryValidationTokenPolicy.remoteEventToken(from: saved) == "event-4")
+        #expect(saved != current)
+        #expect(
+            TimelineInventorySourcePolicy.decide(
+                cachedEventToken: saved,
+                currentEventToken: current,
+                hasPendingLocalUploads: false,
+                hasUnmaterializedLocalEvidence: false,
+                canRebuildLocally: true
+            ) == .authoritativePhotosList)
+        #expect(
+            TimelineInventorySourcePolicy.decide(
+                cachedEventToken: current,
+                currentEventToken: current,
+                hasPendingLocalUploads: false,
+                hasUnmaterializedLocalEvidence: false,
+                canRebuildLocally: true
+            ) == .localStore, "After that listing the saved token takes the fast path again")
+    }
+
+    /// A later build may save its own envelope, and a tester can go back to this build on the same account. Every
+    /// envelope gives its plain cursor, so the event checks keep a valid cursor; only a well-formed envelope counts.
+    @Test func everyNumberedEnvelopeGivesItsPlainCursor() {
+        typealias Policy = TimelineInventoryValidationTokenPolicy
+        #expect(Policy.remoteEventToken(from: "photos-inventory-v4:event-9") == "event-9")
+        #expect(Policy.remoteEventToken(from: "photos-inventory-v12:event-9") == "event-9")
+        let notAnEnvelope = [
+            "event-9", "photos-inventory-v:event-9", "photos-inventory-vx:event-9", "photos-inventory-v4",
+        ]
+        for unchanged in notAnEnvelope {
+            #expect(Policy.remoteEventToken(from: unchanged) == unchanged)
+        }
+    }
+
+    /// The saved token is always one envelope followed by the cursor. Only that leading envelope is removed, so every
+    /// cursor comes back whole, even one that looks like an envelope itself.
+    @Test func everySavedCursorComesBackWhole() {
+        typealias Policy = TimelineInventoryValidationTokenPolicy
+        for cursor in ["event-9", "", "photos-inventory-v4:event-9", "a:b", "photos-inventory-v3:"] {
+            #expect(Policy.remoteEventToken(from: Policy.persistedToken(remoteEventToken: cursor)) == cursor)
+        }
+    }
+
     @Test func stableCompleteEnumerationPublishesCurrentToken() {
         let decision = TimelineLoadCommitPolicy.decide(
             startEventToken: "event-4",

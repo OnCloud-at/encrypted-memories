@@ -33,6 +33,17 @@ import Testing
         #expect(await repository.probeCount == 1)
     }
 
+    /// A library saved before the v3 envelope keeps its cursor, but its token never equals the current one: the launch
+    /// lists the library once, and the change monitor starts from the current token instead of the saved one.
+    @Test func aV2SavedTokenRequiresOneRefreshAndSeedsTheMonitorWithTheCurrentToken() async {
+        let repository = CacheValidationRepository(currentToken: "photos-inventory-v3:event-4")
+
+        #expect(
+            await TimelineCacheValidationPolicy.validate(
+                snapshot: snapshot(token: "photos-inventory-v2:event-4"), repository: repository
+            ) == .refreshRequired(monitorBaseline: "photos-inventory-v3:event-4"))
+    }
+
     @Test func failedProbeFailsClosed() async {
         let repository = CacheValidationRepository(currentToken: nil)
 
@@ -55,7 +66,7 @@ import Testing
     func publicationValidationRejectsAnUnprovenReread(state: String) async {
         let repository = RereadValidationRepository(state: state)
         let result = await TimelineCacheValidationPolicy.validateForPublication(
-            snapshot: snapshot(token: "photos-inventory-v2:a"), repository: repository)
+            snapshot: snapshot(token: "photos-inventory-v3:a"), repository: repository)
         #expect(result.validation == .refreshRequired(monitorBaseline: ""))
         #expect(result.snapshot == nil, "An unproven reread cannot become an authoritative publication")
     }
@@ -65,7 +76,7 @@ import Testing
         let repository = RereadValidationRepository(state: "held")
         let validation = Task {
             await TimelineCacheValidationPolicy.validateForPublication(
-                snapshot: snapshot(token: "photos-inventory-v2:a"), repository: repository)
+                snapshot: snapshot(token: "photos-inventory-v3:a"), repository: repository)
         }
         await repository.waitUntilHeld()
         validation.cancel()
@@ -79,8 +90,8 @@ import Testing
     func failedCheapValidationCannotAuthorizeACacheReread() async {
         let repository = FailedRereadValidationRepository()
         let result = await TimelineCacheValidationPolicy.validateForPublication(
-            snapshot: snapshot(token: "photos-inventory-v2:a"), repository: repository)
-        #expect(result.validation == .refreshRequired(monitorBaseline: "photos-inventory-v2:b"))
+            snapshot: snapshot(token: "photos-inventory-v3:a"), repository: repository)
+        #expect(result.validation == .refreshRequired(monitorBaseline: "photos-inventory-v3:b"))
         #expect(result.snapshot == nil, "A failed cheap check must not authorize cached content for publication")
         #expect(await repository.cachedReads == 0, "A failed cheap check proceeds directly to authoritative recovery")
     }
@@ -125,7 +136,7 @@ private actor RereadValidationRepository: PhotosRepository, LibraryChangeTokenPr
     private var continuation: CheckedContinuation<Void, Never>?
     init(state: String) { self.state = state }
     func loadTimeline() async throws -> [TimelineSection] { [] }
-    func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String { "photos-inventory-v2:a" }
+    func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String { "photos-inventory-v3:a" }
     func libraryChangeToken() async throws -> String { "a#media=1#order=1" }
     func cachedTimelineSnapshot() async -> CachedTimelineSnapshot? {
         if state == "held" {
@@ -136,7 +147,7 @@ private actor RereadValidationRepository: PhotosRepository, LibraryChangeTokenPr
         return CachedTimelineSnapshot(
             sections: [],
             validationToken: state == "changed"
-                ? "photos-inventory-v2:b" : state == "unpaired" ? nil : "photos-inventory-v2:a")
+                ? "photos-inventory-v3:b" : state == "unpaired" ? nil : "photos-inventory-v3:a")
     }
     func waitUntilHeld() async { while !held { await Task.yield() } }
     func release() {
@@ -148,10 +159,10 @@ private actor RereadValidationRepository: PhotosRepository, LibraryChangeTokenPr
 private actor FailedRereadValidationRepository: PhotosRepository, LibraryChangeTokenProvider {
     private(set) var cachedReads = 0
     func loadTimeline() async throws -> [TimelineSection] { [] }
-    func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String { "photos-inventory-v2:b" }
+    func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String { "photos-inventory-v3:b" }
     func libraryChangeToken() async throws -> String { "b#media=1#order=1" }
     func cachedTimelineSnapshot() async -> CachedTimelineSnapshot? {
         cachedReads += 1
-        return CachedTimelineSnapshot(sections: [], validationToken: "photos-inventory-v2:a")
+        return CachedTimelineSnapshot(sections: [], validationToken: "photos-inventory-v3:a")
     }
 }
