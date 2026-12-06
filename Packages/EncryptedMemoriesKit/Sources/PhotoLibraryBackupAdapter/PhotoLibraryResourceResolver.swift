@@ -6,7 +6,7 @@ import os
 
 /// Resolves a PhotoKit queue entry in two stages. It first streams each original only to compute its
 /// identity (O(chunk) memory, no temp file). Core materializes verbatim bytes into the bounded temp
-/// store only if dedupe returns `.upload`. An original that exists only in iCloud is the exception: its
+/// store only if dedupe returns `.upload`. An iCloud original is the exception: its
 /// identity pass downloads it once and stages it, and the upload reuses that file. HEIC stays HEIC and
 /// MOV stays MOV; `PHImageManager` is never used.
 public struct PhotoLibraryResourceResolver: BackupResourceResolving {
@@ -579,7 +579,7 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
     }
 
     /// Hashes one PhotoKit resource. An original on the device is read without network access and without temp I/O:
-    /// the common path for a library that is already backed up. An original that exists only in iCloud downloads
+    /// the common path for a library that is already backed up. An iCloud original downloads
     /// once: the same pass hashes it and stages it in the temp store, so its upload does not download it again.
     private func readIdentity(
         _ resource: PHAssetResource,
@@ -608,7 +608,7 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // Not on this device (PhotoKit reports that network access is required). Any other local failure also
+            // An iCloud original (PhotoKit reports that network access is required). Any other local failure also
             // gets one networked pass, which reports the definitive error. The runner's admission learns that the local
             // read failed, so a background pass can back up photos on the device first. The caller keeps whether this
             // read already reported the resource missing.
@@ -632,7 +632,7 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         progressGate.publish(1)
         let result = sink.finish()
         Self.logger.notice(
-            "[Backup] original from iCloud staged=\(result.stagedURL != nil, privacy: .public) sizeKnown=\(knownSize != nil, privacy: .public) exact=\(exactSize != nil, privacy: .public)"
+            "[Backup] iCloud original staged=\(result.stagedURL != nil, privacy: .public) sizeKnown=\(knownSize != nil, privacy: .public) exact=\(exactSize != nil, privacy: .public)"
         )
         let staged = result.stagedURL.map { url in
             exported.append(url)
@@ -916,10 +916,10 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
     /// then shown as missing.
     static func normalizedPhotoKitError(_ error: Error, filename: String) -> Error {
         if error is NotLocalResourceNoProgressError {
-            // The request for a resource that is not local made no progress within its bound: the row waits
+            // The request for an iCloud original made no progress within its bound: the row waits
             // like every other Photos wait, with a longer first wait, and never uploads without the resource
             // (#1674).
-            logger.notice("PhotoKit read waits: the not-local resource request made no progress")
+            logger.notice("PhotoKit read waits: the iCloud original request made no progress")
             return UploadError.sourceUnavailable(filename, stalledRequest: true)
         }
         let nsError = error as NSError
@@ -938,7 +938,7 @@ public struct PhotoLibraryResourceResolver: BackupResourceResolving {
         case .accessRestricted, .accessUserDenied:
             return UploadError.permissionDenied(filename)
         case .networkAccessRequired, .networkError, .libraryVolumeOffline, .operationInterrupted:
-            // The original is in iCloud or on an offline library volume: the backup waits and tries again by itself.
+            // An iCloud original or an offline library volume: the backup waits and tries again by itself.
             // The wait is about Photos, not the Proton connection, so it must not slow down photos on the device.
             // The PhotoKit code is logged first, because support needs it to tell the four causes apart.
             logger.notice("PhotoKit read waits: PHPhotosError \(nsError.code, privacy: .public)")

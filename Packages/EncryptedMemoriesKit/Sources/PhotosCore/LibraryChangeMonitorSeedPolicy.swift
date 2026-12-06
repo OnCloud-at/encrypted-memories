@@ -3,8 +3,7 @@ import Foundation
 /// Adapts the existing persisted validation namespace to the foreground monitor namespace in memory.
 /// The validated cursor belongs to the published cache. Only the local revisions come from the cheap probe.
 enum LibraryChangeMonitorSeedPolicy {
-    /// The current envelope of `TimelineInventoryValidationTokenPolicy`; the two change together.
-    private static let inventoryPrefix = "photos-inventory-v3:"
+    private static let inventoryPrefix = InventoryValidationEnvelope.currentPrefix
 
     static func remoteRevision(from validationToken: String) -> String? {
         guard validationToken.hasPrefix(inventoryPrefix) else { return nil }

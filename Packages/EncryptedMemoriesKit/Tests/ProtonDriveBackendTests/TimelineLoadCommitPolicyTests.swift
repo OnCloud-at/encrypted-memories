@@ -113,7 +113,7 @@ import Testing
     /// cursor comes back whole, even one that looks like an envelope itself.
     @Test func everySavedCursorComesBackWhole() {
         typealias Policy = TimelineInventoryValidationTokenPolicy
-        for cursor in ["event-9", "", "photos-inventory-v4:event-9", "a:b", "photos-inventory-v3:"] {
+        for cursor in ["event-9", "", "photos-inventory-v4:event-9", "a:b", InventoryValidationEnvelope.currentPrefix] {
             #expect(Policy.remoteEventToken(from: Policy.persistedToken(remoteEventToken: cursor)) == cursor)
         }
     }

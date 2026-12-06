@@ -299,7 +299,7 @@ struct TimelineLocalRebuildTests {
             !TimelineLocalRebuild.isEligible(
                 Self.conditions(basis: next, revisions: after), storedValidationToken: store.validationToken()))
         // A save for another cursor makes the stored inventory unusable.
-        #expect(store.save(items, validationToken: "photos-inventory-v3:event-8").succeeded)
+        #expect(store.save(items, validationToken: InventoryValidationEnvelope.token(for: "event-8")).succeeded)
         #expect(!TimelineLocalRebuild.isEligible(conditions, storedValidationToken: store.validationToken()))
         // A changed save without a new mark voids the mark, so the next load reads the types again.
         #expect(store.save(items + [Self.item("d", at: 4)], validationToken: Self.persistedToken).succeeded)
@@ -308,18 +308,19 @@ struct TimelineLocalRebuildTests {
 
     @Test func theSourcePolicyChoosesTheStoreOnlyWhereTheSDKCacheWasChosen() {
         func source(
-            cached: String?, current: String = "photos-inventory-v3:event-7", pending: Bool = false,
+            cached: String?, current: String = InventoryValidationEnvelope.token(for: "event-7"), pending: Bool = false,
             unmaterialized: Bool = false, local: Bool
         ) -> TimelineInventorySource {
             TimelineInventorySourcePolicy.decide(
                 cachedEventToken: cached, currentEventToken: current, hasPendingLocalUploads: pending,
                 hasUnmaterializedLocalEvidence: unmaterialized, canRebuildLocally: local)
         }
-        let same = "photos-inventory-v3:event-7"
+        let same = InventoryValidationEnvelope.token(for: "event-7")
         #expect(source(cached: same, local: true) == .localStore)
         #expect(source(cached: same, local: false) == .sdkCache)
         // Whatever sent the load to a listing before still does.
-        #expect(source(cached: "photos-inventory-v3:event-6", local: true) == .authoritativePhotosList)
+        #expect(
+            source(cached: InventoryValidationEnvelope.token(for: "event-6"), local: true) == .authoritativePhotosList)
         #expect(source(cached: nil, local: true) == .authoritativePhotosList)
         #expect(source(cached: same, pending: true, local: true) == .authoritativePhotosList)
         #expect(source(cached: same, unmaterialized: true, local: true) == .authoritativePhotosList)
