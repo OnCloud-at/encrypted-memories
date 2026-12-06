@@ -2076,6 +2076,28 @@ public actor BackupSyncRunner {
         }
     }
 
+    /// Proton refused the photo that the person chose to back up again, because a file of the same name exists (#1648).
+    /// The refused upload created nothing. The row returns to the person's question without an attempt and without an
+    /// automatic retry: Keep deleted and Back up again stay available, and each Back up again tries once. False when
+    /// no such choice covers this revision; the error then takes the normal path.
+    private func returnedToDeletionQuestion(
+        _ entry: UploadBackupSyncQueueEntry, from oldState: UploadBackupSyncQueueState
+    ) -> Bool {
+        guard entry.source.kind == .photoLibraryAsset, entry.source.resource == .primary,
+            let journal = editReplacement?.journal,
+            journal.entry(for: entry.source).backUpAgainRevision == entry.revision
+        else { return false }
+        let saved = persist(
+            entry, from: oldState, to: .failedPermanent, attempts: entry.attempts,
+            lastError: BackupIssueRecord(
+                kind: .deletedElsewhere, detail: L10n.string("backup.issue_deleted_elsewhere")
+            ).persistedValue,
+            updatedAt: now())
+        // The choice covered this one try. A failed clear leaves a choice for a row that only the person reopens.
+        if saved { try? journal.clearDeletionChoice(for: entry.source) }
+        return true
+    }
+
     private func primaryWasDeletedAfterUpload(_ descriptor: UploadResourceDescriptor) async throws -> Bool {
         guard let decision = try await identityResolver.revalidateKnownRemote(descriptor) else { return false }
         switch decision {
@@ -2236,8 +2258,12 @@ public actor BackupSyncRunner {
                 }
                 if UploadError.isCancellation(error) { return .failed(remaining: remaining, error: error) }
                 // A secondary whose Photos request stalled held the heavy-work permit until its bound, so the row
-                // takes the stall wait even when a later secondary fails another way (#1674).
-                if lastError.map(Self.isStalledSourceRequest) != true { lastError = error }
+                // takes the stall wait even when a later secondary fails another way (#1674). The main photo may
+                // already be in Proton, so a name conflict of a related file never returns the photo to the question
+                // of a deleted photo (#1648); it stays the backend error that it was.
+                if lastError.map(Self.isStalledSourceRequest) != true {
+                    lastError = (error as? UploadRemoteNameConflictError)?.backendError ?? error
+                }
             }
         }
         return remaining == 0
@@ -2647,10 +2673,13 @@ public actor BackupSyncRunner {
     private func retryOrPark(
         _ entry: UploadBackupSyncQueueEntry,
         from oldState: UploadBackupSyncQueueState,
-        error: Error
+        error reported: Error
     ) {
         endActiveExecution(key: Self.key(entry), publish: false)
         if sourceWasRemoved(entry) { return }
+        if reported is UploadRemoteNameConflictError, returnedToDeletionQuestion(entry, from: oldState) { return }
+        // Outside the person's question a name conflict stays the backend error that it was before #1648.
+        let error = (reported as? UploadRemoteNameConflictError)?.backendError ?? reported
         // A folder file whose read failed while its folder is gone, for example a drive unplugged during the hash,
         // proves neither a deletion nor a failure: the row waits as it was stored (#1583). The file system just
         // answered the read, so this check of the folders returns at once.

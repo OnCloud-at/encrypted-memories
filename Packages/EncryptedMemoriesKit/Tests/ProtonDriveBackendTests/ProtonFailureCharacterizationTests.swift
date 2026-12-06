@@ -35,6 +35,49 @@ struct ProtonFailureCharacterizationTests {
         }
     }
 
+    /// Proton answers a new photo whose name a file holds with `AlreadyExists` and the conflict data (#1648). A file
+    /// that is no draft maps to the name conflict, also inside a wrapper; a draft and an answer without the data keep
+    /// the backend error.
+    @Test func aNameConflictWithAFileMapsToTheNameConflict() throws {
+        func failure(draft: Bool?, wrapped: Bool) throws -> ProtonDriveSDKError {
+            var conflict = Proton_Drive_Sdk_NodeNameConflictErrorData()
+            if let draft { conflict.conflictingNodeIsFileDraft = draft }
+            conflict.conflictingNodeUid = "volume~link"
+            var proto = Proton_Drive_Sdk_Error.with {
+                $0.type = "fixture-conflict"
+                $0.domain = .businessLogic
+                $0.message = "A file or folder with that name already exists"
+                $0.primaryCode = 2500
+            }
+            proto.additionalData = try .init(message: conflict)
+            return ProtonDriveSDKError(protoError: wrapped ? ProtonFailureTestFixture.wrapped(proto) : proto)
+        }
+        for wrapped in [false, true] {
+            for draft in [false, nil] as [Bool?] {
+                let mapped = ProtonFailureClassifier.uploadError(
+                    from: try failure(draft: draft, wrapped: wrapped), filename: "a")
+                #expect(mapped is UploadCore.UploadRemoteNameConflictError, "draft \(String(describing: draft))")
+            }
+            let draft = ProtonFailureClassifier.uploadError(
+                from: try failure(draft: true, wrapped: wrapped), filename: "a")
+            guard case .backend = draft as? UploadCore.UploadError else {
+                Issue.record("Expected backend for a draft conflict, wrapped: \(wrapped)")
+                continue
+            }
+        }
+        let plain = Proton_Drive_Sdk_Error.with {
+            $0.type = "fixture-conflict"
+            $0.domain = .businessLogic
+            $0.message = "A file or folder with that name already exists"
+            $0.primaryCode = 2500
+        }
+        let mapped = ProtonFailureClassifier.uploadError(from: ProtonDriveSDKError(protoError: plain), filename: "a")
+        guard case .backend = mapped as? UploadCore.UploadError else {
+            Issue.record("Expected backend without conflict data")
+            return
+        }
+    }
+
     @Test func urlCancellationRemainsATransportFailure() {
         let mapped = ProtonFailureClassifier.uploadError(from: URLError(.cancelled), filename: "a")
         guard case .transport(let code, _) = mapped as? UploadCore.UploadError else {
