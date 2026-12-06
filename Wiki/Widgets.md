@@ -22,7 +22,7 @@ Widgets are off by default. To turn them on:
 
 The switch explains what it does:
 
-> Widgets show photos from your library, also while the app is locked. For this, small copies of these photos are stored on this device outside the end-to-end encryption of your library. They are deleted when you turn this off. Until you open the app again or sign out, the widget can keep showing the last stored memories with their date. On iPhone, the Home Screen widget also shows its photo while the iPhone is locked, unless access when locked is off in the iOS settings. The Lock Screen widget never shows a photo. iOS can show iPhone widgets on a Mac with the same Apple Account.
+> Widgets show photos from your library, also while the app is locked. Small copies are stored on this device outside the end-to-end encryption. They are deleted when you turn this off.
 
 While App Lock is on, it also says: "Widgets show their photos even while the app is locked."
 

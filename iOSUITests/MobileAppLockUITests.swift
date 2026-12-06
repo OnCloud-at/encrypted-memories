@@ -58,9 +58,8 @@ final class MobileAppLockUITests: XCTestCase {
         XCTAssertEqual(widget.value as? String, "0", "widgets stay off until the person turns them on")
         // XCUITest refuses identifiers longer than 128 characters, so the long footer is matched by its label.
         let footerText =
-            "Widgets show photos from your library, also while the app is locked. For this, small copies of these "
-            + "photos are stored on this device outside the end-to-end encryption of your library. They are deleted "
-            + "when you turn this off."
+            "Widgets show photos from your library, also while the app is locked. Small copies are stored on this "
+            + "device outside the end-to-end encryption. They are deleted when you turn this off."
         let footer = app.staticTexts.matching(NSPredicate(format: "label == %@", footerText)).firstMatch
         // On a small display the widget footer and the App Lock rows lie below the visible part of the list.
         app.scrollIntoView(footer)
