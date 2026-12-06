@@ -104,6 +104,10 @@ private func waitForOwnerEvent(
     }
 }
 
+/// The failure net of the zoom-load waits, in seconds: it exceeds the 423 s that a starved case needed in merge queue
+/// run 47548700692 (#1696). A wait that reaches it fails with the name of the event that did not happen.
+private let zoomLoadSafetyNet: TimeInterval = 600
+
 private actor MobileTimelineLoadCount {
     private(set) var count = 0
     func record() { count += 1 }
@@ -153,8 +157,24 @@ private actor ViewerOriginalLoadProbe: FullMediaProvider, OriginalByteStreamProv
     private(set) var cancelled = false
     private(set) var motionStarted = false
     private(set) var motionCancelled = false
+    /// Records `started` and `cancelled` the moment each becomes true, so a test can wait for the event itself.
+    let events = MobileRetryLifecycleLatch()
+    /// How long the probe waits before it reports that the load started and that the load was cancelled. A host that
+    /// is starved for minutes delivers both late; the delay lets a test see that without a slow host.
+    private let eventReportDelay: Duration
 
-    init(previewData: Data) { self.previewData = previewData }
+    init(previewData: Data, eventReportDelay: Duration = .zero) {
+        self.previewData = previewData
+        self.eventReportDelay = eventReportDelay
+    }
+
+    /// Waits `eventReportDelay` without ending early when the calling task is cancelled: a detached task is not
+    /// cancelled together with its caller.
+    private func delayReport() async {
+        guard eventReportDelay > .zero else { return }
+        let delay = eventReportDelay
+        await Task.detached { try? await Task.sleep(for: delay) }.value
+    }
 
     func preview(for uid: PhotoUID) async throws -> Data { previewData }
 
@@ -169,7 +189,9 @@ private actor ViewerOriginalLoadProbe: FullMediaProvider, OriginalByteStreamProv
     ) async throws {
         let pending = Task { try await Task.sleep(for: .seconds(60)) }
         work = pending
+        await delayReport()
         started = true
+        await events.record("started")
         do {
             try await withTaskCancellationHandler {
                 try await pending.value
@@ -177,7 +199,10 @@ private actor ViewerOriginalLoadProbe: FullMediaProvider, OriginalByteStreamProv
                 pending.cancel()
             }
         } catch {
-            cancelled = Task.isCancelled
+            let wasCancelled = Task.isCancelled
+            await delayReport()
+            cancelled = wasCancelled
+            await events.record("cancelled")
             throw error
         }
     }
@@ -382,10 +407,17 @@ private func waitUntil(
         return (hosted, host)
     }
 
+    /// Each wait ends when the awaited event happens: the page mounts its scroll view, the zoom load starts, the zoom
+    /// load is cancelled. No result depends on a clock, so a starved host cannot fail the test with `elapsed` (#1696):
+    /// merge queue run 47548700692 starved a case for 423 s, and the old 3 s `waitUntil` failed it although the app
+    /// cancelled the load. `zoomLoadSafetyNet` only ends a wait whose event never comes, for example when leaving
+    /// the page stops cancelling the load. The probe reports both events 4 s late, which is longer than that old
+    /// deadline, so a wait with a short deadline fails in this test even on an idle host.
     @Test(.serialized, arguments: [false, true])
     func leavingImagePageCancelsTheOriginalZoomLoad(dismiss: Bool) async throws {
         let thumbnail = makeViewerImage(size: CGSize(width: 120, height: 80))
-        let provider = ViewerOriginalLoadProbe(previewData: try #require(thumbnail.pngData()))
+        let provider = ViewerOriginalLoadProbe(
+            previewData: try #require(thumbnail.pngData()), eventReportDelay: .seconds(4))
         let store = UIKitViewerImageStore(thumbnailProvider: { _ in thumbnail }, media: provider)
         let visibility = ViewerPageVisibility()
         let item = PhotoItem(uid: uid("zoom-cancel"), captureTime: Date(), mediaType: "image/jpeg")
@@ -395,20 +427,29 @@ private func waitUntil(
         }
 
         do {
-            try await waitUntil {
-                await MainActor.run { findViewerScrollView(in: host.view) != nil }
+            // SwiftUI reports no event for a mounted scroll view, so this wait checks for it. The check ends with the
+            // window, which `hosted.close()` removes after a failed wait, so it never keeps running.
+            try await waitForOwnerEvent("the page to mount its scroll view", bound: zoomLoadSafetyNet) {
+                while host.view.window != nil, findViewerScrollView(in: host.view) == nil {
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
             }
             let scrollView = try #require(findViewerScrollView(in: host.view))
             scrollView.setZoomScale(3, animated: false)
             scrollView.delegate?.scrollViewDidEndZooming?(scrollView, with: nil, atScale: 3)
-            try await waitUntil { await provider.started }
+            try await waitForOwnerEvent("the original zoom load to start", bound: zoomLoadSafetyNet) {
+                await provider.events.waitUntilEntered("started")
+            }
 
             if dismiss {
                 visibility.isPresented = false
             } else {
                 visibility.isCurrent = false
             }
-            try await waitUntil { await provider.cancelled }
+            try await waitForOwnerEvent("the original zoom load to be cancelled", bound: zoomLoadSafetyNet) {
+                await provider.events.waitUntilEntered("cancelled")
+            }
+            #expect(await provider.cancelled, "the load saw the cancellation, not only the end of its sleep")
         } catch {
             await provider.finish()
             throw error
