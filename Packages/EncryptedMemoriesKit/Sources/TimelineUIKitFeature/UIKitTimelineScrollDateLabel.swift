@@ -23,8 +23,13 @@
         var controller: TimelineScrollDateLabelController { session.controller }
         var isEnabled: Bool { session.isEnabled }
         private var isShown: Bool { session.isShown }
-        /// Viewport bands the label must not cover (fold, camera), sorted by their top edge.
-        private var avoidedBands: [ClosedRange<CGFloat>] = []
+        /// Active reserved regions (fold, camera) in the host's coordinate space, which is the scroll container's:
+        /// the scroll view fills the host. The label's frame is checked against them directly.
+        private var reservedRegions: [CGRect] = []
+        /// The bands of `reservedRegions` for the x-span `bandSpan`. Scrolling calls `layout()` for every event, so the
+        /// bands are built again only when the regions or the span change.
+        private var bands: [ClosedRange<CGFloat>] = []
+        private var bandSpan: ClosedRange<CGFloat>?
         let indicatorDragObserver = UIKitTimelineIndicatorDragObserver()
         private weak var host: UIView?
         private weak var scrollView: UIKitTimelineScrollView?
@@ -78,12 +83,33 @@
                 if began { heldOverscroll = 0 }
             #endif
             return controller.indicatorContact(
-                atX: point.x, radius: radius, normalRightX: labelTrailingX(in: host),
+                atX: point.x, radius: radius, normalRightX: labelFrame(in: host, size: view.fittingSize).maxX,
                 thumbLeftX: nativeThumbRect.minX, began: began)
         }
 
+        /// The label's normal trailing edge: one indicator gap left of the trailing safe-area inset.
         private func labelTrailingX(in host: UIView) -> CGFloat {
             host.bounds.width - host.safeAreaInsets.right - TimelineScrollDateLabelMotion.indicatorGap
+        }
+
+        /// The label's frame in the scroll container's coordinate space: the scroll view fills the host, so the
+        /// host's coordinates are the scroll container's. The frame spans the label's width over the whole track,
+        /// because the label can take any vertical position in it. A reserved region that covers the whole track
+        /// and reaches into the label's normal span cannot be dodged vertically, so the label's trailing edge moves
+        /// to one indicator gap left of that region's leading edge. That keeps a full-height camera region at the
+        /// trailing edge from hiding the label when there is no trailing safe-area inset, as on an iPad in
+        /// landscape (#1626). The frame is the resting one: a held thumb slides the label left of it (`bandReach`).
+        private func labelFrame(in host: UIView, size: CGSize) -> CGRect {
+            let top = host.safeAreaInsets.top
+            let bottom = host.bounds.height - host.safeAreaInsets.bottom
+            let height = max(0, bottom - top)
+            var trailingX = labelTrailingX(in: host)
+            let normal = CGRect(x: trailingX - size.width, y: top, width: size.width, height: height)
+            for region in reservedRegions
+            where region.height > 0 && region.minY <= top && region.maxY >= bottom && region.intersects(normal) {
+                trailingX = min(trailingX, region.minX - TimelineScrollDateLabelMotion.indicatorGap)
+            }
+            return CGRect(x: trailingX - size.width, y: top, width: size.width, height: height)
         }
 
         /// A photo opens over the grid: the label leaves at once.
@@ -91,29 +117,53 @@
 
         func setAnchor(flatIndex: Int?) { session.setAnchor(flatIndex: flatIndex) }
 
-        func setAvoidedBands(_ bands: [ClosedRange<CGFloat>]) {
-            guard bands != avoidedBands else { return }
-            avoidedBands = bands
+        func setReservedRegions(_ regions: [CGRect]) {
+            guard regions != reservedRegions else { return }
+            reservedRegions = regions
+            bandSpan = nil
             layout()
+        }
+
+        /// How far left of the resting frame the label can be: a finger on the thumb slides it left by up to the maximum
+        /// slide, so a region in that reach can lie under it. The reach counts at rest too, so the label keeps one height
+        /// when a finger grabs or releases the thumb, as the fixed 240 pt column did before (#1626).
+        private func bandReach(restingTrailingX: CGFloat) -> CGFloat {
+            guard let thumb = indicatorDragObserver.thumbRect else { return 0 }
+            return TimelineScrollDateLabelGeometry.maximumIndicatorSlide(
+                normalRightX: restingTrailingX, thumbLeftX: thumb.minX)
         }
 
         /// Places the label beside the scroll indicator. Runs only while the label shows.
         func layout() {
             guard isShown, let host else { return }
             let size = view.fittingSize
+            // The check runs on where the label actually is, not on the safe-area inset: a reserved region hides
+            // the label only if the two frames intersect, and touching edges do not intersect (#1626).
+            let frame = labelFrame(in: host, size: size)
+            // A region that leaves no room inside the host pushes the frame outside it: hide the label.
+            guard frame.minX >= host.bounds.minX else {
+                view.alpha = 0
+                return
+            }
+            let span = (frame.minX - bandReach(restingTrailingX: frame.maxX))...frame.maxX
+            if bandSpan != span {
+                bands = TimelineScrollDateLabelGeometry.bands(
+                    avoiding: reservedRegions, trailingColumnFrom: span.lowerBound, trailingEdge: span.upperBound)
+                bandSpan = span
+            }
             guard let nativeThumbRect = indicatorDragObserver.thumbRect,
                 let centerY = TimelineScrollDateLabelGeometry.centerY(
                     thumbTop: nativeThumbRect.minY, thumbLength: nativeThumbRect.height,
                     viewportTop: host.safeAreaInsets.top,
                     viewportBottom: host.bounds.height - host.safeAreaInsets.bottom,
-                    labelHeight: size.height, avoiding: avoidedBands)
+                    labelHeight: size.height, avoiding: bands)
             else {
                 view.alpha = 0  // No native thumb geometry or no space outside the reserved regions.
                 return
             }
             view.alpha = 1
             let origin = CGPoint(
-                x: (labelTrailingX(in: host) - size.width).rounded(), y: centerY - size.height / 2)
+                x: (frame.maxX - size.width).rounded(), y: centerY - size.height / 2)
             // Setting frame while transformed would fold the horizontal slide into the next viewport position.
             let center = CGPoint(x: origin.x + size.width / 2, y: origin.y + size.height / 2)
             if view.bounds.size != size { view.bounds.size = size }

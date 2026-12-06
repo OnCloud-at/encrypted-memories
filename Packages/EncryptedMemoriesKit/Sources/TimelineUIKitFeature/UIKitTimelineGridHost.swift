@@ -487,18 +487,20 @@
         private var resizeAnchorItemID: PhotoUID?
         private var lastLaidOutSafeAreaInsets: UIEdgeInsets = .zero
         /// The active reserved regions (the iPhone Duo fold, a camera) in viewport coordinates; selection marks move
-        /// out of them. Read on every layout; a hinge change asks for a layout.
+        /// out of them. Read on every layout; a hinge change asks for a layout. The label presenter checks them
+        /// against the label's own frame, so no safe-area edge is derived here.
         private(set) var reservedRegionLayout: ReservedRegionLayout = .none {
             didSet {
                 guard reservedRegionLayout != oldValue else { return }
-                scrollDateLabel.setAvoidedBands(
-                    TimelineScrollDateLabelGeometry.bands(
-                        avoiding: reservedRegionLayout.exclusions,
-                        trailingColumnFrom: TimelineScrollDateLabelMotion.columnMinX(
-                            width: bounds.width, trailingInset: safeAreaInsets.right),
-                        trailingEdge: bounds.width - safeAreaInsets.right))
+                scrollDateLabel.setReservedRegions(reservedRegionLayout.exclusions)
             }
         }
+        #if DEBUG
+            /// Test hook: reserved regions that `currentReservedRegionLayout` reports instead of the system's own
+            /// regions, in the host's coordinate space, exactly as the system reports them on iOS 27.1+. Nil reads
+            /// the system's regions. A test sets it and lays the host out, so the regions travel the real path.
+            internal var injectedReservedRegionsForTesting: [ReservedRegionArea]?
+        #endif
         private var initialViewportPlacement: TimelineInitialViewportPlacement = .automatic
         private var needsInitialViewportPlacement = true
         var userHasScrolledTimeline = false
@@ -2441,6 +2443,12 @@
 
         /// The Metal view fills the host, so the host's reserved regions are already in viewport coordinates.
         private func currentReservedRegionLayout() -> ReservedRegionLayout {
+            #if DEBUG
+                if let injected = injectedReservedRegionsForTesting {
+                    return ReservedRegionLayout(
+                        areas: injected, bounds: bounds.inset(by: scrollView.adjustedContentInset))
+                }
+            #endif
             #if os(iOS) && canImport(SwiftUI, _version: 8.0.85)
                 if #available(iOS 27.1, *) {
                     let divisions = reservedRegions(kind: .division).map {
