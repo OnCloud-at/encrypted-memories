@@ -70,6 +70,47 @@ import TimelineCore
             #expect(world.content() == .preparing)
         }
 
+        /// Offline on a new day the saved library of an earlier launch exports today's photos, and a day without
+        /// memories is written as such, instead of keeping yesterday's photos.
+        @Test func theSavedLibraryExportsOffline() async throws {
+            let world = try World(enabled: true)
+            await world.show([world.item("old", 2019), world.item("new", 2025)], authority: .cached)
+            #expect(world.storedYears() == [1, 7])
+
+            await world.show([world.item("other-day", 2025, day: 3)], authority: .cached)
+            #expect(world.content() == .noMemories)
+        }
+
+        /// A hidden memory never reaches the widget from the saved library: not when it was hidden before, and not
+        /// after it is hidden while offline.
+        @Test func aHiddenMemoryIsNeverExportedFromTheSavedLibrary() async throws {
+            let world = try World(enabled: true)
+            let hiddenBefore = world.item("a", 2025)
+            let hiddenOffline = world.item("c", 2023)
+            let kept = world.item("b", 2022)
+            world.hide(hiddenBefore)
+            await world.show([hiddenBefore, hiddenOffline, kept], authority: .cached)
+            #expect(world.storedYears() == [3, 4])
+
+            world.hide(hiddenOffline)
+            await world.settleHiddenChange()
+            #expect(world.storedYears() == [4])
+            #expect(!world.thumbnails.readUIDs.contains(hiddenBefore.uid))
+        }
+
+        /// A listing that succeeds after an offline start exports again: a photo deleted elsewhere leaves the widget
+        /// and a photo added elsewhere joins it.
+        @Test func aListingAfterAnOfflineStartExportsAgain() async throws {
+            let world = try World(enabled: true)
+            let deletedElsewhere = world.item("a", 2025)
+            let addedElsewhere = world.item("b", 2022)
+            await world.show([deletedElsewhere], authority: .cached)
+            #expect(world.storedYears() == [1])
+
+            await world.show([addedElsewhere], authority: .authoritative)
+            #expect(world.storedYears() == [4])
+        }
+
         /// Many library signals with the same day and cards export once and reload the widget once for it.
         @Test func repeatedSignalsWithTheSameCardsExportOnce() async throws {
             let world = try World(enabled: true)

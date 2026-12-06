@@ -26,6 +26,65 @@ import Testing
         #expect(world.model.content.isConfirmedEmpty)
     }
 
+    /// A saved library is complete, also while the current listing cannot finish; a saved library without photos is
+    /// no proof of an empty day, as it is no proof of an empty library for the grid.
+    @Test func aSavedLibraryWithPhotosIsReadyAndASavedEmptyOneStillLoads() {
+        let world = World()
+        world.model.update(library: world.library([world.item("a", 2025)], authority: .cached))
+        #expect(world.model.content == .ready(world.model.content.stacks))
+        #expect(world.model.content.stacks.count == 1)
+
+        world.model.update(library: world.library([world.item("other-day", 2025, day: 3)], authority: .cached))
+        #expect(world.model.content == .ready([]))
+        #expect(world.model.content.isConfirmedEmpty)
+
+        world.model.update(library: world.library([], authority: .cached))
+        #expect(world.model.content == .loading([]))
+    }
+
+    /// Offline on a new day: the saved library of an earlier launch gives the area its stacks and the calendar control
+    /// its unseen marker; a listing that succeeds later replaces the memories. Through the library model's real load.
+    @Test func offlineTheSavedLibraryShowsTodaysMemoriesUntilAListingReplacesThem() async throws {
+        let world = World()
+        let deletedElsewhere = world.item("a", 2025)
+        let addedElsewhere = world.item("b", 2024)
+        let offline = OfflineLibrary(saved: [deletedElsewhere], server: [addedElsewhere])
+        world.model.follow(offline.timeline)
+        await offline.timeline.load()
+        for _ in 0..<50 where world.model.content.stacks.isEmpty { await Task.yield() }
+
+        #expect(offline.timeline.wholeLibraryInventoryAuthority == .cached)
+        #expect(world.model.content == .ready(world.model.content.stacks))
+        #expect(world.model.content.stacks.flatMap(\.items).map(\.uid) == [deletedElsewhere.uid])
+        #expect(world.model.hasUnseenMemories)
+
+        await offline.repository.connect()
+        await offline.timeline.retry()
+        for _ in 0..<50 where world.model.content.stacks.flatMap(\.items).map(\.uid) != [addedElsewhere.uid] {
+            await Task.yield()
+        }
+        #expect(offline.timeline.wholeLibraryInventoryAuthority == .authoritative)
+        #expect(world.model.content == .ready(world.model.content.stacks))
+        #expect(world.model.content.stacks.flatMap(\.items).map(\.uid) == [addedElsewhere.uid])
+        await offline.close()
+    }
+
+    /// Offline on a day without memories, the saved library says so and names the next day with memories, instead of
+    /// "Putting your memories together while the library loads".
+    @Test func offlineADayWithoutMemoriesNamesTheNextDayFromTheSavedLibrary() async throws {
+        let world = World()
+        let december = PhotoItem(uid: world.uid("d"), captureTime: world.date(2025, 12, 3), mediaType: "image/jpeg")
+        let offline = OfflineLibrary(saved: [december], server: [december])
+        world.model.follow(offline.timeline)
+        await offline.timeline.load()
+        for _ in 0..<50 where !world.model.content.isConfirmedEmpty { await Task.yield() }
+
+        #expect(world.model.content == .ready([]))
+        await world.model.nextMemorySearch?.value
+        #expect(world.model.nextMemory == .day(world.calendar.startOfDay(for: world.date(2026, 12, 3))))
+        await offline.close()
+    }
+
     @Test func aLibraryThatCannotLoadIsUnavailableNotEmpty() {
         let world = World()
         world.model.update(library: world.library([], authority: .hydrating, isAvailable: false))
@@ -1691,9 +1750,9 @@ private final class World {
         calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour))!
     }
 
-    /// An item on 28 November of `year`.
-    func item(_ id: String, _ year: Int, hour: Int = 12) -> PhotoItem {
-        PhotoItem(uid: uid(id), captureTime: date(year, 11, 28, hour: hour), mediaType: "image/jpeg")
+    /// An item on `day` November of `year`.
+    func item(_ id: String, _ year: Int, day: Int = 28, hour: Int = 12) -> PhotoItem {
+        PhotoItem(uid: uid(id), captureTime: date(year, 11, day, hour: hour), mediaType: "image/jpeg")
     }
 
     func library(
@@ -1773,6 +1832,54 @@ private final class SearchGate: @unchecked Sendable {
 
 private struct EmptyRepository: PhotosRepository {
     func loadTimeline() async throws -> [TimelineSection] { [] }
+}
+
+/// The library model of a device without a connection: it holds the saved library of an earlier launch, and every
+/// listing fails until `connect`.
+@MainActor
+private struct OfflineLibrary {
+    let repository: SavedLibraryRepository
+    let timeline: TimelineViewModel
+    private let feed: ThumbnailFeedCore
+    private let directory: URL
+
+    init(saved: [PhotoItem], server: [PhotoItem]) {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        feed = ThumbnailFeedCore(cache: ThumbnailCache(rootDirectory: directory), loader: NoThumbnails())
+        repository = SavedLibraryRepository(saved: saved, server: server)
+        timeline = TimelineViewModel(repository: repository, feed: feed)
+    }
+
+    func close() async {
+        await feed.stopPrefetch()
+        try? FileManager.default.removeItem(at: directory)
+    }
+}
+
+private actor SavedLibraryRepository: PhotosRepository {
+    private let saved: [PhotoItem]
+    private let server: [PhotoItem]
+    private var online = false
+
+    init(saved: [PhotoItem], server: [PhotoItem]) {
+        self.saved = saved
+        self.server = server
+    }
+
+    func connect() { online = true }
+
+    func cachedTimeline() async -> [TimelineSection]? { Self.sections(saved) }
+
+    func loadTimeline() async throws -> [TimelineSection] {
+        guard online else { throw URLError(.notConnectedToInternet) }
+        return Self.sections(server)
+    }
+
+    private static func sections(_ items: [PhotoItem]) -> [TimelineSection] {
+        let newestFirst = items.sorted { $0.captureTime > $1.captureTime }
+        return newestFirst.first.map { [TimelineSection(id: "s", date: $0.captureTime, title: "", items: newestFirst)] }
+            ?? []
+    }
 }
 
 extension OnThisDayModel {
