@@ -115,9 +115,17 @@ public struct BackupSyncProgress: Sendable, Equatable {
     /// policy success, not an error; the UI reports its count separately without an attention state.
     public var needsAttention: Int { failed + sourceMissing }
 
-    /// The part of `needsAttention` that waits for the person's decision or for a cause only the person can fix. The
-    /// queue summary sets it; a pass that parks a row changes only `failed` until the next summary read.
+    /// The part of `needsAttention` whose cause only the person can fix. The queue summary sets it; a pass that parks a
+    /// row changes only `failed` until the next summary read.
     public var attention = 0
+    /// The cause of `attention` that the status names. The queue summary sets it.
+    public var attentionIssue: BackupIssueKind?
+    /// Failed rows that the app runs again at its next launch. The queue summary sets it.
+    public var relaunchRetries = 0
+    /// Parked rows that the problem list shows without asking the person. The queue summary sets it.
+    public var listedParked = 0
+    /// The part of `listedParked` without a deletion choice. The queue summary sets it.
+    public var finalParked = 0
     /// The part of `waiting` that waited at least a week in one wait that does not end by itself. The queue summary
     /// sets it.
     public var longWaiting = 0
@@ -155,6 +163,10 @@ public struct BackupSyncProgress: Sendable, Equatable {
         pendingSourceRechecks = summary.pendingSourceRechecks
         paused = summary.paused
         attention = summary.attention
+        attentionIssue = summary.attentionIssue
+        relaunchRetries = summary.relaunchRetries
+        listedParked = summary.listedParked
+        finalParked = summary.finalParked
         longWaiting = summary.longWaiting
     }
 }

@@ -18,6 +18,35 @@ enum UITestApplication {
 }
 
 extension XCUIApplication {
+    /// Opens the backup problem list from the Backup screen (#1706): from the action of a warning, from the waiting
+    /// line, or from the info beside the count and its line `infoLine`. Returns whether a way in was found.
+    @discardableResult
+    func openBackupProblemList(infoLine: String = "deletedInProton", timeout: TimeInterval = 10) -> Bool {
+        let review = buttons["backup.failedItems"]
+        let waiting = buttons["backup.waitingItems"]
+        let info = buttons["backup.info"]
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if review.exists {
+                review.tap()
+                return true
+            }
+            if waiting.exists {
+                waiting.tap()
+                return true
+            }
+            if info.exists {
+                info.tap()
+                let line = buttons["backup.info.\(infoLine)"]
+                guard line.waitForExistence(timeout: 5) else { return false }
+                line.tap()
+                return true
+            }
+            _ = info.waitForExistence(timeout: 1)
+        } while Date() < deadline
+        return false
+    }
+
     /// Opens `link` through the system, like another app does, so this running app receives it. (`open(_:)` launches
     /// the app anew and would lose its state.) The system may ask once whether to open the app.
     func openThroughTheSystem(_ link: String) throws {

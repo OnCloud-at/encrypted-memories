@@ -675,6 +675,24 @@
         "de": {"stringUnit": {"state": "translated", "value": "Läuft von selbst weiter"}}
       }
     },
+    "backup.section_deleted_in_proton": {
+      "extractionState": "manual",
+      "comment": "Backup problem list section: photos whose backup was deleted in Proton Drive.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted in Proton Drive"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Proton Drive gelöscht"
+          }
+        }
+      }
+    },
     "backup.section_not_possible": {
       "localizations": {
         "en": {"stringUnit": {"state": "translated", "value": "No further attempts"}},
@@ -704,50 +722,6 @@
             "plural": {
               "one": { "stringUnit": { "state": "translated", "value": "%lld Datei übersprungen: Dateityp nicht unterstützt" } },
               "other": { "stringUnit": { "state": "translated", "value": "%lld Dateien übersprungen: Dateityp nicht unterstützt" } }
-            }
-          }
-        }
-      }
-    },
-    "backup.progress_not_backed_up %lld": {
-      "extractionState": "manual",
-      "comment": "Calm backup status line that opens the problem list: files that are not backed up although nothing the person can fix is known.",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld file not backed up" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld files not backed up" } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Datei nicht gesichert" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Dateien nicht gesichert" } }
-            }
-          }
-        }
-      }
-    },
-    "backup.phase_not_backed_up %lld": {
-      "extractionState": "manual",
-      "comment": "Backup headline: photos that are not backed up and need the person or cannot be backed up.",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld photo not backed up" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld photos not backed up" } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld Foto nicht gesichert" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos nicht gesichert" } }
             }
           }
         }
@@ -797,6 +771,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "Keep Deleted"
+          }
+        }
+      }
+    },
+    "backup.action_review": {
+      "extractionState": "manual",
+      "comment": "Backup status action: opens the list of photos whose cause the person can fix.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Review"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ansehen"
           }
         }
       }
@@ -1509,33 +1501,33 @@
         }
       }
     },
-    "backup.detail_preparing_index_indeterminate": {
+    "backup.detail_photos %lld": {
       "extractionState": "manual",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Preparing backup index…" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Sicherungsindex wird vorbereitet…" } }
-      }
-    },
-    "backup.warning_dedupe_degraded %lld": {
-      "extractionState": "manual",
-      "comment": "Non-blocking warning when legacy remote photos lack encrypted exact-content hashes.",
+      "comment": "Backup status line when everything is backed up: the number of backed-up photos.",
       "localizations": {
         "en": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld existing photo could not be checked for exact duplicates. Backup continues and may create duplicates." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld existing photos could not be checked for exact duplicates. Backup continues and may create duplicates." } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld photo" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld photos" } }
             }
           }
         },
         "de": {
           "variations": {
             "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld vorhandenes Foto konnte nicht auf exakte Duplikate geprüft werden. Das Backup läuft weiter und kann Duplikate erzeugen." } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld vorhandene Fotos konnten nicht auf exakte Duplikate geprüft werden. Das Backup läuft weiter und kann Duplikate erzeugen." } }
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Foto" } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Fotos" } }
             }
           }
         }
+      }
+    },
+    "backup.detail_preparing_index_indeterminate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Preparing backup index…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sicherungsindex wird vorbereitet…" } }
       }
     },
     "backup.detail_waiting %lld": {
@@ -1685,24 +1677,8 @@
     "backup.phase_completed": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "All files backed up" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Alle Dateien gesichert" } }
-      }
-    },
-    "backup.phase_completed_with_omissions": {
-      "extractionState": "manual",
-      "comment": "Calm terminal state after the user acknowledged permanent items that remain not backed up. Never claims all files are safe.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Backup finished" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Sicherung abgeschlossen" } }
-      }
-    },
-    "backup.phase_completed_with_remote_deletions": {
-      "extractionState": "manual",
-      "comment": "Successful terminal backup state when all eligible items are backed up and exact-content items deliberately deleted in Proton were not recreated.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Backup complete" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Sicherung abgeschlossen" } }
+        "en": { "stringUnit": { "state": "translated", "value": "All backed up" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alles gesichert" } }
       }
     },
     "backup.phase_idle": {
@@ -1717,6 +1693,24 @@
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Paused" } },
         "de": { "stringUnit": { "state": "translated", "value": "Pausiert" } }
+      }
+    },
+    "backup.phase_photo_access": {
+      "extractionState": "manual",
+      "comment": "Backup headline: the app may not read some photos; the person allows access in Settings.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Photo access needed"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zugriff auf Fotos nötig"
+          }
+        }
       }
     },
     "backup.phase_scanning": {
@@ -1860,6 +1854,78 @@
         "en": { "stringUnit": { "state": "translated", "value": "This needs about %@ of free space on this device." } }
       }
     },
+    "backup.info_deleted_in_proton %lld": {
+      "extractionState": "manual",
+      "comment": "Backup info line: photos whose backup was deleted in Proton Drive; opens the list to back them up again.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deleted in Proton Drive (%lld)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Proton Drive gelöscht (%lld)"
+          }
+        }
+      }
+    },
+    "backup.info_not_available %lld": {
+      "extractionState": "manual",
+      "comment": "Backup info line: photos no longer on this device or with a file type that cannot be backed up.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not available (%lld)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nicht verfügbar (%lld)"
+          }
+        }
+      }
+    },
+    "backup.info_other %lld": {
+      "extractionState": "manual",
+      "comment": "Backup info line: photos hidden by the person, kept deleted, or ended after several tries.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Other (%lld)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sonstige (%lld)"
+          }
+        }
+      }
+    },
+    "backup.info_title": {
+      "extractionState": "manual",
+      "comment": "Title of the backup info: the photos that the backup leaves out.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skipped photos"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Übersprungene Fotos"
+          }
+        }
+      }
+    },
     "backup.issue_account_storage": {
       "extractionState": "manual",
       "localizations": {
@@ -1999,46 +2065,6 @@
         }
       }
     },
-    "backup.detail_respected_remote_deletions %lld": {
-      "extractionState": "manual",
-      "comment": "Informational completed-backup detail. Proton proved these exact files existed and were deleted there, so automatic backup deliberately did not recreate them.",
-      "localizations": {
-        "en": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld previously backed-up item was not recreated because it was deleted in Proton Drive" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld previously backed-up items were not recreated because they were deleted in Proton Drive" } }
-            }
-          }
-        },
-        "de": {
-          "variations": {
-            "plural": {
-              "one": { "stringUnit": { "state": "translated", "value": "%lld früher gesichertes Objekt wurde nicht erneut angelegt, da es in Proton Drive gelöscht wurde" } },
-              "other": { "stringUnit": { "state": "translated", "value": "%lld früher gesicherte Objekte wurden nicht erneut angelegt, da sie in Proton Drive gelöscht wurden" } }
-            }
-          }
-        }
-      }
-    },
-    "backup.remote_deletions_info_title": {
-      "extractionState": "manual",
-      "comment": "Title of the informational dialog explaining why previously backed-up items deleted in Proton are not recreated.",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Not recreated"
-          }
-        },
-        "de": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nicht erneut angelegt"
-          }
-        }
-      }
-    },
     "backup.state_skipped_remote_deletion": {
       "extractionState": "manual",
       "comment": "Backup queue row note: Proton proved the identical photo existed and is now trashed or deleted, so it is deliberately not re-uploaded.",
@@ -2055,14 +2081,6 @@
             "value": "Übersprungen: in Proton Drive gelöscht"
           }
         }
-      }
-    },
-    "backup.progress_attention %lld": {
-      "extractionState": "manual",
-      "comment": "Backup status attention line, shown only when some items could not be backed up and need the user.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "%lld couldn’t be backed up" } },
-        "de": { "stringUnit": { "state": "translated", "value": "%lld nicht gesichert" } }
       }
     },
     "backup.progress_waiting %lld": {
@@ -2147,8 +2165,8 @@
       "extractionState": "manual",
       "comment": "Acknowledges a permanent backup warning without claiming that the item was backed up.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Dismiss warning" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Warnung ausblenden" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Hide" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ausblenden" } }
       }
     },
     "backup.failed_sheet_unavailable": {

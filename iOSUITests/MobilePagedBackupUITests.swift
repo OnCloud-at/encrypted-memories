@@ -18,9 +18,7 @@ final class MobilePagedBackupUITests: XCTestCase {
         let backup = app.buttons["backup.settings"]
         XCTAssertTrue(backup.waitForExistence(timeout: 10))
         backup.tap()
-        let attention = app.buttons["backup.failedItems"]
-        XCTAssertTrue(attention.waitForExistence(timeout: 30))
-        attention.tap()
+        XCTAssertTrue(app.openBackupProblemList(timeout: 30))
         let list = app.descendants(matching: .any).matching(identifier: "backup.problemList.fixture").firstMatch
         assertLoaded("loaded=5000;total=5000", list: list)
 

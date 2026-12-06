@@ -261,10 +261,14 @@ final class DeletedPhotoTests: XCTestCase {
         let generation = UUID()
         await projector.start(generation: generation, context: .init()) { _ in }
         let projected = await projector.projectNow(context: .init(), generation: generation, revision: 1)
-        XCTAssertEqual(projected?.status.phase, .needsAttention)
+        // A deletion decision is a calm choice, never a warning (#1706): the backup is finished and the info offers it.
+        XCTAssertEqual(projected?.status.phase, .completed)
         XCTAssertEqual(projected?.status.backedUp, 0)
-        XCTAssertEqual(projected?.status.needsAttentionCount, 2)
-        XCTAssertEqual(projected.map { BackupStatusPresentation($0.status).attentionCount }, 2)
+        XCTAssertEqual(projected?.status.needsAttentionCount, 0)
+        XCTAssertEqual(projected?.status.listedParked, 2)
+        let display = try XCTUnwrap(projected.map { BackupStatusPresentation($0.status) })
+        XCTAssertEqual(display.attentionCount, 0)
+        XCTAssertEqual(display.infoLines.map(\.group), [.deletedInProton])
         await projector.stop()
         let support = queue.backupSupportSnapshot()
         XCTAssertEqual(support.parkedByReason.first { $0.reason == .deletedElsewhere }?.count, 2)
@@ -839,9 +843,11 @@ final class DeletedPhotoTests: XCTestCase {
                     accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
                 identityResolver: nil, uploader: MockUploader(), replacementJournal: journal)
             let queue = try XCTUnwrap(controller.queueStoreForTesting)
+            // Two photos: the list shows one row per photo.
             let rows = [0.0, 60.0].map { offset in
                 UploadBackupSyncQueueEntry(
-                    source: source, revision: UploadBackupRevision(date: date.addingTimeInterval(offset)),
+                    source: UploadSourceIdentity(kind: source.kind, identifier: "\(source.identifier)-\(Int(offset))"),
+                    revision: UploadBackupRevision(date: date.addingTimeInterval(offset)),
                     originalFilename: "photo.heic", state: .failedPermanent,
                     lastError: BackupIssueRecord(kind: .remoteDraftStale, detail: "Stale").persistedValue,
                     updatedAt: date)
@@ -865,6 +871,48 @@ final class DeletedPhotoTests: XCTestCase {
 
             XCTAssertTrue(session.resolveDecision(readable) { controller.dismissFailedItem(readable) })
             XCTAssertFalse(session.rows.contains { $0.item.id == readable.id }, "a dismissed row leaves the list")
+            await session.shutdown()
+            await controller.shutdown()
+        }
+
+        /// The list shows one row per photo (#1706). Hiding it hides every listed revision of that photo, so an older
+        /// revision cannot take its place.
+        @MainActor
+        func testHidingAPhotoHidesEveryListedRevision() async throws {
+            let suite = "dismissal-revisions-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let controller = PhotoLibraryBackupController(
+                configuration: .init(
+                    accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
+                identityResolver: nil, uploader: MockUploader(), replacementJournal: journal)
+            let queue = try XCTUnwrap(controller.queueStoreForTesting)
+            let rows = [0.0, 60.0, 120.0].map { offset in
+                UploadBackupSyncQueueEntry(
+                    source: source, revision: UploadBackupRevision(date: date.addingTimeInterval(offset)),
+                    originalFilename: "photo.heic", state: .failedPermanent,
+                    lastError: BackupIssueRecord(kind: .remoteDraftStale, detail: "Stale").persistedValue,
+                    updatedAt: date)
+            }
+            for row in rows { XCTAssertTrue(queue.upsert(row)) }
+            let session = controller.makeProblemListSession()
+            session.requestRefresh()
+            await session.waitUntilIdle()
+            XCTAssertEqual(session.rows.count, 1, "one row for the photo")
+            let item = try XCTUnwrap(session.rows.first?.item)
+            XCTAssertEqual(item.revision, rows[2].revision)
+            XCTAssertEqual(session.listedRevisions(of: item), Set(rows.map(\.revision)))
+
+            XCTAssertTrue(
+                session.resolveDecision(item) {
+                    controller.dismissFailedItem(item, revisions: session.listedRevisions(of: item))
+                })
+            for row in rows {
+                XCTAssertEqual(try queue.entry(for: row.source, revision: row.revision)?.state, .dismissedFailure)
+            }
+            session.requestRefresh()
+            await session.waitUntilIdle()
+            XCTAssertTrue(session.rows.isEmpty, "no older revision takes the photo's place")
             await session.shutdown()
             await controller.shutdown()
         }

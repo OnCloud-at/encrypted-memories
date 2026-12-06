@@ -71,8 +71,8 @@ final class BackupStatusPresentationTests: XCTestCase {
             status.photoDisplayProgress = context.photoProgress(for: status, fraction: 0.4)
             XCTAssertEqual(status.photoDisplayProgress?.isChecking, false, "\(phase)")
             let display = BackupStatusPresentation(status)
-            XCTAssertEqual(
-                display.headlineKey, phase == .waitingForWiFi ? "backup.phase_waiting_wifi" : "backup.phase_attention")
+            let expected = phase == .waitingForWiFi ? "backup.phase_waiting_wifi" : "backup.section_action_needed"
+            XCTAssertEqual(display.headlineKey, expected)
             XCTAssertEqual(display.accessory, phase == .waitingForWiFi ? .waitingForWiFi : .attention)
             XCTAssertFalse(display.isActive)
             XCTAssertNil(display.progressFraction)
@@ -104,8 +104,9 @@ final class BackupStatusPresentationTests: XCTestCase {
             XCTAssertEqual(status.photoDisplayProgress?.isChecking, false, "\(issue)")
             let display = BackupStatusPresentation(status)
             XCTAssertEqual(display.headlineKey, headlineKey, "\(issue)")
-            // A full Proton storage is the person's to fix, so its wait asks the person (D5).
-            XCTAssertEqual(display.accessory, issue == .accountStorage ? .attention : .waiting, "\(issue)")
+            // A full Proton storage or a full device is the person's to fix, so its wait asks the person (D5, #1706).
+            let asksPerson = issue == .accountStorage || issue == .deviceStorage
+            XCTAssertEqual(display.accessory, asksPerson ? .attention : .waiting, "\(issue)")
             XCTAssertFalse(display.isActive, "\(issue)")
             XCTAssertNil(display.progressFraction, "\(issue)")
             XCTAssertNil(display.localizedSubtitle, "\(issue)")
@@ -245,13 +246,21 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(s.needsAttentionCount, 0)
 
         let p = BackupStatusPresentation(s)
-        XCTAssertEqual(p.headlineKey, "backup.phase_completed_with_remote_deletions")
+        XCTAssertEqual(p.headlineKey, "backup.phase_completed")
         XCTAssertEqual(p.accessory, .success)
-        XCTAssertEqual(p.total, 7)
-        XCTAssertEqual(p.skippedRemoteDeletions, 3)
-        XCTAssertNil(p.localizedAttention)
-        XCTAssertTrue(try XCTUnwrap(p.localizedSubtitle).contains("7"))
-        XCTAssertTrue(try XCTUnwrap(p.localizedRemoteDeletionDetail).contains("3"))
+        XCTAssertNil(p.localizedReviewAction)
+        XCTAssertNil(p.localizedSubtitle, "a finished backup without photo counts compares no numbers")
+        XCTAssertTrue(p.infoLines.isEmpty)
+
+        var counted = s
+        var groups = BackupPhotoGroupCounts()
+        groups.backedUp = 7
+        groups.other = 3
+        counted.photoGroups = groups
+        let withCounts = BackupStatusPresentation(counted)
+        XCTAssertEqual(withCounts.localizedSubtitle, PhotosCore.L10n.string("backup.detail_photos \(7)"))
+        XCTAssertEqual(withCounts.infoLines.map(\.group), [.other])
+        _ = try XCTUnwrap(withCounts.infoLines.first)
     }
 
     func testAcknowledgedPermanentFailureEndsCalmlyWithoutClaimingEverythingIsBackedUp() {
@@ -261,23 +270,24 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(s.phase, .completed)
         XCTAssertEqual(s.backedUp, 9)
         XCTAssertEqual(s.totalConsidered, 10)
-        XCTAssertEqual(p.headlineKey, "backup.phase_completed_with_omissions")
-        XCTAssertEqual(p.accessory, .notice)
-        XCTAssertEqual(p.backedUp, 9)
-        XCTAssertEqual(p.total, 10)
-        XCTAssertNil(p.localizedAttention)
+        XCTAssertEqual(p.headlineKey, "backup.phase_completed")
+        XCTAssertEqual(p.accessory, .success)
+        XCTAssertNil(p.localizedSubtitle, "never \"9 of 10\" once the backup is finished")
+        XCTAssertNil(p.localizedReviewAction)
     }
 
     func testAttentionLineAppearsOnlyWhenSomethingNeedsTheUser() {
         let clean = BackupStatusPresentation(
             status(progress(total: 10, checking: 1, alreadyBackedUp: 5, isRunning: true)))
-        XCTAssertNil(clean.localizedAttention, "nothing failed => no attention line")
+        XCTAssertNil(clean.localizedReviewAction, "nothing failed => no action")
 
         let s = status(progress(total: 10, uploaded: 5, sourceMissing: 1, failed: 2, attention: 3))
         let p = BackupStatusPresentation(s)
-        XCTAssertEqual(p.headlineKey, "backup.phase_attention")
+        XCTAssertEqual(p.headlineKey, "backup.section_action_needed")
         XCTAssertEqual(p.attentionCount, s.needsAttentionCount)
-        XCTAssertNotNil(p.localizedAttention)
+        XCTAssertEqual(
+            p.localizedHeadline, PhotosCore.L10n.string("backup.section_action_needed"), "no count in the headline")
+        XCTAssertNotNil(p.localizedReviewAction)
         XCTAssertEqual(p.accessory, .attention)
     }
 
@@ -288,7 +298,7 @@ final class BackupStatusPresentationTests: XCTestCase {
 
         XCTAssertEqual(s.phase, .needsAttention)
         XCTAssertEqual(p.attentionCount, 1)
-        XCTAssertNotNil(p.localizedAttention)
+        XCTAssertNotNil(p.localizedReviewAction)
     }
 
     func testRemoteIndexInterruptionDoesNotReportWholeBacklogAsFailed() throws {
@@ -308,7 +318,7 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(s.totalConsidered, 1_481, "the backlog remains truthfully unfinished")
         XCTAssertEqual(s.backedUp, 0)
         XCTAssertEqual(p.attentionCount, 0, "unfinished work must not be labeled as failed media")
-        XCTAssertNil(p.localizedAttention)
+        XCTAssertNil(p.localizedReviewAction)
         XCTAssertNil(p.localizedSystemIssue, "a retry is scheduled: the headline and the next attempt say so")
         XCTAssertEqual(p.nextAttemptAt, Date(timeIntervalSince1970: 1_000))
     }
@@ -324,7 +334,7 @@ final class BackupStatusPresentationTests: XCTestCase {
 
         XCTAssertEqual(presentation.accessory, .waiting)
         XCTAssertEqual(presentation.headlineKey, "backup.phase_waiting")
-        XCTAssertNil(presentation.localizedAttention, "scheduler failures do not belong in the per-photo sheet")
+        XCTAssertNil(presentation.localizedReviewAction, "scheduler failures do not belong in the per-photo sheet")
         XCTAssertEqual(
             try XCTUnwrap(presentation.localizedSystemIssue),
             PhotosCore.L10n.string("backup.background_unavailable_action"))
@@ -371,7 +381,7 @@ final class BackupStatusPresentationTests: XCTestCase {
         raw.remoteIndexPreparationIssue = BackupIssueRecord(kind: .network, detail: "offline", nextAttemptAt: retryAt)
         let presentation = BackupStatusPresentation(BackupStatus(progress: raw, isScanning: false))
 
-        XCTAssertEqual(presentation.headlineKey, "backup.phase_attention")
+        XCTAssertEqual(presentation.headlineKey, "backup.section_action_needed")
         XCTAssertEqual(presentation.nextAttemptAt, retryAt)
         XCTAssertNil(presentation.localizedSystemIssue)
     }
@@ -399,7 +409,6 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(presentation.attentionCount, 0)
         XCTAssertEqual(presentation.waitingCount, 1)
         XCTAssertNotNil(presentation.localizedWaitingDetail)
-        XCTAssertNotNil(presentation.localizedRetryDetail)
     }
 
     func testWaitingProtonNamesTheCauseAndPreservesItsRetryDate() throws {
@@ -410,7 +419,7 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(presentation.headlineKey, "backup.phase_waiting_proton")
         XCTAssertEqual(presentation.nextAttemptAt, retryAt)
         XCTAssertEqual(presentation.accessory, .waiting)
-        XCTAssertNil(presentation.localizedAttention)
+        XCTAssertNil(presentation.localizedReviewAction)
         XCTAssertFalse(presentation.localizedHeadline.isEmpty)
     }
 
@@ -429,9 +438,31 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertNil(schedulerOnly.localizedSystemIssue)
     }
 
-    func testFailedHeadlineStatesTheCountAndOffersReasons() {
+    /// #1706: the headline and the orange line showed the same count. The headline names the cause, and the one
+    /// action opens the list without repeating a number.
+    func testAWarningNamesItsCauseAndShowsNoCountTwice() {
         let presentation = BackupStatusPresentation(status(progress(total: 3, uploaded: 1, failed: 2, attention: 2)))
-        XCTAssertEqual(presentation.localizedHeadline, PhotosCore.L10n.string("backup.phase_not_backed_up \(2)"))
+        XCTAssertEqual(presentation.localizedHeadline, PhotosCore.L10n.string("backup.section_action_needed"))
+        XCTAssertEqual(presentation.localizedReviewAction, PhotosCore.L10n.string("backup.action_review"))
+        XCTAssertFalse(presentation.localizedHeadline.contains("2"))
+    }
+
+    /// Each cause that the person can fix has its own headline and the warning icon.
+    func testEachFixableCauseNamesItselfInTheHeadline() {
+        let expectations: [(BackupIssueKind?, String)] = [
+            (.accountStorage, "backup.phase_waiting_account_storage"),
+            (.deviceStorage, "backup.phase_waiting_storage"),
+            (.permission, "backup.phase_photo_access"),
+            (nil, "backup.section_action_needed"),
+        ]
+        for (issue, key) in expectations {
+            var raw = progress(total: 3, uploaded: 1, failed: 2, attention: 2)
+            raw.attentionIssue = issue
+            let presentation = BackupStatusPresentation(status(raw))
+            XCTAssertEqual(presentation.headlineKey, key, "\(String(describing: issue))")
+            XCTAssertEqual(presentation.accessory, .attention)
+            XCTAssertNotNil(presentation.localizedReviewAction)
+        }
     }
 
     func testRetryDatesAppearOnlyForAutomaticRowsAndSectionsShareMembership() {
@@ -447,7 +478,8 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(BackupIssueCategory.userResolvable.section, .actionNeeded)
         XCTAssertEqual(BackupIssueCategory.decision.section, .actionNeeded)
         XCTAssertEqual(BackupIssueCategory.permanent.section, .notPossible)
-        XCTAssertEqual(BackupIssueSection.allCases, [.actionNeeded, .continuesByItself, .notPossible])
+        XCTAssertEqual(
+            BackupIssueSection.allCases, [.actionNeeded, .deletedInProton, .continuesByItself, .notPossible])
     }
 
     func testIdleIsCalmWithNoSubtitle() {

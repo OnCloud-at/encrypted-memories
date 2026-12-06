@@ -48,10 +48,22 @@ final class BackupFirstBackupGuideTests: XCTestCase {
     func testACompletionWithCalmPhotosEndsTheGuideQuietly() {
         var calm = status(.completed, total: 2_000, uploaded: 1_997, guide: .running, totalKnown: true)
         calm.failed = 3
+        calm.listedParked = 3
         XCTAssertEqual(calm.needsAttentionCount, 0)
         XCTAssertTrue(calm.hasOmissions)
         XCTAssertEqual(BackupFirstBackupGuide.next(.running, after: calm), .done)
         XCTAssertNotEqual(BackupStatusPresentation(calm).headlineKey, "backup.phase_first_completed")
+    }
+
+    /// #1706: a photo that the backup left out, also one that is no longer available, keeps "All N files backed up."
+    /// away from the first completion.
+    func testAPhotoLeftOutKeepsThePlainCompletion() {
+        var finished = status(.completed, total: 1_200, uploaded: 1_199, guide: .completedUnseen)
+        var groups = BackupPhotoGroupCounts()
+        groups.backedUp = 1_199
+        groups.notAvailable = 1
+        finished.photoGroups = groups
+        XCTAssertEqual(BackupStatusPresentation(finished).headlineKey, "backup.phase_completed")
     }
 
     /// A status that asks the person shows no hint about speed: photos that need the person, or a full Proton storage.
@@ -247,10 +259,10 @@ final class BackupFirstBackupGuideTests: XCTestCase {
 
         let seen = BackupStatusPresentation(status(.completed, total: 1_200, uploaded: 1_200, guide: .done))
         XCTAssertEqual(seen.localizedHeadline, L10n.string("backup.phase_completed"))
-        XCTAssertEqual(seen.localizedSubtitle, L10n.string("counts.backed_up \(L10n.ofTotal(1_200, of: 1_200))"))
+        XCTAssertNil(seen.localizedSubtitle, "a finished backup compares no numbers")
         let omitted = BackupStatusPresentation(
             status(.completed, total: 1_200, uploaded: 1_100, dismissedFailures: 1, guide: .completedUnseen))
-        XCTAssertEqual(omitted.headlineKey, "backup.phase_completed_with_omissions")
+        XCTAssertEqual(omitted.headlineKey, "backup.phase_completed", "no \"all files\" claim with a hidden photo")
     }
 
     /// With the photo progress: a pass that runs without a known total reads "Checking", never the completion. After a
@@ -289,7 +301,7 @@ final class BackupFirstBackupGuideTests: XCTestCase {
         XCTAssertNil(checking.progressFraction)
 
         for (phase, headlineKey) in [
-            (BackupStatus.Phase.paused, "backup.phase_paused"), (.needsAttention, "backup.phase_attention"),
+            (BackupStatus.Phase.paused, "backup.phase_paused"), (.needsAttention, "backup.section_action_needed"),
         ] {
             var held = status(phase, total: 1_200, uploaded: 10, guide: .running)
             held.photoDisplayProgress = BackupPhotoDisplayProgress(

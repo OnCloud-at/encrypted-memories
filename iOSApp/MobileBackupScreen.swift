@@ -285,15 +285,6 @@ private struct MobilePhotoBackupSections: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                if let retry = display.localizedRetryDetail {
-                    Text(retry)
-                        .font(.caption)
-                        .foregroundStyle(ProtonColor.textWeak)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
                 if let systemIssue = display.localizedSystemIssue {
                     Text(systemIssue)
                         .font(.caption)
@@ -303,21 +294,13 @@ private struct MobilePhotoBackupSections: View {
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
-                if let dedupeWarning = display.localizedDedupeWarning {
-                    Text(dedupeWarning)
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                if let attention = display.localizedAttention {
-                    // Tappable: opens a plain-language list of exactly which files failed and why.
+                if let review = display.localizedReviewAction {
+                    // Tappable: opens the list with the photos and the cause that the person can fix.
                     Button {
                         showFailedList = true
                     } label: {
                         HStack(spacing: 4) {
-                            Text(attention)
+                            Text(review)
                                 .font(.caption)
                                 .fixedSize(horizontal: false, vertical: true)
                             Image(systemName: "chevron.right").font(.caption2)
@@ -327,24 +310,6 @@ private struct MobilePhotoBackupSections: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("backup.failedItems")
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-
-                if let notBackedUp = display.localizedNotBackedUp {
-                    Button {
-                        showFailedList = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(notBackedUp)
-                                .font(.caption)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Image(systemName: "chevron.right").font(.caption2)
-                        }
-                        .foregroundStyle(ProtonColor.textWeak)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("backup.notBackedUpItems")
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
 
@@ -390,12 +355,6 @@ private struct MobilePhotoBackupSections: View {
                         }
                     }
                     .font(.footnote)
-                }
-                if let skipped = display.localizedRemoteDeletionDetail {
-                    InfoButton(title: L10n.string("backup.remote_deletions_info_title"), message: skipped)
-                        .accessibilityIdentifier("backup.remoteDeletions")
-                        .accessibilityValue(skipped)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
         }
@@ -447,13 +406,20 @@ private struct MobilePhotoBackupSections: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .opacity(line.isEmpty ? 0 : 1)
                 .accessibilityHidden(line.isEmpty)
-        } else if let subtitle = display.localizedSubtitle {
-            Text(subtitle)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(ProtonColor.textWeak)
-                .contentTransition(.numericText())
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        } else if display.localizedSubtitle != nil || !display.infoLines.isEmpty {
+            // The info stays reachable also when no photo is backed up and the count line is empty.
+            HStack(spacing: 4) {
+                if let subtitle = display.localizedSubtitle {
+                    Text(subtitle)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(ProtonColor.textWeak)
+                        .contentTransition(.numericText())
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                BackupStatusInfoButton(lines: display.infoLines) { showFailedList = true }
+                    .font(.footnote)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -586,7 +552,10 @@ struct MobileFailedBackupSheet: View {
                                         deletionActions(for: item, place: "swipe")
                                     } else if item.isPermanent, let controller {
                                         Button(L10n.string("backup.failed_item_dismiss")) {
-                                            pagedList.resolveDecision(item) { controller.dismissFailedItem(item) }
+                                            pagedList.resolveDecision(item) {
+                                                controller.dismissFailedItem(
+                                                    item, revisions: pagedList.listedRevisions(of: item))
+                                            }
                                         }
                                         .tint(ProtonColor.textWeak)
                                         .accessibilityIdentifier(

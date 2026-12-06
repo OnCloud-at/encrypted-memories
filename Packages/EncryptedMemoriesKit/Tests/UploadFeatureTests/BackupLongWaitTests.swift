@@ -138,10 +138,9 @@ final class BackupLongWaitTests: XCTestCase {
         let status = BackupStatus(progress: BackupSyncProgress(summary: summary), isScanning: false)
         XCTAssertEqual(status.phase, .waiting, "the retries continue")
         XCTAssertEqual(status.longWaitingCount, 3)
-        XCTAssertEqual(status.notBackedUpCount, 3)
         XCTAssertEqual(status.needsAttentionCount, 0)
         let display = BackupStatusPresentation(status)
-        XCTAssertEqual(display.localizedNotBackedUp, L10n.string("backup.progress_not_backed_up \(3)"))
+        XCTAssertEqual(display.waitingCount, status.outstandingCount, "a long wait stays visible as waiting")
         XCTAssertNotEqual(display.accessory, .attention)
     }
 

@@ -386,14 +386,14 @@ import os
                     } else if arguments.contains("-EncryptedMemoriesAccountStorageOnlyBackupFixture") {
                         kinds = [.accountStorage]
                     } else if arguments.contains("-EncryptedMemoriesNoUserResolvableBackupFixture") {
-                        kinds = [.network, .deletedElsewhere, .unsupported]
+                        kinds = [.network, .deletedElsewhere, .remoteService]
                     } else if arguments.contains("-EncryptedMemoriesStoppedRefusalBackupFixture") {
                         kinds = [.remoteService, .permission]
                         failedKinds = [.remoteService]
                     } else if arguments.contains("-EncryptedMemoriesCalmOnlyBackupFixture") {
                         kinds = [.remoteService]
                     } else {
-                        kinds = [.network, .accountStorage, .deletedElsewhere, .unsupported]
+                        kinds = [.network, .accountStorage, .deletedElsewhere, .remoteService]
                     }
                     installed = controller.installFailedItemsFixtureForTesting(kinds: kinds, failedKinds: failedKinds)
                 } else {

@@ -11,7 +11,7 @@ final class MobileFailedBackupUITests: XCTestCase {
 
     override func tearDown() { app.terminate() }
 
-    /// `calmOnly` checks that the status offers the calm line and no orange line before it opens the list.
+    /// `calmOnly` checks that the status offers no warning and opens the list from the info's "Other" line.
     private func openSheet(
         mode: String? = nil, language: String = "en", missingPreview: Bool = false, calmOnly: Bool = false
     ) {
@@ -28,18 +28,11 @@ final class MobileFailedBackupUITests: XCTestCase {
         let backup = app.buttons["backup.settings"]
         XCTAssertTrue(backup.waitForExistence(timeout: 10))
         backup.tap()
-        let attention = app.buttons["backup.failedItems"]
-        let notBackedUp = app.buttons["backup.notBackedUpItems"]
-        let waiting = app.buttons["backup.waitingItems"]
         if calmOnly {
-            XCTAssertTrue(notBackedUp.waitForExistence(timeout: 10), "the calm line opens the list")
-            XCTAssertFalse(attention.exists, "nothing asks the person")
+            XCTAssertTrue(app.buttons["backup.info"].waitForExistence(timeout: 10), "the info offers the list")
+            XCTAssertFalse(app.buttons["backup.failedItems"].exists, "nothing asks the person")
         }
-        let details =
-            attention.waitForExistence(timeout: 5)
-            ? attention : notBackedUp.waitForExistence(timeout: 5) ? notBackedUp : waiting
-        XCTAssertTrue(details.waitForExistence(timeout: 10))
-        details.tap()
+        XCTAssertTrue(app.openBackupProblemList(infoLine: calmOnly ? "other" : "deletedInProton", timeout: 10))
         XCTAssertTrue(
             section("continuesByItself").waitForExistence(timeout: 5)
                 || section("actionNeeded").waitForExistence(timeout: 5)
@@ -72,10 +65,10 @@ final class MobileFailedBackupUITests: XCTestCase {
         app.swipeUp()
         XCTAssertTrue(section("notPossible").waitForExistence(timeout: 5))
         XCTAssertEqual(section("notPossible").label, "No further attempts")
-        let permanent = row("unsupported fixture.heic")
+        let permanent = row("remoteService fixture.heic")
         XCTAssertTrue(permanent.waitForExistence(timeout: 5))
-        XCTAssertTrue(permanent.label.contains("This file type cannot be backed up."))
-        let dismiss = app.buttons["backup.dismissFailedItem.swipe.unsupported fixture.heic"]
+        XCTAssertTrue(permanent.label.contains("Proton did not accept this photo."))
+        let dismiss = app.buttons["backup.dismissFailedItem.swipe.remoteService fixture.heic"]
         func rowLeaves(within timeout: TimeInterval) -> Bool {
             permanent.waitUntilGone(timeout: timeout) == .completed
         }
@@ -161,7 +154,7 @@ final class MobileFailedBackupUITests: XCTestCase {
         app.swipeUp()
         XCTAssertTrue(section("notPossible").waitForExistence(timeout: 5))
         XCTAssertEqual(section("notPossible").label, "Keine weiteren Versuche")
-        XCTAssertTrue(row("unsupported fixture.heic").label.contains("Dieser Dateityp kann nicht gesichert werden."))
+        XCTAssertTrue(row("remoteService fixture.heic").label.contains("Proton hat dieses Foto nicht angenommen."))
     }
 
     /// A photo that Proton refused over three days gets no further attempt and no Try again; a photo without access
@@ -188,9 +181,8 @@ final class MobileFailedBackupUITests: XCTestCase {
         XCTAssertTrue(refused.label.contains("Proton did not accept this photo."))
     }
 
-    /// Nothing the person can fix: the status shows a calm line instead of the orange one, and the list has no
-    /// Try again.
-    func testOnlyCalmRowsOpenFromTheCalmLineWithoutTryAgain() {
+    /// Nothing the person can fix: the status shows no warning, the info opens the list, and the list has no Try again.
+    func testOnlyCalmRowsOpenFromTheInfoWithoutTryAgain() {
         openSheet(mode: "-EncryptedMemoriesCalmOnlyBackupFixture", calmOnly: true)
         XCTAssertTrue(section("notPossible").waitForExistence(timeout: 5))
         XCTAssertTrue(row("remoteService fixture.heic").label.contains("Proton did not accept this photo."))

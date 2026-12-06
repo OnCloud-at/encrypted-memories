@@ -876,6 +876,7 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
     }
 
     func summary() -> UploadBackupSyncQueueSummary? { inner.summary() }
+    func photoGroupCounts() -> BackupPhotoGroupCounts? { inner.photoGroupCounts() }
     func count() -> Int? { inner.count() }
 }
 
@@ -1000,6 +1001,7 @@ final class ReenqueueOnFirstRetryQueueStore: UploadBackupSyncQueueStore, @unchec
         inner.removeSources(kind: kind, identifiers: identifiers)
     }
     func summary() -> UploadBackupSyncQueueSummary? { inner.summary() }
+    func photoGroupCounts() -> BackupPhotoGroupCounts? { inner.photoGroupCounts() }
     func count() -> Int? { inner.count() }
 }
 

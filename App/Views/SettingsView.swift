@@ -337,9 +337,12 @@ private struct BackupSettingsTab: View {
         }
         if let total = status.totalConsidered, total > 0 {
             VStack(alignment: .leading, spacing: 3) {
+                // A finished backup shows one total: the files it left out never need the person (#1706).
                 Text(
-                    L10n.string(
-                        "counts.backed_up \(L10n.ofTotal(status.backedUp, of: status.backupTargetCount ?? total))")
+                    status.phase == .completed
+                        ? L10n.string("counts.backed_up \(status.backedUp.formatted())")
+                        : L10n.string(
+                            "counts.backed_up \(L10n.ofTotal(status.backedUp, of: status.backupTargetCount ?? total))")
                 )
                 if status.skippedRemoteDeletions > 0 {
                     Text("settings.backup_row_skipped_deleted \(status.skippedRemoteDeletions)")
@@ -347,18 +350,12 @@ private struct BackupSettingsTab: View {
                 if let skipped = status.localizedSkippedUnsupportedFiles {
                     Text(skipped)
                 }
-                if status.sourceMissing > 0 {
-                    Text("settings.backup_row_source_missing \(status.sourceMissing)")
-                }
                 if status.waitingRetry > 0 {
                     Text("settings.backup_row_blocked \(status.waitingRetry)")
                 }
-                if status.needsAttentionCount > 0 {
-                    Text("settings.backup_row_failed \(status.needsAttentionCount)")
-                        .foregroundStyle(.orange)
-                }
-                if status.notBackedUpFailedCount > 0 {
-                    Text(L10n.string("backup.progress_not_backed_up \(status.notBackedUpFailedCount)"))
+                if status.listedParked > 0 {
+                    // Final files are calm, but never silent: the folder row has no info or list for them (#1706).
+                    Text(L10n.string("backup.detail_attention \(status.listedParked)"))
                 }
             }
             .font(.system(size: 11).monospacedDigit())
@@ -670,12 +667,6 @@ private struct PhotoLibraryBackupSection: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         }
-                        if let retry = display.localizedRetryDetail {
-                            Text(retry)
-                                .font(.caption)
-                                .foregroundStyle(ProtonColor.textWeak)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
                         if let systemIssue = display.localizedSystemIssue {
                             Text(systemIssue)
                                 .font(.caption)
@@ -691,19 +682,12 @@ private struct PhotoLibraryBackupSection: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .transition(.opacity.combined(with: .move(edge: .top)))
                         }
-                        if let dedupeWarning = display.localizedDedupeWarning {
-                            Text(dedupeWarning)
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        if let attention = display.localizedAttention {
+                        if let review = display.localizedReviewAction {
                             Button {
                                 showFailedList = true
                             } label: {
                                 HStack(spacing: 4) {
-                                    Text(attention)
+                                    Text(review)
                                         .font(.caption)
                                     Image(systemName: "chevron.right")
                                         .font(.caption2)
@@ -711,22 +695,7 @@ private struct PhotoLibraryBackupSection: View {
                                 .foregroundStyle(.orange)
                             }
                             .buttonStyle(.plain)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
-                        }
-                        if let notBackedUp = display.localizedNotBackedUp {
-                            Button {
-                                showFailedList = true
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(notBackedUp)
-                                        .font(.caption)
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption2)
-                                }
-                                .foregroundStyle(ProtonColor.textWeak)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityIdentifier("backup.notBackedUpItems")
+                            .accessibilityIdentifier("backup.failedItems")
                             .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                         if let waiting = display.localizedWaitingDetail {
@@ -759,10 +728,6 @@ private struct PhotoLibraryBackupSection: View {
                             Button("settings.backup_sync_now") {
                                 Task { await controller.retryFailedAndSync() }
                             }
-                        }
-                        if let skipped = display.localizedRemoteDeletionDetail {
-                            InfoButton(title: L10n.string("backup.remote_deletions_info_title"), message: skipped)
-                                .transition(.opacity.combined(with: .move(edge: .top)))
                         }
                     }
                 }
@@ -806,11 +771,18 @@ private struct PhotoLibraryBackupSection: View {
                 .contentTransition(.numericText())
                 .opacity(line.isEmpty ? 0 : 1)
                 .accessibilityHidden(line.isEmpty)
-        } else if let subtitle = display.localizedSubtitle {
-            Text(subtitle)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(ProtonColor.textWeak)
-                .contentTransition(.numericText())
+        } else if display.localizedSubtitle != nil || !display.infoLines.isEmpty {
+            // The info stays reachable also when no photo is backed up and the count line is empty.
+            HStack(spacing: 4) {
+                if let subtitle = display.localizedSubtitle {
+                    Text(subtitle)
+                        .font(.footnote.monospacedDigit())
+                        .foregroundStyle(ProtonColor.textWeak)
+                        .contentTransition(.numericText())
+                }
+                BackupStatusInfoButton(lines: display.infoLines) { showFailedList = true }
+                    .font(.footnote)
+            }
         }
     }
 
@@ -981,7 +953,10 @@ private struct MacFailedBackupSheet: View {
                                 .accessibilityIdentifier("albumsync.restore.\(item.id)")
                             } else if let controller, item.isPermanent {
                                 Button {
-                                    pagedList.resolveDecision(item) { controller.dismissFailedItem(item) }
+                                    pagedList.resolveDecision(item) {
+                                        controller.dismissFailedItem(
+                                            item, revisions: pagedList.listedRevisions(of: item))
+                                    }
                                 } label: {
                                     Image(systemName: "xmark.circle")
                                 }

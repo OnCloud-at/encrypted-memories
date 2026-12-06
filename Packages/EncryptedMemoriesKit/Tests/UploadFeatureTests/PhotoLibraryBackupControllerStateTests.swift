@@ -50,8 +50,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             (.permission, .failed, .userResolvable, "backup.issue_permission"),
             (.deletedElsewhere, .failedPermanent, .decision, "backup.issue_deleted_elsewhere"),
             (.remoteDraftStale, .failedPermanent, .permanent, "backup.issue_remote_draft_stale"),
-            (.sourceMissing, .sourceMissing, .permanent, "backup.issue_source_missing"),
-            (.unsupported, .failed, .permanent, "backup.issue_unsupported"),
             (.unknown, .failed, .userResolvable, "backup.issue_after_several_tries"),
             (.unknown, .discovered, .automatic, "backup.issue_unknown_waiting"),
             (.remoteService, .failed, .userResolvable, "backup.issue_after_several_tries"),
@@ -76,7 +74,9 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(item.isPermanent, category == .permanent || state == .failedPermanent)
         }
         let refreshedItems1 = try await photoBackupProblemItems(fixture.controller)
-        let unsupported = try XCTUnwrap(refreshedItems1.first { $0.issue == .unsupported })
+        // A final row is hidden from the list; an unsupported file is no problem row at all (#1706).
+        XCTAssertFalse(refreshedItems1.contains { $0.issue == .unsupported })
+        let unsupported = try XCTUnwrap(refreshedItems1.first { $0.issue == .remoteDraftStale })
         fixture.controller.dismissFailedItem(unsupported)
         XCTAssertEqual(
             try queue.entry(for: try XCTUnwrap(unsupported.source), revision: try XCTUnwrap(unsupported.revision))?
@@ -96,9 +96,9 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             UploadBackupSyncQueueManifestStore(
                 url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
         let entry = UploadBackupSyncQueueEntry(
-            source: .init(kind: .photoLibraryAsset, identifier: "unsupported"),
-            revision: .init(rawValue: 1), originalFilename: "unsupported.heic", state: .failed,
-            lastError: BackupIssueRecord(kind: .unsupported, detail: "").persistedValue, updatedAt: Date())
+            source: .init(kind: .photoLibraryAsset, identifier: "final"),
+            revision: .init(rawValue: 1), originalFilename: "final.heic", state: .failedPermanent,
+            lastError: BackupIssueRecord(kind: .remoteDraftStale, detail: "").persistedValue, updatedAt: Date())
         XCTAssertTrue(queue.upsert(entry))
         let controller = fixture.controller
         let capturedItems = try await photoBackupProblemItems(controller)
@@ -247,10 +247,10 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertTrue(
                 queue.upsert(
                     UploadBackupSyncQueueEntry(
-                        source: .init(kind: .photoLibraryAsset, identifier: "unsupported-\(index)"),
-                        revision: .init(rawValue: 500 + Int64(index)), originalFilename: "unsupported",
-                        state: .failed, attempts: 8,
-                        lastError: BackupIssueRecord(kind: .unsupported, detail: "x").persistedValue,
+                        source: .init(kind: .photoLibraryAsset, identifier: "final-\(index)"),
+                        revision: .init(rawValue: 500 + Int64(index)), originalFilename: "final",
+                        state: .failedPermanent, attempts: 8,
+                        lastError: BackupIssueRecord(kind: .remoteDraftStale, detail: "x").persistedValue,
                         updatedAt: now)))
         }
         let quota = UploadBackupSyncQueueEntry(

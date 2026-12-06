@@ -1,0 +1,169 @@
+import Foundation
+import XCTest
+
+@testable import UploadCore
+
+/// One photo, one group (#1706): every stored row maps to exactly one group, and the counts and the problem list count
+/// photos, never queue rows.
+final class BackupPhotoGroupTests: XCTestCase {
+    private var directory: URL!
+    private var store: UploadBackupSyncQueueManifestStore!
+
+    override func setUpWithError() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("backup-photo-group-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        store = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: directory.appendingPathComponent("queue.sqlite")))
+    }
+
+    override func tearDownWithError() throws {
+        store?.close()
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    // MARK: - The one mapping
+
+    /// Every stored state, with no record and with each kind, maps to one group; the table pins the groups that differ.
+    func testEveryStoredStateMapsToExactlyOneGroup() {
+        let stored: [BackupIssueKind] = [
+            .network, .deviceStorage, .remoteDraft, .remoteDraftStale, .sourceMissing, .permission, .unsupported,
+            .remoteService, .localState, .remoteDeletion, .deletedElsewhere, .accountStorage, .unknown,
+        ]
+        let kinds: [BackupIssueKind?] = [nil] + stored.map { $0 }
+        for state in UploadBackupSyncQueueState.allCases {
+            for kind in kinds {
+                let record = kind.map { BackupIssueRecord(kind: $0, detail: "") }
+                let group = BackupPhotoGroup.of(state: state, record: record)
+                XCTAssertEqual(
+                    BackupPhotoGroup.allCases.filter { $0 == group }.count, 1, "\(state) \(String(describing: kind))")
+            }
+        }
+        func group(_ state: UploadBackupSyncQueueState, _ kind: BackupIssueKind?) -> BackupPhotoGroup {
+            BackupPhotoGroup.of(state: state, record: kind.map { BackupIssueRecord(kind: $0, detail: "") })
+        }
+        XCTAssertEqual(group(.completed, nil), .backedUp)
+        XCTAssertEqual(group(.alreadyBackedUp, nil), .backedUp)
+        XCTAssertEqual(group(.discovered, nil), .waiting)
+        XCTAssertEqual(group(.discovered, .network), .waiting)
+        XCTAssertEqual(group(.discovered, .accountStorage), .needsPerson)
+        XCTAssertEqual(group(.discovered, .deviceStorage), .needsPerson)
+        XCTAssertEqual(group(.discovered, .sourceMissing), .notAvailable, "a photo that only waits for its check")
+        XCTAssertEqual(group(.uploading, nil), .waiting)
+        XCTAssertEqual(group(.paused, nil), .other, "held by the person")
+        XCTAssertEqual(group(.blockedByDraft, .remoteDraft), .waiting)
+        XCTAssertEqual(group(.failed, .permission), .needsPerson)
+        XCTAssertEqual(group(.failed, .remoteService), .waiting, "the next launch runs a failed row again")
+        XCTAssertEqual(group(.failed, nil), .waiting)
+        XCTAssertEqual(group(.failed, .deletedElsewhere), .deletedInProton)
+        XCTAssertEqual(group(.failed, .unsupported), .notAvailable, "a retry at the next launch cannot help")
+        XCTAssertEqual(group(.failed, .sourceMissing), .notAvailable)
+        XCTAssertEqual(group(.failedPermanent, .deletedElsewhere), .deletedInProton)
+        XCTAssertEqual(group(.failedPermanent, .unsupported), .notAvailable)
+        XCTAssertEqual(group(.failedPermanent, .sourceMissing), .notAvailable)
+        XCTAssertEqual(group(.failedPermanent, .remoteService), .other, "ended after several tries")
+        XCTAssertEqual(group(.failedPermanent, .permission), .other, "no further attempt")
+        XCTAssertEqual(group(.failedPermanent, nil), .other)
+        XCTAssertEqual(group(.sourceMissing, nil), .notAvailable)
+        XCTAssertEqual(group(.sourceMissing, .deletedElsewhere), .deletedInProton)
+        XCTAssertEqual(group(.dismissedFailure, nil), .other, "hidden by the person")
+        XCTAssertEqual(group(.skippedRemoteDeletion, nil), .other, "kept deleted")
+    }
+
+    // MARK: - Counts in photos
+
+    /// #1706: the card said 27 while the list showed 15 photos, because each revision of a photo is its own queue row.
+    func testPhotoCountsCountEachPhotoOnceByItsNewestRevision() throws {
+        seed("deleted-a", revisions: [1, 2, 3], state: .failedPermanent, kind: .deletedElsewhere)
+        seed("deleted-b", revisions: [1, 2], state: .failedPermanent, kind: .deletedElsewhere)
+        seed("missing", revisions: [1, 2], state: .sourceMissing, kind: .sourceMissing)
+        seed("final", revisions: [4, 5], state: .failedPermanent, kind: .remoteDraftStale)
+        seed("edited", revisions: [1], state: .completed, kind: nil)
+        seed("edited", revisions: [2], state: .discovered, kind: nil)
+        seed("older-failure", revisions: [1], state: .failedPermanent, kind: .remoteDraftStale)
+        seed("older-failure", revisions: [2], state: .completed, kind: nil)
+        seed("safe", revisions: [1], state: .alreadyBackedUp, kind: nil)
+
+        let counts = try XCTUnwrap(store.photoGroupCounts())
+        XCTAssertEqual(counts.deletedInProton, 2, "five rows, two photos")
+        XCTAssertEqual(counts.notAvailable, 1, "two rows, one photo")
+        XCTAssertEqual(counts.other, 1, "two rows, one photo")
+        XCTAssertEqual(counts.waiting, 1, "the newest revision decides")
+        XCTAssertEqual(counts.backedUp, 2)
+        XCTAssertEqual(counts.needsPerson, 0)
+        XCTAssertEqual(counts.excluded, 4)
+        XCTAssertEqual(try XCTUnwrap(store.summary()).listedParked, 3 + 2 + 2 + 1, "the summary still counts rows")
+    }
+
+    /// Rows of one photo at its newest revision (one per resource) count once, in the most urgent group.
+    func testResourcesOfOnePhotoAtItsNewestRevisionCountOnce() throws {
+        seed("live", revisions: [7], state: .completed, kind: nil, resource: .primary)
+        seed("live", revisions: [7], state: .failed, kind: .permission, resource: .livePairedVideo)
+        let counts = try XCTUnwrap(store.photoGroupCounts())
+        XCTAssertEqual(counts.needsPerson, 1)
+        XCTAssertEqual(counts.backedUp, 0)
+    }
+
+    func testAnEmptyQueueCountsNoPhoto() throws {
+        XCTAssertEqual(try XCTUnwrap(store.photoGroupCounts()), BackupPhotoGroupCounts())
+    }
+
+    /// A read that cannot finish gives no count: the status then shows no number rather than a partial one.
+    func testAFailedReadGivesNoCount() throws {
+        seed("photo", revisions: [1], state: .completed, kind: nil)
+        let fault = try SQLiteReadInterrupt(in: store!, matching: "SELECT source_kind, source_id, revision_us, state")
+        defer { fault.stop() }
+        XCTAssertNil(store.photoGroupCounts())
+        XCTAssertTrue(fault.fired)
+    }
+
+    // MARK: - The problem list
+
+    /// One row per photo, also for reasons other than a deletion decision; a missing photo is no problem row.
+    func testTheProblemListShowsEachPhotoOnceAndNoMissingPhoto() throws {
+        seed("deleted", revisions: [1, 2, 3], state: .failedPermanent, kind: .deletedElsewhere)
+        seed("final", revisions: [4, 5], state: .failedPermanent, kind: .remoteDraftStale)
+        seed("missing", revisions: [1, 2], state: .sourceMissing, kind: .sourceMissing)
+        seed("unsupported", revisions: [1], state: .failedPermanent, kind: .unsupported)
+        seed("unsupported-retry", revisions: [1], state: .failed, kind: .unsupported)
+        seed("decided", revisions: [1], state: .failedPermanent, kind: .remoteDraftStale)
+        seed("decided", revisions: [2], state: .failedPermanent, kind: .deletedElsewhere)
+        seed("edited", revisions: [1], state: .failedPermanent, kind: .deletedElsewhere)
+        seed("edited", revisions: [2], state: .failedPermanent, kind: .remoteDraftStale)
+
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: store))
+        XCTAssertEqual(
+            snapshot.rows.map(\.item.filename).sorted(), ["decided.heic", "deleted.heic", "edited.heic", "final.heic"])
+        XCTAssertEqual(
+            snapshot.rows.first { $0.item.filename == "edited.heic" }?.item.issue, .remoteDraftStale,
+            "the newest revision stands for the photo; its older decision is no second row")
+        XCTAssertEqual(snapshot.decisionCount, 2, "the bottom bar counts photos")
+        XCTAssertEqual(
+            snapshot.rows.first { $0.item.filename == "decided.heic" }?.item.issue, .deletedElsewhere,
+            "a photo whose newest revision is a decision gets no second row for its older final revision")
+        let final = try XCTUnwrap(snapshot.rows.first { $0.item.filename == "final.heic" }?.item)
+        XCTAssertEqual(final.revision, UploadBackupRevision(rawValue: 5), "the newest revision stands for the photo")
+        XCTAssertEqual(
+            snapshot.problemRevisionsBySource[try XCTUnwrap(final.source)],
+            [UploadBackupRevision(rawValue: 4), UploadBackupRevision(rawValue: 5)])
+        XCTAssertEqual(final.section, .notPossible)
+        let deleted = try XCTUnwrap(snapshot.rows.first { $0.item.filename == "deleted.heic" }?.item)
+        XCTAssertEqual(deleted.section, .deletedInProton, "a calm choice, not an action")
+    }
+
+    // MARK: - Helpers
+
+    private func seed(
+        _ name: String, revisions: [Int64], state: UploadBackupSyncQueueState, kind: BackupIssueKind?,
+        resource: UploadSourceIdentity.Resource = .primary
+    ) {
+        for revision in revisions {
+            XCTAssertTrue(
+                store.upsert(
+                    .init(
+                        source: .init(kind: .photoLibraryAsset, identifier: name, resource: resource),
+                        revision: .init(rawValue: revision), originalFilename: "\(name).heic", state: state,
+                        lastError: kind.map { BackupIssueRecord(kind: $0, detail: "\(name)").persistedValue },
+                        updatedAt: Date())))
+        }
+    }
+}

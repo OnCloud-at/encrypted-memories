@@ -186,7 +186,7 @@ final class BackupProblemSheetSourceTests: XCTestCase {
             let controller = try makeBackupController()
             XCTAssertFalse(controller.summaryCountsProblemItems)
             XCTAssertTrue(controller.installFailedItemsFixtureForTesting(kinds: [.remoteService]))
-            try await pollUntilOrFail { controller.status.notBackedUpCount == 1 }
+            try await pollUntilOrFail { controller.status.listedParked == 1 }
             XCTAssertEqual(controller.status.needsAttentionCount, 0)
             XCTAssertTrue(controller.summaryCountsProblemItems)
             XCTAssertTrue(BackupProblemSheetSource.backup(controller).expectsItems)
@@ -202,7 +202,7 @@ final class BackupProblemSheetSourceTests: XCTestCase {
             let session = source.makeSession()
             let before = source.followKey(for: session)
 
-            XCTAssertTrue(controller.installFailedItemsFixtureForTesting(kinds: [.unsupported]))
+            XCTAssertTrue(controller.installFailedItemsFixtureForTesting(kinds: [.remoteService]))
 
             // The status follows the queue asynchronously.
             try await pollUntilOrFail { source.expectsItems }
@@ -212,7 +212,8 @@ final class BackupProblemSheetSourceTests: XCTestCase {
             try await pollUntilOrFail { session.hasRead && !session.isReading }
             following.cancel()
             await following.value
-            XCTAssertEqual(source.items(of: session, madeFor: source.id).map(\.filename), ["unsupported fixture.heic"])
+            XCTAssertEqual(
+                source.items(of: session, madeFor: source.id).map(\.filename), ["remoteService fixture.heic"])
             XCTAssertEqual(source.items(of: session, madeFor: "another-source"), [])
             await session.shutdown()
         }
