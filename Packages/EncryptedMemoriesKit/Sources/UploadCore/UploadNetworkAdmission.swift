@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 /// Keeps uploads that must avoid expensive networks apart from uploads that may use them.
 ///
@@ -20,8 +21,13 @@ public final class UploadNetworkAdmission: @unchecked Sendable {
     private var runningAvoiding = 0
     private var runningMayUse = 0
     private var waiters: [Waiter] = []
+    private let runtimeState: LibraryRuntimeState
 
-    public init() {}
+    /// Each running upload registers `.upload` in `runtimeState` until its reservation ends, so work that yields to a
+    /// running upload, such as the thumbnail crawl, sees it.
+    public init(runtimeState: LibraryRuntimeState = .shared) {
+        self.runtimeState = runtimeState
+    }
 
     /// Waits until an upload of this kind may start. A cancelled wait throws `CancellationError` at once. Release the
     /// reservation when the upload ends, also when it throws.
@@ -76,7 +82,9 @@ public final class UploadNetworkAdmission: @unchecked Sendable {
     }
 
     private func reservation(_ allowsExpensiveNetwork: Bool) -> UploadNetworkReservation {
-        UploadNetworkReservation(admission: self, allowsExpensiveNetwork: allowsExpensiveNetwork)
+        UploadNetworkReservation(
+            admission: self, allowsExpensiveNetwork: allowsExpensiveNetwork,
+            activity: runtimeState.beginActivity(.upload))
     }
 
     /// Call with the lock held.
@@ -124,10 +132,14 @@ public final class UploadNetworkReservation: @unchecked Sendable {
     public let allowsExpensiveNetwork: Bool
     private let lock = NSLock()
     private var released = false
+    private let activity: LibraryRuntimeActivityRegistration
 
-    fileprivate init(admission: UploadNetworkAdmission, allowsExpensiveNetwork: Bool) {
+    fileprivate init(
+        admission: UploadNetworkAdmission, allowsExpensiveNetwork: Bool, activity: LibraryRuntimeActivityRegistration
+    ) {
         self.admission = admission
         self.allowsExpensiveNetwork = allowsExpensiveNetwork
+        self.activity = activity
     }
 
     /// True until the reservation is released.
@@ -138,6 +150,9 @@ public final class UploadNetworkReservation: @unchecked Sendable {
             defer { released = true }
             return !released
         }
-        if first { admission.release(mayUseExpensiveNetwork: allowsExpensiveNetwork) }
+        if first {
+            activity.end()
+            admission.release(mayUseExpensiveNetwork: allowsExpensiveNetwork)
+        }
     }
 }
