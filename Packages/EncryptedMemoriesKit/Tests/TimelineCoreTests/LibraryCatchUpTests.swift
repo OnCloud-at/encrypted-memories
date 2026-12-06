@@ -92,7 +92,8 @@ import Testing
     func seedProbeCannotCertifyAnEventNewerThanTheValidatedSnapshot() async {
         let provider = WarmLaunchProvider(remoteRevision: "b")
         let validation = await TimelineCacheValidationPolicy.validate(
-            snapshot: CachedTimelineSnapshot(sections: [], validationToken: "photos-inventory-v3:a"),
+            snapshot: CachedTimelineSnapshot(
+                sections: [], validationToken: InventoryValidationEnvelope.token(for: "a")),
             repository: provider)
         #expect(validation.monitorBaseline == "a#media=2#order=3", "The seed must still describe published a")
         let monitor = LibraryChangeMonitor()
@@ -116,7 +117,8 @@ import Testing
     func unknownLocalRevisionFormatLeavesTheValidatedSeedUnacknowledged(observed: String) async {
         let provider = WarmLaunchProvider(observedMonitorToken: observed)
         let validation = await TimelineCacheValidationPolicy.validate(
-            snapshot: CachedTimelineSnapshot(sections: [], validationToken: "photos-inventory-v3:a"),
+            snapshot: CachedTimelineSnapshot(
+                sections: [], validationToken: InventoryValidationEnvelope.token(for: "a")),
             repository: provider)
         #expect(validation.monitorBaseline == "", "An unknown local revision must not certify the cached projection")
         let monitor = LibraryChangeMonitor()
@@ -359,11 +361,11 @@ import Testing
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("library-v1.sqlite")
         let predecessor = try #require(TimelineMetadataStore(url: url))
-        #expect(predecessor.save([], validationToken: "photos-inventory-v3:a").succeeded)
+        #expect(predecessor.save([], validationToken: InventoryValidationEnvelope.token(for: "a")).succeeded)
         predecessor.close()
         let reopened = try #require(TimelineMetadataStore(url: url))
         defer { reopened.close() }
-        #expect(reopened.validationToken() == "photos-inventory-v3:a")
+        #expect(reopened.validationToken() == InventoryValidationEnvelope.token(for: "a"))
         let cached = CachedTimelineSnapshot(sections: [], validationToken: reopened.validationToken())
         let validation = await TimelineCacheValidationPolicy.validate(snapshot: cached, repository: provider)
         let monitor = LibraryChangeMonitor()
@@ -380,7 +382,8 @@ import Testing
         #expect(await provider.listings == 0, "A validated saved token must not force a full listing")
         #expect(await provider.validations == 1, "Seed conversion must retain the validated snapshot cursor")
         #expect(
-            reopened.validationToken() == "photos-inventory-v3:a", "The first launch must not rewrite the saved token")
+            reopened.validationToken() == InventoryValidationEnvelope.token(for: "a"),
+            "The first launch must not rewrite the saved token")
     }
 }
 
@@ -421,7 +424,7 @@ private actor WarmLaunchProvider: PhotosRepository, LibraryChangeTokenProvider {
     }
     func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String {
         validations += 1
-        return "photos-inventory-v3:a"
+        return InventoryValidationEnvelope.token(for: "a")
     }
     func libraryChangeToken() async throws -> String {
         probes += 1
@@ -597,9 +600,12 @@ private actor HeldWarmStartRepository: PhotosRepository, LibraryChangeTokenProvi
 
     func cachedTimelineSnapshot() async -> CachedTimelineSnapshot? {
         cachedReads += 1
-        return CachedTimelineSnapshot(sections: sections(), validationToken: "photos-inventory-v3:a")
+        return CachedTimelineSnapshot(
+            sections: sections(), validationToken: InventoryValidationEnvelope.token(for: "a"))
     }
-    func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String { "photos-inventory-v3:a" }
+    func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String {
+        InventoryValidationEnvelope.token(for: "a")
+    }
     func libraryChangeToken() async throws -> String {
         probes += 1
         if cachedReads > 0, !seedProbeHeld {
