@@ -353,8 +353,9 @@ private struct BackupSettingsTab: View {
                 if status.waitingRetry > 0 {
                     Text("settings.backup_row_blocked \(status.waitingRetry)")
                 }
-                if status.listedParked > 0 {
-                    // Final files are calm, but never silent: the folder row has no info or list for them (#1706).
+                if status.listedParked > 0, status.phase != .needsAttention {
+                    // Final files are calm, but never silent: the folder row has no info or list for them (#1706). A
+                    // status that asks the person counts them in its own detail line.
                     Text(L10n.string("backup.detail_attention \(status.listedParked)"))
                 }
             }

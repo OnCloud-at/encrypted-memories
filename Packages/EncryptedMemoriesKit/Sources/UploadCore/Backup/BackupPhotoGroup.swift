@@ -22,8 +22,11 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
     /// reliably fix it, so its row stays calm.
     static let personFixableIssues: Set<BackupIssueKind> = [.permission, .accountStorage, .deviceStorage]
 
-    /// The group of one stored row. `record` is the decoded `last_error` of the row.
-    public static func of(state: UploadBackupSyncQueueState, record: BackupIssueRecord?) -> Self {
+    /// The group of one stored row. `record` is the decoded `last_error` of the row; `sourceKind` decides whether a
+    /// failed row runs again by itself.
+    public static func of(
+        state: UploadBackupSyncQueueState, record: BackupIssueRecord?, sourceKind: UploadSourceIdentity.Kind
+    ) -> Self {
         let kind = record?.kind
         switch state {
         case .alreadyBackedUp, .completed:
@@ -37,12 +40,14 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
             if kind == .sourceMissing { return .notAvailable }
             return kind.map(personFixableIssues.contains) == true ? .needsPerson : .waiting
         case .failed:
-            // `requeueFailed` runs every failed row again at the next launch. A file type that cannot be backed up and a
-            // photo that left the device stay impossible after that retry, so they never keep the backup waiting.
+            // A file type that cannot be backed up and a photo that left the device stay impossible after any retry, so
+            // they never keep the backup waiting.
             if let kind, personFixableIssues.contains(kind) { return .needsPerson }
             if kind == .deletedElsewhere || kind == .remoteDeletion { return .deletedInProton }
             if kind == .unsupported || kind == .sourceMissing { return .notAvailable }
-            return .waiting
+            // Only the photo library runs every failed row again at its next launch (`requeueFailed`). A folder file runs
+            // again only when the person backs up now, so it waits for nothing by itself.
+            return sourceKind == .photoLibraryAsset ? .waiting : .other
         case .failedPermanent, .sourceMissing:
             switch kind ?? (state == .sourceMissing ? .sourceMissing : .remoteDraftStale) {
             case .deletedElsewhere: return .deletedInProton

@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 import XCTest
 
 @testable import UploadCore
@@ -32,14 +33,21 @@ final class BackupPhotoGroupTests: XCTestCase {
         let kinds: [BackupIssueKind?] = [nil] + stored.map { $0 }
         for state in UploadBackupSyncQueueState.allCases {
             for kind in kinds {
-                let record = kind.map { BackupIssueRecord(kind: $0, detail: "") }
-                let group = BackupPhotoGroup.of(state: state, record: record)
-                XCTAssertEqual(
-                    BackupPhotoGroup.allCases.filter { $0 == group }.count, 1, "\(state) \(String(describing: kind))")
+                for sourceKind in UploadSourceIdentity.Kind.allCases {
+                    let record = kind.map { BackupIssueRecord(kind: $0, detail: "") }
+                    let group = BackupPhotoGroup.of(state: state, record: record, sourceKind: sourceKind)
+                    XCTAssertEqual(
+                        BackupPhotoGroup.allCases.filter { $0 == group }.count, 1,
+                        "\(state) \(String(describing: kind)) \(sourceKind)")
+                }
             }
         }
-        func group(_ state: UploadBackupSyncQueueState, _ kind: BackupIssueKind?) -> BackupPhotoGroup {
-            BackupPhotoGroup.of(state: state, record: kind.map { BackupIssueRecord(kind: $0, detail: "") })
+        func group(
+            _ state: UploadBackupSyncQueueState, _ kind: BackupIssueKind?,
+            _ sourceKind: UploadSourceIdentity.Kind = .photoLibraryAsset
+        ) -> BackupPhotoGroup {
+            BackupPhotoGroup.of(
+                state: state, record: kind.map { BackupIssueRecord(kind: $0, detail: "") }, sourceKind: sourceKind)
         }
         XCTAssertEqual(group(.completed, nil), .backedUp)
         XCTAssertEqual(group(.alreadyBackedUp, nil), .backedUp)
@@ -54,6 +62,10 @@ final class BackupPhotoGroupTests: XCTestCase {
         XCTAssertEqual(group(.failed, .permission), .needsPerson)
         XCTAssertEqual(group(.failed, .remoteService), .waiting, "the next launch runs a failed row again")
         XCTAssertEqual(group(.failed, nil), .waiting)
+        XCTAssertEqual(
+            group(.failed, .remoteService, .fileURL), .other, "a folder runs a failed file again only on Back up now")
+        XCTAssertEqual(group(.failed, .permission, .fileURL), .needsPerson)
+        XCTAssertEqual(group(.failed, .unsupported, .fileURL), .notAvailable)
         XCTAssertEqual(group(.failed, .deletedElsewhere), .deletedInProton)
         XCTAssertEqual(group(.failed, .unsupported), .notAvailable, "a retry at the next launch cannot help")
         XCTAssertEqual(group(.failed, .sourceMissing), .notAvailable)
@@ -91,7 +103,8 @@ final class BackupPhotoGroupTests: XCTestCase {
         XCTAssertEqual(counts.backedUp, 2)
         XCTAssertEqual(counts.needsPerson, 0)
         XCTAssertEqual(counts.excluded, 4)
-        XCTAssertEqual(try XCTUnwrap(store.summary()).listedParked, 3 + 2 + 2 + 1, "the summary still counts rows")
+        XCTAssertEqual(
+            try XCTUnwrap(store.summary()).listedParked, 3, "the summary counts the newest parked row of each photo")
     }
 
     /// Rows of one photo at its newest revision (one per resource) count once, in the most urgent group.
@@ -101,6 +114,65 @@ final class BackupPhotoGroupTests: XCTestCase {
         let counts = try XCTUnwrap(store.photoGroupCounts())
         XCTAssertEqual(counts.needsPerson, 1)
         XCTAssertEqual(counts.backedUp, 0)
+    }
+
+    /// #1706: a failed folder file runs again only when the person backs up now, so it never keeps the folder row
+    /// waiting without a line; the row says that the backup left a file out.
+    func testAFailedFolderFileIsAFinalRowNotARelaunchRetry() throws {
+        XCTAssertTrue(
+            store.upsert(
+                .init(
+                    source: .init(kind: .fileURL, identifier: "/folder/a.jpg"), revision: .init(rawValue: 1),
+                    originalFilename: "a.jpg", state: .failed,
+                    lastError: BackupIssueRecord(kind: .remoteService, detail: "x").persistedValue, updatedAt: Date())))
+        seed("library", revisions: [1], state: .failed, kind: .remoteService)
+        let summary = try XCTUnwrap(store.summary())
+        XCTAssertEqual(summary.relaunchRetries, 1, "only the photo library row runs again at the next launch")
+        XCTAssertEqual(summary.finalParked, 1, "the folder file")
+
+        let folderOnly = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: directory.appendingPathComponent("folder.sqlite")))
+        defer { folderOnly.close() }
+        XCTAssertTrue(
+            folderOnly.upsert(
+                .init(
+                    source: .init(kind: .fileURL, identifier: "/folder/a.jpg"), revision: .init(rawValue: 1),
+                    originalFilename: "a.jpg", state: .failed,
+                    lastError: BackupIssueRecord(kind: .remoteService, detail: "x").persistedValue, updatedAt: Date())))
+        XCTAssertTrue(
+            folderOnly.upsert(
+                .init(
+                    source: .init(kind: .fileURL, identifier: "/folder/b.jpg"), revision: .init(rawValue: 1),
+                    originalFilename: "b.jpg", state: .completed, updatedAt: Date())))
+        let status = BackupStatus(
+            progress: BackupSyncProgress(summary: try XCTUnwrap(folderOnly.summary())), isScanning: false)
+        XCTAssertEqual(status.phase, .completed)
+        XCTAssertEqual(status.titleKey, "backup.phase_completed_with_omissions")
+        XCTAssertEqual(status.listedParked, 1, "the folder row's calm line counts the file")
+
+        // A file that is gone from its folder needs nothing: the finished title stays plain.
+        var gone = status
+        gone.listedParked = 0
+        gone.sourceMissing = 1
+        XCTAssertEqual(gone.titleKey, "backup.phase_completed")
+
+        // A folder that asks the person counts the final file in its one detail line, not in a second one.
+        let unreadable = status.afterFolderEnumerationFailure()
+        XCTAssertEqual(unreadable.phase, .needsAttention)
+        XCTAssertEqual(unreadable.localizedDetail, L10n.string("backup.detail_attention \(2)"))
+    }
+
+    /// #1706: an older failed revision of a photo whose edit is backed up keeps nothing waiting.
+    func testAnOlderFailedRevisionOfABackedUpEditKeepsNothingWaiting() throws {
+        seed("edited", revisions: [1], state: .failed, kind: .remoteService)
+        seed("edited", revisions: [2], state: .completed, kind: nil)
+        let summary = try XCTUnwrap(store.summary())
+        XCTAssertEqual(summary.failed, 1, "the row stays in the queue")
+        XCTAssertEqual(summary.relaunchRetries, 0)
+        XCTAssertEqual(summary.attention + summary.listedParked + summary.finalParked, 0)
+        let status = BackupStatus(progress: BackupSyncProgress(summary: summary), isScanning: false)
+        XCTAssertEqual(status.phase, .completed)
+        XCTAssertEqual(try XCTUnwrap(store.photoGroupCounts()).backedUp, 1)
     }
 
     func testAnEmptyQueueCountsNoPhoto() throws {

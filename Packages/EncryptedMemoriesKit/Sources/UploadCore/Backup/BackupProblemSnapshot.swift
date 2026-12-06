@@ -79,7 +79,9 @@ public struct BackupProblemSnapshot: Sendable {
         func collect(_ entry: UploadBackupSyncQueueEntry) {
             // A photo that is no longer on the device or has a file type that cannot be backed up is no problem row.
             let record = BackupIssueRecord.decode(entry.lastError)
-            guard BackupPhotoGroup.of(state: entry.state, record: record) != .notAvailable else { return }
+            guard
+                BackupPhotoGroup.of(state: entry.state, record: record, sourceKind: entry.source.kind) != .notAvailable
+            else { return }
             let item = BackupFailedItem(entry: entry)
             if item.issue == .deletedElsewhere {
                 // The newest revision decides, as in the photo counts: an older decision of a photo that a newer problem

@@ -379,6 +379,24 @@
         "de": { "stringUnit": { "state": "translated", "value": "Schneller mit WLAN oder Ethernet." } }
       }
     },
+    "backup.phase_completed_with_omissions": {
+      "extractionState": "manual",
+      "comment": "Backup headline of the macOS folder row and the manual check: the backup finished but left files out.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup finished"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sicherung abgeschlossen"
+          }
+        }
+      }
+    },
     "backup.phase_first_completed": {
       "extractionState": "manual",
       "comment": "One-time backup headline after a large first backup completed without omissions.",

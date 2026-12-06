@@ -111,7 +111,8 @@ final class BackupAttentionSplitTests: XCTestCase {
     /// than a count that calls every parked row calm.
     func testAFailedParkedReadLeavesTheSummaryUnknown() throws {
         seed("permission", count: 1, state: .failed, record: .init(kind: .permission, detail: ""))
-        let fault = try SQLiteReadInterrupt(in: store!, matching: "SELECT state, last_error FROM backup_sync_queue")
+        let fault = try SQLiteReadInterrupt(
+            in: store!, matching: "SELECT parked.state, parked.last_error, parked.source_kind")
         defer { fault.stop() }
         XCTAssertNil(store.summary())
         XCTAssertTrue(fault.fired)
@@ -242,7 +243,9 @@ final class BackupAttentionSplitTests: XCTestCase {
         status.photoGroups = groups(backedUp: 7, notAvailable: 1, deleted: 1, other: 1)
         XCTAssertEqual(status.phase, .completed)
         XCTAssertEqual(status.needsAttentionCount, 0)
-        XCTAssertEqual(status.titleKey, "backup.phase_completed")
+        XCTAssertEqual(
+            status.titleKey, "backup.phase_completed_with_omissions",
+            "the folder row and the manual check have no info")
 
         let display = BackupStatusPresentation(status)
         XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_completed"))

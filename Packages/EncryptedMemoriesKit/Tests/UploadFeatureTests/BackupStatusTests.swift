@@ -327,7 +327,7 @@ final class BackupStatusTests: XCTestCase {
             withOmissions.dismissedFailures = 1
             variants.append(withOmissions)
         }
-        XCTAssertEqual(Set(variants.map(\.titleKey)).count, 11, "every title key is reached")
+        XCTAssertEqual(Set(variants.map(\.titleKey)).count, 12, "every title key is reached")
         for status in variants {
             XCTAssertEqual(
                 L10n.string(dynamicKey: status.titleKey), status.localizedTitle,

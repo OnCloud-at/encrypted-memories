@@ -1562,7 +1562,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// count. The rows come in primary-key order, so the read needs no sort.
     public func photoGroupCounts() -> BackupPhotoGroupCounts? {
         typealias PhotoRow = (
-            kind: String, id: String, revision: Int64, state: UploadBackupSyncQueueState, error: String?
+            kind: UploadSourceIdentity.Kind, id: String, revision: Int64, state: UploadBackupSyncQueueState,
+            error: String?
         )
         // The rows are copied under the lock and judged after it: their stored errors are decoded one by one.
         let rows: [PhotoRow]? = connection.withLock {
@@ -1583,7 +1584,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             var rows: [PhotoRow] = []
             var stepResult = sqlite3_step(stmt)
             while stepResult == SQLITE_ROW {
-                guard let kind = columnText(stmt, 0), let id = columnText(stmt, 1),
+                guard let kind = columnText(stmt, 0).flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
+                    let id = columnText(stmt, 1),
                     let state = columnText(stmt, 3).flatMap(UploadBackupSyncQueueState.init(rawValue:))
                 else {
                     connection.markFailed()
@@ -1597,9 +1599,10 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
         guard let rows else { return nil }
         var counts = BackupPhotoGroupCounts()
-        var photo: (kind: String, id: String, revision: Int64, group: BackupPhotoGroup)?
+        var photo: (kind: UploadSourceIdentity.Kind, id: String, revision: Int64, group: BackupPhotoGroup)?
         for row in rows {
-            let group = BackupPhotoGroup.of(state: row.state, record: BackupIssueRecord.decode(row.error))
+            let group = BackupPhotoGroup.of(
+                state: row.state, record: BackupIssueRecord.decode(row.error), sourceKind: row.kind)
             if let current = photo, current.kind == row.kind, current.id == row.id {
                 if row.revision > current.revision {
                     photo = (row.kind, row.id, row.revision, group)
@@ -1618,9 +1621,10 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// A group of waiting rows that share one stored error, copied out of the lock to be judged after it.
     private typealias WaitingGroup = (state: UploadBackupSyncQueueState, count: Int, lastError: String)
     /// What `summary(now:)` reads under the lock: the counts, the parked rows and the groups of waiting rows.
-    private typealias SummaryRead = (
-        UploadBackupSyncQueueSummary, [(UploadBackupSyncQueueState, String?)], [WaitingGroup]
+    private typealias ParkedRow = (
+        state: UploadBackupSyncQueueState, lastError: String?, sourceKind: UploadSourceIdentity.Kind
     )
+    private typealias SummaryRead = (UploadBackupSyncQueueSummary, [ParkedRow], [WaitingGroup])
 
     public func summary() -> UploadBackupSyncQueueSummary? { summary(now: Date()) }
 
@@ -1663,9 +1667,9 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             return isLong ? count + group.count : count
         }
         var attentionKinds: [BackupIssueKind: Int] = [:]
-        for (state, lastError) in parked {
+        for (state, lastError, sourceKind) in parked {
             let record = BackupIssueRecord.decode(lastError)
-            switch BackupPhotoGroup.of(state: state, record: record) {
+            switch BackupPhotoGroup.of(state: state, record: record, sourceKind: sourceKind) {
             case .needsPerson:
                 summary.attention += 1
                 if let kind = record?.kind { attentionKinds[kind, default: 0] += 1 }
@@ -1684,31 +1688,39 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         return summary
     }
 
-    /// The state and stored error of every parked row (failed, final, missing); nil when the read could not run. The
-    /// errors are free text, so they are read row by row: grouping the whole-queue count by that text costs more than
-    /// the count itself. Call it with the connection lock held.
-    private func parkedRowsLocked() -> [(UploadBackupSyncQueueState, String?)]? {
+    /// The state, stored error and source kind of every parked row (failed, final, missing) that is the newest
+    /// revision of its photo; nil when the read could not run. A newer revision decides for the photo, as in
+    /// `photoGroupCounts()`: an older failed row of a photo whose edit is backed up keeps nothing waiting. The errors are
+    /// free text, so they are read row by row: grouping the whole-queue count by that text costs more than the count
+    /// itself. Call it with the connection lock held.
+    private func parkedRowsLocked() -> [ParkedRow]? {
         var stmt: OpaquePointer?
         guard
             requireOperational(
                 sqlite3_prepare_v2(
                     db,
                     """
-                    SELECT state, last_error FROM backup_sync_queue
-                    WHERE state IN ('failed','failedPermanent','sourceMissing');
+                    SELECT parked.state, parked.last_error, parked.source_kind FROM backup_sync_queue AS parked
+                    WHERE parked.state IN ('failed','failedPermanent','sourceMissing')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM backup_sync_queue AS newer
+                        WHERE newer.source_kind = parked.source_kind AND newer.source_id = parked.source_id
+                          AND newer.revision_us > parked.revision_us);
                     """,
                     -1, &stmt, nil
                 ) == SQLITE_OK)
         else { return nil }
         defer { sqlite3_finalize(stmt) }
-        var rows: [(UploadBackupSyncQueueState, String?)] = []
+        var rows: [ParkedRow] = []
         var stepResult = sqlite3_step(stmt)
         while stepResult == SQLITE_ROW {
-            guard let state = columnText(stmt, 0).flatMap(UploadBackupSyncQueueState.init(rawValue:)) else {
+            guard let state = columnText(stmt, 0).flatMap(UploadBackupSyncQueueState.init(rawValue:)),
+                let sourceKind = columnText(stmt, 2).flatMap(UploadSourceIdentity.Kind.init(rawValue:))
+            else {
                 connection.markFailed()
                 return nil
             }
-            rows.append((state, columnText(stmt, 1)))
+            rows.append((state, columnText(stmt, 1), sourceKind))
             stepResult = sqlite3_step(stmt)
         }
         guard requireOperational(stepResult == SQLITE_DONE) else { return nil }

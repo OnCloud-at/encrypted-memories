@@ -75,7 +75,8 @@ final class BackupStatusProjectorTests: XCTestCase {
         }
         XCTAssertEqual(recorder.values.last?.status.needsAttentionCount, 1)
         let publications = recorder.values.count
-        let fault = try SQLiteReadInterrupt(in: inner, matching: "SELECT state, last_error FROM backup_sync_queue")
+        let fault = try SQLiteReadInterrupt(
+            in: inner, matching: "SELECT parked.state, parked.last_error, parked.source_kind")
         defer { fault.stop() }
 
         let result = await projector.projectNow(

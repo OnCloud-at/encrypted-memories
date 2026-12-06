@@ -209,6 +209,10 @@ public struct BackupStatus: Sendable, Equatable {
     }
 
     /// A finished backup that left rows out: hidden, missing, deleted in Proton Drive or final rows.
+    /// Files that the backup left out and that are still there: hidden by the person, or ended without anything the
+    /// person can fix. The folder row counts them in its calm line.
+    var leftFilesOut: Bool { dismissedFailures > 0 || listedParked > 0 }
+
     public var hasOmissions: Bool {
         dismissedFailures > 0 || sourceMissing > 0 || listedParked > 0 || (photoGroups?.excluded ?? 0) > 0
     }
@@ -367,7 +371,9 @@ public struct BackupStatus: Sendable, Equatable {
         case .waitingForWiFi: "backup.phase_waiting_wifi"
         case .waiting:
             hasOnlyDismissedSourceRechecks ? "backup.phase_waiting_photos" : "backup.phase_waiting"
-        case .completed: "backup.phase_completed"
+        // The macOS folder row and the manual check have no info: a finished backup that left a file out says so. A
+        // file that is gone from its folder needs nothing and stays silent.
+        case .completed: leftFilesOut ? "backup.phase_completed_with_omissions" : "backup.phase_completed"
         case .needsAttention: "backup.phase_attention"
         }
     }
@@ -385,7 +391,9 @@ public struct BackupStatus: Sendable, Equatable {
         case .waiting:
             hasOnlyDismissedSourceRechecks
                 ? L10n.string("backup.phase_waiting_photos") : L10n.string("backup.phase_waiting")
-        case .completed: L10n.string("backup.phase_completed")
+        case .completed:
+            leftFilesOut
+                ? L10n.string("backup.phase_completed_with_omissions") : L10n.string("backup.phase_completed")
         case .needsAttention: L10n.string("backup.phase_attention")
         }
     }
@@ -419,7 +427,8 @@ public struct BackupStatus: Sendable, Equatable {
             guard alreadyBackedUp > 0 else { return nil }
             return L10n.string("backup.detail_already_backed_up \(alreadyBackedUp)")
         case .needsAttention:
-            return L10n.string("backup.detail_attention \(needsAttentionCount)")
+            // One count for every file that is not backed up: the one that asks the person and the final ones.
+            return L10n.string("backup.detail_attention \(needsAttentionCount + listedParked)")
         }
     }
 }

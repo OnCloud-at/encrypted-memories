@@ -150,7 +150,8 @@ public struct BackupItemOutcome: Sendable, Equatable {
     public static func raisesAttention(state: UploadBackupSyncQueueState, record: BackupIssueRecord?) -> Bool {
         switch state {
         case .failed, .failedPermanent, .sourceMissing:
-            BackupPhotoGroup.of(state: state, record: record) == .needsPerson
+            // The source kind changes only the group of a failed row whose cause the person cannot fix.
+            BackupPhotoGroup.of(state: state, record: record, sourceKind: .photoLibraryAsset) == .needsPerson
         default: false
         }
     }
