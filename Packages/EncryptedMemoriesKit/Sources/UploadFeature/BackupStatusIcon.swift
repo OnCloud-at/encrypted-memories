@@ -3,7 +3,8 @@ import SwiftUI
 import UploadCore
 
 /// The one icon of the backup status row on macOS, iOS and iPadOS. Only `.activity` spins, so the row never shows a
-/// second activity indicator.
+/// second activity indicator. Each symbol is its own view: a running spin ends with its symbol and never turns the
+/// symbol that replaces it.
 public struct BackupStatusIcon: View {
     private let accessory: BackupStatusPresentation.Accessory
 
@@ -15,6 +16,7 @@ public struct BackupStatusIcon: View {
         Image(systemName: Self.symbolName(for: accessory))
             .foregroundStyle(Self.color(for: accessory))
             .spinsWhileActive(Self.spins(accessory))
+            .id(Self.symbolName(for: accessory))
     }
 
     static func spins(_ accessory: BackupStatusPresentation.Accessory) -> Bool { accessory == .activity }

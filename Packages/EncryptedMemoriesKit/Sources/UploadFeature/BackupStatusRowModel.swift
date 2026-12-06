@@ -21,6 +21,7 @@ public final class BackupStatusRowModel {
     public func cancel() {
         wakeTask?.cancel()
         wakeTask = nil
+        stabilizer.cancelPendingEntry()
     }
 
     private func apply(_ decision: BackupStatusStabilizer.Decision) {
