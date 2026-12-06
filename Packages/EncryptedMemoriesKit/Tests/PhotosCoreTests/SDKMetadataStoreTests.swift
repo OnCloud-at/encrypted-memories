@@ -43,13 +43,13 @@ final class SDKMetadataStoreTests: XCTestCase {
         XCTAssertFalse(names.contains("sdk-cache-v1-\(uid).sqlite"))
     }
 
-    func testPurgeDeletesAllMetadataFilesAndReportsCount() throws {
+    func testPurgeDeletesAllMetadataFilesAndReportsCompletion() throws {
         let dir = try makeTempDir()
         for name in SDKMetadataStore.metadataFileNames(uid: uid) { try write(name, in: dir) }
 
-        let removed = SDKMetadataStore.purgeMetadata(in: dir, uid: uid)
+        let complete = SDKMetadataStore.purgeMetadataCompletely(in: dir, uid: uid)
 
-        XCTAssertEqual(removed, 3, "the current cache and sidecars are removed")
+        XCTAssertTrue(complete, "the current cache and sidecars are removed")
         for name in SDKMetadataStore.metadataFileNames(uid: uid) {
             XCTAssertFalse(exists(name, in: dir), "\(name) should be gone after sign-out purge")
         }
@@ -60,9 +60,9 @@ final class SDKMetadataStoreTests: XCTestCase {
         // Only the main SQLite file exists (no WAL/SHM, e.g. clean shutdown).
         try write("sdk-cache-v1-\(uid).sqlite", in: dir)
 
-        let removed = SDKMetadataStore.purgeMetadata(in: dir, uid: uid)
+        let complete = SDKMetadataStore.purgeMetadataCompletely(in: dir, uid: uid)
 
-        XCTAssertEqual(removed, 1, "only the present file counts as removed")
+        XCTAssertTrue(complete, "an absent sidecar is not a failure")
         XCTAssertFalse(exists("sdk-cache-v1-\(uid).sqlite", in: dir))
     }
 
@@ -81,7 +81,7 @@ final class SDKMetadataStoreTests: XCTestCase {
         ]
         for name in bystanders { try write(name, in: dir) }
 
-        SDKMetadataStore.purgeMetadata(in: dir, uid: uid)
+        XCTAssertTrue(SDKMetadataStore.purgeMetadataCompletely(in: dir, uid: uid))
 
         for name in bystanders {
             XCTAssertTrue(exists(name, in: dir), "\(name) must survive the scoped metadata purge")
@@ -90,6 +90,6 @@ final class SDKMetadataStoreTests: XCTestCase {
 
     func testPurgeOnEmptyDirectoryRemovesNothing() throws {
         let dir = try makeTempDir()
-        XCTAssertEqual(SDKMetadataStore.purgeMetadata(in: dir, uid: uid), 0)
+        XCTAssertTrue(SDKMetadataStore.purgeMetadataCompletely(in: dir, uid: uid))
     }
 }

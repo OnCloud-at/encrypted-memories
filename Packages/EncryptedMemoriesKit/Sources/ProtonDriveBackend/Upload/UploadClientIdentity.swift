@@ -15,11 +15,11 @@ enum UploadClientIdentity {
 
     private static var platformPrefix: String {
         #if os(macOS)
-            "macOS_"
+            UploadClientUIDPrefix.macOS.rawValue
         #elseif os(iOS)
-            "iOS_"
+            UploadClientUIDPrefix.iOS.rawValue
         #else
-            "apple_"
+            UploadClientUIDPrefix.apple.rawValue
         #endif
     }
 }

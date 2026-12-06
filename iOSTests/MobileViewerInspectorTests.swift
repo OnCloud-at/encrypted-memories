@@ -280,45 +280,8 @@ final class MobileViewerInspectorTests: XCTestCase {
     }
 
     private func makeVideoClip(frameCount: Int = 3) async throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(
-            mediaType: .video,
-            outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 160, AVVideoHeightKey: 160])
-        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
-            assetWriterInput: input,
-            sourcePixelBufferAttributes: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 160,
-            ])
-        writer.add(input)
-        XCTAssertTrue(writer.startWriting())
-        defer { if writer.status == .writing { writer.cancelWriting() } }
-        writer.startSession(atSourceTime: .zero)
-        let pool = try XCTUnwrap(adaptor.pixelBufferPool)
-        var buffer: CVPixelBuffer?
-        XCTAssertEqual(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer), kCVReturnSuccess)
-        let frame = try XCTUnwrap(buffer)
-        CVPixelBufferLockBaseAddress(frame, [])
-        if let data = CVPixelBufferGetBaseAddress(frame) {
-            memset(data, 128, CVPixelBufferGetDataSize(frame))
-        }
-        CVPixelBufferUnlockBaseAddress(frame, [])
-        for index in 0..<frameCount {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-            while !input.isReadyForMoreMediaData, writer.status == .writing, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            _ = try XCTUnwrap(
-                input.isReadyForMoreMediaData ? true : nil,
-                "SETUP: frame \(index) was not accepted before the deadline; status=\(writer.status) error=\(String(describing: writer.error))"
-            )
-            XCTAssertTrue(adaptor.append(frame, withPresentationTime: CMTime(value: Int64(index), timescale: 1)))
-        }
-        input.markAsFinished()
-        await writer.finishWriting()
-        XCTAssertEqual(writer.status, .completed, "SETUP: local video generation must succeed")
-        return url
+        let clip = try? await MobileFixturePlayableClip.make(seconds: frameCount)
+        return try XCTUnwrap(clip, "SETUP: local video generation must succeed")
     }
 
     @MainActor func testInspectorAdaptsBetweenColumnAndSheetWhileTheViewerStaysMounted() async throws {
