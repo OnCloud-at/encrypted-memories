@@ -53,7 +53,8 @@ final class PhotoLibraryResourceMaterializerTests: XCTestCase {
                 kind: kind, ownerIdentifier: ownerIdentifier, role: .originalPhoto, ordinal: 0, filename: filename,
                 expectedByteCount: 10,
                 source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "entry"),
-                stableDate: Date(timeIntervalSince1970: 1), modifiedAtResolve: nil, resourceIndex: 0, resourceCount: 1
+                stableDate: Date(timeIntervalSince1970: 1), modifiedAtResolve: nil, resourceIndex: 0, resourceCount: 1,
+                photosWaits: 0
             ),
             refetch: refetch(recording: lookups),
             staged: .init(nil),

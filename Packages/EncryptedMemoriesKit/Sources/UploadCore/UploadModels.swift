@@ -614,8 +614,10 @@ public enum UploadError: LocalizedError, Equatable {
     case sourceNotReady(String, until: Date)
     /// Photos cannot hand out the file now: it waits for iCloud, an offline library volume, or an interrupted read.
     /// The runner checks the row again after a backoff without an attempt. This says nothing about the Proton
-    /// connection, so other uploads keep their concurrency.
-    case sourceUnavailable(String)
+    /// connection, so other uploads keep their concurrency. `stalledRequest` is true when a Photos request for the
+    /// file made no progress within its bound: it held the heavy-work permit that long, so the runner waits longer
+    /// before it checks the row again (#1674).
+    case sourceUnavailable(String, stalledRequest: Bool = false)
     /// Photos reports the file as missing. A short iCloud fault can report that too, so the runner checks the row
     /// a few more times, hours apart, before it treats the photo as gone.
     case sourceReportedMissing(String)

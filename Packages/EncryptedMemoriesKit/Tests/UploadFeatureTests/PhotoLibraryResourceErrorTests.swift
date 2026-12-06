@@ -261,7 +261,7 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
 
         clock.advance(by: 179)
         XCTAssertFalse(liveness.checkForStall())
-        liveness.markActivity()
+        liveness.receiveData {}
         clock.advance(by: 179)
         XCTAssertFalse(liveness.checkForStall())
 
@@ -338,7 +338,7 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
     }
 }
 
-private final class ManualUptime: @unchecked Sendable {
+final class ManualUptime: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: TimeInterval = 0
 
@@ -349,7 +349,7 @@ private final class ManualUptime: @unchecked Sendable {
     }
 }
 
-private final class RequestCancellations: @unchecked Sendable {
+final class RequestCancellations: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: [Int] = []
 
