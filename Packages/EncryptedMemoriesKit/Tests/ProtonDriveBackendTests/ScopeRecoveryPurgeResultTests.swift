@@ -1,12 +1,15 @@
 import Foundation
 import PhotosCore
+import ProtonAuth
 import Testing
 
 @testable import ProtonDriveBackend
 
 /// The result of the scope recovery purge reaches the caller. A busy entry is a failure that is counted, stays pending
 /// and is retried, so the recovery never reports success on a partly purged account directory.
-@Suite struct ScopeRecoveryPurgeResultTests {
+/// Serialized: several tests read the process-wide `scopeRecovery.purgeIncomplete` counter, and a failed purge in a
+/// parallel test moves it.
+@Suite(.serialized) struct ScopeRecoveryPurgeResultTests {
     private struct World {
         let root: URL
         let policy: ProtonDriveBackendPolicy
@@ -307,5 +310,81 @@ import Testing
         // A counter outside this list never reaches the support report.
         PhotoDiagnostics.shared.increment("scopeRecovery.purgeIncomplete")
         #expect((PhotoDiagnostics.shared.supportSnapshot().counters["scopeRecovery.purgeIncomplete"] ?? 0) >= 1)
+    }
+
+    // MARK: makeFacade runs the retry before the bridge opens
+
+    /// The stand-in for the Drive SDK bridge: it counts its calls and always throws, so a test never reaches Proton.
+    private struct BridgeOpened: Error, Equatable {}
+
+    private func makeFacadeBeforeTheBridge(
+        _ world: World, onBridge: () -> Void = {}
+    ) async throws {
+        _ = try await ProtonDriveBackendFactory.makeFacade(
+            session: ProtonSession(uid: world.uid, accessToken: "", refreshToken: "", keyPassword: ""),
+            store: SessionKeychainStore(service: "makefacade", account: "fixture", keychain: DenyingKeychainStore()),
+            policy: world.policy,
+            defaults: world.defaults,
+            openBridge: { _, _, _ in
+                onBridge()
+                throw BridgeOpened()
+            })
+    }
+
+    @Test func makeFacadeFailsWhileAPurgeStaysPendingAndNeverOpensTheBridge() async throws {
+        let world = try World()
+        defer { world.cleanUp() }
+        try world.makeAccountDirectoryWithABusyEntry()
+        world.startRecovery()
+        var bridgeCalls = 0
+
+        await #expect(throws: ScopeRecoveryPurgeIncompleteError.self) {
+            try await makeFacadeBeforeTheBridge(world) { bridgeCalls += 1 }
+        }
+
+        #expect(bridgeCalls == 0)
+        #expect(ScopeRecoveryPurgeMarker.isPending(uid: world.uid, defaults: world.defaults))
+    }
+
+    /// The production overload reads the app's own preferences. The purge fails before the real bridge could start, so
+    /// the test needs no network and no signed-in session.
+    @Test func theProductionMakeFacadeFailsWhileAPurgeStaysPendingInTheAppPreferences() async throws {
+        let world = try World()
+        defer {
+            ScopeRecoveryPurgeMarker.clear(uid: world.uid, defaults: .standard)
+            world.cleanUp()
+        }
+        try world.makeAccountDirectoryWithABusyEntry()
+        ScopeRecoveryPurgeMarker.mark(uid: world.uid, defaults: .standard)
+
+        await #expect(throws: ScopeRecoveryPurgeIncompleteError.self) {
+            _ = try await ProtonDriveBackendFactory.makeFacade(
+                session: ProtonSession(uid: world.uid, accessToken: "", refreshToken: "", keyPassword: ""),
+                store: SessionKeychainStore(
+                    service: "makefacade", account: "fixture", keychain: DenyingKeychainStore()),
+                policy: world.policy)
+        }
+    }
+
+    @Test func makeFacadeRunsAPendingPurgeBeforeTheBridgeOpens() async throws {
+        let world = try World()
+        defer { world.cleanUp() }
+        LibraryDatabaseLocation.prepareAccountDirectory(uid: world.uid, in: world.policy.libraryDatabaseBaseDirectory)
+        try Data([1]).write(to: world.databaseURL)
+        world.startRecovery()
+        var bridgeCalls = 0
+        var leftoverAtBridge: Bool?
+
+        await #expect(throws: BridgeOpened.self) {
+            try await makeFacadeBeforeTheBridge(world) {
+                bridgeCalls += 1
+                leftoverAtBridge = FileManager.default.fileExists(atPath: world.databaseURL.path)
+            }
+        }
+
+        // The data of the lost scope was gone when the bridge opened, and the marker is cleared.
+        #expect(bridgeCalls == 1)
+        #expect(leftoverAtBridge == false)
+        #expect(!ScopeRecoveryPurgeMarker.isPending(uid: world.uid, defaults: world.defaults))
     }
 }
