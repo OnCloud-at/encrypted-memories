@@ -85,7 +85,7 @@ public struct BackupProblemRow<Actions: View>: View {
                 await previews?.thumbnail(for: uid)
             }
             Image(systemName: item.category.symbolName)
-                .foregroundStyle(item.isPermanent ? detailColor : ProtonColor.warning)
+                .foregroundStyle(item.showsWarningColor ? ProtonColor.warning : detailColor)
                 #if os(iOS)
                     .font(.body)
                 #endif

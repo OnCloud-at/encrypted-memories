@@ -315,6 +315,14 @@ final class BackupPhotoGroupTests: XCTestCase {
         XCTAssertEqual(row.section, .incompleteInProton)
         XCTAssertEqual(row.reason, L10n.string("backup.issue_incomplete_in_proton"))
         XCTAssertEqual(row.section.localizedTitle, L10n.string("backup.section_incomplete_in_proton"))
+        XCTAssertFalse(row.showsWarningColor, "a calm row: the person cannot fix the cause")
+        XCTAssertTrue(
+            BackupFailedItem(
+                entry: .init(
+                    source: .init(kind: .photoLibraryAsset, identifier: "other"), revision: .init(rawValue: 1),
+                    originalFilename: "other.heic", state: .failed,
+                    lastError: BackupIssueRecord(kind: .remoteService, detail: "x").persistedValue, updatedAt: Date())
+            ).showsWarningColor, "other rows keep their color")
         XCTAssertFalse(BackupItemOutcome(state: .failed, record: marker).raisesAttention)
     }
 

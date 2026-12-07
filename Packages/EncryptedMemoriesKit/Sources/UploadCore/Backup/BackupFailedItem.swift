@@ -23,6 +23,10 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
     /// The person can dismiss the item: retrying cannot help, and it is no deletion decision, which asks the person.
     public var isDismissable: Bool { isPermanent && issue != .deletedElsewhere }
 
+    /// The list shows the row's symbol in the warning color: a row that a retry can help. A copy at Proton that never
+    /// became final is no cause that the person can fix, so its row stays calm, in the color of its reason (#1733).
+    public var showsWarningColor: Bool { !isPermanent && section != .incompleteInProton }
+
     /// Shared localized retry copy used by both native settings shells.
     public var retryDescription: String? {
         guard category == .automatic else { return nil }
