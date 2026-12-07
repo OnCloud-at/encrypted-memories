@@ -104,8 +104,8 @@ final class QueueDecisionReadTests: XCTestCase {
                 "missing", state: .sourceMissing,
                 lastError: BackupIssueRecord(kind: .sourceMissing, detail: "gone").persistedValue)
             XCTAssertTrue(queue.upsert(missing))
-            let capturedItems = try await photoBackupProblemItems(controller)
-            let item = try XCTUnwrap(capturedItems.first { $0.source == missing.source })
+            // The problem list no longer shows a missing photo (#1706); the dismissal keeps its guard for any caller.
+            let item = BackupFailedItem(entry: missing)
             XCTAssertTrue(item.isPermanent)
             // The dismissal reads the row twice: its own check, then the record that the dismissed row keeps.
             let fault = try SQLiteReadInterrupt(

@@ -24,14 +24,21 @@ public struct BackupProblemSnapshot: Sendable {
     public let id = UUID()
     public let rows: [Row]
     public let revisionsBySource: [UploadSourceIdentity: Set<UploadBackupRevision>]
+    /// Every listed revision of a photo whose newest problem row stands for it in the list. A per-photo action applies
+    /// to all of them, so an older revision cannot appear in its place.
+    public let problemRevisionsBySource: [UploadSourceIdentity: Set<UploadBackupRevision>]
     public let decisionIssue: BackupIssueKind
     public let decisionCount: Int
 
-    public init(items: [BackupFailedItem], decisionIssue: BackupIssueKind = .deletedElsewhere) {
+    public init(
+        items: [BackupFailedItem], decisionIssue: BackupIssueKind = .deletedElsewhere,
+        problemRevisionsBySource: [UploadSourceIdentity: Set<UploadBackupRevision>] = [:]
+    ) {
         let selection = BackupProblemPhotoSelection(items, decisionIssue: decisionIssue)
         self.decisionIssue = decisionIssue
         decisionCount = selection.items.filter { $0.issue == decisionIssue }.count
         revisionsBySource = selection.revisionsBySource
+        self.problemRevisionsBySource = problemRevisionsBySource
         rows = selection.items.map { item in
             let identity: Row.ID
             if item.issue == decisionIssue, let source = item.source {
@@ -63,11 +70,32 @@ public struct BackupProblemSnapshot: Sendable {
         let categories: [BackupIssueCategory] = [.userResolvable, .decision, .automatic, .permanent]
         var decisions: [BackupFailedItem] = []
         var other: [BackupIssueCategory: [BackupFailedItem]] = [:]
+        // One row per photo: the newest problem revision stands for the photo; every listed revision is kept for its
+        // actions. The rows come newest revision first.
+        var listedPhotos: Set<UploadSourceIdentity> = []
+        // Photos that a newer problem row other than a deletion decision stands for.
+        var otherProblemPhotos: Set<UploadSourceIdentity> = []
+        var revisions: [UploadSourceIdentity: Set<UploadBackupRevision>] = [:]
         func collect(_ entry: UploadBackupSyncQueueEntry) {
+            // A photo that is no longer on the device or has a file type that cannot be backed up is no problem row.
+            let record = BackupIssueRecord.decode(entry.lastError)
+            guard
+                BackupPhotoGroup.of(state: entry.state, record: record, sourceKind: entry.source.kind) != .notAvailable
+            else { return }
             let item = BackupFailedItem(entry: entry)
             if item.issue == .deletedElsewhere {
+                // The newest revision decides, as in the photo counts: an older decision of a photo that a newer problem
+                // row already stands for is no second row. It shows once that newer row is settled.
+                guard !otherProblemPhotos.contains(entry.source) else { return }
                 decisions.append(item)
-            } else if other[item.category, default: []].count < 200 {
+                // An older final row of the same photo does not get a second row.
+                listedPhotos.insert(entry.source)
+                return
+            }
+            revisions[entry.source, default: []].insert(entry.revision)
+            guard listedPhotos.insert(entry.source).inserted else { return }
+            otherProblemPhotos.insert(entry.source)
+            if other[item.category, default: []].count < 200 {
                 other[item.category, default: []].append(item)
             }
         }
@@ -99,7 +127,7 @@ public struct BackupProblemSnapshot: Sendable {
             }
             return lhs.id < rhs.id
         }
-        return BackupProblemSnapshot(items: items)
+        return BackupProblemSnapshot(items: items, problemRevisionsBySource: revisions)
     }
 
     public func page(after cursor: Cursor? = nil, size: Int = 200) -> Page? {

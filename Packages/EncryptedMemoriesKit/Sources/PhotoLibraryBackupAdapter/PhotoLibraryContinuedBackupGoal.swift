@@ -105,9 +105,11 @@ public enum PhotoLibraryContinuedBackupEnd: String, Sendable, BackgroundLogName 
     public static func after(
         goal: PhotoLibraryContinuedBackupGoal, settled: BackupStatus, didExpire: Bool, backupRuns: Bool
     ) -> Self {
-        // Every row that is not backed up keeps the system card from reporting success, also a calm one.
+        // A cause that the person can fix, or a failed row that waits for the next launch, keeps the system card from
+        // reporting success. Photos that the backup leaves out calmly (deleted in Proton Drive, hidden, final, no longer
+        // on the device) do not.
         if goal.isReached(by: settled) {
-            return settled.hasPhotosNotBackedUp ? .needsAttention : .completed
+            return settled.needsAttentionCount + settled.relaunchRetries > 0 ? .needsAttention : .completed
         }
         if didExpire { return .stopped }
         return backupRuns ? .waiting : .turnedOff

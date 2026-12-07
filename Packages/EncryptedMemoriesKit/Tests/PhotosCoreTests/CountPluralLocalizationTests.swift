@@ -37,37 +37,11 @@ final class CountPluralLocalizationTests: XCTestCase {
         ]) { String(localized: "backup.detail_attention \($0)", bundle: $1, locale: $2) }
     }
 
-    func testBackupDedupeWarningAgreesWithItsCount() throws {
+    /// The one total of a finished backup (#1706).
+    func testBackupPhotoTotalAgreesWithItsCount() throws {
         try assertRows([
-            (
-                "en", 1,
-                "1 existing photo could not be checked for exact duplicates. Backup continues and may create duplicates."
-            ),
-            (
-                "en", 2,
-                "2 existing photos could not be checked for exact duplicates. Backup continues and may create duplicates."
-            ),
-            (
-                "de", 1,
-                "1 vorhandenes Foto konnte nicht auf exakte Duplikate geprüft werden. Das Backup läuft weiter und kann Duplikate erzeugen."
-            ),
-            (
-                "de", 2,
-                "2 vorhandene Fotos konnten nicht auf exakte Duplikate geprüft werden. Das Backup läuft weiter und kann Duplikate erzeugen."
-            ),
-        ]) { String(localized: "backup.warning_dedupe_degraded \($0)", bundle: $1, locale: $2) }
-    }
-
-    func testBackupRespectedRemoteDeletionsAgreeWithTheirCount() throws {
-        try assertRows([
-            ("en", 1, "1 previously backed-up item was not recreated because it was deleted in Proton Drive"),
-            ("en", 2, "2 previously backed-up items were not recreated because they were deleted in Proton Drive"),
-            ("de", 1, "1 früher gesichertes Objekt wurde nicht erneut angelegt, da es in Proton Drive gelöscht wurde"),
-            (
-                "de", 2,
-                "2 früher gesicherte Objekte wurden nicht erneut angelegt, da sie in Proton Drive gelöscht wurden"
-            ),
-        ]) { String(localized: "backup.detail_respected_remote_deletions \($0)", bundle: $1, locale: $2) }
+            ("en", 1, "1 photo"), ("en", 2, "2 photos"), ("de", 1, "1 Foto"), ("de", 2, "2 Fotos"),
+        ]) { String(localized: "backup.detail_photos \($0)", bundle: $1, locale: $2) }
     }
 
     func testSmartSearchPendingDetailAgreesWithItsCount() throws {
@@ -142,11 +116,6 @@ final class CountPluralLocalizationTests: XCTestCase {
             (
                 "settings.backup_row_blocked %lld", "de", "Wird später erneut geprüft: %lld",
                 "Werden später erneut geprüft: %lld"
-            ),
-            ("settings.backup_row_failed %lld", "en", "Needs attention: %lld", "Need attention: %lld"),
-            (
-                "settings.backup_row_failed %lld", "de", "Benötigt Aufmerksamkeit: %lld",
-                "Benötigen Aufmerksamkeit: %lld"
             ),
         ]
         for row in expected {

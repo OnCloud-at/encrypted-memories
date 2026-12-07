@@ -16,13 +16,11 @@ public struct BackupItemOutcome: Sendable, Equatable {
     /// The list section of the row. A decision asks the person; a final row gets no further attempt; a cause that the
     /// person can fix asks the person; every other row runs again in a later pass or after the next launch.
     public let section: BackupIssueSection
-    /// The row counts toward the orange attention line of the status: a parked row that waits for the person's
-    /// decision or for a cause only the person can fix. Every other row that is not backed up stays calm.
+    /// The row makes the status a warning: a parked row whose cause only the person can fix (`BackupPhotoGroup`).
+    /// Every other row that is not backed up stays calm, a deletion decision too.
     public let raisesAttention: Bool
 
-    /// Causes that only the person can fix: access to the photos and the Proton account storage. A failure of the app's
-    /// own state is not one of them; a restart does not reliably fix it, so its row stays calm.
-    private static let personFixableIssues: Set<BackupIssueKind> = [.permission, .accountStorage]
+    private static var personFixableIssues: Set<BackupIssueKind> { BackupPhotoGroup.personFixableIssues }
 
     /// A reason without a queue row.
     public init(issue: BackupIssueKind) {
@@ -81,7 +79,7 @@ public struct BackupItemOutcome: Sendable, Equatable {
         let isFinal = isPermanentState || category == .permanent
         let section: BackupIssueSection =
             if category == .decision {
-                .actionNeeded
+                issue == .deletedElsewhere ? .deletedInProton : .actionNeeded
             } else if isFinal {
                 .notPossible
             } else if Self.personFixableIssues.contains(issue) {
@@ -146,14 +144,14 @@ public struct BackupItemOutcome: Sendable, Equatable {
         ].contains(detail ?? "")
     }
 
-    /// Whether a stored row raises attention. It builds no localized text, so the queue summary can ask it for every
-    /// parked row. A final or missing row asks the person only for its deletion decision; a failed row for a decision
-    /// or for a cause that only the person can fix; a row that still runs never asks.
+    /// Whether a stored parked row raises attention. It builds no localized text, so the queue summary can ask it for
+    /// every parked row. Only a failed row whose cause the person can fix asks; a final, missing or deleted row is calm,
+    /// and a row that still runs never asks.
     public static func raisesAttention(state: UploadBackupSyncQueueState, record: BackupIssueRecord?) -> Bool {
-        let issue = record?.kind ?? defaultIssue(for: state)
-        return switch state {
-        case .failedPermanent, .sourceMissing: issue == .deletedElsewhere
-        case .failed: category(of: issue) == .decision || personFixableIssues.contains(issue)
+        switch state {
+        case .failed, .failedPermanent, .sourceMissing:
+            // The source kind changes only the group of a failed row whose cause the person cannot fix.
+            BackupPhotoGroup.of(state: state, record: record, sourceKind: .photoLibraryAsset) == .needsPerson
         default: false
         }
     }

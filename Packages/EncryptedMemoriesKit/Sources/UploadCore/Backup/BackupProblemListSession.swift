@@ -123,6 +123,13 @@ public final class BackupProblemListSession {
         requestNextPage()
     }
 
+    /// Every listed revision of the photo that `item` stands for; at least the item's own revision.
+    public func listedRevisions(of item: BackupFailedItem) -> Set<UploadBackupRevision> {
+        let own: Set<UploadBackupRevision> = item.revision.map { [$0] } ?? []
+        guard let source = item.source else { return own }
+        return own.union(snapshot?.problemRevisionsBySource[source] ?? [])
+    }
+
     public func dismissItem(id: String) {
         let before = rows.count
         let removedDecisions = rows.filter { $0.item.id == id && $0.item.issue == snapshot?.decisionIssue }.count

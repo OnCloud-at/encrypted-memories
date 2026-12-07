@@ -36,10 +36,9 @@ final class MobileDeletedBackupUITests: XCTestCase {
         let backup = app.buttons["backup.settings"]
         XCTAssertTrue(backup.waitForExistence(timeout: 10))
         backup.tap()
-        let attention = app.buttons["backup.failedItems"]
-        XCTAssertTrue(attention.waitForExistence(timeout: 10))
-        XCTAssertTrue(attention.label.contains("1"), "One parked photo must need attention")
-        attention.tap()
+        // A deletion decision is calm (#1706): the list opens from the info beside the count.
+        XCTAssertFalse(app.buttons["backup.failedItems"].exists, "a deletion decision is no warning")
+        XCTAssertTrue(app.openBackupProblemList(timeout: 10))
         let row = decisionRow
         let rowAppeared = row.waitForExistence(timeout: 90)
         if !rowAppeared { attachDiagnostics(named: "Backup list without the decision row") }
@@ -54,16 +53,19 @@ final class MobileDeletedBackupUITests: XCTestCase {
         XCTAssertThrowsError(try app.hittableDialogButton("backup.backUpAgain.dialog"))
     }
 
-    func testKeepDeletedRemovesDecisionRowAndAttentionCount() throws {
+    func testKeepDeletedRemovesDecisionRowAndCountsThePhotoAsOther() throws {
         openDecision()
         try app.tapDialogButton("backup.keepDeleted.dialog")
         XCTAssertTrue(app.staticTexts["Nothing needs attention."].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
-        let attention = app.buttons["backup.failedItems"]
-        XCTAssertEqual(attention.waitUntilGone(timeout: 20), .completed)
-        let deletionCount = app.buttons["backup.remoteDeletions"]
-        XCTAssertTrue(deletionCount.waitForExistence(timeout: 5))
-        XCTAssertTrue((deletionCount.value as? String)?.contains("1") == true)
+        // The kept photo is counted once, calmly, in the info's "Other" line; nothing opens the list for it.
+        let info = app.buttons["backup.info"]
+        XCTAssertTrue(info.waitForExistence(timeout: 20))
+        info.tap()
+        let other = app.staticTexts["backup.info.other"]
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        XCTAssertTrue(other.label.contains("1"))
+        XCTAssertFalse(app.buttons["backup.info.deletedInProton"].exists)
     }
 
     func testBackUpAgainRetriesAnUnacknowledgedTap() throws {
@@ -134,6 +136,5 @@ final class MobileDeletedBackupUITests: XCTestCase {
         XCTAssertFalse(app.buttons["backup.keepDeleted.dialog"].firstMatch.exists)
         XCTAssertFalse(app.buttons["backup.backUpAgain.dialog"].firstMatch.exists)
         app.buttons["Done"].tap()
-        XCTAssertFalse(app.buttons["backup.remoteDeletions"].exists)
     }
 }

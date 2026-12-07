@@ -1108,13 +1108,17 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
-    /// Resets every parked `.failed` row back to runnable with a fresh retry budget. Called when
-    /// the user explicitly asks to back up again (or re-enables backup), so a manual "back up now"
-    /// actually retries the items behind a "needs attention" state instead of being a no-op.
+    /// Resets every parked `.failed` row back to runnable with `attempts` already used: 0 gives the whole retry budget
+    /// (turning the backup on), a higher value leaves fewer attempts (the automatic runs of #1715 leave one).
     /// The reason stays, so the photo keeps its place in the problem list until the runner tries it again.
     @discardableResult
-    private func requeueFailedUnobserved(updatedAt: Date) -> Int {
+    private func requeueFailedUnobserved(updatedAt: Date, attempts: Int, skippingEndedRemoteCopyWaits: Bool) -> Int {
         connection.withLock {
+            var exclusion = ""
+            if skippingEndedRemoteCopyWaits {
+                guard let ended = endedRemoteCopyWaitRowIDsLocked() else { return 0 }
+                if !ended.isEmpty { exclusion = "AND rowid NOT IN (\(ended.map(String.init).joined(separator: ",")))" }
+            }
             var stmt: OpaquePointer?
             guard
                 requireOperational(
@@ -1122,21 +1126,75 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                         db,
                         """
                         UPDATE backup_sync_queue
-                        SET state = 'discovered', attempts = 0, updated_at = ?
-                        WHERE state = 'failed';
+                        SET state = 'discovered', attempts = ?, updated_at = ?
+                        WHERE state = 'failed' \(exclusion);
                         """,
                         -1, &stmt, nil
                     ) == SQLITE_OK)
             else { return 0 }
             defer { sqlite3_finalize(stmt) }
-            sqlite3_bind_double(stmt, 1, updatedAt.timeIntervalSince1970)
+            sqlite3_bind_int64(stmt, 1, Int64(max(0, attempts)))
+            sqlite3_bind_double(stmt, 2, updatedAt.timeIntervalSince1970)
             guard requireOperational(sqlite3_step(stmt) == SQLITE_DONE) else { return 0 }
             return Int(sqlite3_changes(db))
         }
     }
 
-    /// Atomic manual retry: failed work receives a fresh retry budget, while draft/network-backed-off
-    /// work keeps its attempt history but becomes due now. Successful and non-retryable rows never move.
+    /// The rowids of runnable rows (discovered or queued) with attempts whose record shows a failure that spent an
+    /// attempt; nil when the read could not run. Call it with the connection lock held.
+    private func runnableRowIDsWithASpentAttemptLocked() -> [Int64]? {
+        var stmt: OpaquePointer?
+        guard
+            requireOperational(
+                sqlite3_prepare_v2(
+                    db,
+                    """
+                    SELECT rowid, last_error FROM backup_sync_queue
+                    WHERE state IN ('discovered', 'queuedForUpload') AND attempts > 0;
+                    """,
+                    -1, &stmt, nil
+                ) == SQLITE_OK)
+        else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        var rowIDs: [Int64] = []
+        var stepResult = sqlite3_step(stmt)
+        while stepResult == SQLITE_ROW {
+            if BackupIssueRecord.decode(columnText(stmt, 1))?.spentAnAttempt == true {
+                rowIDs.append(sqlite3_column_int64(stmt, 0))
+            }
+            stepResult = sqlite3_step(stmt)
+        }
+        guard requireOperational(stepResult == SQLITE_DONE) else { return nil }
+        return rowIDs
+    }
+
+    /// The rowids of failed rows whose wait for a copy at Proton ended after a week (#1712); nil when the read could
+    /// not run. Call it with the connection lock held.
+    private func endedRemoteCopyWaitRowIDsLocked() -> [Int64]? {
+        var stmt: OpaquePointer?
+        guard
+            requireOperational(
+                sqlite3_prepare_v2(
+                    db, "SELECT rowid, last_error FROM backup_sync_queue WHERE state = 'failed';", -1, &stmt, nil
+                ) == SQLITE_OK)
+        else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        var rowIDs: [Int64] = []
+        var stepResult = sqlite3_step(stmt)
+        while stepResult == SQLITE_ROW {
+            if BackupIssueRecord.decode(columnText(stmt, 1))?.remoteCopyUnavailable == true {
+                rowIDs.append(sqlite3_column_int64(stmt, 0))
+            }
+            stepResult = sqlite3_step(stmt)
+        }
+        guard requireOperational(stepResult == SQLITE_DONE) else { return nil }
+        return rowIDs
+    }
+
+    /// Atomic manual retry: failed work receives a fresh retry budget, also a failed row that an automatic run already
+    /// made runnable with one attempt left (#1715): a runnable row whose record shows a failure that spent an attempt.
+    /// Draft and network or Proton waits keep their attempt history but become due now. Successful and non-retryable
+    /// rows never move.
     @discardableResult
     private func makeRetryableWorkEligibleUnobserved(updatedAt: Date) -> Int {
         connection.withLock {
@@ -1144,10 +1202,15 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                 withDurableCommitsRecordingSetup { () -> Int? in
                     var count = 0
                     let committed = connection.immediateTransaction {
-                        guard let markers = dismissedSourceRecheckRowIDsLocked() else { return false }
+                        guard let markers = dismissedSourceRecheckRowIDsLocked(),
+                            let spent = runnableRowIDsWithASpentAttemptLocked()
+                        else { return false }
                         let exclusion =
                             markers.isEmpty
                             ? "" : "AND rowid NOT IN (\(markers.map(String.init).joined(separator: ",")))"
+                        let freshBudget =
+                            spent.isEmpty
+                            ? "" : "WHEN rowid IN (\(spent.map(String.init).joined(separator: ","))) THEN 0"
                         var stmt: OpaquePointer?
                         guard
                             requireOperational(
@@ -1159,7 +1222,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                                         WHEN state IN ('failed', 'blockedByDraft') THEN 'discovered'
                                         ELSE state
                                       END,
-                                      attempts = CASE WHEN state = 'failed' THEN 0 ELSE attempts END,
+                                      attempts = CASE WHEN state = 'failed' THEN 0 \(freshBudget) ELSE attempts END,
                                       updated_at = ?
                                     WHERE state IN (
                                       'failed', 'blockedByDraft', 'discovered', 'queuedForUpload',
@@ -1557,12 +1620,74 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
+    /// Photos per `BackupPhotoGroup`, each photo (source kind and identifier, over all its resources) counted once by
+    /// the rows of its newest revision. Nil when the read could not run completely: a caller never shows a partial
+    /// count. The rows come in primary-key order, so the read needs no sort.
+    public func photoGroupCounts() -> BackupPhotoGroupCounts? {
+        typealias PhotoRow = (
+            kind: UploadSourceIdentity.Kind, id: String, revision: Int64, state: UploadBackupSyncQueueState,
+            error: String?
+        )
+        // The rows are copied under the lock and judged after it: their stored errors are decoded one by one.
+        let rows: [PhotoRow]? = connection.withLock {
+            var stmt: OpaquePointer?
+            guard
+                requireOperational(
+                    sqlite3_prepare_v2(
+                        db,
+                        """
+                        SELECT source_kind, source_id, revision_us, state,
+                               CASE WHEN state IN ('alreadyBackedUp','completed') THEN NULL ELSE last_error END
+                        FROM backup_sync_queue ORDER BY source_kind, source_id, resource, revision_us;
+                        """,
+                        -1, &stmt, nil
+                    ) == SQLITE_OK)
+            else { return nil }
+            defer { sqlite3_finalize(stmt) }
+            var rows: [PhotoRow] = []
+            var stepResult = sqlite3_step(stmt)
+            while stepResult == SQLITE_ROW {
+                guard let kind = columnText(stmt, 0).flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
+                    let id = columnText(stmt, 1),
+                    let state = columnText(stmt, 3).flatMap(UploadBackupSyncQueueState.init(rawValue:))
+                else {
+                    connection.markFailed()
+                    return nil
+                }
+                rows.append((kind, id, sqlite3_column_int64(stmt, 2), state, columnText(stmt, 4)))
+                stepResult = sqlite3_step(stmt)
+            }
+            guard requireOperational(stepResult == SQLITE_DONE) else { return nil }
+            return rows
+        }
+        guard let rows else { return nil }
+        var counts = BackupPhotoGroupCounts()
+        var photo: (kind: UploadSourceIdentity.Kind, id: String, revision: Int64, group: BackupPhotoGroup)?
+        for row in rows {
+            let group = BackupPhotoGroup.of(
+                state: row.state, record: BackupIssueRecord.decode(row.error), sourceKind: row.kind)
+            if let current = photo, current.kind == row.kind, current.id == row.id {
+                if row.revision > current.revision {
+                    photo = (row.kind, row.id, row.revision, group)
+                } else if row.revision == current.revision {
+                    photo = (row.kind, row.id, row.revision, BackupPhotoGroup.merged(current.group, group))
+                }
+            } else {
+                if let current = photo { counts[current.group] += 1 }
+                photo = (row.kind, row.id, row.revision, group)
+            }
+        }
+        if let current = photo { counts[current.group] += 1 }
+        return counts
+    }
+
     /// A group of waiting rows that share one stored error, copied out of the lock to be judged after it.
     private typealias WaitingGroup = (state: UploadBackupSyncQueueState, count: Int, lastError: String)
     /// What `summary(now:)` reads under the lock: the counts, the parked rows and the groups of waiting rows.
-    private typealias SummaryRead = (
-        UploadBackupSyncQueueSummary, [(UploadBackupSyncQueueState, String?)], [WaitingGroup]
+    private typealias ParkedRow = (
+        state: UploadBackupSyncQueueState, lastError: String?, sourceKind: UploadSourceIdentity.Kind
     )
+    private typealias SummaryRead = (UploadBackupSyncQueueSummary, [ParkedRow], [WaitingGroup])
 
     public func summary() -> UploadBackupSyncQueueSummary? { summary(now: Date()) }
 
@@ -1604,37 +1729,61 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             let isLong = BackupItemOutcome.isLongWait(state: group.state, record: record, now: now)
             return isLong ? count + group.count : count
         }
-        summary.attention = parked.reduce(0) { count, row in
-            BackupItemOutcome.raisesAttention(state: row.0, record: BackupIssueRecord.decode(row.1)) ? count + 1 : count
+        var attentionKinds: [BackupIssueKind: Int] = [:]
+        for (state, lastError, sourceKind) in parked {
+            let record = BackupIssueRecord.decode(lastError)
+            switch BackupPhotoGroup.of(state: state, record: record, sourceKind: sourceKind) {
+            case .needsPerson:
+                summary.attention += 1
+                if let kind = record?.kind { attentionKinds[kind, default: 0] += 1 }
+            case .waiting:
+                summary.relaunchRetries += 1
+            case .notAvailable, .backedUp:
+                break
+            case .deletedInProton:
+                summary.listedParked += 1
+            case .other:
+                summary.listedParked += 1
+                summary.finalParked += 1
+            }
         }
+        summary.attentionIssue = UploadBackupSyncQueueSummary.attentionIssue(of: attentionKinds)
         return summary
     }
 
-    /// The state and stored error of every parked row (failed, final, missing); nil when the read could not run. The
-    /// errors are free text, so they are read row by row: grouping the whole-queue count by that text costs more than
-    /// the count itself. Call it with the connection lock held.
-    private func parkedRowsLocked() -> [(UploadBackupSyncQueueState, String?)]? {
+    /// The state, stored error and source kind of every parked row (failed, final, missing) that is the newest
+    /// revision of its photo; nil when the read could not run. A newer revision decides for the photo, as in
+    /// `photoGroupCounts()`: an older failed row of a photo whose edit is backed up keeps nothing waiting. The errors are
+    /// free text, so they are read row by row: grouping the whole-queue count by that text costs more than the count
+    /// itself. Call it with the connection lock held.
+    private func parkedRowsLocked() -> [ParkedRow]? {
         var stmt: OpaquePointer?
         guard
             requireOperational(
                 sqlite3_prepare_v2(
                     db,
                     """
-                    SELECT state, last_error FROM backup_sync_queue
-                    WHERE state IN ('failed','failedPermanent','sourceMissing');
+                    SELECT parked.state, parked.last_error, parked.source_kind FROM backup_sync_queue AS parked
+                    WHERE parked.state IN ('failed','failedPermanent','sourceMissing')
+                      AND NOT EXISTS (
+                        SELECT 1 FROM backup_sync_queue AS newer
+                        WHERE newer.source_kind = parked.source_kind AND newer.source_id = parked.source_id
+                          AND newer.revision_us > parked.revision_us);
                     """,
                     -1, &stmt, nil
                 ) == SQLITE_OK)
         else { return nil }
         defer { sqlite3_finalize(stmt) }
-        var rows: [(UploadBackupSyncQueueState, String?)] = []
+        var rows: [ParkedRow] = []
         var stepResult = sqlite3_step(stmt)
         while stepResult == SQLITE_ROW {
-            guard let state = columnText(stmt, 0).flatMap(UploadBackupSyncQueueState.init(rawValue:)) else {
+            guard let state = columnText(stmt, 0).flatMap(UploadBackupSyncQueueState.init(rawValue:)),
+                let sourceKind = columnText(stmt, 2).flatMap(UploadSourceIdentity.Kind.init(rawValue:))
+            else {
                 connection.markFailed()
                 return nil
             }
-            rows.append((state, columnText(stmt, 1)))
+            rows.append((state, columnText(stmt, 1), sourceKind))
             stepResult = sqlite3_step(stmt)
         }
         guard requireOperational(stepResult == SQLITE_DONE) else { return nil }
@@ -2258,8 +2407,11 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     }
 
     @discardableResult
-    public func requeueFailed(updatedAt: Date) -> Int {
-        let changed = requeueFailedUnobserved(updatedAt: updatedAt)
+    public func requeueFailed(
+        updatedAt: Date, attempts: Int = 0, skippingEndedRemoteCopyWaits: Bool = false
+    ) -> Int {
+        let changed = requeueFailedUnobserved(
+            updatedAt: updatedAt, attempts: attempts, skippingEndedRemoteCopyWaits: skippingEndedRemoteCopyWaits)
         if changed > 0 { notify(.all) }
         return changed
     }

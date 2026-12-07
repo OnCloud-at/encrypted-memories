@@ -190,11 +190,27 @@ public struct UploadBackupSyncQueueSummary: Sendable, Equatable {
     /// Parked rows (failed, final or missing) that wait for the person's decision or for a cause only the person can
     /// fix. A subset of `failed + sourceMissing`; the rest is not backed up without anything the person can do.
     public var attention = 0
+    /// The cause of the attention rows that the status names: the one the person most likely fixes first.
+    public var attentionIssue: BackupIssueKind?
+    /// Failed rows that the app runs again at its next launch: still waiting work, never a finished backup.
+    public var relaunchRetries = 0
+    /// Parked rows that the problem list shows without asking the person: deletion choices and final rows. Rows that
+    /// are no longer on the device or cannot be backed up are not listed and not counted here.
+    public var listedParked = 0
+    /// The part of `listedParked` that ended without a deletion choice: after several tries, a refusal or a stale
+    /// upload. The list shows them with their reason.
+    public var finalParked = 0
     /// `discovered` rows that wait for their next retry and waited at least a week in one wait that does not end by
     /// itself. A subset of `waiting`, so a row counts once; the retries continue.
     public var longWaiting = 0
 
     public init() {}
+
+    /// The cause that the status names when several kinds ask the person: a full Proton storage first, then a full
+    /// device, then Photos access.
+    static func attentionIssue(of kinds: [BackupIssueKind: Int]) -> BackupIssueKind? {
+        [BackupIssueKind.accountStorage, .deviceStorage, .permission].first { kinds[$0, default: 0] > 0 }
+    }
 
     /// Items that are proven backed up (uploaded by us or confirmed active remotely). This is the
     /// only number UI may present as "gesichert".
@@ -415,6 +431,8 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     func dismissPermanentFailure(source: UploadSourceIdentity, revision: UploadBackupRevision, updatedAt: Date) -> Bool
     /// Nil means the durable queue could not be read, not that it is empty (#1004).
     func summary() -> UploadBackupSyncQueueSummary?
+    /// Photos per group, each counted once by its newest revision. Nil means the queue could not be read.
+    func photoGroupCounts() -> BackupPhotoGroupCounts?
     /// Changes whenever any connection may have changed the queue file. Equal tokens mean an equal `summary()`.
     /// Nil means unknown; a caller then reads the queue again.
     func changeToken() -> UploadBackupSyncQueueChangeToken?

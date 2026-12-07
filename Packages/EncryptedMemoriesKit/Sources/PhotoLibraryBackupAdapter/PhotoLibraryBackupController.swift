@@ -316,6 +316,9 @@ public final class PhotoLibraryBackupController {
     /// Previously failed items receive one fresh attempt on the first pass of each app launch.
     /// Permanently invalid items are not retried on every pass.
     private var didAutoRetryFailedThisLaunch = false
+    /// When a pass start last ran the failed rows again by itself (#1715). Any later pass start runs them again once
+    /// `BackupAutomaticRetryPlanner.failedRowRetryInterval` has passed, so a busy app does not postpone them.
+    private var lastAutomaticFailedRequeueAt: Date?
     private var lastProjectedProgress = BackupSyncProgress()
     private var executionOpportunityIssue: BackupExecutionOpportunityIssue?
     private let identityResolver: (any UploadIdentityResolving)?
@@ -693,8 +696,9 @@ public final class PhotoLibraryBackupController {
         isEnabled = true
         defaults.set(true, forKey: Self.enabledDefaultsKey)
         startObservingChanges()
-        // Re-enabling is an explicit user action. Give failed items a fresh start.
-        queueStore?.requeueFailed(updatedAt: Date())
+        // Re-enabling is an explicit user action. Give failed items a fresh start, also the ones that an automatic run
+        // already moved with one attempt left (#1715).
+        queueStore?.makeRetryableWorkEligible(updatedAt: Date())
         refreshFromQueue()
         if isSyncing {
             pendingSyncAfterStop = true
@@ -933,15 +937,23 @@ public final class PhotoLibraryBackupController {
         }
     }
 
-    /// Hides a permanent item warning without ever changing the backup-success count. True when the row was dismissed.
-    /// A row that cannot be read is not dismissed: the person sees the local-state message that the deletion choice
-    /// shows. A row that is gone needs no dismissal and stays silent.
+    /// Hides a permanent problem of one photo without ever changing the backup-success count: the row and the other
+    /// listed `revisions` of the same photo, newest first, so no older revision takes the photo's place in the list.
+    /// True when the row of `item` was dismissed. A row that cannot be read is not dismissed: the person sees the
+    /// local-state message that the deletion choice shows. A row that is gone needs no dismissal and stays silent.
     @discardableResult
-    public func dismissFailedItem(_ item: BackupFailedItem) -> Bool {
-        guard item.isDismissable,
-            let source = item.source,
-            let revision = item.revision, let queueStore
-        else { return false }
+    public func dismissFailedItem(_ item: BackupFailedItem, revisions: Set<UploadBackupRevision> = []) -> Bool {
+        guard let revision = item.revision else { return false }
+        guard dismissFailedRevision(item, revision: revision) else { return false }
+        for older in revisions.subtracting([revision]).sorted(by: >) {
+            // Each revision passes the same checks: an older row that changed or is no longer final stays as it is.
+            _ = dismissFailedRevision(item, revision: older)
+        }
+        return true
+    }
+
+    private func dismissFailedRevision(_ item: BackupFailedItem, revision: UploadBackupRevision) -> Bool {
+        guard item.isDismissable, let source = item.source, let queueStore else { return false }
         let lookup: StoreLookup<UploadBackupSyncQueueEntry>
         do { lookup = try queueStore.decisionEntry(for: source, revision: revision) } catch { lookup = .unknown }
         switch lookup {
@@ -1410,10 +1422,19 @@ public final class PhotoLibraryBackupController {
         }
         onAdmitted?(runID)
 
-        // Retry previously failed items once per launch.
+        // Retry previously failed items at the first pass of a launch and then at the first pass after each retry
+        // interval, with one attempt each (#1715).
+        let requeueTime = Date()
+        if BackupAutomaticRetryPlanner.runsFailedRowsAgain(lastRun: lastAutomaticFailedRequeueAt, now: requeueTime) {
+            let skipsEndedRemoteCopyWaits = BackupAutomaticRetryPlanner.skipsEndedRemoteCopyWaits(
+                lastRun: lastAutomaticFailedRequeueAt)
+            lastAutomaticFailedRequeueAt = requeueTime
+            queueStore.requeueFailed(
+                updatedAt: requeueTime, attempts: BackupAutomaticRetryPlanner.automaticRequeueAttempts(retryPolicy),
+                skippingEndedRemoteCopyWaits: skipsEndedRemoteCopyWaits)
+        }
         if !didAutoRetryFailedThisLaunch {
             didAutoRetryFailedThisLaunch = true
-            queueStore.requeueFailed(updatedAt: Date())
             reopenStoppedRefusals(in: queueStore, at: Date())
         }
         logPassStart(owner: owner, scanOnly: scanOnly)
@@ -1960,7 +1981,7 @@ public final class PhotoLibraryBackupController {
         /// Seeds the three native sections without PhotoKit or a network connection.
         /// `failedKinds` adds one parked row per kind, after its attempts, named "<kind> failed fixture.heic".
         public func installFailedItemsFixtureForTesting(
-            kinds: [BackupIssueKind] = [.network, .accountStorage, .deletedElsewhere, .unsupported],
+            kinds: [BackupIssueKind] = [.network, .accountStorage, .deletedElsewhere, .remoteService],
             failedKinds: [BackupIssueKind] = []
         ) -> Bool {
             guard let queueStore, pendingReplacementJournal != nil else { return false }
@@ -2591,6 +2612,10 @@ public final class PhotoLibraryBackupController {
             (.init("waitedForWiFi"), .flag(ended.waitedForWiFi)),
             (.init("pausedByPolicy"), .flag(ended.pausedByPolicy)),
         ]
+        // The status shows no line for photos that the duplicate check could not read; support reads their count here.
+        if progress.remoteContentIndexHealth.shouldWarn {
+            fields.append((.init("dedupeUnresolved"), .count(progress.remoteContentIndexHealth.unresolvedCount)))
+        }
         // Before the first status projection the pass has no counts to compare with.
         guard let start = ended.progressAtStart else {
             fields.append((.init("baseline"), .word("none")))
@@ -2831,6 +2856,8 @@ public final class PhotoLibraryBackupController {
             for: snapshot, fraction: status.photoDisplayProgress?.fraction)
         // Only the projector moves the large first backup guide on; a direct status keeps its stored step (#275).
         snapshot.firstBackupGuide = firstBackupGuide.state
+        // Only the projector reads the photo counts, off the main actor; a resting direct status keeps the last ones.
+        snapshot.photoGroups = projectionContext.isRunning ? nil : status.photoGroups
         status = snapshot
     }
 
@@ -3053,8 +3080,14 @@ public final class PhotoLibraryBackupController {
             catalogStore?.isOperational() == true
         else { return }
         let p = progress ?? lastProjectedProgress
-        guard p.hasOutstandingWork else { return }  // No work remains.
         let currentTime = Date()
+        let failedRowsWake = BackupAutomaticRetryPlanner.nextFailedRowRetry(
+            relaunchRetries: p.relaunchRetries, lastRun: lastAutomaticFailedRequeueAt ?? currentTime,
+            jitter: .random(in: 0...1))
+        guard p.hasOutstandingWork else {
+            scheduleFailedRowRetry(at: failedRowsWake)
+            return
+        }
         if p.isPausedByPolicy, p.isWaitingForWiFi, runtimeSignals.current().waitsForWiFi {
             // Wi-Fi returning or the mobile-data setting ends this wait and starts the next pass; a timer would only
             // repeat the whole pass while every upload still waits for Wi-Fi. A wait that already ended keeps the
@@ -3064,7 +3097,7 @@ public final class PhotoLibraryBackupController {
             return
         }
         guard
-            let wakeAt = BackupAutomaticRetryPlanner.nextAttempt(
+            let dueWorkWake = BackupAutomaticRetryPlanner.nextAttempt(
                 outstandingCount: p.outstanding.count,
                 queueDate: p.outstanding.nextAttemptAt,
                 consecutiveNoProgressRuns: consecutiveNoProgressRuns,
@@ -3072,6 +3105,8 @@ public final class PhotoLibraryBackupController {
                 retryPolicy: retryPolicy
             )
         else { return }
+        // Work that waits for hours never postpones the failed rows; the earlier date is never later than before.
+        let wakeAt = BackupAutomaticRetryPlanner.earliestWake(dueWork: dueWorkWake, failedRows: failedRowsWake)
         nextAutomaticAttemptAt = wakeAt
         var scheduledProgress = p
         scheduledProgress.outstanding.nextAttemptAt = wakeAt
@@ -3081,6 +3116,20 @@ public final class PhotoLibraryBackupController {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard let self, !Task.isCancelled, self.isEnabled, !self.isUserPaused, !self.isSyncing else { return }
             self.nextAutomaticAttemptAt = nil
+            self.syncNow()
+        }
+    }
+
+    /// Failed rows run again by themselves while the app runs (#1715): when no other work is due, a pass starts once
+    /// the retry interval has passed, and its start runs them again with one attempt each. Without such a row nothing
+    /// is scheduled. The wake is not `nextAutomaticAttemptAt`: on iOS that date would hold back the background request
+    /// for new photos by hours.
+    private func scheduleFailedRowRetry(at wakeAt: Date?) {
+        guard let wakeAt else { return }
+        autoResumeTask = Task { @MainActor [weak self] in
+            let delay = max(0, wakeAt.timeIntervalSinceNow)
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.isEnabled, !self.isUserPaused, !self.isSyncing else { return }
             self.syncNow()
         }
     }

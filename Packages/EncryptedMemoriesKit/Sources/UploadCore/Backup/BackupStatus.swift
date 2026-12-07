@@ -134,14 +134,25 @@ public struct BackupStatus: Sendable, Equatable {
     public var backupTargetCount: Int? {
         totalConsidered.map { max(0, $0 - skippedRemoteDeletions) }
     }
-    /// Rows that are not backed up and need the person: a decision, or a cause that only the person can fix. Only
-    /// these raise the orange attention line.
+    /// Rows that are not backed up because of a cause that only the person can fix. Only these make the status a
+    /// warning.
     public var needsAttentionCount = 0
-    /// Rows that are not backed up although nothing the person can fix is known. They show in a calm line.
-    public var notBackedUpCount: Int { max(0, failed + sourceMissing - needsAttentionCount) + longWaitingCount }
-    /// Rows the backup still runs after a week in one wait that does not end by itself. They count in the calm
-    /// line; their retries continue.
+    /// The cause of `needsAttentionCount` that the headline names; nil when no row names one (a folder that could not
+    /// be read).
+    public var attentionIssue: BackupIssueKind?
+    /// Failed rows that the app runs again at its next launch. They keep the status waiting, never finished.
+    public var relaunchRetries = 0
+    /// Parked rows that the problem list shows without asking the person: deletion choices and final rows.
+    public var listedParked = 0
+    /// The part of `listedParked` without a deletion choice: final rows that the list shows with their reason.
+    public var finalParked = 0
+    /// Rows the backup still runs after a week in one wait that does not end by itself. The problem list shows them;
+    /// their retries continue.
     public var longWaitingCount = 0
+    /// Photos per group, each counted once, read by the projector while no pass runs. Nil while a pass runs, for the
+    /// manual upload check, and when the read failed: the status then keeps its queue counts and shows no info. The
+    /// macOS folder row does not show it.
+    public var photoGroups: BackupPhotoGroupCounts?
     /// Files that the last folder scan skipped because the app does not back up their file type. Only a folder backup
     /// sets it; they never enter the queue.
     public var skippedUnsupportedFiles = 0
@@ -151,17 +162,14 @@ public struct BackupStatus: Sendable, Equatable {
         guard skippedUnsupportedFiles > 0 else { return nil }
         return L10n.string("backup.folder_skipped_unsupported \(skippedUnsupportedFiles)")
     }
-    /// Whether the summary counts any photo that is not backed up, orange or calm: the problem list must show one.
-    public var hasPhotosNotBackedUp: Bool { needsAttentionCount + notBackedUpCount > 0 }
-    /// `waiting` without the long waits: a wait of a week counts in the calm line only, never also as waiting.
-    public func withoutLongWaits(_ waiting: Int) -> Int { max(0, waiting - longWaitingCount) }
-    /// The files that wait for the next pass: the one count for the folder row and the shared status. A paused row is
-    /// held by the person, a pending Photos re-check has its own wording, and a wait of a week counts in the calm line.
-    public var waitingCount: Int {
-        withoutLongWaits(max(0, outstandingCount - pendingSourceRechecks))
+    /// Whether the summary counts a row that the problem list must show.
+    public var hasPhotosNotBackedUp: Bool {
+        needsAttentionCount + relaunchRetries + listedParked + longWaitingCount > 0
     }
-    /// The calm count without the missing photos, for a host that lists those in their own line.
-    public var notBackedUpFailedCount: Int { max(0, notBackedUpCount - sourceMissing) }
+    /// The files that wait for the next pass: the one count for the folder row and the shared status. A paused row is
+    /// held by the person and a pending Photos re-check has its own wording. A wait of a week still counts: its retries
+    /// continue, so it stays visible as waiting.
+    public var waitingCount: Int { max(0, outstandingCount - pendingSourceRechecks) }
     /// Changes when a photo can enter or leave the problem list, never on transfer progress alone, so an open
     /// list reloads only when its content can differ.
     public var problemListKey: ProblemListKey {
@@ -169,7 +177,7 @@ public struct BackupStatus: Sendable, Equatable {
             phase: phase,
             counts: [
                 failed, sourceMissing, needsAttentionCount, waitingRetry, dismissedFailures, skippedRemoteDeletions,
-                outstandingCount, longWaitingCount,
+                outstandingCount, longWaitingCount, relaunchRetries, listedParked, finalParked,
             ],
             issue: outstandingIssue, nextAttemptAt: nextAttemptAt)
     }
@@ -200,9 +208,14 @@ public struct BackupStatus: Sendable, Equatable {
         return status
     }
 
-    /// A finished backup that left rows out: dismissed ones, or rows that are not backed up without anything the
-    /// person can fix. It never says that all files are backed up.
-    public var hasOmissions: Bool { dismissedFailures > 0 || notBackedUpCount > 0 }
+    /// A finished backup that left rows out: hidden, missing, deleted in Proton Drive or final rows.
+    /// Files that the backup left out and that are still there: hidden by the person, or ended without anything the
+    /// person can fix. The folder row counts them in its calm line.
+    var leftFilesOut: Bool { dismissedFailures > 0 || listedParked > 0 }
+
+    public var hasOmissions: Bool {
+        dismissedFailures > 0 || sourceMissing > 0 || listedParked > 0 || (photoGroups?.excluded ?? 0) > 0
+    }
 
     public var isActive: Bool {
         phase == .scanning || phase == .checking || phase == .uploading
@@ -231,6 +244,10 @@ public struct BackupStatus: Sendable, Equatable {
         skippedRemoteDeletions = progress.skippedRemoteDeletions
         sourceMissing = progress.sourceMissing
         needsAttentionCount = min(max(0, progress.attention), progress.needsAttention)
+        attentionIssue = needsAttentionCount > 0 ? progress.attentionIssue : nil
+        relaunchRetries = max(0, progress.relaunchRetries)
+        listedParked = max(0, progress.listedParked)
+        finalParked = max(0, progress.finalParked)
         longWaitingCount = min(max(0, progress.longWaiting), progress.waiting)
         waitingRetry = progress.blocked
         remainingCount = progress.waiting + progress.checking + progress.uploading
@@ -300,7 +317,8 @@ public struct BackupStatus: Sendable, Equatable {
             }
         } else if needsAttentionCount > 0 {
             phase = .needsAttention
-        } else if progress.hasOutstandingWork {
+        } else if progress.hasOutstandingWork || relaunchRetries > 0 {
+            // A failed row runs again at the next launch: the backup is not finished while it waits.
             phase = .waiting
         } else if progress.total > 0 {
             phase = .completed
@@ -353,8 +371,9 @@ public struct BackupStatus: Sendable, Equatable {
         case .waitingForWiFi: "backup.phase_waiting_wifi"
         case .waiting:
             hasOnlyDismissedSourceRechecks ? "backup.phase_waiting_photos" : "backup.phase_waiting"
-        case .completed:
-            hasOmissions ? "backup.phase_completed_with_omissions" : "backup.phase_completed"
+        // The macOS folder row and the manual check have no info: a finished backup that left a file out says so. A
+        // file that is gone from its folder needs nothing and stays silent.
+        case .completed: leftFilesOut ? "backup.phase_completed_with_omissions" : "backup.phase_completed"
         case .needsAttention: "backup.phase_attention"
         }
     }
@@ -373,9 +392,8 @@ public struct BackupStatus: Sendable, Equatable {
             hasOnlyDismissedSourceRechecks
                 ? L10n.string("backup.phase_waiting_photos") : L10n.string("backup.phase_waiting")
         case .completed:
-            hasOmissions
-                ? L10n.string("backup.phase_completed_with_omissions")
-                : L10n.string("backup.phase_completed")
+            leftFilesOut
+                ? L10n.string("backup.phase_completed_with_omissions") : L10n.string("backup.phase_completed")
         case .needsAttention: L10n.string("backup.phase_attention")
         }
     }
@@ -409,7 +427,8 @@ public struct BackupStatus: Sendable, Equatable {
             guard alreadyBackedUp > 0 else { return nil }
             return L10n.string("backup.detail_already_backed_up \(alreadyBackedUp)")
         case .needsAttention:
-            return L10n.string("backup.detail_attention \(needsAttentionCount)")
+            // One count for every file that is not backed up: the one that asks the person and the final ones.
+            return L10n.string("backup.detail_attention \(needsAttentionCount + listedParked)")
         }
     }
 }

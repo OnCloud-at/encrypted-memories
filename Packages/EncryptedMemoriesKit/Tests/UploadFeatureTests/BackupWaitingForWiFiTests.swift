@@ -107,7 +107,7 @@ final class BackupWaitingForWiFiTests: XCTestCase {
         let display = BackupStatusPresentation(status)
         XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_waiting_wifi"))
         XCTAssertEqual(display.localizedWaitingForWiFiDetail, L10n.string("backup.detail_waiting_wifi"))
-        XCTAssertNil(display.localizedRetryDetail)
+        XCTAssertNil(display.nextAttemptAt)
 
         let wifi = inputs(expensive: false, usesMobileData: BackupMobileDataPolicy.isEnabled(defaults: defaults))
         XCTAssertTrue(wifi.canEndWiFiWait)
@@ -153,7 +153,7 @@ final class BackupWaitingForWiFiTests: XCTestCase {
         let status = BackupStatus(progress: progress, isScanning: false)
         XCTAssertEqual(status.phase, .waitingForWiFi)
         XCTAssertEqual(BackupStatusPresentation(status).attentionCount, 1, "the photo for the person stays reachable")
-        XCTAssertEqual(BackupStatusPresentation(status).notBackedUpCount, 1, "the calm photo stays reachable")
+        XCTAssertNotNil(BackupStatusPresentation(status).localizedReviewAction, "the list stays reachable")
     }
 
     func testWiFiWaitEndsOnWiFiOrWhenTheSettingIsTurnedOn() {
@@ -188,7 +188,7 @@ final class BackupWaitingForWiFiTests: XCTestCase {
         XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_waiting_wifi"))
         XCTAssertNotEqual(display.localizedHeadline, L10n.string("backup.phase_paused"))
         XCTAssertEqual(display.localizedWaitingForWiFiDetail, L10n.string("backup.detail_waiting_wifi"))
-        XCTAssertNil(display.localizedRetryDetail, "the backup resumes on Wi-Fi, not at a time")
+        XCTAssertNil(display.nextAttemptAt, "the backup resumes on Wi-Fi, not at a time")
         XCTAssertEqual(display.localizedSubtitle, L10n.string("counts.backed_up \(L10n.ofTotal(4, of: 10))"))
 
         let paused = BackupStatusPresentation(
