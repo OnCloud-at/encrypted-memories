@@ -341,7 +341,7 @@ private struct MobileMainTabView: View {
     @State private var collectionsPath: [PhotoTag] = []
     @Environment(\.scenePhase) private var scenePhase
     @State private var searchText = ""
-    @State private var searchActivity: LibraryRuntimeActivityRegistration?
+    @State private var searchHold = LibraryRuntimeActivityHold(.search)
     @State private var networkMonitor = NetworkMonitor.shared
     @Namespace private var libraryActivityTransition
     /// Viewer presentation lives above the adaptive shell so a live iPad resize cannot dismiss open media.
@@ -364,14 +364,7 @@ private struct MobileMainTabView: View {
     }
 
     private func updateSearchActivity() {
-        if selection == .search, scenePhase == .active,
-            !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        {
-            if searchActivity?.isActive != true { searchActivity = LibraryRuntimeState.shared.beginActivity(.search) }
-        } else {
-            searchActivity?.end()
-            searchActivity = nil
-        }
+        searchHold.updateSearch(text: searchText, isShown: selection == .search, sceneIsActive: scenePhase == .active)
     }
 
     /// Opens a pending link or Shortcuts route in this window once the shared gate allows it. Sheets, alerts and
@@ -469,10 +462,7 @@ private struct MobileMainTabView: View {
             }
             .onChange(of: scenePhase) { _, _ in updateSearchActivity() }
             .onChange(of: searchText) { _, _ in updateSearchActivity() }
-            .onDisappear {
-                searchActivity?.end()
-                searchActivity = nil
-            }
+            .onDisappear { searchHold.end() }
             .overlay {
                 MobileLibraryLoadingView(
                     isPresented: showsLibraryLoadingCover,

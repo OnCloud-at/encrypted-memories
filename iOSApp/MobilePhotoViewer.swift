@@ -2061,7 +2061,12 @@ private struct MobileVideoPage: View {
     @State private var playbackAttachment: VideoPlaybackAttachmentIdentity?
     @State private var playbackSourceIdentity: ObjectIdentifier?
     @State private var playbackSourceRevision: UInt64?
-    @State private var playbackActivity: LibraryRuntimeActivityRegistration?
+    /// Video playback counts while the person plays the video in the active scene. Pause, the end of the video and
+    /// the move to the background end it.
+    @State private var playbackHold = LibraryRuntimeActivityHold(.videoPlayback)
+    @Environment(\.scenePhase) private var scenePhase
+    /// The scene state as state, so the preparation task reads the current value after its stream setup returns.
+    @State private var sceneIsActive = true
     @State private var holdsVideoAudio = false
 
     private var sourceIdentity: ObjectIdentifier? {
@@ -2179,9 +2184,18 @@ private struct MobileVideoPage: View {
             [playbackGeneration] note in
             handleEndNotification(note, generation: playbackGeneration)
         }
+        .onChange(of: playbackIntendsToPlay) { _, _ in updatePlaybackHold() }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            sceneIsActive = phase == .active
+            updatePlaybackHold()
+        }
         .onDisappear {
             teardown()
         }
+    }
+
+    private func updatePlaybackHold() {
+        playbackHold.update(isInUse: player != nil && playbackIntendsToPlay, sceneIsActive: sceneIsActive)
     }
 
     private struct LoadToken: Equatable {
@@ -2379,10 +2393,8 @@ private struct MobileVideoPage: View {
         playbackGeneration &+= 1
         let generation = playbackGeneration
         failure = nil
-        let activity = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
-        defer {
-            if playbackActivity !== activity { activity.end() }
-        }
+        let preparation = LibraryRuntimeState.shared.beginActivity(.videoPlayback)
+        defer { preparation.end() }
         do {
             let streaming = try await VideoPreparationRetry.run {
                 item.uid.isLocalPending
@@ -2406,7 +2418,6 @@ private struct MobileVideoPage: View {
                 item: playerItem
             )
             streamingAsset = streaming  // retain the resource loader for the player's lifetime
-            playbackActivity = activity
             if !holdsVideoAudio {
                 VideoAudioSession.begin()
                 holdsVideoAudio = true
@@ -2419,6 +2430,8 @@ private struct MobileVideoPage: View {
                 playbackIntendsToPlay = true
                 newPlayer.play()
             }
+            // Before the preparation ends, so automatic work cannot start in between.
+            updatePlaybackHold()
             attachTransport()
         } catch is CancellationError {
             return
@@ -2443,8 +2456,7 @@ private struct MobileVideoPage: View {
         player = nil
         streamingAsset?.close()
         streamingAsset = nil
-        playbackActivity?.end()
-        playbackActivity = nil
+        playbackHold.end()
         if holdsVideoAudio {
             VideoAudioSession.end()
             holdsVideoAudio = false

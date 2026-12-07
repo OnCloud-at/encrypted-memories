@@ -107,7 +107,7 @@ struct MainView: View {
     @State private var searchDebounceTask: Task<Void, Never>?
     @State private var searchHistory = TimelineSearchHistory()
     private var searchDiscovery: SmartSearchDiscoveryModel { model.searchSuggestions.discovery }
-    @State private var searchActivity: LibraryRuntimeActivityRegistration?
+    @State private var searchHold = LibraryRuntimeActivityHold(.search)
     /// The structured suggestion that owned `committedSearchText` when it was committed.
     @State private var committedSuggestion: TimelineSearchSuggestion?
     /// A search text that may be a suggestion title, held until a current refresh decides how to run it.
@@ -2253,10 +2253,9 @@ struct MainView: View {
                 resolvePendingSuggestionText()
             }
             .onChange(of: searchText) { _, _ in updateSearchActivity() }
-            .onDisappear {
-                searchActivity?.end()
-                searchActivity = nil
-            }
+            .onChange(of: scenePhase) { _, _ in updateSearchActivity() }
+            .onChange(of: windowAppearsActive) { _, _ in updateSearchActivity() }
+            .onDisappear { searchHold.end() }
             .task(id: searchDiscoveryTaskKey) {
                 updateSearchActivity()
                 model.searchSuggestions.update(
@@ -2316,13 +2315,11 @@ struct MainView: View {
         }
     }
 
+    /// The search field of the Mac sits in the toolbar of the library window. A photo opened from its results stays
+    /// part of the search, as on iOS. The search counts while the window appears active and is visible.
     private func updateSearchActivity() {
-        if !isSearchTextEmpty {
-            if searchActivity?.isActive != true { searchActivity = LibraryRuntimeState.shared.beginActivity(.search) }
-        } else {
-            searchActivity?.end()
-            searchActivity = nil
-        }
+        searchHold.updateSearch(
+            text: searchText, isShown: true, sceneIsActive: windowAppearsActive && scenePhase == .active)
     }
 
     private var searchDiscoveryTaskKey: String {
@@ -2338,10 +2335,6 @@ struct MainView: View {
 
     private var suggestionCacheContentReady: Bool {
         favoritesLoaded && timelineModel.initialLibraryLoadState.knownCount != nil
-    }
-
-    private var isSearchTextEmpty: Bool {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var searchDiscoveryContent: SmartSearchContentIdentity {
