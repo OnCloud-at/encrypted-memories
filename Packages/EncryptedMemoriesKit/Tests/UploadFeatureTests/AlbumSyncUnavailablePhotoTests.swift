@@ -32,8 +32,10 @@ final class AlbumSyncUnavailablePhotoTests: XCTestCase {
             .appendingPathComponent("album-sync-unavailable-\(UUID().uuidString)", isDirectory: true)
         accountDir = tempDir.appendingPathComponent("account", isDirectory: true)
         try FileManager.default.createDirectory(at: accountDir, withIntermediateDirectories: true)
-        // The scan dates its rows with the wall clock, so the runner's clock starts there to find them due.
-        clock = BackupTestClock(start: Date())
+        // The scan dates its rows with the wall clock, so the runner's clock starts after it to find them due. A whole
+        // second keeps the clock's sums free of the rounding of an arbitrary start.
+        let wallClock = Date.timeIntervalSinceReferenceDate
+        clock = BackupTestClock(start: Date(timeIntervalSinceReferenceDate: (wallClock + 60).rounded(.up)))
         manifestURL = tempDir.appendingPathComponent("upload-manifest.sqlite")
         manifest = try XCTUnwrap(UploadIdentityManifestStore(url: manifestURL))
         mappingStore = try XCTUnwrap(AlbumSyncMappingStore(url: tempDir.appendingPathComponent("mapping.sqlite")))
@@ -65,7 +67,8 @@ final class AlbumSyncUnavailablePhotoTests: XCTestCase {
     ) throws -> (AlbumSyncRunner, UploadManifestRemoteLinkLookup) {
         let executor = PhotoAlbumBackupExecutor(
             accountDataDirectory: accountDir, databasePolicy: .conservative, identityResolver: pipeline(),
-            uploader: uploader, resourceResolver: resolver,
+            uploader: uploader,
+            resourceResolver: PhotosRequestTime(resolver: resolver, clock: clock),
             proofCatalog: FixedAlbumCandidates(items: photos.map(candidate)),
             runtimeSignals: .wiFiWithMobileDataOff, clock: clock, now: { [clock] in clock!.now })
         let lookup = try XCTUnwrap(UploadManifestRemoteLinkLookup(manifestURL: manifestURL, policy: .conservative))
@@ -118,8 +121,12 @@ final class AlbumSyncUnavailablePhotoTests: XCTestCase {
 
     /// An album of only the unavailable photo: nothing else runs, so the test clock measures the sync's own waits. The
     /// sync asks Photos again with the regular retries until the next retry would end past the longest regular wait
-    /// after the first one, then ends; the photo waits past that bound.
-    private func assertAlbumSyncWaitsAtMostTheBound(stalledRequest: Bool, requests: Int) async throws {
+    /// after the start of the wait (the first failure), then ends; the photo waits past that bound. Returns how long
+    /// the sync ran after the start of the wait.
+    @discardableResult
+    private func assertAlbumSyncWaitsAtMostTheBound(
+        stalledRequest: Bool, requests: Int
+    ) async throws -> TimeInterval {
         makeUnavailable("cloud", stalledRequest: stalledRequest)
         let (runner, lookup) = try makeAlbumRunner(photos: ["cloud"], remote: AlbumSyncRecordingRemote())
 
@@ -135,16 +142,22 @@ final class AlbumSyncUnavailablePhotoTests: XCTestCase {
             "the photo waits past the bound, so the drain ends without it")
         XCTAssertEqual(report.attached, 0)
         XCTAssertEqual(report.problems.map(\.reason), [L10n.string("backup.issue_source_unavailable")])
+        return clock.now.timeIntervalSince(since)
     }
 
     func testAnAlbumSyncAsksPhotosForAnUnavailablePhotoOnlyWithinTheBound() async throws {
-        // Retries after 1, 2, 4 ... 256 seconds; the next one, after 512 seconds, would end 1,023 seconds after the first.
-        try await assertAlbumSyncWaitsAtMostTheBound(stalledRequest: false, requests: 10)
+        // Retries after 1, 2, 4 ... 256 seconds, 511 seconds in all; the next one, after 512 seconds, would end 1,023
+        // seconds after the start of the wait.
+        let ran = try await assertAlbumSyncWaitsAtMostTheBound(stalledRequest: false, requests: 10)
+        XCTAssertEqual(ran, 511, accuracy: 1)
     }
 
     func testAnAlbumSyncAsksPhotosForAPhotoWhoseRequestStallsOnlyWithinTheBound() async throws {
-        // Retries after five and ten minutes; the next one, after fifteen minutes, would end 30 minutes after the first.
-        try await assertAlbumSyncWaitsAtMostTheBound(stalledRequest: true, requests: 3)
+        // The first request fails after its one-minute no-progress bound; the wait starts then. The retry after five
+        // minutes fails after its two-minute bound, and the next retry after ten minutes would end 17 minutes after the
+        // start of the wait: past the bound, so the sync asks twice.
+        let ran = try await assertAlbumSyncWaitsAtMostTheBound(stalledRequest: true, requests: 2)
+        XCTAssertEqual(ran, 300 + 120, accuracy: 1, "the wait of five minutes and the second request's bound")
     }
 
     /// The other photo of the album uploads and goes into the Proton album, the unavailable photo is listed with its
@@ -242,6 +255,49 @@ final class AlbumSyncUnavailablePhotoTests: XCTestCase {
             resolver.set(.standard, for: name)
             _ = await runner.runUntilDrained(mode: .eligibleOnly)
             XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision)?.state, .completed)
+        }
+    }
+}
+
+/// The time that a Photos request takes. A request without progress fails only when its no-progress bound has passed:
+/// one minute on the first try, one more minute after each earlier wait of the row, at most the three-minute inactivity
+/// bound, as in the app (`PhotoLibraryResourceResolver.noProgressBound`). The test clock passes that time before such a
+/// request fails; every other request takes no time.
+private struct PhotosRequestTime: BackupResourceResolving {
+    let resolver: ScriptedBackupResolver
+    let clock: BackupTestClock
+
+    private func passed<Value>(
+        _ entry: UploadBackupSyncQueueEntry, _ request: () async throws -> Value
+    ) async throws -> Value {
+        do {
+            return try await request()
+        } catch let error where BackupSyncRunner.isStalledSourceRequest(error) {
+            clock.advance(
+                by: PhotoLibraryResourceResolver.noProgressBound(
+                    base: PhotoLibraryResourceResolver.notLocalNoProgressTimeout,
+                    afterWaits: BackupSyncRunner.photosWaits(of: entry),
+                    cap: PhotoKitResourceRequestLivenessGuard<Int>.defaultStallTimeout))
+            throw error
+        }
+    }
+
+    func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {
+        try await passed(entry) { try await resolver.resolve(entry) }
+    }
+
+    func resolve(
+        _ entry: UploadBackupSyncQueueEntry,
+        onPreparationProgress: @escaping BackupResourcePreparationHandler,
+        readAdmission: @escaping BackupResourceReadAdmission,
+        omittingMissingPairedVideo: Bool,
+        omittingMissingEditRecipe: BackupEditRecipeOmission
+    ) async throws -> BackupResolvedResource? {
+        try await passed(entry) {
+            try await resolver.resolve(
+                entry, onPreparationProgress: onPreparationProgress, readAdmission: readAdmission,
+                omittingMissingPairedVideo: omittingMissingPairedVideo,
+                omittingMissingEditRecipe: omittingMissingEditRecipe)
         }
     }
 }
