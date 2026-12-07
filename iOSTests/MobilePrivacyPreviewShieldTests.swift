@@ -62,7 +62,8 @@ final class MobilePrivacyPreviewShieldTests: XCTestCase {
         }
         var probes: [(point: CGPoint, rgb: [Double])] = []
         var ready = false
-        for _ in 0..<100 {
+        let deadline = ContinuousClock.now + hostedWaitLimit
+        while ContinuousClock.now < deadline {
             if let grid = descendants(window).compactMap({ $0 as? UIKitTimelineGridHostView }).first,
                 let plan = grid.accessibilityFramePlan()
             {
@@ -192,7 +193,7 @@ final class MobilePrivacyPreviewShieldTests: XCTestCase {
     /// committed the animation and rendered the first frame. The caller must pause the fade first, so the
     /// polls below cannot let the fade complete the way the old fixed sleeps did on loaded hosted runners.
     @MainActor private func waitForFirstFrame(of cover: UIView) async throws {
-        let deadline = ContinuousClock.now + .milliseconds(300)
+        let deadline = ContinuousClock.now + hostedWaitLimit
         while cover.layer.presentation() == nil {
             if ContinuousClock.now > deadline {
                 XCTFail("The cover never rendered its first frame")

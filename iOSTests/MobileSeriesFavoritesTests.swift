@@ -269,6 +269,11 @@ final class MobileSeriesFavoritesTests: XCTestCase {
             cover.content = AnyView(MobileSeriesFavoritesScreen(model: model, libraryModel: hosted.libraryModel))
         }
         try await Task.sleep(for: .seconds(1))
+        _ = try await pollUntil {
+            hosted.root.presentedViewController.flatMap {
+                Self.firstView(of: MobileViewerFilmstripCollectionView.self, in: $0.view)
+            } != nil
+        }
 
         let screen = try XCTUnwrap(hosted.root.presentedViewController, "the mode is a full-screen cover")
         let bar = try XCTUnwrap(Self.firstView(of: UINavigationBar.self, in: screen.view))

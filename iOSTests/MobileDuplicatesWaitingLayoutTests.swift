@@ -30,9 +30,7 @@ final class MobileDuplicatesWaitingLayoutTests: XCTestCase {
                     ) { _ in Color.blue })
                 window.rootViewController = host
                 window.makeKeyAndVisible()
-                for _ in 0..<200 where !model.isCheckingGroups || (!scan && model.rankingLine == nil) {
-                    try await Task.sleep(for: .milliseconds(10))
-                }
+                _ = try await pollUntil { model.isCheckingGroups && (scan || model.rankingLine != nil) }
                 XCTAssertTrue(model.isCheckingGroups)
                 XCTAssertFalse(model.canMerge)
                 try await Task.sleep(for: .milliseconds(300))

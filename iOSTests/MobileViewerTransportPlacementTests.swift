@@ -193,8 +193,7 @@ final class MobileViewerTransportPlacementTests: XCTestCase {
 }
 
 @MainActor private func requireTransport(_ message: String, condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+    _ = try await pollUntil(every: .milliseconds(50), condition)
     XCTAssertTrue(condition(), message)
     if !condition() { throw TransportProbeFailure.timeout }
 }

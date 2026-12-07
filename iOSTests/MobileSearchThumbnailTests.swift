@@ -100,11 +100,8 @@ final class MobileSearchThumbnailTests: XCTestCase {
         return feed
     }
 
-    @MainActor private func waitUntil(
-        timeout: Duration = .seconds(3),
-        _ predicate: @escaping () -> Bool
-    ) async throws {
-        let held = try await pollUntil(timeout: timeout, every: .milliseconds(20)) { predicate() }
+    @MainActor private func waitUntil(_ predicate: @escaping () -> Bool) async throws {
+        let held = try await pollUntil(every: .milliseconds(20)) { predicate() }
         XCTAssertTrue(held)
     }
 

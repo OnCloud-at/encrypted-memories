@@ -17,7 +17,7 @@ import UIKit
 @testable import TimelineUIKitFeature
 
 @MainActor @Suite(.serialized) struct MobileProvisionalTimelineTests {
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func knownRowsReachOnlyTheGridBeforeTheCompleteQualifiedLoad() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 6)
         defer { fixture.removeCache() }
@@ -67,7 +67,7 @@ import UIKit
         await fixture.feed.stopPrefetch()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func productionScreenLeavesActionsUnwiredUntilQualification() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 6)
         defer { fixture.removeCache() }
@@ -121,7 +121,7 @@ import UIKit
         await fixture.feed.stopPrefetch()
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.hostedTimeLimit, arguments: [false, true])
     func aDrawnKnownPlaceholderRevealsTheProductionScreenWithoutThumbnailBytes(listingCompleted: Bool) async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 6)
         defer { fixture.removeCache() }
@@ -153,10 +153,7 @@ import UIKit
             try #require(host.isMetal3Capable, "SETUP: the production Metal renderer is available")
             try #require(host.accessibilityFramePlan()?.visibleSlots.isEmpty == false)
             try await waitUntil { host.drawnFrameCount > 0 }
-            let deadline = ContinuousClock.now + .seconds(2)
-            while !model.loadState.isContentReady, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            _ = try await pollUntil { model.loadState.isContentReady }
             #expect(items.allSatisfy { feed.memoryImage(for: $0.uid) == nil }, "No thumbnail has arrived")
             let expectedState: LibraryLoadState =
                 listingCompleted
@@ -188,7 +185,7 @@ import UIKit
         await feed.stopPrefetch()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func productionScreenKeepsTheVisiblePhotoAnchoredAsOlderMetadataPagesArrive() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 36)
         defer { fixture.removeCache() }
@@ -250,7 +247,7 @@ import UIKit
         await fixture.feed.stopPrefetch()
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.hostedTimeLimit, arguments: [false, true])
     func cancellationAndAccountReplacementRetireVisibleProvisionalRows(replacingAccount: Bool) async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 6)
         defer { fixture.removeCache() }
@@ -320,7 +317,7 @@ import UIKit
         await fixture.feed.stopPrefetch()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func aLaterPageFailureRemovesTheGridAndANewInitialReadStartsCleanly() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 6)
         defer { fixture.removeCache() }
@@ -407,7 +404,7 @@ import UIKit
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
-        let held = try await pollUntil(timeout: .seconds(10), condition)
+        let held = try await pollUntil(condition)
         try #require(held)
     }
 }
@@ -444,9 +441,7 @@ private actor MobileHeldProvisionalRepository: PhotosRepository {
     }
 
     func waitForPage() async throws -> Bool {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !delivered, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        return delivered
+        try await pollUntil { delivered }
     }
 
     func publish(items: [PhotoItem]) async {

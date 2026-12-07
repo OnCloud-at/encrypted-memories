@@ -14,7 +14,7 @@ final class MobileFixtureOfflineNetworkTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(50))
             state.update { $0.network = LibraryNetworkState(isReachable: true) }
         }
-        let stayedOffline = try await pollUntil(timeout: .seconds(2)) { !state.snapshot().network.isReachable }
+        let stayedOffline = try await pollUntil { !state.snapshot().network.isReachable }
         XCTAssertTrue(stayedOffline, "a later platform path made the offline scenario reachable")
         XCTAssertTrue(state.snapshot().network.isDetermined)
         withExtendedLifetime(offline) {}

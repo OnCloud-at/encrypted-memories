@@ -60,11 +60,15 @@ final class MobileViewerInspectorTests: XCTestCase {
                 showsInfoInitially: false)
         }
         try await Task.sleep(for: .seconds(2))
+        _ = try await pollUntil { root.presentedViewController != nil }
         let viewer = try XCTUnwrap(root.presentedViewController, "SETUP: viewer presented")
         viewer.additionalSafeAreaInsets.right = 80
         viewer.view.setNeedsLayout()
         viewer.view.layoutIfNeeded()
         try await Task.sleep(for: .seconds(1))
+        _ = try await pollUntil {
+            firstViewController(AVPlayerViewController.self, in: viewer)?.player?.currentItem?.status == .readyToPlay
+        }
         let player = try XCTUnwrap(
             firstViewController(AVPlayerViewController.self, in: viewer), "SETUP: native video player must be mounted")
         XCTAssertEqual(player.player?.currentItem?.status, .readyToPlay, "SETUP: the local clip must be playable")
@@ -113,7 +117,7 @@ final class MobileViewerInspectorTests: XCTestCase {
                 showsInfoInitially: false)
         }
         var surface: AVPlayerViewController?
-        let mounted = try await pollUntil(timeout: .seconds(10), every: .milliseconds(50)) {
+        let mounted = try await pollUntil(every: .milliseconds(50)) {
             surface = firstViewController(AVPlayerViewController.self, in: root.presentedViewController)
             return surface?.player?.currentItem?.status == .readyToPlay
         }
@@ -121,16 +125,16 @@ final class MobileViewerInspectorTests: XCTestCase {
         let controller = try XCTUnwrap(surface)
         let player = try XCTUnwrap(controller.player)
         player.play()
-        let playing = try await pollUntil(timeout: .seconds(5), every: .milliseconds(20)) { player.rate != 0 }
+        let playing = try await pollUntil(every: .milliseconds(20)) { player.rate != 0 }
         XCTAssertTrue(playing, "SETUP: playback must start before the cover")
 
         cover.isCovered = true
-        let concealed = try await pollUntil(timeout: .seconds(5), every: .milliseconds(20)) {
+        let concealed = try await pollUntil(every: .milliseconds(20)) {
             controller.player == nil && player.rate == 0
         }
         XCTAssertTrue(concealed, "The cover must pause the video and detach it from the presented viewer")
         cover.isCovered = false
-        let returned = try await pollUntil(timeout: .seconds(5), every: .milliseconds(20)) {
+        let returned = try await pollUntil(every: .milliseconds(20)) {
             controller.player === player
         }
         XCTAssertTrue(returned, "Uncovering must attach the same player again")
@@ -162,7 +166,7 @@ final class MobileViewerInspectorTests: XCTestCase {
             setup.ended = true
         }
         // Longer than the setup's own bound, so a failing setup reports its own message first.
-        let ended = try await pollUntil(timeout: .seconds(20), every: .milliseconds(50)) { setup.ended }
+        let ended = try await pollUntil(timeout: hostedWaitLimit * 2, every: .milliseconds(50)) { setup.ended }
         XCTAssertTrue(ended, "The seek setup must end without a call of the seek completion handler")
         if let error = setup.error { throw error }
         XCTAssertEqual(player.timeControlStatus, .paused)
@@ -272,11 +276,8 @@ final class MobileViewerInspectorTests: XCTestCase {
     }
 
     @MainActor private func waitForVideo(_ message: String, condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while !condition(), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        _ = try XCTUnwrap(condition() ? true : nil, message)
+        let held = try await pollUntil(every: .milliseconds(50), condition)
+        _ = try XCTUnwrap(held ? true : nil, message)
     }
 
     private func makeVideoClip(frameCount: Int = 3) async throws -> URL {
@@ -305,10 +306,7 @@ final class MobileViewerInspectorTests: XCTestCase {
         }
         CVPixelBufferUnlockBaseAddress(frame, [])
         for index in 0..<frameCount {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-            while !input.isReadyForMoreMediaData, writer.status == .writing, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            _ = try await pollUntil { input.isReadyForMoreMediaData || writer.status != .writing }
             _ = try XCTUnwrap(
                 input.isReadyForMoreMediaData ? true : nil,
                 "SETUP: frame \(index) was not accepted before the deadline; status=\(writer.status) error=\(String(describing: writer.error))"
@@ -362,6 +360,7 @@ final class MobileViewerInspectorTests: XCTestCase {
                 showsInfoInitially: inspector)
         }
         try await Task.sleep(for: .seconds(2))
+        _ = try await pollUntil { root.presentedViewController != nil }
         let viewerHost = try XCTUnwrap(
             root.presentedViewController, "the router presents the production viewer as a full-screen cover")
         var report: [String] = []
@@ -544,9 +543,7 @@ final class MobileViewerInspectorTests: XCTestCase {
                 scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
                     XCTFail("viewer rotation failed: \(error.localizedDescription)")
                 }
-                for _ in 0..<50 where scene.interfaceOrientation != orientation {
-                    try await Task.sleep(for: .milliseconds(100))
-                }
+                _ = try await pollUntil(every: .milliseconds(100)) { scene.interfaceOrientation == orientation }
                 XCTAssertEqual(scene.interfaceOrientation, orientation)
                 window.frame = scene.coordinateSpace.bounds
                 window.layoutIfNeeded()

@@ -117,7 +117,7 @@ final class MobileViewerReservedRegionTests: XCTestCase {
     }
 
     func waitForLayout() async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        let deadline = ContinuousClock.now + hostedWaitLimit
         var previous: [CGRect] = []
         var stablePasses = 0
         while ContinuousClock.now < deadline {

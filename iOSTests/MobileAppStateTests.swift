@@ -50,10 +50,10 @@ private actor MobileRetryLifecycleLatch {
 
 private struct MobileOwnerEventTimeout: LocalizedError {
     let what: String
-    let bound: TimeInterval
+    let bound: Duration
 
     var errorDescription: String? {
-        "The safety net tripped after \(Int(bound)) s waiting for \(what); the completion never happened"
+        "The safety net tripped after \(bound) waiting for \(what); the completion never happened"
     }
 }
 
@@ -74,7 +74,7 @@ private final class MobileOwnerEventFlag: @unchecked Sendable {
 /// Bounds a completion-event wait of the sign-out owner adapter tests. The suite gates on events that
 /// the production code produces, so a broken path would otherwise hang the test and hold a queue
 /// slot without a failing line. The bound is a failure safety net only: no behavior depends on it,
-/// and it sits far above the few seconds a loaded teardown needs. When the event does not complete
+/// and the shared `hostedWaitLimit` outlasts a starved hosted runner. When the event does not complete
 /// within `bound`, the wait fails with a message naming the awaited event. A task-group race cannot
 /// do this: awaiting the never-completing `.value` of a task ignores the group's cancellation, so
 /// the group would hang. Both racers therefore resume one shared continuation and the losing racer
@@ -82,13 +82,13 @@ private final class MobileOwnerEventFlag: @unchecked Sendable {
 /// On the timeout path the parked wait task cannot be cancelled and stays suspended until the test
 /// process ends; it holds no resource beyond its own frame.
 private func waitForOwnerEvent(
-    _ what: String, bound: TimeInterval = 90,
+    _ what: String, bound: Duration = hostedWaitLimit,
     _ wait: @escaping @MainActor () async -> Void
 ) async throws {
     let flag = MobileOwnerEventFlag()
     let completed: Bool = await withCheckedContinuation { continuation in
         let timer = Task { @MainActor in
-            do { try await Task.sleep(nanoseconds: UInt64(bound * 1_000_000_000)) } catch { return }
+            do { try await Task.sleep(for: bound) } catch { return }
             if flag.claim() { continuation.resume(returning: false) }
         }
         Task { @MainActor in
@@ -103,10 +103,6 @@ private func waitForOwnerEvent(
         throw MobileOwnerEventTimeout(what: what, bound: bound)
     }
 }
-
-/// The failure net of the zoom-load waits, in seconds: it exceeds the 423 s that a starved case needed in merge queue
-/// run 47548700692 (#1696). A wait that reaches it fails with the name of the event that did not happen.
-private let zoomLoadSafetyNet: TimeInterval = 600
 
 private actor MobileTimelineLoadCount {
     private(set) var count = 0
@@ -278,11 +274,8 @@ private struct ViewerImagePageProbe: View {
     }
 }
 
-private func waitUntil(
-    timeout: Duration = .seconds(3),
-    _ condition: @escaping @Sendable () async -> Bool
-) async throws {
-    guard try await pollUntil(timeout: timeout, condition) else { throw MobileRetryTestTimeout.elapsed }
+private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async throws {
+    guard try await pollUntil(condition) else { throw MobileRetryTestTimeout.elapsed }
 }
 
 @Suite @MainActor struct MobileAppStateTests {
@@ -410,7 +403,7 @@ private func waitUntil(
     /// Each wait ends when the awaited event happens: the page mounts its scroll view, the zoom load starts, the zoom
     /// load is cancelled. No result depends on a clock, so a starved host cannot fail the test with `elapsed` (#1696):
     /// merge queue run 47548700692 starved a case for 423 s, and the old 3 s `waitUntil` failed it although the app
-    /// cancelled the load. `zoomLoadSafetyNet` only ends a wait whose event never comes, for example when leaving
+    /// cancelled the load. `hostedWaitLimit` only ends a wait whose event never comes, for example when leaving
     /// the page stops cancelling the load. The probe reports both events 4 s late, which is longer than that old
     /// deadline, so a wait with a short deadline fails in this test even on an idle host.
     @Test(.serialized, arguments: [false, true])
@@ -429,7 +422,7 @@ private func waitUntil(
         do {
             // SwiftUI reports no event for a mounted scroll view, so this wait checks for it. The check ends with the
             // window, which `hosted.close()` removes after a failed wait, so it never keeps running.
-            try await waitForOwnerEvent("the page to mount its scroll view", bound: zoomLoadSafetyNet) {
+            try await waitForOwnerEvent("the page to mount its scroll view") {
                 while host.view.window != nil, findViewerScrollView(in: host.view) == nil {
                     try? await Task.sleep(for: .milliseconds(10))
                 }
@@ -437,7 +430,7 @@ private func waitUntil(
             let scrollView = try #require(findViewerScrollView(in: host.view))
             scrollView.setZoomScale(3, animated: false)
             scrollView.delegate?.scrollViewDidEndZooming?(scrollView, with: nil, atScale: 3)
-            try await waitForOwnerEvent("the original zoom load to start", bound: zoomLoadSafetyNet) {
+            try await waitForOwnerEvent("the original zoom load to start") {
                 await provider.events.waitUntilEntered("started")
             }
 
@@ -446,7 +439,7 @@ private func waitUntil(
             } else {
                 visibility.isCurrent = false
             }
-            try await waitForOwnerEvent("the original zoom load to be cancelled", bound: zoomLoadSafetyNet) {
+            try await waitForOwnerEvent("the original zoom load to be cancelled") {
                 await provider.events.waitUntilEntered("cancelled")
             }
             #expect(await provider.cancelled, "the load saw the cancellation, not only the end of its sleep")
@@ -1861,13 +1854,13 @@ final class MobileAccountOwnerAdapterTests: XCTestCase {
 
     /// Pins the safety net of this suite: a never-arriving event fails the wait with a message naming the
     /// awaited event. The call runs in its own task and the test waits for it through an expectation that does
-    /// not depend on the helper, so a broken safety net fails this test within seconds instead of hanging it.
+    /// not depend on the helper, so a broken safety net fails this test at the shared limit instead of hanging it.
     @MainActor func testTheSafetyNetFailsAWaitWhoseEventNeverArrives() async {
         let ended = expectation(description: "the bounded wait ended")
         let call = Task { @MainActor () -> Error? in
             defer { ended.fulfill() }
             do {
-                try await waitForOwnerEvent("the never-arriving event", bound: 0.25) {
+                try await waitForOwnerEvent("the never-arriving event", bound: .milliseconds(250)) {
                     await withCheckedContinuation { (_: CheckedContinuation<Void, Never>) in }
                 }
                 return nil
@@ -1875,9 +1868,9 @@ final class MobileAccountOwnerAdapterTests: XCTestCase {
                 return error
             }
         }
-        let result = await XCTWaiter().fulfillment(of: [ended], timeout: 10)
+        let result = await XCTWaiter().fulfillment(of: [ended], timeout: hostedWaitLimitSeconds)
         guard result == .completed else {
-            XCTFail("The safety net did not end a wait whose event never arrives within 10 s")
+            XCTFail("The safety net did not end a wait whose event never arrives within \(hostedWaitLimit)")
             return
         }
         guard let error = await call.value else {

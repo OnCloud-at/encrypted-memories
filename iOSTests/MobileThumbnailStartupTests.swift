@@ -255,11 +255,8 @@ import UIKit
 
     /// Waits until `predicate` holds. Every wait in this suite expects the state to arrive, so the limit only ends a
     /// hung test: a loaded runner can take longer than any short limit to finish the thumbnail work.
-    private func waitUntil(
-        timeout: Duration = .seconds(300),
-        _ predicate: @MainActor @escaping () async -> Bool
-    ) async -> Bool {
-        (try? await pollUntil(timeout: timeout) { await predicate() }) ?? false
+    private func waitUntil(_ predicate: @MainActor @escaping () async -> Bool) async -> Bool {
+        (try? await pollUntil { await predicate() }) ?? false
     }
 
     private func section(items: [PhotoItem]) -> TimelineSection {

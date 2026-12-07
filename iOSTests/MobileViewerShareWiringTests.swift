@@ -111,7 +111,7 @@ final class MobileViewerShareWiringTests: XCTestCase {
         // The control accepts the activation only once the read finished, so keep offering the
         // press until the settled filmstrip produces the share.
         let start = ContinuousClock.now
-        while start.duration(to: .now) < .seconds(15) {
+        while start.duration(to: .now) < hostedWaitLimit {
             _ = fixture.tryActivatingShare()
             if fixture.probe.events.contains(where: { $0 == settledShare[0] }) { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -269,7 +269,7 @@ final class MobileViewerShareWiringTests: XCTestCase {
 
         let failure = String(localized: "viewer.share_burst_load_failed")
         let start = ContinuousClock.now
-        while start.duration(to: .now) < .seconds(15) {
+        while start.duration(to: .now) < hostedWaitLimit {
             _ = fixture.tryActivatingShare()
             if !fixture.probe.events.isEmpty { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -301,7 +301,7 @@ final class MobileViewerShareWiringTests: XCTestCase {
         let photoShare = MobileViewerShareDecisionProbe.Event.shared(
             nodeIDs: [page.uid.nodeID], failureMessage: String(localized: "viewer.share_failed"))
         let start = ContinuousClock.now
-        while start.duration(to: .now) < .seconds(15) {
+        while start.duration(to: .now) < hostedWaitLimit {
             _ = fixture.tryActivatingShare()
             if !fixture.probe.events.isEmpty { break }
             try await Task.sleep(for: .milliseconds(100))
@@ -423,17 +423,14 @@ final class MobileViewerShareWiringTests: XCTestCase {
     /// Polls until the condition holds. The limit only guards against a hang; a saturated hosted
     /// runner may need several seconds.
     private func waitUntil(_ condition: () -> Bool) async throws {
-        let start = ContinuousClock.now
-        while start.duration(to: .now) < .seconds(15), !condition() {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        _ = try await pollUntil(every: .milliseconds(50), condition)
     }
 
     /// Tries the Share control until it accepts the activation, which the burst cases dim while the
     /// filmstrip knowledge is unsettled.
     private func activateShareWhenEnabled(_ fixture: Fixture) async throws -> Bool {
         let start = ContinuousClock.now
-        while start.duration(to: .now) < .seconds(15) {
+        while start.duration(to: .now) < hostedWaitLimit {
             if fixture.tryActivatingShare() { return true }
             try await Task.sleep(for: .milliseconds(100))
         }
@@ -559,7 +556,7 @@ final class MobileViewerShareWiringTests: XCTestCase {
         /// Waits until the mounted Share control reaches the expected enabled state.
         func waitForShareEnabledState(_ enabled: Bool) async throws -> Bool {
             let start = ContinuousClock.now
-            while start.duration(to: .now) < .seconds(15) {
+            while start.duration(to: .now) < hostedWaitLimit {
                 if shareIsEnabled() == enabled { return true }
                 try await Task.sleep(for: .milliseconds(50))
             }
@@ -677,7 +674,7 @@ final class MobileViewerShareWiringTests: XCTestCase {
 
         func waitForAlert(containing message: String) async throws -> Bool {
             let start = ContinuousClock.now
-            while start.duration(to: .now) < .seconds(15) {
+            while start.duration(to: .now) < hostedWaitLimit {
                 if alertControllers().contains(where: { ($0.title ?? "").contains(message) }) { return true }
                 try await Task.sleep(for: .milliseconds(50))
             }
