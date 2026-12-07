@@ -25,7 +25,7 @@ The architecture rules in `CONTRIBUTING.md` are binding. In short:
 
 ## Tests
 
-Follow the Tests section of `CONTRIBUTING.md`: every new feature and every bug fix comes with tests. Run the local gates before you open or update a pull request, and report the exact commands and every check that you skipped.
+Follow the Tests section of `CONTRIBUTING.md`: every new feature and every bug fix comes with tests. Keep tests few and fast: no sleep or wait on a real clock, one UI test for each user journey, and the pull request states how many tests it adds and removes. Run the local gates before you open or update a pull request, and report the exact commands and every check that you skipped.
 
 ## Never
 

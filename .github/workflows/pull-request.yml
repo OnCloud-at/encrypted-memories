@@ -169,6 +169,28 @@ jobs:
           python3 scripts/tests/test_verify_tests_script.py
           python3 .github/scripts/test_upgrade_checkpoints.py
           python3 -B scripts/tests/test_update_proton_sdk.py
+          python3 .github/scripts/test_check_test_rules.py
+          python3 .github/scripts/test_report_test_durations.py
+
+      # The rules of the Tests section in CONTRIBUTING.md that a script can check. The check reads only the lines that the
+      # change adds to Swift test files. A pull request reads its labels now, not from the event: a label that a
+      # maintainer adds after the first run then counts on a re-run. A queue entry has no labels; the pull request
+      # passed the budget before it entered the queue, so only the rules run there.
+      - name: Check the rules for new tests
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          budget=()
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            labels="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name] | join(",")')"
+            budget=(--enforce-budget --labels "$labels")
+          fi
+          python3 .github/scripts/check_test_rules.py ${budget[@]+"${budget[@]}"}
 
       - name: Lint GitHub Actions workflows
         env:
@@ -309,7 +331,14 @@ jobs:
       - name: Run all package and SDK tests
         id: tests
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
-        run: bash ./scripts/verify-tests.sh
+        run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/package-tests.log" bash ./scripts/verify-tests.sh
+      # The ten slowest tests go into the job summary. The ratchet compares the sum of all test durations with
+      # .github/test-duration-baseline.json. It only advises (continue-on-error): two green queue runs of 2026-12-07
+      # differed by 16 percent in this sum, more than the 10 percent limit. This step never changes the `tests` output.
+      - name: Report the slowest package tests
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.tests.outcome != 'skipped' }}
+        continue-on-error: true
+        run: python3 .github/scripts/report_test_durations.py "$RUNNER_TEMP/package-tests.log" --label package --baseline .github/test-duration-baseline.json --check
       # The Debug tests do not see a test that uses a Debug-only seam outside `#if DEBUG` (#1101). This step compiles
       # the same tests in Release. `swift test -c release` alone does not build (ModuleNotTestable), so it builds
       # with -Xswiftc -enable-testing. It uses the scratch and cache of the Debug tests, and it runs after them,
@@ -395,7 +424,12 @@ jobs:
           IOS_TEST_PREPARED: "1"
           IOS_TEST_RESULT_BUNDLE_PATH: ${{ runner.temp }}/ios-hosted.xcresult
           IOS_TEST_BOOT_RECORD: ${{ runner.temp }}/simulator-udid
-        run: bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
+        run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/ios-hosted-tests.log" bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
+      # Same report and advisory ratchet as the package job, for the hosted iOS tests.
+      - name: Report the slowest hosted iOS tests
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        continue-on-error: true
+        run: python3 .github/scripts/report_test_durations.py "$RUNNER_TEMP/ios-hosted-tests.log" --label ios --baseline .github/test-duration-baseline.json --check
       - name: Report simulator test counts
         if: ${{ !cancelled() && steps.tests.outcome == 'success' }}
         env:
