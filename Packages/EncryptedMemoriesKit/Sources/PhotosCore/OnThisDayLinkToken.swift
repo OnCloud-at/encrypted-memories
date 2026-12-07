@@ -24,13 +24,18 @@ public enum OnThisDayLinkToken {
         text.utf8.count == length && text.utf8.allSatisfy(alphabet.contains)
     }
 
-    /// Compares two tokens in a time that depends only on their length, not on where they differ.
-    public static func matches(_ lhs: String, _ rhs: String) -> Bool {
-        let left = Array(lhs.utf8)
-        let right = Array(rhs.utf8)
-        guard left.count == right.count else { return false }
+    /// The bytes of `token`; nil when it is no token of this form.
+    public static func decode(_ token: String) -> Data? {
+        guard isValid(Substring(token)) else { return nil }
+        let base64 = token.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        return Data(base64Encoded: base64 + String(repeating: "=", count: (4 - length % 4) % 4))
+    }
+
+    /// Compares the bytes of two tokens in a time that depends only on their length, not on where they differ.
+    public static func matches(_ lhs: Data, _ rhs: Data) -> Bool {
+        guard lhs.count == rhs.count else { return false }
         var difference: UInt8 = 0
-        for index in left.indices { difference |= left[index] ^ right[index] }
+        for (left, right) in zip(lhs, rhs) { difference |= left ^ right }
         return difference == 0
     }
 }

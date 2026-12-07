@@ -38,7 +38,7 @@ Signing out turns the switch off and deletes the widget copies and their key. Af
 
 ## Tapping or clicking the widget
 
-- A photo opens the app at that photo in the library.
+- A photo opens the app at that photo in the library, also a photo of an earlier day that the widget still shows after midnight. When the photo is no longer in your library, or you hid it from On This Day, On This Day says **No longer in your library**.
 - While widgets are off, a tap or click opens **Settings** > **Privacy** with the **Widgets** switch. While nobody is signed in, the app opens at its sign-in.
 - Every other tap or click opens On This Day.
 

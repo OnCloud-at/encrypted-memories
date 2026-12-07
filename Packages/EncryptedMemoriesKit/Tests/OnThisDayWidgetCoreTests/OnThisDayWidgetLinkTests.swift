@@ -79,14 +79,26 @@ import Testing
     }
 
     /// Two tokens match only byte for byte; a token of another length never matches.
-    @Test func tokensMatchOnlyWhenEqual() {
-        let token = OnThisDayWidgetLink.token(for: uid, keys: keys)
+    @Test func tokensMatchOnlyWhenEqual() throws {
+        let token = try #require(OnThisDayLinkToken.decode(OnThisDayWidgetLink.token(for: uid, keys: keys)))
+        var changedLast = token
+        changedLast[changedLast.count - 1] ^= 1
+        var changedFirst = token
+        changedFirst[0] ^= 1
         #expect(OnThisDayLinkToken.matches(token, token))
-        #expect(!OnThisDayLinkToken.matches(token, String(token.dropLast()) + (token.hasSuffix("A") ? "B" : "A")))
-        #expect(!OnThisDayLinkToken.matches(token, (token.hasPrefix("A") ? "B" : "A") + String(token.dropFirst())))
-        #expect(!OnThisDayLinkToken.matches(token, String(token.dropLast())))
-        #expect(!OnThisDayLinkToken.matches(String(token.dropLast()), token))
-        #expect(!OnThisDayLinkToken.matches(token, ""))
+        #expect(!OnThisDayLinkToken.matches(token, changedLast))
+        #expect(!OnThisDayLinkToken.matches(token, changedFirst))
+        #expect(!OnThisDayLinkToken.matches(token, token.dropLast()))
+        #expect(!OnThisDayLinkToken.matches(token.dropLast(), token))
+        #expect(!OnThisDayLinkToken.matches(token, Data()))
+    }
+
+    /// A token decodes to its bytes; text that is no token decodes to nothing.
+    @Test func aTokenDecodesToItsBytes() {
+        let bytes = Data((0..<OnThisDayLinkToken.byteCount).map { UInt8($0 * 17) })
+        #expect(OnThisDayLinkToken.decode(OnThisDayLinkToken.encode(bytes)) == bytes)
+        #expect(OnThisDayLinkToken.decode("6crGueki33a0bthawuiNt") == nil)
+        #expect(OnThisDayLinkToken.decode("6crGueki33a0bthawuiNt+") == nil)
     }
 
     /// The files and the links use two keys derived from the widget key: neither is the widget key, and a file sealed

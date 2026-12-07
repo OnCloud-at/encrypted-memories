@@ -9,8 +9,8 @@ import TimelineCore
 
 @testable import MemoriesFeature
 
-/// A widget link to a photo: the token is found among the photos the widget shows and goes through "Show in Library";
-/// everything else keeps the On This Day area open.
+/// A widget link to a photo: the photo of the token goes through "Show in Library", also when its day has passed. A
+/// complete library without that photo shows the notice; a link that cannot be resolved keeps the On This Day area open.
 @MainActor
 @Suite struct OnThisDayWidgetRouteTests {
     private let keychain = MemoryKeychainStore()
@@ -86,25 +86,60 @@ import TimelineCore
         #expect(await OnThisDayWidgetRoute.takePendingPhoto(in: model, folder: folder, timeout: .zero) == nil)
     }
 
-    @Test func anUnknownTokenKeepsTheArea() async throws {
+    /// The photo was deleted, also on another device, before the tap: the area shows "No longer in your library".
+    @Test func aTokenOfAPhotoThatLeftTheLibraryShowsTheNotice() async throws {
         let model = model([item("a", 2025)])
         let (folder, key) = try folder()
+        let notices = model.targetUnavailableNotice
         #expect(await open(PhotoUID(volumeID: "v", nodeID: "elsewhere"), in: model, key: key, folder: folder) == nil)
         #expect(model.pendingLink() == nil)
+        #expect(model.showsTargetUnavailable)
+        #expect(model.targetUnavailableNotice == notices + 1)
     }
 
-    /// An old widget entry from the day before names a photo that is not among today's photos: the area, never
-    /// another photo.
-    @Test func aTokenOfAnotherDayKeepsTheArea() async throws {
+    /// After midnight the widget still shows the photos of the day before until the app writes the new day; the app
+    /// has moved on to the new day. A tap on such a photo opens that photo, not the area of the new day.
+    @Test func aTokenOfAPassedDayShowsItsPhotoInTheLibrary() async throws {
         let yesterday = item("y", 2025, day: 27)
         let model = model([yesterday, item("a", 2025)])
         let (folder, key) = try folder()
-        #expect(await open(yesterday.uid, in: model, key: key, folder: folder) == nil)
+        #expect(await open(yesterday.uid, in: model, key: key, folder: folder) == yesterday.uid)
+        #expect(!model.showsTargetUnavailable)
     }
 
-    /// Only the photos the widget shows count: the second photo of a year never shows in the widget, so its token is
-    /// unknown.
-    @Test func aTokenOfAPhotoTheWidgetDoesNotShowKeepsTheArea() async throws {
+    /// A photo of a passed day that left the library before the tap shows the notice.
+    @Test func aTokenOfAPassedDayWhosePhotoLeftShowsTheNotice() async throws {
+        let yesterday = item("y", 2025, day: 27)
+        let model = model([item("a", 2025)])
+        let (folder, key) = try folder()
+        #expect(await open(yesterday.uid, in: model, key: key, folder: folder) == nil)
+        #expect(model.showsTargetUnavailable)
+    }
+
+    /// A memory hidden after the widget took it is gone for On This Day: the tap shows the notice, never the photo.
+    @Test func aTokenOfAHiddenMemoryShowsTheNotice() async throws {
+        let photo = item("a", 2025)
+        let model = model([photo, item("b", 2022)])
+        let (folder, key) = try folder()
+        let stack = try #require(model.content.stacks.first { $0.items.contains { $0.uid == photo.uid } })
+        try #require(model.hide(photo.uid, in: stack.id) != nil)
+        #expect(await open(photo.uid, in: model, key: key, folder: folder) == nil)
+        #expect(model.showsTargetUnavailable)
+    }
+
+    /// The widget of another account, or of the time before a sign-out, made the token under another key: no photo of
+    /// this library has it, so the tap shows the notice.
+    @Test func aTokenUnderAnotherKeyShowsTheNotice() async throws {
+        let photo = item("a", 2025)
+        let model = model([photo])
+        let (folder, _) = try folder()
+        #expect(await open(photo.uid, in: model, key: SymmetricKey(size: .bits256), folder: folder) == nil)
+        #expect(model.showsTargetUnavailable)
+    }
+
+    /// The token names one photo, also one that is no longer the shown card of its year, for example after the
+    /// person moved the stack before the widget took the new card.
+    @Test func aTokenOfAPhotoThatIsNoShownCardShowsThatPhoto() async throws {
         let shown = item("a", 2025)
         var second = item("b", 2025)
         second = PhotoItem(
@@ -113,15 +148,16 @@ import TimelineCore
         let (folder, key) = try folder()
         let firstCard = try #require(OnThisDayWidgetExporter.cards(of: model.content.stacks).first?.uid)
         let other = firstCard == shown.uid ? second : shown
-        #expect(await open(other.uid, in: model, key: key, folder: folder) == nil)
+        #expect(await open(other.uid, in: model, key: key, folder: folder) == other.uid)
     }
 
-    /// Switch off, another account or sign-out removed the key: every token is unknown.
+    /// Switch off or sign-out removed the key: no token can be checked, so the area opens without a notice.
     @Test func withoutTheKeyEveryTokenKeepsTheArea() async throws {
         let photo = item("a", 2025)
         let model = model([photo])
         let (folder, key) = try folder(withKey: false)
         #expect(await open(photo.uid, in: model, key: key, folder: folder) == nil)
+        #expect(!model.showsTargetUnavailable)
     }
 
     /// A link reads only the key: it finds its photo without ever looking up the folder in the group container.
@@ -146,6 +182,17 @@ import TimelineCore
         let model = model([photo], authority: .hydrating)
         let (folder, key) = try folder()
         #expect(await open(photo.uid, in: model, key: key, folder: folder, timeout: .milliseconds(50)) == nil)
+        #expect(!model.showsTargetUnavailable)
+    }
+
+    /// While the library still loads, a photo of a passed day may not be known yet: the link neither opens a photo nor
+    /// says that it is gone.
+    @Test func aLoadingLibraryNeverCallsAPhotoGone() async throws {
+        let model = model([item("a", 2025)], authority: .hydrating)
+        let (folder, key) = try folder()
+        let missing = PhotoUID(volumeID: "v", nodeID: "elsewhere")
+        #expect(await open(missing, in: model, key: key, folder: folder, timeout: .milliseconds(50)) == nil)
+        #expect(!model.showsTargetUnavailable)
     }
 
     /// The day becomes ready only after the link has read the widget key, so the link has to wait for it.
