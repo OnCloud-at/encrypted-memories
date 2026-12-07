@@ -16,6 +16,8 @@ public enum PhotoBackupAccessState: String, Sendable, Equatable {
     case full
 
     public var allowsBackup: Bool { self == .full || self == .limited }
+    /// The person refused the access, or a restriction blocks it. Only the system settings change it.
+    public var isDenied: Bool { self == .denied || self == .restricted }
 }
 
 public enum PhotoLibraryAuthorization {

@@ -120,6 +120,9 @@ public struct BackupStatus: Sendable, Equatable {
     public var nextAttemptAt: Date?
     public var outstandingCount = 0
     public var executionOpportunityIssue: BackupExecutionOpportunityIssue?
+    /// The app has no Photos access, so no pass can run. The person grants the access in the system settings; the
+    /// status asks for it until then (#1731). Only a backup that is on shows its status.
+    public var isPhotoAccessDenied = false
 
     public init() {}
 
@@ -138,7 +141,7 @@ public struct BackupStatus: Sendable, Equatable {
     /// warning.
     public var needsAttentionCount = 0
     /// The cause of `needsAttentionCount` that the headline names; nil when no row names one (a folder that could not
-    /// be read).
+    /// be read). Missing Photos access names `.permission` also without a row.
     public var attentionIssue: BackupIssueKind?
     /// Failed rows that the app runs again at its next launch. They keep the status waiting, never finished.
     public var relaunchRetries = 0
@@ -227,7 +230,8 @@ public struct BackupStatus: Sendable, Equatable {
         progress: BackupSyncProgress,
         isScanning: Bool,
         isUserPaused: Bool = false,
-        executionOpportunityIssue: BackupExecutionOpportunityIssue? = nil
+        executionOpportunityIssue: BackupExecutionOpportunityIssue? = nil,
+        isPhotoAccessDenied: Bool = false
     ) {
         self.init()
         self.executionOpportunityIssue = executionOpportunityIssue
@@ -292,6 +296,16 @@ public struct BackupStatus: Sendable, Equatable {
 
         totalConsidered = progress.total
         fractionCompleted = progress.total > 0 ? progress.fraction : nil
+
+        // Without Photos access no pass runs and no retry comes: the status names the cause that the person can fix,
+        // never a completion or a retry time. A person's pause stays first.
+        if isPhotoAccessDenied {
+            self.isPhotoAccessDenied = true
+            phase = .needsAttention
+            attentionIssue = .permission
+            nextAttemptAt = nil
+            return
+        }
 
         // The policy pause names its reason when only the mobile-data setting holds the backup. It outranks
         // item failures so the person sees why the rest waits; the failure count stays in the row.

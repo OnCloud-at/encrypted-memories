@@ -69,6 +69,9 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     public var executionOpportunityIssue: BackupExecutionOpportunityIssue?
     /// True while a large first backup runs: the host shows how to make it faster (#275).
     public var showsLargeBackupHint = false
+    /// The backup has no Photos access: the host shows its text for denied access and the way to the system settings
+    /// (#1731).
+    public var asksForPhotoAccess = false
 
     public var detailLayout: DetailLayout {
         guard total > 0 else { return .compact }
@@ -204,6 +207,7 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 progressFraction: nil)
         }
         executionOpportunityIssue = status.executionOpportunityIssue
+        asksForPhotoAccess = status.isPhotoAccessDenied
         remainingCount = status.remainingCount
         // A speed belongs to a sending phase only; a stale value never shows while paused or waiting.
         if status.phase == .checking || status.phase == .uploading {

@@ -21,19 +21,23 @@ public struct BackupStatusProjectionContext: Sendable, Equatable {
     public var isUserPaused: Bool
     public var executionOpportunityIssue: BackupExecutionOpportunityIssue?
     public var photoDisplay: BackupPhotoDisplayContext?
+    /// The photo backup has no Photos access. See `BackupStatus.isPhotoAccessDenied`.
+    public var isPhotoAccessDenied: Bool
 
     public init(
         isScanning: Bool = false,
         isRunning: Bool = false,
         isUserPaused: Bool = false,
         executionOpportunityIssue: BackupExecutionOpportunityIssue? = nil,
-        photoDisplay: BackupPhotoDisplayContext? = nil
+        photoDisplay: BackupPhotoDisplayContext? = nil,
+        isPhotoAccessDenied: Bool = false
     ) {
         self.isScanning = isScanning
         self.isRunning = isRunning
         self.isUserPaused = isUserPaused
         self.executionOpportunityIssue = executionOpportunityIssue
         self.photoDisplay = photoDisplay
+        self.isPhotoAccessDenied = isPhotoAccessDenied
     }
 
     public var photoTotalIsKnown: Bool? {
@@ -434,7 +438,8 @@ public actor BackupStatusProjector {
             progress: progress,
             isScanning: context.isScanning,
             isUserPaused: context.isUserPaused,
-            executionOpportunityIssue: context.executionOpportunityIssue
+            executionOpportunityIssue: context.executionOpportunityIssue,
+            isPhotoAccessDenied: context.isPhotoAccessDenied
         )
         if Self.sendsBytes(status.phase) {
             status.uploadSpeedBytesPerSecond = speedEstimator.speed(at: now())

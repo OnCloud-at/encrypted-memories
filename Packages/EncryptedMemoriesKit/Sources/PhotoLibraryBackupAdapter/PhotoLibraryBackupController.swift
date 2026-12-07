@@ -327,6 +327,9 @@ public final class PhotoLibraryBackupController {
 
     #if DEBUG
         private var runnerStopOperationForTesting: (@Sendable () async -> Void)?
+        /// The UI fixtures set the access to `.denied` only to keep PhotoKit out. The person refused nothing, so the
+        /// status shows the fixture's rows and no access warning.
+        private var accessDenialIsFixtureForTesting = false
         /// Replaces the scan and the drain of a started pass. Package tests have no photo library access, and on a
         /// machine without an authorization record a real scan waits for an answer that never comes.
         private var passBodyForTesting: (@Sendable () async -> Void)?
@@ -731,8 +734,13 @@ public final class PhotoLibraryBackupController {
         Task { await identityResolver.remoteIndexPreparationNotNeeded() }
     }
 
+    /// Reads the Photos access again. A change shows in the status at once: the warning when the access is gone, and
+    /// the queue status when it returns (#1731).
     public func refreshAccessState() {
-        accessState = currentAccessState()
+        let state = currentAccessState()
+        guard state != accessState else { return }
+        accessState = state
+        refreshFromQueue()
     }
 
     // MARK: - Sync lifecycle
@@ -759,8 +767,10 @@ public final class PhotoLibraryBackupController {
 
     /// Runs a pass when the app becomes active. An edit in Photos while this app was in the background may reach
     /// the app without a change notification; the pass reads the persistent change history since its last run.
+    /// The person may have changed the Photos access in the system settings meanwhile; returned access starts the pass.
     public func applicationDidBecomeActive() {
         onLibraryChange?()
+        refreshAccessState()
         guard isEnabled, !isUserPaused, !isSyncing else { return }
         syncNow()
     }
@@ -1974,6 +1984,7 @@ public final class PhotoLibraryBackupController {
             isEnabled = true
             isUserPaused = false
             accessState = .denied
+            accessDenialIsFixtureForTesting = true
             refreshFromQueue()
             return true
         }
@@ -2029,6 +2040,7 @@ public final class PhotoLibraryBackupController {
             isEnabled = true
             isUserPaused = false
             accessState = .denied
+            accessDenialIsFixtureForTesting = true
             refreshFromQueue()
             return true
         }
@@ -2815,8 +2827,17 @@ public final class PhotoLibraryBackupController {
             isRunning: isSyncing,
             isUserPaused: isUserPaused,
             executionOpportunityIssue: executionOpportunityIssue,
-            photoDisplay: photoDisplayContext
+            photoDisplay: photoDisplayContext,
+            isPhotoAccessDenied: isPhotoAccessDenied
         )
+    }
+
+    /// The person refused the Photos access, so the status asks for it (#1731).
+    private var isPhotoAccessDenied: Bool {
+        #if DEBUG
+            if accessDenialIsFixtureForTesting { return false }
+        #endif
+        return accessState.isDenied
     }
 
     private func applyStatusProjection(_ projection: BackupStatusProjection) {

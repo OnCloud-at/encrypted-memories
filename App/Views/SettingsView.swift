@@ -636,10 +636,8 @@ private struct PhotoLibraryBackupSection: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    if controller.accessState == .denied || controller.accessState == .restricted {
-                        Text("settings.photos_backup_denied_macos")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.orange)
+                    if controller.accessState.isDenied {
+                        photoAccessDeniedNote
                     }
                     Spacer()
                     Button(L10n.string("settings.photos_backup_enable")) {
@@ -732,6 +730,10 @@ private struct PhotoLibraryBackupSection: View {
                         }
                     }
                 }
+                if display.asksForPhotoAccess {
+                    // The backup is on, but the app may not read the photos: where to grant the access (#1731).
+                    photoAccessDeniedNote
+                }
                 if controller.accessState == .limited {
                     Text(L10n.string("settings.photos_backup_limited"))
                         .font(.system(size: 11))
@@ -760,6 +762,13 @@ private struct PhotoLibraryBackupSection: View {
             controller.firstBackupScreenSeen()
             rowModel.cancel()
         }
+    }
+
+    /// Missing Photos access and where to grant it, for a backup that is off or on.
+    private var photoAccessDeniedNote: some View {
+        Text("settings.photos_backup_denied_macos")
+            .font(.system(size: 11))
+            .foregroundStyle(.orange)
     }
 
     /// Known-total backup status reserves its count line while work runs.
@@ -1038,7 +1047,7 @@ private struct AlbumSyncSection: View {
             if controller.isSyncing {
                 syncProgress
             }
-            if controller.accessState == .denied || controller.accessState == .restricted {
+            if controller.accessState.isDenied {
                 Text("settings.photos_backup_denied_macos")
                     .font(.system(size: 11))
                     .foregroundStyle(.orange)
