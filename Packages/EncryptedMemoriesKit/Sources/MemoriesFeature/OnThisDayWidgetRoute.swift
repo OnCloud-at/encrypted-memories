@@ -3,50 +3,76 @@ import OnThisDayWidgetCore
 import PhotosCore
 import TimelineCore
 
-/// Resolves the widget link that waits in a window's On This Day model (`OnThisDayModel.requestLink`): the photo whose
-/// token the link carries, found among the photos the widget shows (`OnThisDayWidgetExporter.cards`). An unknown token,
-/// a missing key (switch off, another account, a device without widgets), a day that is not ready in time, an expired
-/// link, or a closed library area keeps the area open. The host opens a link only after the app lock let it
-/// through, so nothing of the photo is read before.
+/// Resolves the widget link that waits in a window's On This Day model (`OnThisDayModel.requestLink`) to the photo whose
+/// token the link carries. The widget keeps the photos of a passed day until the app writes the new day, so the token is
+/// looked up among the shown day's cards first and then in the whole library without the hidden memories
+/// (`OnThisDayModel.linkablePhotos`). A complete library without the photo (deleted, hidden, a token of another widget
+/// key) shows "No longer in your library". A missing key (switch off, sign-out, a device without widgets), a day that
+/// is not ready in time, an expired link, or a closed library area keeps the area open without a notice. The host opens
+/// a link only after the app lock let it through, so nothing of the photo is read before.
 @MainActor
 public enum OnThisDayWidgetRoute {
     /// How long a link waits for the day's memories after a start before it keeps the area open.
     public static let readinessTimeout: Duration = .seconds(10)
 
-    /// The photo of the link that waits in `model`, once; nil keeps the area open. A cancelled wait leaves the link
-    /// for the next start of the area's task within the link's lifetime: SwiftUI also cancels the task when it starts
-    /// it again, for example when the area's window shows, and the link must not get lost there.
+    /// What a link names once the memories are ready.
+    private enum Resolution {
+        /// The photo of the token.
+        case photo(PhotoUID)
+        /// The complete library has no photo with the token that On This Day shows.
+        case gone
+        /// The token cannot be checked: no key, or the memories are not ready in time.
+        case unknown
+    }
+
+    /// The photo of the link that waits in `model`, once; nil keeps the area open, with the notice when the photo is
+    /// gone. A cancelled wait leaves the link for the next start of the area's task within the link's lifetime: SwiftUI
+    /// also cancels the task when it starts it again, for example when the area's window shows, and the link must not
+    /// get lost there.
     public static func takePendingPhoto(
         in model: OnThisDayModel, folder: OnThisDayWidgetFolder = OnThisDayWidgetFolder(),
         timeout: Duration = readinessTimeout
     ) async -> PhotoUID? {
         guard let request = model.takeLink() else { return nil }
-        let uid = await photo(for: request.token, in: model, folder: folder, timeout: timeout)
+        let resolution = await resolve(request.token, in: model, folder: folder, timeout: timeout)
         guard !Task.isCancelled else {
             model.releaseLink(request)
             return nil
         }
         guard model.finishLink(request) else { return nil }
-        return uid
+        switch resolution {
+        case .photo(let uid):
+            return uid
+        case .gone:
+            model.showTargetUnavailable()
+            return nil
+        case .unknown:
+            return nil
+        }
     }
 
-    private static func photo(
-        for token: String, in model: OnThisDayModel, folder: OnThisDayWidgetFolder, timeout: Duration
-    ) async -> PhotoUID? {
-        guard let keys = await storedKeys(of: folder) else { return nil }
+    private static func resolve(
+        _ token: String, in model: OnThisDayModel, folder: OnThisDayWidgetFolder, timeout: Duration
+    ) async -> Resolution {
+        guard let keys = await storedKeys(of: folder) else { return .unknown }
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: timeout)
-        while !Task.isCancelled, !isReady(model.content), clock.now < deadline {
+        while !Task.isCancelled, model.linkablePhotos == nil, clock.now < deadline {
             try? await Task.sleep(for: .milliseconds(100))
         }
-        guard case .ready(let stacks) = model.content else { return nil }
-        return OnThisDayWidgetLink.photo(
-            for: token, among: OnThisDayWidgetExporter.cards(of: stacks).map(\.uid), keys: keys)
+        guard let photos = model.linkablePhotos else { return .unknown }
+        // The shown day's cards answer a tap on today's widget at once; only a photo of another card or day needs the
+        // whole library, which takes about a microsecond per photo away from the main actor.
+        let cards = OnThisDayWidgetExporter.cards(of: model.content.stacks).map(\.uid)
+        if let uid = OnThisDayWidgetLink.photo(for: token, among: cards, keys: keys) { return .photo(uid) }
+        return await photo(for: token, in: photos, keys: keys).map(Resolution.photo) ?? .gone
     }
 
-    private static func isReady(_ content: OnThisDayContent) -> Bool {
-        if case .ready = content { return true }
-        return false
+    /// The photo of `token` among `photos`, looked up away from the main actor.
+    private nonisolated static func photo(
+        for token: String, in photos: OnThisDayLinkablePhotos, keys: OnThisDayWidgetFolder.Keys
+    ) async -> PhotoUID? {
+        OnThisDayWidgetLink.photo(for: token, among: photos.uids, keys: keys)
     }
 
     /// The widget keys, read away from the main actor; nil without a key. A link needs only the key: it never looks up
