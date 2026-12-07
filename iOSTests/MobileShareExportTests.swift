@@ -19,9 +19,7 @@ struct MobileShareExportTests {
         owner = nil
         #expect(weakOwner == nil)
         await backend.release()
-        for _ in 0..<100 where FileManager.default.fileExists(atPath: directory.path) {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        _ = try await pollUntil { !FileManager.default.fileExists(atPath: directory.path) }
         #expect(!FileManager.default.fileExists(atPath: directory.path))
         // Avoid leaving the RED fixture's plaintext behind.
         try? FileManager.default.removeItem(at: directory)

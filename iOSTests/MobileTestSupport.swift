@@ -62,10 +62,26 @@ import XCTest
     visibleAccessibilityElements(in: root).first { $0.accessibilityLabel == label }
 }
 
+/// The failure net of every hosted test wait for a state that must come. A wait ends as soon as its state holds, so a
+/// free runner never reaches the net; it only ends a wait whose state never comes. The hosted runner is often much
+/// slower: the same 231 hosted tests took 2520 s in one merge queue run and 199 s in another, one case waited 423 s
+/// for its page (#1696, #1723), and short deadlines failed correct tests there. Do not shorten it for a wait that must
+/// succeed. A short window that proves that nothing happens keeps its own short timeout.
+let hostedWaitLimit: Duration = .seconds(600)
+
+/// `hostedWaitLimit` in seconds, for an XCTest expectation.
+let hostedWaitLimitSeconds = TimeInterval(hostedWaitLimit.components.seconds)
+
+extension Trait where Self == TimeLimitTrait {
+    /// The time limit of a hosted test that waits with `hostedWaitLimit`. It only ends a hung test: it allows three
+    /// such waits and exceeds the slowest whole case seen on a hosted runner (1262 s, #1723).
+    static var hostedTimeLimit: Self { .timeLimit(.minutes(30)) }
+}
+
 /// Checks `condition` every `interval` until it holds or `timeout` has passed, then checks it once more.
 /// Returns whether it held at the last check. The condition runs on the caller's isolation.
 func pollUntil(
-    timeout: Duration, every interval: Duration = .milliseconds(10),
+    timeout: Duration = hostedWaitLimit, every interval: Duration = .milliseconds(10),
     isolation: isolated (any Actor)? = #isolation, _ condition: () async -> Bool
 ) async throws -> Bool {
     try await poll(timeout: timeout, isolation: isolation, pause: { try await Task.sleep(for: interval) }, condition)
@@ -76,7 +92,7 @@ func pollUntil(
 /// A hosted run of a video test made no progress for 68 minutes; the blocked call was not identified, and this wait
 /// had no time limit then (#1406).
 /// Fails the test with the observed time and status, and throws, when the target is not reached within `timeout`.
-@MainActor func pauseAndSeek(_ player: AVPlayer, to seconds: Double, timeout: Duration = .seconds(10)) async throws {
+@MainActor func pauseAndSeek(_ player: AVPlayer, to seconds: Double, timeout: Duration = hostedWaitLimit) async throws {
     player.pause()
     player.seek(
         to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero,
@@ -104,7 +120,7 @@ struct VideoSeekSetupTimeout: Error {}
 
 /// Like `pollUntil`, but yields to other tasks between checks instead of sleeping.
 func yieldUntil(
-    timeout: Duration = .seconds(5), isolation: isolated (any Actor)? = #isolation, _ condition: () async -> Bool
+    timeout: Duration = hostedWaitLimit, isolation: isolated (any Actor)? = #isolation, _ condition: () async -> Bool
 ) async -> Bool {
     await poll(timeout: timeout, isolation: isolation, pause: { await Task.yield() }, condition)
 }

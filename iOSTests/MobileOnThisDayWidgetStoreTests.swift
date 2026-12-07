@@ -76,9 +76,7 @@ final class MobileOnThisDayWidgetStoreTests: XCTestCase {
             store: store, defaults: defaults, thumbnail: { _ in nil }, reloadTimelines: {},
             observesSystemChanges: false)
         exporter.follow(timeline: nil, account: .signedOut)
-        for _ in 0..<200 where defaults.string(forKey: OnThisDayWidgetLocation.ownerDefaultsKey) != nil {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        _ = try await pollUntil { defaults.string(forKey: OnThisDayWidgetLocation.ownerDefaultsKey) == nil }
         XCTAssertNil(defaults.string(forKey: OnThisDayWidgetLocation.ownerDefaultsKey))
         XCTAssertTrue(keychain.storedItems.isEmpty)
         XCTAssertEqual(store.folder.read(now: .now).content, .off)

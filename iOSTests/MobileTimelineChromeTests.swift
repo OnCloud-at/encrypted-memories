@@ -503,7 +503,7 @@ final class MobileTimelineChromeTests: XCTestCase {
     /// of a grouped SwiftUI toolbar item has no UIBarButtonItem; `symbol` finds its bar button control.
     @MainActor private func activate(label: String, symbol: String? = nil, in window: UIWindow) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(15)
+        let deadline = clock.now + hostedWaitLimit
         while clock.now < deadline {
             if let item = barItem(labelled: label, in: window) {
                 if let action = item.action,
@@ -565,10 +565,10 @@ final class MobileTimelineChromeTests: XCTestCase {
     }
 
     @MainActor private func waitUntil(
-        _ what: String, timeout: Duration = .seconds(20), state: (@MainActor () -> String)? = nil,
+        _ what: String, state: (@MainActor () -> String)? = nil,
         _ condition: @MainActor () -> Bool
     ) async throws {
-        let held = try await pollUntil(timeout: timeout, every: .milliseconds(100)) { condition() }
+        let held = try await pollUntil(every: .milliseconds(100)) { condition() }
         if held { return }
         let detail = state.map { " (\($0()))" } ?? ""
         report.append("TIMEOUT: \(what)\(detail)")

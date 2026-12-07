@@ -63,9 +63,7 @@ struct UIKitMemoryPressureCoordinatorAppTests {
         #expect(owner.tiers == [.normal])
 
         coordinator = nil
-        for _ in 0..<100 where governor.responderCount != 0 {
-            await Task.yield()
-        }
+        _ = try? await pollUntil { governor.responderCount == 0 }
         #expect(governor.responderCount == 0)
 
         governor.update(MemoryConditions(pressure: .warning))

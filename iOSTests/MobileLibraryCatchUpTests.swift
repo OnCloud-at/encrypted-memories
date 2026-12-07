@@ -10,7 +10,7 @@ import TimelineCore
 @testable import ProtonDriveBackend
 
 @MainActor @Suite struct MobileLibraryCatchUpTests {
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func firstLoadSettledWhileInactiveRetainsItsSeed() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -33,7 +33,7 @@ import TimelineCore
         await runtime.shutdown()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func supersededSourceProjectionDoesNotReportRefreshed() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -50,14 +50,14 @@ import TimelineCore
 
     /// The monitor refresh is a background refresh: with nothing loaded, its failure leaves the grid alone and the
     /// next refresh tries again. Only lost scope access ends the monitor.
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func failedBackgroundRefreshLeavesTheGridAloneAndAsksForARetry() async throws {
         let failed = try await refreshWithNothingLoaded { MobileCatchUpRefreshFailure() }
         #expect(failed.outcome == .retry)
         #expect(!failed.showsFailedLibrary, "A background refresh never replaces the grid with the failed library")
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func lostScopeAccessDuringABackgroundRefreshEndsTheMonitorWithoutAFailedLibrary() async throws {
         let lost = try await refreshWithNothingLoaded { MobileCatchUpScopeLoss() }
         #expect(lost.outcome == .terminal)
@@ -83,7 +83,7 @@ import TimelineCore
         return (outcome, showsFailedLibrary)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func unpublishedInitialProjectionCannotSeedItsRevision() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -209,7 +209,7 @@ import TimelineCore
         await runtime.shutdown()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func warmCacheRereadRetainsALocalRestoreMadeDuringValidation() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -226,7 +226,7 @@ import TimelineCore
         model.setApplicationActive(false)
         let validation = Task { await model.loadIsolatedInitialTimelineForTesting(repository: model.backend!) }
         // The saved library shows; the check's reread of it is held.
-        #expect(await cache.waitUntilHeld())
+        #expect(try await cache.waitUntilHeld())
         let restored = PhotoItem(
             uid: .init(volumeID: "fixture", nodeID: "restored-during-mobile-warm-start"),
             captureTime: .distantPast, mediaType: "image/jpeg")
@@ -241,7 +241,7 @@ import TimelineCore
         await runtime.shutdown()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func fullWarmStartupRetainsRestoreAndLeavesTheOlderFallbackUnacknowledged() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -264,7 +264,7 @@ import TimelineCore
         let runtime = await installSourceRuntime(into: model, fixture: fixture, startingWith: .cached)
         model.setApplicationActive(false)
         let startup = Task { await model.loadIsolatedInitialTimelineForTesting(repository: backend) }
-        #expect(await probe.waitUntilRereadIsHeld())
+        #expect(try await probe.waitUntilRereadIsHeld())
         try await model.restoreItems([restored])
         #expect(model.items.contains { $0.uid == restored.uid })
         await probe.releaseReread()
@@ -288,7 +288,7 @@ import TimelineCore
         await runtime.shutdown()
     }
 
-    @Test(.timeLimit(.minutes(2)))
+    @Test(.hostedTimeLimit)
     func favoritesFollowTheRemoteSetOnlyWhenARefreshReturnsANewLibraryToken() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -353,7 +353,7 @@ import TimelineCore
     }
 
     private func waitUntil(_ condition: () async -> Bool) async throws {
-        let held = try await pollUntil(timeout: .seconds(12), condition)
+        let held = try await pollUntil(condition)
         #expect(held)
     }
 }
@@ -440,11 +440,8 @@ private actor MobileRereadProbe {
         }
         return snapshot
     }
-    func waitUntilHeld() async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !held, ContinuousClock.now < deadline { await Task.yield() }
-        return held
-    }
+    /// Whether the held read has started. A slow host starts it late (#1723).
+    func waitUntilHeld() async throws -> Bool { try await pollUntil { held } }
     func release() {
         continuation?.resume()
         continuation = nil
@@ -481,11 +478,8 @@ private actor MobileStartupFallbackProbe {
         probes += 1
         return "a"
     }
-    func waitUntilRereadIsHeld() async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !held, ContinuousClock.now < deadline { await Task.yield() }
-        return held
-    }
+    /// Whether the held reread has started. A slow host starts it late (#1723).
+    func waitUntilRereadIsHeld() async throws -> Bool { try await pollUntil { held } }
     func releaseReread() {
         continuation?.resume()
         continuation = nil

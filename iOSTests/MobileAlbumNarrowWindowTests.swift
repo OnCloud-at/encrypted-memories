@@ -65,7 +65,7 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
             of: [
                 XCTNSPredicateExpectation(
                     predicate: NSPredicate(format: "presentedViewController != nil"), object: root)
-            ], timeout: 10)
+            ], timeout: hostedWaitLimitSeconds)
         let presented = try XCTUnwrap(root.presentedViewController, "The album picker must open")
         // The fitted size settles after the presentation transition. Measure once it has ended and two layout passes
         // report the same frame.
@@ -80,7 +80,8 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
                     return current == frame
                 }
             }, object: nil)
-        await fulfillment(of: [settled], timeout: 10)
+        // test-rule-exception: UIKit state without an injectable clock; hostedWaitLimit only ends a hung wait (#1723)
+        await fulfillment(of: [settled], timeout: hostedWaitLimitSeconds)
         return (window.bounds, frame)
     }
 
@@ -111,7 +112,7 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
                 XCTNSPredicateExpectation(
                     predicate: NSPredicate(format: "presentedViewController != nil"), object: root)
             ],
-            timeout: 10)
+            timeout: hostedWaitLimitSeconds)
         let presented = try XCTUnwrap(root.presentedViewController, "The album picker must be presented")
         let frame = presented.view.convert(presented.view.bounds, to: window)
         print("[Album narrow window] window=\(window.bounds) presented=\(frame)")
@@ -140,7 +141,7 @@ final class MobileAlbumNarrowWindowTests: XCTestCase {
             of: [
                 XCTNSPredicateExpectation(
                     predicate: NSPredicate(format: "presentedViewController != nil"), object: regularRoot)
-            ], timeout: 10)
+            ], timeout: hostedWaitLimitSeconds)
         let regularPicker = try XCTUnwrap(regularRoot.presentedViewController, "The regular album picker must open")
         let regularFrame = regularPicker.view.convert(regularPicker.view.bounds, to: regularWindow)
         print("[Album narrow window] regular window=\(regularWindow.bounds) presented=\(regularFrame)")

@@ -52,10 +52,12 @@ final class MobileWindowGeometryTests: XCTestCase {
             hosted.close()
         }
         try await Task.sleep(for: .seconds(2))
+        _ = try await pollUntil { descendants(window).contains { $0 is UIKitTimelineGridHostView } }
 
         let grid = try XCTUnwrap(descendants(window).compactMap { $0 as? UIKitTimelineGridHostView }.first)
         grid.scrollView.setContentOffset(CGPoint(x: 0, y: 420), animated: false)
         try await Task.sleep(for: .milliseconds(500))
+        _ = try await pollUntil { grid.currentScrollAnchor() != nil }
         let initialAnchor = try XCTUnwrap(grid.currentScrollAnchor())
         let residentBefore = residentMemoryBytes()
 

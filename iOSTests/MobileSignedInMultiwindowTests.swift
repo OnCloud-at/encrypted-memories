@@ -104,7 +104,7 @@ final class MobileSignedInMultiwindowTests: XCTestCase {
         try await waitUntil("one window scene becomes active after the open transition") {
             windowScenes().contains { $0.activationState == .foregroundActive }
         }
-        try await Task.sleep(for: .milliseconds(300))
+        _ = try await pollUntil { runtime.appliedOpportunity == .foregroundActive }
         XCTAssertEqual(runtime.appliedOpportunity, .foregroundActive)
         note("after open: first=\(name(firstScene.activationState)) second=\(name(secondScene.activationState))")
         snapshot(secondWindow, "signed-in-second-window")
@@ -335,9 +335,9 @@ final class MobileSignedInMultiwindowTests: XCTestCase {
     }
 
     @MainActor private func waitUntil(
-        _ what: String, timeout: Duration = .seconds(20), _ condition: @MainActor () -> Bool
+        _ what: String, _ condition: @MainActor () -> Bool
     ) async throws {
-        let held = try await pollUntil(timeout: timeout, every: .milliseconds(100)) { condition() }
+        let held = try await pollUntil(every: .milliseconds(100)) { condition() }
         if held { return }
         note("TIMEOUT: \(what)")
         XCTFail("timed out: \(what)")
@@ -412,7 +412,7 @@ final class MobileSignedInMultiwindowTests: XCTestCase {
     /// the accessibility element first, then the native bar button item, then any UIKit control with that label.
     @MainActor private func activate(label: String, in window: UIWindow) async throws {
         let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(15)
+        let deadline = clock.now + hostedWaitLimit
         while clock.now < deadline {
             if let element = visibleAccessibilityElement(labelled: label, in: window), element.accessibilityActivate() {
                 note("activated '\(label)' through accessibility")
