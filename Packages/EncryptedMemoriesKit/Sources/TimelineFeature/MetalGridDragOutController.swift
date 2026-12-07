@@ -44,6 +44,8 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
     /// The session that ended last and its stager, until the grace cleanup runs.
     private var endedSessionID: UUID?
     private var endedStager: DragOutStager?
+    private let teardownGraceNanoseconds: UInt64
+    private let makeStagingDirectory: () -> URL
 
     /// Per-promise session payload attached to every `NSFilePromiseProvider`. Promise callbacks
     /// (`writePromiseTo`, `fileNameForType`) arrive after the session has visually ended on
@@ -61,7 +63,9 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
         fileProvider: any OriginalFileProvider,
         itemForUID: @escaping (PhotoUID) -> PhotoItem?,
         liftItems: @escaping (PhotoItem) -> [PhotoItem],
-        onFailed: @escaping (DragOutFailureKind) -> Void
+        onFailed: @escaping (DragOutFailureKind) -> Void,
+        teardownGraceNanoseconds: UInt64 = MetalGridDragOutController.defaultTeardownGraceNanoseconds,
+        makeStagingDirectory: @escaping () -> URL = DragOutStager.makeSessionStagingDirectory
     ) {
         self.spacer = spacer
         self.coordinator = coordinator
@@ -69,6 +73,8 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
         self.itemForUID = itemForUID
         self.liftItems = liftItems
         self.onFailed = onFailed
+        self.teardownGraceNanoseconds = teardownGraceNanoseconds
+        self.makeStagingDirectory = makeStagingDirectory
         super.init()
         // Selector-based, so the center drops the registration when the controller goes away.
         NotificationCenter.default.addObserver(
@@ -104,7 +110,7 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
     /// after `draggingSession(endedAt:)`, so an immediate cleanup would cancel in-flight staging
     /// (4K/2 GB videos) and fail late `writePromiseTo` deliveries. Bounded so plaintext staged
     /// files persist at most this long after a session ends.
-    private static let teardownGraceNanoseconds: UInt64 = 60_000_000_000
+    static let defaultTeardownGraceNanoseconds: UInt64 = 60_000_000_000
 
     /// Shrinks the ghost slightly below the tile so the drag visually lifts off the grid.
     private static let draggingGhostInset: CGFloat = 3
@@ -183,31 +189,7 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
         let files = OutboundMedia.files(for: liftItems?(item) ?? [item])
         guard !files.isEmpty else { return false }
         let dragged = files.map(\.item)
-
-        let stager = DragOutStager(
-            fileProvider: fileProvider, stagingDirectory: DragOutStager.makeSessionStagingDirectory())
-        self.stager = stager
-        let dragSessionID = UUID()
-        if let sessionID { PhotoDragPasteboard.endSession(sessionID) }
-        sessionID = dragSessionID
-        PhotoDragPasteboard.beginSession(dragSessionID)
-        reportedFailure = false
-        items = Dictionary(uniqueKeysWithValues: dragged.map { ($0.uid, $0) })
-        promiseNames = OutboundFileNames(items: dragged)
-        cachedFilenames.removeAll()
-
-        // Kick the disk-space preflight + staging now. The system's promise callbacks can arrive
-        // before this Task parks the job registry, which `DragOutStager.awaitStaged` tolerates.
-        let prefetchedItems = dragged
-        Task { @MainActor in
-            let decision = await stager.beginPrefetch(items: prefetchedItems)
-            if !decision.isAllowed {
-                self.reportFailure(.insufficientSpace)
-            }
-        }
-        // Resolve real filenames while the user is still holding the drag; a fast delivery can
-        // still race this and get the fallback name, which stays unique in the drag.
-        prefetchFilenames(for: dragged)
+        let (stager, dragSessionID) = beginSession(for: dragged)
 
         let providers = files.map { file in
             let provider = PhotoFilePromiseProvider(
@@ -252,6 +234,35 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
         let session = spacer.beginDraggingSession(with: draggingItems, event: event, source: self)
         session.draggingFormation = .pile
         return true
+    }
+
+    /// Starts the session of a drag that lifts `dragged`: a new stager that stages every item at once, and the
+    /// session identity of the photo references.
+    func beginSession(for dragged: [PhotoItem]) -> (stager: DragOutStager, sessionID: UUID) {
+        let stager = DragOutStager(fileProvider: fileProvider, stagingDirectory: makeStagingDirectory())
+        self.stager = stager
+        let dragSessionID = UUID()
+        if let sessionID { PhotoDragPasteboard.endSession(sessionID) }
+        sessionID = dragSessionID
+        PhotoDragPasteboard.beginSession(dragSessionID)
+        reportedFailure = false
+        items = Dictionary(uniqueKeysWithValues: dragged.map { ($0.uid, $0) })
+        promiseNames = OutboundFileNames(items: dragged)
+        cachedFilenames.removeAll()
+
+        // Kick the disk-space preflight + staging now. The system's promise callbacks can arrive
+        // before this Task parks the job registry, which `DragOutStager.awaitStaged` tolerates.
+        let prefetchedItems = dragged
+        Task { @MainActor in
+            let decision = await stager.beginPrefetch(items: prefetchedItems)
+            if !decision.isAllowed {
+                self.reportFailure(.insufficientSpace)
+            }
+        }
+        // Resolve real filenames while the user is still holding the drag; a fast delivery can
+        // still race this and get the fallback name, which stays unique in the drag.
+        prefetchFilenames(for: dragged)
+        return (stager, dragSessionID)
     }
 
     private func reportFailure(_ kind: DragOutFailureKind) {
@@ -392,6 +403,12 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
     func draggingSession(
         _ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation
     ) {
+        endSession()
+    }
+
+    /// The task holds the stager itself, so the cleanup runs also when the grid and this controller went away during
+    /// the grace.
+    func endSession() {
         let stager = stager
         endedStager = stager
         endedSessionID = sessionID
@@ -401,17 +418,19 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
         items.removeAll()
         promiseNames = OutboundFileNames(items: [])
         cachedFilenames.removeAll()
+        let grace = teardownGraceNanoseconds
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: Self.teardownGraceNanoseconds)
-            guard let self else { return }
-            if self.stager == nil || self.stager === stager {
-                self.stager = nil
-                self.items.removeAll()
-                self.cachedFilenames.removeAll()
-            }
-            if self.endedStager === stager {
-                self.endedStager = nil
-                self.endedSessionID = nil
+            try? await Task.sleep(nanoseconds: grace)
+            if let self {
+                if self.stager == nil || self.stager === stager {
+                    self.stager = nil
+                    self.items.removeAll()
+                    self.cachedFilenames.removeAll()
+                }
+                if self.endedStager === stager {
+                    self.endedStager = nil
+                    self.endedSessionID = nil
+                }
             }
             await stager?.finishAndCleanup()
         }

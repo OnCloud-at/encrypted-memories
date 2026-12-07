@@ -95,13 +95,28 @@ public actor DragOutStager {
     public static func sweepAbandonedSessions(
         temporaryDirectory: URL = FileManager.default.temporaryDirectory
     ) -> Bool {
+        removeSessions(in: temporaryDirectory) { !DragOutSessionRegistry.shared.contains($0) }
+    }
+
+    /// The app quits: removes every entry of the shared `DragOut` folder, also the sessions that still stage or wait
+    /// for their delivery grace, because no grace cleanup runs after the process ends. A receiver that already got its
+    /// file keeps it: it holds its own copy. Links are removed, never followed. Returns false when an entry could not be
+    /// removed.
+    @discardableResult
+    public static func endAllSessions(
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory
+    ) -> Bool {
+        removeSessions(in: temporaryDirectory) { _ in true }
+    }
+
+    private static func removeSessions(in temporaryDirectory: URL, where shouldRemove: (URL) -> Bool) -> Bool {
         let root = sharedStagingDirectory(temporaryDirectory: temporaryDirectory)
         guard
             let entries = try? FileManager.default.contentsOfDirectory(
                 at: root, includingPropertiesForKeys: nil)
         else { return !FileManager.default.fileExists(atPath: root.path) }
         var swept = true
-        for entry in entries where !DragOutSessionRegistry.shared.contains(entry) {
+        for entry in entries where shouldRemove(entry) {
             do {
                 try TransientPlaintextPurge.removeWithoutFollowingLinks(at: entry, boundary: root)
             } catch {

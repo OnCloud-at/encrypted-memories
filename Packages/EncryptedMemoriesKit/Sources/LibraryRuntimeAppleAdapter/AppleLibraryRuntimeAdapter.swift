@@ -5,6 +5,9 @@ import PhotosCore
 #if canImport(UIKit) && !os(watchOS)
     import UIKit
 #endif
+#if os(macOS)
+    import AppKit
+#endif
 
 /// The process-wide Apple signal source for library resource policy.
 ///
@@ -62,6 +65,7 @@ public final class AppleLibraryRuntimeAdapter {
         installNetworkMonitor()
         installMemoryPressureSource()
         installProcessNotifications()
+        if let quitToken = Self.installDragOutCleanup() { notificationTokens.append(quitToken) }
         publishMemoryConditions()
         if runtimeState.snapshot().executionOpportunity == .foregroundActive {
             startStoragePolling()
@@ -206,6 +210,27 @@ public final class AppleLibraryRuntimeAdapter {
                 ) { [weak self] _ in
                     Task { @MainActor in self?.latchMemoryWarning() }
                 })
+        #endif
+    }
+
+    /// A drag out of the grid leaves decrypted copies in the temporary directory until its grace cleanup. The launch
+    /// removes the sessions that an earlier run left behind. On the Mac, quitting ends every session of this run,
+    /// because no grace cleanup runs after the process ends. iOS suspends an app and ends it without a quit event, so
+    /// there the sweep of the next launch removes them. Returns the token of the quit observer.
+    nonisolated static func installDragOutCleanup(
+        center: NotificationCenter = .default,
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory
+    ) -> NSObjectProtocol? {
+        Task.detached(priority: .utility) {
+            DragOutStager.sweepAbandonedSessions(temporaryDirectory: temporaryDirectory)
+        }
+        #if os(macOS)
+            // No queue: the observer runs on the posting thread before the app terminates.
+            return center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+                DragOutStager.endAllSessions(temporaryDirectory: temporaryDirectory)
+            }
+        #else
+            return nil
         #endif
     }
 
