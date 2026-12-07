@@ -135,26 +135,17 @@ public struct LibraryWorkloadGovernorPolicy: Sendable, Equatable {
 
 extension LibraryWorkloadGovernorPolicy {
     /// The lanes of the thumbnail crawl in the foreground, from the shared runtime state. Zero means: wait until the
-    /// state changes. The crawl waits on the networks where the backup waits for Wi-Fi (cellular data and Personal
-    /// Hotspot while "Use Cellular Data" is off; see `BackupThrottleInputs.waitsForWiFi`), and in Low Data Mode, which
-    /// the backup only slows down. Heat, Low Power Mode and a running upload follow the workload rule
-    /// `.backgroundThumbnailCrawl`. Photos on screen are not part of this budget: they load at once.
-    /// Before the first network path the state reports neither flag, so the crawl does not wait for the path.
-    /// Without a network the crawl does not wait either: its batches fail and back off.
+    /// state changes. Heat, Low Power Mode and a running upload or transfer follow the workload rule
+    /// `.backgroundThumbnailCrawl`. The network does not matter: the "Use Cellular Data" switch applies to backup
+    /// uploads only. Photos on screen are not part of this budget: they load at once.
     public func thumbnailCrawlBudget(
-        for snapshot: LibraryRuntimeSnapshot, usesMobileData: Bool, hasRunningUpload: Bool, baseConcurrency: Int
+        for snapshot: LibraryRuntimeSnapshot, hasRunningUpload: Bool, baseConcurrency: Int
     ) -> LibraryWorkloadBudget {
-        let network = snapshot.network
-        if network.isConstrained || (network.isReachable && network.isExpensive && !usesMobileData) {
-            return LibraryWorkloadBudget(maxConcurrentItems: 0, shouldYield: true, allowsNetwork: false)
-        }
-        return budget(
+        budget(
             for: .backgroundThumbnailCrawl,
             signals: LibraryWorkloadSignals(
                 thermalLevel: snapshot.thermalLevel,
                 isLowPowerMode: snapshot.isLowPowerMode,
-                isNetworkConstrained: network.isConstrained,
-                isNetworkExpensive: network.isExpensive,
                 hasActiveUserInitiatedTransfer: snapshot.activeUserTransferCount > 0 || hasRunningUpload
             ),
             baseConcurrency: baseConcurrency

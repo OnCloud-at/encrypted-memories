@@ -8,12 +8,9 @@ import Testing
 struct ThumbnailCrawlBudgetTests {
     private let governor = LibraryWorkloadGovernorPolicy()
 
-    private func lanes(
-        _ snapshot: LibraryRuntimeSnapshot, usesMobileData: Bool = false, upload: Bool = false, base: Int = 4
-    ) -> Int {
-        governor.thumbnailCrawlBudget(
-            for: snapshot, usesMobileData: usesMobileData, hasRunningUpload: upload, baseConcurrency: base
-        ).maxConcurrentItems
+    private func lanes(_ snapshot: LibraryRuntimeSnapshot, upload: Bool = false, base: Int = 4) -> Int {
+        governor.thumbnailCrawlBudget(for: snapshot, hasRunningUpload: upload, baseConcurrency: base)
+            .maxConcurrentItems
     }
 
     @Test func aDeviceWithoutPressureRunsEveryLane() {
@@ -33,38 +30,20 @@ struct ThumbnailCrawlBudgetTests {
         #expect(lanes(LibraryRuntimeSnapshot(thermalLevel: .critical)) == 0)
     }
 
-    @Test func lowDataModeHoldsTheCrawlWhateverTheSetting() {
-        let snapshot = LibraryRuntimeSnapshot(network: LibraryNetworkState(isConstrained: true))
-        #expect(lanes(snapshot, usesMobileData: false) == 0)
-        #expect(lanes(snapshot, usesMobileData: true) == 0, "Low Data Mode asks apps to move less data")
-    }
-
-    @Test func cellularDataHoldsTheCrawlOnlyWhileTheSettingIsOff() {
-        let snapshot = LibraryRuntimeSnapshot(network: LibraryNetworkState(isExpensive: true))
-        #expect(lanes(snapshot, usesMobileData: false) == 0)
-        #expect(lanes(snapshot, usesMobileData: true) == 4, "the setting lets the crawl use cellular data")
-        #expect(lanes(LibraryRuntimeSnapshot(), usesMobileData: false) == 4, "Wi-Fi never waits")
-    }
-
-    @Test func aVPNOverCellularDataCountsAsCellularData() {
-        let tunnel = LibraryNetworkPath(
-            isSatisfied: true, usedInterfaces: [.other], availableInterfaces: [.other, .cellular])
-        let snapshot = LibraryRuntimeSnapshot(network: LibraryNetworkState(path: tunnel))
-        #expect(lanes(snapshot, usesMobileData: false) == 0)
-    }
-
-    @Test func noNetworkPathAndNoNetworkAtAllDoNotHoldTheCrawl() {
-        // An offline crawl fails its batches and backs off; it never waits for a network that the person controls.
-        let offline = LibraryRuntimeSnapshot(network: LibraryNetworkState(isReachable: false, isExpensive: true))
-        #expect(lanes(offline, usesMobileData: false) == 4)
-        // Before the first path nothing is known, and the process state of the package tests starts that way.
-        #expect(lanes(LibraryRuntimeSnapshot(network: .undetermined), usesMobileData: false) == 4)
-    }
-
-    @Test func heatKeepsTheLaneRuleOnACellularNetworkThatTheSettingAllows() {
-        let cellular = LibraryNetworkState(isExpensive: true)
-        #expect(lanes(LibraryRuntimeSnapshot(thermalLevel: .serious, network: cellular), usesMobileData: true) == 1)
-        #expect(lanes(LibraryRuntimeSnapshot(thermalLevel: .critical, network: cellular), usesMobileData: true) == 0)
+    @Test func theNetworkDoesNotChangeTheLanes() {
+        // The "Use Cellular Data" switch applies to backup uploads only.
+        let networks = [
+            LibraryNetworkState(isExpensive: true),
+            LibraryNetworkState(isConstrained: true),
+            LibraryNetworkState(isConstrained: true, isExpensive: true),
+            LibraryNetworkState(isReachable: false),
+            .undetermined,
+        ]
+        for network in networks {
+            #expect(lanes(LibraryRuntimeSnapshot(network: network)) == 4, "\(network)")
+            #expect(lanes(LibraryRuntimeSnapshot(thermalLevel: .serious, network: network)) == 1, "\(network)")
+            #expect(lanes(LibraryRuntimeSnapshot(thermalLevel: .critical, network: network)) == 0, "\(network)")
+        }
     }
 
     @Test func theLanesNeverExceedTheBase() {

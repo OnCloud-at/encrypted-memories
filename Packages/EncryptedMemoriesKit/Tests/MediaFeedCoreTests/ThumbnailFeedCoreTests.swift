@@ -573,33 +573,6 @@ enum CrawlHold: String, CaseIterable, Sendable {
     }
 }
 
-/// A state of the device in which the foreground crawl waits, with the change that lets it run again.
-struct HeldCrawlState: Sendable, CustomTestStringConvertible {
-    let name: String
-    let apply: @Sendable (LibraryRuntimeState, MobileDataSetting) -> Void
-    let lift: @Sendable (LibraryRuntimeState, MobileDataSetting) -> Void
-    var testDescription: String { name }
-
-    static let all: [HeldCrawlState] = [
-        HeldCrawlState(
-            name: "critical heat",
-            apply: { state, _ in state.update { $0.thermalLevel = .critical } },
-            lift: { state, _ in state.update { $0.thermalLevel = .nominal } }),
-        HeldCrawlState(
-            name: "Low Data Mode",
-            apply: { state, _ in state.update { $0.network = LibraryNetworkState(isConstrained: true) } },
-            lift: { state, _ in state.update { $0.network = LibraryNetworkState() } }),
-        HeldCrawlState(
-            name: "cellular data with the setting off",
-            apply: { state, _ in state.update { $0.network = LibraryNetworkState(isExpensive: true) } },
-            lift: { state, _ in state.update { $0.network = LibraryNetworkState() } }),
-        HeldCrawlState(
-            name: "cellular data until the person turns the setting on",
-            apply: { state, _ in state.update { $0.network = LibraryNetworkState(isExpensive: true) } },
-            lift: { _, setting in setting.defaults.set(true, forKey: AppSettingsKey.backupUsesMobileData) }),
-    ]
-}
-
 /// A state of the device in which the foreground crawl runs `lanes` batches at once. `apply` returns what must stay
 /// alive for the state to last.
 struct SlowCrawlState: Sendable, CustomTestStringConvertible {
@@ -627,12 +600,6 @@ struct SlowCrawlState: Sendable, CustomTestStringConvertible {
             }),
         SlowCrawlState(name: "a running upload", lanes: 1, apply: { $0.beginActivity(.upload) }),
         SlowCrawlState(name: "a running transfer of the person", lanes: 1, apply: { $0.beginActivity(.userTransfer) }),
-        SlowCrawlState(
-            name: "cellular data with the setting on", lanes: workers,
-            apply: { state in
-                state.update { $0.network = LibraryNetworkState(isExpensive: true) }
-                return nil
-            }),
     ]
 }
 
@@ -1392,41 +1359,23 @@ struct ThumbnailFeedCoreTests {
 
     // MARK: Foreground crawl gates (#1718)
 
-    /// A saved setting of its own, so a test never reads or changes the defaults of the person.
-    private static func mobileDataSetting(enabled: Bool) -> (setting: MobileDataSetting, cleanup: @Sendable () -> Void)
-    {
-        let suite = "feed-core-mobile-data-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.set(enabled, forKey: AppSettingsKey.backupUsesMobileData)
-        nonisolated(unsafe) let owned = defaults
-        return (MobileDataSetting(defaults: defaults), { owned.removePersistentDomain(forName: suite) })
-    }
-
     private static func gatedFeed(
-        _ prefix: String, runtimeState: LibraryRuntimeState, loader: ThumbnailBatchLoader, setting: MobileDataSetting,
-        workers: Int = 2
+        _ prefix: String, runtimeState: LibraryRuntimeState, loader: ThumbnailBatchLoader, workers: Int = 2
     ) -> ThumbnailFeedCore {
         ThumbnailFeedCore(
             cache: Self.cache(prefix, runtimeState: runtimeState),
             loader: loader,
             configuration: Self.configuration(
-                downloadConcurrencyLimit: workers, initialDownloadConcurrency: workers, batchSize: 1),
-            mobileDataSetting: setting
+                downloadConcurrencyLimit: workers, initialDownloadConcurrency: workers, batchSize: 1)
         )
     }
 
-    @Test(arguments: HeldCrawlState.all)
-    func aHeldCrawlStopsLoadsPhotosOnScreenAtOnceAndRunsAgainWhenTheStateLifts(
-        _ held: HeldCrawlState
-    ) async throws {
+    @Test func aHotDeviceHoldsTheCrawlLoadsPhotosOnScreenAtOnceAndRunsAgainWhenItCoolsDown() async throws {
         let crawled = (0..<3).map { Self.uid("held-crawl-\($0)") }
         let visible = Self.uid("held-crawl-visible")
         let loader = LaneRecordingLoader(payload: Self.pngData(width: 24, height: 24))
-        let runtimeState = LibraryRuntimeState()
-        let owned = Self.mobileDataSetting(enabled: false)
-        defer { owned.cleanup() }
-        let feed = Self.gatedFeed("held-crawl", runtimeState: runtimeState, loader: loader, setting: owned.setting)
-        held.apply(runtimeState, owned.setting)
+        let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
+        let feed = Self.gatedFeed("held-crawl", runtimeState: runtimeState, loader: loader)
         await feed.startPrefetch(crawled)
 
         // The workers stop instead of polling, and nothing loads: nobody on screen asked for a photo.
@@ -1436,23 +1385,38 @@ struct ThumbnailFeedCoreTests {
             stopped.increment()
         }
         try await Self.waitUntil { stopped.value() == 1 }
-        #expect(stopped.value() == 1, "the crawl workers stop while the state holds the crawl: \(held.name)")
+        #expect(stopped.value() == 1, "the crawl workers stop while the device is critically hot")
         waiter.cancel()
         _ = try? await waiter.value
         try await Task.sleep(for: .milliseconds(200))
-        #expect(await loader.requests.isEmpty, "the crawl loads nothing: \(held.name)")
+        #expect(await loader.requests.isEmpty, "the crawl loads nothing")
         #expect(await feed.hasPendingThumbnailWork(), "the crawl keeps its place")
 
-        // A photo on screen loads at once, whatever holds the crawl.
+        // A photo on screen loads at once.
         _ = await feed.requestPriority(visible)
         try await Self.waitUntil { await loader.requests.count == 1 }
-        #expect(await loader.requests.map(\.priority) == [.visibleNow], "a photo on screen loads: \(held.name)")
+        #expect(await loader.requests.map(\.priority) == [.visibleNow], "a photo on screen loads")
         #expect(await loader.requests.flatMap(\.uids) == [visible])
 
-        held.lift(runtimeState, owned.setting)
+        runtimeState.update { $0.thermalLevel = .nominal }
         try await Self.waitUntil { await loader.requests.count == 4 }
         #expect(await loader.requests.dropFirst().map(\.priority) == Array(repeating: .idleLibraryCrawl, count: 3))
         #expect(Set(await loader.requests.flatMap(\.uids)) == Set(crawled + [visible]), "the crawl runs again")
+        await feed.stopPrefetchAndWait()
+    }
+
+    @Test func theCrawlIgnoresTheNetworkAndTheSwitchForCellularData() async throws {
+        // "Use Cellular Data" applies to backup uploads only: cellular data, Personal Hotspot and Low Data Mode leave
+        // the crawl as it is, also with the saved switch off.
+        let crawled = (0..<6).map { Self.uid("network-crawl-\($0)") }
+        let loader = LaneRecordingLoader(payload: Self.pngData(width: 24, height: 24))
+        let runtimeState = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(network: LibraryNetworkState(isConstrained: true, isExpensive: true)))
+        let feed = Self.gatedFeed("network-crawl", runtimeState: runtimeState, loader: loader)
+        await feed.startPrefetch(crawled)
+
+        try await Self.waitUntil { Set(await loader.requests.flatMap(\.uids)) == Set(crawled) }
+        #expect(Set(await loader.requests.flatMap(\.uids)) == Set(crawled), "the crawl loads on a costly network")
         await feed.stopPrefetchAndWait()
     }
 
@@ -1466,12 +1430,8 @@ struct ThumbnailFeedCoreTests {
             if priority == .idleLibraryCrawl { await firstBatches.wait() }
         }
         let runtimeState = LibraryRuntimeState()
-        // The setting is on for the cellular case that still runs, and irrelevant for the others.
-        let owned = Self.mobileDataSetting(enabled: true)
-        defer { owned.cleanup() }
         let feed = Self.gatedFeed(
-            "lanes-crawl", runtimeState: runtimeState, loader: loader, setting: owned.setting,
-            workers: SlowCrawlState.workers)
+            "lanes-crawl", runtimeState: runtimeState, loader: loader, workers: SlowCrawlState.workers)
         let state = slow.apply(runtimeState)
         defer { withExtendedLifetime(state) {} }
         await feed.startPrefetch(crawled)
@@ -1494,6 +1454,132 @@ struct ThumbnailFeedCoreTests {
         await feed.stopPrefetchAndWait()
     }
 
+    /// One lane (Low Power Mode), four workers, and a batch that stays in flight. Returns once the three workers
+    /// without a lane have settled.
+    private static func oneLaneWithFourWorkers(
+        _ prefix: String
+    ) async throws -> (
+        feed: ThumbnailFeedCore, runtimeState: LibraryRuntimeState, loader: LaneRecordingLoader, batches: OneShotGate,
+        crawled: [PhotoUID]
+    ) {
+        let crawled = (0..<8).map { Self.uid("\(prefix)-\($0)") }
+        let batches = OneShotGate()
+        let loader = LaneRecordingLoader(payload: Self.pngData(width: 24, height: 24)) { priority, _ in
+            if priority == .idleLibraryCrawl { await batches.wait() }
+        }
+        let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(isLowPowerMode: true))
+        let feed = Self.gatedFeed(prefix, runtimeState: runtimeState, loader: loader, workers: 4)
+        await feed.startPrefetch(crawled)
+        try await Self.waitUntil { await loader.activeCrawlLoads == 1 }
+        try await Self.waitUntil { await feed.crawlLaneWaiterCountForTesting() == 3 }
+        return (feed, runtimeState, loader, batches, crawled)
+    }
+
+    @Test func workersWithoutALaneSleepInsteadOfPolling() async throws {
+        let setup = try await Self.oneLaneWithFourWorkers("sleeping-lanes")
+        let feed = setup.feed
+
+        // The three workers found the lane in use once each. While the batch runs, nothing wakes them.
+        let before = await feed.crawlLaneRefusalCountForTesting()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(await feed.crawlLaneRefusalCountForTesting() == before, "no wake-up while the lane stays in use")
+        #expect(await feed.crawlLaneWaiterCountForTesting() == 3)
+
+        // A change of the state that grants no lane wakes nobody either.
+        setup.runtimeState.update { $0.thermalLevel = .fair }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await feed.crawlLaneRefusalCountForTesting() == before, "a change without a free lane wakes nobody")
+
+        // The lane frees: the crawl goes on, one batch at a time.
+        await setup.batches.open()
+        try await Self.waitUntil { Set(await setup.loader.requests.flatMap(\.uids)).isSuperset(of: setup.crawled) }
+        #expect(await setup.loader.peakConcurrentCrawlLoads == 1)
+        await feed.stopPrefetchAndWait()
+    }
+
+    @Test func sleepingWorkersTakeTheLanesThatTheBudgetGrantsLater() async throws {
+        let setup = try await Self.oneLaneWithFourWorkers("growing-lanes")
+
+        // Low Power Mode ends while the first batch loads: the sleeping workers run, with no lane freed first.
+        setup.runtimeState.update { $0.isLowPowerMode = false }
+        try await Self.waitUntil { await setup.loader.activeCrawlLoads == 4 }
+        #expect(await setup.loader.activeCrawlLoads == 4)
+
+        await setup.batches.open()
+        try await Self.waitUntil { Set(await setup.loader.requests.flatMap(\.uids)).isSuperset(of: setup.crawled) }
+        await setup.feed.stopPrefetchAndWait()
+    }
+
+    @Test func aCrawlThatTurnsHeldWhileWorkersSleepForALaneStopsAndRunsAgain() async throws {
+        let setup = try await Self.oneLaneWithFourWorkers("held-sleepers")
+
+        // The device gets critically hot while the first batch loads. When the batch ends, the lane frees, the
+        // sleeping workers find the crawl held, and every worker stops.
+        setup.runtimeState.update { $0.thermalLevel = .critical }
+        await setup.batches.open()
+        let stopped = Counter()
+        let waiter = Task {
+            try await setup.feed.waitForPrefetchToFinish()
+            stopped.increment()
+        }
+        try await Self.waitUntil { stopped.value() == 1 }
+        #expect(stopped.value() == 1, "the workers stop, also those that slept for a lane")
+        waiter.cancel()
+        _ = try? await waiter.value
+        #expect(await setup.feed.crawlLaneWaiterCountForTesting() == 0)
+        #expect(await setup.loader.requests.count == 1, "the held crawl loads nothing more")
+
+        setup.runtimeState.update { $0.thermalLevel = .nominal }
+        try await Self.waitUntil { Set(await setup.loader.requests.flatMap(\.uids)).isSuperset(of: setup.crawled) }
+        await setup.feed.stopPrefetchAndWait()
+    }
+
+    @Test func aLateDownloadWithoutPressureLeavesTheWorkersTheirDiskWork() async throws {
+        // Without pressure there is no limit: the download slots hold the crawl back, as before the lanes. A worker
+        // does not sleep for a lane, so photos that sit on disk already are still checked off while the download runs.
+        let late = Self.uid("late-nominal-late")
+        let onDisk = (0..<3).map { Self.uid("late-nominal-disk-\($0)") }
+        let cache = Self.cache("late-nominal")
+        for uid in onDisk { cache.storeToDisk(Self.pngData(width: 24, height: 24), for: uid) }
+        let loader = PartialLateLoader(payload: Self.pngData(width: 24, height: 24))
+        let feed = ThumbnailFeedCore(
+            cache: cache, loader: loader,
+            configuration: Self.configuration(downloadConcurrencyLimit: 1, initialDownloadConcurrency: 1, batchSize: 1)
+        )
+        await feed.startPrefetch([late] + onDisk)
+
+        try await Self.waitUntil { await loader.requests.count == 1 }
+        try await Task.sleep(for: .milliseconds(2_500))
+        #expect(await feed.crawlLaneWaiterCountForTesting() == 0, "no worker sleeps for a lane without pressure")
+        #expect(await feed.crawlLaneRefusalCountForTesting() == 0, "no lane is refused without pressure")
+
+        await loader.release()
+        await Self.join(Task { await feed.stopPrefetchAndWait() }, "the feed stops")
+    }
+
+    @Test func stoppingTheFeedEndsWorkersThatSleepForALane() async throws {
+        let crawled = (0..<6).map { Self.uid("stopped-lanes-\($0)") }
+        let loader = PartialLateLoader(payload: Self.pngData(width: 24, height: 24))
+        let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .serious))
+        let feed = ThumbnailFeedCore(
+            cache: Self.cache("stopped-lanes", runtimeState: runtimeState),
+            loader: loader,
+            configuration: Self.configuration(downloadConcurrencyLimit: 4, initialDownloadConcurrency: 4, batchSize: 2)
+        )
+        await feed.startPrefetch(crawled)
+
+        // The first batch times out and its late download keeps the only lane: every worker sleeps for a lane, and no
+        // lane frees by itself, so only the stop can end the sleep.
+        try await Self.waitUntil { await feed.crawlLaneWaiterCountForTesting() == 4 }
+        #expect(await feed.crawlLaneWaiterCountForTesting() == 4)
+        await feed.stopPrefetch()
+        try await Self.waitUntil { await feed.crawlLaneWaiterCountForTesting() == 0 }
+        #expect(await feed.crawlLaneWaiterCountForTesting() == 0, "no worker sleeps after the stop")
+
+        await loader.release()
+        await Self.join(Task { await feed.stopPrefetchAndWait() }, "the stopped feed ends every worker")
+    }
+
     @Test func theCrawlContinuesFromItsSavedProgressWhenTheStateLifts() async throws {
         let crawled = (0..<5).map { Self.uid("progress-crawl-\($0)") }
         let thirdBatch = OneShotGate()
@@ -1504,10 +1590,8 @@ struct ThumbnailFeedCoreTests {
             await thirdBatch.wait()
         }
         let runtimeState = LibraryRuntimeState()
-        let owned = Self.mobileDataSetting(enabled: false)
-        defer { owned.cleanup() }
         let feed = Self.gatedFeed(
-            "progress-crawl", runtimeState: runtimeState, loader: loader, setting: owned.setting, workers: 1)
+            "progress-crawl", runtimeState: runtimeState, loader: loader, workers: 1)
         await feed.startPrefetch(crawled)
         await thirdStarted.wait()
 
@@ -1539,38 +1623,24 @@ struct ThumbnailFeedCoreTests {
         // Serious heat leaves one lane. The first batch delivers one photo, so the feed neither backs off nor lowers
         // its slot count when the batch times out after one second; only the lane keeps the next batch away.
         let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .serious))
-        let owned = Self.mobileDataSetting(enabled: false)
-        defer { owned.cleanup() }
         let feed = ThumbnailFeedCore(
             cache: Self.cache("late-lane", runtimeState: runtimeState),
             loader: loader,
-            configuration: Self.configuration(downloadConcurrencyLimit: 4, initialDownloadConcurrency: 4, batchSize: 2),
-            mobileDataSetting: owned.setting
+            configuration: Self.configuration(downloadConcurrencyLimit: 4, initialDownloadConcurrency: 4, batchSize: 2)
         )
         await feed.startPrefetch(crawled)
 
         try await Self.waitUntil { await loader.requests.count == 1 }
         try await Task.sleep(for: .milliseconds(2_500))
         #expect(await loader.requests.count == 1, "the late batch still occupies the only lane")
+        // Every worker sleeps for the lane that the late download holds: nothing wakes them, and nothing spins.
+        let refusals = await feed.crawlLaneRefusalCountForTesting()
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await feed.crawlLaneRefusalCountForTesting() == refusals, "no wake-up while the late download runs")
+        #expect(await feed.crawlLaneWaiterCountForTesting() == 4)
 
         await loader.release()
         try await Self.waitUntil { Set(await loader.requests.flatMap { $0 }).isSuperset(of: crawled) }
-        await feed.stopPrefetchAndWait()
-    }
-
-    @Test func theCrawlDoesNotWaitForTheFirstNetworkPath() async throws {
-        // `LibraryRuntimeState.shared` starts without a network path, and so do the package tests that use it.
-        let crawled = [Self.uid("undetermined-crawl-a"), Self.uid("undetermined-crawl-b")]
-        let loader = LaneRecordingLoader(payload: Self.pngData(width: 24, height: 24))
-        let runtimeState = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(network: .undetermined))
-        let owned = Self.mobileDataSetting(enabled: false)
-        defer { owned.cleanup() }
-        let feed = Self.gatedFeed(
-            "undetermined-crawl", runtimeState: runtimeState, loader: loader, setting: owned.setting)
-        await feed.startPrefetch(crawled)
-
-        try await Self.waitUntil { await loader.requests.count == 2 }
-        #expect(Set(await loader.requests.flatMap(\.uids)) == Set(crawled))
         await feed.stopPrefetchAndWait()
     }
 

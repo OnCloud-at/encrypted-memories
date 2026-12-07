@@ -347,6 +347,12 @@ public actor ThumbnailFeedCore {
     private nonisolated let crawlGate: ThumbnailCrawlGate
     /// The crawl batches that run now. A photo on screen takes no lane.
     private var crawlLanesInUse = 0
+    /// The workers that found every crawl lane in use. They sleep until a lane frees, a photo on screen arrives or
+    /// the budget grows; none of them polls on a timer.
+    private var laneWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Watches the budget while a worker waits for a lane. Upload start and end publish no snapshot, so a growing
+    /// budget after an upload ends reaches the waiters at the next lane that frees.
+    private var laneWatchTask: Task<Void, Never>?
 
     private var priority: [PhotoUID] = []
     private var priorityByUID: [PhotoUID: ThumbnailPriority] = [:]
@@ -540,6 +546,8 @@ public actor ThumbnailFeedCore {
         private nonisolated let testingHooks = ThumbnailFeedCoreTestingHooks()
         private var downloadSlotWaitHookForTesting: (@Sendable () -> Void)?
         private var windowPermitReturnHookForTesting: (@Sendable () async -> Void)?
+        /// How often a worker found every crawl lane in use. A worker that sleeps for a lane counts once per wake.
+        private var crawlLaneRefusalsForTesting = 0
     #endif
 
     public init(
@@ -549,14 +557,12 @@ public actor ThumbnailFeedCore {
         coverageStore: (any ThumbnailCoverageCheckpointStore)? = nil,
         diagnostics: PhotoDiagnostics = .shared,
         clock: @escaping @Sendable () -> Date = { Date() },
-        resourceCoordinator: LibraryResourceCoordinator = .shared,
-        mobileDataSetting: MobileDataSetting = MobileDataSetting()
+        resourceCoordinator: LibraryResourceCoordinator = .shared
     ) {
         self.cache = cache
         self.resourceCoordinator = resourceCoordinator
         self.crawlGate = ThumbnailCrawlGate(
-            mobileData: mobileDataSetting, runtimeState: cache.runtimeState,
-            laneLimit: configuration.downloadConcurrencyLimit)
+            runtimeState: cache.runtimeState, laneLimit: configuration.downloadConcurrencyLimit)
         self.loader = loader
         self.configuration = configuration
         self.coverageStore = coverageStore
@@ -925,6 +931,8 @@ public actor ThumbnailFeedCore {
         priorityByUID[uid] = requestedPriority
         trimPriorityQueueIfNeeded()
         endWindowPermitWaits()
+        // A photo on screen takes no lane, so a worker that waits for one takes this photo.
+        wakeCrawlLaneWaiters()
         startWorkers()
         return true
     }
@@ -2140,31 +2148,97 @@ public actor ThumbnailFeedCore {
 
     /// How many crawl batches may run at once in the state of the device; none means that the crawl waits. It waits
     /// while the device is nearly full, because the cache cannot keep what it downloads, while the app is suspended,
-    /// while the device is critically hot, and on a network that the backup avoids too (cellular data and Personal
-    /// Hotspot while "Use Cellular Data" is off, and Low Data Mode). With a running upload, in Low Power Mode and
-    /// while the device is seriously hot, one batch runs. Visible photos still load. In a background window of iOS the
-    /// crawl also runs under the coordinator's permit (`backgroundWindowPermit`).
+    /// and while the device is critically hot. With a running upload, in Low Power Mode and while the device is
+    /// seriously hot, one batch runs. The network does not matter: the "Use Cellular Data" switch applies to backup
+    /// uploads only. Visible photos still load. In a background window of iOS the crawl also runs under the
+    /// coordinator's permit (`backgroundWindowPermit`).
     private struct ThumbnailCrawlGate: Sendable {
         let governor = LibraryWorkloadGovernorPolicy()
-        let mobileData: MobileDataSetting
         let runtimeState: LibraryRuntimeState
         let laneLimit: Int
 
         func lanes(_ snapshot: LibraryRuntimeSnapshot) -> Int {
             if snapshot.storagePressure == .critical || snapshot.executionOpportunity == .suspended { return 0 }
             return governor.thumbnailCrawlBudget(
-                for: snapshot, usesMobileData: mobileData.isEnabled,
-                hasRunningUpload: runtimeState.runningUploadCount() > 0, baseConcurrency: laneLimit
+                for: snapshot, hasRunningUpload: runtimeState.runningUploadCount() > 0, baseConcurrency: laneLimit
             ).maxConcurrentItems
         }
     }
 
-    /// A crawl batch takes a lane before it takes photos, and gives it back when its turn of the worker ends.
+    /// A crawl batch takes a lane before it takes photos, and gives it back when its turn of the worker ends. A photo
+    /// on screen never waits for a lane: a worker without one still takes it, and a worker with one takes it first.
     private func reserveCrawlLane() -> Bool {
-        // A batch that timed out keeps downloading and still occupies its lane until it returns.
-        guard crawlLanesInUse + timedOutLoaders < crawlGate.lanes(cache.runtimeState.snapshot()) else { return false }
+        guard crawlLaneIsFree(crawlGate.lanes(cache.runtimeState.snapshot())) else {
+            #if DEBUG
+                crawlLaneRefusalsForTesting += 1
+            #endif
+            return false
+        }
         crawlLanesInUse += 1
         return true
+    }
+
+    /// Whether a crawl batch may start with `lanes` lanes. Without a limit (every worker has a lane) the download
+    /// slots limit the crawl, as before the lanes. With a limit, a batch that timed out keeps downloading and still
+    /// counts against the lanes until it returns, a batch of a photo on screen too.
+    private func crawlLaneIsFree(_ lanes: Int) -> Bool {
+        lanes >= crawlGate.laneLimit || crawlLanesInUse + timedOutLoaders < lanes
+    }
+
+    private func releaseCrawlLane() {
+        crawlLanesInUse -= 1
+        wakeCrawlLaneWaiters()
+    }
+
+    /// Sleeps until a lane may be free. The caller found no lane and has not suspended since, so no wake is lost.
+    private func waitForCrawlLane() async {
+        guard !Task.isCancelled else { return }
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume()
+                    return
+                }
+                laneWaiters[id] = continuation
+                watchCrawlLaneBudget()
+            }
+        } onCancel: {
+            Task { await self.cancelLaneWaiter(id) }
+        }
+    }
+
+    private func cancelLaneWaiter(_ id: UUID) {
+        laneWaiters.removeValue(forKey: id)?.resume()
+        if laneWaiters.isEmpty { stopWatchingCrawlLaneBudget() }
+    }
+
+    private func wakeCrawlLaneWaiters() {
+        guard !laneWaiters.isEmpty else { return }
+        let waiters = laneWaiters
+        laneWaiters.removeAll(keepingCapacity: true)
+        stopWatchingCrawlLaneBudget()
+        for waiter in waiters.values { waiter.resume() }
+    }
+
+    private func watchCrawlLaneBudget() {
+        guard laneWatchTask == nil else { return }
+        let updates = cache.runtimeState.updates()
+        laneWatchTask = Task { [weak self] in
+            for await snapshot in updates {
+                guard let self, !Task.isCancelled else { return }
+                await self.crawlBudgetChanged(snapshot)
+            }
+        }
+    }
+
+    private func stopWatchingCrawlLaneBudget() {
+        laneWatchTask?.cancel()
+        laneWatchTask = nil
+    }
+
+    private func crawlBudgetChanged(_ snapshot: LibraryRuntimeSnapshot) {
+        if crawlLaneIsFree(crawlGate.lanes(snapshot)) { wakeCrawlLaneWaiters() }
     }
 
     /// In a background window every batch waits for the coordinator's single heavy permit, so a waiting backup item
@@ -2203,8 +2277,8 @@ public actor ThumbnailFeedCore {
     }
 
     /// The pause of a worker that may not crawl now: a permit wait that ended while the app is still, or again, in a
-    /// background window (a new window began or the account changed), or every crawl lane in use. It keeps these cases
-    /// from spinning, and a photo on screen finds a worker within this time.
+    /// background window (a new window began or the account changed). It keeps this case from spinning, and a photo
+    /// on screen finds a worker within this time. A worker without a free lane does not use it: it sleeps.
     private static let windowPermitRetryDelay: Duration = .milliseconds(50)
 
     private nonisolated func crawlIsHeld() -> Bool {
@@ -2215,8 +2289,7 @@ public actor ThumbnailFeedCore {
     private func sleepUntilCrawlMayRun() {
         guard crawlWakeTask == nil else { return }
         let gate = crawlGate
-        // The saved mobile-data setting ends the wait too, not only the runtime state.
-        let updates = gate.mobileData.updates(of: cache.runtimeState)
+        let updates = cache.runtimeState.updates()
         let generation = prefetchGeneration
         crawlWakeTask = Task { [weak self] in
             for await snapshot in updates where gate.lanes(snapshot) > 0 {
@@ -2288,13 +2361,24 @@ public actor ThumbnailFeedCore {
             // A wait that ended without a permit decides again from the state now: a new window waits again.
             // A photo on screen takes no lane: it loads when the crawl is held or runs at its limit.
             let laneReserved = reserveCrawlLane()
-            defer { if laneReserved { crawlLanesInUse -= 1 } }
+            defer { if laneReserved { releaseCrawlLane() } }
             let crawlAllowed = laneReserved && (windowPermit != nil || !isInBackgroundWindow())
             if !crawlAllowed, priority.isEmpty {
                 // A held crawl stops instead of waking every 50 ms until the state changes.
                 if crawlIsHeld() {
                     sleepUntilCrawlMayRun()
                     return
+                }
+                if !laneReserved {
+                    // Every lane is in use. Give back the permit and the download slot that this turn holds, then
+                    // sleep until a lane frees, a photo on screen arrives or the budget grows.
+                    windowPermit?.release()
+                    if countedSlot {
+                        activeDownloaders = max(0, activeDownloaders - 1)
+                        countedSlot = false
+                    }
+                    await waitForCrawlLane()
+                    continue
                 }
                 try? await Task.sleep(for: Self.windowPermitRetryDelay)
                 continue
@@ -2653,6 +2737,8 @@ public actor ThumbnailFeedCore {
         timedOutLoaders = max(0, timedOutLoaders - 1)
         downloadInFlight = max(0, downloadInFlight - itemCount)
         batchesInFlight[batchID] = nil
+        // The late download gives its lane back.
+        wakeCrawlLaneWaiters()
     }
 
     /// Reserves queue candidates on the actor, then yields it while the dedicated executor performs the actual
@@ -3758,6 +3844,12 @@ public actor ThumbnailFeedCore {
 
         /// Debug-only seam that reports whether a held crawl still waits for its wake.
         func crawlWakePendingForTesting() -> Bool { crawlWakeTask != nil }
+
+        /// Debug-only seam that reports how often a worker found every crawl lane in use.
+        func crawlLaneRefusalCountForTesting() -> Int { crawlLaneRefusalsForTesting }
+
+        /// Debug-only seam that reports how many workers sleep for a crawl lane.
+        func crawlLaneWaiterCountForTesting() -> Int { laneWaiters.count }
 
         /// Debug-only seam that reports how often the workers started.
         func workerStartCountForTesting() -> Int { workerStarts }

@@ -46,28 +46,6 @@ final class BackupWaitingForWiFiTests: XCTestCase {
         XCTAssertFalse(BackupThrottleInputs.unconstrained.waitsForWiFi)
     }
 
-    /// For a determined path without Low Data Mode. Two differences are deliberate: Low Data Mode holds the crawl
-    /// and only slows the backup, and before the first network path the backup waits while the crawl runs.
-    func testTheThumbnailCrawlHoldsOnACellularPathExactlyWhenTheBackupWaitsForWiFi() {
-        let governor = LibraryWorkloadGovernorPolicy()
-        for reachable in [true, false] {
-            for expensive in [true, false] {
-                for usesMobileData in [true, false] {
-                    var snapshot = LibraryRuntimeSnapshot()
-                    snapshot.network = LibraryNetworkState(
-                        isReachable: reachable, isConstrained: false, isExpensive: expensive)
-                    let waits = BackupThrottleInputs(runtime: snapshot, usesMobileData: usesMobileData).waitsForWiFi
-                    let lanes = governor.thumbnailCrawlBudget(
-                        for: snapshot, usesMobileData: usesMobileData, hasRunningUpload: false, baseConcurrency: 4
-                    ).maxConcurrentItems
-                    XCTAssertEqual(
-                        lanes == 0, waits,
-                        "reachable \(reachable), expensive \(expensive), mobile data \(usesMobileData)")
-                }
-            }
-        }
-    }
-
     func testRuntimeSnapshotMapsTheSharedNetworkSignal() {
         var snapshot = LibraryRuntimeSnapshot()
         snapshot.network = LibraryNetworkState(isReachable: true, isConstrained: false, isExpensive: true)
