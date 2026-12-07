@@ -1,0 +1,14 @@
+{
+  "logs": {
+    "ios": {
+      "seconds": 1136.8,
+      "tests": 433
+    },
+    "package": {
+      "seconds": 1202.9,
+      "tests": 10121
+    }
+  },
+  "tolerance_percent": 10,
+  "version": 1
+}

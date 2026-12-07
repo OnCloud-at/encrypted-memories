@@ -947,6 +947,114 @@ class PullRequestWorkflowTests < Minitest::Test
     end
   end
 
+  def hygiene_step(name)
+    @workflow.fetch("jobs").fetch("repository-hygiene").fetch("steps").find { |step| step["name"] == name }
+  end
+
+  def test_the_test_rule_tests_run_in_the_hygiene_job
+    run = hygiene_step("Test GitHub automation").fetch("run")
+    %w[test_check_test_rules.py test_report_test_durations.py].each do |file|
+      assert_includes run, "python3 .github/scripts/#{file}"
+      assert File.exist?(File.expand_path(file, __dir__))
+    end
+  end
+
+  def test_the_test_rule_check_is_a_step_of_the_hygiene_job_and_no_new_job_or_check
+    step = hygiene_step("Check the rules for new tests")
+    refute_nil step
+    assert_equal ["Repository hygiene"], @workflow.fetch("jobs").values.map { |job| job["name"] }.grep("Repository hygiene")
+    refute step.key?("continue-on-error"), "the check must be able to fail the job"
+    refute step.key?("if"), "the check runs on every event of the job"
+    assert_includes step.fetch("run"), "python3 .github/scripts/check_test_rules.py"
+    assert_equal "${{ github.event_name }}", step.fetch("env").fetch("EVENT_NAME")
+    # Not in the list of required checks, and no job of that name exists.
+    refute(@workflow.fetch("jobs").values.any? { |job| job["name"].to_s.include?("test rules") })
+  end
+
+  # Runs the real step in a repository whose head adds `added` XCTest functions. `gh` is a fake that answers the
+  # pull request read with `labels`, or fails when `labels` is nil, and records that it was called.
+  def run_test_rule_step(event:, labels:, added:)
+    step = hygiene_step("Check the rules for new tests")
+    Dir.mktmpdir do |dir|
+      git = lambda do |*args|
+        out, status = Open3.capture2e("git", *args, chdir: dir)
+        assert status.success?, out
+        out.strip
+      end
+      git.call("init", "-q", "-b", "main")
+      git.call("config", "user.name", "Test")
+      git.call("config", "user.email", "test@example.invalid")
+      git.call("config", "commit.gpgsign", "false")
+      FileUtils.mkdir_p(File.join(dir, ".github/scripts"))
+      FileUtils.cp(File.expand_path("check_test_rules.py", __dir__), File.join(dir, ".github/scripts"))
+      test_dir = File.join(dir, "Packages/Kit/Tests/SampleTests")
+      FileUtils.mkdir_p(test_dir)
+      File.write(File.join(test_dir, "SampleTests.swift"), "final class SampleTests: XCTestCase {\n}\n")
+      git.call("add", "-A")
+      git.call("commit", "-q", "-m", "base")
+      base = git.call("rev-parse", "HEAD")
+      body = (1..added).map { |index| "    func testCase#{index}() {\n    }\n" }.join
+      File.write(File.join(test_dir, "SampleTests.swift"), "final class SampleTests: XCTestCase {\n#{body}}\n")
+      git.call("add", "-A")
+      git.call("commit", "-q", "-m", "head")
+      head = git.call("rev-parse", "HEAD")
+      bin = File.join(dir, "bin")
+      Dir.mkdir(bin)
+      calls = File.join(dir, "gh-calls")
+      File.write(File.join(bin, "gh"), <<~SH)
+        #!/bin/bash
+        echo "$*" >> "#{calls}"
+        #{labels.nil? ? "exit 1" : "printf '%s\\n' '#{labels}'"}
+      SH
+      FileUtils.chmod(0o755, File.join(bin, "gh"))
+      env = {"BASE_SHA" => base, "HEAD_SHA" => head, "GH_TOKEN" => "unused", "EVENT_NAME" => event, "PR_NUMBER" => "7",
+             "GITHUB_REPOSITORY" => "owner/repo", "PATH" => "#{bin}:#{ENV.fetch("PATH")}"}
+      output, status = Open3.capture2e(env, "bash", "-c", step.fetch("run"), chdir: dir)
+      [output, status, File.exist?(calls) ? File.read(calls) : ""]
+    end
+  end
+
+  def test_a_pull_request_with_more_than_25_new_tests_needs_the_label_read_at_run_time
+    output, status, calls = run_test_rule_step(event: "pull_request", labels: "maintenance,P2", added: 26)
+    refute status.success?, output
+    assert_includes output, "Tests added: 26"
+    assert_includes output, "test-budget"
+    assert_equal "api repos/owner/repo/pulls/7 --jq [.labels[].name] | join(\",\")\n", calls
+    output, status, = run_test_rule_step(event: "pull_request", labels: "maintenance,test-budget", added: 26)
+    assert status.success?, output
+    output, status, = run_test_rule_step(event: "pull_request", labels: "", added: 25)
+    assert status.success?, output
+  end
+
+  def test_the_budget_label_is_not_read_for_a_queue_entry_and_an_unreadable_label_list_fails_the_pull_request
+    output, status, calls = run_test_rule_step(event: "merge_group", labels: nil, added: 26)
+    assert status.success?, output
+    assert_empty calls, "a queue entry has no labels to read"
+    assert_includes output, "not enforced for this event"
+    output, status, = run_test_rule_step(event: "pull_request", labels: nil, added: 1)
+    refute status.success?, output
+  end
+
+  def test_the_duration_steps_only_advise_and_never_touch_the_test_results
+    package = @workflow.fetch("jobs").fetch("package-verification").fetch("steps")
+    ios = @workflow.fetch("jobs").fetch("ios-verification").fetch("steps")
+    [[package, "Report the slowest package tests", "package-tests.log", "package"],
+     [ios, "Report the slowest hosted iOS tests", "ios-hosted-tests.log", "ios"]].each do |steps, name, log, label|
+      report = steps.find { |step| step["name"] == name }
+      refute_nil report, name
+      assert_equal true, report.fetch("continue-on-error"), name
+      assert_includes report.fetch("run"), "report_test_durations.py \"$RUNNER_TEMP/#{log}\" --label #{label}"
+      assert_includes report.fetch("run"), "--baseline .github/test-duration-baseline.json --check"
+      tests = steps.find { |step| step["id"] == "tests" }
+      assert_includes tests.fetch("run"), "capture_test_log.sh \"$RUNNER_TEMP/#{log}\""
+      assert_operator steps.index(tests), :<, steps.index(report), name
+      refute report.key?("id"), "no later step reads the outcome of #{name}"
+    end
+    outputs = @workflow.fetch("jobs").fetch("package-verification").fetch("outputs")
+    refute_match(/report|duration/, outputs.fetch("tests"))
+    assert File.executable?(File.expand_path("capture_test_log.sh", __dir__))
+  end
+
   def test_full_verification_uses_four_mac_runners_without_hygiene_waits
     mac_jobs = @workflow.fetch("jobs").select { |_, job| job["runs-on"] == "xcode-27" }
     assert_equal ["ios-ui-verification", "ios-verification", "macos-verification", "package-verification"], mac_jobs.keys.sort
@@ -1172,7 +1280,9 @@ class PullRequestWorkflowTests < Minitest::Test
     build = steps.find { |step| step["id"] == "test-build" }
     tests = steps.find { |step| step["id"] == "tests" }
     assert_equal "#{sampler} bash ./scripts/verify-ios-app-tests.sh", build.fetch("run")
-    assert_equal "#{sampler} bash ./scripts/verify-ios-app-tests.sh", tests.fetch("run")
+    # The hosted tests also copy their output to a log for the duration report; the sampler stays the inner command.
+    assert_equal "bash .github/scripts/capture_test_log.sh \"$RUNNER_TEMP/ios-hosted-tests.log\" #{sampler} bash ./scripts/verify-ios-app-tests.sh",
+                 tests.fetch("run")
     assert_equal ["test-build", "tests"], steps.select { |step| step["run"].to_s.include?("run_with_runner_samples.sh") }.map { |step| step["id"] }
     # A step with the sampler keeps its own result: no continue-on-error, and the sampler is a plain prefix of the command.
     [build, tests].each { |step| refute step.key?("continue-on-error"), step.fetch("name") }

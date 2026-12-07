@@ -47,18 +47,59 @@ The package uses feature modules and shared cores. A feature module owns reusabl
 
 ## Tests
 
-Every change that alters behavior comes with tests:
+Every change that alters behavior comes with tests. A test earns its place only when it gives a signal, so keep the suite small and fast.
 
-- A new feature: unit tests for its shared logic in `Packages/EncryptedMemoriesKit`, and a UI test in `iOSUITests` for each new user action.
-- A bug fix: a regression test that fails without the fix and passes with it.
+A test gives:
+
+- A deterministic result. The same code gives the same result on every run and on every machine.
+- A result in less than 0.2 seconds.
+- A failure only when a real behavior breaks.
+
+What to add:
+
+- A new feature: unit tests for its shared logic in `Packages/EncryptedMemoriesKit`, and one UI test in `iOSUITests` for each user journey. A journey is a path that a person takes through the app to reach a goal. Do not add one UI test for each tap or screen.
+- A bug fix: one regression test that fails without the fix and passes with it. Do not add one test for each variant of the same bug.
 - A refactor without a behavior change: the existing tests stay green. Add a test first when the changed code has none.
 - Test behavior through the code under test. Do not add tests that search source files for code text; they break on renames and stay green when the behavior breaks. Module import rules in `CoreArchitectureGateTests` and build-configuration checks in `ProjectHygieneTests` are the exceptions.
+
+What not to test:
+
+- Layout, pixels, and sweeps over text sizes, window sizes, or rotations.
+- Behavior of the framework or the operating system.
+- What the type system already states, such as the cases of an enum or the default value of a property.
+- Mocks and call counts. Check the result, not how often a fake ran.
+- Implementation details, such as private names or the order of internal calls.
+- Scale and measure tests. Do not use `measure` blocks, benchmarks, or loops over more than 1,000 items. Test one case for each decision.
+
+Time in tests:
+
+- Inject a clock, and advance a test clock in the test. Never wait on a real clock.
+- Do not use `Task.sleep`, `Thread.sleep`, `sleep`, an expectation with a timeout, or a polling loop with a deadline.
+- The element wait of an XCUITest (`waitForExistence`, `waitForNonExistence`) is the one exception. It is allowed in a directory whose name ends in `UITests`, such as `iOSUITests`, because a UI test drives another process and has no clock to inject.
+
+The hygiene job checks these rules on the lines that a pull request adds to Swift test files. It does not check lines that exist already. It does not check a line that the change only moves, re-indents, or renames with its file. The check prints the file, the line, and the rule of each finding:
+
+- `real-clock-sleep`, `wait-with-timeout`, `real-clock-elapsed`, `polling-deadline`: a wait or an elapsed-time check on a real clock.
+- `measure-block`, `slow-test-name`: a `measure` block, or a test whose name starts with `measure`, `performance`, or `benchmark`.
+- `pixel-or-ocr`: a pixel buffer comparison or text recognition.
+- `large-loop`: a loop over more than 1,000 items. The check sees only a number that is written in the loop line, such as `0..<5000`. A reviewer applies the rule to a bound that a constant holds.
+
+A deliberate exception is a comment that the pull request adds, on the same line or alone on the line above: `// test-rule-exception: <reason of at least 20 characters>`. The check prints each exception, and the reviewer judges it. A reason like "needed" does not pass.
+
+The check also counts the test functions that the pull request adds and removes. A pull request that adds more than 25 tests needs the label `test-budget` and one sentence in the pull request text that explains why. A maintainer sets the label.
+
+The job summaries of the package tests and the hosted iOS tests list the ten slowest tests. The sum of all test durations of each job has a baseline in `.github/test-duration-baseline.json`. A step reports a warning when the sum grows by more than 10 percent over the baseline. A maintainer sets a new baseline from the log of a green run:
+
+```bash
+python3 .github/scripts/report_test_durations.py <log> --label package --baseline .github/test-duration-baseline.json --update-baseline
+```
 
 ## Pull request scope
 
 - Use one pull request for one coherent change.
 - Explain the user-visible result and the supported platforms.
 - List the tests that you ran.
+- State how many tests the pull request adds and removes.
 - Identify any manual check that remains.
 - Keep unrelated formatting and refactors out of the pull request.
 - Do not weaken a test to hide an application defect.
