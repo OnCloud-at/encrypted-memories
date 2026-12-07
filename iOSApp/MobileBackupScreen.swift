@@ -160,15 +160,8 @@ private struct MobilePhotoBackupSections: View {
             }
         } else if !controller.isEnabled {
             Section {
-                if controller.accessState == .denied || controller.accessState == .restricted {
-                    Text(String(localized: "settings.photos_backup_denied_ios"))
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
-                    Button(String(localized: "settings.photos_backup_open_settings")) {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
-                    }
+                if controller.accessState.isDenied {
+                    photoAccessDeniedNote
                 } else {
                     Button(L10n.string("settings.photos_backup_enable")) {
                         Task {
@@ -192,6 +185,14 @@ private struct MobilePhotoBackupSections: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if rowModel.displayed.asksForPhotoAccess {
+                    // The backup is on, but the app may not read the photos: the way to the access (#1731).
+                    VStack(alignment: .leading, spacing: 6) {
+                        photoAccessDeniedNote
+                    }
+                    .buttonStyle(.borderless)
                 }
 
                 if controller.accessState == .limited {
@@ -251,6 +252,18 @@ private struct MobilePhotoBackupSections: View {
                     PhotoBackupBackgroundCoordinator.shared.backupStopped()
                     controller.disableBackup()
                 }
+            }
+        }
+    }
+
+    /// Missing Photos access and the way to grant it, for a backup that is off or on.
+    @ViewBuilder private var photoAccessDeniedNote: some View {
+        Text(String(localized: "settings.photos_backup_denied_ios"))
+            .font(.footnote)
+            .foregroundStyle(.orange)
+        Button(String(localized: "settings.photos_backup_open_settings")) {
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url)
             }
         }
     }

@@ -4,6 +4,7 @@ import SQLite3
 import SQLiteTestSupport
 import UploadFeature
 import XCTest
+import os
 
 @testable import PhotoLibraryBackupAdapter
 @testable import UploadCore
@@ -4337,9 +4338,111 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             return (fixture, runtime, runID)
         }
 
+        // The person removed the Photos access while the backup is on (#1731). No pass can run, so the status names the
+        // cause that the person can fix: never the completion, never a retry time that does not come.
+
+        func testABackupWithoutPhotoAccessAsksForItInsteadOfTheCompletion() async throws {
+            let launch = try makeLaunchResumeFixture(
+                prefix: "backup-photo-access-denied-completed", source: .wiFiWithMobileDataOff,
+                accessState: { .denied }, rowState: .completed)
+            defer { launch.cleanup() }
+            let controller = launch.controller
+            launch.releaseResume()
+            _ = await waitUntil { controller.launchResumeEndedForTesting }
+
+            let display = try await projectedDisplay(of: controller)
+            XCTAssertEqual(display.headlineKey, "backup.phase_photo_access")
+            XCTAssertEqual(display.accessory, .attention)
+            XCTAssertFalse(display.isActive, "the warning never spins")
+            XCTAssertTrue(display.asksForPhotoAccess, "the card shows the way to the system settings")
+            XCTAssertNil(display.localizedReviewAction, "no row waits for the person, so no list opens")
+            XCTAssertEqual(
+                BackupSettingsSummary(isAvailable: true, isEnabled: true, isUserPaused: false, display: display),
+                .incomplete)
+            XCTAssertEqual(launch.scan.starts.count, 0, "no pass runs without the access")
+            await controller.shutdown()
+        }
+
+        func testAWaitingBackupWithoutPhotoAccessNamesTheCauseAndNoRetryTime() async throws {
+            let launch = try makeLaunchResumeFixture(
+                prefix: "backup-photo-access-denied-waiting", source: .wiFiWithMobileDataOff, accessState: { .denied },
+                rowUpdatedAt: Date().addingTimeInterval(3_600))
+            defer { launch.cleanup() }
+            let controller = launch.controller
+            launch.releaseResume()
+            _ = await waitUntil { controller.launchResumeEndedForTesting }
+
+            let display = try await projectedDisplay(of: controller)
+            XCTAssertEqual(display.headlineKey, "backup.phase_photo_access")
+            XCTAssertEqual(display.accessory, .attention)
+            XCTAssertNil(display.nextAttemptAt, "no retry comes without the access")
+            XCTAssertNil(controller.status.nextAttemptAt)
+            await controller.shutdown()
+        }
+
+        func testRemovingThePhotoAccessWhileTheAppRunsShowsTheWarningOnReturn() async throws {
+            let access = OSAllocatedUnfairLock(initialState: PhotoBackupAccessState.full)
+            // The resume at launch stays held, so no pass runs and the finished backup rests.
+            let launch = try makeLaunchResumeFixture(
+                prefix: "backup-photo-access-removed", source: .wiFiWithMobileDataOff,
+                accessState: { access.withLock { $0 } }, rowState: .completed)
+            defer { launch.cleanup() }
+            let controller = launch.controller
+            let completed = try await projectedDisplay(of: controller)
+            XCTAssertEqual(completed.headlineKey, "backup.phase_completed")
+
+            access.withLock { $0 = .denied }
+            controller.applicationDidBecomeActive()
+
+            let warns = await waitUntil { BackupStatusPresentation(controller.status).asksForPhotoAccess }
+            XCTAssertTrue(warns, "the warning replaces the completion without a relaunch")
+            XCTAssertEqual(BackupStatusPresentation(controller.status).headlineKey, "backup.phase_photo_access")
+            await controller.shutdown()
+        }
+
+        func testReturnedPhotoAccessResumesTheBackupAndEndsTheWarning() async throws {
+            let access = OSAllocatedUnfairLock(initialState: PhotoBackupAccessState.denied)
+            let launch = try makeLaunchResumeFixture(
+                prefix: "backup-photo-access-returned", source: .wiFiWithMobileDataOff,
+                accessState: { access.withLock { $0 } })
+            defer { launch.cleanup() }
+            let controller = launch.controller
+            launch.releaseResume()
+            _ = await waitUntil { controller.launchResumeEndedForTesting }
+            let denied = try await projectedDisplay(of: controller)
+            XCTAssertTrue(denied.asksForPhotoAccess)
+            XCTAssertEqual(launch.scan.starts.count, 0)
+
+            // The person grants the access in the system settings and comes back to the app.
+            access.withLock { $0 = .full }
+            controller.applicationDidBecomeActive()
+
+            await waitForScanStart(launch.scan)
+            XCTAssertEqual(launch.scan.owners.values, [.foreground], "the pass starts without a manual action")
+            let cleared = await waitUntil { !BackupStatusPresentation(controller.status).asksForPhotoAccess }
+            XCTAssertTrue(cleared, "the warning ends")
+            XCTAssertNotEqual(BackupStatusPresentation(controller.status).headlineKey, "backup.phase_photo_access")
+            launch.scan.open.value = true
+            await controller.shutdown()
+        }
+
+        /// The card after the first status projection of the controller.
+        private func projectedDisplay(
+            of controller: PhotoLibraryBackupController, file: StaticString = #filePath, line: UInt = #line
+        ) async throws -> BackupStatusPresentation {
+            let projected = await waitUntil {
+                BackupStatusPresentation(controller.status).headlineKey != "backup.phase_idle"
+            }
+            XCTAssertTrue(projected, "the status is projected", file: file, line: line)
+            return BackupStatusPresentation(controller.status)
+        }
+
         /// A backup that is on at launch, so the real resume at launch runs; the test decides when it may start.
+        /// The queue holds one row in `rowState`, due at `rowUpdatedAt`.
         private func makeLaunchResumeFixture(
-            prefix: String, source: BackupRuntimeSignalSource, databasePolicy: LibraryDatabasePolicy = .conservative
+            prefix: String, source: BackupRuntimeSignalSource, databasePolicy: LibraryDatabasePolicy = .conservative,
+            accessState: @escaping () -> PhotoBackupAccessState = { .full },
+            rowState: UploadBackupSyncQueueState = .discovered, rowUpdatedAt: Date = Date().addingTimeInterval(-60)
         ) throws -> LaunchResumeFixture {
             let suite = "\(prefix)-\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -4348,7 +4451,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             var configuration = PhotoLibraryBackupController.Configuration(
                 accountDataDirectory: directory, databasePolicy: databasePolicy, defaults: defaults,
                 runtimeSignals: source, firstNetworkPathWait: .seconds(60))
-            configuration.currentAccessState = { .full }
+            configuration.currentAccessState = accessState
             configuration.makeChangeMonitor = { .withoutPhotoLibrary(tokenURL: $0) }
             let controller = PhotoLibraryBackupController(
                 configuration: configuration, identityResolver: FakeIdentityResolver(), uploader: MockUploader())
@@ -4364,8 +4467,8 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 queue.upsert(
                     .init(
                         source: .init(kind: .fileURL, identifier: "waiting-photo"), revision: .init(rawValue: 1),
-                        originalFilename: "waiting-photo.jpg", state: .discovered, lastError: nil,
-                        updatedAt: Date().addingTimeInterval(-60))))
+                        originalFilename: "waiting-photo.jpg", state: rowState, lastError: nil,
+                        updatedAt: rowUpdatedAt)))
             queue.close()
             return LaunchResumeFixture(
                 fixture: ControllerFixture(

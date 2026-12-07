@@ -28,7 +28,7 @@ public enum AlbumPickerContent: Equatable, Sendable {
         albums: [LocalAlbumSummary], query: String, isLoading: Bool, didLoad: Bool, accessState: PhotoBackupAccessState
     ) -> AlbumPickerContent {
         if isLoading && !didLoad { return .loading }
-        if accessState == .denied || accessState == .restricted { return .accessDenied }
+        if accessState.isDenied { return .accessDenied }
         guard !albums.isEmpty else { return .noAlbums }
         let matching = Self.albums(albums, matching: query)
         return matching.isEmpty ? .noMatches : .list(matching)

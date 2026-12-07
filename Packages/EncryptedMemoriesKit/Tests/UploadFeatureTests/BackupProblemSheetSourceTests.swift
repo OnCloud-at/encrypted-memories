@@ -192,6 +192,18 @@ final class BackupProblemSheetSourceTests: XCTestCase {
             XCTAssertTrue(BackupProblemSheetSource.backup(controller).expectsItems)
         }
 
+        /// The UI fixtures keep PhotoKit out with a stand-in denial. Their card still shows the waiting rows and the
+        /// way into the list, never the access warning that a real denial shows (#1731).
+        func testTheFixtureDenialShowsTheWaitingRowsAndNoAccessWarning() async throws {
+            let controller = try makeBackupController()
+            XCTAssertTrue(controller.installFailedItemsFixtureForTesting(kinds: [.network]))
+            try await pollUntilOrFail { controller.status.phase == .waiting }
+            let display = BackupStatusPresentation(controller.status)
+            XCTAssertFalse(display.asksForPhotoAccess)
+            XCTAssertEqual(display.headlineKey, "backup.phase_waiting_network")
+            XCTAssertNotNil(display.localizedWaitingDetail, "the waiting line opens the list")
+        }
+
         func testTheBackupSourceFollowsItsListAndItsKeyChangesWithTheBackupStatus() async throws {
             let controller = try makeBackupController()
             let source = BackupProblemSheetSource.backup(controller)
