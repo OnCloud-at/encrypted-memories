@@ -51,8 +51,13 @@ public struct BackupItemOutcome: Sendable, Equatable {
         } else {
             category = Self.category(of: issue)
         }
+        // A copy at Proton that stayed unfinished for a week (#1733): its own calm section and reason.
+        let isIncompleteInProton =
+            BackupPhotoGroup.of(state: state, record: record, sourceKind: .photoLibraryAsset) == .incompleteInProton
         let reason: String
-        if category == .permanent && Self.category(of: issue) != .permanent {
+        if isIncompleteInProton {
+            reason = L10n.string("backup.issue_incomplete_in_proton")
+        } else if category == .permanent && Self.category(of: issue) != .permanent {
             // Only a photo that stopped after proven refusals names Proton as the cause.
             reason =
                 state == .failedPermanent && record?.serviceRejection?.stopsRetrying == true
@@ -78,7 +83,9 @@ public struct BackupItemOutcome: Sendable, Equatable {
         }
         let isFinal = isPermanentState || category == .permanent
         let section: BackupIssueSection =
-            if category == .decision {
+            if isIncompleteInProton {
+                .incompleteInProton
+            } else if category == .decision {
                 issue == .deletedElsewhere ? .deletedInProton : .actionNeeded
             } else if isFinal {
                 .notPossible

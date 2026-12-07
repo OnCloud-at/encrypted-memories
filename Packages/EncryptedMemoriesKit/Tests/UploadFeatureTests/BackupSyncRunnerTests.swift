@@ -6033,7 +6033,8 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(issue.automaticRetryAttempt, 1)
     }
 
-    /// After a week of waiting the row parks as not available (#1627, #1712): Back Up Now can still try again.
+    /// After a week of waiting the row parks with its copy at Proton incomplete (#1627, #1712, #1733): Back Up Now can
+    /// still try again.
     func testACopyThatIsNotFinalYetParksForThePersonAfterAWeek() async throws {
         let detail = L10n.string("upload.error_remote_copy_not_final")
         func record(waitingFor age: TimeInterval) -> String {
@@ -6062,13 +6063,15 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertTrue(outcome.isRetryable)
         XCTAssertEqual(issue.remoteCopyUnavailable, true, "the week ended")
         XCTAssertEqual(issue.remoteCopyWait?.since, clock.now.addingTimeInterval(-week), "the start of the wait stays")
+        XCTAssertEqual(issue.remoteCopyWait?.checkedAt, clock.now, "the time of the check")
         XCTAssertEqual(
-            BackupPhotoGroup.of(state: row.state, record: issue, sourceKind: row.source.kind), .notAvailable)
+            BackupPhotoGroup.of(state: row.state, record: issue, sourceKind: row.source.kind), .incompleteInProton)
     }
 
-    /// #1712: the recheck after a launch parks a copy that stayed unfinished at once; it never starts another week and
-    /// never keeps the backup waiting. The photo counts as not available, so "All backed up" stays possible.
-    func testAParkedUnfinishedCopyStaysNotAvailableAfterALaunch() async throws {
+    /// #1732: no automatic run checks a copy at Proton that ended its week again, because each check reads the whole
+    /// original (an iCloud original downloads again). Back Up Now checks it, parks it again at once without another
+    /// week, and the row records the time of that check.
+    func testOnlyBackUpNowChecksAnEndedCopyWaitAgain() async throws {
         let week = 7 * 24 * 3600.0
         let started = clock.now.addingTimeInterval(-week)
         let entry = seedEntry(
@@ -6082,48 +6085,56 @@ final class BackupSyncRunnerTests: XCTestCase {
         fake.errorsByFilename["week.jpg"] = UploadError.internalFailure(.remoteCopyNotFinal)
         _ = await makeRunner(identityResolver: fake).runUntilDrained(mode: .eligibleOnly)
         XCTAssertEqual(state(of: entry), .failed)
+        XCTAssertEqual(try storedIssue(of: entry).remoteCopyWait?.checkedAt, clock.now)
+        let reads = { fake.resolved.filter { $0 == "week.jpg" }.count }
+        XCTAssertEqual(reads(), 1)
 
-        // The next launch runs every failed row again; the copy at Proton is still not final.
+        // The next launch and each later automatic run leave the row: no resolver call, so no read of the original.
         clock.advance(by: 3_600)
-        XCTAssertGreaterThan(queueStore.requeueFailed(updatedAt: clock.now), 0)
-        XCTAssertEqual(
-            BackupPhotoGroup.of(
-                state: .discovered, record: try storedIssue(of: entry), sourceKind: entry.source.kind),
-            .notAvailable, "the requeued row waits for nothing the status shows")
+        XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: 7), 0)
         _ = await makeRunner(identityResolver: fake).runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: entry), .failed)
+        XCTAssertEqual(reads(), 1, "no automatic read")
 
+        // Back Up Now checks it again.
+        clock.advance(by: 3_600)
+        XCTAssertGreaterThan(queueStore.makeRetryableWorkEligible(updatedAt: clock.now), 0)
+        _ = await makeRunner(identityResolver: fake).runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(reads(), 2, "Back Up Now reads it")
         XCTAssertEqual(state(of: entry), .failed, "parked again at once, without another week")
         let issue = try storedIssue(of: entry)
         XCTAssertEqual(issue.remoteCopyWait?.since, started, "the wait keeps its start")
+        XCTAssertEqual(issue.remoteCopyWait?.checkedAt, clock.now, "the row records its last check")
         XCTAssertEqual(issue.remoteCopyUnavailable, true)
+    }
 
-        // The same parked record in the photo library, which runs failed rows again at every launch.
-        let library = try XCTUnwrap(
-            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("library-queue.sqlite")))
-        defer { library.close() }
-        let rows: [(String, UploadBackupSyncQueueState, String?)] = [
-            ("week", .failed, issue.persistedValue), ("safe", .completed, nil),
-        ]
-        for (name, state, record) in rows {
-            XCTAssertTrue(
-                library.upsert(
-                    .init(
-                        source: .init(kind: .photoLibraryAsset, identifier: name), revision: .init(rawValue: 1),
-                        originalFilename: "\(name).heic", state: state, lastError: record, updatedAt: clock.now)))
-        }
-        let summary = try XCTUnwrap(library.summary())
-        XCTAssertEqual(summary.relaunchRetries, 0, "nothing keeps the backup waiting")
-        let status = BackupStatus(progress: BackupSyncProgress(summary: summary), isScanning: false)
-        XCTAssertEqual(status.phase, .completed, "\"All backed up\" stays possible")
-        let groups = try XCTUnwrap(library.photoGroupCounts())
-        XCTAssertEqual(groups.notAvailable, 1)
-        XCTAssertEqual(groups.backedUp, 1)
+    /// #1732: a new revision of the photo is a new row, so it is checked again although its older revision ended its
+    /// wait.
+    func testANewRevisionOfAnEndedCopyWaitIsCheckedAgain() async throws {
+        let ended = seedEntry(
+            "week.jpg", state: .failed, attempts: 1,
+            lastError: BackupIssueRecord(
+                kind: .remoteService, detail: L10n.string("upload.error_remote_copy_not_final"),
+                remoteCopyWait: .init(since: clock.now.addingTimeInterval(-8 * 24 * 3600), waits: 20),
+                remoteCopyUnavailable: true
+            ).persistedValue)
+        let edited = seedEntry("week.jpg", revisionOffset: 1_000_000)
+        XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: 7), 0)
+        let fake = FakeIdentityResolver()
+        fake.errorsByFilename["week.jpg"] = UploadError.internalFailure(.remoteCopyNotFinal)
+
+        _ = await makeRunner(identityResolver: fake).runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(fake.resolved.filter { $0 == "week.jpg" }.count, 1, "only the new revision is read")
+        XCTAssertEqual(state(of: ended), .failed)
+        XCTAssertEqual(state(of: edited), .discovered, "the new revision starts its own wait")
     }
 
     /// #1712: another error during the recheck of an unfinished copy keeps the start of its wait, so the next recheck
     /// parks it again at once instead of starting another week.
     func testAnotherErrorDuringTheRecheckKeepsTheStartOfTheWait() async throws {
-        let retry = BackupRetryPolicy(baseDelay: 1, maxDelay: 64, maxAttempts: 4)
+        // One attempt, so the other error parks at once.
+        let retry = BackupRetryPolicy(baseDelay: 1, maxDelay: 64, maxAttempts: 1)
         let started = clock.now.addingTimeInterval(-8 * 24 * 3600)
         let entry = seedEntry(
             "week.jpg", state: .failed, attempts: 4,
@@ -6132,7 +6143,8 @@ final class BackupSyncRunnerTests: XCTestCase {
                 remoteCopyWait: .init(since: started, waits: 20), remoteCopyUnavailable: true
             ).persistedValue)
         let attempts = BackupAutomaticRetryPlanner.automaticRequeueAttempts(retry)
-        XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: attempts), 1)
+        XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: attempts), 0, "no automatic check")
+        XCTAssertGreaterThan(queueStore.makeRetryableWorkEligible(updatedAt: clock.now), 0, "Back Up Now")
         let fake = FakeIdentityResolver()
         fake.errorsByFilename["week.jpg"] = UploadError.backend("broken read")
         _ = await makeRunner(identityResolver: fake, retry: retry).runUntilDrained(mode: .eligibleOnly)
@@ -6149,9 +6161,9 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(issue.remoteCopyUnavailable, true)
     }
 
-    /// #1712: later automatic runs leave a row whose copy at Proton ended its week; the first run of a launch and the
-    /// person's Back Up Now still recheck it.
-    func testLaterAutomaticRunsLeaveAnEndedRemoteCopyWait() throws {
+    /// #1732: every automatic run leaves a row whose copy at Proton ended its week, also the first run of a launch;
+    /// the person's Back Up Now checks it again.
+    func testAutomaticRunsLeaveAnEndedRemoteCopyWait() throws {
         let ended = seedEntry(
             "ended.jpg", state: .failed, attempts: 4,
             lastError: BackupIssueRecord(
@@ -6162,12 +6174,11 @@ final class BackupSyncRunnerTests: XCTestCase {
             "other.jpg", state: .failed, attempts: 4,
             lastError: BackupIssueRecord(kind: .unknown, detail: "x").persistedValue)
 
-        XCTAssertEqual(
-            queueStore.requeueFailed(updatedAt: clock.now, attempts: 3, skippingEndedRemoteCopyWaits: true), 1)
-        XCTAssertEqual(state(of: ended), .failed, "a later automatic run leaves it")
-        XCTAssertEqual(state(of: other), .discovered)
         XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: 3), 1, "the first run of a launch")
-        XCTAssertEqual(state(of: ended), .discovered)
+        XCTAssertEqual(state(of: ended), .failed, "an automatic run leaves it")
+        XCTAssertEqual(state(of: other), .discovered)
+        XCTAssertGreaterThan(queueStore.makeRetryableWorkEligible(updatedAt: clock.now), 0)
+        XCTAssertEqual(state(of: ended), .discovered, "Back Up Now checks it again")
     }
 
     /// #1715: Back Up Now gives the whole budget also to a failed row that an automatic run already moved with one

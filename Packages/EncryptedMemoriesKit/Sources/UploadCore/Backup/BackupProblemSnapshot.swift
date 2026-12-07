@@ -77,7 +77,8 @@ public struct BackupProblemSnapshot: Sendable {
         var otherProblemPhotos: Set<UploadSourceIdentity> = []
         var revisions: [UploadSourceIdentity: Set<UploadBackupRevision>] = [:]
         func collect(_ entry: UploadBackupSyncQueueEntry) {
-            // A photo that is no longer on the device or has a file type that cannot be backed up is no problem row.
+            // A photo that is no longer on the device or has a file type that cannot be backed up is no problem row. A
+            // photo whose copy at Proton never became final is one: it is on the device and not backed up (#1733).
             let record = BackupIssueRecord.decode(entry.lastError)
             guard
                 BackupPhotoGroup.of(state: entry.state, record: record, sourceKind: entry.source.kind) != .notAvailable

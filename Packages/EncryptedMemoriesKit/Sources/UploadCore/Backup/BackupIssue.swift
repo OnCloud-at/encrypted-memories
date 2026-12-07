@@ -31,6 +31,9 @@ public enum BackupIssueSection: String, CaseIterable, Sendable, Identifiable {
     case actionNeeded
     /// Photos whose backup was removed from Proton Drive: a calm choice, never a warning.
     case deletedInProton
+    /// Photos on this device whose copy at Proton never became final (#1733): calm, with the reason; Back Up Now checks
+    /// them again.
+    case incompleteInProton
     case continuesByItself
     case notPossible
 
@@ -87,18 +90,23 @@ public struct BackupIssueRecord: Codable, Sendable, Equatable {
     /// row held the heavy-work permit that long, so a pass takes at most one of them while other photos wait. Nil for
     /// every other wait. Older builds ignore the field.
     public var stalledRequest: Bool?
-    /// True when the wait for a copy at Proton that is not final ended after a week (#1712): the photo is not available
-    /// for backup until that copy becomes final. `remoteCopyWait` keeps the start of the wait, so a later check parks
-    /// the row again at once instead of waiting another week. Nil for every other row. Older builds ignore the field.
+    /// True when the wait for a copy at Proton that is not final ended after a week (#1712): the photo cannot be backed
+    /// up until that copy becomes final. No automatic run checks it again, because each check reads the whole original
+    /// (#1732); Back Up Now and a new revision of the photo do. `remoteCopyWait` keeps the start of the wait, so such a
+    /// check parks the row again at once instead of waiting another week. Nil for every other row. Older builds
+    /// ignore the field.
     public var remoteCopyUnavailable: Bool?
 
     public struct RemoteCopyWait: Codable, Sendable, Equatable {
         public var since: Date
         public var waits: Int
+        /// The last check that found the copy still not final after the week ended (#1732). Older builds ignore it.
+        public var checkedAt: Date?
 
-        public init(since: Date, waits: Int) {
+        public init(since: Date, waits: Int, checkedAt: Date? = nil) {
             self.since = since
             self.waits = max(0, waits)
+            self.checkedAt = checkedAt
         }
     }
 
@@ -230,10 +238,6 @@ public enum BackupAutomaticRetryPlanner {
         guard let lastRun else { return true }
         return now.timeIntervalSince(lastRun) >= failedRowRetryInterval * 0.9
     }
-
-    /// Whether an automatic run leaves a row whose wait for a copy at Proton ended: the first run of a launch rechecks
-    /// it once, later runs leave it, so a wait for Wi-Fi never shows a photo that is not available as waiting (#1712).
-    public static func skipsEndedRemoteCopyWaits(lastRun: Date?) -> Bool { lastRun != nil }
 
     /// The attempts that a failed row has used when it runs again by itself, at a launch or after
     /// `failedRowRetryInterval`: one attempt is left, so a row that fails again parks at once instead of reading its

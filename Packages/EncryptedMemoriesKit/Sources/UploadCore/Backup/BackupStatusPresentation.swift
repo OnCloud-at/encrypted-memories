@@ -178,8 +178,12 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 nextAttemptAt: onlyLongWaits ? nil : status.nextAttemptAt)
 
         case .completed:
+            // A photo on this device whose copy at Proton never became final is not backed up, so the headline never
+            // says that everything is (#1733). The info names it; it is no warning, because the person cannot fix it.
+            let incomplete = (status.photoGroups?.incompleteInProton ?? 0) > 0
             self.init(
-                headlineKey: "backup.phase_completed", isActive: false, accessory: .success,
+                headlineKey: incomplete ? "backup.phase_completed_with_omissions" : "backup.phase_completed",
+                isActive: false, accessory: .success,
                 progressFraction: nil, backedUp: status.backedUp, total: backupTarget)
 
         case .needsAttention:
@@ -266,6 +270,7 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         case "backup.phase_waiting_account_storage": return L10n.string("backup.phase_waiting_account_storage")
         case "backup.phase_waiting_draft": return L10n.string("backup.phase_waiting_draft")
         case "backup.phase_completed": return L10n.string("backup.phase_completed")
+        case "backup.phase_completed_with_omissions": return L10n.string("backup.phase_completed_with_omissions")
         case "backup.phase_first_completed": return L10n.string("backup.phase_first_completed")
         case "backup.phase_photo_access": return L10n.string("backup.phase_photo_access")
         case "backup.section_action_needed": return L10n.string("backup.section_action_needed")
@@ -283,7 +288,7 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         case "backup.phase_first_completed":
             guard total > 0 else { return nil }
             return L10n.string("backup.detail_first_completed \(backedUp)")
-        case "backup.phase_completed":
+        case "backup.phase_completed", "backup.phase_completed_with_omissions":
             guard photoGroups != nil, backedUp > 0 else { return nil }
             return L10n.string("backup.detail_photos \(backedUp)")
         default:
@@ -297,7 +302,8 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         attentionCount > 0 ? L10n.string("backup.action_review") : nil
     }
 
-    /// One line of the info beside the count: photos that the backup leaves out, in one of three groups.
+    /// One line of the info beside the count: photos that the backup leaves out, in one group that is neither backed up
+    /// nor still worked on.
     public struct InfoLine: Equatable, Sendable, Identifiable {
         public let group: BackupPhotoGroup
         public let text: String
@@ -323,6 +329,13 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 InfoLine(
                     group: .deletedInProton,
                     text: L10n.string("backup.info_deleted_in_proton \(groups.deletedInProton)"), opensList: true))
+        }
+        if groups.incompleteInProton > 0 {
+            lines.append(
+                InfoLine(
+                    group: .incompleteInProton,
+                    text: L10n.string("backup.info_incomplete_in_proton \(groups.incompleteInProton)"),
+                    opensList: true))
         }
         if groups.other > 0 {
             lines.append(

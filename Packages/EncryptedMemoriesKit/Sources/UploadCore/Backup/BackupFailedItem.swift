@@ -85,6 +85,7 @@ extension BackupIssueSection {
         switch self {
         case .actionNeeded: L10n.string("backup.section_action_needed")
         case .deletedInProton: L10n.string("backup.section_deleted_in_proton")
+        case .incompleteInProton: L10n.string("backup.section_incomplete_in_proton")
         case .continuesByItself: L10n.string("backup.section_continues_by_itself")
         case .notPossible: L10n.string("backup.section_not_possible")
         }

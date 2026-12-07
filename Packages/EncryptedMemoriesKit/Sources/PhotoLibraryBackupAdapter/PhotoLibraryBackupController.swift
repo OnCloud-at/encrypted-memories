@@ -1426,12 +1426,9 @@ public final class PhotoLibraryBackupController {
         // interval, with one attempt each (#1715).
         let requeueTime = Date()
         if BackupAutomaticRetryPlanner.runsFailedRowsAgain(lastRun: lastAutomaticFailedRequeueAt, now: requeueTime) {
-            let skipsEndedRemoteCopyWaits = BackupAutomaticRetryPlanner.skipsEndedRemoteCopyWaits(
-                lastRun: lastAutomaticFailedRequeueAt)
             lastAutomaticFailedRequeueAt = requeueTime
             queueStore.requeueFailed(
-                updatedAt: requeueTime, attempts: BackupAutomaticRetryPlanner.automaticRequeueAttempts(retryPolicy),
-                skippingEndedRemoteCopyWaits: skipsEndedRemoteCopyWaits)
+                updatedAt: requeueTime, attempts: BackupAutomaticRetryPlanner.automaticRequeueAttempts(retryPolicy))
         }
         if !didAutoRetryFailedThisLaunch {
             didAutoRetryFailedThisLaunch = true
