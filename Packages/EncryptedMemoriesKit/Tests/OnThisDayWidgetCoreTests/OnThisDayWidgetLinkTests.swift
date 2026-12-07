@@ -101,6 +101,17 @@ import Testing
         #expect(OnThisDayLinkToken.decode("6crGueki33a0bthawuiNt+") == nil)
     }
 
+    /// The last character of a token holds 4 unused bits; a text that sets them is no token, also when it has the form
+    /// of one: it never finds the photo of the token that `encode` makes.
+    @Test func onlyTheCanonicalTextDecodes() {
+        let token = OnThisDayWidgetLink.token(for: uid, keys: keys)
+        #expect(token == "6crGueki33a0bthawuiNtQ")
+        let unusedBitsSet = String(token.dropLast()) + "R"
+        #expect(OnThisDayLinkToken.isValid(Substring(unusedBitsSet)))
+        #expect(OnThisDayLinkToken.decode(unusedBitsSet) == nil)
+        #expect(OnThisDayWidgetLink.photo(for: unusedBitsSet, among: [uid], keys: keys) == nil)
+    }
+
     /// The files and the links use two keys derived from the widget key: neither is the widget key, and a file sealed
     /// under one widget key opens under no other.
     @Test func theSealAndLinkKeysAreSeparate() throws {

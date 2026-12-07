@@ -24,11 +24,15 @@ public enum OnThisDayLinkToken {
         text.utf8.count == length && text.utf8.allSatisfy(alphabet.contains)
     }
 
-    /// The bytes of `token`; nil when it is no token of this form.
+    /// The bytes of `token`; nil when it is no token of this form. Only the one text that `encode` makes of the bytes
+    /// decodes, so a token whose unused last bits differ never stands for the same bytes.
     public static func decode(_ token: String) -> Data? {
         guard isValid(Substring(token)) else { return nil }
         let base64 = token.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        return Data(base64Encoded: base64 + String(repeating: "=", count: (4 - length % 4) % 4))
+        guard let bytes = Data(base64Encoded: base64 + String(repeating: "=", count: (4 - length % 4) % 4)),
+            encode(bytes) == token
+        else { return nil }
+        return bytes
     }
 
     /// Compares the bytes of two tokens in a time that depends only on their length, not on where they differ.
