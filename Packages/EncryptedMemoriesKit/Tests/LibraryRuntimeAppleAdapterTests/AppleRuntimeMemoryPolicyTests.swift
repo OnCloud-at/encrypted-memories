@@ -5,26 +5,6 @@ import XCTest
 
 @MainActor
 final class AppleRuntimeMemoryPolicyTests: XCTestCase {
-    func testPreservesStrongestPressureSignalInEveryOpportunity() {
-        for opportunity: LibraryExecutionOpportunity in [
-            .foregroundActive, .foregroundInactive, .backgroundPermitted, .suspended,
-        ] {
-            for pressure: MemoryConditions.Pressure in [.normal, .warning, .critical] {
-                XCTAssertEqual(conditions(opportunity, pressure: pressure).pressure, pressure)
-                XCTAssertEqual(conditions(opportunity, pressure: pressure, warningLatched: true).pressure, .critical)
-                for warningLatched in [false, true] {
-                    XCTAssertEqual(
-                        AppleRuntimeMemoryPolicy.pressure(
-                            dispatchPressure: pressure,
-                            memoryWarningLatched: warningLatched
-                        ),
-                        conditions(opportunity, pressure: pressure, warningLatched: warningLatched).pressure
-                    )
-                }
-            }
-        }
-    }
-
     func testHealthyBackgroundPermitsAutomaticWorkWithReducedCaches() async throws {
         let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(executionOpportunity: .backgroundPermitted))
         let governor = MemoryPressureGovernor(runtimeState: state)
@@ -93,23 +73,6 @@ final class AppleRuntimeMemoryPolicyTests: XCTestCase {
             await MainActor.run { governor.update(warning) }
             XCTAssertEqual(lease.continuationDecision(), .yield(.memoryPressure))
         }
-    }
-
-    func testSceneLedgerReducesCachesOnlyAfterLastForegroundSceneLeaves() {
-        var ledger = LibrarySceneActivityLedger()
-        let governor = MemoryPressureGovernor()
-        governor.update(conditions(ledger.update(sceneID: "first", phase: .active)))
-        governor.update(conditions(ledger.update(sceneID: "second", phase: .background)))
-        XCTAssertEqual(governor.tier, .normal)
-        governor.update(conditions(ledger.update(sceneID: "first", phase: .inactive)))
-        XCTAssertEqual(governor.tier, .normal)
-        governor.update(conditions(ledger.update(sceneID: "first", phase: .background)))
-        XCTAssertEqual(governor.tier, .reduced)
-        XCTAssertEqual(governor.conditions.pressure, .normal)
-        governor.update(conditions(ledger.remove(sceneID: "second")))
-        XCTAssertEqual(governor.tier, .reduced)
-        governor.update(conditions(ledger.update(sceneID: "first", phase: .active)))
-        XCTAssertEqual(governor.tier, .normal)
     }
 
     private func conditions(

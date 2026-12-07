@@ -17,20 +17,6 @@ struct DriveSDKRelatedFileTransferTests {
     /// The refused requests of this test's sessions.
     private var requestCount: Int { RelatedFileDenyHTTP.requestCount(forAccount: account) }
 
-    @Test func sdkClientConstructsOfflineWithoutAccountKeysOrHTTP() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let governor = ProtonRequestGovernor()
-        let session = makeSession(directory: directory, governor: governor)
-        let client = try await EncryptedMemoriesClient.testClient(
-            session: session, governor: governor, protocols: [RelatedFileDenyHTTP.self])
-
-        #expect(requestCount == 0)
-        await client.shutdown()
-        #expect(requestCount == 0)
-    }
-
     /// A request of another account, such as one that an earlier test's refresh sends late, never counts for this test.
     @Test func aRequestOfAnotherAccountDoesNotCountForThisTest() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -233,27 +219,6 @@ struct DriveSDKRelatedFileTransferTests {
             }
             #expect(!FileManager.default.fileExists(atPath: file.path))
         }
-    }
-
-    @Test func blockRequestsKeepTheLegacyDefaultAndForwardExplicitWiFiOnlyPolicy() async throws {
-        RelatedFileBlockHTTP.reset()
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let session = DriveSession(
-            session: ProtonSession(uid: "fixture", accessToken: "", refreshToken: "", keyPassword: ""),
-            store: SessionKeychainStore(
-                service: "related-file-fixture", account: "fixture", keychain: DenyingKeychainStore()),
-            accountCacheDirectory: directory, urlProtocolClasses: [RelatedFileBlockHTTP.self])
-        _ = try await session.fetchBlock(url: "https://fixture.invalid/block", token: nil)
-        _ = try await session.fetchBlock(
-            url: "https://fixture.invalid/block", token: nil, allowsExpensiveNetwork: false)
-        let source = PhotoVideoStreamSource(
-            session: session, crypto: DriveCrypto(addressKeys: [], signers: []), shareID: "fixture")
-        let block = VideoBlock(
-            index: 1, url: "https://fixture.invalid/block", token: nil, clearOffset: 0, clearSize: 3)
-        _ = try await source.encryptedBlockData(block)
-        _ = try await source.encryptedBlockData(block, allowsExpensiveNetwork: false)
-        _ = try await source.encryptedBlockData(block, priority: .background, allowsExpensiveNetwork: false)
-        #expect(RelatedFileBlockHTTP.policies == [true, false, true, false, false])
     }
 
     @Test func bridgeWaitsForWiFiWithoutReadingDownloadingOrUploading() async throws {

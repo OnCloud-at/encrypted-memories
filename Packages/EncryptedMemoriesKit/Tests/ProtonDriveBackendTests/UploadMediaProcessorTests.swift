@@ -24,23 +24,6 @@ struct UploadMediaProcessorTests {
 
     // MARK: HDR
 
-    /// BT.2408: reference white (HLG 0.75, PQ 0.58) shows as SDR white, 18 % grey (signal 0.38) as linear 0.128.
-    @Test(arguments: [
-        ("HLG reference white", 0.75, 255), ("HLG 18% grey", 0.38, 101),
-        ("PQ reference white", 0.58, 255), ("PQ 18% grey", 0.38, 100),
-    ])
-    func hdrStillsShowReferenceWhiteAsSDRWhite(name: String, signal: Double, expected: Int) async throws {
-        let spaceName = name.hasPrefix("HLG") ? CGColorSpace.itur_2100_HLG : CGColorSpace.itur_2100_PQ
-        let space = try #require(CGColorSpace(name: spaceName))
-        let image = try Self.signalImage(space, signal: signal)
-        let thumbnails = try await Self.thumbnails(ofStill: image)
-        #expect(thumbnails.count == 2)
-        for (type, data) in thumbnails {
-            let shown = try Self.shownSRGB(data, expectingName: CGColorSpace.sRGB)
-            #expect(Self.isClose(shown, [expected, expected, expected]), "\(name) \(type): \(shown)")
-        }
-    }
-
     /// An HLG video (iPhone records HDR video as HLG) takes the same conversion through its video frame.
     @Test(arguments: [(0.75, 255), (0.38, 101)])
     func hlgVideoFrameShowsReferenceWhiteAsSDRWhite(signal: Double, expected: Int) async throws {

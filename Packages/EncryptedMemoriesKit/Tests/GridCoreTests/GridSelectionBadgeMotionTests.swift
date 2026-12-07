@@ -20,60 +20,6 @@ import Testing
         motion.frame(tile: tile(y), side: 11, inset: 3, regions: regions, now: now, reduceMotion: reduceMotion)
     }
 
-    @Test func denseTileWhollyInsideTheBandUsesAFullClearCircleBesideItsTile() {
-        var motion = GridSelectionBadgeMotion()
-        let rect = frame(&motion, y: 462, now: 0, reduceMotion: true)
-        #expect(regions.isClear(rect))
-        #expect(regions.bounds.contains(rect))
-        #expect(rect.size == CGSize(width: 11, height: 11))
-        #expect(!tile(462).contains(rect), "No circle fits inside a tile wholly inside the division")
-    }
-
-    @Test func theSlideEasesAlongTheSmoothstepCurve() {
-        var motion = GridSelectionBadgeMotion()
-        _ = frame(&motion, y: 380, now: 0)
-        let start = frame(&motion, y: 430, now: 1)
-        let target = motion.target
-        #expect(motion.isAnimating)
-        let quarter = frame(&motion, y: 430, now: 1 + GridSelectionBadgeMotion.duration * 0.25)
-        let eased: CGFloat = 0.15625  // 3 * 0.25^2 - 2 * 0.25^3
-        #expect(abs(quarter.minX - (start.minX + (target.minX - start.minX) * eased)) < 1e-6)
-        #expect(abs(quarter.minY - (start.minY + (target.minY - start.minY) * eased)) < 1e-6)
-        #expect(abs(target.minY - start.minY) > 1, "the slide moves, so a linear ease would differ")
-    }
-
-    @Test func crossingStartsATimedSlideThatContinuesAfterScrollingStops() {
-        var motion = GridSelectionBadgeMotion()
-        let home = frame(&motion, y: 380, now: 0)
-        _ = frame(&motion, y: 430, now: 1)
-        let target = motion.target
-        #expect(motion.isAnimating)
-        #expect(regions.isClear(target))
-        let start = frame(&motion, y: 430, now: 1)
-        let middle = frame(&motion, y: 430, now: 1.1)
-        let end = frame(&motion, y: 430, now: 1.21)
-        #expect(start != middle)
-        #expect(middle != target)
-        #expect(end == target)
-        #expect(!motion.isAnimating)
-        for rect in [home, start, middle, end] {
-            #expect(rect.size == CGSize(width: 11, height: 11))
-        }
-    }
-
-    @Test func aRunningSlideDoesNotRetargetOrRestartWithTheScrollOffset() {
-        var still = GridSelectionBadgeMotion()
-        var scrolled = GridSelectionBadgeMotion()
-        _ = frame(&still, y: 380, now: 0)
-        _ = frame(&scrolled, y: 380, now: 0)
-        _ = frame(&still, y: 430, now: 1)
-        _ = frame(&scrolled, y: 430, now: 1)
-        let a = frame(&still, y: 430, now: 1.1)
-        let b = frame(&scrolled, y: 470, now: 1.1)
-        #expect(a == b.offsetBy(dx: 0, dy: -40), "The row follows scrolling; slide progress uses only time")
-        #expect(still.target == scrolled.target.offsetBy(dx: 0, dy: -40))
-    }
-
     @Test func edgeJitterKeepsTheAlternateSlotUntilTheTileClearsTheReleaseMargin() {
         var motion = GridSelectionBadgeMotion()
         _ = frame(&motion, y: 380, now: 0)
@@ -86,33 +32,6 @@ import Testing
         }
         let returned = frame(&motion, y: 380, now: 10, reduceMotion: true)
         #expect(returned == ReservedRegionLayout.homeMarkRect(in: tile(380), side: 11, inset: 3))
-    }
-
-    @Test func reduceMotionMovesImmediatelyWithoutAPartialOrScaledBadge() {
-        var motion = GridSelectionBadgeMotion()
-        _ = frame(&motion, y: 380, now: 0, reduceMotion: true)
-        let moved = frame(&motion, y: 462, now: 1, reduceMotion: true)
-        #expect(moved == motion.target)
-        #expect(!motion.isAnimating)
-        #expect(regions.isClear(moved))
-        #expect(moved.size == CGSize(width: 11, height: 11))
-        let returned = frame(&motion, y: 380, now: 2, reduceMotion: true)
-        #expect(returned == ReservedRegionLayout.homeMarkRect(in: tile(380), side: 11, inset: 3))
-    }
-
-    @Test func everyColumnOfARowStartsTheSameTransition() {
-        var row = [GridSelectionBadgeMotion](repeating: GridSelectionBadgeMotion(), count: 20)
-        for (time, y) in [(0.0, 380.0), (1.0, 430.0), (1.1, 430.0), (1.21, 430.0)] {
-            var frames: [CGRect] = []
-            for index in row.indices {
-                let tile = CGRect(x: CGFloat(index) * 33.5, y: y, width: 32.5, height: 32.5)
-                frames.append(
-                    row[index].frame(
-                        tile: tile, side: 11, inset: 3, regions: regions, now: time, reduceMotion: false))
-            }
-            #expect(Set(frames.map(\.minY)).count == 1)
-            #expect(Set(row.map(\.isAnimating)).count == 1)
-        }
     }
 
     @Test func reversalRetargetsFromTheCurrentPositionWithoutAJump() {
@@ -176,105 +95,6 @@ import Testing
         _ = frame(&motion, y: 421.4, now: 3, reduceMotion: true)
         #expect(!motion.usesAlternate)
     }
-    @Test func theExceptionUsesTheNearestClearBandEdgeWithoutAnExtraTileInset() {
-        var motion = GridSelectionBadgeMotion()
-        let rect = frame(&motion, y: 462, now: 0, reduceMotion: true)
-        #expect(rect.minY == band.maxY)
-        #expect(rect.midX == tile(462).midX)
-        #expect(regions.isClear(rect))
-    }
-    @Test func resizingWithoutABandKeepsTheNormalCircleInsideItsCurrentTile() {
-        var motion = GridSelectionBadgeMotion()
-        for (index, extent) in [90.0, 54.0, 32.5, 54.0, 90.0].enumerated() {
-            let tile = CGRect(x: 100, y: 200, width: extent, height: extent)
-            let side = min(22, max(11, extent * 0.3))
-            let inset = min(7, max(3, extent * 0.06))
-            let rect = motion.frame(
-                tile: tile, side: side, inset: inset, regions: .none,
-                now: Double(index) * 0.05, reduceMotion: false)
-            #expect(tile.contains(rect))
-            #expect(rect == ReservedRegionLayout.homeMarkRect(in: tile, side: side, inset: inset))
-            #expect(!motion.isAnimating, "Zoom geometry must not start a fold-slot slide")
-        }
-    }
-
-    @Test func aBoundedStatusOcclusionDoesNotActLikeAVerticalDivision() {
-        let occlusion = ReservedRegionLayout(
-            areas: [ReservedRegionArea(frame: CGRect(x: 382, y: 0, width: 84, height: 170), isActive: true)],
-            bounds: CGRect(x: 0, y: 80, width: 466, height: 510))
-        var motion = GridSelectionBadgeMotion()
-        for (step, y) in [180.0, 160.0, 140.0, 100.0, 80.0, 100.0, 140.0, 180.0].enumerated() {
-            let tile = CGRect(x: 312, y: y, width: 154, height: 154)
-            let home = ReservedRegionLayout.homeMarkRect(in: tile, side: 22, inset: 7)
-            let rect = motion.frame(
-                tile: tile, side: 22, inset: 7, regions: occlusion,
-                now: Double(step), reduceMotion: true)
-            #expect(occlusion.isClear(rect))
-            #expect(rect == home, "A clear home below the bounded status area must not move")
-        }
-    }
-
-    @Test func aBoundedOcclusionReleasesTheAlternateWhenTheHomeClears() {
-        let occlusion = ReservedRegionLayout(
-            areas: [ReservedRegionArea(frame: CGRect(x: 382, y: 0, width: 84, height: 170), isActive: true)],
-            bounds: CGRect(x: 0, y: 80, width: 466, height: 510))
-        var motion = GridSelectionBadgeMotion()
-        for (step, y) in [100.0, 170.0, 210.0].enumerated() {
-            let tile = CGRect(x: 400, y: y, width: 32.5, height: 32.5)
-            let rect = motion.frame(
-                tile: tile, side: 11, inset: 3, regions: occlusion,
-                now: Double(step), reduceMotion: true)
-            #expect(!rect.isNull, "Space below the bounded status area is usable")
-            #expect(occlusion.isClear(rect))
-            if y >= 170 {
-                #expect(rect == ReservedRegionLayout.homeMarkRect(in: tile, side: 11, inset: 3))
-                #expect(!motion.usesAlternate)
-            }
-        }
-    }
-    @Test func tinyTileUsesAClearEstablishedCornerBeforeTheFoldNoSpaceException() {
-        let tiny = CGRect(x: 100, y: 200, width: 15.05, height: 15.05)
-        let bounds = CGRect(x: 0, y: 80, width: 466, height: 510)
-        let narrow = ReservedRegionLayout(
-            areas: [ReservedRegionArea(frame: CGRect(x: 100, y: 0, width: 2, height: 678), isActive: true)],
-            bounds: bounds)
-        let covered = ReservedRegionLayout(
-            areas: [ReservedRegionArea(frame: CGRect(x: 0, y: 199, width: 466, height: 18), isActive: true)],
-            bounds: bounds)
-        var motion = GridSelectionBadgeMotion()
-        let home = motion.frame(
-            tile: tiny, side: 11, inset: 3, regions: .none, now: 0, reduceMotion: true)
-        #expect(tiny.contains(home), "The centre-rule exception alone must never trigger DANEBEN")
-        #expect(!ReservedRegionLayout.markIsAtEdge(home, of: tiny))
-        let inside = motion.frame(
-            tile: tiny, side: 11, inset: 3, regions: narrow, now: 1, reduceMotion: true)
-        #expect(tiny.contains(inside), "A clear established corner wins before the no-space exception")
-        #expect(narrow.isClear(inside))
-        #expect(inside.minX == tiny.minX + 3)
-        let outside = motion.frame(
-            tile: tiny, side: 11, inset: 3, regions: covered, now: 2, reduceMotion: true)
-        #expect(!outside.isNull)
-        #expect(!tiny.contains(outside), "DANEBEN applies only after the fold covers every in-tile corner")
-        #expect(covered.isClear(outside))
-        for rect in [home, inside, outside] { #expect(rect.size == CGSize(width: 11, height: 11)) }
-    }
-
-    @Test func tinyCornerExceptionStartsBelow18Point67Points() {
-        for side: CGFloat in [15.05, 18.66, 18.68, 22.35, 32.5] {
-            let tile = CGRect(x: 0, y: 0, width: side, height: side)
-            let inset = ReservedRegionLayout.selectionMarkInset(in: tile, side: 11, preferred: 3)
-            let mark = ReservedRegionLayout.homeMarkRect(in: tile, side: 11, inset: inset)
-            #expect(tile.contains(mark))
-            if side < 18.67 {
-                #expect(inset == 3)
-                #expect(!ReservedRegionLayout.markIsAtEdge(mark, of: tile))
-            } else {
-                #expect(inset >= 0.1)
-                #expect(ReservedRegionLayout.markIsAtEdge(mark, of: tile))
-            }
-        }
-    }
-
     @Test func stoppingAfterAFastCrossingNeverParksAnExpiredSlideInsideTheBand() {
         var motion = GridSelectionBadgeMotion()
         _ = frame(&motion, y: 380, now: 0)

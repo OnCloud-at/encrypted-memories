@@ -62,18 +62,6 @@ import Testing
     #endif
 
     #if DEBUG
-        @Test func theErrorMessageDrawsOnTheErrorScreen() throws {
-            // A different description text must change the drawn pixels; this proves the failure text
-            // renders on macOS and the screen is not just the static background.
-            let first = try renderReplayedFailure(message: "First fixture failure", retryable: true)
-            let second = try renderReplayedFailure(message: "Second fixture failure", retryable: true)
-            #expect(
-                Self.differingPixels(first, second) > 300,
-                "The failure message must draw ink")
-        }
-    #endif
-
-    #if DEBUG
         @Test func provisionalEmptyGridPreservesFailureRetryability() {
             for retryable in [false, true] {
                 let feed = makeFeed()

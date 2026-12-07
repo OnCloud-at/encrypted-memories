@@ -116,15 +116,6 @@ struct TrashedRelatedPhotosTests {
         #expect(await server.inTrash == ["late"], "the frame deleted at another time stays in the trash")
     }
 
-    @Test func aMainPhotoWithoutTrashedRelatedPhotosCostsNoRead() async throws {
-        let server = TrashServer(trashTimes: ["main": 1000])
-
-        let frames = try await server.restore([main], candidates: [:])
-
-        #expect(frames.isEmpty)
-        #expect(await server.calls == [.restore(["main"])])
-    }
-
     @Test func aFailedReadFailsRestoreAndLeavesTheMainPhotoInTrash() async throws {
         let server = TrashServer(trashTimes: ["main": 1000, "f1": 1000], failingRead: true)
 

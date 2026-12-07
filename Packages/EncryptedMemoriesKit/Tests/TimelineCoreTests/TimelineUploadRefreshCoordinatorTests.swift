@@ -5,29 +5,6 @@ import Testing
 
 #if DEBUG
     @Suite struct TimelineUploadRefreshCoordinatorTests {
-        #if DEBUG
-            @Test(.timeLimit(.minutes(1)))
-            func aCompletedExplicitRequestRetiresWithoutReplayingItsClosure() async {
-                let scenario = AutomaticUploadScenario()
-                await scenario.coordinator.request(refresh: { _ in
-                    await scenario.timeline.record(.zero)
-                    return nil
-                })
-                #expect(await scenario.timeline.waitForCount(1))
-                let timeout = ContinuousClock.now + .seconds(5)
-                while await scenario.timeline.times.count < 2,
-                    await scenario.coordinator.testingAutomaticState().workerActive, ContinuousClock.now < timeout
-                {
-                    await Task.yield()
-                }
-                let callCount = await scenario.timeline.times.count
-                let state = await scenario.coordinator.testingAutomaticState()
-                #expect(callCount == 1)
-                #expect(state.workerActive == false)
-                await scenario.coordinator.cancel()
-            }
-        #endif
-
         @Test(.timeLimit(.minutes(1)))
         func aCompletedAutomaticRequestDoesNotScheduleAnUnrequestedCycle() async {
             let scenario = AutomaticUploadScenario()

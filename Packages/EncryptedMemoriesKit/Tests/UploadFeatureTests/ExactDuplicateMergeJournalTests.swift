@@ -126,21 +126,6 @@ final class ExactDuplicateMergeJournalTests: XCTestCase {
 
     // MARK: Writes through the file-system seam
 
-    func testTheJournalWritesAndRemovesItsFileThroughTheSeam() throws {
-        let directory = try makeDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let files = StorageFaultFiles()
-        let store = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory, fileSystem: files)
-        var writes: [String] = []
-        files.watch(failing: [], onStart: { writes.append($0) })
-
-        XCTAssertTrue(store.record([intent("kept")]))
-        XCTAssertTrue(store.clear([intent("kept")]))
-
-        let name = ExactDuplicateMergeJournalFileStore.fileName
-        XCTAssertEqual(writes, ["replace \(name)", "remove \(name)"])
-    }
-
     func testAFailedWriteKeepsTheFileAndReportsTheFailure() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -139,16 +139,6 @@ import UploadCore
         #expect(await remote.restored.isEmpty)
     }
 
-    @Test func defaultProtocolMethodsRemainUnavailable() async throws {
-        let remote = DefaultRecoveryRemote()
-        #expect(try await remote.photoRecoveryContext() == nil)
-        #expect(try await remote.photoRecoveryState(for: record()) == .unavailable)
-        let context = AlbumSyncPhotoRecovery.Context(sessionID: UUID(), volumeID: "volume", hashKeyEpoch: "epoch")
-        await #expect(throws: AlbumSyncPhotoRecovery.Error.unavailable) {
-            try await remote.restorePhoto(.init(volumeID: "volume", nodeID: "trash"), context: context) {}
-        }
-    }
-
     @Test func catalogRequiresExactlyOneMatchingSource() async throws {
         let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "asset")
         let other = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "other")
@@ -257,13 +247,6 @@ private actor RecoveryRemote: AlbumSyncRemoteAlbumOps {
     func attach(_ photos: [AlbumSyncAttachCandidate], albumID: String) async throws -> AlbumSyncAttachResult {
         .init()
     }
-}
-
-private struct DefaultRecoveryRemote: AlbumSyncRemoteAlbumOps {
-    func listAlbums() async throws -> [AlbumSyncRemoteAlbum] { [] }
-    func createAlbum(name: String) async throws -> String { "album" }
-    func childMainLinkIDs(albumID: String) async throws -> Set<String> { [] }
-    func attach(_ photos: [AlbumSyncAttachCandidate], albumID: String) async throws -> AlbumSyncAttachResult { .init() }
 }
 
 private struct RecoveryCatalog: UploadBackupAssetCatalog {

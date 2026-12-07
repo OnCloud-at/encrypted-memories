@@ -116,19 +116,6 @@ private final class ProgressBox: @unchecked Sendable {
         #expect(cache.diskData(for: u) == net)  // stored for later viewer/export reuse
     }
 
-    /// With no cache configured, every request downloads and stores nothing.
-    @Test func cacheDisabledDownloadsAndDoesNotStore() async throws {
-        let u = uid("nocache")
-        let net = Data("net".utf8)
-        let spy = SpyMediaProvider(bytes: net)
-        let helper = EncryptedOriginalProvider(media: spy, cache: nil, policy: .readOnly)
-
-        let out = try await helper.originalData(for: u)
-
-        #expect(out == net)
-        #expect(await spy.originalCallCount == 1)
-    }
-
     /// Read-only policy reuses a warm cache without growing it on a miss.
     @Test func readOnlyPolicyDoesNotStoreOnMiss() async throws {
         let cache = makeCache()

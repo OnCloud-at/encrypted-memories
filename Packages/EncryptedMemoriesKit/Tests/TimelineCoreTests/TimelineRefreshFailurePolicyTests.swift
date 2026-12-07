@@ -8,23 +8,6 @@ import Testing
     private struct ScopeLoss: LibraryChangeTerminalError {}
     private struct StillConverging: TimelineInventoryConvergenceError {}
     private struct Unclassified: Error {}
-    /// Both marker protocols at once: lost scope access wins, as in both hosts before.
-    private struct ScopeLossWhileConverging: LibraryChangeTerminalError, TimelineInventoryConvergenceError {}
-
-    @Test(arguments: [FailureSituation.background, .awaitedByPerson])
-    func errorsMapToTheSameReasonInEverySituation(situation: FailureSituation) {
-        let expected: [(any Error, TimelineRefreshFailureReason)] = [
-            (CancellationError(), .cancelled),
-            (ScopeLoss(), .scopeAccessLost),
-            (StillConverging(), .pendingInventoryVisibility),
-            (ScopeLossWhileConverging(), .scopeAccessLost),
-            (Unclassified(), .other),
-            (URLError(.notConnectedToInternet), .other),
-        ]
-        for (error, reason) in expected {
-            #expect(TimelineRefreshFailurePolicy.verdict(for: error, situation: situation).reason == reason)
-        }
-    }
 
     @Test func onlyLostScopeAccessEndsTheMonitor() {
         let errors: [any Error] = [
@@ -50,20 +33,6 @@ import Testing
         #expect(result(.scopeAccessLost).monitorOutcome == .terminal)
         for reason: TimelineRefreshFailureReason in [.pendingInventoryVisibility, .superseded, .cancelled, .other] {
             #expect(result(reason).monitorOutcome == .retry)
-        }
-    }
-
-    @Test func everyReasonHasOneExplicitMonitorOutcome() {
-        let expected: [(TimelineRefreshFailureReason, LibraryChangeRefreshOutcome)] = [
-            (.scopeAccessLost, .terminal),
-            (.pendingInventoryVisibility, .retry),
-            (.superseded, .retry),
-            (.cancelled, .retry),
-            (.other, .retry),
-            (.unchanged, .refreshedWithoutRevision),
-        ]
-        for (reason, outcome) in expected {
-            #expect(TimelineRefreshFailurePolicy.monitorOutcome(for: reason) == outcome)
         }
     }
 

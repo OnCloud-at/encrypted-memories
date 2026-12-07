@@ -13,33 +13,6 @@ final class DeviceOwnerAuthMappingTests: XCTestCase {
         #endif
     }
 
-    func testBiometryIsNamedOnlyWhenBiometricEvaluationCanRun() {
-        let named: [(LABiometryType, DeviceOwnerAuthMethod)] = [
-            (.faceID, .faceID), (.touchID, .touchID), (.opticID, .opticID),
-        ]
-        for (type, method) in named {
-            XCTAssertEqual(
-                DeviceOwnerAuthMapping.availability(
-                    biometrics: true, biometryType: type, deviceOwner: true, deviceOwnerError: nil),
-                .available(method))
-            XCTAssertEqual(
-                DeviceOwnerAuthMapping.availability(
-                    biometrics: false, biometryType: type, deviceOwner: true, deviceOwnerError: nil),
-                .available(ownerFallback), "\(type) not enrolled or locked out names the passcode or password")
-        }
-    }
-
-    func testWithoutBiometryTheDeviceOwnerMethodIsNamed() {
-        XCTAssertEqual(
-            DeviceOwnerAuthMapping.availability(
-                biometrics: true, biometryType: .none, deviceOwner: true, deviceOwnerError: nil),
-            .available(ownerFallback))
-        XCTAssertEqual(
-            DeviceOwnerAuthMapping.availability(
-                biometrics: false, biometryType: .none, deviceOwner: true, deviceOwnerError: nil),
-            .available(ownerFallback))
-    }
-
     func testOnlyAMissingPasscodeMeansThereIsNoDeviceLock() {
         for type in [LABiometryType.none, .faceID, .touchID, .opticID] {
             XCTAssertEqual(

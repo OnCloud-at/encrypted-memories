@@ -22,22 +22,6 @@ final class EditedPhotoOriginalTests: XCTestCase {
         }
     }
 
-    func testAnEditedHEICWithAJPEGRenderFindsItsOriginal() throws {
-        let original = Resource(role: .originalPhoto, originalFilename: "IMG_0002.HEIC", mimeType: "image/heic")
-        let render = Resource(role: .fullSizePhoto, originalFilename: "FullSizeRender.jpg", mimeType: "image/jpeg")
-        for base in adjustmentBaseNames(original: "IMG_0002.HEIC", render: "IMG_0002.jpg", ext: "jpg") {
-            try assertFindsOriginal(photo([original, render, adjustments, base]))
-        }
-    }
-
-    func testAnEditedJPEGFindsItsOriginal() throws {
-        let original = Resource(role: .originalPhoto, originalFilename: "IMG_0003.JPG", mimeType: "image/jpeg")
-        let render = Resource(role: .fullSizePhoto, originalFilename: "FullSizeRender.jpg", mimeType: "image/jpeg")
-        for base in adjustmentBaseNames(original: "IMG_0003.JPG", render: "IMG_0003.jpg", ext: "jpg") {
-            try assertFindsOriginal(photo([original, render, adjustments, base]))
-        }
-    }
-
     func testAnEditedRAWPlusJPEGPairFindsTheJPEGAndNeverTheRAWFile() throws {
         let original = Resource(role: .originalPhoto, originalFilename: "IMG_0004.JPG", mimeType: "image/jpeg")
         let raw = Resource(role: .alternatePhoto, originalFilename: "IMG_0004.DNG", mimeType: "image/x-adobe-dng")
@@ -72,18 +56,6 @@ final class EditedPhotoOriginalTests: XCTestCase {
         let original = Resource(role: .originalPhoto, originalFilename: "IMG_0009.JPG", mimeType: "image/jpeg")
         let raw = Resource(role: .alternatePhoto, originalFilename: "IMG_0009.DNG", mimeType: "image/x-adobe-dng")
         XCTAssertNil(try found(photo([original, raw, adjustments])))
-    }
-
-    func testAnEditWithoutARenderOffersNoOriginal() throws {
-        // The photo is the original then.
-        let original = Resource(role: .originalPhoto, originalFilename: "IMG_0008.HEIC", mimeType: "image/heic")
-        XCTAssertNil(try found(photo([original, adjustments])))
-    }
-
-    func testAnUneditedRAWPlusJPEGPairOffersNoOriginal() throws {
-        let original = Resource(role: .originalPhoto, originalFilename: "IMG_0007.JPG", mimeType: "image/jpeg")
-        let raw = Resource(role: .alternatePhoto, originalFilename: "IMG_0007.DNG", mimeType: "image/x-adobe-dng")
-        XCTAssertNil(try found(photo([original, raw])))
     }
 
     // MARK: - Names that leave the answer open

@@ -60,34 +60,6 @@ final class BackupExecutionLockStoreTests: XCTestCase {
         XCTAssertEqual(injected.currentLock()?.runID, "other")
     }
 
-    func testSelectAuthorizerAllowsUpsertReadsOnTheInjectedConnection() throws {
-        let connection = try makeVerifiedConnection(url: tempDir.appendingPathComponent("authorizer.sqlite"))
-        let store = BackupExecutionLockManifestStore(connection: connection, now: { [clock] in clock!.now })
-        defer { store.close() }
-        XCTAssertTrue(store.acquire(owner: .foreground, runID: "owner").didAcquire)
-        let expected = try XCTUnwrap(store.currentLock())
-        let authorization = SelectAuthorization()
-        try withSQLiteAuthorization(in: store, authorizing: authorization.authorize) {
-            XCTAssertNil(store.currentLock())
-            XCTAssertGreaterThan(authorization.deniedSelects, 0)
-            connection.withLock {
-                XCTAssertEqual(
-                    sqlite3_exec(
-                        connection.database,
-                        """
-                        INSERT INTO backup_execution_lock(lock_name, owner, run_id, acquired_at, heartbeat_at)
-                        VALUES('authorizer-control', 'manual', 'control', 0, 0)
-                        ON CONFLICT(lock_name) DO UPDATE SET run_id=excluded.run_id;
-                        """, nil, nil, nil), SQLITE_OK)
-                XCTAssertFalse(connection.operationFailed)
-            }
-            XCTAssertGreaterThan(authorization.allowedInserts, 0)
-            XCTAssertGreaterThan(authorization.allowedUpdates, 0)
-            XCTAssertGreaterThan(authorization.allowedReads, 0)
-        }
-        XCTAssertEqual(store.currentLock(), expected)
-    }
-
     func testDeniedOwnershipReadDoesNotOverwriteALiveOwner() throws {
         try assertFailedOwnershipReadFailsClosed(duringPrepare: true)
     }

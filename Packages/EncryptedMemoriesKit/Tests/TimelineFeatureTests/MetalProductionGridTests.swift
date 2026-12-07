@@ -61,15 +61,6 @@ private func uids(_ n: Int) -> [PhotoUID] { (0..<n).map { PhotoUID(volumeID: "v"
         #expect(GridInteractionPolicy.decision(click: .double).opensViewer == true)
         #expect(GridInteractionPolicy.decision(click: .single).opensViewer == false)
     }
-
-    @Test func handoffResolvesCorrectItem() {
-        let items = (0..<5).map {
-            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
-        }
-        let clicked = items[3].uid
-        // The exact mapping MetalGridInteractionController.onOpen uses to hand off to the viewer.
-        #expect(items.first { $0.uid == clicked } == items[3])
-    }
 }
 
 @MainActor

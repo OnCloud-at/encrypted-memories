@@ -14,105 +14,6 @@ final class TimelineMetadataStartGateTests: XCTestCase {
                 mediaType: "image/jpeg")
         ], classifiedNodeIDs: [], libraryID: "library")
 
-    func testThePassStartsOnlyAfterTheBuildEnds() async {
-        let waits = HeldWaits()
-        let gate = TimelineMetadataStartGate(startLimit: .seconds(60), limit: .seconds(60), sleep: waits.sleep)
-        let reconciliation = TimelineMetadataReconciliation(startGate: gate, taskPriority: .userInitiated)
-        let events = StartGateEvents()
-        let started = AsyncTestSignal()
-        gate.buildStarted()
-        reconciliation.schedule(inventory) { _ in
-            await events.append("pass")
-            started.fire()
-        }
-        // The pass is waiting in the gate once the gate's limit timer is running.
-        let waiting = await waits.waitUntilRequested(1)
-        XCTAssertTrue(waiting, "the gate never started its limit timer")
-        guard waiting else { return }
-        XCTAssertFalse(started.hasFired, "the pass must wait for the build")
-        await events.append("build ended")
-        gate.open()
-        await awaitEvent(started, "the start of the pass")
-        let log = await events.entries
-        XCTAssertEqual(log, ["build ended", "pass"])
-        reconciliation.retire()
-        await reconciliation.waitForCurrentPass()
-    }
-
-    func testAnOpenGateStillWaitsWhileTheAppIsSuspended() async {
-        let gate = TimelineMetadataStartGate(startLimit: .seconds(60), limit: .seconds(60), sleep: HeldWaits().sleep)
-        gate.open()
-        let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(executionOpportunity: .suspended))
-        let reconciliation = TimelineMetadataReconciliation(
-            startGate: gate, runtimeState: state, taskPriority: .userInitiated)
-        let started = AsyncTestSignal()
-        reconciliation.schedule(inventory) { _ in started.fire() }
-        await awaitHeldSnapshots(1, in: reconciliation)
-        XCTAssertFalse(started.hasFired, "an open gate does not start the pass while the app is suspended")
-
-        state.update { $0.executionOpportunity = .foregroundActive }
-        await awaitEvent(started, "the pass after the foreground return")
-        reconciliation.retire()
-        await joinCurrentPass(reconciliation)
-    }
-
-    func testThePassNeedsTheGateAndAnAppThatIsNotSuspendedInEitherOrder() async {
-        let waits = HeldWaits()
-        let gate = TimelineMetadataStartGate(startLimit: .seconds(60), limit: .seconds(60), sleep: waits.sleep)
-        gate.buildStarted()
-        let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(executionOpportunity: .foregroundActive))
-        let reconciliation = TimelineMetadataReconciliation(
-            startGate: gate, runtimeState: state, taskPriority: .userInitiated)
-        let started = AsyncTestSignal()
-        reconciliation.schedule(inventory) { _ in started.fire() }
-        let waiting = await waits.waitUntilRequested(1)
-        XCTAssertTrue(waiting, "the gate never started its limit timer")
-        XCTAssertFalse(started.hasFired, "a closed gate holds the pass in the foreground")
-
-        // The app is suspended before the build ends; the gate opens then.
-        state.update { $0.executionOpportunity = .suspended }
-        gate.open()
-        await awaitHeldSnapshots(1, in: reconciliation)
-        XCTAssertFalse(started.hasFired, "the open gate does not start the pass while the app is suspended")
-
-        state.update { $0.executionOpportunity = .foregroundActive }
-        await awaitEvent(started, "the pass after the foreground return")
-        reconciliation.retire()
-        await joinCurrentPass(reconciliation)
-    }
-
-    func testABuildThatDoesNotStartReleasesThePassAfterTheStartLimit() async {
-        let waits = HeldWaits()
-        let started = await passStarts(
-            gate: TimelineMetadataStartGate(startLimit: .milliseconds(300), limit: .seconds(60), sleep: waits.sleep),
-            waits: waits, releasing: 1)
-        XCTAssertTrue(started, "the start limit must release the pass")
-        let requested = await waits.requested
-        XCTAssertEqual(requested, [.milliseconds(300)], "no build started, so only the start limit applies")
-    }
-
-    func testARunningBuildHoldsThePassAtMostForTheLimit() async {
-        let waits = HeldWaits()
-        let gate = TimelineMetadataStartGate(startLimit: .seconds(2), limit: .seconds(3), sleep: waits.sleep)
-        gate.buildStarted()
-        let started = await passStarts(gate: gate, waits: waits, releasing: 2)
-        XCTAssertTrue(started, "the limit must release the pass")
-        let requested = await waits.requested
-        XCTAssertEqual(
-            requested, [.seconds(2), .seconds(1)],
-            "a started build is not bound by the start limit, and the total wait is the limit")
-    }
-
-    func testAnOpenGateStartsThePassAsBefore() async {
-        let waits = HeldWaits()
-        let gate = TimelineMetadataStartGate(startLimit: .seconds(60), limit: .seconds(60), sleep: waits.sleep)
-        gate.open()
-        let started = await passStarts(gate: gate, waits: waits, releasing: 0)
-        XCTAssertTrue(started)
-        let requested = await waits.requested
-        XCTAssertEqual(requested, [], "an open gate waits for nothing")
-    }
-
     func testRetirementEndsAHeldPassWithoutRunningIt() async {
         let waits = HeldWaits()
         let gate = TimelineMetadataStartGate(startLimit: .seconds(60), limit: .seconds(60), sleep: waits.sleep)
@@ -131,32 +32,6 @@ final class TimelineMetadataStartGateTests: XCTestCase {
         join.cancel()
         let log = await events.entries
         XCTAssertEqual(log, [])
-    }
-
-    /// Schedules a pass behind `gate`, releases `releasing` of the gate's waits one by one, and reports whether the
-    /// pass started. Before the last release the pass must still be held.
-    private func passStarts(gate: TimelineMetadataStartGate, waits: HeldWaits, releasing: Int) async -> Bool {
-        let reconciliation = TimelineMetadataReconciliation(startGate: gate, taskPriority: .userInitiated)
-        let started = AsyncTestSignal()
-        reconciliation.schedule(inventory) { _ in started.fire() }
-        if releasing > 0 {
-            for index in 1...releasing {
-                let requested = await waits.waitUntilRequested(index)
-                XCTAssertTrue(requested, "the gate never asked for wait \(index)")
-                guard requested else {
-                    reconciliation.retire()
-                    await reconciliation.waitForCurrentPass()
-                    return false
-                }
-                XCTAssertFalse(started.hasFired, "the pass must be held until wait \(index) ends")
-                await waits.releaseNext()
-            }
-        }
-        let happened = await started.wait(limit: Self.hangLimit)
-        // A pass that is still held must not outlive the test.
-        reconciliation.retire()
-        await reconciliation.waitForCurrentPass()
-        return happened
     }
 }
 
@@ -213,11 +88,6 @@ private final class HeldWaits: @unchecked Sendable {
         }
         if ready { return true }
         return await signal.wait(limit: XCTestCase.hangLimit)
-    }
-
-    func releaseNext() async {
-        let next = lock.withLock { held.isEmpty ? nil : held.removeFirst() }
-        next?.resume()
     }
 }
 

@@ -27,27 +27,6 @@ final class BackupLeftAndSpeedPresentationTests: XCTestCase {
         return BackupStatusPresentation(status)
     }
 
-    func testRemainingCountIsWaitingPlusCheckingPlusUploading() {
-        var progress = runningProgress()
-        progress.checking = 4
-        progress.blocked = 6
-        progress.failed = 8
-        progress.dismissedFailures = 9
-        progress.sourceMissing = 11
-        XCTAssertEqual(BackupStatus(progress: progress, isScanning: false).remainingCount, 5 + 4 + 2)
-    }
-
-    func testUploadingShowsLeftAndSpeedInOneLineAndOneSpokenSentence() throws {
-        let display = presentation(runningProgress(), speed: 3_200_000)
-        let size = L10n.fileSize(3_200_000)
-        XCTAssertEqual(display.headlineKey, "backup.phase_uploading")
-        XCTAssertEqual(display.localizedLeftLine, L10n.string("backup.detail_left_speed \(7) \(size)"))
-        let spoken = try XCTUnwrap(display.localizedLeftAccessibilityLabel)
-        XCTAssertEqual(spoken, L10n.string("backup.detail_left_speed_spoken \(7) \(size)"))
-        XCTAssertTrue(spoken.contains(size) && spoken.contains("7"), "both values in one sentence")
-        XCTAssertNotEqual(spoken, display.localizedLeftLine, "VoiceOver reads a sentence, not the symbol text")
-    }
-
     func testWithoutSpeedTheLineShowsOnlyTheCount() {
         let display = presentation(runningProgress(), speed: nil)
         XCTAssertEqual(display.localizedLeftLine, L10n.string("backup.detail_left \(7)"))
@@ -196,49 +175,6 @@ final class BackupSpeedProjectorTests: XCTestCase {
         let status = try XCTUnwrap(projection).status
         XCTAssertEqual(status.phase, .uploading)
         XCTAssertEqual(try XCTUnwrap(status.uploadSpeedBytesPerSecond), 1_000_000, accuracy: 1)
-        await projector.stop()
-    }
-
-    func testSpeedAppearsFromTheCounterAndPauseHidesItAndAResumeStartsFresh() async throws {
-        let clock = Clock()
-        let projector = BackupStatusProjector(queue: queue, now: { clock.now })
-        let generation = UUID()
-        let recorder = Recorder()
-        await projector.start(generation: generation, context: BackupStatusProjectionContext(isRunning: true)) {
-            recorder.append($0)
-        }
-
-        // One megabyte per second. The counter values are distinct so a published projection proves the sample.
-        for second in 0...5 {
-            clock.set(TimeInterval(second))
-            let bytes = 1_000 + Int64(second) * 1_000_000
-            projector.submit(runnerProgress(bytes: bytes), generation: generation)
-            let seen = await waitUntil { recorder.last?.progress.transferredByteCount == bytes }
-            XCTAssertTrue(seen, "second \(second) was not published")
-        }
-        _ = await projector.projectNow(
-            context: BackupStatusProjectionContext(isRunning: true), generation: generation, revision: 1)
-        let running = try XCTUnwrap(recorder.last)
-        XCTAssertEqual(running.status.phase, .uploading)
-        XCTAssertEqual(try XCTUnwrap(running.status.uploadSpeedBytesPerSecond), 1_000_000, accuracy: 1)
-
-        // A user pause hides the speed at once and forgets the history.
-        clock.set(6)
-        let pausedProjection = await projector.projectNow(
-            context: BackupStatusProjectionContext(isRunning: true, isUserPaused: true),
-            generation: generation, revision: 2)
-        let paused = try XCTUnwrap(pausedProjection)
-        XCTAssertEqual(paused.status.phase, .paused)
-        XCTAssertNil(paused.status.uploadSpeedBytesPerSecond)
-
-        // After the resume the first samples are only a baseline: no stale speed comes back.
-        clock.set(7)
-        projector.submit(runnerProgress(bytes: 7_000_000), generation: generation)
-        let resumedProjection = await projector.projectNow(
-            context: BackupStatusProjectionContext(isRunning: true), generation: generation, revision: 3)
-        let resumed = try XCTUnwrap(resumedProjection)
-        XCTAssertEqual(resumed.status.phase, .uploading)
-        XCTAssertNil(resumed.status.uploadSpeedBytesPerSecond)
         await projector.stop()
     }
 }

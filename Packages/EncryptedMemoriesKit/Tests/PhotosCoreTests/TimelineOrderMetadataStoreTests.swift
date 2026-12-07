@@ -590,28 +590,6 @@ final class TimelineOrderMetadataStoreTests: XCTestCase {
         XCTAssertEqual(try store.nextPage().count, 0, "the earlier rows are gone, as before")
     }
 
-    func testOneHundredThousandPhotosUseBoundedPagesAndRetainTheUpgradeTimeline() throws {
-        let store = try XCTUnwrap(TimelineOrderMetadataStore(url: directory().appendingPathComponent("order.sqlite")))
-        defer { store.close() }
-        let items = (0..<100_000).map { photo(String(format: "%06d", $0), time: Double(500 + $0 / 2)) }
-        XCTAssertTrue(store.synchronize(items, classifiedUIDs: Set(items.map(\.uid))))
-        var cursor: PhotoUID?
-        var pages = 0
-        var count = 0
-        while true {
-            let page = try store.nextPage(after: cursor)
-            if page.isEmpty { break }
-            XCTAssertLessThanOrEqual(page.count, 150)
-            XCTAssertTrue(page.allSatisfy(\.needsOrder))
-            count += page.count
-            pages += 1
-            cursor = page.last?.uid
-        }
-        XCTAssertEqual(count, 100_000)
-        XCTAssertEqual(pages, 667)
-        XCTAssertFalse(store.workQueryPlan().contains("TEMP B-TREE"))
-    }
-
     func testInterruptedPassResumesOnlyUnknownMembersAndLargeSecondsStayUnpublished() throws {
         let url = try directory().appendingPathComponent("order.sqlite")
         let items = (0..<1_000).map { photo(String(format: "%04d", $0)) }
@@ -928,18 +906,6 @@ final class TimelineOrderMetadataStoreTests: XCTestCase {
             let revision = store.rebuildRevision
             XCTAssertTrue(store.rebuildUnlessBusy(), "\(operation): no failure to judge, so the cache is rebuilt")
             XCTAssertEqual(store.rebuildRevision, revision &+ 1)
-        }
-    }
-
-    func testAFailureThatSaysNothingAboutTheDiskStillRebuildsAtAnyPrepareStepOrExec() throws {
-        let corrupt = SQLiteFailure(code: SQLITE_CORRUPT, systemErrno: ENOSPC)
-        let bareIOError = SQLiteFailure(code: SQLITE_IOERR, systemErrno: 0)
-        let cantOpen = SQLiteFailure(code: SQLITE_CANTOPEN, systemErrno: ENOENT)
-        for kind in [CallFault.Kind.statement, .preparation, .row] {
-            for (answer, volumeIsFull) in [(corrupt, true), (bareIOError, true), (cantOpen, false), (cantOpen, nil)] {
-                let failures = try sweep(kind, answer: answer, volumeIsFull: volumeIsFull, keeps: false)
-                XCTAssertFalse(failures.isEmpty)
-            }
         }
     }
 

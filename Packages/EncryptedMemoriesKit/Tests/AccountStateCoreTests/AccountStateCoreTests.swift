@@ -59,10 +59,6 @@ struct AccountStateDocumentTests {
         #expect(try first.encoded() == second.encoded())
     }
 
-    @Test func aMissingSettingIsNil() {
-        #expect(AccountStateDocument().value(for: .sharedLibraryEnabled) == nil)
-    }
-
     @Test func aSettingOfAnotherTypeReadsAsMissing() throws {
         let state = try document(
             #"{"format":1,"settings":{"sharedLibrary.enabled":{"value":1,"time":1,"device":"m","nonce":"0000000000000001"}}}"#

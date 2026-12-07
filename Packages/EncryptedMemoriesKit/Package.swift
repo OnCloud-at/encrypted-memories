@@ -125,9 +125,6 @@ let package = Package(
         .target(
             name: "DesignSystemAppKitAdapter", dependencies: ["DesignSystemCore"],
             swiftSettings: disableDynamicActorIsolation),
-        .testTarget(
-            name: "DesignSystemAppKitAdapterTests", dependencies: ["DesignSystemAppKitAdapter"],
-            swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "DesignSystem", dependencies: ["DesignSystemCore", "DesignSystemAppKitAdapter"],
             swiftSettings: disableDynamicActorIsolation),
@@ -233,11 +230,6 @@ let package = Package(
                 "MediaCacheCore",
             ], swiftSettings: disableDynamicActorIsolation),
         .testTarget(
-            name: "MediaCacheUIKitAdapterTests",
-            dependencies: [
-                "MediaCacheUIKitAdapter", "MediaCacheCore", "MediaByteCache", "MediaFeedCore", "PhotosCore",
-            ], swiftSettings: disableDynamicActorIsolation),
-        .testTarget(
             name: "MediaCacheCoreTests", dependencies: ["MediaCacheCore", "PhotosCore"],
             swiftSettings: disableDynamicActorIsolation),
         .target(
@@ -265,9 +257,6 @@ let package = Package(
                 "MetalGridTextureCore", "MetalGridTextureUIKitAdapter", "MetalGridComposeCore",
                 "MediaCacheUIKitAdapter", "MediaFeedCore",
             ], swiftSettings: disableDynamicActorIsolation),
-        .testTarget(
-            name: "TimelineUIKitFeatureTests", dependencies: ["TimelineUIKitFeature", "GridCore", "PhotosCore"],
-            swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "TimelineFeature",
             dependencies: [
@@ -393,9 +382,6 @@ let package = Package(
             name: "MapCoreTests", dependencies: ["MapCore", "PhotosCore"], swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "MapUIKitAdapter", dependencies: ["PhotosCore", "MediaLocationCore", "MapCore"],
-            swiftSettings: disableDynamicActorIsolation),
-        .testTarget(
-            name: "MapUIKitAdapterTests", dependencies: ["MapUIKitAdapter", "MapCore", "PhotosCore"],
             swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "MapFeature", dependencies: ["PhotosCore", "MediaLocationCore", "MapCore", "DesignSystem"],

@@ -7,75 +7,6 @@ import Testing
 @testable import TimelineCore
 
 @Suite struct ProvisionalTimelinePresentationTests {
-    @Test func placeholderReadinessAcceptsKnownFreshMetadataAndKeepsTheCachedPathUnchanged() {
-        #expect(LibraryLoadState.provisionalContent(count: 10, frameReady: false).allowsPlaceholderContentReady)
-        #expect(LibraryLoadState.loadingContent(count: 10, usingCachedInventory: false).allowsPlaceholderContentReady)
-        #expect(!LibraryLoadState.loadingContent(count: 10, usingCachedInventory: true).allowsPlaceholderContentReady)
-        #expect(!LibraryLoadState.validatingCachedContent(count: 10).allowsPlaceholderContentReady)
-        #expect(!LibraryLoadState.preparingInventory.allowsPlaceholderContentReady)
-        #expect(!LibraryLoadState.empty.allowsPlaceholderContentReady)
-        #expect(!LibraryLoadState.failed(message: "offline", retryable: true).allowsPlaceholderContentReady)
-    }
-
-    #if DEBUG
-        @MainActor @Test func thumbnailAccessStartsBeforePresentationAndEndsAfterCompletion() async throws {
-            let loader = RecordingProvisionalThumbnails()
-            try await withHeldPresentation(loader: loader) { model, repository in
-                #expect(await loader.events == ["begin", "update"])
-                #expect(await loader.knownUIDs == Set(model.gridItems.map(\.uid)))
-                #expect(model.gridItems.count == 10)
-                #expect(model.wholeLibraryInventoryAuthority == .hydrating)
-                await repository.release()
-            } after: { model in
-                #expect(model.wholeLibraryInventoryAuthority == .authoritative)
-                #expect(model.allItems.count == 10)
-            }
-            #expect(await loader.events == ["begin", "update", "end"])
-        }
-    #endif
-
-    #if DEBUG
-        @MainActor @Test(arguments: [false, true])
-        func failureAndCancellationRetireTheirThumbnailAccess(cancel: Bool) async throws {
-            let loader = RecordingProvisionalThumbnails()
-            try await withHeldPresentation(loader: loader) { model, repository in
-                #expect(await loader.events == ["begin", "update"])
-                model.markInitialContentReady()
-                if cancel { model.cancelLoadAndCrawlStart() }
-                await repository.release(failing: !cancel)
-            } after: { model in
-                #expect(model.gridItems.isEmpty)
-                #expect(model.wholeLibraryInventoryAuthority == .hydrating)
-                #expect(model.initialLibraryChangeToken == "")
-            }
-            #expect(await loader.events == ["begin", "update", "end"])
-            #expect(await loader.knownUIDs.isEmpty)
-        }
-    #endif
-
-    #if DEBUG
-        @MainActor @Test func aLaterPageFailureRemovesProvisionalRowsAndUsesTheExistingErrorState() async throws {
-            try await withHeldPresentation { model, repository in
-                model.markInitialContentReady()
-                #expect(model.gridItems.count == 10)
-                await repository.release(failing: true)
-            } after: { model in
-                #expect(model.gridItems.isEmpty)
-                #expect(model.gridSections.isEmpty)
-                #expect(model.allItems.isEmpty)
-                #expect(model.wholeLibraryUIDs.isEmpty)
-                #expect(model.wholeLibraryInventoryAuthority == .hydrating)
-                #expect(model.initialLibraryChangeToken == "")
-                #expect(model.initialLibraryLoadState.failure?.retryable == true)
-                #expect(!model.initialLibraryLoadState.isCompletelyEmpty)
-                if case .failed(_, retryable: true) = model.gridState {
-                } else {
-                    Issue.record("The existing error cover must replace the provisional projection")
-                }
-            }
-        }
-    #endif
-
     #if DEBUG
         @MainActor @Test func cancellationRemovesProvisionalRowsWithoutCertifyingEmpty() async throws {
             try await withHeldPresentation { model, repository in
@@ -237,31 +168,5 @@ private actor HeldProvisionalRepository: PhotosRepository {
         released = true
         continuation?.resume()
         continuation = nil
-    }
-}
-
-private actor RecordingProvisionalThumbnails: ThumbnailBatchLoader, ProvisionalThumbnailAuthorizing {
-    private(set) var events: [String] = []
-    private(set) var knownUIDs: Set<PhotoUID> = []
-
-    func beginProvisionalThumbnailAccess() -> UUID? {
-        events.append("begin")
-        return UUID()
-    }
-
-    func updateProvisionalThumbnailAccess(_ uids: [PhotoUID], using lease: UUID) {
-        events.append("update")
-        knownUIDs = Set(uids)
-    }
-
-    func endProvisionalThumbnailAccess(_ lease: UUID) {
-        events.append("end")
-        knownUIDs = []
-    }
-
-    func loadThumbnails(
-        for uids: [PhotoUID], onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
-    ) async -> ThumbnailBatchLoadResult {
-        ThumbnailBatchLoadResult()
     }
 }

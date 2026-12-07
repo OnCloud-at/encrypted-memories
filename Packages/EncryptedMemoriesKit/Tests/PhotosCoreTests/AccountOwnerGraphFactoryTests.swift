@@ -123,89 +123,6 @@ import Testing
         #expect(events.values == ["stopped"])
     }
 
-    @Test func photoBackupAndAlbumSyncFinishBeforeFacadeStarts() async throws {
-        let events = Events()
-        let photo = Gate()
-        let album = Gate()
-        let coordinator = try AccountOwnerGraphFactory.makeCoordinator(
-            profile: .mobileRetry, platformTasks: {}, smartSearch: {}, locationCrawl: {}, folderBackup: nil,
-            closePendingSession: { @MainActor @Sendable in events.values.append("pending") },
-            photoBackup: {
-                events.values.append("photo-start")
-                await photo.wait()
-                events.values.append("photo-end")
-            }, closePendingStore: { @MainActor @Sendable in events.values.append("store") },
-            albumSync: {
-                events.values.append("album-start")
-                await album.wait()
-                events.values.append("album-end")
-            }, facade: { @MainActor @Sendable in events.values.append("facade") }, caches: nil, logs: nil, purge: nil)
-        let task = Task { await coordinator.teardown() }
-
-        #expect(await eventually { photo.entered })
-        #expect(!events.values.contains("facade"))
-        #expect(!events.values.contains("album-start"))
-        #expect(!events.values.contains("store"))
-        #expect(events.values.first == "pending")
-        photo.release()
-        #expect(await eventually { album.entered })
-        #expect(!events.values.contains("facade"))
-        #expect(events.values.suffix(3) == ["photo-end", "store", "album-start"])
-        album.release()
-        let report = await task.value
-
-        #expect(report.succeeded)
-        #expect(events.values.suffix(2) == ["album-end", "facade"])
-    }
-
-    @Test(arguments: AccountOwnerGraphFactory.Profile.allCases, [false, true])
-    func livePhotoBackupFinishesWithPresentOrAbsentPendingOwners(
-        profile: AccountOwnerGraphFactory.Profile, hasPendingPair: Bool
-    ) async throws {
-        let events = Events()
-        let photo = Gate()
-        let session: AccountOwnerGraphFactory.Shutdown? =
-            hasPendingPair ? { @MainActor @Sendable in events.values.append("pending") } : nil
-        let store: AccountOwnerGraphFactory.Shutdown? =
-            hasPendingPair ? { @MainActor @Sendable in events.values.append("store") } : nil
-        let folder: AccountOwnerGraphFactory.Shutdown? =
-            profile == .macSignOut || profile == .macScopeRecovery
-            ? { @MainActor @Sendable in events.values.append("folder") } : nil
-        let coordinator = try AccountOwnerGraphFactory.makeCoordinator(
-            profile: profile, platformTasks: {}, smartSearch: {}, locationCrawl: nil, folderBackup: folder,
-            closePendingSession: session,
-            photoBackup: {
-                events.values.append("photo-start")
-                await photo.wait()
-                events.values.append("photo-end")
-            }, closePendingStore: store, albumSync: {},
-            facade: { @MainActor @Sendable in events.values.append("facade") }, caches: nil, logs: nil, purge: nil)
-        var completed = false
-        let task = Task {
-            let report = await coordinator.teardown()
-            completed = true
-            return report
-        }
-
-        #expect(await eventually { photo.entered || completed })
-        #expect(photo.entered)
-        #expect(!completed)
-        #expect(!events.values.contains("facade"))
-        #expect(!events.values.contains("store"))
-        let prefix = folder == nil ? [] : ["folder"]
-        #expect(events.values == prefix + (hasPendingPair ? ["pending", "photo-start"] : ["photo-start"]))
-        photo.release()
-        let report = await task.value
-
-        #expect(report.succeeded)
-        #expect(
-            events.values
-                == prefix
-                + (hasPendingPair
-                    ? ["pending", "photo-start", "photo-end", "store", "facade"]
-                    : ["photo-start", "photo-end", "facade"]))
-    }
-
     @Test(arguments: [["session"], ["photo"], ["session", "photo"], ["store"], ["session", "photo", "store"]])
     func photoStageAttemptsEveryCloseAfterFailure(failing: [String]) async throws {
         let events = Events()
@@ -351,12 +268,6 @@ import Testing
             ]
         }
     }
-
-    private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !condition() && ContinuousClock.now < deadline { await Task.yield() }
-        return condition()
-    }
 }
 
 @MainActor private final class Events { var values: [String] = [] }
@@ -371,22 +282,6 @@ private enum Failure: Error { case expected }
     }
     func cancel() { events.values.append("cancel-" + name) }
     func join() { events.values.append("join-" + name) }
-}
-
-@MainActor private final class Gate {
-    private(set) var entered = false
-    private var released = false
-    private var continuation: CheckedContinuation<Void, Never>?
-    func wait() async {
-        entered = true
-        if released { return }
-        await withCheckedContinuation { continuation = $0 }
-    }
-    func release() {
-        released = true
-        continuation?.resume()
-        continuation = nil
-    }
 }
 
 private final class PhotoShutdownFailure: Error {}

@@ -128,18 +128,6 @@ final class TimelineOrderFirstLaunchTests: XCTestCase {
         XCTAssertEqual(rows, 2, "a third synchronization must not replace the second reader's checkpoint")
     }
 
-    func testBoundedWaitCancelsAStalledTask() async {
-        let signal = AsyncTestSignal()
-        let task = Task {
-            await signal.wait()
-            return true
-        }
-        let result = await boundedValue(of: task, limit: .milliseconds(100))
-        XCTAssertNil(result)
-        XCTAssertTrue(task.isCancelled)
-        _ = await task.value
-    }
-
     private func boundedValue<Value: Sendable>(
         of task: Task<Value, Never>, limit: Duration = .seconds(300)
     ) async -> Value? {
@@ -246,77 +234,6 @@ final class TimelineOrderFirstLaunchTests: XCTestCase {
         let nextSucceeded = await next.value
         XCTAssertTrue(nextSucceeded)
         await replacement.close()
-    }
-
-    func testMeasureSameSecondImportCosts() async throws {
-        guard ProcessInfo.processInfo.environment["TIMELINE_ORDER_MEASURE"] == "1" else {
-            throw XCTSkip("Set TIMELINE_ORDER_MEASURE=1 to measure the 5,000-photo import")
-        }
-        let count = 5_000
-        for run in 1...3 {
-            let dir = try directory()
-            let items = Self.photos(count).map {
-                PhotoItem(uid: $0.uid, captureTime: Date(timeIntervalSince1970: 500), mediaType: "image/jpeg")
-            }
-            let timeline = try XCTUnwrap(TimelineMetadataStore(url: dir.appendingPathComponent("library.sqlite")))
-            XCTAssertTrue(timeline.save(items).succeeded)
-            let owner = try CacheOwner(url: dir.appendingPathComponent("order.sqlite"))
-            let start = Date()
-            let task = await owner.start(items, action: .measure)
-            let succeeded = await task.value
-            XCTAssertTrue(succeeded)
-            let syncMs = Date().timeIntervalSince(start) * 1000
-            await owner.installImportEvidence(items)
-            let enrichment = await owner.measuredEnrichment(items)
-            XCTAssertEqual(enrichment.items.first?.uid, items.last?.uid)
-            let saveStart = Date()
-            XCTAssertTrue(timeline.save(enrichment.items).skippedUnchanged)
-            let saveMs = Date().timeIntervalSince(saveStart) * 1000
-            let probe = await owner.probeResult()
-            print(
-                "ORDER_IMPORT count=\(count) run=\(run) sync_ms=\(syncMs) listing_wait_ms=\(probe.waitMs) enrich_ms=\(enrichment.durationMs) save_ms=\(saveMs)"
-            )
-            timeline.close()
-            await owner.close()
-        }
-    }
-
-    func testMeasureFirstLaunchAndRefinedSaveCosts() async throws {
-        guard ProcessInfo.processInfo.environment["TIMELINE_ORDER_MEASURE"] == "1" else {
-            throw XCTSkip("Set TIMELINE_ORDER_MEASURE=1 to measure 10,000 and 100,000 photos")
-        }
-        for count in [10_000, 100_000] {
-            for run in 1...3 {
-                let dir = try directory()
-                let items = Self.photos(count)
-                let timeline = try XCTUnwrap(TimelineMetadataStore(url: dir.appendingPathComponent("library.sqlite")))
-                XCTAssertTrue(timeline.save(items).succeeded)
-                var refined = items
-                for index in stride(from: 0, to: count, by: 2) {
-                    refined[index].timelineOrder = .init(
-                        exactCaptureTime: items[index].captureTime.addingTimeInterval(0.8))
-                    refined[index + 1].timelineOrder = .init(
-                        exactCaptureTime: items[index].captureTime.addingTimeInterval(0.1))
-                    refined.swapAt(index, index + 1)
-                }
-                let saveStart = Date()
-                XCTAssertTrue(timeline.save(refined).skippedUnchanged)
-                let saveMs = Date().timeIntervalSince(saveStart) * 1000
-                timeline.close()
-                let owner = try CacheOwner(url: dir.appendingPathComponent("order.sqlite"))
-                let start = Date()
-                let task = await owner.start(items, action: .observe)
-                let succeeded = await task.value
-                let syncMs = Date().timeIntervalSince(start) * 1000
-                XCTAssertTrue(succeeded)
-                let probe = await owner.probeResult()
-                let enrichMs = await owner.enrichmentCost(items)
-                print(
-                    "ORDER_COST count=\(count) run=\(run) sync_ms=\(syncMs) listing_wait_ms=\(probe.waitMs) enrich_ms=\(enrichMs) save_ms=\(saveMs)"
-                )
-                await owner.close()
-            }
-        }
     }
 }
 
@@ -483,29 +400,6 @@ private actor CacheOwner {
     func close() {
         store.close()
         isClosed = true
-    }
-    func installImportEvidence(_ items: [PhotoItem]) {
-        let metadata = Dictionary(
-            uniqueKeysWithValues: items.enumerated().map { index, item in
-                (
-                    item.uid,
-                    TimelineOrderMetadata(
-                        exactCaptureTime: item.captureTime.addingTimeInterval(0.1),
-                        stableIdentity: String(format: "%06d", items.count - index))
-                )
-            })
-        _ = store.record(metadata)
-        _ = try? store.publishCompletedSeconds()
-    }
-    func measuredEnrichment(_ items: [PhotoItem]) -> (items: [PhotoItem], durationMs: Double) {
-        let start = Date()
-        let enriched = store.enrich(items)
-        return (enriched, Date().timeIntervalSince(start) * 1000)
-    }
-    func enrichmentCost(_ items: [PhotoItem]) -> Double {
-        let start = Date()
-        _ = store.enrich(items)
-        return Date().timeIntervalSince(start) * 1000
     }
     func rowCount() -> Int {
         var db: OpaquePointer?

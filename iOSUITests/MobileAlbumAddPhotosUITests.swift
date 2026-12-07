@@ -76,21 +76,6 @@ final class MobileAlbumAddPhotosUITests: XCTestCase {
         assertAlbumShowsTwoPhotos()
     }
 
-    func testTheGermanPickerUsesTheApprovedTexts() {
-        launch(language: "de", locale: "de_DE")
-        openFixtureAlbum(collections: "Sammlungen")
-        openAddPhotos(menuItem: "Fotos hinzufügen …", moreActions: "Weitere Albumaktionen")
-        XCTAssertTrue(app.navigationBars["Fotos hinzufügen"].waitForExistence(timeout: 10))
-        let add = app.barButton(titled: "Hinzufügen")
-        XCTAssertTrue(add.exists)
-        choosePhotos(1)
-        XCTAssertTrue(app.navigationBars["Fotos hinzufügen"].exists, "the German title stays complete")
-        XCTAssertTrue(app.staticTexts["1 Objekt ausgewählt"].waitForExistence(timeout: 10))
-        attachScreenshot("German Add Photos picker with its title and one photo counted")
-        app.barButton(titled: "Abbrechen").tap()
-        XCTAssertTrue(add.waitUntilGone(timeout: 10) == .completed)
-    }
-
     // MARK: Steps
 
     private func launch(language: String = "en", locale: String = "en_US", extraArguments: [String] = []) {

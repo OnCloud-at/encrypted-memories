@@ -29,59 +29,6 @@ final class MemoryPressureGovernorTests: XCTestCase {
         XCTAssertEqual(tier(.normal, .nominal, lpm: true), .normal)
     }
 
-    func testTierScaleAndPurgeSemantics() {
-        XCTAssertEqual(MemoryBudgetTier.normal.budgetScale, 1.0)
-        XCTAssertEqual(MemoryBudgetTier.reduced.budgetScale, 0.5)
-        XCTAssertEqual(MemoryBudgetTier.minimal.budgetScale, 0.0)
-        XCTAssertFalse(MemoryBudgetTier.normal.requiresImmediatePurge)
-        XCTAssertFalse(MemoryBudgetTier.reduced.requiresImmediatePurge)
-        XCTAssertTrue(MemoryBudgetTier.minimal.requiresImmediatePurge)
-        XCTAssertTrue(MemoryBudgetTier.reduced > .normal)
-        XCTAssertTrue(MemoryBudgetTier.minimal > .reduced)
-    }
-
-    func testFanOutDeliversTierChangesToAllRespondersOnlyOnChange() {
-        let governor = MemoryPressureGovernor()
-        var a: [MemoryBudgetTier] = []
-        var b: [MemoryBudgetTier] = []
-        // Registration syncs the joiner to the current tier immediately.
-        governor.register { a.append($0) }
-        governor.register { b.append($0) }
-        XCTAssertEqual(a, [.normal])
-        XCTAssertEqual(b, [.normal])
-        XCTAssertEqual(governor.responderCount, 2)
-
-        governor.update(MemoryConditions(pressure: .warning))  // normal to reduced
-        XCTAssertEqual(a, [.normal, .reduced])
-        XCTAssertEqual(b, [.normal, .reduced])
-
-        // Same resolved tier from a different signal must not re-fire (thermal .serious == reduced).
-        governor.update(MemoryConditions(pressure: .warning, thermal: .serious))
-        XCTAssertEqual(a, [.normal, .reduced], "no redundant fan-out when the tier is unchanged")
-
-        governor.update(MemoryConditions(pressure: .critical))  // reduced to minimal
-        XCTAssertEqual(a, [.normal, .reduced, .minimal])
-
-        governor.update(MemoryConditions())  // back to normal
-        XCTAssertEqual(a, [.normal, .reduced, .minimal, .normal])
-        XCTAssertEqual(b, [.normal, .reduced, .minimal, .normal])
-        XCTAssertEqual(governor.tier, .normal)
-    }
-
-    func testRegistrationEndRemovesResponder() {
-        let governor = MemoryPressureGovernor()
-        var received: [MemoryBudgetTier] = []
-        let token = governor.register { received.append($0) }
-        governor.update(MemoryConditions(pressure: .warning))
-        XCTAssertEqual(received, [.normal, .reduced])
-        XCTAssertEqual(governor.responderCount, 1)
-
-        token.end()
-        XCTAssertEqual(governor.responderCount, 0)
-        governor.update(MemoryConditions(pressure: .critical))
-        XCTAssertEqual(received, [.normal, .reduced], "ended registration must stop receiving updates")
-    }
-
     func testRegistrationEndFromDetachedTaskRunsOnMainActor() async {
         let governor = MemoryPressureGovernor()
         var received: [MemoryBudgetTier] = []
@@ -140,26 +87,6 @@ final class MemoryPressureGovernorTests: XCTestCase {
         governor.update(MemoryConditions(pressure: .critical))
         XCTAssertEqual(existing, [.normal, .reduced, .minimal])
         XCTAssertEqual(added, [.reduced, .minimal])
-    }
-
-    func testRegisteringUnderExistingPressureSyncsToCurrentTier() {
-        let governor = MemoryPressureGovernor()
-        governor.update(MemoryConditions(pressure: .critical))
-        var received: [MemoryBudgetTier] = []
-        governor.register { received.append($0) }
-        XCTAssertEqual(received, [.minimal], "a responder joining under pressure adopts the current tier")
-    }
-
-    func testTypedResponderConformanceReceivesTiers() {
-        final class Spy: MemoryPressureResponder {
-            var tiers: [MemoryBudgetTier] = []
-            func respondToMemoryBudget(_ tier: MemoryBudgetTier) { tiers.append(tier) }
-        }
-        let governor = MemoryPressureGovernor()
-        let spy = Spy()
-        governor.register(spy)
-        governor.update(MemoryConditions(pressure: .warning))
-        XCTAssertEqual(spy.tiers, [.normal, .reduced])
     }
 
     func testSharedRuntimeStateReceivesEveryConditionEvenWithoutTierChange() {

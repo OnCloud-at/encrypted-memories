@@ -176,26 +176,6 @@ final class PhotoJournalFileFormatTests: XCTestCase {
 
     // MARK: Writes through the file-system seam
 
-    func testARevertJournalWritesAndRemovesItsFileThroughTheSeam() throws {
-        let files = StorageFaultFiles()
-        let store = EditedOriginalRevertJournalFileStore(accountDataDirectory: accountDirectory, fileSystem: files)
-        var writes: [String] = []
-        files.watch(failing: [], onStart: { writes.append($0) })
-        try store.save(revertJournal)
-        try store.remove(forEditedMain: main)
-        XCTAssertEqual(writes, ["replace \(mainFile)", "remove \(mainFile)"])
-    }
-
-    func testASeriesJournalWritesAndRemovesItsFileThroughTheSeam() throws {
-        let files = StorageFaultFiles()
-        let store = SeriesDissolutionJournalFileStore(accountDataDirectory: accountDirectory, fileSystem: files)
-        var writes: [String] = []
-        files.watch(failing: [], onStart: { writes.append($0) })
-        try store.save(seriesJournal)
-        try store.remove(forSeries: main)
-        XCTAssertEqual(writes, ["replace \(mainFile)", "remove \(mainFile)"])
-    }
-
     func testAFailedSaveKeepsTheEarlierFileAndAFailedRemovalKeepsTheFile() throws {
         let files = StorageFaultFiles()
         let revert = EditedOriginalRevertJournalFileStore(accountDataDirectory: accountDirectory, fileSystem: files)

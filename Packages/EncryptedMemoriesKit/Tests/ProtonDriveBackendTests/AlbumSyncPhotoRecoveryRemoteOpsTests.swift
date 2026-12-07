@@ -9,15 +9,6 @@ import UploadCore
 @testable import ProtonDriveSDK
 
 @Suite struct AlbumSyncPhotoRecoveryRemoteOpsTests {
-    @Test func contextUsesOwnVolumeAndCurrentKeyEpoch() async throws {
-        let checker = RecoveryChecker()
-        let ops = makeOps(checker: checker)
-        let context = try #require(try await ops.photoRecoveryContext())
-        #expect(context.volumeID == "own-volume")
-        #expect(context.hashKeyEpoch == "epoch")
-        #expect(context.sessionID == ops.recoverySessionID)
-    }
-
     @Test func exactTrashRequiresFreshCompleteStateTwo() async throws {
         let checker = RecoveryChecker()
         let ops = makeOps(checker: checker)

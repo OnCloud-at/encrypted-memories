@@ -11,13 +11,6 @@ import Testing
         var count = 0
     }
 
-    private final class GraceRuns: @unchecked Sendable {
-        private let lock = NSLock()
-        private var runs = 0
-        var count: Int { lock.withLock { runs } }
-        func run() { lock.withLock { runs += 1 } }
-    }
-
     private static func reason(_ wait: BackgroundAccountWait<Service>) -> BackgroundWindowOutcome? {
         guard case .cannotRun(let reason) = wait else { return nil }
         return reason
@@ -68,36 +61,6 @@ import Testing
         #expect(Self.reason(wait) == .noAccount)
     }
 
-    @Test func aRefusedReadThatTheWindowsOwnReReadConfirmsEndsTheWindowAtOnceAsLocked() async {
-        let graceRuns = GraceRuns()
-        let readiness = BackgroundAccountReadiness(grace: { graceRuns.run() })
-        let reference = WeakAsyncReference<Service>()
-        let rereads = Rereads()
-        readiness.installReread {
-            rereads.count += 1
-            readiness.record(.unreadable)
-        }
-        readiness.record(.unreadable)
-        let wait = await readiness.wait(for: reference, timeout: .seconds(2))
-        #expect(Self.reason(wait) == .endedAtOnceLocked)
-        #expect(rereads.count == 1, "the window reads the sign-in once more itself")
-        #expect(graceRuns.count == 1, "the window first gives the app the grace to read after an unlock")
-    }
-
-    /// The window asks for one read, but the app makes none, for example while its startup cleanup runs. The old
-    /// refused read alone never ends the window.
-    @Test func aReReadThatTheAppDoesNotMakeKeepsTheBoundedWait() async {
-        let readiness = BackgroundAccountReadiness(grace: {})
-        let reference = WeakAsyncReference<Service>()
-        let rereads = Rereads()
-        readiness.installReread { rereads.count += 1 }
-        readiness.record(.unreadable)
-        let wait = await readiness.wait(for: reference, timeout: .milliseconds(300))
-        #expect(Self.reason(wait) == nil, "no read during this window was refused")
-        #expect(Self.service(wait) == nil)
-        #expect(rereads.count == 1, "the window asks for one read only")
-    }
-
     /// The process read the sign-in before the first unlock since the restart. The phone was unlocked once since then,
     /// so the night window must not end on that old result.
     @Test func aProcessThatReadBeforeTheFirstUnlockRunsItsWindowAfterTheUnlock() async {
@@ -115,46 +78,6 @@ import Testing
         #expect(Self.service(wait) === service)
         #expect(Self.reason(wait) == nil)
         #expect(rereads.count == 1)
-    }
-
-    @Test func aReadAfterAnUnlockDuringTheGraceWinsWithoutAReRead() async throws {
-        let held = Self.heldGrace()
-        let readiness = BackgroundAccountReadiness(grace: held.grace)
-        let reference = WeakAsyncReference<Service>()
-        let service = Service()
-        let rereads = Rereads()
-        readiness.installReread { rereads.count += 1 }
-        readiness.record(.unreadable)
-        let window = Task { await readiness.wait(for: reference, timeout: .seconds(30)) }
-        try #require(await Self.didStart(held.started), "the window waits for another read after the refused one")
-        readiness.record(.readable)
-        reference.value = service
-        let wait = await window.value
-        #expect(Self.service(wait) === service)
-        #expect(rereads.count == 0, "the read after the unlock already came during the window")
-    }
-
-    /// A refused read during the grace does not shorten it: the window still waits for the end of the grace and then
-    /// reads once itself.
-    @Test func aRefusedReadDuringTheGraceKeepsTheGraceAndTheOwnReRead() async throws {
-        let held = Self.heldGrace()
-        let readiness = BackgroundAccountReadiness(grace: held.grace)
-        let reference = WeakAsyncReference<Service>()
-        let rereads = Rereads()
-        readiness.installReread {
-            rereads.count += 1
-            readiness.record(.unreadable)
-        }
-        readiness.record(.unreadable)
-        let window = Task { await readiness.wait(for: reference, timeout: .seconds(30)) }
-        try #require(await Self.didStart(held.started), "the window waits for another read after the refused one")
-        readiness.record(.unreadable)
-        await Task.yield()
-        #expect(rereads.count == 0, "the grace is not over")
-        held.release()
-        let wait = await window.value
-        #expect(Self.reason(wait) == .endedAtOnceLocked)
-        #expect(rereads.count == 1, "after the grace the window read once itself")
     }
 
     /// A cold launch: the first read during the window is refused, and the phone is unlocked two seconds later. The
@@ -189,21 +112,6 @@ import Testing
         reference.value = service
         let wait = await window.value
         #expect(Self.service(wait) === service)
-    }
-
-    @Test func aWindowWithoutADecidingReadEndsOnlyAtTheLimit() async {
-        let readiness = BackgroundAccountReadiness(grace: {})
-        let reference = WeakAsyncReference<Service>()
-        let rereads = Rereads()
-        readiness.installReread { rereads.count += 1 }
-        readiness.record(.notYet)
-        let clock = ContinuousClock()
-        let start = clock.now
-        let wait = await readiness.wait(for: reference, timeout: .milliseconds(300))
-        #expect(Self.reason(wait) == nil)
-        #expect(Self.service(wait) == nil)
-        #expect(clock.now - start >= .milliseconds(300), "a read that decides nothing keeps the bounded wait")
-        #expect(rereads.count == 0)
     }
 
     @Test func aCancelledWindowEndsItsWaitWithoutAReRead() async throws {

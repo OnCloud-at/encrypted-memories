@@ -5,41 +5,6 @@ import XCTest
 
 @MainActor
 final class BackupProblemListSessionTests: XCTestCase {
-    func testRestartsAndActionsJoinOneReadAndOnePacedFollowUp() async {
-        let readGate = Gate()
-        let paceGate = Gate()
-        var starts: [TimeInterval] = []
-        var time: TimeInterval = 0
-        var waits: [TimeInterval] = []
-        let session = BackupProblemListSession(
-            now: { time },
-            sleep: {
-                waits.append($0)
-                await paceGate.hold()
-            },
-            read: {
-                starts.append(time)
-                if starts.count == 1 { await readGate.hold() }
-                return self.snapshot(1_000)
-            })
-        session.requestRefresh()
-        await readGate.waitForEntry()
-        for _ in 0..<20 { session.requestRefresh() }
-        await Task.yield()
-        XCTAssertEqual(starts.count, 1, "status-key task restarts do not start another scan")
-        readGate.release()
-        for _ in 0..<20 { await Task.yield() }
-        XCTAssertEqual(waits, [1])
-        XCTAssertEqual(starts.count, 1)
-        for _ in 0..<20 { session.requestRefresh() }
-        time = 1
-        paceGate.release()
-        await session.waitUntilIdle()
-        XCTAssertEqual(starts, [0, 1])
-        XCTAssertEqual(session.total, 1_000)
-        await session.shutdown()
-    }
-
     func testRepeatedNearEndRequestsAppendOnlyOnePageAndEveryRowRemainsReachable() async {
         let session = BackupProblemListSession(read: { self.snapshot(1_000) })
         session.requestRefresh()

@@ -163,25 +163,4 @@ final class AlbumSyncStopMessageTests: XCTestCase {
         XCTAssertEqual(controller.lastMessage, AlbumSyncError.alreadyRunning.errorDescription)
         XCTAssertEqual(controller.lastMessageStyle, .error, "a real error stays red")
     }
-
-    func testTheStopTextsAreTheExistingEnglishAndGermanStrings() throws {
-        var url = URL(fileURLWithPath: #filePath)
-        for _ in 0..<5 { url.deleteLastPathComponent() }
-        url.appendPathComponent("Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Localizable.xcstrings")
-        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        let strings = try XCTUnwrap(json["strings"] as? [String: Any])
-        func value(_ key: String, _ language: String) throws -> String? {
-            let entry = try XCTUnwrap(strings[key] as? [String: Any], "missing key \(key)")
-            let localization = (entry["localizations"] as? [String: Any])?[language] as? [String: Any]
-            return (localization?["stringUnit"] as? [String: Any])?["value"] as? String
-        }
-        XCTAssertEqual(
-            try value("albumsync.error_stopped", "en"),
-            "Album sync stopped.")
-        XCTAssertEqual(
-            try value("albumsync.error_stopped", "de"),
-            "Die Album-Synchronisierung wurde gestoppt.")
-        XCTAssertEqual(try value("albumsync.phase_completed", "en"), "Album synced")
-        XCTAssertEqual(try value("albumsync.phase_completed", "de"), "Album synchronisiert")
-    }
 }

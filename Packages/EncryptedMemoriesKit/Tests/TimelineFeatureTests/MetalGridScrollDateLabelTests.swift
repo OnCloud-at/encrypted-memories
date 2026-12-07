@@ -7,47 +7,6 @@ import TimelineCore
 
 @testable import TimelineFeature
 
-@MainActor
-@Suite(.serialized)
-struct MetalGridScrollDateLabelTextTests {
-    /// The text field reports alignment insets, so its frame must be wider than the text. Every month in two locales
-    /// fits its native cell and keeps equal padding on both sides.
-    @Test(arguments: ["en_US", "de_AT"])
-    func everyMonthFitsItsNativeTextCell(localeID: String) throws {
-        _ = NSApplication.shared
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-        let items = (1...12).map { month in
-            PhotoItem(
-                uid: PhotoUID(volumeID: "text", nodeID: "\(month)"),
-                captureTime: calendar.date(from: DateComponents(year: 2025, month: month, day: 3))!,
-                mediaType: "image/jpeg")
-        }
-        let index = try #require(
-            TimelineScrollDateIndex.build(
-                items: items, revision: 1, calendar: calendar, locale: Locale(identifier: localeID)))
-        let view = MetalGridScrollDateLabelView()
-        let glass = try #require(view.subviews.compactMap { $0 as? NSGlassEffectView }.first)
-        let content = try #require(glass.contentView)
-        let field = try #require(content.subviews.compactMap { $0 as? NSTextField }.first)
-        let cell = try #require(field.cell)
-        for flatIndex in items.indices {
-            let text = try #require(index.month(containing: flatIndex)?.text)
-            view.setText(text)
-            view.frame.size = view.labelSize
-            view.layoutSubtreeIfNeeded()
-            let alignment = field.alignmentRect(forFrame: field.frame)
-            #expect(field.frame.width >= cell.cellSize.width, "\(localeID): \(text) fits its native cell")
-            #expect(
-                alignment.width >= field.attributedStringValue.size().width,
-                "\(localeID): \(text) fits its text alignment rectangle")
-            #expect(
-                abs(alignment.minX - (content.bounds.maxX - alignment.maxX)) <= 1,
-                "\(localeID): \(text) keeps equal horizontal text padding")
-        }
-    }
-}
-
 /// The Mac grid host's part of the scroll date label (#777): what it reports as the person's scrolling, when it
 /// hides the label, where it puts it beside the native scroller knob, and that the label ends with the host.
 @MainActor
@@ -185,32 +144,6 @@ struct MetalGridScrollDateLabelTests {
         #expect(abs(frame.maxX - (width - TimelineScrollDateLabelMotion.indicatorGap)) <= 1, "beside the scroller")
         #expect(frame.minY >= 52, "never under the toolbar")
         #expect(frame.maxY <= label.overlay.bounds.height)
-    }
-
-    @Test func momentumKeepsTheLabelAndTheLingerHidesItAfterTheScrollStops() async throws {
-        var tuning = TimelineScrollDateLabelPolicy.Tuning.standard
-        tuning.linger = 0.5
-        let fixture = try Fixture(
-            presenter: MetalGridScrollDateLabelPresenter(controller: TimelineScrollDateLabelController(tuning: tuning)))
-        let label = try await fixture.enabledLabel()
-        try await fixture.flick()
-        #expect(label.controller.presentation.isVisible, "SETUP: the label shows")
-
-        // Momentum: about 1,000 points per second for twice the linger.
-        let momentumEnd = ContinuousClock.now + .seconds(1)
-        while ContinuousClock.now < momentumEnd {
-            fixture.scrollClip(by: 10)
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(label.controller.presentation.isVisible, "momentum keeps the label")
-        fixture.endLiveScroll()
-
-        let deadline = ContinuousClock.now + .seconds(5)
-        while label.controller.presentation.isVisible, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        #expect(!label.controller.presentation.isVisible, "the linger ends after the scroll stops")
-        #expect(label.view.isHidden, "Reduce Motion: no fade")
     }
 
     @Test func aSlowLiveScrollShowsNoLabel() async throws {

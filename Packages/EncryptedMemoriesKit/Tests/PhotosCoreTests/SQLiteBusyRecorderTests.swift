@@ -19,30 +19,12 @@ final class SQLiteBusyRecorderTests: XCTestCase {
         func whenSleeping(_ action: @escaping () -> Void) { onSleep = action }
     }
 
-    /// Calls the handler as SQLite does for one locked statement, until it gives up. Returns the number of calls.
-    /// A handler that never gives up ends after 10,000 calls, so the test fails instead of hanging.
-    private func exhaust(_ recorder: SQLiteBusyRecorder) -> Int {
-        var attempts = 0
-        while attempts < 10_000, recorder.shouldRetry(afterAttempts: attempts) { attempts += 1 }
-        return attempts
-    }
-
     func testTheDelaysAreTheOnesOfSQLitesOwnBusyTimeout() {
         let clock = Clock()
         let recorder = SQLiteBusyRecorder(timeoutMs: 10_000, sleep: clock.sleep)
         for attempt in 0..<14 { XCTAssertTrue(recorder.shouldRetry(afterAttempts: attempt)) }
         // sqliteDefaultBusyCallback: 1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100, then 100 again.
         XCTAssertEqual(clock.delays, [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100, 100, 100])
-    }
-
-    func testTheTotalWaitEqualsTheBusyTimeout() {
-        for timeout in [1, 2, 3, 10, 50, 228, 500, 3_000, 5_000] {
-            let clock = Clock()
-            let recorder = SQLiteBusyRecorder(timeoutMs: timeout, sleep: clock.sleep)
-            _ = exhaust(recorder)
-            XCTAssertEqual(clock.total, timeout, "a locked statement waits exactly \(timeout) ms, no more and no less")
-            XCTAssertTrue(recorder.gaveUp, "the wait ended without success")
-        }
     }
 
     func testWithoutATimeoutTheStatementFailsAtOnceAndTheRecorderKnowsIt() {

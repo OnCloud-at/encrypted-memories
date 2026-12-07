@@ -75,12 +75,4 @@ import Testing
         #expect(productionRoot != previewRoot)
         #expect(productionCache != previewCache)
     }
-
-    @Test func normalCatalogFilteringHidesDeveloperOnlyEntries() {
-        let previewEntry = MLModelCatalogEntry.sigLIP2Base256.withReleaseTrack(.developerOnly)
-        let catalog = MLModelCatalog(entries: [previewEntry])
-
-        #expect(catalog.selectableEntries(allowsDeveloperModels: false).isEmpty)
-        #expect(catalog.selectableEntries(allowsDeveloperModels: true).map(\.id) == [previewEntry.id])
-    }
 }

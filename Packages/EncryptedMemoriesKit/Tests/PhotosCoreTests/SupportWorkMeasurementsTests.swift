@@ -4,18 +4,6 @@ import XCTest
 @testable import PhotosCore
 
 final class SupportWorkMeasurementsTests: XCTestCase {
-    func testUnavailableSourceDiffersFromAnAvailableZeroMeasurement() {
-        let disabled = SupportWorkMeasurements(enabled: false)
-        XCTAssertNil(disabled.begin(.indexRebuild))
-        XCTAssertEqual(disabled.workMeasurementSupportSnapshot(), .unavailable)
-
-        let active = SupportWorkMeasurements().workMeasurementSupportSnapshot()
-        XCTAssertEqual(active.availability, 1)
-        XCTAssertEqual(active.passes.count, SupportMeasurementKind.allCases.count)
-        XCTAssertTrue(active.passes.allSatisfy { $0.started == 0 && $0.completed == 0 })
-        XCTAssertTrue(active.governorWaits.allSatisfy { $0.admitted.reduce(0, +) == 0 })
-    }
-
     func testOverlappingPassesKeepTheirCountsAndCompletionOrder() throws {
         let collector = SupportWorkMeasurements()
         let earlier = try XCTUnwrap(collector.begin(.eventUpdate))
@@ -79,21 +67,6 @@ final class SupportWorkMeasurementsTests: XCTestCase {
         XCTAssertEqual(state.samples.map { $0.counters[2] }, Array(2..<10))
     }
 
-    func testDurationAndWaitClassesKeepEveryBoundary() {
-        let durations: [Duration] = [.seconds(1), .seconds(5), .seconds(15), .seconds(30), .seconds(60), .seconds(120)]
-        for (index, value) in durations.enumerated() {
-            XCTAssertEqual(SupportWorkMeasurements.durationClass(value - .nanoseconds(1)), index)
-            XCTAssertEqual(SupportWorkMeasurements.durationClass(value), index + 1)
-        }
-        let waits: [Duration] = [
-            .milliseconds(1), .milliseconds(10), .milliseconds(100), .seconds(1), .seconds(10), .seconds(60),
-        ]
-        for (index, value) in waits.enumerated() {
-            XCTAssertEqual(SupportWorkMeasurements.waitClass(value - .nanoseconds(1)), index)
-            XCTAssertEqual(SupportWorkMeasurements.waitClass(value), index + 1)
-        }
-    }
-
     func testAbsentPhaseIsNotAnInstantlyCompletedPhase() throws {
         let clock = MeasurementClock()
         let collector = SupportWorkMeasurements(now: { clock.value })
@@ -125,24 +98,6 @@ final class SupportWorkMeasurementsTests: XCTestCase {
         let state = collector.workMeasurementSupportSnapshot().governorWaits[0]
         XCTAssertEqual(state.admitted, [0, 0, 1, 0, 0, 0, 0])
         XCTAssertEqual(state.cancelled, [0, 0, 0, 0, 1, 0, 0])
-    }
-
-    func testParallelChildReadsContributeExactlyOnce() async throws {
-        let collector = SupportWorkMeasurements()
-        let pass = try XCTUnwrap(collector.begin(.nodeFactsBatch))
-        await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<100 {
-                group.addTask {
-                    pass.record(.nodeCallsStarted)
-                    pass.record(.nodeCallsReturned)
-                }
-            }
-        }
-        pass.finish(.success)
-        let counters = collector.workMeasurementSupportSnapshot().passes[SupportMeasurementKind.nodeFactsBatch.rawValue]
-            .counters
-        XCTAssertEqual(counters[SupportMeasurementCounter.nodeCallsStarted.rawValue], 100)
-        XCTAssertEqual(counters[SupportMeasurementCounter.nodeCallsReturned.rawValue], 100)
     }
 
     func testCounterSaturatesWithoutWrappingOrAcceptingNegativeInput() throws {

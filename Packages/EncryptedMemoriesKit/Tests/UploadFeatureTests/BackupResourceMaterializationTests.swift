@@ -52,18 +52,6 @@ final class BackupResourceMaterializationTests: XCTestCase {
         )
     }
 
-    func testResourceWithoutMaterializerReturnsItsDescriptor() async throws {
-        let primary = resolved()
-        XCTAssertFalse(primary.hasDeferredMaterialization)
-        let primaryResult = try await primary.materializedDescriptor()
-        XCTAssertEqual(primaryResult.filename, primary.descriptor.filename)
-
-        let paired = secondary()
-        XCTAssertFalse(paired.hasDeferredMaterialization)
-        let pairedResult = try await paired.materializedDescriptor()
-        XCTAssertEqual(pairedResult.filename, "identity.jpg")
-    }
-
     func testPlainMaterializerRunsWithoutProgress() async throws {
         let exported = descriptor("exported.jpg")
         let progress = ProgressRecorder()

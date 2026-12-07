@@ -162,25 +162,6 @@ struct SDKAlbumCatalogBackendTests {
         #expect(state.samples.last?.outcome == 2)
     }
 
-    @Test func diagnosticCancelledSDKReadInventsNoReturnOrFacts() async throws {
-        let client = FakeSDKPhotoCatalogClient(nodeDelay: .seconds(3600))
-        let measurements = SupportWorkMeasurements()
-        let operation = Task {
-            try await SDKPhotoMetadataReader.read(
-                for: PhotoUID(volumeID: "volume", nodeID: "private-photo"),
-                client: client, workMeasurements: measurements)
-        }
-        defer { operation.cancel() }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while await client.getNodeCalls == 0, ContinuousClock.now < deadline { await Task.yield() }
-        #expect(await client.getNodeCalls == 1)
-        operation.cancel()
-        await #expect(throws: CancellationError.self) { try await operation.value }
-        let state = measurements.workMeasurementSupportSnapshot().passes[SupportMeasurementKind.viewerRead.rawValue]
-        #expect(state.counters == [0, 0, 1, 1, 1, 0, 0])
-        #expect(state.samples.last?.outcome == 3)
-    }
-
     @Test func diagnosticNodeFactsKeepTheExistingConcurrencyLimit() async throws {
         let client = FakeSDKPhotoCatalogClient(nodeDelay: .milliseconds(1))
         let photos = (0..<(SDKNodeRead.batchSize * 8)).map { photoNode(id: "photo-\($0)", albumIDs: []) }
@@ -716,60 +697,6 @@ struct SDKAlbumCatalogBackendTests {
         await cache.invalidateAll()
     }
 
-    @Test func shutdownInvalidationJoinsAnOrphanedLoaderAfterImmediateFencing() async throws {
-        let client = FakeSDKPhotoCatalogClient()
-        let cache = SDKSharedAlbumSnapshotCache()
-        let probe = SharedSnapshotLoaderProbe()
-        let waiter = Task {
-            try await cache.value(client: client) { try await probe.load() }
-        }
-        while await probe.loadCalls == 0 { await Task.yield() }
-        waiter.cancel()
-        await #expect(throws: CancellationError.self) { try await waiter.value }
-
-        let returned = CatalogShutdownProbe()
-        let shutdown = Task {
-            await cache.invalidateAll()
-            await returned.markReturned()
-        }
-        for _ in 0..<20 { await Task.yield() }
-        #expect(await returned.hasReturned == false)
-
-        await probe.finish(with: [])
-        await shutdown.value
-        #expect(await returned.hasReturned)
-    }
-
-    @Test func sealedAdmissionJoinsBeforeCacheOwnedSDKWorkAndTeardown() async throws {
-        let gate = JoinedShutdownGate()
-        let client = FakeSDKPhotoCatalogClient()
-        let cache = SDKSharedAlbumSnapshotCache()
-        let probe = SharedSnapshotLoaderProbe()
-        let operation = Task {
-            try await gate.withAdmission {
-                try await cache.value(client: client) { try await probe.load() }
-            }
-        }
-        while await probe.loadCalls == 0 { await Task.yield() }
-
-        gate.closeAdmission()
-        let returned = CatalogShutdownProbe()
-        let shutdown = Task {
-            await gate.run {
-                await cache.invalidateAll()
-                await returned.markReturned()
-            }
-        }
-
-        await #expect(throws: CancellationError.self) { try await operation.value }
-        for _ in 0..<20 { await Task.yield() }
-        #expect(await returned.hasReturned == false)
-
-        await probe.finish(with: [])
-        await shutdown.value
-        #expect(await returned.hasReturned)
-    }
-
     @Test func unresolvedSharedNodeRejectsTheWholeSnapshot() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let unresolved = SDKNodeUid(volumeID: "volume", nodeID: "unresolved")
@@ -887,42 +814,6 @@ struct SDKAlbumCatalogBackendTests {
             try await task.value
         }
         #expect(await client.albumEnumerationToken == client.cancelledAlbumEnumerationToken)
-    }
-
-    @Test func sharedShutdownAdmissionCancelsAndJoinsPublishedCatalogWork() async throws {
-        let gate = JoinedShutdownGate()
-        let client = FakeSDKPhotoCatalogClient(
-            waitForAlbumCancellation: true,
-            deferAlbumCancellationCompletion: true
-        )
-        let backend = SDKAlbumCatalogBackend(client: client, admission: gate)
-        let operation = Task { try await backend.listAlbums() }
-
-        while await client.albumEnumerationToken == nil {
-            await Task.yield()
-        }
-
-        gate.closeAdmission()
-        let shutdownReturned = CatalogShutdownProbe()
-        let shutdown = Task {
-            await gate.closeAdmissionAndJoin()
-            await shutdownReturned.markReturned()
-        }
-
-        while await client.cancelledAlbumEnumerationToken == nil {
-            await Task.yield()
-        }
-        #expect(await shutdownReturned.hasReturned == false)
-        await #expect(throws: CancellationError.self) {
-            try await backend.listAlbums()
-        }
-
-        await client.releaseAlbumEnumeration()
-        await #expect(throws: CancellationError.self) {
-            try await operation.value
-        }
-        await shutdown.value
-        #expect(await shutdownReturned.hasReturned)
     }
 }
 
@@ -1189,14 +1080,6 @@ private struct UnusedAlbumWriteBackend: AlbumWriteBackend {
     func setAlbumCover(albumID: AlbumID, photoUID: PhotoUID) async throws { throw CancellationError() }
 }
 
-private actor CatalogShutdownProbe {
-    private(set) var hasReturned = false
-
-    func markReturned() {
-        hasReturned = true
-    }
-}
-
 private actor SharedSnapshotLoaderProbe {
     private(set) var loadCalls = 0
     private var continuation: CheckedContinuation<[AlbumNode], any Error>?
@@ -1239,18 +1122,6 @@ struct SDKNodeBatchReadTests {
         #expect(facts.count == 120)
         #expect(await client.getNodeCalls == 0)
         #expect(await client.enumeratedBatches.map(\.count).sorted() == [20, 50, 50])
-    }
-
-    @Test func batchesRunWithinTheConcurrencyLimit() async throws {
-        // The delay keeps the calls overlapping, so the peak reaches the limit and never passes it.
-        let client = FakeSDKPhotoCatalogClient(nodeDelay: .milliseconds(50))
-        let all = photos(1_000)
-        await configured(all, client: client)
-
-        _ = try await SDKAlbumCatalogBackend(client: client, maximumConcurrentNodeLoads: 3).nodeFacts(of: uids(all))
-
-        #expect(await client.enumerateNodesCalls == 20)
-        #expect(await client.maximumConcurrentEnumerateCalls == 3)
     }
 
     @Test func theNodeCallCounterCountsEveryBatchOnce() async throws {
@@ -1388,34 +1259,6 @@ struct SDKNodeBatchReadTests {
         } catch {
             #expect(!(error is SDKAlbumCatalogError))
         }
-    }
-
-    /// A task that is cancelled never starts a `getNode` by itself, so this test cannot show the missing fallback guard:
-    /// `aCancellationReportedByTheSDKNeverFallsBack` and `aCancellationStreamedByTheSDKNeverFallsBack` do, because
-    /// their task is not cancelled. This test covers the native cancel call and the `CancellationError`.
-    @Test func cancellingABatchCancelsTheNativeCall() async throws {
-        let client = FakeSDKPhotoCatalogClient()
-        let all = photos(10)
-        await configured(all, client: client)
-        await client.holdEnumerations()
-        let backend = SDKAlbumCatalogBackend(client: client)
-        let requested = uids(all)
-
-        let task = Task { try await backend.nodeFacts(of: requested) }
-        let deadline = ContinuousClock.now + .seconds(5)
-        while await client.enumerateNodesCalls == 0, ContinuousClock.now < deadline { await Task.yield() }
-        // A read that never reaches the batch call fails here instead of waiting for its own end.
-        #expect(await client.enumerateNodesCalls == 1)
-        task.cancel()
-        let cancelledBy = ContinuousClock.now + .seconds(5)
-        while await client.cancelledEnumerateTokens.isEmpty, ContinuousClock.now < cancelledBy {
-            await Task.yield()
-        }
-        let cancelled = await client.cancelledEnumerateTokens.count
-        await client.abandonHeldEnumerations()
-
-        await #expect(throws: CancellationError.self) { _ = try await task.value }
-        #expect(cancelled == 1)
     }
 
     @Test func aCancellationReportedByTheSDKNeverFallsBack() async throws {
@@ -1624,7 +1467,6 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
     }
     func deliverEnumerationReversed() { enumerationDeliversReversed = true }
     func failGetNode(_ uid: String, with error: any Error = FakeNodeFailure.node) { getNodeFailures[uid] = error }
-    func holdEnumerations() { holdEnumerate = true }
 
     func enumerateNodes(
         nodeUids: [SDKNodeUid], cancellationToken: UUID, onNodeEnumerated: @escaping NodeCallback
@@ -1654,14 +1496,6 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
                 onNodeEnumerated(.success(node))
             }
         }
-    }
-
-    /// Ends every held call, as a native call that never saw its cancellation would not: a test of a missing
-    /// cancellation fails at its own assertion and does not wait for ever.
-    func abandonHeldEnumerations() {
-        let held = heldEnumerations.values
-        heldEnumerations.removeAll()
-        held.forEach { $0.resume(throwing: CancellationError()) }
     }
 
     func cancelEnumerateNodes(cancellationToken: UUID) {

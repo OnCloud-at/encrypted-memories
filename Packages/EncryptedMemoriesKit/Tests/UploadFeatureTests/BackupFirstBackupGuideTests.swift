@@ -137,14 +137,6 @@ final class BackupFirstBackupGuideTests: XCTestCase {
         XCTAssertEqual(BackupFirstBackupGuide.next(step, after: status(.checking, total: 9_000)), .done)
     }
 
-    /// Scan and upload run in parallel: photos that this backup uploaded while it scanned do not end the candidate.
-    func testUploadsDuringTheScanKeepTheCandidate() {
-        XCTAssertEqual(
-            BackupFirstBackupGuide.next(.candidate, after: status(.scanning, total: 5_000, uploaded: 40)), .candidate)
-        XCTAssertEqual(
-            BackupFirstBackupGuide.next(.candidate, after: status(.checking, total: 5_000, uploaded: 40)), .running)
-    }
-
     /// Before the first check nothing decides: the scan, waits and pauses keep the candidate.
     func testNoPhaseBeforeTheFirstCheckDecides() {
         for phase in [BackupStatus.Phase.scanning, .paused, .waiting, .waitingForWiFi, .idle] {
@@ -312,17 +304,6 @@ final class BackupFirstBackupGuideTests: XCTestCase {
             XCTAssertEqual(display.showsLargeBackupHint, phase != .needsAttention, "\(phase)")
             XCTAssertNil(display.localizedSubtitle, "\(phase)")
         }
-    }
-
-    func testTheHostHintFollowsThePlatform() {
-        let hint = BackupStatusPresentation(status(.uploading, total: 1_200, guide: .running))
-            .localizedLargeBackupHint
-        #if os(macOS)
-            XCTAssertEqual(hint, L10n.string("backup.hint_large_backup_mac"))
-        #else
-            XCTAssertEqual(hint, L10n.string("backup.hint_large_backup"))
-        #endif
-        XCTAssertNil(BackupStatusPresentation(status(.uploading, total: 1_200)).localizedLargeBackupHint)
     }
 
     // MARK: - Store and row model

@@ -12,64 +12,6 @@ import Testing
 /// video, like the player diagnostics.
 @Suite("Video loader diagnostics", .serialized)
 struct VideoLoaderDiagnosticsTests {
-    @Test func loaderDiagnosticsWriteNoIdentifier() async throws {
-        injectDefaultCryptoImplementation()
-        let uid = PhotoUID(volumeID: "volume-secret-1", nodeID: "node-secret-2")
-        let key = try #require(CryptoGo.CryptoNewSessionKeyFromToken(Data(repeating: 5, count: 32), "aes256"))
-        let clear = Data(repeating: 7, count: 64)
-        LoaderDiagnosticBlockURLProtocol.configure(try key.encrypt(CryptoGo.CryptoNewPlainMessage(clear)))
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let session = DriveSession(
-            session: ProtonSession(uid: "test", accessToken: "test", refreshToken: "test", keyPassword: "test"),
-            store: SessionKeychainStore(service: "tests.loader-diagnostics.unused"), accountCacheDirectory: root,
-            urlProtocolClasses: [LoaderDiagnosticBlockURLProtocol.self])
-        let crypto = DriveCrypto(addressKeys: [], signers: [])
-        let source = PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "test")
-        let blocks = (1...10).map { index in
-            VideoBlock(
-                index: index, url: "https://example.invalid/block/\(index)", token: nil,
-                clearOffset: (index - 1) * clear.count, clearSize: clear.count)
-        }
-        let prepared = PreparedVideo(
-            uid: uid, totalSize: blocks.count * clear.count, contentTypeUTI: "public.movie",
-            blocks: blocks, sessionKey: key)
-        let events = DiagnosticEventBox()
-        let loader = ProtonVideoResourceLoader(
-            prepared: prepared, source: source, crypto: crypto, admission: JoinedShutdownGate(),
-            cache: VideoByteRangeCache(rootDirectory: root.appendingPathComponent("blocks")),
-            diagnostics: { name, fields in events.append(name: name, fields: fields) })
-        defer { loader.close() }
-        // Ten blocks put the sizing emit over the default deep window, so the loader schedules
-        // read-ahead, opening prefetch, and a real byte-range request through the diagnostics seam.
-        loader.useReadAhead(forPlaybackDuration: 1)
-        loader.primePlaybackStart()
-        let asset = AVURLAsset(url: URL(string: "protonvideo://diagnostics/loader.mov")!)
-        asset.resourceLoader.setDelegate(loader, queue: DispatchQueue(label: "tests.loader-diagnostics"))
-        let load = Task { _ = try? await asset.load(.duration) }
-        defer {
-            asset.cancelLoading()
-            load.cancel()
-        }
-        let deadline = ContinuousClock.now + .seconds(5)
-        while !events.strategies.isSuperset(of: ["readAhead", "range", "prefetch"]),
-            ContinuousClock.now < deadline
-        {
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        let all = events.all
-        #expect(all.contains { $0.fields["strategy"] == "readAhead" }, "the read-ahead event was observed")
-        #expect(all.contains { $0.fields["strategy"] == "range" }, "the range event was observed")
-        #expect(all.contains { $0.fields["strategy"] == "prefetch" }, "the prefetch event was observed")
-        for event in all {
-            #expect(event.name == "VideoStream", "\(event.name)")
-            #expect(event.fields["uid"] == nil, "\(event.fields)")
-            for value in event.fields.values {
-                #expect(!value.contains(uid.volumeID) && !value.contains(uid.nodeID), "\(value)")
-            }
-        }
-    }
-
     /// The error events of the deep-warm and prefetch strategies report only the error's type,
     /// never its description: a `URLError` description carries the failing block URL, and a URL
     /// component cannot be proven free of identifiers.

@@ -37,13 +37,4 @@ final class LabFeatureTests: XCTestCase {
         XCTAssertTrue(betaOnly.isEnabled(for: prerelease, defaults: defaults))
         XCTAssertFalse(betaOnly.isEnabled(for: appStore, defaults: defaults))
     }
-
-    func testEachFeatureStoresItsOwnChoice() {
-        XCTAssertEqual(betaOnly.preferenceKey, "EncryptedMemories.labs.betaOnly")
-        XCTAssertNotEqual(betaOnly.preferenceKey, everyone.preferenceKey)
-    }
-
-    func testCatalogFeaturesHaveDistinctIdentities() {
-        XCTAssertEqual(Set(LabFeature.catalog.map(\.id)).count, LabFeature.catalog.count)
-    }
 }

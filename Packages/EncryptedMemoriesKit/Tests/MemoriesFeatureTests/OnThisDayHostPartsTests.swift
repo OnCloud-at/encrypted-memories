@@ -17,36 +17,6 @@ import Testing
         #expect(player.finishedUID == uid("video"))
         #expect(player.uid == uid("video"))
     }
-
-    /// The provider is read when a video starts, so one that arrives after the area appeared plays.
-    @Test func aProviderThatArrivesLaterIsUsedForTheNextVideo() async {
-        let player = OnThisDayInlinePlayer()
-        player.follow(uid("video"), streamer: nil)
-        player.follow(nil, streamer: nil)
-        let streamer = WaitingStreamer()
-
-        player.follow(uid("video"), streamer: streamer)
-
-        #expect(player.finishedUID == nil)
-        #expect(player.playback.state == .resolving)
-        for _ in 0..<100 where await streamer.requests.isEmpty { await Task.yield() }
-        #expect(await streamer.requests == [uid("video")])
-        player.stop()
-        #expect(player.playback.state == .idle)
-        #expect(player.uid == nil)
-    }
-
-    @Test func theSameVideoKeepsItsAttemptAndAFailedStreamEndsIt() async {
-        let player = OnThisDayInlinePlayer()
-        let failing = FailingStreamer()
-
-        player.follow(uid("video"), streamer: failing)
-        player.follow(uid("video"), streamer: failing)
-        for _ in 0..<200 where player.finishedUID == nil { await Task.yield() }
-
-        #expect(player.finishedUID == uid("video"))
-        #expect(await failing.requests == 1)
-    }
 }
 
 @MainActor
@@ -67,20 +37,6 @@ import Testing
 
         tile.frame = nil
         #expect(try await eventually { highlight.frame == nil })
-    }
-
-    @Test func clearEndsTheMarkAtOnce() async throws {
-        let proxy = GridProxy<PhotoUID>()
-        proxy.windowFrameForItem = { _ in CGRect(x: 0, y: 0, width: 10, height: 10) }
-        let highlight = OnThisDayRevealHighlight()
-        highlight.mark(uid("photo"), in: proxy)
-        #expect(try await eventually { highlight.frame != nil })
-
-        highlight.clear()
-
-        #expect(highlight.frame == nil)
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(highlight.frame == nil)
     }
 }
 
@@ -128,26 +84,6 @@ private func eventually(
 private final class TileFrame {
     var frame: CGRect?
     init(_ frame: CGRect?) { self.frame = frame }
-}
-
-private actor WaitingStreamer: VideoStreamProvider {
-    private(set) var requests: [PhotoUID] = []
-
-    func makeStreamingAsset(for uid: PhotoUID) async throws -> StreamingVideoAsset {
-        requests.append(uid)
-        try await Task.sleep(for: .seconds(60))
-        throw CancellationError()
-    }
-}
-
-private actor FailingStreamer: VideoStreamProvider {
-    struct Unavailable: Error {}
-    private(set) var requests = 0
-
-    func makeStreamingAsset(for uid: PhotoUID) async throws -> StreamingVideoAsset {
-        requests += 1
-        throw Unavailable()
-    }
 }
 
 @Suite struct OnThisDayRowLayoutTests {

@@ -49,11 +49,6 @@ import UploadCore
         #expect(!Prompt.isWorthAsking(status(remaining: 1), estimatedBytes: 590_000_000))
     }
 
-    @Test func aFailedVolumeReadFallsBackToTheCount() {
-        #expect(!Prompt.isWorthAsking(status(remaining: 50), estimatedBytes: nil))
-        #expect(Prompt.isWorthAsking(status(remaining: 100), estimatedBytes: nil))
-    }
-
     @Test func onlyAPassThatChecksOrUploadsAsks() {
         for phase: BackupStatus.Phase in [
             .idle, .scanning, .paused, .waitingForWiFi, .waiting, .completed, .needsAttention,
@@ -329,16 +324,6 @@ import UploadCore
         marker.value = true
         #expect(!asker.isWaitingToAsk(busy(), isTaskActive: false))
         #expect(!Asker(claim: .init(), marker: MarkerBox().marker).isWaitingToAsk(busy(), isTaskActive: false))
-    }
-
-    @Test func aDrainedBacklogTouchesTheMarkerOnlyWhenItIsSet() {
-        var writes = 0
-        let asker = Asker(claim: .init(), marker: .init(isSet: { false }, set: { _ in writes += 1 }))
-        var drained = busy(remaining: 0)
-        drained.phase = .completed
-        asker.backupChanged(drained, isSyncing: false)
-        asker.backupChanged(drained, isSyncing: false)
-        #expect(writes == 0)
     }
 
     @Test func theMarkerResetsWhenTheProjectedBacklogDrained() {

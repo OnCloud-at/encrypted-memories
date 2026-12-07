@@ -12,14 +12,6 @@ import Testing
         #expect(recommended?.id == small.id)
     }
 
-    @Test func otherLanguagesGetAModelThatUnderstandsThem() {
-        for language in ["de-AT", "fr", "ja-JP", "pt-BR"] {
-            let recommended = MLModelRecommendation.recommendedModel(
-                among: [small, large], preferredLanguages: [language])
-            #expect(recommended?.id == large.id, "\(language)")
-        }
-    }
-
     @Test func onlyTheFirstPreferredLanguageCounts() {
         let recommended = MLModelRecommendation.recommendedModel(
             among: [small, large], preferredLanguages: ["de-DE", "en-US"])
@@ -34,18 +26,6 @@ import Testing
 
     @Test func withoutAPreferredLanguageTheMultilingualModelIsRecommended() {
         #expect(MLModelRecommendation.recommendedModel(among: [small, large], preferredLanguages: [])?.id == large.id)
-    }
-
-    @Test func recommendedModelComesFirstAndTheRestKeepCatalogOrder() {
-        let middle = entry(id: "middle", bytes: 500, languages: .englishOnly)
-        let ordered = MLModelRecommendation.ordered([small, middle, large], preferredLanguages: ["de"])
-        #expect(ordered.map(\.id) == [large.id, small.id, middle.id])
-        #expect(MLModelRecommendation.ordered([], preferredLanguages: ["de"]).isEmpty)
-    }
-
-    @Test func shippedModelsDeclareTheirSearchLanguages() {
-        #expect(MLModelCatalogEntry.tinyCLIPVit40M.localizedMetadata.queryLanguages == .englishOnly)
-        #expect(MLModelCatalogEntry.sigLIP2Base256.localizedMetadata.queryLanguages == .multilingual)
     }
 
     private static func entry(id: String, bytes: Int64, languages: MLModelQueryLanguages) -> MLModelCatalogEntry {

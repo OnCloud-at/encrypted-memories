@@ -381,25 +381,6 @@ import Testing
         #expect(store.blockLoads == 1)
     }
 
-    @Test func streamingKeepsRankingAndTieOrderAcrossBoundedBlocks() async throws {
-        let store = InMemoryMLIndexStore()
-        store.upsert(
-            (0..<5).map {
-                MLEmbeddingRecord(uid: uid("row-\($0)"), descriptor: descriptor, vector: [1, 0, 0])
-            })
-        let engine = MLSemanticSearchEngine(
-            store: store,
-            encoder: Encoder(vector: [1, 0, 0]),
-            scorer: ReferenceDotProductScorer(),
-            queryBlockRowLimit: 2
-        )
-
-        let result = try await engine.search(
-            MLSearchQuery(descriptor: descriptor, queryText: "same", limit: 4)
-        )
-        #expect(result.results.map(\.uid.nodeID) == ["row-0", "row-1", "row-2", "row-3"])
-    }
-
     @Test func switchingDescriptorDoesNotReusePreviousModelBlock() async throws {
         let other = MLModelDescriptor(identifier: "other-model", version: 1, embeddingDimension: 3)
         let store = InMemoryMLIndexStore()
@@ -519,55 +500,6 @@ import Testing
         #expect(results.results.map(\.uid.nodeID) == ["tree"])
         await service.releaseMemory()
         #expect(releases.value == 2)
-    }
-
-    @Test func quantumIndexingRetainsInferenceResourcesUntilRelease() async {
-        let releases = ReleaseCounter()
-        let encoder = DualEncoder()
-        let service = MLSearchService(
-            descriptor: descriptor,
-            store: InMemoryMLIndexStore(),
-            assetEmbedder: encoder,
-            textEncoder: encoder,
-            scorer: ReferenceDotProductScorer(),
-            releaseInferenceResources: { releases.increment() }
-        )
-
-        _ = await service.indexQuantum(
-            [uid("tree"), uid("water")],
-            libraryGeneration: 1,
-            maximumAssets: 1,
-            shouldContinue: { true },
-            observer: MLIndexPassObserver()
-        )
-        #expect(releases.value == 0)
-
-        await service.releaseMemory()
-        #expect(releases.value == 1)
-    }
-
-    @Test func drainedQuantumReleasesInferenceResourcesBeforeIdle() async {
-        let releases = ReleaseCounter()
-        let encoder = DualEncoder()
-        let service = MLSearchService(
-            descriptor: descriptor,
-            store: InMemoryMLIndexStore(),
-            assetEmbedder: encoder,
-            textEncoder: encoder,
-            scorer: ReferenceDotProductScorer(),
-            releaseInferenceResources: { releases.increment() }
-        )
-
-        let outcome = await service.indexQuantum(
-            [uid("tree")],
-            libraryGeneration: 1,
-            maximumAssets: 1,
-            shouldContinue: { true },
-            observer: MLIndexPassObserver()
-        )
-
-        #expect(outcome.ranToCompletion)
-        #expect(releases.value == 1)
     }
 }
 

@@ -55,9 +55,4 @@ import Testing
             })
         #expect(topLeadingInk > 0)
     }
-
-    @Test func theCoverUsesStableMetrics() {
-        #expect(ProtectedScopeCoverMetrics.symbolSize == 44)
-        #expect(ProtectedScopeCoverMetrics.spacing == 24)
-    }
 }

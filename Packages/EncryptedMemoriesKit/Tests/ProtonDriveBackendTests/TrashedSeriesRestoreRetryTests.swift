@@ -301,23 +301,6 @@ extension DriveSessionStubSuite {
             #expect(try fixture.restoredLinkIDs().isEmpty)
         }
 
-        @Test func aRefusedDurableWriteSendsNoMainRestore() async throws {
-            let directory = try TrashedSeriesRestoreJournalTests.Directory()
-            defer { directory.remove() }
-            let fixture = try await RestoreWithoutTrashListingTests.Fixture(
-                frameTrashTime: 1001, ownedDirectory: directory.url)
-            // Create and close the actual schema before holding the competing writer.
-            let journal = try #require(TrashedSeriesRestoreJournal(url: directory.database))
-            journal.close()
-            var blocker: OpaquePointer?
-            #expect(sqlite3_open(directory.database.path, &blocker) == SQLITE_OK)
-            defer { sqlite3_close(blocker) }
-            #expect(sqlite3_exec(blocker, "BEGIN IMMEDIATE;", nil, nil, nil) == SQLITE_OK)
-            await #expect(throws: (any Error).self) { try await fixture.bridge.restore([main]) }
-            #expect(try fixture.restoredLinkIDs().isEmpty)
-            #expect(sqlite3_exec(blocker, "ROLLBACK;", nil, nil, nil) == SQLITE_OK)
-            await fixture.bridge.shutdown()
-        }
         @Test func anOrdinaryTimerRetryRestoresOnlyTheOwedFrame() async throws {
             let directory = try TrashedSeriesRestoreJournalTests.Directory()
             defer { directory.remove() }

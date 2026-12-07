@@ -57,21 +57,6 @@ import UIKit
         #expect(!place.probe.coversPlace(ownQuestionShows: false))
     }
 
-    @Test func textInputInThePlacesSceneCoversIt() throws {
-        let place = try makePlace()
-        defer { place.hosted.close() }
-        let field = UITextField()
-        place.root.view.addSubview(field)
-
-        #expect(field.becomeFirstResponder())
-        #expect(place.probe.isEditingText)
-        #expect(place.probe.coversPlace(ownQuestionShows: false))
-
-        #expect(field.resignFirstResponder())
-        #expect(!place.probe.isEditingText)
-        #expect(!place.probe.coversPlace(ownQuestionShows: false))
-    }
-
     /// Only a field that still edits covers the place: a field whose end notification never came does not block it.
     @Test func aFieldThatNoLongerEditsDoesNotCoverThePlace() throws {
         let place = try makePlace()

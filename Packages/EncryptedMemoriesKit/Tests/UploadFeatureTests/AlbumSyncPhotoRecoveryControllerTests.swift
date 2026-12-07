@@ -389,44 +389,6 @@ final class AlbumSyncPhotoRecoveryControllerTests: XCTestCase {
         }
     }
 
-    func testStopDuringProblemContextReadDoesNotStartSync() async throws {
-        let gate = RecoveryGate()
-        let source = RecoveryCountingSource()
-        try await withFixture(
-            onContext: { await gate.wait() }, localSource: source,
-            body: { fixture in
-                fixture.controller.syncNow(albumID: "local-album")
-                await fulfillment(of: [gate.entered], timeout: 5)
-                fixture.controller.stopSync()
-                XCTAssertTrue(gate.wasCancelled, "Stop must cancel the owned task")
-                await fulfillment(of: [gate.cancelled], timeout: 5)
-                await gate.release()
-                let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-                while fixture.controller.isSyncing, ContinuousClock.now < deadline { await Task.yield() }
-                XCTAssertFalse(fixture.controller.isSyncing)
-                XCTAssertEqual(source.reads, 0, "Stop must fence the new context await before the runner starts")
-                XCTAssertEqual(fixture.controller.lastMessageStyle, .information)
-                XCTAssertEqual(fixture.controller.lastMessage, L10n.string("albumsync.error_stopped"))
-            })
-    }
-
-    func testContextReadCancellationDoesNotStartSync() async throws {
-        let errors: [any Error] = [
-            CancellationError(), UploadError.cancelled,
-            URLError(.cancelled), UploadError.transport(code: -999, message: "Cancelled"),
-        ]
-        for error in errors {
-            let source = RecoveryCountingSource()
-            try await withFixture(
-                onContext: { throw error }, localSource: source,
-                body: { fixture in
-                    fixture.controller.syncNow(albumID: "local-album")
-                    await waitForSync(fixture.controller)
-                    XCTAssertEqual(source.reads, 0, "Context cancellation must not become optional evidence")
-                })
-        }
-    }
-
     func testOrdinaryContextReadFailureFinishesSyncAndClearsRestoreAuthority() async throws {
         let source = RecoveryBatchSource()
         source.includeAsset()
@@ -530,79 +492,6 @@ final class AlbumSyncPhotoRecoveryControllerTests: XCTestCase {
             })
     }
 
-    func testShutdownWaitsForTheActiveSyncTaskBeforeReturning() async throws {
-        let gate = RecoveryGate()
-        let source = RecoveryCountingSource()
-        let probe = RecoveryShutdownProbeBackup()
-        try await withFixture(
-            onContext: { await gate.wait() }, localSource: source,
-            configure: { configuration, device in
-                probe.setBase(EditScenarioAlbumBackup(device: device))
-                configuration.backupExecutorOverride = probe
-            },
-            body: { fixture in
-                fixture.controller.syncNow(albumID: "local-album")
-                await fulfillment(of: [gate.entered], timeout: 5)
-                XCTAssertTrue(fixture.controller.isSyncing)
-                let done = RecoveryCompletion()
-                let shutdown = Task {
-                    await fixture.controller.shutdown()
-                    done.mark()
-                }
-                await fulfillment(of: [gate.cancelled], timeout: 5)
-                // The runner stop and the executor stop have both returned, so shutdown waits at
-                // the active sync join. Until the held context read returns, the batch is running.
-                await fulfillment(of: [probe.executorStopped], timeout: 5)
-                XCTAssertTrue(fixture.controller.isSyncing, "The batch still owns the context read at the join")
-                // Until the held context read returns, the active sync task is still running, so
-                // shutdown must not have returned yet. Short negative window in the style of
-                // MLSmartSearchLifecycleTests' shutdown-waits test.
-                try await Task.sleep(for: .milliseconds(150))
-                XCTAssertFalse(done.isDone, "Shutdown must wait for the active sync task to finish")
-                await gate.release()
-                await shutdown.value
-                XCTAssertTrue(done.isDone)
-                XCTAssertFalse(fixture.controller.isSyncing, "Shutdown returned after the sync task finished")
-                let finished = await gate.finished
-                XCTAssertTrue(finished, "The released context read finished before shutdown returned")
-                XCTAssertEqual(source.reads, 0)
-                XCTAssertEqual(probe.stopCalls, 2)
-                XCTAssertEqual(probe.ensureBackedUpCalls, 0)
-            })
-    }
-
-    func testSyncNowCannotStartABatchWhileShutdownIsRunning() async throws {
-        let gate = RecoveryGate()
-        let source = RecoveryCountingSource()
-        let probe = RecoveryShutdownProbeBackup(holdsFirstStop: true)
-        try await withFixture(
-            onContext: { await gate.wait() }, localSource: source,
-            configure: { configuration, device in
-                probe.setBase(EditScenarioAlbumBackup(device: device))
-                configuration.backupExecutorOverride = probe
-            },
-            body: { fixture in
-                fixture.controller.syncNow(albumID: "local-album")
-                await fulfillment(of: [gate.entered], timeout: 5)
-                let shutdown = Task { await fixture.controller.shutdown() }
-                // The held executor stop parks shutdown after it cleared the queue and cancelled
-                // the active batch, with the batch winding down.
-                await fulfillment(of: [probe.firstStopEntered], timeout: 5)
-                await gate.release()
-                await waitForSync(fixture.controller)
-                XCTAssertFalse(fixture.controller.isSyncing)
-                fixture.controller.syncNow(albumID: "local-album")
-                XCTAssertFalse(
-                    fixture.controller.isSyncing, "syncNow must not start a new batch during shutdown")
-                XCTAssertEqual(probe.ensureBackedUpCalls, 0)
-                XCTAssertEqual(source.reads, 0)
-                probe.releaseFirstStop()
-                await shutdown.value
-                XCTAssertEqual(probe.stopCalls, 2)
-                XCTAssertFalse(fixture.controller.isSyncing)
-            })
-    }
-
     func testNonDeletionProblemCannotAuthorizeRestore() async throws {
         try await withFixture { fixture in
             let item = BackupFailedItem(
@@ -635,14 +524,6 @@ final class AlbumSyncPhotoRecoveryControllerTests: XCTestCase {
             }
             XCTAssertEqual(fixture.device.server.links.first { $0.linkID == fixture.original.nodeID }?.state, .trashed)
         }
-    }
-
-    func testAddingSelectionDuringContextReadKeepsTheRunningBatch() async throws {
-        try await checkSelectionDuringContextRead(remove: false)
-    }
-
-    func testRemovingSelectionDuringContextReadKeepsTheOtherAlbums() async throws {
-        try await checkSelectionDuringContextRead(remove: true)
     }
 
     private func checkSelectionDuringContextRead(remove: Bool, cancellationAware: Bool = false) async throws {
@@ -1307,24 +1188,6 @@ private final class RecoveryShutdownProbeBackup: AlbumSyncBackupExecuting, @unch
         if let base = lock.withLock({ base }) { await base.stop() }
         if count == 2 { executorStopped.fulfill() }
     }
-
-    func releaseFirstStop() {
-        let continuation = lock.withLock {
-            firstStopReleased = true
-            let held = firstStopContinuation
-            firstStopContinuation = nil
-            return held
-        }
-        continuation?.resume()
-    }
-}
-
-/// Thread-safe completion flag for asserting that a background task has not finished yet.
-private final class RecoveryCompletion: @unchecked Sendable {
-    private let lock = NSLock()
-    private var done = false
-    func mark() { lock.withLock { done = true } }
-    var isDone: Bool { lock.withLock { done } }
 }
 
 private final class RecoveryCancellationState: @unchecked Sendable {

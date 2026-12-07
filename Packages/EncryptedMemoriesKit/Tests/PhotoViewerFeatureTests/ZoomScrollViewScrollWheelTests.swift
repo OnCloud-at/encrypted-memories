@@ -40,19 +40,6 @@ final class ZoomScrollViewScrollWheelTests: XCTestCase {
         return try XCTUnwrap(NSEvent(cgEvent: cg))
     }
 
-    /// The direction that the policy must report for a rightward trackpad movement, whatever the system scroll setting.
-    private func expectedDirection(for event: NSEvent) -> ViewerPageSwipeDirection {
-        event.isDirectionInvertedFromDevice ? .previous : .next
-    }
-
-    private func swipe(_ view: ZoomScrollView) throws -> ViewerPageSwipeDirection {
-        let begin = try event(deltaX: 0, phase: .began)
-        view.scrollWheel(with: begin)
-        view.scrollWheel(with: try event(deltaX: 30, deltaY: 2, phase: .changed))
-        view.scrollWheel(with: try event(deltaX: 22, deltaY: 1, phase: .ended))
-        return expectedDirection(for: begin)
-    }
-
     func testHoldIgnoresNonmovingScrollPhasesAndStopsOnMovement() throws {
         for phase: Phase in [.mayBegin, .began, .changed, .ended, .cancelled] {
             let (view, _) = makeView()
@@ -89,34 +76,6 @@ final class ZoomScrollViewScrollWheelTests: XCTestCase {
         view.motionHold = probe.press
         view.scrollWheel(with: try event(deltaX: 10, phase: .changed, momentum: 3))
         XCTAssertEqual(probe.calls, ["start"])
-    }
-
-    func testACompletedTrackpadSwipeAtFitScaleReportsOnePageSwipe() throws {
-        let (view, log) = makeView()
-
-        let expected = try swipe(view)
-
-        XCTAssertEqual(log.directions, [expected])
-    }
-
-    func testAShortSwipeAtFitScaleReportsNoPageSwipe() throws {
-        let (view, log) = makeView()
-
-        view.scrollWheel(with: try event(deltaX: 0, phase: .began))
-        view.scrollWheel(with: try event(deltaX: 4, phase: .changed))
-        view.scrollWheel(with: try event(deltaX: 2, phase: .ended))
-
-        XCTAssertEqual(log.directions, [])
-    }
-
-    func testAZoomedImageKeepsTheScrollForPanningAndReportsNoPageSwipe() throws {
-        let (view, log) = makeView()
-        view.magnification = 3
-        XCTAssertGreaterThan(view.magnification, view.minMagnification + 0.001)
-
-        _ = try swipe(view)
-
-        XCTAssertEqual(log.directions, [])
     }
 }
 

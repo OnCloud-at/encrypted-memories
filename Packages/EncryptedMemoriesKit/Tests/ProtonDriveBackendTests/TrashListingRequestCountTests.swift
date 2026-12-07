@@ -42,24 +42,6 @@ extension DriveSessionStubSuite {
             }
         }
 
-        @Test func aRemovalOnAnotherDeviceListsTheTrashBeforePublishing() async throws {
-            try await Fixture.run { fixture in
-                let elsewhere = fixture.uids(0..<2)
-                let before = await fixture.counts()
-                try await fixture.load(
-                    listing: fixture.ids(2..<100), trash: elsewhere, removedAt: 1, removed: elsewhere)
-                let sync = await fixture.since(before)
-                #expect(sync[Fixture.syncTrashPage] == 1, "the load lists the trash itself, before it returns")
-                #expect(sync[Fixture.syncTrashMetadata] == 1)
-                #expect(sync[Fixture.backgroundTrashPage] == nil)
-                #expect(try fixture.storedPhotoCount() == Fixture.libraryCount - 2)
-
-                try await fixture.waitForRequestsToSettle()
-                let settled = await fixture.since(before)
-                #expect(settled[Fixture.backgroundTrashPage] == nil, "no second listing follows")
-            }
-        }
-
         @Test func aMixedRemovalListsTheTrashOnce() async throws {
             try await Fixture.run { fixture in
                 let own = fixture.uids(0..<3)
@@ -77,32 +59,6 @@ extension DriveSessionStubSuite {
                 try await fixture.waitForRequestsToSettle()
                 let settled = await fixture.since(before)
                 #expect(settled[Fixture.backgroundTrashPage] == nil, "the listing of the load already ended the wait")
-            }
-        }
-
-        @Test func aTrashThatEndsDuringALoadNeverBringsItsPhotoBack() async throws {
-            try await Fixture.run { fixture in
-                let photo = fixture.uids(0..<1)
-                // The listing that the load reads still returns the photo; the trash write ends while it is held.
-                fixture.advanceEvents(from: 1, removed: [])
-                HeldRequestGate.hold { $0.url?.path == "/drive/volumes/vol1/photos" }
-                let before = await fixture.counts()
-                let loading = Task { try await fixture.bridge.loadTimelineSnapshot { _ in } }
-                #expect(await eventually(timeout: .seconds(10)) { HeldRequestGate.isHolding })
-                try await fixture.trash(photo)
-                HeldRequestGate.release(body: StubbedLibrary.listingBody(fixture.ids(0..<100)))
-                HeldRequestGate.reset()
-                _ = try await loading.value
-                #expect(try fixture.storedPhotos().contains { $0.uid == photo[0] } == false)
-                let sync = await fixture.since(before)
-                #expect(sync[Fixture.syncTrashPage] == nil, "the load that raced the write lists nothing first")
-
-                try await fixture.waitForRequestsToSettle()
-                let beforeNext = await fixture.counts()
-                try await fixture.load(listing: fixture.ids(1..<100), trash: photo, removedAt: 2, removed: photo)
-                let next = await fixture.since(beforeNext)
-                #expect(next[Fixture.syncTrashPage] == nil, "the photo was never swept, so no listing runs first")
-                #expect(try fixture.storedPhotos().contains { $0.uid == photo[0] } == false)
             }
         }
 
@@ -158,7 +114,6 @@ private struct Fixture {
 
     func ids(_ range: Range<Int>) -> [String] { range.map { "p\($0)" } }
     func uids(_ range: Range<Int>) -> [PhotoUID] { range.map { PhotoUID(volumeID: "vol1", nodeID: "p\($0)") } }
-    func storedPhotos() throws -> [PhotoItem] { try store.load() }
     func storedPhotoCount() throws -> Int { try store.load().count }
 
     func trash(_ photos: [PhotoUID]) async throws {

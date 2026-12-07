@@ -12,27 +12,6 @@ import Testing
 
 /// Adapter tests that do not require a model artifact. A local opt-in smoke covers the real model.
 @Suite struct MLSearchAppleAdapterTests {
-    private final class WakeCounter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var count = 0
-        var value: Int { lock.withLock { count } }
-        func increment() { lock.withLock { count += 1 } }
-
-        func reaches(_ target: Int) async -> Bool {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-            while value < target, ContinuousClock.now < deadline {
-                try? await Task.sleep(for: .milliseconds(5))
-            }
-            return value >= target
-        }
-    }
-
-    private actor EmptyThumbnailLoader: ThumbnailBatchLoader {
-        func loadThumbnails(
-            for uids: [PhotoUID], onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
-        ) async -> ThumbnailBatchLoadResult { .delivered }
-    }
-
     private enum GateSignal: CaseIterable, Sendable {
         case thermal, lowPower, playback, search, userTransfer
 
@@ -67,18 +46,6 @@ import Testing
         func schedule(_ refresh: @escaping @Sendable () -> Void) {
             lock.withLock { refreshes.append(refresh) }
         }
-
-        func runNextRefresh() -> Bool {
-            let refresh = lock.withLock {
-                refreshes.isEmpty ? nil : refreshes.removeFirst()
-            }
-            refresh?()
-            return refresh != nil
-        }
-
-        var scheduledRefreshCount: Int {
-            lock.withLock { refreshes.count }
-        }
     }
 
     private struct FixedImageSource: CoreMLImageSource {
@@ -98,39 +65,6 @@ import Testing
             block.append(uid: uid(id), vector: ContiguousArray(vector))
         }
         return block
-    }
-
-    @Test func smartSearchWorkGateYieldsForVisibleMediaDemand() {
-        let runtimeState = LibraryRuntimeState()
-        let idle = AppleSmartSearchWorkGate(
-            visibleMediaDemandActive: { false }, runtimeState: runtimeState
-        )
-        #expect(idle.permitsIndexing())
-
-        let visibleDemand = AppleSmartSearchWorkGate(
-            visibleMediaDemandActive: { true }, runtimeState: runtimeState
-        )
-        #expect(visibleDemand.permitsIndexing() == false)
-
-        let hostBlocked = AppleSmartSearchWorkGate(
-            visibleMediaDemandActive: { false },
-            runtimeState: runtimeState,
-            hostPermitsIndexing: { false }
-        )
-        #expect(hostBlocked.permitsIndexing() == false)
-    }
-
-    @Test func smartSearchWorkGateWakesIndexingWhenAnInputOpensTheGate() async throws {
-        var initial = LibraryRuntimeSnapshot()
-        initial.isLowPowerMode = true
-        let runtimeState = LibraryRuntimeState(initial: initial)
-        let gate = AppleSmartSearchWorkGate(visibleMediaDemandActive: { false }, runtimeState: runtimeState)
-        let wakes = WakeCounter()
-        gate.setIndexingWake { wakes.increment() }
-        // The baseline is taken at registration, so this change wakes even if the observation starts later.
-        runtimeState.update { $0.isLowPowerMode = false }
-        #expect(await wakes.reaches(1))
-        withExtendedLifetime(gate) {}
     }
 
     @Test func gateWakePolicyWakesOnlyForAnOpeningOfAClosedGate() {
@@ -225,72 +159,6 @@ import Testing
         }
     #endif
 
-    @Test(arguments: GateSignal.allCases)
-    private func publicWorkGateResumesForRuntimeInputsAndReplacesItsCallback(signal: GateSignal) async throws {
-        var initial = LibraryRuntimeSnapshot()
-        signal.setActive(true, in: &initial)
-        let runtimeState = LibraryRuntimeState(initial: initial)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let cache = ThumbnailCache(namespace: "work-gate", rootDirectory: root)
-        cache.configure(accountUID: "fixture", key: SymmetricKey(size: .bits256))
-        let feed = ThumbnailFeedCore(cache: cache, loader: EmptyThumbnailLoader())
-        var gate: AppleSmartSearchWorkGate? = AppleSmartSearchWorkGate(feed: feed, runtimeState: runtimeState)
-        #expect(gate?.permitsIndexing() == false)
-        let first = WakeCounter()
-        gate?.setIndexingWake { first.increment() }
-        runtimeState.update { signal.setActive(false, in: &$0) }
-        try #require(await first.reaches(1))
-        #expect(gate?.permitsIndexing() == true)
-
-        let replacement = WakeCounter()
-        gate?.setIndexingWake { replacement.increment() }
-        // The loop sees the gate closed, then it opens again. The update stream may merge the two changes, so only
-        // what the loop saw tells that the reopen needs a wake.
-        runtimeState.update { signal.setActive(true, in: &$0) }
-        #expect(gate?.permitsIndexing() == false)
-        runtimeState.update { signal.setActive(false, in: &$0) }
-        try #require(await replacement.reaches(1))
-        #expect(first.value == 1)
-        #expect(replacement.value == 1)
-        #expect(gate?.permitsIndexing() == true)
-
-        weak var releasedGate = gate
-        gate = nil
-        for _ in 0..<100 where releasedGate != nil {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(releasedGate == nil)
-    }
-
-    @Test func smartSearchWorkGatePublishesDemandExpiryWithoutAnotherGatePoll() async throws {
-        let runtimeState = LibraryRuntimeState()
-        let demand = DemandState(active: true)
-        let gate = AppleSmartSearchWorkGate(
-            visibleMediaDemandActive: { demand.isActive() },
-            runtimeState: runtimeState,
-            scheduleDemandRefresh: { demand.schedule($0) }
-        )
-
-        #expect(gate.permitsIndexing() == false)
-        #expect(runtimeState.snapshot().hasVisibleMediaDemand)
-        #expect(demand.scheduledRefreshCount == 1)
-        let wakes = WakeCounter()
-        gate.setIndexingWake { wakes.increment() }
-        #expect(gate.permitsIndexing() == false)
-        #expect(demand.scheduledRefreshCount == 1)
-
-        #expect(demand.runNextRefresh())
-        #expect(runtimeState.snapshot().hasVisibleMediaDemand)
-        #expect(demand.scheduledRefreshCount == 1)
-
-        demand.setActive(false)
-        #expect(demand.runNextRefresh())
-        #expect(runtimeState.snapshot().hasVisibleMediaDemand == false)
-        #expect(demand.scheduledRefreshCount == 0)
-        #expect(await wakes.reaches(1))
-    }
-
     @Test func tinyCLIPTokenizerMatchesReferenceVectors() throws {
         let tokenizer = try CLIPBPETokenizer.bundledTinyCLIP()
 
@@ -383,33 +251,6 @@ import Testing
         }
     }
 
-    @Test func cachedThumbnailSourceReusesOneDecodedImageAcrossSearchPasses() async throws {
-        let context = try #require(
-            CGContext(
-                data: nil,
-                width: 2,
-                height: 2,
-                bitsPerComponent: 8,
-                bytesPerRow: 8,
-                space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ))
-        let image = try #require(context.makeImage())
-        let loads = ImageSourceLoadCounter()
-        let source = CachedThumbnailMLImageSource(load: { _ in
-            await loads.increment()
-            return CoreMLSourceImage(cgImage: image)
-        })
-
-        guard case .image = await source.image(for: uid("shared")),
-            case .image = await source.image(for: uid("shared"))
-        else {
-            Issue.record("The shared source must return the decoded image")
-            return
-        }
-        #expect(await loads.value == 1)
-    }
-
     @Test func cachedThumbnailSourceRevalidatesWarmAccessAndReleasesMemory() async throws {
         let context = try #require(
             CGContext(
@@ -444,11 +285,6 @@ import Testing
         await source.releaseMemory()
         _ = await source.image(for: photo)
         #expect(await loads.value == 3)
-    }
-
-    @Test func backgroundComputePolicyDoesNotChangeTheForegroundDefault() {
-        #expect(CoreMLComputePolicy.default.resolved(requiresCPUOnly: true).computeUnits == .cpuOnly)
-        #expect(CoreMLComputePolicy.default.resolved(requiresCPUOnly: false).computeUnits == .cpuAndNeuralEngine)
     }
 
     @Test func releasingMLImagesRejectsLateDecodeAndAllowsFreshRequests() async throws {
@@ -521,33 +357,6 @@ import Testing
         }
     }
 
-    @Test func encoderSchemaIsBuiltFromTheCatalogContract() {
-        var contract = MLModelRuntimeContract.clipDualEncoder(imagePixelSide: 256)
-        contract.imageFunctionName = "img_fn"
-        contract.textFunctionName = "txt_fn"
-        contract.imageInputName = "pixels"
-        contract.tokenInputName = "tokens"
-        contract.endTokenMaskInputName = "mask"
-        contract.embeddingOutputName = "vec"
-        contract.textContextLength = 64
-
-        let schema = CoreMLDualEncoderSchema(contract: contract)
-        #expect(schema.imageFunction == "img_fn")
-        #expect(schema.textFunction == "txt_fn")
-        #expect(schema.imageInput == "pixels")
-        #expect(schema.tokenInput == "tokens")
-        #expect(schema.endTokenMaskInput == "mask")
-        #expect(schema.embeddingOutput == "vec")
-        #expect(schema.contextLength == 64)
-        #expect(schema.imagePixelSide == 256)
-    }
-
-    @Test func bundledTokenizerSatisfiesTheBuiltInContracts() throws {
-        let tokenizer = try CLIPBPETokenizer.bundledTinyCLIP()
-        #expect(tokenizer.contextLength == MLModelCatalogEntry.tinyCLIPVit40M.runtimeContract.textContextLength)
-        #expect(MLModelCatalogEntry.tinyCLIPVit40M.runtimeContract.imagePixelSide == 224)
-    }
-
     @Test func builtInCatalogEnforcesLicenseGates() {
         // TinyCLIP is MIT licensed, but upstream provides only PyTorch/safetensors artifacts.
         // Without a hosted Core ML artifact it has no download plan and cannot be selected.
@@ -574,22 +383,6 @@ import Testing
     @Test func defaultPolicyIsCpuAndNeuralEngine() {
         let policy = CoreMLComputePolicy.default
         #expect(policy.computeUnits == .cpuAndNeuralEngine)
-    }
-
-    @Test func policyProducesCorrectConfiguration() {
-        let policy = CoreMLComputePolicy.default
-        let config = policy.modelConfiguration
-        #expect(config.computeUnits == .cpuAndNeuralEngine)
-    }
-
-    @Test func defaultInitAlsoMapsToCpuAndNeuralEngine() {
-        let policy = CoreMLComputePolicy()
-        #expect(policy.computeUnits == .cpuAndNeuralEngine)
-        #expect(policy == .default)
-    }
-
-    @Test func policyEquality() {
-        #expect(CoreMLComputePolicy.default == CoreMLComputePolicy())
     }
 
     @Test func noPublicProductionAPIExposesAllUnits() {

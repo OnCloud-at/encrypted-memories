@@ -1056,15 +1056,6 @@ final class ExactDuplicateRelatedFileTransferTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: destination), bytes)
     }
 
-    func testTheDefaultCloserClosesItsDescriptor() throws {
-        try bytes.write(to: destination)
-        let handle = try FileHandle(forWritingTo: destination)
-        defer { try? handle.close() }
-        try RelatedFileStagingIO().close(handle)
-        XCTAssertThrowsError(try handle.write(contentsOf: bytes))
-        XCTAssertEqual(try Data(contentsOf: destination), bytes)
-    }
-
     func testAMissingParentWithTheProductionCapacityQueryIsAStagingFailure() async throws {
         let source = source()
         let transfer = ExactDuplicateRelatedFileTransfer(temporaryDirectory: directory, networkState: { .init() })

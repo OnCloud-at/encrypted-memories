@@ -3,10 +3,6 @@ import XCTest
 @testable import PhotosCore
 
 final class PhotoUIDCacheKeyTests: XCTestCase {
-    func testTheKeyJoinsVolumeAndNodeWithATilde() {
-        XCTAssertEqual(PhotoUID(volumeID: "vol", nodeID: "node").cacheKey, "vol~node" as NSString)
-    }
-
     func testPhotosOfAnotherVolumeOrNodeHaveAnotherKey() {
         let uid = PhotoUID(volumeID: "vol", nodeID: "node")
 

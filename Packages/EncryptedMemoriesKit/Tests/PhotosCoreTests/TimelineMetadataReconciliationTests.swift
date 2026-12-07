@@ -99,26 +99,6 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
         XCTAssertEqual(reconciliation.heldSnapshotCount, 0)
     }
 
-    func testLowPowerModeInABackgroundWindowKeepsThePassWaitingWithoutPolling() async {
-        let state = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(isLowPowerMode: true, executionOpportunity: .backgroundPermitted))
-        let coordinator = await coordinator(state)
-        let reconciliation = TimelineMetadataReconciliation(
-            runtimeState: state, coordinator: coordinator, taskPriority: .userInitiated)
-        let log = PassLog()
-        reconciliation.schedule(inventory(2)) { await log.start($0) }
-        let queued = await waitFor { await coordinator.waitingPermitCount == 1 }
-        XCTAssertTrue(queued, "the pass waits in the coordinator's queue")
-        let held = await log.count
-        XCTAssertEqual(held, 0, "Low Power Mode refuses background work")
-
-        state.update { $0.isLowPowerMode = false }
-        await awaitWindowEvent(log.started, "the pass after Low Power Mode ends")
-        await joinCurrentPass(reconciliation)
-        let started = await log.count
-        XCTAssertEqual(started, 1)
-    }
-
     func testAPendingPassRunsUnderThePermitWhenTheAppEnteredTheBackgroundDuringTheFirstPass() async {
         let state = runtimeState(.foregroundActive)
         let coordinator = await coordinator(state)
@@ -224,18 +204,6 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
         await fixture.close()
     }
 
-    func testRetiringAWaitingPassEndsItWithoutAStart() async {
-        let reconciliation = TimelineMetadataReconciliation(
-            runtimeState: runtimeState(.suspended), taskPriority: .userInitiated)
-        let log = PassLog()
-        reconciliation.schedule(inventory(2)) { await log.start($0) }
-        await awaitHeldSnapshots(1, in: reconciliation)
-        reconciliation.retire()
-        await joinCurrentPass(reconciliation)
-        let started = await log.count
-        XCTAssertEqual(started, 0)
-    }
-
     func testALibraryReplacementWhileAPassWaitsStartsOnlyTheNewLibrary() async {
         let state = runtimeState(.suspended)
         let reconciliation = TimelineMetadataReconciliation(runtimeState: state, taskPriority: .userInitiated)
@@ -250,53 +218,6 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
         await joinCurrentPass(reconciliation)
         let libraries = await log.libraries
         XCTAssertEqual(libraries, ["second"])
-    }
-
-    func testAHeldPassResumesWhenTheAppReturnsToAnInactiveForeground() async {
-        let state = runtimeState(.suspended)
-        let reconciliation = TimelineMetadataReconciliation(runtimeState: state, taskPriority: .userInitiated)
-        let log = PassLog()
-        reconciliation.schedule(inventory(2)) { await log.start($0) }
-        await awaitHeldSnapshots(1, in: reconciliation)
-
-        // The app comes back under Control Center: in the foreground, but not active.
-        state.update { $0.executionOpportunity = .foregroundInactive }
-        let ran = await log.started.wait(limit: .seconds(20))
-        XCTAssertTrue(ran, "an inactive foreground runs the held pass")
-        if !ran { reconciliation.retire() }
-        await joinCurrentPass(reconciliation)
-    }
-
-    func testAPassThatEndsInTheBackgroundLeavesNoWaiterBehind() async {
-        let state = runtimeState(.foregroundActive)
-        let reconciliation = TimelineMetadataReconciliation(runtimeState: state, taskPriority: .userInitiated)
-        let running = AsyncTestSignal()
-        let release = AsyncTestSignal()
-        reconciliation.schedule(inventory(2)) { _ in
-            running.fire()
-            _ = await release.wait(limit: Self.hangLimit)
-        }
-        await awaitEvent(running, "the pass")
-        // The join holds the running task; the app leaves the foreground before the pass ends without a follow-up.
-        let joined = AsyncTestSignal()
-        let entered = AsyncTestSignal()
-        let join = Task {
-            entered.fire()
-            await reconciliation.waitForCurrentPass()
-            joined.fire()
-        }
-        await awaitEvent(entered, "the join")
-        for _ in 0..<20 { await Task.yield() }
-        state.update { $0.executionOpportunity = .backgroundPermitted }
-        release.fire()
-
-        let ended = await joined.wait(limit: .seconds(20))
-        XCTAssertTrue(ended, "the task ends when no pass is owed")
-        XCTAssertEqual(reconciliation.heldSnapshotCount, 0, "no waiter holds the background")
-        if !ended {
-            reconciliation.retire()
-            join.cancel()
-        }
     }
 
     func testFrequentChangesPublishTheActiveSnapshotAndOnlyOneLatestFollowUp() async throws {

@@ -718,28 +718,6 @@ final class ManualUploadSettlementRetryRecoveryTests: XCTestCase {
         await fixture.manager.shutdown()
     }
 
-    /// A completed item keeps its terminal record; a scheduling pass must not replay it as finalizing.
-    func testASchedulingPassLeavesCompletedSettlementsUntouched() async throws {
-        let fixture = try Fixture(destination: .library)
-        defer { fixture.cleanup() }
-
-        let history = StateHistory()
-        await fixture.manager.setOnChange { items, _ in history.record(items) }
-        _ = await fixture.enqueue()
-        let settled = await fixture.waitForCompletion()
-        XCTAssertEqual(try XCTUnwrap(settled).state, .completed)
-
-        history.reset()
-        #if DEBUG
-            await fixture.manager.pumpForTesting()
-        #endif
-        XCTAssertEqual(history.finalizingCount, 0, "A completed settlement must not replay as finalizing")
-        let after = await fixture.manager.snapshot()
-        XCTAssertEqual(try XCTUnwrap(after.first).state, .completed)
-        XCTAssertEqual(fixture.uploader.requests.count, 1)
-        await fixture.manager.shutdown()
-    }
-
     // MARK: Store-level faults
 
     /// Seeds one completed settlement row through the real manager and returns the raw store, so

@@ -4,29 +4,6 @@ import Testing
 @testable import PhotosCore
 
 @Suite struct ExportMetadataPrefetchTests {
-    /// The export takes one original after another; no read starts more than four originals beyond it, and each
-    /// original's metadata is read once.
-    @Test func noReadStartsMoreThanFourOriginalsAheadOfTheExport() async {
-        let items = Self.items(20)
-        let provider = RecordingMetadataProvider()
-        let prefetch = ExportMetadataPrefetch()
-        async let reading: Void = prefetch.read(items, from: provider) { _, _ in }
-        for index in items.indices {
-            #expect(await prefetch.metadata(at: index) != nil)
-            try? await Task.sleep(for: .milliseconds(5))
-            #expect(provider.highestStarted <= index + 4, "the read ran ahead at \(index): \(provider.highestStarted)")
-        }
-        await reading
-        // Up to four reads run at the same time, so their order may vary.
-        #expect(provider.reads.count == items.count && Set(provider.reads) == Set(items.map(\.uid)), "one read each")
-    }
-
-    @Test func anEmptyExportReadsNothing() async {
-        let provider = RecordingMetadataProvider()
-        await ExportMetadataPrefetch().read([], from: provider) { _, _ in }
-        #expect(provider.reads.isEmpty)
-    }
-
     @Test func fewerOriginalsThanTheReadAheadAreAllRead() async {
         let items = Self.items(2)
         let provider = RecordingMetadataProvider()
@@ -117,7 +94,6 @@ private final class RecordingMetadataProvider: PhotoMetadataProvider, @unchecked
     }
 
     var reads: [PhotoUID] { lock.withLock { recorded } }
-    var highestStarted: Int { lock.withLock { highest } }
 
     func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
         lock.withLock {

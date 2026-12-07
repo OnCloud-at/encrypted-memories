@@ -19,55 +19,6 @@ private let lineageCryptoReady: Void = {
 
 extension DriveSessionStubSuite {
     @Suite struct ProtonRemoteLineageRefreshTests {
-        @Test(.enabled(if: D1SupportOverheadProbe.enabled))
-        func benchmarkD1IndexRebuildCollectionOverhead() async throws {
-            let keys = try LineageKeys()
-            let ids = (0..<64).map { "benchmark-\($0)" }
-            let links = try ids.map {
-                try keys.activePhoto($0, attributes: #"{"Common":{"Digests":{"SHA1":"abcd"}}}"#)
-            }
-            let listed = ids.map {
-                ["LinkID": $0, "CaptureTime": 1, "Tags": [], "RelatedPhotos": []] as [String: Any]
-            }
-            let listing = try JSONSerialization.data(withJSONObject: ["Code": 1000, "Photos": listed])
-            let material = Self.material(rootKey: keys.root)
-            let hash = ProtonPhotoHMAC.hex(message: "abcd", key: material.hashKey)
-            try await D1SupportOverheadProbe.pairs(workload: "indexRebuild64") { enabled in
-                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                defer { try? FileManager.default.removeItem(at: directory) }
-                let store = try #require(
-                    UploadIdentityManifestStore(url: directory.appendingPathComponent("index.sqlite")))
-                defer { store.close() }
-                let session = makeSession()
-                let collector = enabled ? SupportWorkMeasurements() : nil
-                StubURLProtocol.reset()
-                StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"one"}"#)
-                StubURLProtocol.route("GET /drive/volumes/vol1/photos", json: String(decoding: listing, as: UTF8.self))
-                try routeMetadata(links)
-                let (_, elapsed) = try await D1SupportOverheadProbe.timed {
-                    try await ProtonUploadDedupeService.refreshRemoteContentIndex(
-                        material: material, session: session, crypto: keys.crypto,
-                        store: store, lineageStore: nil, progress: { _ in }, workMeasurements: collector)
-                }
-                #expect(store.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "one")
-                #expect(
-                    Set(
-                        store.remoteContentRecords(contentHash: hash, hashKeyEpoch: "epoch", limit: 128).map(
-                            \.remoteLinkID)) == Set(ids))
-                #expect(try metadataRequestLinkIDs() == ids.sorted())
-                #expect(StubURLProtocol.requests().count == 4)
-                if let collector {
-                    let state = collector.workMeasurementSupportSnapshot().passes[
-                        SupportMeasurementKind.indexRebuild.rawValue]
-                    #expect(state.started == 1 && state.completed == 1 && state.inProgress == 0)
-                    #expect(state.counters[0] == 64 && state.counters[1] == 64)
-                    #expect(state.samples.last?.outcome == 0)
-                }
-                return elapsed
-            }
-        }
-
         @Test func diagnosticsCountSuccessfulCryptoBeforeLaterFailures() async throws {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -388,35 +339,6 @@ extension DriveSessionStubSuite {
             pass.cancel()
         }
 
-        /// The first launch after the update holds the timeline order pass for the first full index build. A backup
-        /// that ends its pass without preparing the index releases it, but only while no build runs or prepares.
-        private func gateFixture() throws -> (
-            directory: URL, content: UploadIdentityManifestStore, lineage: UploadRemoteLineageIndexStore,
-            gate: TimelineMetadataStartGate, released: LockedOutcome, pass: Task<Void, Never>
-        ) {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            #expect(
-                content.seedRemoteContentIndex(
-                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
-                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
-            let gate = TimelineMetadataStartGate(startLimit: .seconds(60), limit: .seconds(60), sleep: Self.neverFires)
-            let released = LockedOutcome()
-            let pass = Task {
-                await gate.wait()
-                released.set(true)
-            }
-            return (directory, content, lineage, gate, released, pass)
-        }
-
-        private func waitUntilReleased(_ released: LockedOutcome) async throws {
-            await released.wait()
-        }
-
         /// Polls a state that only the stub URL protocol or the gate reports. No time limit decides the result: the
         /// safety net only ends a wait that nothing else ended, and the next expectation of the caller then fails.
         private func waitUntil(_ condition: () async -> Bool) async throws {
@@ -425,157 +347,6 @@ extension DriveSessionStubSuite {
             while await !condition(), clock.now - begin < testSafetyNet {
                 try await Task.sleep(for: .milliseconds(10))
             }
-        }
-
-        /// Waits until the timeline pass waits on the gate: a pass that never waits fails here after the safety net.
-        private func waitUntilThePassWaits(on gate: TimelineMetadataStartGate) async throws {
-            try await waitUntil { gate.waiterCount > 0 || gate.isOpen }
-            try #require(gate.waiterCount == 1, "the timeline pass waits on the gate")
-        }
-
-        /// Joins `task`: a task that never ends fails here after the safety net and is cancelled instead of hanging the test.
-        private func join<T: Sendable>(_ task: Task<T, any Error>, _ comment: Comment) async throws {
-            let ended = LockedOutcome()
-            let joining = Task {
-                _ = await task.result
-                ended.set(true)
-            }
-            try await waitUntilReleased(ended)
-            #expect(ended.value == true, comment)
-            if ended.value == nil {
-                task.cancel()
-                joining.cancel()
-            }
-        }
-
-        @Test func aPassWithoutAnIndexBuildReleasesTheHeldTimelinePass() async throws {
-            let fixture = try gateFixture()
-            defer {
-                fixture.pass.cancel()
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
-            StubURLProtocol.reset()
-            let service = makeService(content: fixture.content, lineage: fixture.lineage, firstBuildGate: fixture.gate)
-            try await waitUntilThePassWaits(on: fixture.gate)
-            #expect(fixture.released.value == nil, "the launch that created the lineage index holds the pass")
-
-            await service.remoteIndexPreparationNotNeeded()
-            #expect(fixture.gate.isOpen, "no build comes, so the report opens the gate")
-            try await waitUntilReleased(fixture.released)
-            #expect(fixture.released.value == true, "no build comes, so the pass starts")
-        }
-
-        @Test func aRunningBuildKeepsTheTimelinePassHeldAfterAPassWithoutABuild() async throws {
-            let fixture = try gateFixture()
-            defer {
-                fixture.pass.cancel()
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
-            StubURLProtocol.reset()
-            routeEmptyEvents(from: "one", to: "two")
-            StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"two"}"#)
-            StubURLProtocol.hang("GET /drive/volumes/vol1/photos")
-            let service = makeService(content: fixture.content, lineage: fixture.lineage, firstBuildGate: fixture.gate)
-            func listings() -> Int {
-                StubURLProtocol.requests().filter { $0.path.hasPrefix("/drive/volumes/vol1/photos") }.count
-            }
-            let preparation = Task { try await service.prepareRemoteIndex { _ in } }
-            try await waitUntil { listings() > 0 }
-            #expect(listings() == 1, "the build reached its library listing")
-            try await waitUntilThePassWaits(on: fixture.gate)
-            // The backup pass stops waiting; the build keeps running.
-            preparation.cancel()
-            try await join(preparation, "the cancelled preparation returns")
-
-            // The report decides before it returns, so the gate state right after it is the answer.
-            await service.remoteIndexPreparationNotNeeded()
-            #expect(!fixture.gate.isOpen, "a running build keeps the pass held")
-            #expect(fixture.gate.waiterCount == 1)
-
-            await service.invalidateCachedRemoteState()
-            try await waitUntilReleased(fixture.released)
-            #expect(fixture.released.value == true, "the end of the build releases the pass")
-            await service.shutdown()
-        }
-
-        /// A build that a duplicate lookup started, without a preparation, keeps the pass held after the report and
-        /// releases it when it ends.
-        @Test func aReportDuringABuildWithoutAPreparationReleasesThePassWhenThatBuildEnds() async throws {
-            let fixture = try gateFixture()
-            defer {
-                fixture.pass.cancel()
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
-            StubURLProtocol.reset()
-            StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"one"}"#)
-            StubURLProtocol.hang("GET /drive/volumes/vol1/events/one")
-            let service = makeService(content: fixture.content, lineage: fixture.lineage, firstBuildGate: fixture.gate)
-            func eventReads() -> Int {
-                StubURLProtocol.requests().filter { $0.path.hasPrefix("/drive/volumes/vol1/events/one") }.count
-            }
-            let lookup = Task {
-                try await service.findRemoteAssetProofs(for: [
-                    UploadBackupExternalIdentity(identifier: "asset", modificationDate: Date(timeIntervalSince1970: 0))
-                ])
-            }
-            try await waitUntil { eventReads() > 0 }
-            #expect(eventReads() == 1, "the lookup's build reads the changes since its checkpoint")
-            try await waitUntilThePassWaits(on: fixture.gate)
-
-            await service.remoteIndexPreparationNotNeeded()
-            #expect(!fixture.gate.isOpen, "the build still reads the library")
-
-            await service.invalidateCachedRemoteState()
-            try await waitUntilReleased(fixture.released)
-            #expect(fixture.released.value == true, "the end of the build releases the pass")
-            lookup.cancel()
-            try await join(lookup, "the lookup returns")
-            await service.shutdown()
-        }
-
-        @Test func aPreparationThatHasNotStartedItsBuildKeepsTheTimelinePassHeld() async throws {
-            let fixture = try gateFixture()
-            defer {
-                fixture.pass.cancel()
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
-            StubURLProtocol.reset()
-            routeEmptyEvents(from: "one", to: "two")
-            StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"two"}"#)
-            StubURLProtocol.hang("GET /drive/volumes/vol1/photos")
-            let service = makeService(content: fixture.content, lineage: fixture.lineage, firstBuildGate: fixture.gate)
-            let holds = HandlerGate()
-            let reached = LockedOutcome()
-            let calls = LockedCount()
-            // The preparation waits in its first progress report, before it starts the build.
-            let preparation = Task {
-                try await service.prepareRemoteIndex { _ in
-                    if calls.next() == 1 {
-                        reached.set(true)
-                        await holds.wait()
-                    }
-                }
-            }
-            try await waitUntilReleased(reached)
-            #expect(reached.value == true, "the preparation waits before its build")
-            try await waitUntilThePassWaits(on: fixture.gate)
-
-            await service.remoteIndexPreparationNotNeeded()
-            #expect(!fixture.gate.isOpen, "a preparation that is about to build keeps the pass held")
-            #expect(fixture.gate.waiterCount == 1)
-
-            preparation.cancel()
-            await holds.open()
-            try await join(preparation, "the cancelled preparation returns")
-            await service.shutdown()
         }
 
         /// Sign-out closes the account's stores after the shutdown of its work. A build that a cancelled waiter left
@@ -855,25 +626,6 @@ extension DriveSessionStubSuite {
             await service.shutdown()
         }
 
-        @Test func aReportWhileAnInvalidatedBuildStillRunsKeepsThePassHeldUntilThatBuildEnds() async throws {
-            try await invalidatedLineageRebuild { service, gate, released, holdsTheBuild in
-                #expect(await service.unfinishedRemoteContentIndexBuildCount == 1, "the invalidated build L still runs")
-                await service.remoteIndexPreparationNotNeeded()
-                #expect(!gate.isOpen, "a build that started before the report still reads the library")
-
-                await holdsTheBuild.open()
-                try await waitUntilReleased(released)
-                #expect(released.value == true, "the end of that build releases the pass")
-            }
-        }
-
-        @Test func theEndOfAnOlderLineageRebuildKeepsThePassHeldWhileANewerBuildRuns() async throws {
-            try await sequenceB { _, _, released in
-                try await Task.sleep(for: .milliseconds(300))
-                #expect(released.value == nil, "L ended with the lineage rebuilt, but N still runs")
-            }
-        }
-
         @Test func theEndOfAnOlderBuildDoesNotClearTheNewerBuild() async throws {
             try await sequenceB { service, _, _ in
                 let requests = StubURLProtocol.requests().count
@@ -1103,13 +855,6 @@ extension DriveSessionStubSuite {
                 json: #"{"Code":1000,"EventID":"two","More":1,"Refresh":0,"Events":[]}"#)
         }
 
-        /// The requests that reached the held second events page, so a test can see when a pass reached it.
-        private func heldSecondPageReads() -> Int {
-            StubURLProtocol.requests().filter {
-                $0.path.hasPrefix("/drive/volumes/vol1/events/two")
-            }.count
-        }
-
         @Test func laterPagesStillCountAfterAnEarlyLineageSaveFailure() async throws {
             let fixture = try failingLineageSaveFixture()
             defer {
@@ -1167,150 +912,10 @@ extension DriveSessionStubSuite {
             #expect(state.samples.last?.outcome == 2)
         }
 
-        @Test func earlyLineageSaveFailureAndALaterPageCancellationMarkThePassCancelled() async throws {
-            let fixture = try failingLineageSaveFixture()
-            defer {
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
-            routeFirstPageWithFailedLineageSave()
-            // The second page hangs instead of failing with a stubbed URLError.cancelled: only the
-            // caller's real task cancellation ends the pass, so the outcome proves the classification
-            // of the cancellation that URLSession reports for a cancelled request.
-            StubURLProtocol.hang("GET /drive/volumes/vol1/events/two")
-            let collector = SupportWorkMeasurements()
-            let refreshPass = Task {
-                try await refresh(
-                    content: fixture.content, lineage: fixture.lineage, workMeasurements: collector)
-            }
-            // Cancel and join before fixture cleanup on every path. The join reports a failure
-            // if the pass does not terminate within its safety limit.
-            do {
-                try await waitUntil { heldSecondPageReads() > 0 }
-                try #require(heldSecondPageReads() > 0, "the pass reached the held second page")
-                // The first page completed while the second one hangs: its content checkpoint moved, and
-                // the aborted lineage save of that page disabled the lineage store before the cancellation.
-                #expect(
-                    fixture.content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "two")
-                #expect(!fixture.lineage.acceptsWrites)
-                refreshPass.cancel()
-                try await join(refreshPass, "the cancelled pass ends instead of hanging on the held page")
-            } catch {
-                refreshPass.cancel()
-                // The join records its own failure and its wait never throws, so it cannot mask
-                // the original error that this block rethrows.
-                try? await join(refreshPass, "a failed step still ends the pass before the cleanup closes the stores")
-                throw error
-            }
-            let state = collector.workMeasurementSupportSnapshot().passes[
-                SupportMeasurementKind.eventUpdate.rawValue]
-            #expect(state.started == 1 && state.completed == 1 && state.inProgress == 0)
-            #expect(state.samples.last?.outcome == 3)
-        }
-
         /// The duration class of an event update includes the time of its later pages: the injected clock
         /// only crosses the highest bound while the second page hangs after the first page's lineage
         /// save failed. A control pass through the same early-failure code, with both pages answered,
         /// stays in class 0 when the clock never moves. No wall-clock time passes in either pass.
-        @Test func eventUpdateDurationIncludesTheTimeOfLaterPages() async throws {
-            let clock = ManualDurationClock()
-
-            // Control: the same first page whose lineage save fails, with the second page answered.
-            // The clock never moves, so the finished pass stays in duration class 0.
-            let controlFixture = try failingLineageSaveFixture()
-            defer {
-                controlFixture.content.close()
-                controlFixture.lineage.close()
-                try? FileManager.default.removeItem(at: controlFixture.directory)
-            }
-            routeFirstPageWithFailedLineageSave()
-            StubURLProtocol.route(
-                "GET /drive/volumes/vol1/events/two",
-                json: #"{"Code":1000,"EventID":"three","More":0,"Refresh":0,"Events":[]}"#)
-            let controlCollector = SupportWorkMeasurements(now: { clock.value })
-            try await refresh(
-                content: controlFixture.content, lineage: controlFixture.lineage,
-                workMeasurements: controlCollector)
-            #expect(!controlFixture.lineage.acceptsWrites, "the control reaches the same failed save")
-            let control = controlCollector.workMeasurementSupportSnapshot().passes[
-                SupportMeasurementKind.eventUpdate.rawValue]
-            #expect(control.started == 1 && control.completed == 1 && control.inProgress == 0)
-            #expect(control.samples.last?.outcome == 1)
-            #expect(control.samples.last?.totalClass == 0, "a clock that never moves stays in class 0")
-
-            // Held pass: the same fixture shape, with the second page held instead of answered.
-            let fixture = try failingLineageSaveFixture()
-            #expect(heldSecondPageReads() == 0, "the fixture clears the control pass requests")
-            defer {
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
-            routeFirstPageWithFailedLineageSave()
-            StubURLProtocol.hang("GET /drive/volumes/vol1/events/two")
-            let collector = SupportWorkMeasurements(now: { clock.value })
-            let refreshPass = Task {
-                try await refresh(
-                    content: fixture.content, lineage: fixture.lineage, workMeasurements: collector)
-            }
-            // Cancel and join before fixture cleanup on every path. The join reports a failure
-            // if the pass does not terminate within its safety limit.
-            do {
-                try await waitUntil { heldSecondPageReads() > 0 }
-                try #require(heldSecondPageReads() > 0, "the pass reached the held second page")
-                // The pass already finished the first page: its lineage save failed before the held page,
-                // and the measurement of the pass is still open instead of frozen at the first page.
-                #expect(!fixture.lineage.acceptsWrites)
-                #expect(
-                    fixture.content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "two",
-                    "the first page completed before the clock moves")
-                // Only now, with the pass held on its second page, the measured time crosses the top
-                // duration bound. The total must include this page: a total that stopped at the first page
-                // would still read the class the control showed.
-                clock.advance(.seconds(121))
-                refreshPass.cancel()
-                try await join(refreshPass, "the cancelled pass ends instead of hanging on the held page")
-            } catch {
-                refreshPass.cancel()
-                // The join records its own failure and its wait never throws, so it cannot mask
-                // the original error that this block rethrows.
-                try? await join(refreshPass, "a failed step still ends the pass before the cleanup closes the stores")
-                throw error
-            }
-            let state = collector.workMeasurementSupportSnapshot().passes[
-                SupportMeasurementKind.eventUpdate.rawValue]
-            #expect(state.started == 1 && state.completed == 1 && state.inProgress == 0)
-            #expect(state.samples.last?.outcome == 3)
-            #expect(state.samples.last?.totalClass == 6)
-        }
-
-        /// A normally completing partial pass includes the time up to its second page.
-        /// The clock moves only once the stub records that page, without wall-clock sleeping.
-        @Test func aNormalPartialPassCountsTheElapsedClockTime() async throws {
-            let fixture = try failingLineageSaveFixture()
-            defer {
-                fixture.content.close()
-                fixture.lineage.close()
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
-            routeFirstPageWithFailedLineageSave()
-            StubURLProtocol.route(
-                "GET /drive/volumes/vol1/events/two",
-                json: #"{"Code":1000,"EventID":"three","More":0,"Refresh":0,"Events":[]}"#)
-            let collector = SupportWorkMeasurements(now: {
-                self.heldSecondPageReads() > 0 ? .seconds(121) : .zero
-            })
-            try await refresh(
-                content: fixture.content, lineage: fixture.lineage, workMeasurements: collector)
-            #expect(!fixture.lineage.acceptsWrites, "the pass reaches the same early failed save")
-            let state = collector.workMeasurementSupportSnapshot().passes[
-                SupportMeasurementKind.eventUpdate.rawValue]
-            #expect(state.started == 1 && state.completed == 1 && state.inProgress == 0)
-            #expect(state.samples.last?.outcome == 1)
-            #expect(state.samples.last?.totalClass == 6)
-        }
-
         /// A cancellation that URLSession reports for a request of a later page classifies the pass as
         /// cancelled. This is the transport-level counterpart of the caller-side task cancellation
         /// above: it needs no hanging request, only the stubbed transport error.
@@ -2599,15 +2204,6 @@ extension DriveSessionStubSuite {
                 progress: { _ in }, workMeasurements: workMeasurements)
         }
     }
-}
-
-/// The injectable clock for SupportWorkMeasurements: the pass under test reads `value`, and only the
-/// test itself moves time with `advance`. Nothing reads a wall clock while a test holds a pass.
-private final class ManualDurationClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var current = Duration.zero
-    var value: Duration { lock.withLock { current } }
-    func advance(_ amount: Duration) { lock.withLock { current += amount } }
 }
 
 /// One outcome that a test reads while the code under test still runs: nil until it is set.

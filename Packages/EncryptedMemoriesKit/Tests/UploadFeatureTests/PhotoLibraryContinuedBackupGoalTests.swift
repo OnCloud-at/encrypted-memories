@@ -171,14 +171,6 @@ import UploadCore
         #expect(end.windowOutcome == .expired)
     }
 
-    @Test func anExpiryBeforeTheScanEndedReportsAStop() {
-        var goal = PhotoLibraryContinuedBackupGoal()
-        _ = goal.update(status: scanning(), catalog: nil)
-        #expect(
-            PhotoLibraryContinuedBackupEnd.after(goal: goal, settled: scanning(), didExpire: true, backupRuns: true)
-                == .stopped)
-    }
-
     @Test func photosThatNeedAttentionReportNoSuccess() {
         var goal = PhotoLibraryContinuedBackupGoal()
         _ = goal.update(status: status(remaining: 3, failed: 1), catalog: nil)

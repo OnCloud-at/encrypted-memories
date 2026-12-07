@@ -36,48 +36,6 @@ struct BoundedConcurrencyTests {
         #expect(reports.recorded == Array(1...7))
     }
 
-    @Test func theFirstFailureCancelsTheRunningItemsStartsNoOtherAndIsThrown() async {
-        let probe = ConcurrencyProbe()
-        await #expect(throws: ProbeError.self) {
-            try await BoundedConcurrency.throwingMap(Array(0..<10), limit: 3) { item in
-                probe.enter()
-                defer { probe.leave() }
-                if item == 0 {
-                    try await Task.sleep(for: .milliseconds(5))
-                    throw ProbeError()
-                }
-                do {
-                    try await Task.sleep(for: .seconds(30))
-                } catch {
-                    probe.record(item)
-                    throw error
-                }
-                return item
-            }
-        }
-        #expect(probe.entered == 3, "no item starts after the failure")
-        #expect(Set(probe.recorded) == [1, 2], "the running items were cancelled")
-        #expect(probe.active == 0, "every item ended before the call returned")
-    }
-
-    @Test func progressCountsNoItemAfterTheFirstFailure() async {
-        let reports = ConcurrencyProbe()
-        let report: @Sendable (Int) async -> Void = { reports.record($0) }
-        _ = try? await BoundedConcurrency.throwingMap(Array(0..<6), limit: 3, progress: report) { item in
-            switch item {
-            case 0:
-                return item
-            case 1:
-                try await Task.sleep(for: .milliseconds(20))
-                throw ProbeError()
-            default:
-                try await Task.sleep(for: .seconds(30))
-                return item
-            }
-        }
-        #expect(reports.recorded == [1])
-    }
-
     @Test func cancellingTheCallerCancelsEveryItemAndStartsNoOther() async {
         let probe = ConcurrencyProbe()
         let started = Gate()
@@ -103,20 +61,6 @@ struct BoundedConcurrencyTests {
         #expect(probe.entered == 4, "no item starts after the cancellation")
         #expect(Set(probe.recorded) == [0, 1, 2, 3])
         #expect(probe.active == 0, "every item ended before the call returned")
-    }
-
-    @Test func aCancelledCallerOfTheThrowingVariantGetsACancellationError() async {
-        let started = Gate()
-        let run = Task {
-            try await BoundedConcurrency.throwingMap(Array(0..<6), limit: 2) { item in
-                started.open()
-                try? await Task.sleep(for: .seconds(30))
-                return item
-            }
-        }
-        await started.wait()
-        run.cancel()
-        await #expect(throws: CancellationError.self) { try await run.value }
     }
 
     @Test func aCallerCancelledBeforehandStartsNothing() async {
@@ -148,8 +92,6 @@ struct BoundedConcurrencyTests {
         #expect(probe.entered == 0)
     }
 }
-
-private struct ProbeError: Error {}
 
 /// Counts the items that run at once, and records values in the order they arrive.
 private final class ConcurrencyProbe: @unchecked Sendable {

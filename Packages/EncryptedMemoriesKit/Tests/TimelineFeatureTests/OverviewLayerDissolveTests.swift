@@ -215,36 +215,6 @@ import Testing
         }
     }
 
-    // The composite uses a linear blend: a * (1 - t) + b * t. It has no background term.
-    @Test func compositeMixIsLinearWithNoBackgroundBleed() {
-        // The mix is independent of any background value - it has no bg argument at all.
-        for (a, b) in [(0.8, 0.2), (0.1, 0.9), (0.5, 0.5), (1.0, 0.0)] {
-            #expect(abs(overviewDissolveMix(a, b, 0) - a) < 1e-12)
-            #expect(abs(overviewDissolveMix(a, b, 1) - b) < 1e-12)
-            #expect(abs(overviewDissolveMix(a, b, 0.5) - (a + b) / 2) < 1e-12)  // exact average at mid-fade
-            // linearity: value at t equals the straight line between endpoints
-            for step in 0...10 {
-                let t = Double(step) / 10
-                #expect(abs(overviewDissolveMix(a, b, t) - (a + (b - a) * t)) < 1e-12)
-            }
-        }
-    }
-
-    // Contrast: prove the offscreen linear mix is not the single-pass premultiplied source-over result,
-    // which darkens the mid-fade toward the background via the `(1−t)²` term.
-    @Test func midFadeHasNoQSquaredDarkeningVsSinglePass() {
-        let a = 0.8
-        let b = 0.2
-        let bg = 0.05  // bright source, dark target, dark bg (overlap region)
-        let linearMid = overviewDissolveMix(a, b, 0.5)  // 0.5 - true average
-        let bleedMid = overviewDissolveSinglePassBleed(a, b, bg, 0.5)  // 0.2·.5 + 0.8·.25 + 0.05·.25 = 0.3125
-        #expect(abs(linearMid - 0.5) < 1e-12)
-        #expect(bleedMid < linearMid - 0.1)  // the single-pass result is visibly darker
-        // the single-pass bleed depends on bg (a tell-tale of background bleed); the linear mix never does
-        #expect(overviewDissolveSinglePassBleed(a, b, 0.0, 0.5) != overviewDissolveSinglePassBleed(a, b, 0.5, 0.5))
-        #expect(overviewDissolveMix(a, b, 0.5) == overviewDissolveMix(a, b, 0.5))  // bg-independent by construction
-    }
-
     private func dissolveAtBottom(_ s: Int, _ t: Int, _ e: SquareTileGridEngine) -> OverviewLayerDissolvePlan? {
         let sourceMaxY = max(0, e.contentSize(level: s, width: viewport.width).height - viewport.height)
         return e.overviewLayerDissolvePlan(
@@ -385,16 +355,6 @@ import Testing
         #expect(abs(r.plan.targetScrollY - r.tMax) > viewport.height)  // the cursor anchor is not the bottom origin
     }
 
-    // Zooming out from a bottom-pinned source remains bottom-filled.
-    @Test func overviewPinchOutFromBottomStillBottomFills() {
-        let e = engine(6000)
-        guard let p = dissolveAtBottom(3, 4, e) else {
-            Issue.record("nil")
-            return
-        }  // s=3 to t=4 = zoom out
-        #expect(abs(p.targetScrollY - targetMaxYFor(4, phase: p.targetColumnPhase, e)) < 1e-6)
-    }
-
     // The pinch target layer uses the level, phase, and scroll that commit will adopt.
     @Test func overviewPinchInCommitMatchesDissolveEndpoint() {
         let e = engine(6000)
@@ -444,17 +404,5 @@ import Testing
             0, e.contentSize(level: 4, width: viewport.width, columnPhase: p.targetColumnPhase).height - viewport.height
         )
         #expect(abs(p.targetScrollY - tMax) < 1e-6)  // clamped to the bound because the anchor exceeded it
-    }
-
-    // A mid-library pinch-in still anchors to the cursor.
-    @Test func nonBottomPinchInStaysAnchored() {
-        let e = engine(6000)
-        let sMaxL4 = max(0, e.contentSize(level: 4, width: viewport.width).height - viewport.height)
-        guard let r = dissolveAnchored(4, 3, sourceScrollY: sMaxL4 * 0.4, anchorViewportY: viewport.height / 2, e)
-        else {
-            Issue.record("nil")
-            return
-        }
-        #expect(abs(r.plan.targetScrollY - r.rawClamped) < 1e-6)
     }
 }

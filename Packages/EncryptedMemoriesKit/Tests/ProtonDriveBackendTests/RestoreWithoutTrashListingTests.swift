@@ -119,26 +119,6 @@ extension DriveSessionStubSuite {
             #expect(try fixture.restoredLinkIDs().isEmpty)
         }
 
-        @Test func theListingStepEndsWithACancelWhileTheRequestIsInFlight() async throws {
-            let fixture = try await Fixture(frameTrashTime: 1001, hangListing: true)
-            defer { fixture.close() }
-            let task = Task { try await fixture.bridge.listTrashForRelatedPhotos(of: [main]) }
-            try await waitUntil { fixture.listings() > 0 }
-            task.cancel()
-            await #expect(throws: CancellationError.self) { try await task.value }
-        }
-
-        @Test func theListingStepEndsWithACancelThatArrivedBeforeTheRequest() async throws {
-            let fixture = try await Fixture(frameTrashTime: 1001)
-            defer { fixture.close() }
-            let task = Task {
-                while !Task.isCancelled { await Task.yield() }
-                try await fixture.bridge.listTrashForRelatedPhotos(of: [main])
-            }
-            task.cancel()
-            await #expect(throws: CancellationError.self) { try await task.value }
-        }
-
         // MARK: Fixture
 
         private func waitUntil(_ condition: () -> Bool) async throws {

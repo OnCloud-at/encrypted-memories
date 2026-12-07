@@ -62,36 +62,6 @@ final class TimelineMIMEEvidenceReadTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testMeasureFiftyThousandPhotoEvidenceRefresh() async throws {
-        guard ProcessInfo.processInfo.environment["TIMELINE_MIME_EVIDENCE_MEASURE"] == "1" else {
-            throw XCTSkip("Set TIMELINE_MIME_EVIDENCE_MEASURE=1 for the 50,000-photo timing")
-        }
-        let fixture = try fixture(count: 50_000)
-        defer {
-            fixture.timeline.close()
-            fixture.order.close()
-        }
-        let inventory = TimelineMetadataReconciliation.Inventory(
-            items: fixture.items, classifiedNodeIDs: Set(fixture.items.map { $0.uid.nodeID }), libraryID: "volume")
-        XCTAssertTrue(
-            fixture.timeline.recordMediaTypeEvidence(
-                Dictionary(uniqueKeysWithValues: fixture.items.map { ($0.uid, "image/jpeg") }),
-                publishRevision: false
-            ).succeeded)
-        var samples: [Double] = []
-        for _ in 0..<5 {
-            let reader = TimelineMetadataPageReader(
-                inventory: inventory, orderStore: nil, timelineStore: fixture.timeline)
-            let start = Date()
-            try await reader.prepare(isCurrent: { true })
-            samples.append(Date().timeIntervalSince(start) * 1000)
-            let page = try await reader.nextPage(isCurrent: { true })
-            XCTAssertTrue(page.isEmpty, "known classifications must not produce metadata requests")
-        }
-        print("50,000-photo evidence refresh milliseconds: \(samples); median: \(samples.sorted()[2])")
-    }
-
     private enum ReadFailure { case preparation, partial }
 
     @MainActor

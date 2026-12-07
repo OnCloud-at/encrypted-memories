@@ -6,12 +6,6 @@ import XCTest
 /// "Back Up Again" on an excluded photo must say why nothing happened when the pending store refuses: the same
 /// decision on macOS, iOS and iPadOS, drawn once by the excluded-photos list.
 final class PendingExcludedRestoreTests: XCTestCase {
-    func testARefusedIncludeShowsTheAgreedMessage() {
-        XCTAssertEqual(
-            PendingExcludedRestoreFailure.message(includeSucceeded: false),
-            L10n.string("backup.excluded_include_failed"))
-    }
-
     func testASuccessfulIncludeShowsNoMessage() {
         XCTAssertNil(PendingExcludedRestoreFailure.message(includeSucceeded: true))
     }

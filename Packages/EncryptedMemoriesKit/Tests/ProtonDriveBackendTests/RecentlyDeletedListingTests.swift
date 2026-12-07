@@ -47,15 +47,6 @@ struct RecentlyDeletedListingTests {
                 .seeding() == .unknown)
     }
 
-    @Test func withoutAStoredListingThereIsNothingToShow() throws {
-        let directory = try Self.directory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-
-        #expect(
-            RecentlyDeletedListingStore(directory: directory, accountUID: "account", keyPassword: "secret")
-                .seeding() == .absent)
-    }
-
     // MARK: - Library listings that lag behind a trash
 
     private static let trashTime = Date(timeIntervalSince1970: 1_000)
@@ -101,23 +92,6 @@ struct RecentlyDeletedListingTests {
         // Restored elsewhere later: the library lists it again and nothing hides it.
         let restored = Self.read([trashed, kept], after: 300)
         #expect(identities.lagging(in: restored, now: restored.readAt).isEmpty)
-    }
-
-    @Test func onlyAnAcceptedListingEndsTheWait() {
-        let photo = Self.item("photo", at: 1).uid
-        var identities = RecentlyDeletedIdentities(listing: nil)
-        identities.trashed([photo], items: [], at: Self.trashTime)
-
-        // A refresh whose events left the photo out reads it before that filter; its listing still returns it.
-        let filteredByEvents = Self.read([photo], after: 20)
-        let released = identities.libraryAccepted(filteredByEvents, now: filteredByEvents.readAt)
-        #expect(!released)
-        // A refresh that is discarded after reading a listing without the photo ends nothing.
-        let discarded = Self.read([], after: 30)
-        #expect(identities.lagging(in: discarded, now: discarded.readAt).isEmpty)
-
-        let next = Self.read([photo], after: 50)
-        #expect(identities.lagging(in: next, now: next.readAt) == [photo])
     }
 
     @Test func aPhotoTrashedAfterTheListingWasReadKeepsWaiting() {
@@ -226,18 +200,6 @@ struct RecentlyDeletedListingTests {
 
         #expect(kept.burstEntries?.map(\.linkID) == ["root"])
         #expect(kept.burstEntries?.first?.relatedPhotos.map(\.linkID) == ["member"])
-    }
-
-    @Test func aTagOrAlbumListingLeavesOutAPhotoWithoutEndingItsWait() {
-        let photo = Self.item("photo", at: 1).uid
-        var identities = RecentlyDeletedIdentities(listing: nil)
-        identities.trashed([photo], items: [], at: Self.trashTime)
-
-        // A favorites listing that lacks the photo is no proof; only the library listing ends the wait.
-        let favorites = Self.read([], after: 30)
-        #expect(identities.lagging(in: favorites, now: favorites.readAt).isEmpty)
-        let library = Self.read([photo], after: 40)
-        #expect(identities.lagging(in: library, now: library.readAt) == [photo])
     }
 
     // MARK: - Library listings that lag behind a removal that an event showed

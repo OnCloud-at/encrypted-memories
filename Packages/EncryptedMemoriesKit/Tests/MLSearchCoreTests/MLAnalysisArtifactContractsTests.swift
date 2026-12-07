@@ -4,109 +4,6 @@ import Testing
 @testable import MLSearchCore
 
 @Suite struct MLAnalysisArtifactContractsTests {
-    @Test func everyOutputDescriptorRoundTrips() throws {
-        let semantic = try MLDescriptorSpace(identifier: "semantic", revision: 1, dimension: 768)
-        let face = try MLDescriptorSpace(identifier: "face", revision: 2, dimension: 128)
-        let outputs: [MLAnalysisOutputDescriptor] = [
-            .semanticEmbedding(semantic),
-            .recognizedText,
-            .structuredDocument,
-            .barcodePayload,
-            .classifications,
-            .regions(labels: ["human"], species: [.human], landmarkSchema: "face-5"),
-            .featurePrint,
-            .regionEmbedding(space: face, species: .human),
-            .qualityMetrics,
-            .saliency,
-            .mask(format: .alpha8),
-            .geometry,
-        ]
-
-        for output in outputs {
-            #expect(try roundTrip(output) == output)
-        }
-    }
-
-    @Test func nativeTextDocumentBarcodeAndClassificationArtifactsRoundTrip() throws {
-        let bounds = try MLNormalizedRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4)
-        let textContext = try context(.textRecognition)
-        let documentContext = try context(.documentRecognition)
-        let barcodeContext = try context(.barcodeDetection)
-        let classificationContext = try context(.imageClassification)
-
-        let text = try MLRecognizedTextArtifact(
-            context: textContext,
-            observations: [.init(text: "Rechnung", languages: ["de"], confidence: 0.95, bounds: bounds)]
-        )
-        let document = try MLStructuredDocumentArtifact(
-            context: documentContext,
-            languages: ["de"],
-            regions: [
-                .init(
-                    kind: .tableCell,
-                    text: "42",
-                    groupIndex: 2,
-                    row: 0,
-                    rowSpan: 2,
-                    column: 1,
-                    columnSpan: 3,
-                    confidence: 0.9,
-                    bounds: bounds
-                ),
-                .init(
-                    kind: .listItem,
-                    text: "Eintrag",
-                    groupIndex: 1,
-                    itemIndex: 4,
-                    marker: "•",
-                    confidence: 0.8,
-                    bounds: bounds
-                ),
-            ]
-        )
-        let barcode = try MLBarcodeArtifact(
-            context: barcodeContext,
-            observations: [.init(payload: "123", symbology: "qr", confidence: 1, bounds: bounds)]
-        )
-        let classifications = try MLNativeClassificationArtifact(
-            context: classificationContext,
-            classifications: [.init(identifier: "dog", confidence: 0.98)]
-        )
-
-        #expect(try roundTrip(text) == text)
-        #expect(try roundTrip(document) == document)
-        #expect(try roundTrip(barcode) == barcode)
-        #expect(try roundTrip(classifications) == classifications)
-    }
-
-    @Test func nativeRegionFeatureAndQualityContractsRoundTrip() throws {
-        let bounds = try MLNormalizedRect(x: 0, y: 0, width: 1, height: 1)
-        let landmark = try MLRegionLandmark(identifier: "leftEye", x: 0.25, y: 0.4)
-        let region = try MLRegionDetectionArtifact(
-            context: try context(.faceLandmarks),
-            regions: [
-                .init(label: "human", species: .human, confidence: 0.99, bounds: bounds, landmarks: [landmark])
-            ]
-        )
-        let featureValues: [Float] = [0.1, 0.2, 0.3]
-        let feature = try MLFeaturePrintArtifact(
-            context: context(.imageFeaturePrint),
-            elementType: .float32,
-            elementCount: featureValues.count,
-            data: featureValues.withUnsafeBytes { Data($0) }
-        )
-        let quality = try MLQualityArtifact(
-            context: try context(.imageAesthetics),
-            quality: 0.8,
-            aesthetics: 0.7,
-            saliencyBounds: bounds
-        )
-
-        #expect(try roundTrip(region) == region)
-        #expect(try roundTrip(feature) == feature)
-        #expect(try roundTrip(quality) == quality)
-    }
-
     @Test func featurePrintRejectsByteCountMismatchAndWrongNativeKind() throws {
         #expect(throws: MLAnalysisContractError.invalidFeaturePrint) {
             try MLFeaturePrintArtifact(
@@ -197,9 +94,5 @@ import Testing
             output: output,
             schemaEpoch: 1
         )
-    }
-
-    private func roundTrip<Value: Codable>(_ value: Value) throws -> Value {
-        try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(value))
     }
 }

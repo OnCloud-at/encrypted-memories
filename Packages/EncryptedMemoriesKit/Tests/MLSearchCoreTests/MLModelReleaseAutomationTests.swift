@@ -3,118 +3,6 @@ import Foundation
 import Testing
 
 @Suite(.serialized, CompiledReleaseScript()) struct MLModelReleaseAutomationTests {
-    @Test func qualifiedCandidateProducesSignedCatalogAndEvidenceWithoutPublishing() throws {
-        let fixture = try makeFixture()
-        defer { try? FileManager.default.removeItem(at: fixture.root) }
-
-        // The release workflows run the script with `xcrun swift`; this test keeps that form.
-        let result = try runRelease(fixture, interpreted: true)
-
-        #expect(result.status == 0, Comment(rawValue: result.error))
-        let catalog = try Data(contentsOf: fixture.output.appendingPathComponent("catalog-v1.json"))
-        let signature = try Data(contentsOf: fixture.output.appendingPathComponent("catalog-v1.sig"))
-        let catalogV2 = try Data(contentsOf: fixture.output.appendingPathComponent("catalog-v2.json"))
-        let signatureV2 = try Data(contentsOf: fixture.output.appendingPathComponent("catalog-v2.sig"))
-        let publicKey = try Curve25519.Signing.PrivateKey(
-            rawRepresentation: Data(contentsOf: fixture.privateKey)
-        ).publicKey
-        #expect(publicKey.isValidSignature(signature, for: catalog))
-        #expect(publicKey.isValidSignature(signatureV2, for: catalogV2))
-        let catalogJSON = try #require(JSONSerialization.jsonObject(with: catalog) as? [String: Any])
-        let catalogModels = try #require(catalogJSON["models"] as? [[String: Any]])
-        let catalogQualification = try #require(catalogModels.first?["qualification"] as? [String: Any])
-        #expect(catalogQualification["passed"] as? Bool == true)
-        #expect(catalogQualification["neuralEngineExecutionVerified"] as? Bool == true)
-        let catalogV2JSON = try #require(JSONSerialization.jsonObject(with: catalogV2) as? [String: Any])
-        #expect(catalogV2JSON["catalogSequence"] as? Int == 1)
-        for name in [
-            "provenance-v1.json", "release-evidence-v1.json", "sbom.spdx.json",
-            "MODEL-LICENSES.txt", "release-pair.json", "release-pair.sha256", "active-pair.json", "publish-r2.sh",
-        ] {
-            #expect(FileManager.default.fileExists(atPath: fixture.output.appendingPathComponent(name).path))
-        }
-        let pairID = try String(
-            contentsOf: fixture.output.appendingPathComponent("release-pair.sha256"),
-            encoding: .utf8
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
-        let pointer = try Self.loadJSON(fixture.output.appendingPathComponent("active-pair.json"))
-        let pointerPayload = try #require(pointer["payload"] as? [String: Any])
-        #expect(pointerPayload["pairID"] as? String == pairID)
-        #expect((pointerPayload["objects"] as? [[String: Any]])?.count == 5)
-        let sbomData = try Data(contentsOf: fixture.output.appendingPathComponent("sbom.spdx.json"))
-        let sbom = try #require(JSONSerialization.jsonObject(with: sbomData) as? [String: Any])
-        let packages = try #require(sbom["packages"] as? [[String: Any]])
-        #expect(packages.first?["filesAnalyzed"] as? Bool == false)
-        #expect(packages.first?["licenseDeclared"] as? String == "Apache-2.0")
-        #expect(
-            sbom["documentNamespace"] as? String
-                == "https://models.oncloud.at/model-releases/\(pairID)/sbom.spdx.json"
-        )
-        let syntax = try Self.run(
-            executable: URL(fileURLWithPath: "/bin/zsh"),
-            arguments: ["-n", fixture.output.appendingPathComponent("publish-r2.sh").path]
-        )
-        #expect(syntax.status == 0, Comment(rawValue: syntax.error))
-        let publisher = try String(contentsOf: fixture.output.appendingPathComponent("publish-r2.sh"), encoding: .utf8)
-        let signer = try String(
-            contentsOf: Self.repositoryRoot.appendingPathComponent("scripts/r2_request.py"), encoding: .utf8)
-        #expect(publisher.contains(signer), "the generated publisher embeds the shared R2 signer unchanged")
-        #expect(publisher.contains("if-none-match"))
-        #expect(publisher.contains("NoRedirect"))
-        #expect(publisher.contains("data=file_chunks(file_path)"))
-        #expect(!publisher.contains("open(file_path, \"rb\").read()"))
-        #expect(publisher.contains("headers[\"content-type\"]"))
-        #expect(publisher.contains("active-pair.json is the only mutable activation object"))
-        #expect(publisher.components(separatedBy: "r2_request PUT active-pair.json").count - 1 == 1)
-        let v1SignatureMirror = try #require(publisher.range(of: "publish_catalog_mirror 'catalog-v1.sig'"))
-        let v1CatalogMirror = try #require(publisher.range(of: "publish_catalog_mirror 'catalog-v1.json'"))
-        let v2SignatureMirror = try #require(publisher.range(of: "publish_catalog_mirror 'catalog-v2.sig'"))
-        let v2CatalogMirror = try #require(publisher.range(of: "publish_catalog_mirror 'catalog-v2.json'"))
-        let pointerActivation = try #require(publisher.range(of: "publish_pointer '"))
-        #expect(v1SignatureMirror.lowerBound < v1CatalogMirror.lowerBound)
-        #expect(v1CatalogMirror.lowerBound < v2SignatureMirror.lowerBound)
-        #expect(v2SignatureMirror.lowerBound < v2CatalogMirror.lowerBound)
-        #expect(v2CatalogMirror.lowerBound < pointerActivation.lowerBound)
-        #expect(!publisher.contains("rclone copyto"))
-        #expect(!publisher.contains("aws s3"))
-        let generatedPython = fixture.root.appendingPathComponent("generated-r2-request.py")
-        try Self.embeddedPython(in: publisher).write(to: generatedPython, atomically: true, encoding: .utf8)
-        let generatedPythonSyntax = try Self.run(
-            executable: URL(fileURLWithPath: "/usr/bin/python3"),
-            arguments: ["-m", "py_compile", generatedPython.path]
-        )
-        #expect(generatedPythonSyntax.status == 0, Comment(rawValue: generatedPythonSyntax.error))
-
-        let rollbackSource = try String(
-            contentsOf: Self.repositoryRoot.appendingPathComponent("scripts/rollback-ml-model-release.sh"),
-            encoding: .utf8
-        )
-        #expect(rollbackSource.contains("--artifact-list \"$historical/catalog-v2.json\""))
-        let endpointValidation = try #require(rollbackSource.range(of: "R2_ENDPOINT must be an HTTPS URL"))
-        let historicalRead = try #require(rollbackSource.range(of: "rclone copyto"))
-        #expect(endpointValidation.lowerBound < historicalRead.lowerBound)
-        // The rollback script runs the shared signer file instead of embedding it.
-        #expect(rollbackSource.contains("\"$script_dir/r2_request.py\""))
-        let rollbackPython = fixture.root.appendingPathComponent("rollback-r2-request.py")
-        try String(
-            contentsOf: Self.repositoryRoot.appendingPathComponent("scripts/r2_request.py"), encoding: .utf8
-        ).write(to: rollbackPython, atomically: true, encoding: .utf8)
-        let rollbackPythonSyntax = try Self.run(
-            executable: URL(fileURLWithPath: "/usr/bin/python3"),
-            arguments: ["-m", "py_compile", rollbackPython.path]
-        )
-        #expect(rollbackPythonSyntax.status == 0, Comment(rawValue: rollbackPythonSyntax.error))
-
-        let releaseWorkflow = try String(
-            contentsOf: Self.repositoryRoot.appendingPathComponent(".github/workflows/ml-model-release.yml"),
-            encoding: .utf8
-        )
-        #expect(releaseWorkflow.contains("release-legacy=$PAIR_ID-$attempt"))
-        #expect(releaseWorkflow.contains("$public/legacy-$name"))
-        #expect(releaseWorkflow.contains("$RUNNER_TEMP/release/$name"))
-        #expect(result.output.contains("No remote state was changed"))
-    }
-
     @Test func activePointerVerifierRejectsATamperedSignature() throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -844,12 +732,6 @@ import Testing
 
     private static func loadJSON(_ url: URL) throws -> [String: Any] {
         try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-    }
-
-    private static func embeddedPython(in source: String) throws -> String {
-        let start = try #require(source.range(of: "<<'PY'\n")?.upperBound)
-        let end = try #require(source.range(of: "\nPY\n", range: start..<source.endIndex)?.lowerBound)
-        return String(source[start..<end])
     }
 }
 

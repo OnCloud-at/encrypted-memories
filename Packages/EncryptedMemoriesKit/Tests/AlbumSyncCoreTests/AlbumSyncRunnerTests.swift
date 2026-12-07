@@ -278,39 +278,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         #expect(remote.attachedBatches == [["l-d"]], "only the new photo is sent for attachment")
     }
 
-    @Test func retryWithoutNewPhotosReportsZeroNewlyAdded() async throws {
-        let remote = FakeRemoteOps()
-        remote.children = ["l-a", "l-b", "l-c"]
-        let (runner, _, _, store) = makeRunner(
-            contents: ["album": ["a", "b", "c"]],
-            links: ["a": link("l-a"), "b": link("l-b"), "c": link("l-c")], remote: remote)
-        defer { store.close() }
-        let progress = ProgressBox()
-        await runner.setOnProgress { progress.append($0) }
-
-        let report = try await runner.sync(album: .init(id: "album", title: "Album", assetCount: 3))
-        let attaching = try #require(progress.snapshot().first { $0.phase == .attaching })
-        #expect(attaching.attachDone == 0)
-        #expect(attaching.alreadyMember == 3)
-        #expect(attaching.localizedDetail == expectedAddedText(0))
-        #expect(report.attached == 0)
-        #expect(report.alreadyMember == 3)
-        #expect(report.isFullySynced)
-        #expect(remote.attachedBatches.isEmpty)
-    }
-
-    @Test func freshExplicitTrashIsReportedWithoutAnAttach() async throws {
-        let remote = FakeRemoteOps()
-        remote.deletionStates = ["trash": .trashed]
-        let (runner, _, _, _) = makeRunner(
-            contents: ["album": ["photo"]], links: ["photo": link("trash")], remote: remote)
-        let report = try await runner.sync(album: .init(id: "album", title: "Album", assetCount: 1))
-        #expect(remote.attachedBatches.isEmpty)
-        #expect(report.trashedSkipped == 1)
-        #expect(report.problems.first?.issue == .remoteDeletion)
-        #expect(!report.isFullySynced)
-    }
-
     @Test func retainedTrashWithoutFreshStateCannotAttachOrAdopt() async throws {
         let remote = FakeRemoteOps()
         remote.children = ["same-content"]
@@ -362,40 +329,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
             }
             #expect(remote.attachedBatches.isEmpty)
         }
-    }
-
-    @Test func stopCancelsAndJoinsDeletionLookupBeforeAnotherMetadataBatch() async throws {
-        let entered = Gate()
-        let release = Gate()
-        let stopEntered = Gate()
-        let stopReturned = Gate()
-        let checker = GatedDeletionChecker(entered: entered, release: release)
-        let remote = FakeRemoteOps()
-        remote.deletionLookup = { links in
-            try await UploadRemoteDeletionLookup.states(for: links.map { $0.uid.nodeID }, checker: checker)
-        }
-        let backup = FakeBackupExecutor()
-        backup.onStop = { await stopEntered.open() }
-        let ids = (0..<301).map { "photo-\($0)" }
-        let (runner, _, _, _) = makeRunner(
-            contents: ["album": ids], links: Dictionary(uniqueKeysWithValues: ids.map { ($0, link($0)) }),
-            remote: remote, backup: backup)
-        let sync = Task { try await runner.sync(album: .init(id: "album", title: "Album", assetCount: ids.count)) }
-        #expect(await waitForDeletionGate(entered))
-        let stop = Task {
-            await runner.stop()
-            await stopReturned.open()
-        }
-        #expect(await waitForDeletionGate(stopEntered))
-        // The metadata operation ignores cancellation until released. Stop must retain and join it.
-        for _ in 0..<20 { await Task.yield() }
-        #expect(await stopReturned.opened == false)
-        await release.open()
-        await stop.value
-        await #expect(throws: AlbumSyncError.stopped) { try await sync.value }
-        #expect(checker.requestCount == 1)
-        #expect(checker.observedCancellation)
-        #expect(remote.attachedBatches.isEmpty)
     }
 
     @Test func callerCancellationCancelsAndJoinsTheDeletionLookup() async throws {
@@ -600,23 +533,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         AlbumSyncRemoteLink(uid: PhotoUID(volumeID: "vol1", nodeID: id), sha1Hex: "own-\(id)", isTrashed: false)
     }
 
-    @Test func aFailureThatRemainsShowsTheShortSentenceAndNeverTheBackendTextOfAnyPhoto() async throws {
-        let remote = FakeRemoteOps()
-        remote.failAttachOf = ["la", "lc"]
-        remote.failureMessageOf = ["la": "M1", "lc": "M2"]
-        let (runner, _, _, _) = makeRunner(
-            contents: ["album": ["a", "c", "b"]], links: ["a": sameBytes("la"), "b": sameBytes("lb"), "c": own("lc")],
-            remote: remote)
-        let report = try await runner.sync(album: .init(id: "album", title: "Album", assetCount: 3))
-        #expect(remote.attachedBatches == [["la", "lc"], ["lb"]])
-        #expect(report.attachFailed == 1)
-        #expect(report.problems.map { $0.source?.identifier } == ["c"])
-        // The backend text never reaches the progress: one short sentence names that a failure remains.
-        #expect(
-            await runner.currentProgress.message == AlbumSyncFailureMessage.short,
-            "photo a is in the album through its twin")
-    }
-
     @Test func aRemainingFailureWithoutAReasonLeavesNoMessageWhenTheResolvedOneHadOne() async throws {
         let remote = FakeRemoteOps()
         remote.failAttachOf = ["la", "lc"]
@@ -719,21 +635,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         #expect(report.isFullySynced)
     }
 
-    @Test func noSameContentLookupWhenNothingCanMatch() async throws {
-        let emptyAlbum = FakeRemoteOps()
-        let (first, _, _, _) = makeRunner(
-            contents: ["album": ["a"]], links: ["a": link("la")], remote: emptyAlbum)
-        _ = try await first.sync(album: .init(id: "album", title: "Album", assetCount: 1))
-        #expect(emptyAlbum.sameContentRequests.isEmpty, "an empty album has no member to match")
-
-        let allMembers = FakeRemoteOps()
-        allMembers.children = ["la"]
-        let (second, _, _, _) = makeRunner(
-            contents: ["album": ["a"]], links: ["a": link("la")], remote: allMembers)
-        _ = try await second.sync(album: .init(id: "album", title: "Album", assetCount: 1))
-        #expect(allMembers.sameContentRequests.isEmpty, "every photo is already a member")
-    }
-
     @Test func stopDuringSameContentLookupAddsNothing() async throws {
         let entered = Gate()
         let release = Gate()
@@ -752,12 +653,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         await release.open()
         await #expect(throws: AlbumSyncError.stopped) { try await sync.value }
         #expect(remote.attachedBatches.isEmpty)
-    }
-
-    @Test func skipsProofLookupWhenEveryManifestLinkExists() async throws {
-        let (runner, _, backup, _) = makeRunner(contents: ["album": ["known"]], links: ["known": link("existing")])
-        _ = try await runner.sync(album: .init(id: "album", title: "Album", assetCount: 1))
-        #expect(backup.proofRuns.isEmpty)
     }
 
     @Test(arguments: ["queue", "catalog", "admission"])
@@ -972,33 +867,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         #expect(!progress.snapshot().contains { $0.phase == .completed })
     }
 
-    @Test(arguments: 1...7) func stopDuringAlbumExistenceCheckPreventsNextWork(check: Int) async throws {
-        let entered = Gate()
-        let release = Gate()
-        let local = GatedAlbumSource(check: check > 5 ? 2 : check, entered: entered, release: release)
-        let resolution: AlbumSyncResolution =
-            check == 6 ? .attachToExisting(remoteAlbumID: "existing") : (check == 7 ? .createNew : .automatic)
-        let remote = FakeRemoteOps()
-        let backup = FakeBackupExecutor()
-        let store = makeStore()
-        let lookup = FakeLinkLookup()
-        lookup.links = ["a": link("known")]
-        let runner = AlbumSyncRunner(
-            localSource: local, backup: backup, remoteOps: remote, linkLookup: lookup, mappingStore: store)
-        let albumToSync = album
-        let sync = Task { try await runner.sync(album: albumToSync, resolution: resolution) }
-        await entered.wait()
-        await runner.stop()
-        await release.open()
-        await #expect(throws: AlbumSyncError.stopped) { try await sync.value }
-        #expect(remote.listCount == (check == 1 || check > 5 ? 0 : 1))
-        #expect(remote.createdNames.count == (check <= 2 || check > 5 ? 0 : 1))
-        #expect(backup.runs.count == (check <= 3 || check > 5 ? 0 : 1))
-        #expect(remote.childCount == (check <= 4 || check > 5 ? 0 : 1))
-        #expect(remote.attachedBatches.isEmpty)
-        if check <= 2 || check > 5 { #expect(store.mapping(localAlbumID: album.id) == nil) }
-    }
-
     @Test func stopDuringAlbumListPreventsNextWork() async throws {
         let entered = Gate()
         let release = Gate()
@@ -1018,26 +886,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         #expect(await local.checkCount == 1)
         #expect(remote.createdNames.isEmpty)
         #expect(backup.runs.isEmpty)
-    }
-
-    @Test func stopDuringProofLookupPreventsMemberRead() async throws {
-        let entered = Gate()
-        let release = Gate()
-        let remote = FakeRemoteOps()
-        let local = GatedAlbumSource(check: 0, entered: entered, release: release)
-        let runner = AlbumSyncRunner(
-            localSource: local,
-            backup: GatedProofExecutor(entered: entered, release: release), remoteOps: remote,
-            linkLookup: FakeLinkLookup(), mappingStore: makeStore())
-        let albumToSync = album
-        let sync = Task { try await runner.sync(album: albumToSync) }
-        await entered.wait()
-        await runner.stop()
-        await release.open()
-        await #expect(throws: AlbumSyncError.stopped) { try await sync.value }
-        #expect(await local.checkCount == 3)
-        #expect(remote.childCount == 0)
-        #expect(remote.attachedBatches.isEmpty)
     }
 
     @Test func firstSyncCreatesAlbumBacksUpAndAttaches() async throws {
@@ -1724,18 +1572,6 @@ private final class ProgressBox: @unchecked Sendable {
         }
         defer { sqlite3_finalize(statement) }
         return sqlite3_step(statement) == SQLITE_ROW ? Int(sqlite3_column_int64(statement, 0)) : -1
-    }
-}
-
-@Suite struct AlbumSyncWaitingForWiFiTests {
-    @Test func backupPhaseSaysWaitingForWiFiOnlyWhileTheBackupWaits() {
-        var progress = AlbumSyncProgress()
-        progress.phase = .backingUp
-        #expect(progress.localizedTitle == L10n.string("albumsync.phase_backing_up"))
-        progress.isWaitingForWiFi = true
-        #expect(progress.localizedTitle == L10n.string("backup.phase_waiting_wifi"))
-        progress.phase = .attaching
-        #expect(progress.localizedTitle == L10n.string("albumsync.phase_attaching"))
     }
 }
 

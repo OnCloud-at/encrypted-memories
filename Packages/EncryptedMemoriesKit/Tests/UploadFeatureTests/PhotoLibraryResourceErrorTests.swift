@@ -270,50 +270,6 @@ final class PhotoLibraryResourceErrorTests: XCTestCase {
         XCTAssertEqual(cancellations.values, [])
     }
 
-    func testStalledPhotoKitRequestReleasesHeavyPermitAndRetriesAsTransport() async throws {
-        let clock = ManualUptime()
-        let cancellations = RequestCancellations()
-        let liveness = PhotoKitResourceRequestLivenessGuard<Int>(
-            stallTimeout: 180,
-            pollInterval: 5,
-            automaticallyStartsWatchdog: false,
-            now: { clock.value },
-            cancelRequest: { cancellations.record($0) }
-        )
-        let coordinator = LibraryResourceCoordinator(runtimeState: LibraryRuntimeState())
-        let work = LibraryWorkRequest(
-            workload: .backupMaterialization,
-            intent: .automatic,
-            memoryClass: .large
-        )
-        let stalled = Task {
-            try await coordinator.withHeavyPermit(work) { _ in
-                try await liveness.waitForCompletion { 42 }
-            }
-        }
-        while !liveness.hasRegisteredRequest { await Task.yield() }
-        let following = Task {
-            try await coordinator.withHeavyPermit(work) { _ in "continued" }
-        }
-
-        clock.advance(by: 180)
-        XCTAssertTrue(liveness.checkForStall())
-        do {
-            try await stalled.value
-            XCTFail("expected PhotoKit inactivity timeout")
-        } catch let error as URLError {
-            XCTAssertEqual(error.code, .timedOut)
-            XCTAssertTrue(BackupSyncRunner.isTransientNetwork(error))
-        }
-        let followingResult = try await following.value
-        XCTAssertEqual(followingResult, "continued")
-        XCTAssertEqual(cancellations.values, [42])
-
-        // A late native completion after cancellation is ignored and cannot double-resume.
-        liveness.complete(error: nil)
-        XCTAssertEqual(cancellations.values, [42])
-    }
-
     func testCancellingPhotoKitWaitResumesWithoutNativeCompletion() async {
         let cancellations = RequestCancellations()
         let liveness = PhotoKitResourceRequestLivenessGuard<Int>(

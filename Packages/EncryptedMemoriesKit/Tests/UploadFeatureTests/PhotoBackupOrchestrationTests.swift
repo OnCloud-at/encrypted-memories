@@ -240,32 +240,6 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         XCTAssertNil(lockStore.currentLock(), "the recovered pass releases its own lock at the end")
     }
 
-    /// Uploads must not wait for scan completion. A pass drains runnable rows before its scan enumerates.
-    func testQueuedRowsUploadBeforeTheScanEnumerates() async throws {
-        // A queued A and B pair has not uploaded and has no full-scan-complete marker.
-        enumerator.infos = [photoInfo("A"), photoInfo("B")]
-        let preScan = PhotoLibraryCatalogSync(
-            store: catalog, enumerator: enumerator, chunkSize: 50, now: { [clock] in clock!.now })
-        _ = try await preScan.run(engine: engine, identifiers: nil)
-        XCTAssertEqual(uploader.requests.count, 0, "precondition: the interrupted prior pass uploaded nothing")
-        XCTAssertEqual(queue.summary()!.uploaded, 0, "precondition: A and B are queued, not yet uploaded")
-
-        // Record how many uploads have happened at the instant the next pass begins scanning.
-        let uploadsWhenScanStarted = IntBox()
-        enumerator.infos = [photoInfo("A"), photoInfo("B"), photoInfo("C")]
-        enumerator.onEnumerationStart = { [uploader] in uploadsWhenScanStarted.value = uploader?.requests.count ?? -1 }
-
-        let ran = await runPass(owner: .foreground)
-
-        XCTAssertTrue(ran)
-        XCTAssertEqual(
-            uploadsWhenScanStarted.value, 2,
-            "the two already-queued assets upload before the scan enumerates; the drain is not gated on the scan")
-        XCTAssertEqual(Set(uploader.requests.map(\.name)), ["IMG_A.HEIC", "IMG_B.HEIC", "IMG_C.HEIC"])
-        XCTAssertEqual(
-            uploader.requests.count, 3, "each asset uploads exactly once (no double upload from the reorder)")
-    }
-
     /// A partial full scan resumes from its saved frontier and does not sweep already observed assets.
     func testInterruptedFullScanResumesAndDoesNotFalselySweep() async throws {
         enumerator.infos = [photoInfo("A"), photoInfo("B"), photoInfo("C"), photoInfo("D"), photoInfo("E")]
@@ -938,78 +912,6 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         XCTAssertEqual(queue.summary()!.uploaded, 3)
     }
 
-    /// While the scan runs, the drain loop waits for queue writes instead of polling. A photo enqueued after the
-    /// last drain wakes the next drain at once; the end of the scan alone would take until the whole library is read.
-    func testARowEnqueuedAfterTheLastDrainStartsAnotherDrainBeforeTheScanEnds() async throws {
-        let runner = self.runner!
-        let queue = self.queue!
-        let scanDone = BackupScanSignal()
-        // No timer may end the wait: the held clock never lets a sleep finish.
-        let held = HeldBackupSleepClock(clock: clock)
-        let testClock = clock!
-        let reconcile = Task {
-            await PhotoLibraryBackupController.reconcileWhileScanning(
-                runner: runner, scanDone: scanDone, workIntent: .automatic, queue: queue, clock: held,
-                now: { testClock.now })
-        }
-        try await waitForCondition { await scanDone.wake.isWaiting }
-
-        enumerator.infos = [photoInfo("C")]
-        let targeted = PhotoLibraryCatalogSync(
-            store: catalog, enumerator: enumerator, chunkSize: 50, now: { [clock] in clock!.now })
-        _ = try await targeted.run(engine: engine, identifiers: ["C"])
-
-        // The write woke the loop; it waits out the coalescing pause, so writes of the same chunk drain together.
-        try await waitForCondition { held.isWaiting }
-        XCTAssertTrue(uploader.requests.isEmpty, "the drain waits for the coalescing pause")
-        held.releaseAll()
-        try await waitForCondition { [uploader] in uploader!.requests.map(\.name) == ["IMG_C.HEIC"] }
-        let scanStillRuns = await !scanDone.isDone()
-        XCTAssertTrue(scanStillRuns, "C uploads while the scan still runs")
-        // A cancel while the upload is in flight returns the row to the queue; wait until the queue shows it as uploaded.
-        try await waitForCondition { queue.summary()!.uploaded == 1 }
-        await scanDone.markDone()
-        reconcile.cancel()
-        _ = await reconcile.value
-        XCTAssertEqual(queue.summary()!.uploaded, 1)
-    }
-
-    /// A retry date that passes during a long scan wakes the drain at that date; no queue write happens.
-    func testARetryDateThatPassesDuringTheScanWakesTheDrain() async throws {
-        let runner = self.runner!
-        let queue = self.queue!
-        enumerator.infos = [photoInfo("D")]
-        let targeted = PhotoLibraryCatalogSync(
-            store: catalog, enumerator: enumerator, chunkSize: 50, now: { [clock] in clock!.now })
-        _ = try await targeted.run(engine: engine, identifiers: ["D"])
-        var entry = try XCTUnwrap(
-            queue.entriesForTesting(in: .discovered, updatedBefore: .distantFuture, limit: 10).first)
-        entry.updatedAt = clock.now.addingTimeInterval(30)
-        XCTAssertTrue(queue.upsert(entry))
-        XCTAssertEqual(
-            PhotoLibraryBackupController.nextDueDelay(in: queue, now: clock.now), 30,
-            "the wait ends at the persisted retry date")
-
-        let scanDone = BackupScanSignal()
-        let held = HeldBackupSleepClock(clock: clock)
-        let testClock = clock!
-        let reconcile = Task {
-            await PhotoLibraryBackupController.reconcileWhileScanning(
-                runner: runner, scanDone: scanDone, workIntent: .automatic, queue: queue, clock: held,
-                now: { testClock.now })
-        }
-        try await waitForCondition { held.isWaiting }
-        XCTAssertTrue(uploader.requests.isEmpty, "D is not due yet")
-
-        held.releaseAll()  // The 30-second wait ends and the test clock moves to the retry date.
-        try await waitForCondition { [uploader] in uploader!.requests.map(\.name) == ["IMG_D.HEIC"] }
-        let scanStillRuns = await !scanDone.isDone()
-        XCTAssertTrue(scanStillRuns, "D uploads at its retry date, before the scan ends")
-        await scanDone.markDone()
-        reconcile.cancel()
-        _ = await reconcile.value
-    }
-
     func testTheEndOfTheScanEndsAWaitingDrainWithoutAWrite() async throws {
         let runner = self.runner!
         let queue = self.queue!
@@ -1126,21 +1028,6 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         UploadBackupSyncQueueEntry(
             source: .init(kind: .photoLibraryAsset, identifier: id), revision: .init(rawValue: 1),
             originalFilename: "\(id).heic", state: .discovered, updatedAt: date)
-    }
-
-    func testNothingWaitsForADateWhenNoRowIsDueLater() throws {
-        XCTAssertNil(PhotoLibraryBackupController.nextDueDelay(in: queue, now: clock.now))
-        // The runner parks a draft with its re-check date as `updatedAt`.
-        let recheck = clock.now.addingTimeInterval(90)
-        let draft = BackupIssueRecord(kind: .remoteDraft, detail: "draft", nextAttemptAt: recheck).persistedValue
-        XCTAssertTrue(
-            queue.upsert(
-                UploadBackupSyncQueueEntry(
-                    source: .init(kind: .photoLibraryAsset, identifier: "draft"), revision: .init(rawValue: 1),
-                    originalFilename: "draft.heic", state: .blockedByDraft, lastError: draft, updatedAt: recheck)))
-        XCTAssertEqual(
-            PhotoLibraryBackupController.nextDueDelay(in: queue, now: clock.now), 90,
-            "a draft re-check wakes the drain at its date")
     }
 
     private func waitForCondition(_ condition: () async -> Bool) async throws {

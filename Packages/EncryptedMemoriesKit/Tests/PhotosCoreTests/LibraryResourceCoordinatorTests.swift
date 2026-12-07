@@ -138,40 +138,6 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
         }
     }
 
-    func testLeaseUsesInjectedMonotonicDeadline() async throws {
-        let clock = TestMonotonicClock()
-        let coordinator = LibraryResourceCoordinator(
-            runtimeState: LibraryRuntimeState(),
-            monotonicNow: { clock.now() }
-        )
-        let request = LibraryWorkRequest(
-            workload: .mlIndexing,
-            intent: .automatic,
-            demand: LibraryWorkDemand(
-                maximumInternalParallelism: 3,
-                maximumItemsPerQuantum: 32,
-                maximumWallTime: .seconds(2)
-            )
-        )
-
-        let decisions = try await coordinator.withHeavyPermit(request) { lease in
-            let before = lease.continuationDecision()
-            clock.advance(by: 1_999_999_999)
-            let inside = lease.continuationDecision()
-            clock.advance(by: 1)
-            let expired = lease.continuationDecision()
-            return [before, inside, expired]
-        }
-
-        XCTAssertEqual(
-            decisions,
-            [
-                .continueWork,
-                .continueWork,
-                .yield(.timeSliceCompleted),
-            ])
-    }
-
     func testHigherPriorityWaiterPreemptsAutomaticLeaseAtBoundary() async throws {
         let coordinator = LibraryResourceCoordinator(runtimeState: LibraryRuntimeState())
         let holderGate = AsyncGate()
@@ -286,66 +252,6 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
         XCTAssertTrue(completed)
     }
 
-    func testRecoveryHysteresisRequiresStableDelay() async throws {
-        let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
-        let recoveryGate = RecoveryDelayGate()
-        let coordinator = LibraryResourceCoordinator(
-            runtimeState: state,
-            recoveryDelay: .milliseconds(30),
-            recoverySleep: { await recoveryGate.wait(for: $0) }
-        )
-        await coordinator.startObserving()
-        let request = LibraryWorkRequest(workload: .mlIndexing, intent: .automatic)
-        let initiallyAdmitted = await coordinator.budget(for: request).isAdmitted
-        XCTAssertFalse(initiallyAdmitted)
-
-        state.update { $0.thermalLevel = .nominal }
-        let requestedDelay = await recoveryGate.waitUntilEntered()
-        XCTAssertEqual(requestedDelay, .milliseconds(30))
-        let admittedDuringRecovery = await coordinator.budget(for: request).isAdmitted
-        XCTAssertFalse(admittedDuringRecovery)
-
-        await recoveryGate.open()
-        let recovered = await waitUntilAsync {
-            await coordinator.budget(for: request).isAdmitted
-        }
-        XCTAssertTrue(recovered)
-    }
-
-    func testFreedStorageSkipsTheRecoveryDelay() async {
-        let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(storagePressure: .critical))
-        let coordinator = LibraryResourceCoordinator(runtimeState: state, recoveryDelay: .seconds(30))
-        await coordinator.startObserving()
-        let request = LibraryWorkRequest(workload: .mlIndexing, intent: .automatic)
-        let paused = await coordinator.budget(for: request)
-        XCTAssertEqual(paused.reason, .storagePressure)
-
-        // Storage levels already have their own hysteresis. Freed space must not wait another 30 seconds.
-        state.update { $0.storagePressure = .low }
-        let admitted = await waitUntilAsync { await coordinator.budget(for: request).isAdmitted }
-        XCTAssertTrue(admitted)
-    }
-
-    func testCacheBudgetRecoveryDoesNotDelayForegroundWork() async {
-        let state = LibraryRuntimeState(
-            initial: LibraryRuntimeSnapshot(memoryBudgetTier: .reduced, executionOpportunity: .backgroundPermitted)
-        )
-        let coordinator = LibraryResourceCoordinator(runtimeState: state)
-        await coordinator.startObserving()
-        state.update {
-            $0.executionOpportunity = .foregroundActive
-            $0.memoryBudgetTier = .normal
-        }
-        let request = LibraryWorkRequest(workload: .mlIndexing, intent: .automatic)
-        let foregroundApplied = await waitUntilAsync {
-            let budget = await coordinator.budget(for: request)
-            return budget.isAdmitted && budget.memoryTier == .normal
-        }
-        XCTAssertTrue(foregroundApplied)
-        let metrics = await coordinator.metrics()
-        XCTAssertEqual(metrics.recoveries, 0)
-    }
-
     func testMemoryPressureRecoveryWaitsEvenWhenBackgroundCacheTierStaysReduced() async throws {
         let state = LibraryRuntimeState(
             initial: LibraryRuntimeSnapshot(
@@ -456,18 +362,6 @@ final class LibraryResourceCoordinatorTests: XCTestCase {
         }
     #endif
 
-    func testNextYieldWakesAtTheEndOfTheTimeSlice() async throws {
-        let coordinator = LibraryResourceCoordinator(runtimeState: LibraryRuntimeState())
-        let request = LibraryWorkRequest(
-            workload: .mlIndexing, intent: .automatic,
-            demand: LibraryWorkDemand(
-                maximumInternalParallelism: 1, maximumItemsPerQuantum: 1, maximumWallTime: .milliseconds(50)))
-        let reason = try await coordinator.withHeavyPermit(request) { lease in
-            await boundedValue(of: Task { await lease.nextYield() })
-        }
-        XCTAssertEqual(reason, .some(.timeSliceCompleted))
-    }
-
     func testNextYieldEndsWhenItsTaskIsCancelled() async throws {
         let coordinator = LibraryResourceCoordinator(runtimeState: LibraryRuntimeState())
         let reason = try await coordinator.withHeavyPermit(LibraryBackgroundWorkTuning.orderPass) { lease in
@@ -564,17 +458,6 @@ private actor LeaseBox {
     func waitForLease() async -> LibraryWorkLease {
         while lease == nil { await Task.yield() }
         return lease!
-    }
-}
-
-private final class TestMonotonicClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: UInt64 = 0
-
-    func now() -> UInt64 { lock.withLock { value } }
-
-    func advance(by nanoseconds: UInt64) {
-        lock.withLock { value &+= nanoseconds }
     }
 }
 

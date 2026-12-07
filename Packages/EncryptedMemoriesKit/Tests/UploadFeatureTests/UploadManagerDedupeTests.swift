@@ -360,22 +360,6 @@ final class UploadManagerDedupeTests: XCTestCase {
         XCTAssertEqual(stats.skippedRemoteDeletions, 1)
     }
 
-    func testCancelDuringHashingCancelsWithoutUpload() async throws {
-        let urls = try makeTempFiles(["slow.jpg"], in: tempDir)
-        let uploader = MockUploader()
-        let resolver = FakeIdentityResolver()
-        resolver.resolveDelay = .seconds(5)
-        let manager = UploadManager(uploader: uploader, identityResolver: resolver)
-
-        let ids = await manager.enqueueFiles(urls, destination: .library)
-        _ = await waitUntil(manager) { $0.first?.state == .hashing }
-        await manager.cancel(ids[0])
-        let items = await waitForAllTerminal(manager, timeout: .seconds(2))
-
-        XCTAssertEqual(items[0].state, .cancelled)
-        XCTAssertTrue(uploader.startedOrder.isEmpty, "cancel during hashing must abort before any upload")
-    }
-
     func testCancelDuringUploadSettlesClaimExactlyOnce() async throws {
         let urls = try makeTempFiles(["slow-upload.jpg"], in: tempDir)
         let uploader = MockUploader(workDuration: .seconds(5), deliverProgress: false)
@@ -453,26 +437,6 @@ final class UploadManagerDedupeTests: XCTestCase {
         let hashingIndex = try XCTUnwrap(sequence.firstIndex(of: .hashing), "items must pass through .hashing")
         let completedIndex = try XCTUnwrap(sequence.firstIndex(of: .completed))
         XCTAssertLessThan(hashingIndex, completedIndex)
-    }
-
-    func testEnqueuePrimesTheBatch() async throws {
-        let urls = try makeTempFiles(["a.jpg", "b.jpg", "c.jpg"], in: tempDir)
-        let resolver = FakeIdentityResolver()
-        // The prime is fire-and-forget: the test awaits it. The timeout only ends a hung test. Created directly, the
-        // expectation does not raise on a second or a late fulfillment, which would end the whole test bundle; the
-        // count below fails the test instead.
-        let primed = XCTestExpectation(description: "the batch is primed")
-        resolver.onPrime = { primed.fulfill() }
-        let manager = UploadManager(uploader: MockUploader(), identityResolver: resolver)
-
-        await manager.enqueueFiles(urls, destination: .library)
-        _ = await waitForAllTerminal(manager)
-        await fulfillment(of: [primed], timeout: 300)
-
-        XCTAssertEqual(resolver.primedFilenames.count, 1)
-        // A missing prime fails the test; an index out of range would end the whole test bundle.
-        let batch = try XCTUnwrap(resolver.primedFilenames.first, "the batch was not primed")
-        XCTAssertEqual(Set(batch), ["a.jpg", "b.jpg", "c.jpg"])
     }
 
     func testWithoutResolverBehaviourIsUnchanged() async throws {

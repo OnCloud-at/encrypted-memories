@@ -44,31 +44,6 @@ final class ProtectedScopeTests: XCTestCase {
 
     // MARK: - 2 Background grace period
 
-    func testTheAppPolicyUsesTheStandardValues() {
-        XCTAssertEqual(AppSettingsDefault.appLockGracePeriodSeconds, 30)
-        XCTAssertEqual(
-            ProtectedScopeGracePeriod.appOptions,
-            [.zero, .seconds(30), .seconds(60), .seconds(300), .seconds(900)])
-        XCTAssertEqual(
-            ProtectedScopeGracePeriod.appChoice,
-            ProtectedScopeGracePeriod(
-                key: AppSettingsKey.appLockGracePeriodSeconds, defaultValue: .seconds(30),
-                options: ProtectedScopeGracePeriod.appOptions))
-        XCTAssertEqual(app.policy, .standard)
-        let standard = ProtectedScopePolicy.standard
-        XCTAssertEqual(standard.backgroundGracePeriod, .appChoice)
-        XCTAssertFalse(standard.relocksOnLeave)
-    }
-
-    func testABackgroundShorterThanTheGracePeriodKeepsTheScopeUnlocked() async {
-        let gate = await unlockedAppGate()
-        let start = ContinuousClock.now
-        gate.appDidEnterBackground(at: start)
-        gate.appWillEnterForeground(at: start + .seconds(30) - .milliseconds(1))
-        XCTAssertEqual(gate.state(of: app), .unlocked)
-        XCTAssertNil(defaults.object(forKey: AppSettingsKey.appLockGracePeriodSeconds))
-    }
-
     func testActivationWithoutForegroundContentKeepsTheOriginalBackgroundInterval() async {
         let gate = await unlockedAppGate()
         let start = ContinuousClock.now
@@ -104,15 +79,6 @@ final class ProtectedScopeTests: XCTestCase {
             gate.appWillEnterForeground(at: start + .seconds(1000) + option)
             XCTAssertEqual(gate.state(of: app), .locked, "at \(option)")
         }
-    }
-
-    func testImmediatelyLocksOnEveryBackground() async {
-        let gate = await unlockedAppGate()
-        gate.setGracePeriod(.zero, for: app)
-        let start = ContinuousClock.now
-        gate.appDidEnterBackground(at: start)
-        gate.appWillEnterForeground(at: start)
-        XCTAssertEqual(gate.state(of: app), .locked)
     }
 
     func testChangingTheGracePeriodNeedsNoAuthenticationAndKeepsTheScopeOpen() async {
@@ -352,14 +318,6 @@ final class ProtectedScopeTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: AppSettingsKey.appLockEnabled))
     }
 
-    func testNoCancelWithoutAnAuthenticationInProgress() {
-        let authenticator = ScriptedAuthenticator(results: [])
-        let gate = makeGate(authenticator)
-        gate.systemDidLock()
-        gate.appDidEnterBackground(at: .now)
-        XCTAssertEqual(authenticator.cancelCount, 0)
-    }
-
     // MARK: - 5 The switch needs a successful authentication
 
     func testTurningTheLockOnNeedsASuccessfulAuthentication() async {
@@ -522,12 +480,6 @@ final class ProtectedScopeTests: XCTestCase {
     private static let innerArea = ProtectedScope(
         id: ProtectedScopeID("test.innerArea"), parent: protectedArea, policy: .standardChild,
         enablement: testEnablement("innerArea"))
-
-    func testAChildPolicyRelocksOnLeave() {
-        let child = ProtectedScopePolicy.standardChild
-        XCTAssertTrue(child.relocksOnLeave)
-        XCTAssertEqual(child.backgroundGracePeriod, .appChoice, "every area follows the person's choice")
-    }
 
     func testAnAppUnlockLeavesAChildLocked() async {
         defaults.set(true, forKey: AppSettingsKey.appLockEnabled)

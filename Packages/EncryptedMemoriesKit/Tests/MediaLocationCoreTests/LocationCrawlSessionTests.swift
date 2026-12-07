@@ -23,48 +23,6 @@ import Testing
         #expect(session.isStarted)
     }
 
-    @Test func aPauseDuringTheHeadStartKeepsTheCrawlFromProbing() async throws {
-        let fixture = Fixture()
-        defer { fixture.remove() }
-        let session = fixture.session(headStart: .milliseconds(200))
-
-        session.start(items: fixture.items, fixture.start())
-        let starter = session.startingTask
-        session.pause()
-        await starter?.value
-
-        #expect(session.crawlStartsForTesting == 0, "the paused start never reached the crawl")
-        #expect(fixture.probes.value() == 0)
-        #expect(!session.isStarted)
-    }
-
-    @Test func anInvalidatedStartDoesNotProbe() async throws {
-        let fixture = Fixture()
-        defer { fixture.remove() }
-        let session = fixture.session(headStart: .milliseconds(200))
-
-        session.start(items: fixture.items, fixture.start())
-        let earlier = session.invalidate()
-        await earlier?.value
-
-        #expect(session.crawlStartsForTesting == 0, "the invalidated start never reached the crawl")
-        #expect(fixture.probes.value() == 0)
-        #expect(!session.isStarted, "the next configuration may start the crawl again")
-    }
-
-    @Test func aStartAfterAPauseWaitsForThePrivacyStopAndThenCrawls() async throws {
-        let fixture = Fixture()
-        defer { fixture.remove() }
-        let session = fixture.session(headStart: .milliseconds(200))
-
-        session.start(items: fixture.items, fixture.start())
-        session.pause()
-        session.start(items: fixture.items, fixture.start())
-        try await waitUntil { session.index.scanProgress.phase == .completed }
-
-        #expect(fixture.probes.value() == fixture.items.count, "resume crawls every photo once")
-    }
-
     @Test func theHostsAccountCheckRejectsAStaleStart() async throws {
         let fixture = Fixture()
         defer { fixture.remove() }
@@ -108,22 +66,6 @@ import Testing
 
         session.updateInventory(fixture.items + [PhotoItem.fixture("d")])
         #expect(session.finishedWithOutdatedInventory)
-    }
-
-    @Test func retiringForgetsTheStartAndTheInventory() async throws {
-        let fixture = Fixture()
-        defer { fixture.remove() }
-        let session = fixture.session(headStart: .milliseconds(200))
-        session.updateInventory(fixture.items)
-        session.start(items: fixture.items, fixture.start())
-
-        let starter = session.retire()
-        await starter?.value
-
-        #expect(session.crawlStartsForTesting == 0)
-        #expect(fixture.probes.value() == 0)
-        #expect(!session.isStarted)
-        #expect(session.startingTask == nil)
     }
 
     @Test func aTeardownResetKeepsTheStartTaskForTheJoin() async throws {

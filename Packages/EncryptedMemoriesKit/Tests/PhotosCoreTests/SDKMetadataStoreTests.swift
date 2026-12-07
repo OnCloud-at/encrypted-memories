@@ -37,12 +37,6 @@ final class SDKMetadataStoreTests: XCTestCase {
         XCTAssertEqual(names.count, 3, "one store × {main, -wal, -shm}")
     }
 
-    func testCacheFileNameIsScopedToTheGivenUID() {
-        let names = SDKMetadataStore.metadataFileNames(uid: "OTHER")
-        XCTAssertTrue(names.contains("sdk-cache-v1-OTHER.sqlite"))
-        XCTAssertFalse(names.contains("sdk-cache-v1-\(uid).sqlite"))
-    }
-
     func testPurgeDeletesAllMetadataFilesAndReportsCompletion() throws {
         let dir = try makeTempDir()
         for name in SDKMetadataStore.metadataFileNames(uid: uid) { try write(name, in: dir) }

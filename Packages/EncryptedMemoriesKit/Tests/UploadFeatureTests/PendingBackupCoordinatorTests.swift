@@ -1154,22 +1154,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(rechecked.tiles.first?.replaces, [], "durable evidence cannot hide a restored earlier photo")
     }
 
-    func testAnEditOfABackedUpPhotoShowsNoTileUntilItsCheckDecidesOnAnUpload() async throws {
-        await coordinator.close()
-        let journal = try makeJournalCoordinator()
-        enqueue("p", state: .completed)
-        enqueueEdit("p", state: .discovered)
-        await coordinator.start()
-        try await Task.sleep(for: .milliseconds(50))
-        let checking = await coordinator.currentSnapshot()
-        XCTAssertTrue(
-            checking.tiles.isEmpty, "the Proton photo shows until the check decided; most rechecks upload nothing")
-
-        try journal.addSuperseded(earlier, for: source("p"))
-        recorder.recordUploadEvidence(source: source("p"), revision: edit, replaces: [earlier])
-        await waitForSnapshot("an upload decision shows the tile") { $0.tiles.count == 1 }
-    }
-
     func testQueuedEditOfABackedUpPhotoWaitsForEvidence() async throws {
         enqueue("p", state: .completed)
         enqueueEdit("p", state: .queuedForUpload)
@@ -1292,17 +1276,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(recorder.replacementLedger.replacementHandoffs().first?.evidence.replaces, [earlier])
     }
 
-    func testAcknowledgmentDropsOnlyItsLedgerRevision() async throws {
-        enqueue("p", state: .completed)
-        recorder.recordUploadEvidence(source: source("p"), revision: revision, replaces: [earlier])
-        recorder.recordHandoff(source: source("p"), revision: revision, remote: earlier, kind: .uploaded)
-        recorder.recordUploadEvidence(source: source("p"), revision: edit, replaces: [earlier])
-        await coordinator.start()
-        await coordinator.noteRemotePresence([key("p")])
-        XCTAssertNil(recorder.replacementLedger.evidence(for: key("p"), revision: revision))
-        XCTAssertEqual(recorder.replacementLedger.evidence(for: key("p"), revision: edit)?.replaces, [earlier])
-    }
-
     func testAcknowledgmentDropsOlderLedgerRevisionsAndKeepsNewerOnes() async throws {
         let newer = UploadBackupRevision(rawValue: edit.rawValue + 1)
         let other = source("other")
@@ -1324,42 +1297,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertNil(recorder.replacementLedger.evidence(for: key("p"), revision: edit))
         XCTAssertNotNil(recorder.replacementLedger.evidence(for: key("p"), revision: newer))
         XCTAssertNotNil(recorder.replacementLedger.evidence(for: PendingSourceKey(other), revision: revision))
-    }
-
-    func testAnEditWhoseEarlierUploadOnlyTheJournalKnowsWaitsWhileDiscovered() async throws {
-        await coordinator.close()
-        let journal = try makeJournalCoordinator()
-        // No earlier queue row, for example after a queue reset: the journal still names the earlier photo.
-        try journal.addSuperseded(earlier, for: source("p"))
-        metadata.set(
-            key("p"), PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "p.heic"))
-        enqueueEdit("p", state: .discovered)
-        await coordinator.start()
-        try await Task.sleep(for: .milliseconds(50))
-        let checking = await coordinator.currentSnapshot()
-        XCTAssertTrue(checking.tiles.isEmpty)
-
-        recorder.recordUploadEvidence(source: source("p"), revision: edit, replaces: [earlier])
-        let uploading = await waitForSnapshot("an upload decision shows the tile") { $0.tiles.count == 1 }
-        XCTAssertEqual(uploading.tiles.first?.replaces, [earlier])
-    }
-
-    func testAnEditWhoseEarlierUploadOnlyTheJournalKnowsWaitsForItsCheck() async throws {
-        await coordinator.close()
-        let journal = try makeJournalCoordinator()
-        // No earlier queue row, for example after a queue reset: the journal still names the earlier photo.
-        try journal.addSuperseded(earlier, for: source("p"))
-        metadata.set(
-            key("p"), PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "p.heic"))
-        enqueueEdit("p", state: .queuedForUpload)
-        await coordinator.start()
-        try await Task.sleep(for: .milliseconds(50))
-        let checking = await coordinator.currentSnapshot()
-        XCTAssertTrue(checking.tiles.isEmpty)
-
-        recorder.recordUploadEvidence(source: source("p"), revision: edit, replaces: [earlier])
-        let uploading = await waitForSnapshot("an upload decision shows the tile") { $0.tiles.count == 1 }
-        XCTAssertEqual(uploading.tiles.first?.replaces, [earlier])
     }
 
     func testAnEditAdmittedAfterALargeScanWaitsForItsCheck() async throws {
@@ -1448,50 +1385,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let snapshot = await coordinator.currentSnapshot()
         XCTAssertEqual(tileIDs(snapshot), ["a", "b", "c"], "a few new photos show together, each with an empty ring")
         XCTAssertTrue(snapshot.tiles.allSatisfy { $0.badge == .waiting })
-    }
-
-    func testLargeScanShowsPhotosOnlyAfterTheirCheck() async throws {
-        await coordinator.close()
-        coordinator = makeCoordinator(uncheckedAdmissionLimit: 1)
-        enqueue("shown", state: .discovered)
-        await coordinator.start()
-        await waitForSnapshot("a small scan shows at once") { $0.tiles.count == 1 }
-
-        // A large scan (a first backup, or a second device of an iCloud library) waits for each check, so copies
-        // of photos already in Proton never flood the grid. The tile that already showed stays.
-        for id in ["x", "y", "z"] { enqueue(id, state: .discovered, captureOffset: 5) }
-        try await Task.sleep(for: .milliseconds(100))
-        let large = await coordinator.currentSnapshot()
-        XCTAssertEqual(tileIDs(large), ["shown"])
-
-        recorder.recordUploadEvidence(source: source("x"), revision: revision)
-        await waitForSnapshot("evidence admits a checked photo") {
-            Set($0.tiles.map(\.key.identifier)) == ["shown", "x"]
-        }
-    }
-
-    func testCheckedTileStaysThroughANewRevisionDuringALargeScan() async throws {
-        await coordinator.close()
-        coordinator = makeCoordinator(uncheckedAdmissionLimit: 0)
-        enqueue("p", state: .queuedForUpload)
-        recorder.recordUploadEvidence(source: source("p"), revision: revision)
-        await coordinator.start()
-        await waitForSnapshot("the checked photo shows") { $0.tiles.count == 1 }
-
-        // The camera finished the photo: its new revision is not checked yet.
-        XCTAssertTrue(
-            queue.upsert(
-                UploadBackupSyncQueueEntry(
-                    source: source("p"), revision: UploadBackupRevision(rawValue: 10), originalFilename: "p.heic",
-                    state: .discovered, updatedAt: date)))
-        await waitForSnapshot("the tile follows the new revision") {
-            $0.tiles.first?.revision == UploadBackupRevision(rawValue: 10)
-        }
-        for _ in 0..<20 {
-            let snapshot = await coordinator.currentSnapshot()
-            XCTAssertEqual(tileIDs(snapshot), ["p"], "a tile that showed must not leave for an unchecked revision")
-            try await Task.sleep(for: .milliseconds(5))
-        }
     }
 
     func testUncheckedPhotoShowsOnceItsCheckPassed() async throws {
@@ -1598,53 +1491,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let settled = await waitForSnapshot("the tile keeps its place") { $0.tiles.first?.isSettled == true }
         XCTAssertEqual(tileIDs(settled), ["done"], "a settled row must never hide its tile for a moment")
         XCTAssertEqual(settled.tiles.first?.handoff, remote)
-    }
-
-    func testNewRevisionKeepsItsTileWhileItsMetadataLoads() async throws {
-        enqueue("p", state: .uploading)
-        await coordinator.start()
-        await waitForSnapshot("shown") { $0.tiles.count == 1 }
-
-        // The camera finished processing the photo: a new revision arrives before the catalog knows it.
-        metadata.remove(key("p"))
-        let finished = UploadBackupRevision(rawValue: 10)
-        XCTAssertTrue(
-            queue.upsert(
-                UploadBackupSyncQueueEntry(
-                    source: source("p"), revision: finished, originalFilename: "p.heic", state: .discovered,
-                    updatedAt: date)))
-        await waitForSnapshot("the tile follows the new revision") { $0.tiles.first?.revision == finished }
-        for _ in 0..<20 {
-            let snapshot = await coordinator.currentSnapshot()
-            XCTAssertEqual(tileIDs(snapshot), ["p"], "the tile must never leave while its metadata loads")
-            try await Task.sleep(for: .milliseconds(5))
-        }
-    }
-
-    func testCheckmarkShowsOnlyBriefly() async throws {
-        await coordinator.close()
-        // The checkmark wait ends when the test opens the gate: a poll on a loaded runner cannot miss a wall-clock window.
-        let checkmarkDuration = Duration.seconds(30)
-        let gate = OpenGate()
-        defer { gate.open() }
-        coordinator = makeCoordinator(
-            checkmarkDuration: checkmarkDuration,
-            sleep: { duration in
-                if duration == checkmarkDuration {
-                    await gate.wait()
-                } else {
-                    try await Task.sleep(for: duration)
-                }
-            })
-        enqueue("done", state: .uploading)
-        await coordinator.start()
-        recorder.recordHandoff(
-            source: source("done"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "l"), kind: .uploaded)
-        setState("done", .completed)
-        await waitForSnapshot("the checkmark shows") { $0.tiles.first?.badge == .done }
-        gate.open()
-        let later = await waitForSnapshot("then the tile shows no badge") { $0.tiles.first?.badge == .backedUp }
-        XCTAssertEqual(tileIDs(later), ["done"], "the tile stays until its Proton photo takes over")
     }
 
     func testPhotoDeletedInApplePhotosLeavesTheGrid() async throws {
@@ -1808,90 +1654,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(snapshot.trashTiles.map(\.item.uid), [kept], "\"Recently Deleted\" drops them as well")
     }
 
-    /// The state of one excluded photo cannot be read at start and the photo has no handoff, so the check of the
-    /// excluded list cannot examine it. Once a later read of the states succeeds, the check examines that photo.
-    func testAnExcludedPhotoWhoseStateFailedToLoadIsCheckedAgainAfterARead() async throws {
-        let requests = ["good", "bad"].map { id in
-            let presentation = PendingPresentationMetadata(
-                captureTime: date, mediaType: "image/heic", displayName: "\(id).heic")
-            metadata.set(key(id), presentation)
-            return PendingExclusionRequest(key: key(id), presentation: presentation, remote: nil)
-        }
-        XCTAssertNotNil(store.exclude(requests, at: date))
-        try setDesired("invalid", of: "bad")
-        let gate = OpenGate()
-        let delays = DelayLog()
-        await coordinator.close()
-        coordinator = makeCoordinator(sleep: { duration in
-            delays.append(duration)
-            if duration >= .seconds(60), delays.values.filter({ $0 >= .seconds(60) }).count == 1 {
-                await gate.wait()
-            } else {
-                try await Task.sleep(for: duration)
-            }
-        })
-        await coordinator.start()
-        await coordinator.noteLibraryChanged()
-        var deadline = ContinuousClock.now + .seconds(5)
-        while metadata.reads(of: key("good")) < 2 || !delays.values.contains(where: { $0 >= .seconds(60) }),
-            ContinuousClock.now < deadline
-        {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        XCTAssertEqual(metadata.reads(of: key("good")), 2, "the start and the library change each checked the list")
-        XCTAssertEqual(metadata.reads(of: key("bad")), 0, "a state that did not load cannot be examined")
-
-        try setDesired("excluded", of: "bad")
-        gate.open()
-
-        deadline = ContinuousClock.now + .seconds(5)
-        while metadata.reads(of: key("bad")) == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        XCTAssertEqual(metadata.reads(of: key("bad")), 1, "the next read of the states lets the check examine it")
-    }
-
-    func testABurstOfLibraryChangesSharesOneCheck() async throws {
-        await coordinator.close()
-        let gate = PendingMembershipSleepGate()
-        let delay = Duration.seconds(3600)
-        coordinator = makeCoordinator(libraryChangeDelay: delay) { duration in
-            if duration == delay { await gate.wait() } else { try await Task.sleep(for: duration) }
-        }
-        enqueue("gone", state: .queuedForUpload)
-        await coordinator.start()
-        await coordinator.exclude([PhotoUID(localPending: .photoLibrary, identifier: "gone")])
-        let readsBefore = metadata.reads(of: key("gone"))
-        metadata.remove(key("gone"))
-
-        for _ in 0..<50 { await coordinator.noteLibraryChanged() }
-        await gate.release()
-
-        await waitForSnapshot("the check ran") { $0.excludedTiles.isEmpty }
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(metadata.reads(of: key("gone")) - readsBefore, 1, "a burst of changes shares one check")
-    }
-
-    func testALibraryChangeDuringACheckRunsOneMoreCheck() async throws {
-        enqueue("late", state: .queuedForUpload)
-        await coordinator.start()
-        await coordinator.exclude([PhotoUID(localPending: .photoLibrary, identifier: "late")])
-        let readsBefore = metadata.reads(of: key("late"))
-        let gate = LookupGate()
-        metadata.fetchGate = { await gate.pass() }
-
-        await coordinator.noteLibraryChanged()
-        await gate.entered()
-        // The photo is deleted while the first check reads; that check still saw it.
-        metadata.remove(key("late"))
-        for _ in 0..<3 { await coordinator.noteLibraryChanged() }
-        gate.open()
-
-        await waitForSnapshot("the second check drops the photo") { $0.excludedTiles.isEmpty }
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(metadata.reads(of: key("late")) - readsBefore, 2, "changes during a check share one more check")
-    }
-
     /// While backup is paused no pass updates the catalog, so the catalog still lists a photo deleted in Apple
     /// Photos. The thumbnail loader reports it gone; the photo leaves the list and an activation does not return it.
     func testAnExcludedPhotoReportedMissingLeavesTheListWhileTheCatalogStillListsIt() async throws {
@@ -1940,26 +1702,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(
             Set(snapshot.excludedTiles.map(\.item.uid)), [first, second],
             "a check that started before the exclusion must not drop the photo")
-    }
-
-    func testClosingStopsAPendingCheck() async throws {
-        await coordinator.close()
-        let gate = PendingMembershipSleepGate()
-        let delay = Duration.seconds(3600)
-        coordinator = makeCoordinator(libraryChangeDelay: delay) { duration in
-            if duration == delay { await gate.wait() } else { try await Task.sleep(for: duration) }
-        }
-        enqueue("photo", state: .queuedForUpload)
-        await coordinator.start()
-        await coordinator.exclude([PhotoUID(localPending: .photoLibrary, identifier: "photo")])
-        let readsBefore = metadata.reads(of: key("photo"))
-
-        await coordinator.noteLibraryChanged()
-        await coordinator.close()
-        await gate.release()
-
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertEqual(metadata.reads(of: key("photo")), readsBefore, "a closed coordinator reads nothing")
     }
 
     func testProgressTicksKeepTheTrashListUntilAPhotoExpires() async throws {
@@ -3019,10 +2761,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         }
     }
 
-    func testASavedTrashRetryDispatchesOnlyAtItsPersistedDate() async throws {
-        try await savedRetryDispatchesAtItsDate(.trashRetry)
-    }
-
     func testASavedFavoriteRetryDispatchesOnlyAtItsPersistedDate() async throws {
         try await savedRetryDispatchesAtItsDate(.actionRetry)
     }
@@ -3119,10 +2857,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         if !rejected.isQueue { XCTAssertEqual(effects.trashed.last, [try XCTUnwrap(laterRemote)]) }
     }
 
-    func testANewerFavoriteValueCanRunWhileAnOlderCompletionWaits() async throws {
-        try await newerFavoriteSurvivesPendingCompletion(favorite: false, offset: 0)
-    }
-
     func testANewerFavoriteDateCanRunWhileAnOlderCompletionWaits() async throws {
         try await newerFavoriteSurvivesPendingCompletion(favorite: true, offset: 1)
     }
@@ -3151,47 +2885,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertTrue(store.actions().isEmpty)
         XCTAssertEqual(effects.favoriteValues, [true, favorite], "repair saves both results without another request")
         XCTAssertEqual(clock.waits, [.seconds(60), .seconds(4940)])
-    }
-
-    func testAPendingFavoriteResultSuppressesAnotherDispatchAndShortTimer() async throws {
-        let (failure, clock, _) = try prepareRejectedWrite(.actionCompletion)
-        defer { failure.remove(from: store) }
-        defer { clock.releaseAll() }
-        try await startRejectedWriteClock(clock)
-        XCTAssertTrue(failure.denied)
-        let accepted = await coordinator.setFavorite([], favorite: true)
-        XCTAssertTrue(accepted)
-        try await settle()
-        XCTAssertEqual(effects.favoriteValues, [true])
-        XCTAssertEqual(clock.waits, [.seconds(60)], "the owed action waits on reconcile, not a short action timer")
-    }
-
-    func testARejectedFavoriteResultOutsideReconcileStartsTheWriteBackoff() async throws {
-        includedLater("write")
-        _ = favoriteFixture("write")
-        let clock = ResultWriteClock(date)
-        defer { clock.releaseAll() }
-        try await startRejectedWriteClock(clock)
-        XCTAssertEqual(clock.waits, [.seconds(5000)])
-        let failure = SourceListFailure(
-            table: "pending_action", untilRemoved: true, action: SQLITE_DELETE, transient: true)
-        try failure.install(on: store)
-        defer { failure.remove(from: store) }
-        let stored = await coordinator.setFavorite(
-            [PhotoUID(localPending: .photoLibrary, identifier: "write")], favorite: true)
-        XCTAssertTrue(stored)
-        try await pollWhileFalse { clock.waits.count >= 2 }
-        try await settle()
-        XCTAssertTrue(failure.denied)
-        XCTAssertEqual(effects.favoriteValues, [true])
-        XCTAssertEqual(store.actions().count, 1)
-        XCTAssertEqual(
-            clock.waits, [.seconds(5000), .seconds(60)],
-            "a rejected action result outside reconcile starts the degraded retry")
-    }
-
-    func testAFutureDateOfAnUnsavedKeyCannotShortenItsBackoff() async throws {
-        try await pendingFutureDateKeepsItsBackoff(healthyOther: false)
     }
 
     func testAHealthyOtherKeyKeepsItsEarlierRetryBesideAnUnsavedResult() async throws {

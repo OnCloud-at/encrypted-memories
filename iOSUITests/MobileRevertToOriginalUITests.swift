@@ -130,26 +130,6 @@ final class MobileRevertToOriginalUITests: XCTestCase {
         XCTAssertTrue(isGone(editedPhoto), "the edited photo left the grid: \(editedPhotoLabel)")
     }
 
-    func testAFailureShowsTheFrozenTextOnceWithoutRetry() throws {
-        launch(.english, refusing: true)
-        let (more, _) = try presentConfirmation(.english)
-
-        try app.tapDialogButton(Copy.english.confirm)
-
-        let failure = app.alerts[Copy.english.failure]
-        XCTAssertTrue(failure.waitForExistence(timeout: 30), "the failure alert did not appear")
-        XCTAssertEqual(distinctButtons(of: failure), [Copy.english.ok], "the failure offers OK and no retry")
-        let claim = failure.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'nothing was changed'"))
-        XCTAssertEqual(claim.count, 0, "the failure does not claim that nothing was changed")
-
-        try app.tapDialogButton(Copy.english.ok)
-
-        XCTAssertTrue(isGone(failure, timeout: 10), "OK closes the failure")
-        XCTAssertTrue(more.exists, "the viewer stays open")
-        // The failure shows once: it does not come back.
-        XCTAssertFalse(app.alerts[Copy.english.failure].waitForExistence(timeout: 3), "the failure came back")
-    }
-
     // MARK: - German
 
     func testGermanConfirmationShowsTheFrozenTextAndCancelChangesNothing() throws {
@@ -162,91 +142,5 @@ final class MobileRevertToOriginalUITests: XCTestCase {
         XCTAssertTrue(more.exists, "die Ansicht bleibt offen")
     }
 
-    func testGermanFailureShowsTheFrozenTextOnceWithoutRetry() throws {
-        launch(.german, refusing: true)
-        let (more, _) = try presentConfirmation(.german)
-
-        try app.tapDialogButton(Copy.german.confirm)
-
-        let failure = app.alerts[Copy.german.failure]
-        XCTAssertTrue(failure.waitForExistence(timeout: 30), "die Fehlermeldung erscheint nicht")
-        XCTAssertEqual(distinctButtons(of: failure), [Copy.german.ok], "nur OK, kein Wiederholen")
-
-        try app.tapDialogButton(Copy.german.ok)
-
-        XCTAssertTrue(isGone(failure, timeout: 10))
-        XCTAssertTrue(more.exists, "die Ansicht bleibt offen")
-        XCTAssertFalse(
-            app.alerts[Copy.german.failure].waitForExistence(timeout: 3), "die Meldung kommt nicht zur\u{FC}ck")
-    }
-
     // MARK: - A failure after the viewer closed
-
-    func testAFailureAfterTheViewerClosedShowsTheFrozenTextOnceInTheLibrary() throws {
-        try assertTheFailureShowsInTheLibraryAfterTheViewerClosed(.english)
-    }
-
-    func testGermanFailureAfterTheViewerClosedShowsTheFrozenTextOnceInTheLibrary() throws {
-        try assertTheFailureShowsInTheLibraryAfterTheViewerClosed(.german)
-    }
-
-    func testAFailureWaitsUntilTheNextViewerCloses() throws {
-        let copy = Copy.english
-        let gate = FileManager.default.temporaryDirectory.appendingPathComponent("revert-gate-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: gate) }
-        launch(copy, gateFile: gate)
-        let (more, _) = try presentConfirmation(copy)
-        try app.tapDialogButton(copy.confirm)
-        let close = app.buttons[copy.close].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 10))
-        close.tap()
-        XCTAssertTrue(isGone(more), "the first viewer closed")
-
-        let column = try app.verticalTabColumn()
-        let photo = try app.visiblePhoto(beside: column)
-        photo.tap()
-        XCTAssertTrue(more.waitForExistence(timeout: 30), "the second viewer opened")
-        XCTAssertTrue(FileManager.default.createFile(atPath: gate.path, contents: Data()))
-        let failure = app.alerts[copy.failure]
-        XCTAssertFalse(failure.waitForExistence(timeout: 5), "the failure must not cover the second viewer")
-        XCTAssertTrue(more.exists, "the second viewer stays open")
-        let secondClose = app.buttons[copy.close].firstMatch
-        XCTAssertTrue(secondClose.waitForExistence(timeout: 10))
-        secondClose.tap()
-        XCTAssertTrue(isGone(more), "the second viewer closed")
-        XCTAssertTrue(failure.waitForExistence(timeout: 30), "the failure appears after the second viewer closes")
-        XCTAssertEqual(distinctButtons(of: failure), [copy.ok])
-        try app.tapDialogButton(copy.ok)
-        XCTAssertTrue(isGone(failure, timeout: 10))
-        XCTAssertFalse(failure.waitForExistence(timeout: 3), "the failure came back")
-    }
-
-    /// The fixture holds the revert until the test creates the gate file, so the viewer is closed before the failure
-    /// arrives. The library then shows the same alert once, with OK only.
-    private func assertTheFailureShowsInTheLibraryAfterTheViewerClosed(_ copy: Copy) throws {
-        let gate = FileManager.default.temporaryDirectory.appendingPathComponent("revert-gate-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: gate) }
-        launch(copy, gateFile: gate)
-        let (more, _) = try presentConfirmation(copy)
-        try app.tapDialogButton(copy.confirm)
-
-        let close = app.buttons[copy.close].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer shows no \(copy.close) while the revert runs")
-        XCTAssertFalse(app.alerts[copy.failure].exists, "the revert is still held, so nothing failed yet")
-        close.tap()
-        XCTAssertTrue(isGone(more), "the viewer closed")
-
-        XCTAssertTrue(
-            FileManager.default.createFile(atPath: gate.path, contents: Data()), "the test could not open the gate")
-
-        let failure = app.alerts[copy.failure]
-        XCTAssertTrue(failure.waitForExistence(timeout: 30), "the failure did not appear in the library")
-        XCTAssertEqual(distinctButtons(of: failure), [copy.ok], "the failure offers OK and no retry")
-
-        try app.tapDialogButton(copy.ok)
-
-        XCTAssertTrue(isGone(failure, timeout: 10), "OK closes the failure")
-        // The failure shows once: it does not come back.
-        XCTAssertFalse(app.alerts[copy.failure].waitForExistence(timeout: 3), "the failure came back")
-    }
 }

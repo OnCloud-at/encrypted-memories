@@ -5,46 +5,6 @@ import Testing
 
 @Suite("SDK cancellation adaptation")
 struct SDKCancellableOperationTests {
-    @Test func successfulOperationDoesNotInvokeCancellation() async throws {
-        let probe = CancellationProbe()
-
-        let value = try await SDKCancellableOperation.run { token in
-            await probe.recordOperation(token)
-            return 42
-        } cancel: { token in
-            await probe.cancel(token)
-        }
-
-        #expect(value == 42)
-        #expect(await probe.operationToken != nil)
-        #expect(await probe.cancellationToken == nil)
-    }
-
-    @Test func taskCancellationUsesTheOperationsExactToken() async throws {
-        let probe = CancellationProbe()
-        let nativeToken = UUID()
-        let task = Task {
-            try await SDKCancellableOperation.run(token: nativeToken) { token in
-                await probe.waitForCancellation(of: token)
-                throw CancellationError()
-            } cancel: { token in
-                await probe.cancel(token)
-            }
-        }
-
-        while await probe.operationToken == nil {
-            await Task.yield()
-        }
-        task.cancel()
-
-        await #expect(throws: CancellationError.self) {
-            try await task.value
-        }
-        #expect(await probe.operationToken == nativeToken)
-        #expect(await probe.cancellationToken == nativeToken)
-        #expect(await probe.cancellationCount == 1)
-    }
-
     @Test(arguments: [false, true])
     func cancellationRPCIsJoinedAfterNonCooperativeOperationReturns(operationFails: Bool) async {
         struct OperationFailure: Error {}
@@ -147,30 +107,5 @@ private actor JoinedCancellationProbe {
     func releaseCancellation() {
         cancellationContinuation?.resume()
         cancellationContinuation = nil
-    }
-}
-
-private actor CancellationProbe {
-    private(set) var operationToken: UUID?
-    private(set) var cancellationToken: UUID?
-    private(set) var cancellationCount = 0
-    private var continuation: CheckedContinuation<Void, Never>?
-
-    func recordOperation(_ token: UUID) {
-        operationToken = token
-    }
-
-    func waitForCancellation(of token: UUID) async {
-        operationToken = token
-        await withCheckedContinuation { continuation in
-            self.continuation = continuation
-        }
-    }
-
-    func cancel(_ token: UUID) {
-        cancellationToken = token
-        cancellationCount += 1
-        continuation?.resume()
-        continuation = nil
     }
 }

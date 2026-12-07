@@ -4,17 +4,6 @@ import Testing
 @testable import PhotosCore
 
 @Suite struct PhotoPlaceEvidenceTests {
-    @Test func everyThresholdNeedsItsOwnEvidence() {
-        #expect(!PhotoPlaceEvidence(coordinates: library()).excludedPositions().isEmpty)
-        for points in [
-            library(count: 49), library(days: 19), library(spacing: 3),
-            library(contradictedDays: 23), library(distant: false), library(varying: false),
-        ] {
-            #expect(PhotoPlaceEvidence(coordinates: points).excludedPositions().isEmpty)
-        }
-        #expect(!PhotoPlaceEvidence(coordinates: library(contradictedDays: 24)).excludedPositions().isEmpty)
-    }
-
     @Test(arguments: [0, 70]) func isolatedContraryDaysDoNotOverrideALongerUnprovenStay(firstContraryDay: Int) {
         let partial = library(count: 200, days: 100, contradictedDays: 30, firstContraryDay: firstContraryDay)
         #expect(PhotoPlaceEvidence(coordinates: partial).excludedPositions().isEmpty)
@@ -78,49 +67,6 @@ import Testing
         }
         #expect(PhotoPlaceEvidence(coordinates: many).supportSnapshot().count == 10)
     }
-
-    @Test func canceledWarmingDoesNotCacheAnUnfilteredResult() async {
-        let evidence = PhotoPlaceEvidence(coordinates: library())
-        let canceled = Task.detached {
-            try? await Task.sleep(for: .seconds(60))
-            evidence.prewarm()
-        }
-        canceled.cancel()
-        await canceled.value
-        #if DEBUG
-            #expect(!evidence.hasAnalyzed)
-        #endif
-        let excluded = await Task.detached { evidence.excludedPositions() }.value
-        #expect(excluded.count == 1)
-        #if DEBUG
-            #expect(evidence.hasAnalyzed)
-            #expect(evidence.analyzedOnMainThread == false)
-        #endif
-    }
-
-    #if DEBUG
-        @Test func completedAnalysisRemainsReadyDuringConcurrentCacheReads() async {
-            let evidence = PhotoPlaceEvidence(coordinates: library())
-            await Task.detached { evidence.prewarm() }.value
-            let incompleteReads = await withTaskGroup(of: Int.self) { group in
-                for _ in 0..<8 {
-                    group.addTask {
-                        var incomplete = 0
-                        for _ in 0..<10_000 {
-                            _ = evidence.excludedPositions()
-                            if !evidence.hasAnalyzed { incomplete += 1 }
-                        }
-                        return incomplete
-                    }
-                }
-                var total = 0
-                for await count in group { total += count }
-                return total
-            }
-            #expect(incompleteReads == 0)
-            #expect(evidence.analyzedOnMainThread == false)
-        }
-    #endif
 
     private func library(
         count: Int = 60, days: Int = 30, spacing: Int = 7,

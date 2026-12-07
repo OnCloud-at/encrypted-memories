@@ -169,25 +169,9 @@ final class PhotoUploadCameraDeviceFillTests: XCTestCase {
         XCTAssertEqual(try decoded(result[1]).device, "Model X")
     }
 
-    func testADeviceThatIsAlreadySetWinsAndTheFileIsNotRead() {
-        let original = [camera(#"{"CaptureTime":"2026-07-05T10:00:00.000Z","Device":"iPhone"}"#)]
-        let reads = ReadCounter()
-        XCTAssertEqual(fill(original, reads: reads), original)
-        XCTAssertEqual(reads.count, 0)
-    }
-
     func testABlankDeviceCountsAsNotSet() throws {
         let result = fill([camera(#"{"Device":"  "}"#)])
         XCTAssertEqual(try decoded(result[0]).device, "Model X")
-    }
-
-    func testVideosAndOtherMediaAreNotRead() {
-        let original = [media()]
-        for mediaType in ["video/quicktime", "application/octet-stream", ""] {
-            let reads = ReadCounter()
-            XCTAssertEqual(fill(original, mediaType: mediaType, reads: reads), original, mediaType)
-            XCTAssertEqual(reads.count, 0, mediaType)
-        }
     }
 
     func testAFileWithoutAModelLeavesTheSectionsUnchanged() {

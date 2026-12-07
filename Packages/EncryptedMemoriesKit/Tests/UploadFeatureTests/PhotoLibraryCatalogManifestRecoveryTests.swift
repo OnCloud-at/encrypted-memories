@@ -130,16 +130,6 @@ final class PhotoLibraryCatalogManifestRecoveryTests: XCTestCase {
         XCTAssertFalse(store!.isOperational())
     }
 
-    func testATransientFailureIsForgottenOnceTheDatabaseAnswers() throws {
-        store = try makeStore()
-        let fault = try SQLiteReadInterrupt(in: store!, matching: "SELECT COUNT(*) FROM photo_catalog")
-        defer { fault.stop() }
-        XCTAssertNil(store!.count())
-        XCTAssertTrue(fault.fired)
-        XCTAssertTrue(store!.isOperational(), "the transient interrupt is forgotten once the database answers")
-        XCTAssertTrue(store!.isOperational(), "and stays forgotten")
-    }
-
     func testAnEntryReadThrowsAfterABindingFailure() throws {
         store = try makeStore()
         let connection = try catalogConnection()

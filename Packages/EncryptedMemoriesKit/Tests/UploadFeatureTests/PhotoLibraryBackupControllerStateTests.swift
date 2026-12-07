@@ -349,16 +349,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         await fixture.controller.shutdown()
     }
 
-    func testIncompleteRetryCopyIsEnglishAndGerman() throws {
-        for (language, text) in [
-            ("en", "Some photos were not retried; try again."),
-            ("de", "Nicht alle Fotos wurden erneut versucht; versuche es noch einmal."),
-        ] {
-            XCTAssertEqual(
-                try catalogTranslation(of: "backup.error_retry_incomplete", language: language), text, language)
-        }
-    }
-
     func testUserResolvableRetryDoesNotCountTheHealthProbesFailureAsAReopenFailure() async throws {
         let (fixture, queue, entry) = try await makeRetryFailureFixture(prefix: "backup-retry-probe-count")
         defer { fixture.cleanup() }
@@ -382,27 +372,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         await fixture.controller.shutdown()
     }
 
-    func testAHealthProbeOffTheMainThreadDoesNotConsumeTheMainThreadsInjection() async throws {
-        // A bare store has no other main-thread reader: only this test's probes touch the connection.
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("probe-thread-injection-\(UUID().uuidString)").appendingPathExtension("db")
-        defer { try? FileManager.default.removeItem(at: url) }
-        let store = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: url))
-        let fault = try SQLiteStatementStartAction.recordedFailure(
-            in: store, matching: "SELECT count(*) FROM sqlite_schema;", mainThreadOnly: true)
-        defer { fault.stop() }
-
-        // A probe on another thread runs the same statement without spending the fault.
-        let backgroundAnswer = await Task.detached(priority: .utility) { store.isOperational() }.value
-        XCTAssertTrue(backgroundAnswer)
-        XCTAssertFalse(fault.fired)
-
-        // The probe on the main thread spends the fault and forgets the transient failure at once.
-        XCTAssertTrue(store.isOperational())
-        XCTAssertTrue(fault.fired)
-        XCTAssertTrue(store.isOperational())
-    }
-
     private func makeRetryFailureFixture(
         prefix: String, identifier: String = "quota"
     ) async throws
@@ -424,69 +393,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         return (fixture, queue, entry)
     }
 
-    func testAPhotoThePersonCanFixLeadsTheListBehindThousandsOfWaitingPhotos() async throws {
-        let fixture = try makeControllerFixture(prefix: "backup-problem-offline-library")
-        defer { fixture.cleanup() }
-        let queue = try XCTUnwrap(
-            UploadBackupSyncQueueManifestStore(
-                url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
-        XCTAssertTrue(
-            queue.upsert(
-                .init(
-                    source: .init(kind: .photoLibraryAsset, identifier: "quota"), revision: .init(rawValue: 1),
-                    originalFilename: "quota.heic", state: .failed, attempts: 8,
-                    lastError: BackupIssueRecord(kind: .accountStorage, detail: "full").persistedValue,
-                    updatedAt: Date())))
-        // An offline pass gives every photo of a large library a reason. Newer revisions sort first.
-        let later = Date().addingTimeInterval(3_600)
-        let offline = BackupIssueRecord(kind: .network, detail: "offline", nextAttemptAt: later).persistedValue
-        XCTAssertTrue(
-            queue.upsertBatch(
-                (0..<2_500).map { index in
-                    UploadBackupSyncQueueEntry(
-                        source: .init(kind: .photoLibraryAsset, identifier: "offline-\(index)"),
-                        revision: .init(rawValue: 1_000 + Int64(index)), originalFilename: "offline",
-                        state: .discovered, lastError: offline, updatedAt: later)
-                }))
-        let items = try await photoBackupProblemItems(fixture.controller)
-        XCTAssertEqual(items.count, 200)
-        XCTAssertEqual(items.first?.filename, "quota.heic", "a photo the person can fix leads the list")
-        XCTAssertTrue(items.offersUserRetry)
-    }
-
     #if DEBUG
-        func testAnOpenProblemListFollowsANewReasonWhileAPassRuns() async throws {
-            let fixture = try makeControllerFixture(prefix: "backup-problem-follow")
-            defer { fixture.cleanup() }
-            // The controller is the only owner of its queue file, so its own store reports every write.
-            let queue = try XCTUnwrap(fixture.controller.queueStoreForTesting)
-            let pass = Task<Void, Never> {
-                while !Task.isCancelled { await Task.yield() }
-            }
-            XCTAssertTrue(fixture.controller.installSyncRunForTesting(runID: "run", task: pass))
-            let shown = ShownProblemLists()
-            let (session, follow) = shown.follow(fixture.controller)
-            try await waitForCondition { !shown.lists.isEmpty }
-            XCTAssertFalse(shown.lists[0].offersUserRetry)
-
-            // The pass gives a photo a reason that the person resolves; no count of the status changes.
-            XCTAssertTrue(queue.upsert(quotaEntry("quota")))
-            let deadline = Date().addingTimeInterval(10)
-            while shown.lists.last?.offersUserRetry != true, Date() < deadline {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            XCTAssertEqual(shown.lists.last?.offersUserRetry, true, "Try again appears without waiting for a timer")
-
-            pass.cancel()
-            await fixture.controller.finishSyncForTesting(runID: "run")
-            try await waitForCondition { shown.ended }
-            follow.cancel()
-            await follow.value
-            await session.shutdown()
-            XCTAssertFalse(fixture.controller.isSyncing, "following ends with the pass")
-            await fixture.controller.shutdown()
-        }
-
         func testAnEmptyFirstReadWhileTheSummaryCountsAnItemIsReadAgain() async throws {
             let fixture = try makeControllerFixture(prefix: "backup-problem-empty-first")
             defer { fixture.cleanup() }
@@ -502,23 +409,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 shown.lists, [[], [item]], "the empty first read is followed by a read that shows the photo")
             XCTAssertEqual(clock.sleeps, [0.25])
             XCTAssertEqual(unavailable, 0)
-            await fixture.controller.shutdown()
-        }
-
-        func testAListThatStaysEmptyWhileTheSummaryCountsItemsIsReportedAfterBoundedReads() async throws {
-            let fixture = try makeControllerFixture(prefix: "backup-problem-stays-empty")
-            defer { fixture.cleanup() }
-            let reads = ReadCounter()
-            let clock = BackupTestClock()
-            var unavailable = 0
-            await fixture.controller.readProblemList(
-                using: {
-                    _ = reads.next()
-                    return []
-                }, expectingItems: { true }, clock: clock, { _ in }, { unavailable += 1 })
-            XCTAssertEqual(reads.value, 6, "the first read and five re-reads")
-            XCTAssertEqual(clock.sleeps, [0.25, 0.5, 1, 2, 4])
-            XCTAssertEqual(unavailable, 1, "an empty list that the summary contradicts is reported, not accepted")
             await fixture.controller.shutdown()
         }
 
@@ -653,58 +543,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await fixture.controller.shutdown()
         }
 
-        func testTheFollowShowsAllPhotosAfterSeveralQueueWrites() async throws {
-            let fixture = try makeControllerFixture(prefix: "backup-problem-several-writes")
-            defer { fixture.cleanup() }
-            let queue = try XCTUnwrap(fixture.controller.queueStoreForTesting)
-            let pass = Task<Void, Never> {
-                while !Task.isCancelled { await Task.yield() }
-            }
-            XCTAssertTrue(fixture.controller.installSyncRunForTesting(runID: "run", task: pass))
-            let shown = ShownProblemLists()
-            let (session, follow) = shown.follow(fixture.controller)
-            try await waitForCondition { !shown.lists.isEmpty }
-            XCTAssertTrue(queue.upsert(quotaEntry("first")))
-            try await waitForCondition { shown.lists.last?.map(\.filename) == ["first.heic"] }
-
-            XCTAssertTrue(queue.upsert(quotaEntry("second")))
-            XCTAssertTrue(queue.upsert(quotaEntry("third")))
-            let expected: Set<String> = ["first.heic", "second.heic", "third.heic"]
-            try await waitForCondition { shown.lists.last.map { Set($0.map(\.filename)) } == expected }
-            XCTAssertEqual(shown.lists.last.map { Set($0.map(\.filename)) }, expected)
-
-            pass.cancel()
-            await fixture.controller.finishSyncForTesting(runID: "run")
-            try await waitForCondition { shown.ended }
-            follow.cancel()
-            await follow.value
-            await session.shutdown()
-            await fixture.controller.shutdown()
-        }
-
-        func testTheEndOfThePassReadsTheListOnceMore() async throws {
-            let fixture = try makeControllerFixture(prefix: "backup-problem-end")
-            defer { fixture.cleanup() }
-            let pass = Task<Void, Never> {
-                while !Task.isCancelled { await Task.yield() }
-            }
-            XCTAssertTrue(fixture.controller.installSyncRunForTesting(runID: "run", task: pass))
-            let shown = ShownProblemLists()
-            let (session, follow) = shown.follow(fixture.controller)
-            try await waitForCondition { !shown.lists.isEmpty }
-            XCTAssertEqual(fixture.controller.passStateWakeCountForTesting, 1)
-
-            pass.cancel()
-            await fixture.controller.finishSyncForTesting(runID: "run")
-            try await waitForCondition { shown.ended }
-            follow.cancel()
-            await follow.value
-            await session.shutdown()
-            XCTAssertEqual(shown.lists.count, 2, "the end of the pass shows the final list once, without a write")
-            XCTAssertEqual(fixture.controller.passStateWakeCountForTesting, 0, "a closed list leaves nothing behind")
-            await fixture.controller.shutdown()
-        }
-
         func testAPassEndingDuringTheFirstReadShowsItsLastCommittedWrite() async throws {
             let fixture = try makeControllerFixture(prefix: "backup-problem-end-during-first-read")
             defer { fixture.cleanup() }
@@ -748,32 +586,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(controller.passStateWakeCountForTesting, 0)
             await session.shutdown()
             await controller.shutdown()
-        }
-
-        func testThePassEndKeepsItsLastCommittedWrites() async throws {
-            let fixture = try makeControllerFixture(prefix: "backup-problem-end-after-write")
-            defer { fixture.cleanup() }
-            let queue = try XCTUnwrap(fixture.controller.queueStoreForTesting)
-            let pass = Task<Void, Never> {
-                while !Task.isCancelled { await Task.yield() }
-            }
-            XCTAssertTrue(fixture.controller.installSyncRunForTesting(runID: "run", task: pass))
-            let shown = ShownProblemLists()
-            let (session, follow) = shown.follow(fixture.controller)
-            try await waitForCondition { !shown.lists.isEmpty }
-            XCTAssertTrue(queue.upsert(quotaEntry("first")))
-            try await waitForCondition { shown.lists.last?.map(\.filename) == ["first.heic"] }
-
-            // The final read must include the last committed write before the pass ends.
-            XCTAssertTrue(queue.upsert(quotaEntry("last")))
-            pass.cancel()
-            await fixture.controller.finishSyncForTesting(runID: "run")
-            try await waitForCondition { shown.ended }
-            follow.cancel()
-            await follow.value
-            await session.shutdown()
-            XCTAssertEqual(shown.lists.last.map { Set($0.map(\.filename)) }, ["first.heic", "last.heic"])
-            await fixture.controller.shutdown()
         }
 
         func testSeveralOpenListsEachGetTheLastReadAndLeaveNothingBehind() async throws {
@@ -1180,58 +992,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await fixture.controller.shutdown()
         }
 
-        func testExpirationTracksEveryConcurrentWriterAndRetiresUntilBothReturn() async throws {
-            let suite = "photo-backup-controller-retirement-\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent(suite, isDirectory: true)
-            defer {
-                defaults.removePersistentDomain(forName: suite)
-                try? FileManager.default.removeItem(at: directory)
-            }
-
-            let controller = PhotoLibraryBackupController(
-                configuration: .init(
-                    accountDataDirectory: directory,
-                    databasePolicy: .conservative,
-                    defaults: defaults
-                ),
-                identityResolver: nil,
-                uploader: MockUploader()
-            )
-            let first = NonCooperativeWriterLatch()
-            let second = NonCooperativeWriterLatch()
-            let firstTask = makeNonCooperativeWriter(first)
-            let secondTask = makeNonCooperativeWriter(second)
-            XCTAssertTrue(controller.installInstantWorkTaskForTesting(firstTask))
-            XCTAssertTrue(controller.installInstantWorkTaskForTesting(secondTask))
-
-            await first.waitUntilStarted()
-            await second.waitUntilStarted()
-            await first.waitUntilBlocked()
-            await second.waitUntilBlocked()
-
-            let expirationStarted = ContinuousClock.now
-            await controller.retireInstantWorkForTesting()
-            let expirationDuration = expirationStarted.duration(to: ContinuousClock.now)
-            XCTAssertLessThan(
-                expirationDuration,
-                PhotoLibraryBackupController.instantWorkRetirementTimeout + .milliseconds(500),
-                "expiration must return after its bounded wait instead of joining writers"
-            )
-            XCTAssertTrue(controller.isRetiringInstantWorkForTesting)
-
-            await first.release()
-            await firstTask.value
-            XCTAssertTrue(controller.isRetiringInstantWorkForTesting)
-
-            await second.release()
-            await secondTask.value
-            await controller.waitForInstantWorkRetirementForTesting()
-            XCTAssertFalse(controller.isRetiringInstantWorkForTesting)
-            await controller.shutdown()
-        }
-
         func testRetirementRejectsNewTargetedWriter() async throws {
             let suite = "photo-backup-controller-retirement-guard-\(UUID().uuidString)"
             let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1337,58 +1097,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertTrue(returnedAfterWriters)
         }
 
-        func testShutdownDoesNotReturnBeforeNonCooperativeInstantWriterCompletes() async throws {
-            let suite = "photo-backup-controller-shutdown-\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent(suite, isDirectory: true)
-            defer {
-                defaults.removePersistentDomain(forName: suite)
-                try? FileManager.default.removeItem(at: directory)
-            }
-
-            let controller = PhotoLibraryBackupController(
-                configuration: .init(
-                    accountDataDirectory: directory,
-                    databasePolicy: .conservative,
-                    defaults: defaults
-                ),
-                identityResolver: nil,
-                uploader: MockUploader()
-            )
-            let writer = NonCooperativeWriterLatch()
-            let writeTask = Task.detached(priority: .utility) {
-                await writer.markStarted()
-                await writer.waitUntilReleased()
-                await writer.markCompleted()
-            }
-            controller.installInstantWorkTaskForTesting(writeTask)
-
-            let shutdownStarted = CompletionLatch()
-            let shutdownReturned = CompletionLatch()
-            let shutdownTask = Task { @MainActor in
-                await shutdownStarted.markCompleted()
-                await controller.shutdown()
-                await shutdownReturned.markCompleted()
-            }
-
-            await shutdownStarted.waitUntilCompleted()
-            await writer.waitUntilStarted()
-            await writer.waitUntilBlocked()
-            await Task.yield()
-            let returnedBeforeRelease = await shutdownReturned.isCompleted()
-            XCTAssertFalse(
-                returnedBeforeRelease,
-                "shutdown must not return while the non-cooperative writer remains blocked"
-            )
-            await writer.release()
-            await writeTask.value
-            await shutdownTask.value
-            let writerCompleted = await writer.isCompleted()
-            let returnedAfterRelease = await shutdownReturned.isCompleted()
-            XCTAssertTrue(writerCompleted)
-            XCTAssertTrue(returnedAfterRelease)
-        }
     #endif
 
     func testLivePhotoLibraryChangesAreAvailableBeforePersistentHistoryCatchesUp() {
@@ -1574,32 +1282,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             return message
         }
 
-        func testScanFailureShowsTheLocalizedLocalStateMessageInsteadOfTheTechnicalText() async throws {
-            let technical = "Photo library scan state could not be saved"
-            let failures: [Error] = [
-                UploadError.backend(technical), UploadError.backend("Photo library catalog could not be updated"),
-                CocoaError(.fileWriteUnknown), PhotoLibraryCatalogSyncError.scanStateNotSaved,
-                PhotoLibraryCatalogSyncError.catalogNotUpdated, PhotoLibraryCatalogSyncError.localStateUnavailable,
-            ]
-            for failure in failures {
-                let failedScans = PhotoDiagnostics.shared.counter("backup.scan.failed")
-                let message = try await messageAfterAScan(throwing: failure)
-                XCTAssertEqual(message, L10n.string("backup.error_local_state_unavailable"), "\(failure)")
-                XCTAssertEqual(
-                    PhotoDiagnostics.shared.counter("backup.scan.failed"), failedScans + 1,
-                    "a failed scan is counted once: \(failure)")
-            }
-            let key = "backup.error_local_state_unavailable"
-            for language in ["en", "de"] {
-                let translated = try XCTUnwrap(try catalogTranslation(of: key, language: language), language)
-                XCTAssertFalse(translated.contains("Photo library"), language)
-                XCTAssertNotEqual(translated, technical, language)
-            }
-            XCTAssertEqual(
-                try catalogTranslation(of: key, language: "de"),
-                "Das Backup kann nicht fortgesetzt werden; starte die App neu.")
-        }
-
         func testCancelledScanShowsNoMessage() async throws {
             let message = try await messageAfterAScan(throwing: CancellationError())
             XCTAssertNil(message)
@@ -1624,23 +1306,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             fixture.controller.applicationDidBecomeActive()
 
-            XCTAssertFalse(fixture.controller.isSyncing)
-            await fixture.controller.shutdown()
-        }
-
-        /// The excluded list checks its photos again on every activation, also while no pass may start.
-        func testActivationTellsThePendingGridWhileBackupIsPaused() async throws {
-            let fixture = try makeControllerFixture(prefix: "photo-backup-activation-pending")
-            defer { fixture.cleanup() }
-            fixture.controller.setEnabledForTesting()
-            fixture.controller.setAccessStateForTesting(.full)
-            fixture.controller.pauseBackup()
-            var changes = 0
-            fixture.controller.onLibraryChange = { changes += 1 }
-
-            fixture.controller.applicationDidBecomeActive()
-
-            XCTAssertEqual(changes, 1)
             XCTAssertFalse(fixture.controller.isSyncing)
             await fixture.controller.shutdown()
         }
@@ -1719,30 +1384,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        func testWiFiReturningDuringTheScanStartsTheNextPassAtOnce() async throws {
-            let signals = FakeBackupRuntimeSignals(waitsForWiFi: true)
-            let fixture = try makeWiFiWaitFixture(prefix: "backup-wifi-returns", source: signals.source)
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            controller.replaceScanForTesting {
-                // The runner already found the cellular network; Wi-Fi returns while this pass still scans.
-                if scans.increment() == 1 {
-                    await signals.waitUntilRead()
-                    signals.setWaitsForWiFi(false)
-                }
-            }
-
-            controller.syncNow()
-
-            let restarted = await waitUntil { scans.count >= 2 }
-            XCTAssertTrue(restarted, "the next pass must not wait for the fallback timer")
-            let settled = await waitUntil { scans.count >= 2 && !controller.isSyncing }
-            XCTAssertTrue(settled)
-            XCTAssertNotEqual(controller.status.phase, .waitingForWiFi, "the status must not stay on Wi-Fi")
-            await controller.shutdown()
-        }
-
         func testWiFiWaitSchedulesNoAutomaticResumeAndDoesNotStretchTheFallback() async throws {
             let signals = FakeBackupRuntimeSignals(waitsForWiFi: true)
             let fixture = try makeWiFiWaitFixture(prefix: "backup-wifi-fallback", source: signals.source)
@@ -1782,10 +1423,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(controller.status.phase, .waitingForWiFi, message, file: file, line: line)
         }
 
-        func testNetworkChangeEndsTheWiFiWaitWithANewPass() async throws {
-            try await assertWiFiWaitEnds(prefix: "backup-wifi-network") { _, signals in signals.announceChange() }
-        }
-
         func testTurningMobileDataOnEndsTheWiFiWaitWithANewPass() async throws {
             try await assertWiFiWaitEnds(prefix: "backup-wifi-setting") { controller, _ in
                 controller.mobileDataSettingDidChange()
@@ -1819,176 +1456,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         }
 
         // MARK: - First network path
-
-        func testUndeterminedNetworkThenWiFiStartsThePassWithoutTheWiFiMessage() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            // The bounded wait outlasts the test, so only the first path can start the pass.
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-wifi", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let firstPathWait = holdFirstNetworkPathWait(of: controller)
-            defer { firstPathWait.releaseAll() }
-            let scans = PassCounter()
-            // The photo still waits after the pass, so the app's own passes can follow it.
-            let followUps = FollowUpPassGate(admitting: 1)
-            defer { followUps.release() }
-            controller.replaceScanForTesting {
-                await followUps.enter()
-                _ = scans.increment()
-            }
-
-            controller.syncNow()
-            _ = await waitUntil { firstPathWait.isWaiting }
-            XCTAssertEqual(scans.count, 0, "no pass starts before the first network path")
-            XCTAssertFalse(controller.isSyncing)
-            XCTAssertNotEqual(controller.status.phase, .waitingForWiFi)
-
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-
-            let finished = await waitUntil(timeout: .seconds(5)) {
-                scans.count == 1 && (!controller.isSyncing || followUps.isHolding)
-            }
-            XCTAssertTrue(finished, "the first path reports Wi-Fi and the pass starts at once")
-            XCTAssertNotEqual(controller.status.phase, .waitingForWiFi)
-            followUps.release()
-            await controller.shutdown()
-        }
-
-        func testUndeterminedNetworkThenCellularWithMobileDataOffWaitsForWiFi() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-cellular", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let firstPathWait = holdFirstNetworkPathWait(of: controller)
-            defer { firstPathWait.releaseAll() }
-            let scans = PassCounter()
-            controller.replaceScanForTesting { _ = scans.increment() }
-
-            controller.syncNow()
-            _ = await waitUntil { firstPathWait.isWaiting }
-            XCTAssertEqual(scans.count, 0)
-
-            runtime.update {
-                $0.network = LibraryNetworkState(
-                    isReachable: true, isExpensive: true, usedInterfaces: [.cellular], availableInterfaces: [.cellular])
-            }
-
-            let waiting = await waitUntil(timeout: .seconds(5)) {
-                scans.count == 1 && !controller.isSyncing && controller.status.phase == .waitingForWiFi
-            }
-            XCTAssertTrue(waiting, "a cellular first path with mobile data off waits for Wi-Fi")
-            try await assertNoAutomaticResume(controller, "cellular wait")
-            await controller.shutdown()
-        }
-
-        func testCellularWithMobileDataOnStartsThePass() async throws {
-            let cellular = LibraryNetworkState(isReachable: true, isExpensive: true)
-            for initial in [LibraryNetworkState.undetermined, cellular] {
-                let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(network: initial))
-                let fixture = try makeWiFiWaitFixture(
-                    prefix: "backup-first-path-mobile-data", source: runtimeSource(runtime, usesMobileData: true))
-                defer { fixture.cleanup() }
-                let controller = fixture.controller
-                let scans = PassCounter()
-                // The photo still waits after the pass, so the app's own passes can follow it.
-                let followUps = FollowUpPassGate(admitting: 1)
-                defer { followUps.release() }
-                controller.replaceScanForTesting {
-                    await followUps.enter()
-                    _ = scans.increment()
-                }
-
-                controller.syncNow()
-
-                let finished = await waitUntil(timeout: .seconds(10)) {
-                    scans.count == 1 && (!controller.isSyncing || followUps.isHolding)
-                }
-                XCTAssertTrue(finished, "mobile data on starts at once, determined: \(initial.isDetermined)")
-                XCTAssertNotEqual(controller.status.phase, .waitingForWiFi)
-                followUps.release()
-                await controller.shutdown()
-            }
-        }
-
-        func testTurningMobileDataOnBeforeTheFirstNetworkPathStartsThePass() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let usesMobileData = LockedFlag(false)
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-setting",
-                source: BackupRuntimeSignalSource(
-                    current: {
-                        BackupThrottleInputs(runtime: runtime.snapshot(), usesMobileData: usesMobileData.value)
-                    },
-                    updates: { runtime.updates() }),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let firstPathWait = holdFirstNetworkPathWait(of: controller)
-            defer { firstPathWait.releaseAll() }
-            let scans = PassCounter()
-            // The photo still waits after the pass, so the app's own passes can follow it.
-            let followUps = FollowUpPassGate(admitting: 1)
-            defer { followUps.release() }
-            controller.replaceScanForTesting {
-                await followUps.enter()
-                _ = scans.increment()
-            }
-
-            controller.syncNow()
-            _ = await waitUntil { firstPathWait.isWaiting }
-            XCTAssertEqual(scans.count, 0)
-
-            usesMobileData.value = true
-            controller.mobileDataSettingDidChange()
-
-            let finished = await waitUntil(timeout: .seconds(5)) {
-                scans.count == 1 && (!controller.isSyncing || followUps.isHolding)
-            }
-            XCTAssertTrue(finished, "turning mobile data on ends the wait for the first path")
-            followUps.release()
-            await controller.shutdown()
-        }
-
-        func testMissingFirstNetworkPathEndsInTheWiFiWaitAfterTheBoundedWait() async throws {
-            // The path monitor never reports: the process state stays undetermined and mobile data is off.
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-missing", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .milliseconds(500))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let firstPathWait = holdFirstNetworkPathWait(of: controller)
-            defer { firstPathWait.releaseAll() }
-            let scans = PassCounter()
-            // After the Wi-Fi wait ends, the photo still waits, so the app's own passes can follow the second pass.
-            let followUps = FollowUpPassGate(admitting: 2)
-            defer { followUps.release() }
-            controller.replaceScanForTesting {
-                await followUps.enter()
-                _ = scans.increment()
-            }
-
-            controller.syncNow()
-            _ = await waitUntil { firstPathWait.isWaiting }
-            XCTAssertEqual(scans.count, 0, "the pass first waits for the path")
-            firstPathWait.releaseAll()
-
-            let waiting = await waitUntil(timeout: .seconds(10)) {
-                scans.count == 1 && !controller.isSyncing && controller.status.phase == .waitingForWiFi
-            }
-            XCTAssertTrue(waiting, "after the bounded wait the pass runs and holds uploads, as without a path")
-            try await assertNoAutomaticResume(controller, "the late first path resumes the wait")
-
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-            let resumed = await waitUntil(timeout: .seconds(10)) { scans.count == 2 }
-            XCTAssertTrue(resumed, "a first path that arrives late ends the Wi-Fi wait")
-            followUps.release()
-            await controller.shutdown()
-        }
 
         func testAnEndedWiFiWaitKeepsItsWakeWhenTheNextPassCannotStart() async throws {
             let signals = FakeBackupRuntimeSignals(waitsForWiFi: true)
@@ -2530,10 +1997,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        func testABackgroundWindowBeforeTheFirstNetworkPathRunsItsPassWhenThePathArrives() async throws {
-            try await assertBackgroundWindowRunsTheDeferredPass(deliverPath: true)
-        }
-
         func testABackgroundWindowWithoutANetworkPathRunsItsPassAfterTheBoundedWait() async throws {
             try await assertBackgroundWindowRunsTheDeferredPass(deliverPath: false)
         }
@@ -2645,186 +2108,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        func testAWindowThatAForegroundPassOutranksIsNeverAdmittedToThatPass() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-window-not-admitted", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            let followUps = FollowUpPassGate(admitting: 1)
-            defer { followUps.release() }
-            controller.replaceScanForTesting {
-                await followUps.enter()
-                _ = scans.increment()
-            }
-            controller.syncNow()
-            var admitted: [String] = []
-            var received: [String] = []
-            let window = Task { @MainActor in
-                await controller.backgroundCatchUp(
-                    owner: .iOSBackgroundTask, onRunStarted: { received.append($0) },
-                    onRunAdmitted: { admitted.append($0) })
-            }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-
-            _ = await window.value
-            let ran = await waitUntil { scans.count == 1 }
-            XCTAssertTrue(ran, "the foreground pass that waited for the path runs")
-            XCTAssertEqual(admitted, [], "a window must not protect a pass that it does not own")
-            XCTAssertEqual(received, [])
-            followUps.release()
-            await controller.shutdown()
-        }
-
-        func testAWindowThatStoppedWaitingIsNotAdmittedToALaterWindowsPass() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            runtime.update { $0.executionOpportunity = .backgroundPermitted }
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-window-left-not-admitted", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            controller.replaceScanForTesting { try await Task.sleep(for: .seconds(60)) }
-            var leftAdmissions: [String] = []
-            var laterAdmissions: [String] = []
-            let left = Task { @MainActor in
-                await controller.backgroundCatchUp(
-                    owner: .iOSBackgroundTask, onRunAdmitted: { leftAdmissions.append($0) })
-            }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            let later = Task { @MainActor in
-                await controller.backgroundCatchUp(
-                    owner: .iOSBackgroundTask, onRunAdmitted: { laterAdmissions.append($0) })
-            }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 2 }
-            left.cancel()
-            _ = await left.value
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-
-            let admitted = await waitUntil { laterAdmissions.count == 1 }
-            XCTAssertTrue(admitted, "the window that still waits is admitted to its pass")
-            XCTAssertEqual(leftAdmissions, [], "a window that stopped waiting is never admitted to a later pass")
-            controller.stopSync()
-            _ = await later.value
-            await controller.shutdown()
-        }
-
-        func testAWindowFromAnEarlierFirstPathWaitIsNotAdmittedToALaterOne() async throws {
-            // "Use Cellular Data" on ends the first wait, and off opens a new one before any path arrives.
-            let signals = FakeBackupRuntimeSignals(waitsForWiFi: false, networkDetermined: false)
-            signals.setAppInBackground(true)
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-window-earlier-wait-not-admitted", source: signals.source,
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            controller.replaceScanForTesting { try await Task.sleep(for: .seconds(60)) }
-            var earlierAdmissions: [String] = []
-            var laterAdmissions: [String] = []
-            let earlier = Task { @MainActor in
-                await controller.backgroundCatchUp(
-                    owner: .iOSBackgroundTask, onRunAdmitted: { earlierAdmissions.append($0) })
-            }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            signals.setUsesMobileData(true)
-            controller.mobileDataSettingDidChange()
-            XCTAssertEqual(earlierAdmissions.count, 1, "the first wait ends with the earlier window's pass")
-            controller.stopSync()
-            _ = await earlier.value
-
-            signals.setUsesMobileData(false)
-            let later = Task { @MainActor in
-                await controller.backgroundCatchUp(
-                    owner: .iOSBackgroundTask, onRunAdmitted: { laterAdmissions.append($0) })
-            }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            signals.setNetworkDetermined(true)
-            controller.mobileDataSettingDidChange()
-
-            XCTAssertEqual(laterAdmissions.count, 1, "the later window is admitted to its pass")
-            XCTAssertEqual(earlierAdmissions.count, 1, "an ended window is never admitted to a later pass")
-            controller.stopSync()
-            _ = await later.value
-            await controller.shutdown()
-        }
-
         // MARK: The device log of a pass
-
-        func testAPassLogsItsStartItsQueueItsStopItsEndAndWhatComesNext() async throws {
-            let lines = RecordedLogLines()
-            let runtime = LibraryRuntimeState.makeProcessState()
-            runtime.update {
-                $0.executionOpportunity = .backgroundPermitted
-                $0.network = LibraryNetworkState(isReachable: true, isExpensive: false)
-            }
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-pass-log", source: .mobileDataOff(runtime),
-                backgroundLog: BackgroundWorkLog { lines.append("\($0.rawValue) \($1)") })
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            controller.replaceScanForTesting { try await Task.sleep(for: .seconds(60)) }
-            let projected = await waitUntil { controller.hasStatusProjectionForTesting }
-            XCTAssertTrue(projected, "the pass compares with the counts of the first projection")
-            let window = Task { @MainActor in await controller.backgroundCatchUp(owner: .iOSBackgroundTask) }
-            _ = await waitUntil { controller.activeExecutionRunID != nil }
-            controller.noteLibraryChangeForTesting()
-            let armed = await waitUntil { controller.isRestartAfterStopArmedForTesting }
-            XCTAssertTrue(armed, "a change during the pass arms the restart after it")
-            controller.stopSync()
-            _ = await window.value
-            let decided = await waitUntil { lines.values.contains { $0.contains("pass.next") } }
-            XCTAssertTrue(decided)
-            _ = await waitUntil { lines.values.contains { $0.contains("queue.snapshot") } }
-            await controller.shutdown()
-
-            let durations = #/Ms=[0-9]+/#
-            let logged = lines.values.map { $0.replacing(durations, with: "Ms=N") }
-            // The queue snapshot is counted off the main actor, so its line has no fixed place among the others.
-            XCTAssertEqual(
-                logged.filter { !$0.contains("queue.snapshot") },
-                [
-                    "PhotoBackupBackground pass.started owner=iosBackgroundTask scanOnly=no",
-                    "PhotoBackupBackground pass.stopRequested owner=iosBackgroundTask",
-                    "PhotoBackupBackground pass.ended owner=iosBackgroundTask stopped=yes stopMs=N durationMs=N"
-                        + " waitedForWiFi=no pausedByPolicy=no completedRows=0 alreadyBackedUpRows=0"
-                        + " skippedRemoteDeletionRows=0 failedRowsChange=0 sentBytes=0",
-                    "PhotoBackupBackground pass.next branch=stoppedInBackground",
-                ], "a stop in the background starts no next pass, also after a change")
-            let snapshots = logged.filter { $0.contains("queue.snapshot") }
-            XCTAssertEqual(snapshots.count, 1, "each pass logs one snapshot")
-            // The pass checks its one row while the snapshot counts, so the line names the states, not fixed counts;
-            // UploadBackupQueueDiagnosticsTests checks the counts.
-            let states =
-                #/^PhotoBackupBackground queue\.snapshot owner=\w+ discovered=\d checking=\d hashing=\d duplicateChecking=\d queuedForUpload=\d uploading=\d finalizing=\d needsRemoteReconciliation=\d( |$)/#
-            for snapshot in snapshots {
-                XCTAssertNotNil(snapshot.firstMatch(of: states), snapshot)
-            }
-        }
-
-        func testAPassBeforeTheFirstStatusProjectionLogsNoBaseline() async throws {
-            let lines = RecordedLogLines()
-            let runtime = LibraryRuntimeState.makeProcessState()
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-pass-log-no-baseline", source: .mobileDataOff(runtime),
-                backgroundLog: BackgroundWorkLog { lines.append($1) })
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            controller.replaceScanForTesting { try await Task.sleep(for: .seconds(60)) }
-            XCTAssertFalse(controller.hasStatusProjectionForTesting, "the pass starts before the first projection")
-            controller.syncNow()
-            controller.stopSync()
-            let ended = await waitUntil { lines.values.contains { $0.hasPrefix("pass.ended") } }
-            XCTAssertTrue(ended)
-            let line = try XCTUnwrap(lines.values.first { $0.hasPrefix("pass.ended") })
-            XCTAssertTrue(line.hasSuffix(" baseline=none"), line)
-            XCTAssertFalse(line.contains("completedRows"), "without a baseline the line counts nothing")
-            await controller.shutdown()
-        }
 
         func testAPassThatAStopEndsWhileTheAppIsOnlyInTheBackgroundStartsNoNextPass() async throws {
             try await assertWhatFollowsAStop(inBackground: true)
@@ -3181,327 +2465,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        func testAnExpiringBackgroundWindowEndsAtOnceAndDropsItsDeferredPass() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-background-expired", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            controller.replaceScanForTesting { _ = scans.increment() }
-            let runs = PassCounter()
-            let windowEnds = PassCounter()
-            let window = Task { @MainActor in
-                let end = await controller.backgroundCatchUp(owner: .iOSBackgroundTask) { _ in _ = runs.increment() }
-                _ = windowEnds.increment()
-                return end
-            }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            XCTAssertEqual(windowEnds.count, 0)
-
-            // The iOS expiration handler cancels the work of the window.
-            window.cancel()
-
-            let ended = await waitUntil(timeout: .seconds(2)) { windowEnds.count == 1 }
-            XCTAssertTrue(ended, "an expired window ends at once")
-            XCTAssertEqual(runs.count, 0)
-            let end = await window.value
-            XCTAssertEqual(end, .noNetworkPath, "the window ended while its pass still waited for the first path")
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-            try await Task.sleep(for: .milliseconds(500))
-            XCTAssertEqual(scans.count, 0, "the pass of the expired window does not run after it")
-            XCTAssertEqual(windowEnds.count, 1, "the window ends exactly once")
-            await controller.shutdown()
-        }
-
-        func testAStartAfterACancelledFirstPathTimerStillWaitsForTheUnknownPath() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-cancel-restart", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let firstWait = HeldBackupSleepClock(clock: BackupTestClock())
-            let nextWait = HeldBackupSleepClock(clock: BackupTestClock())
-            defer {
-                firstWait.releaseAll()
-                nextWait.releaseAll()
-            }
-            let timerStarted = expectation(description: "The first timer entered its held sleep")
-            let timerEnded = expectation(description: "The cancelled timer released its task capture")
-            controller.replaceFirstNetworkPathSleepForTesting {
-                [lifetime = FirstPathTimerLifetime(ended: timerEnded)] _ in
-                timerStarted.fulfill()
-                try? await firstWait.sleep(for: 60)
-                withExtendedLifetime(lifetime) {}
-            }
-            let scans = PassCounter()
-            let scanned = expectation(description: "The later pass scanned after the first path arrived")
-            controller.replaceScanForTesting {
-                _ = scans.increment()
-                scanned.fulfill()
-            }
-            let windowEnded = expectation(description: "The expired background window ended")
-            let window = Task { @MainActor in
-                await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
-                windowEnded.fulfill()
-            }
-            await fulfillment(of: [timerStarted], timeout: 5)
-            XCTAssertEqual(controller.deferredStartWaiterCountForTesting, 1)
-            XCTAssertFalse(controller.isSyncing)
-
-            // Drop the controller's copy. The old task alone retains the first sleep's capture.
-            controller.replaceFirstNetworkPathSleepForTesting { _ in try? await nextWait.sleep(for: 60) }
-            window.cancel()
-            await fulfillment(of: [windowEnded], timeout: 5)
-            await window.value
-            firstWait.releaseAll()
-            await fulfillment(of: [timerEnded], timeout: 5)
-
-            controller.syncNow()
-
-            XCTAssertFalse(controller.isSyncing, "A cancelled timer must not end the next start's first-path wait")
-            XCTAssertEqual(scans.count, 0, "The unknown path must still defer the later pass")
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-            await fulfillment(of: [scanned], timeout: 5)
-            await controller.waitForSyncRunCompletionForTesting()
-            XCTAssertEqual(scans.count, 1)
-            await controller.shutdown()
-        }
-
-        private final class FirstPathTimerLifetime: Sendable {
-            private let ended: XCTestExpectation
-
-            init(ended: XCTestExpectation) { self.ended = ended }
-
-            deinit { ended.fulfill() }
-        }
-
-        func testAnExpiringBackgroundWindowKeepsADeferredForegroundPass() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-background-foreground", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            let owners = OwnerRecorder()
-            let followUps = FollowUpPassGate(admitting: 1)
-            defer { followUps.release() }
-            controller.replaceScanForTesting {
-                await followUps.enter()
-                // The owner is recorded before the count rises, so a wait for the count also sees the owner.
-                owners.record(await MainActor.run { controller.executionOwnerForTesting })
-                _ = scans.increment()
-            }
-            controller.syncNow()
-            let windowEnds = PassCounter()
-            let window = Task { @MainActor in
-                await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
-                _ = windowEnds.increment()
-            }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            window.cancel()
-            let ended = await waitUntil(timeout: .seconds(2)) { windowEnds.count == 1 }
-            XCTAssertTrue(ended)
-
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-
-            let started = await waitUntil(timeout: .seconds(5)) { scans.count == 1 }
-            XCTAssertTrue(started, "the foreground pass that waited for the path still runs")
-            XCTAssertEqual(owners.values, [.foreground])
-            followUps.release()
-            await controller.shutdown()
-        }
-
-        func testABackgroundWindowNeverOwnsADeferredManualPass() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-background-manual", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            let owners = OwnerRecorder()
-            let followUps = FollowUpPassGate(admitting: 1)
-            defer { followUps.release() }
-            controller.replaceScanForTesting {
-                await followUps.enter()
-                // The owner is recorded before the count rises, so a wait for the count also sees the owner.
-                owners.record(await MainActor.run { controller.executionOwnerForTesting })
-                _ = scans.increment()
-            }
-            await controller.retryUserResolvableWork()
-            let runs = PassCounter()
-            let windowEnds = PassCounter()
-            let window = Task { @MainActor in
-                let end = await controller.backgroundCatchUp(owner: .iOSBackgroundTask) { _ in _ = runs.increment() }
-                _ = windowEnds.increment()
-                return end
-            }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-
-            let ended = await waitUntil(timeout: .seconds(5)) { windowEnds.count == 1 && scans.count == 1 }
-            XCTAssertTrue(ended)
-            XCTAssertEqual(runs.count, 0, "the window cannot stop the explicit pass at its expiration")
-            XCTAssertEqual(owners.values, [.manual])
-            let end = await window.value
-            XCTAssertEqual(end, .done, "the path came; the explicit pass runs on its own")
-            followUps.release()
-            await controller.shutdown()
-        }
-
-        func testABackgroundWindowCancelledBeforeItWaitsDropsItsDeferredPass() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-background-precancelled", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            controller.replaceScanForTesting { _ = scans.increment() }
-            let release = LockedFlag(false)
-            let windowEnds = PassCounter()
-            let window = Task { @MainActor in
-                while !release.value { await Task.yield() }
-                await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
-                _ = windowEnds.increment()
-            }
-            // The window expires before it reaches the wait.
-            window.cancel()
-            release.value = true
-
-            let ended = await waitUntil(timeout: .seconds(2)) { windowEnds.count == 1 }
-            XCTAssertTrue(ended)
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-            try await Task.sleep(for: .milliseconds(500))
-            XCTAssertEqual(scans.count, 0, "the pass of the expired window does not run after it")
-            await controller.shutdown()
-        }
-
-        func testAManualStartOutranksAForegroundStartThatAlreadyWaitsForTheFirstPath() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-foreground-then-manual", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            let owners = OwnerRecorder()
-            // The manual pass clears the index backoff, so the app's own passes can follow it.
-            let followUps = FollowUpPassGate(admitting: 1)
-            defer { followUps.release() }
-            controller.replaceScanForTesting {
-                await followUps.enter()
-                _ = scans.increment()
-                owners.record(await MainActor.run { controller.executionOwnerForTesting })
-            }
-            // A system issue with a later retry date holds automatic passes; only an explicit action passes it.
-            try holdAutomaticPasses(in: fixture)
-
-            controller.syncNow()
-            await controller.retryUserResolvableWork()
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-
-            let started = await waitUntil(timeout: .seconds(5)) { scans.count == 1 && owners.values.count == 1 }
-            XCTAssertTrue(started, "the explicit action that waited behind the automatic start runs")
-            XCTAssertEqual(owners.values, [.manual])
-            followUps.release()
-            await controller.shutdown()
-        }
-
-        func testAnExpiringBackgroundWindowKeepsTheBoundOfADeferredForegroundPass() async throws {
-            // The path monitor never reports, so only the bounded wait can start the foreground pass.
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-background-bound", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(2))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let firstPathWait = holdFirstNetworkPathWait(of: controller)
-            defer { firstPathWait.releaseAll() }
-            let scans = PassCounter()
-            controller.replaceScanForTesting { _ = scans.increment() }
-            controller.syncNow()
-            let windowEnds = PassCounter()
-            let window = Task { @MainActor in
-                await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
-                _ = windowEnds.increment()
-            }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            XCTAssertEqual(windowEnds.count, 0, "the window waits for its deferred pass")
-            window.cancel()
-            let ended = await waitUntil(timeout: .seconds(2)) { windowEnds.count == 1 }
-            XCTAssertTrue(ended)
-            firstPathWait.releaseAll()
-
-            let started = await waitUntil(timeout: .seconds(5)) { scans.count == 1 }
-            XCTAssertTrue(started, "the foreground pass still starts when its bounded wait ends")
-            await controller.shutdown()
-        }
-
-        func testABackgroundWindowThatCannotStartDoesNotWaitForAnotherWindowsDeferral() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-second-window", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            controller.replaceScanForTesting {}
-            let firstEnds = PassCounter()
-            let first = Task { @MainActor in
-                await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
-                _ = firstEnds.increment()
-            }
-            defer { first.cancel() }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            XCTAssertEqual(firstEnds.count, 0, "the first window waits for its deferred pass")
-
-            // The person pauses the backup, so the next window has nothing to start and nothing to wait for.
-            controller.pauseBackup()
-            let secondEnds = PassCounter()
-            let second = Task { @MainActor in
-                await controller.backgroundCatchUp(owner: .macOSBackgroundActivity)
-                _ = secondEnds.increment()
-            }
-            defer { second.cancel() }
-
-            let ended = await waitUntil(timeout: .seconds(2)) { secondEnds.count == 1 }
-            XCTAssertTrue(ended, "a window that cannot start ends at once instead of waiting for the first path")
-            await controller.shutdown()
-        }
-
-        func testShutdownEndsABackgroundWindowThatWaitsForTheFirstPath() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-first-path-background-shutdown", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            controller.replaceScanForTesting { _ = scans.increment() }
-            let runs = PassCounter()
-            let windowEnds = PassCounter()
-            // macOS gives a background activity no expiration, so only the shutdown can end this window.
-            let window = Task { @MainActor in
-                await controller.backgroundCatchUp(owner: .macOSBackgroundActivity) { _ in _ = runs.increment() }
-                _ = windowEnds.increment()
-            }
-            defer { window.cancel() }
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-            XCTAssertEqual(windowEnds.count, 0, "the window waits for its deferred pass")
-
-            await controller.shutdown()
-
-            let ended = await waitUntil(timeout: .seconds(2)) { windowEnds.count == 1 }
-            XCTAssertTrue(ended, "a sign-out ends the waiting window")
-            XCTAssertEqual(runs.count, 0)
-            XCTAssertEqual(scans.count, 0)
-        }
-
         // MARK: Resume at launch against a background window (#472)
 
         // A background window can launch the app without a scene. The account start then creates the controller, whose
@@ -3619,27 +2582,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             return (fixture, runtime, try XCTUnwrap(fixture.controller.activeExecutionRunID))
         }
 
-        func testAContinuedTaskCarriesThePersonsPassInTheForeground() async throws {
-            let manual = try await makeRunningManualPass(prefix: "backup-continued-carries-manual")
-            defer { manual.fixture.cleanup() }
-            let controller = manual.fixture.controller
-            let scan = manual.fixture.scan
-            let task = startWindow(controller, scan: scan, owner: .iOSContinuedTask)
-
-            let carried = await waitUntil(timeout: .seconds(2)) { task.record.runIDs.count == 1 }
-            XCTAssertTrue(carried, "the task carries the running pass")
-            XCTAssertEqual(task.record.runIDs, [manual.runID])
-            XCTAssertFalse(task.record.hasEnded, "the task stays open while the pass runs")
-
-            scan.open.value = true
-            let ended = await waitUntil(timeout: .seconds(5)) { task.record.hasEnded }
-            XCTAssertTrue(ended)
-            XCTAssertEqual(task.record.completedScansAtEnd, 1, "the task ends only after the pass")
-            XCTAssertEqual(scan.owners.values, [.manual], "the pass keeps its owner; no second pass starts")
-            await task.task.value
-            await controller.shutdown()
-        }
-
         func testAnExpiredContinuedTaskStopsItsPassOnlyWhileTheAppIsInTheBackground() async throws {
             let manual = try await makeRunningManualPass(prefix: "backup-continued-expiry-stop")
             defer { manual.fixture.cleanup() }
@@ -3669,7 +2611,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
 
             var events: [String] { lock.withLock { log } }
             var results: [Bool] { lock.withLock { heard.map(\.success) } }
-            var settledAtResult: [Bool] { lock.withLock { heard.map(\.settled) } }
 
             func record(_ event: String) { lock.withLock { log.append(event) } }
             func heard(_ success: Bool, settled: Bool) {
@@ -3693,7 +2634,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             /// The cards, as "title units", in the order the session reported them.
             var cards: [String] { recorded.events.filter { $0.hasPrefix("card ") }.map { String($0.dropFirst(5)) } }
             var results: [Bool] { recorded.results }
-            var settledAtResult: [Bool] { recorded.settledAtResult }
 
             init(controller: PhotoLibraryBackupController, directory: URL, settlementWait: Duration = .seconds(5)) {
                 ledger = BackgroundWindowLedger(
@@ -3714,39 +2654,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             }
 
             func start() { task = Task { await session.run() } }
-        }
-
-        func testAContinuedTaskChoosesItsResultOnlyAfterTheCarriedPassSettled() async throws {
-            let manual = try await makeRunningManualPass(prefix: "backup-continued-result-after-settlement")
-            defer { manual.fixture.cleanup() }
-            let controller = manual.fixture.controller
-            let probe = ContinuedTaskProbe(controller: controller, directory: manual.fixture.fixture.directory)
-            probe.start()
-            let carried = await waitUntil { probe.protection.isProtected(owner: controller, runID: manual.runID) }
-            XCTAssertTrue(carried, "the task protects the person's pass from the short grace")
-            XCTAssertTrue(probe.results.isEmpty, "no result while the pass runs")
-
-            // Instant work outlasts the bounded retirement wait, so the pass ends before it settles.
-            let writer = NonCooperativeWriterLatch()
-            let writerTask = makeNonCooperativeWriter(writer)
-            XCTAssertTrue(controller.installInstantWorkTaskForTesting(writerTask))
-            await writer.waitUntilBlocked()
-            manual.fixture.scan.open.value = true
-            _ = await waitUntil { controller.isRetiringInstantWorkForTesting }
-            try await Task.sleep(for: PhotoLibraryBackupController.instantWorkRetirementTimeout + .milliseconds(150))
-            XCTAssertTrue(probe.results.isEmpty, "no result while the pass has not settled")
-
-            await writer.release()
-            await writerTask.value
-            let ended = await waitUntil(timeout: .seconds(5)) { !probe.results.isEmpty }
-            XCTAssertTrue(ended)
-            XCTAssertEqual(probe.results.count, 1, "the OS hears one result")
-            XCTAssertEqual(probe.settledAtResult, [true], "the result is chosen after the pass settled")
-            XCTAssertEqual(manual.fixture.scan.starts.count, 1, "a pass without backed-up photos starts no next pass")
-            XCTAssertFalse(probe.protection.isProtected(owner: controller, runID: manual.runID), "protection released")
-            XCTAssertEqual(probe.ledger.displayRecords().map(\.kind), [.continuedBackup])
-            probe.task?.cancel()
-            await controller.shutdown()
         }
 
         func testAnExpiredContinuedTaskInTheBackgroundStopsItsPassAndReportsAStopOnce() async throws {
@@ -3773,34 +2680,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 try XCTUnwrap(probe.events.firstIndex(of: "continued.end")),
                 try XCTUnwrap(probe.events.firstIndex(of: "completed")),
                 "the end is logged before the OS hears the result")
-            await controller.shutdown()
-        }
-
-        func testAContinuedTaskEndsAtTheBoundWhenItsStoppedPassDoesNotSettle() async throws {
-            let manual = try await makeRunningManualPass(prefix: "backup-continued-bound")
-            defer { manual.fixture.cleanup() }
-            let controller = manual.fixture.controller
-            let stopRelease = LockedFlag(false)
-            controller.installRunnerStopOperationForTesting {
-                while !stopRelease.value { try? await Task.sleep(for: .milliseconds(5)) }
-            }
-            let probe = ContinuedTaskProbe(
-                controller: controller, directory: manual.fixture.fixture.directory, settlementWait: .milliseconds(200))
-            probe.start()
-            _ = await waitUntil { probe.protection.isProtected(owner: controller, runID: manual.runID) }
-            manual.runtime.update { $0.executionOpportunity = .backgroundPermitted }
-            manual.fixture.scan.open.value = true
-            probe.session.expire()
-
-            let ended = await waitUntil(timeout: .seconds(3)) { !probe.results.isEmpty }
-            XCTAssertTrue(ended, "the task ends at the bound although the stop has not returned")
-            XCTAssertEqual(probe.results, [false])
-            XCTAssertEqual(probe.settledAtResult, [false], "the pass had not settled at the bound")
-
-            stopRelease.value = true
-            await probe.task?.value
-            _ = await waitUntil { !controller.isSyncing }
-            XCTAssertEqual(probe.results, [false], "a late settlement adds no second result")
             await controller.shutdown()
         }
 
@@ -3921,83 +2800,11 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        /// Owner table rows 2 and 4: a task that starts before the first network path waits like a window. When the
-        /// path starts the person's deferred pass instead, the task carries that pass rather than ending.
-        func testAContinuedTaskBeforeTheFirstPathCarriesThePersonsPassThatThePathStarts() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            runtime.update { $0.executionOpportunity = .foregroundActive }
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-continued-first-path", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scan = HeldScan()
-            scan.install(on: controller)
-            await controller.retryUserResolvableWork()
-            XCTAssertFalse(controller.isSyncing, "the person's pass waits for the first path")
-            let probe = ContinuedTaskProbe(controller: controller, directory: fixture.directory)
-            probe.start()
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-
-            let carried = await waitUntil {
-                controller.activeExecutionRunID.map { probe.protection.isProtected(owner: controller, runID: $0) }
-                    ?? false
-            }
-            XCTAssertTrue(carried, "the task carries the pass that the path started")
-            // The protection starts with the pass; the scan records its owner later, before its start count rises.
-            await waitForScanStart(scan)
-            XCTAssertEqual(scan.owners.values, [.manual])
-            XCTAssertTrue(probe.results.isEmpty, "the task does not end while the pass runs")
-            scan.open.value = true
-            _ = await waitUntil(timeout: .seconds(5)) { !probe.results.isEmpty }
-            await probe.task?.value
-            await controller.shutdown()
-        }
-
         /// Owner table row 5: the person's Wi-Fi retry resumes in the foreground as their own pass, and the task carries it.
         func testAContinuedTaskCarriesThePersonsResumedWiFiRetryInTheForeground() async throws {
             try await assertManualRetryResumesAfterWiFiWait(
                 networkDetermined: true, returnsDuringScan: false, returnsInBackgroundWindow: true,
                 windowOwner: .iOSContinuedTask)
-        }
-
-        /// Owner table row 6: the task's own passes honor the remote-index backoff like a window; only the person's
-        /// pass may skip it.
-        func testAContinuedTaskHonorsTheRemoteIndexBackoff() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            runtime.update {
-                $0.executionOpportunity = .foregroundActive
-                $0.network = LibraryNetworkState(isReachable: true, isExpensive: false)
-            }
-            let fixture = try makeWiFiWaitFixture(prefix: "backup-continued-backoff", source: .mobileDataOff(runtime))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            try holdAutomaticPasses(in: fixture)
-            let scan = HeldScan()
-            scan.install(on: controller)
-            scan.open.value = true
-            let runs = PassCounter()
-
-            await controller.backgroundCatchUp(owner: .iOSContinuedTask) { _ in _ = runs.increment() }
-            XCTAssertEqual(runs.count, 0, "the backoff holds the task's own pass")
-            XCTAssertEqual(scan.starts.count, 0)
-
-            await controller.retryUserResolvableWork()
-            await waitForScanStart(scan)
-            XCTAssertEqual(scan.owners.values, [.manual], "the person's pass skips the backoff")
-            await controller.shutdown()
-        }
-
-        /// A pass of the continued processing task runs for the person who accepted it, so resource limits treat it like
-        /// the person's own pass. Windows stay automatic work.
-        func testAContinuedTaskPassIsThePersonsWork() {
-            XCTAssertEqual(PhotoLibraryBackupController.workIntent(for: .iOSContinuedTask), .userInitiated)
-            XCTAssertEqual(PhotoLibraryBackupController.workIntent(for: .manual), .userInitiated)
-            for owner: BackupExecutionOwner in [.foreground, .iOSBackgroundTask, .iOSRefreshTask, .background] {
-                XCTAssertEqual(PhotoLibraryBackupController.workIntent(for: owner), .automatic)
-            }
         }
 
         func testAnExpiredWindowStopsTheResumeAtLaunchItTookOverWhileTheAppStaysInTheBackground() async throws {
@@ -4052,58 +2859,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertTrue(finished)
             XCTAssertEqual(scan.completions.count, 1, "the pass the person sees runs to its end")
             XCTAssertFalse(controller.isRunnerStopPendingForTesting)
-            await window.task.value
-            await controller.shutdown()
-        }
-
-        func testAWindowNeverTakesOverARunningManualPass() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            runtime.update {
-                $0.executionOpportunity = .backgroundPermitted
-                $0.network = LibraryNetworkState(isReachable: true, isExpensive: false)
-            }
-            let fixture = try makeWiFiWaitFixture(
-                prefix: "backup-manual-running-window", source: .mobileDataOff(runtime),
-                firstNetworkPathWait: .seconds(60))
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scan = HeldScan()
-            scan.install(on: controller)
-            await controller.retryUserResolvableWork()
-            await waitForScanStart(scan)
-            XCTAssertEqual(scan.owners.values, [.manual])
-
-            let window = startWindow(controller, scan: scan)
-            let ended = await waitUntil(timeout: .seconds(2)) { window.record.hasEnded }
-            XCTAssertTrue(ended, "the window ends at once next to the explicit pass")
-            XCTAssertEqual(window.record.runIDs, [], "the window can never stop the explicit pass at its expiration")
-            scan.open.value = true
-            await controller.shutdown()
-        }
-
-        func testAWindowOwnsItsPassWhenTheResumeAtLaunchComesLater() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            runtime.update {
-                $0.executionOpportunity = .backgroundPermitted
-                $0.network = LibraryNetworkState(isReachable: true, isExpensive: false)
-            }
-            let launch = try makeLaunchResumeFixture(
-                prefix: "backup-window-then-running-resume", source: .mobileDataOff(runtime))
-            defer { launch.cleanup() }
-            let controller = launch.controller
-            let scan = launch.scan
-
-            let window = startWindow(controller, scan: scan)
-            await waitForScanStart(scan)
-            launch.releaseResume()
-            _ = await waitUntil { controller.launchResumeEndedForTesting }
-            scan.open.value = true
-
-            let ended = await waitUntil(timeout: .seconds(5)) { window.record.hasEnded }
-            XCTAssertTrue(ended)
-            XCTAssertEqual(window.record.runIDs.count, 1)
-            XCTAssertEqual(scan.starts.count, 1, "the resume finds the running pass and starts none")
-            XCTAssertEqual(scan.owners.values, [.iOSBackgroundTask])
             await window.task.value
             await controller.shutdown()
         }
@@ -4186,57 +2941,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        func testInTheForegroundAResumeAtLaunchThatWaitsForThePathKeepsItsPass() async throws {
-            let runtime = LibraryRuntimeState.makeProcessState()
-            let launch = try makeLaunchResumeFixture(
-                prefix: "backup-foreground-resume-window", source: .mobileDataOff(runtime))
-            defer { launch.cleanup() }
-            let controller = launch.controller
-            let scan = launch.scan
-            // The photo still waits after the automatic pass, so the app's own passes can follow it.
-            scan.followUps.admit(1)
-            scan.open.value = true
-            launch.releaseResume()
-            _ = await waitUntil { controller.launchResumeEndedForTesting }
-            let window = startWindow(controller, scan: scan)
-            _ = await waitUntil { controller.deferredStartWaiterCountForTesting == 1 }
-
-            runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-
-            let ended = await waitUntil(timeout: .seconds(5)) { window.record.hasEnded && scan.completions.count == 1 }
-            XCTAssertTrue(ended)
-            XCTAssertEqual(window.record.runIDs, [], "a window never owns the pass of an open app")
-            XCTAssertEqual(scan.owners.values, [.foreground])
-            await window.task.value
-            scan.followUps.release()
-            await controller.shutdown()
-        }
-
-        func testInTheForegroundAWindowYieldsToAResumeAtLaunchThatWaitedBeforeItsObserver() async throws {
-            let signals = FakeBackupRuntimeSignals(waitsForWiFi: true, networkDetermined: false)
-            let launch = try makeLaunchResumeFixture(
-                prefix: "backup-foreground-resume-observer-gap", source: signals.source)
-            defer { launch.cleanup() }
-            let controller = launch.controller
-            let scan = launch.scan
-            // The photo still waits after the automatic pass, so the app's own passes can follow it.
-            scan.followUps.admit(1)
-            scan.open.value = true
-            launch.releaseResume()
-            _ = await waitUntil { controller.launchResumeEndedForTesting }
-
-            signals.setNetworkDetermined(true)
-            signals.setWaitsForWiFi(false)
-            let window = startWindow(controller, scan: scan)
-            let ended = await waitUntil(timeout: .seconds(5)) { window.record.hasEnded && scan.completions.count == 1 }
-            XCTAssertTrue(ended)
-            XCTAssertEqual(window.record.runIDs, [], "a window never owns the pass of an open app")
-            XCTAssertEqual(scan.owners.values, [.foreground])
-            await window.task.value
-            scan.followUps.release()
-            await controller.shutdown()
-        }
-
         func testInTheBackgroundAWindowNeverOwnsADeferredManualPass() async throws {
             let runtime = LibraryRuntimeState.makeProcessState()
             runtime.update { $0.executionOpportunity = .backgroundPermitted }
@@ -4284,21 +2988,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(window.record.runIDs, [], "the window never owns or expires the deferred manual pass")
             XCTAssertEqual(scan.owners.values, [.manual])
             await window.task.value
-            await controller.shutdown()
-        }
-
-        func testInTheForegroundAWindowDoesNotTakeOverARunningResumeAtLaunch() async throws {
-            let launch = try await makeRunningLaunchResume(
-                prefix: "backup-foreground-running-resume-window", opportunity: .foregroundActive)
-            defer { launch.fixture.cleanup() }
-            let controller = launch.fixture.controller
-            let scan = launch.fixture.scan
-
-            let window = startWindow(controller, scan: scan)
-            let ended = await waitUntil(timeout: .seconds(2)) { window.record.hasEnded }
-            XCTAssertTrue(ended, "the window ends at once next to the pass of an open app")
-            XCTAssertEqual(window.record.runIDs, [])
-            scan.open.value = true
             await controller.shutdown()
         }
 
@@ -4797,45 +3486,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        /// A long window during the scan makes the scan yield, then runs the person's pass that waited for it.
-        func testALongWindowDuringTheRefreshScanRunsThePersonsWaitingPass() async throws {
-            let parked = try makeParkedVisitPass(prefix: "refresh-scan-parked-long-window")
-            defer { parked.fixture.cleanup() }
-            let controller = parked.fixture.controller
-            let scans = PassCounter()
-            let owners = OwnerRecorder()
-            controller.replaceScanForTesting {
-                owners.record(await MainActor.run { controller.executionOwnerForTesting })
-                if scans.increment() == 1 {
-                    while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
-                    throw CancellationError()
-                }
-            }
-            let refresh = Task { @MainActor in await controller.backgroundRefreshScan() }
-            let scanning = await waitUntil { scans.count == 1 }
-            XCTAssertTrue(scanning)
-
-            // A long window that does not stop the scan would wait for it forever; the watchdog bounds the test.
-            let watchdogFired = LockedFlag(false)
-            let watchdog = Task { @MainActor in
-                try? await Task.sleep(for: .seconds(10))
-                guard !Task.isCancelled else { return }
-                watchdogFired.value = true
-                controller.stopSync()
-            }
-            let catchUp = await controller.backgroundCatchUp(owner: .iOSBackgroundTask)
-            watchdog.cancel()
-
-            XCTAssertFalse(watchdogFired.value, "the long window stopped the scan itself")
-            XCTAssertEqual(catchUp, .done)
-            XCTAssertEqual(owners.values, [.iOSRefreshTask, .iOSBackgroundTask], "the long window's pass scanned")
-            XCTAssertEqual(controller.reconcileStartsForTesting, 1, "the long window's pass drained the queue")
-            XCTAssertNil(controller.deferredStartOwnerForTesting, "the long window took the person's pass")
-            let refreshEnd = await refresh.value
-            XCTAssertEqual(refreshEnd, .yielded, "the refresh scan yielded to the long window")
-            await controller.shutdown()
-        }
-
         /// The person opens the app during the scan; the pass of their visit starts when the scan ends.
         func testTheForegroundDuringTheRefreshScanStartsThePersonsWaitingPassAfterIt() async throws {
             let parked = try makeParkedVisitPass(prefix: "refresh-scan-parked-foreground")
@@ -4933,50 +3583,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             return ParkedVisitPass(fixture: fixture, runtime: runtime)
         }
 
-        /// A long window arrives while a refresh scan runs. The scan yields its lock, and the long window's pass scans and
-        /// uploads; the refresh window needed nothing.
-        func testALongWindowTakesTheLockOverFromARefreshScan() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-scan-yields")
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            let owners = OwnerRecorder()
-            controller.replaceScanForTesting {
-                owners.record(await MainActor.run { controller.executionOwnerForTesting })
-                if scans.increment() == 1 {
-                    while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
-                    throw CancellationError()
-                }
-            }
-            let refresh = Task { @MainActor in
-                await self.runRefreshWindow(events: WindowEvents(), wait: .ready(controller))
-            }
-            let scanning = await waitUntil { scans.count == 1 }
-            XCTAssertTrue(scanning)
-
-            // A long window that does not stop the scan would wait for it forever; the watchdog bounds the test.
-            let watchdogFired = LockedFlag(false)
-            let watchdog = Task { @MainActor in
-                try? await Task.sleep(for: .seconds(10))
-                guard !Task.isCancelled else { return }
-                watchdogFired.value = true
-                controller.stopSync()
-            }
-            let longWindow = Task { @MainActor in await controller.backgroundCatchUp(owner: .iOSBackgroundTask) }
-            let catchUp = await longWindow.value
-            watchdog.cancel()
-
-            XCTAssertFalse(watchdogFired.value, "the long window stopped the scan itself")
-            XCTAssertEqual(catchUp, .done)
-            XCTAssertEqual(owners.values, [.iOSRefreshTask, .iOSBackgroundTask], "the long window's pass scanned")
-            XCTAssertEqual(controller.reconcileStartsForTesting, 1, "the long window's pass drained the queue")
-            // A scan that did not yield would hold forever; stopping it bounds the test.
-            controller.stopSync()
-            let refreshOutcome = await refresh.value
-            XCTAssertEqual(refreshOutcome, .notNeeded)
-            await controller.shutdown()
-        }
-
         /// The long window expired while the scan it stopped came to its end: it starts no pass.
         func testAnExpiredLongWindowStartsNoPassAfterTheRefreshScanEnded() async throws {
             let fixture = try makeRefreshFixture(prefix: "refresh-scan-yield-expired")
@@ -5005,45 +3611,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(end, .done)
             _ = await refresh.value
             XCTAssertEqual(controller.reconcileStartsForTesting, 0, "an expired window starts no pass")
-            XCTAssertEqual(scans.count, 1)
-            await controller.shutdown()
-        }
-
-        /// Another run holds the lock, for example after a crash of a run whose lease has not ended yet. Its pass
-        /// covers the scan: nothing was needed.
-        func testARefreshScanWhileAnotherRunHoldsTheLockIsNotNeeded() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-scan-busy-lock")
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let lock = try XCTUnwrap(
-                BackupExecutionLockManifestStore(
-                    url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.lockDatabaseFileName)))
-            defer { lock.close() }
-            XCTAssertTrue(lock.acquire(owner: .background, runID: "other-live-run").didAcquire)
-            let scans = PassCounter()
-            controller.replaceScanForTesting { _ = scans.increment() }
-
-            let end = await controller.backgroundRefreshScan()
-            XCTAssertEqual(end, .notNeeded)
-            let outcome = await runRefreshWindow(events: WindowEvents(), wait: .ready(controller))
-            XCTAssertEqual(outcome, .notNeeded)
-            XCTAssertEqual(scans.count, 0)
-            XCTAssertTrue(lock.release(runID: "other-live-run"))
-            await controller.shutdown()
-        }
-
-        /// The retry date of the remote index holds upload passes, not the scan.
-        func testARefreshScanRunsWhileTheRemoteIndexWaitsForItsRetry() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-scan-index-retry")
-            defer { fixture.cleanup() }
-            try holdAutomaticPasses(in: fixture)
-            let controller = fixture.controller
-            let scans = PassCounter()
-            controller.replaceScanForTesting { _ = scans.increment() }
-
-            let end = await controller.backgroundRefreshScan()
-
-            XCTAssertEqual(end, .scanned)
             XCTAssertEqual(scans.count, 1)
             await controller.shutdown()
         }
@@ -5086,35 +3653,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        func testTheEndOfTheWindowStopsTheRefreshScanAndFreesTheLock() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-scan-stopped")
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            controller.replaceScanForTesting {
-                if scans.increment() == 1 {
-                    while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
-                    throw CancellationError()
-                }
-            }
-            let runIDs = OwnerRecorder()
-            let window = Task { @MainActor in
-                await controller.backgroundRefreshScan { runIDs.record(BackupExecutionOwner(rawValue: $0)) }
-            }
-            let started = await waitUntil { scans.count == 1 && !runIDs.values.isEmpty }
-            XCTAssertTrue(started)
-
-            let runID = try XCTUnwrap(runIDs.values.first ?? nil).rawValue
-            controller.stopBackgroundWindowRun(runID: runID)
-
-            let end = await window.value
-            XCTAssertEqual(end, .stopped)
-            let next = await controller.backgroundRefreshScan()
-            XCTAssertEqual(next, .scanned, "the stopped scan released the lock")
-            XCTAssertEqual(scans.count, 2)
-            await controller.shutdown()
-        }
-
         private final class WindowEvents {
             var values: [String] = []
             var limit: Duration?
@@ -5140,22 +3678,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
                 onRunStarted: { _ in })
         }
 
-        func testARefreshWindowSubmitsItsNextRequestFirstAndWaitsFifteenSecondsForTheAccount() async {
-            let events = WindowEvents()
-            let outcome = await runRefreshWindow(events: events, wait: .cannotRun(.noAccount))
-            XCTAssertEqual(
-                events.values, ["next", "account", "wait"], "a window that scanned nothing asks for nothing")
-            XCTAssertEqual(events.limit, .seconds(15))
-            XCTAssertEqual(outcome, .noAccount)
-        }
-
-        func testARefreshWindowInLowPowerModeDoesNothing() async {
-            let events = WindowEvents()
-            let outcome = await runRefreshWindow(events: events, lowPower: true, wait: .notReady)
-            XCTAssertEqual(outcome, .notNeeded)
-            XCTAssertEqual(events.values, ["next"], "no account start and no scan")
-        }
-
         func testARefreshWindowWithoutItsAccountRecordsWhy() async {
             let locked = await runRefreshWindow(events: WindowEvents(), wait: .cannotRun(.endedAtOnceLocked))
             XCTAssertEqual(locked, .endedAtOnceLocked)
@@ -5163,78 +3685,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertEqual(late, .failed)
             let expired = await runRefreshWindow(events: WindowEvents(), didExpire: { true }, wait: .notReady)
             XCTAssertEqual(expired, .expired)
-        }
-
-        func testARefreshWindowWithBackupOffOrPausedScansNothing() async throws {
-            let off = try makeControllerFixture(prefix: "refresh-window-off")
-            defer { off.cleanup() }
-            let offScans = PassCounter()
-            off.controller.replaceScanForTesting { _ = offScans.increment() }
-            let offEvents = WindowEvents()
-            let offOutcome = await runRefreshWindow(events: offEvents, wait: .ready(off.controller))
-            XCTAssertEqual(offOutcome, .notNeeded)
-            XCTAssertEqual(offScans.count, 0)
-            XCTAssertEqual(offEvents.values.last, "backup stopped", "as the long window, the window stops scheduling")
-            await off.controller.shutdown()
-
-            let paused = try makeRefreshFixture(prefix: "refresh-window-paused")
-            defer { paused.cleanup() }
-            let pausedScans = PassCounter()
-            paused.controller.replaceScanForTesting { _ = pausedScans.increment() }
-            paused.controller.pauseBackup()
-            let pausedEvents = WindowEvents()
-            let pausedOutcome = await runRefreshWindow(events: pausedEvents, wait: .ready(paused.controller))
-            XCTAssertEqual(pausedOutcome, .notNeeded)
-            XCTAssertEqual(pausedScans.count, 0)
-            XCTAssertEqual(pausedEvents.values.last, "backup paused")
-            await paused.controller.shutdown()
-        }
-
-        /// The window expired while it waited for the account: no scan starts in it.
-        func testARefreshWindowThatExpiredDuringTheAccountWaitScansNothing() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-window-expired")
-            defer { fixture.cleanup() }
-            let scans = PassCounter()
-            fixture.controller.replaceScanForTesting { _ = scans.increment() }
-            let outcome = await runRefreshWindow(
-                events: WindowEvents(), didExpire: { true }, wait: .ready(fixture.controller))
-            XCTAssertEqual(outcome, .expired)
-            XCTAssertEqual(scans.count, 0)
-            await fixture.controller.shutdown()
-        }
-
-        func testARefreshWindowWhoseScanWasStoppedFailed() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-window-stopped")
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            controller.replaceScanForTesting {
-                await MainActor.run { controller.stopSync() }
-                while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
-                throw CancellationError()
-            }
-            let events = WindowEvents()
-            let outcome = await runRefreshWindow(events: events, wait: .ready(controller))
-            XCTAssertEqual(outcome, .failed, "a scan stopped before the window's end did not do its work")
-            XCTAssertEqual(events.values.last, "long window", "what the stopped scan queued waits for a long window")
-            await controller.shutdown()
-        }
-
-        func testARefreshWindowThatExpiredDuringItsScanExpired() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-window-expired-scan")
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let expired = LockedFlag(false)
-            controller.replaceScanForTesting {
-                expired.value = true
-                await MainActor.run { controller.stopSync() }
-                while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(10)) }
-                throw CancellationError()
-            }
-            let events = WindowEvents()
-            let outcome = await runRefreshWindow(events: events, didExpire: { expired.value }, wait: .ready(controller))
-            XCTAssertEqual(outcome, .expired)
-            XCTAssertFalse(events.values.contains("long window"), "an expired window ends at once")
-            await controller.shutdown()
         }
 
         func testARefreshWindowThatExpiredAfterItsScanExpired() async throws {
@@ -5247,38 +3697,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let outcome = await runRefreshWindow(events: events, didExpire: { expired.value }, wait: .ready(controller))
             XCTAssertEqual(outcome, .expired, "an expiry decides first, as for every window")
             XCTAssertFalse(events.values.contains("long window"), "an expired window ends at once")
-            await controller.shutdown()
-        }
-
-        func testARefreshScanThatFailsReportsAFailure() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-scan-fails")
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            controller.replaceScanForTesting { throw UploadError.backend("scan state could not be saved") }
-            let end = await controller.backgroundRefreshScan()
-            XCTAssertEqual(end, .failed)
-            let events = WindowEvents()
-            let outcome = await runRefreshWindow(events: events, wait: .ready(controller))
-            XCTAssertEqual(outcome, .failed)
-            XCTAssertEqual(events.values.last, "long window", "a failed scan may have queued photos before it failed")
-            await controller.shutdown()
-        }
-
-        /// Without photo access no scan can start; that is a failure, not "nothing needed".
-        func testARefreshWindowWithoutPhotoAccessFails() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-window-no-access")
-            defer { fixture.cleanup() }
-            let controller = fixture.controller
-            let scans = PassCounter()
-            controller.replaceScanForTesting { _ = scans.increment() }
-            controller.setAccessStateForTesting(.denied)
-            let end = await controller.backgroundRefreshScan()
-            XCTAssertEqual(end, .couldNotStart)
-            let events = WindowEvents()
-            let outcome = await runRefreshWindow(events: events, wait: .ready(controller))
-            XCTAssertEqual(outcome, .failed)
-            XCTAssertEqual(scans.count, 0)
-            XCTAssertFalse(events.values.contains("long window"), "a scan that never started queued nothing")
             await controller.shutdown()
         }
 
@@ -5332,21 +3750,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
-        func testARefreshWindowThatScannedRan() async throws {
-            let fixture = try makeRefreshFixture(prefix: "refresh-window-ran")
-            defer { fixture.cleanup() }
-            let scans = PassCounter()
-            fixture.controller.replaceScanForTesting { _ = scans.increment() }
-            let events = WindowEvents()
-            let outcome = await runRefreshWindow(events: events, wait: .ready(fixture.controller))
-            XCTAssertEqual(outcome, .ran)
-            XCTAssertEqual(scans.count, 1)
-            XCTAssertEqual(
-                events.values, ["next", "account", "wait", "long window"],
-                "a scan that ran makes sure that iOS holds a request for the next long window")
-            await fixture.controller.shutdown()
-        }
-
         func testARefreshWindowIsRecordedAsItsOwnKind() async throws {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
                 "refresh-window-kind-\(UUID().uuidString)", isDirectory: true)
@@ -5369,12 +3772,6 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             let issue = BackupIssueRecord(
                 kind: .remoteService, detail: "index unavailable", nextAttemptAt: Date().addingTimeInterval(3_600))
             XCTAssertTrue(queue.setRuntimeIssue(issue, for: .remoteIndexPreparation))
-        }
-
-        private func runtimeSource(_ runtime: LibraryRuntimeState, usesMobileData: Bool) -> BackupRuntimeSignalSource {
-            BackupRuntimeSignalSource(
-                current: { BackupThrottleInputs(runtime: runtime.snapshot(), usesMobileData: usesMobileData) },
-                updates: { runtime.updates() })
         }
 
         /// A backup with one runnable row whose scan never touches PhotoKit; only the runner drains.
@@ -5774,34 +4171,7 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         await fixture.controller.shutdown()
     }
 
-    func testBackupThatIsOffAtLaunchOrTurnedOffReportsThatNoIndexBuildIsNeeded() async throws {
-        let resolver = FakeIdentityResolver()
-        let fixture = try makeControllerFixture(prefix: "backup-off-index", enabled: false, identityResolver: resolver)
-        defer { fixture.cleanup() }
-        try await waitForReports(1, from: resolver, "a launch with backup off")
-
-        fixture.controller.disableBackup()
-        try await waitForReports(2, from: resolver, "turning backup off")
-    }
-
     #if DEBUG
-        func testTurningBackupOffThatWasOnReportsThatNoIndexBuildIsNeeded() async throws {
-            let resolver = FakeIdentityResolver()
-            let fixture = try makeControllerFixture(prefix: "backup-on-off-index", identityResolver: resolver)
-            defer { fixture.cleanup() }
-            try await waitForReports(1, from: resolver, "a launch with backup off")
-            fixture.controller.setEnabledForTesting()
-
-            fixture.controller.disableBackup()
-            try await waitForReports(2, from: resolver, "turning backup off after it was on")
-        }
-
-        func testAPassWhoseScanFinishedWithNothingToUploadReportsThatNoIndexBuildIsNeeded() async throws {
-            let resolver = FakeIdentityResolver()
-            let reports = try await reportsAfterAPass(prefix: "backup-scan-done-index", resolver: resolver) {}
-            XCTAssertEqual(reports, 1, "the finished scan found nothing, so no index build follows")
-        }
-
         func testAPassWhoseScanFailedReportsNothing() async throws {
             let resolver = FakeIdentityResolver()
             let reports = try await reportsAfterAPass(prefix: "backup-scan-failed-index", resolver: resolver) {

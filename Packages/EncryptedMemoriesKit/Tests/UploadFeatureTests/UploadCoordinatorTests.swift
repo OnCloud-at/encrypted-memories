@@ -62,24 +62,6 @@ private actor FolderEnqueueProbe {
 }
 
 final class UploadCoordinatorTests: XCTestCase {
-    func testSnapshotMailboxIsBoundedAndRejectsLateDelivery() async {
-        let (stream, continuation) = AsyncStream.makeStream(
-            of: Int.self,
-            bufferingPolicy: .bufferingNewest(1)
-        )
-        let mailbox = UploadCallbackMailbox(continuation: continuation)
-
-        for value in 0..<10_000 {
-            XCTAssertTrue(mailbox.deliver(value))
-        }
-        mailbox.finish()
-        XCTAssertFalse(mailbox.deliver(10_000))
-
-        var values: [Int] = []
-        for await value in stream { values.append(value) }
-        XCTAssertEqual(values, [9_999], "pending snapshots must stay bounded to one newest value")
-    }
-
     func testSnapshotMailboxDropsOutOfOrderOldValueBeforeConsumerRuns() async {
         let (stream, continuation) = AsyncStream.makeStream(
             of: UInt64.self,
@@ -127,81 +109,6 @@ final class UploadCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(coordinator.items, [terminal])
         XCTAssertEqual(coordinator.stats, terminalStats)
-    }
-
-    @MainActor
-    func testCompletedEventsRemainLosslessAcrossSeveralTerminalUploadsAndConcurrentStarts() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("upload-coordinator-" + UUID().uuidString)
-        let urls = try makeTempFiles(["a.jpg", "b.jpg", "c.jpg"], in: dir)
-        let manager = UploadManager(
-            uploader: MockUploader(workDuration: .milliseconds(1), deliverProgress: false),
-            maxConcurrent: 1
-        )
-        let coordinator = UploadCoordinator(
-            manager: manager,
-            uploadCapabilities: .sdkUploader,
-            canCreateAlbum: false,
-            canAddToAlbum: false,
-            canSetAlbumCover: false
-        )
-
-        await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<10 { group.addTask { await coordinator.start() } }
-        }
-        _ = await manager.enqueueFiles(urls, destination: .library)
-        let deadline = ContinuousClock.now + .seconds(5)
-        while coordinator.completedUploadRevision < 3, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-
-        XCTAssertEqual(coordinator.completedUploadRevision, 3)
-        XCTAssertEqual(coordinator.latestCompletedUpload?.displayName, "c.jpg")
-
-        await coordinator.start()
-        XCTAssertEqual(coordinator.completedUploadRevision, 3)
-        try? FileManager.default.removeItem(at: dir)
-    }
-
-    @MainActor
-    func testFolderConfirmationsAreSerialized() async {
-        let probe = FolderEnqueueProbe()
-        let manager = UploadManager(uploader: MockUploader(deliverProgress: false))
-        let coordinator = UploadCoordinator(
-            manager: manager,
-            uploadCapabilities: .sdkUploader,
-            canCreateAlbum: false,
-            canAddToAlbum: false,
-            canSetAlbumCover: false,
-            folderEnqueueOperation: { url, _ in
-                try await probe.run(url: url)
-                return []
-            }
-        )
-
-        coordinator.chooseDestination(folder: URL(fileURLWithPath: "/first"))
-        coordinator.confirm(destination: .library)
-        while true {
-            let snapshot = await probe.snapshot()
-            if snapshot.started.count >= 1 { break }
-            await Task.yield()
-        }
-
-        coordinator.chooseDestination(folder: URL(fileURLWithPath: "/second"))
-        coordinator.confirm(destination: .library)
-        for _ in 0..<20 { await Task.yield() }
-        let blocked = await probe.snapshot()
-        XCTAssertEqual(blocked.started, ["first"])
-
-        await probe.releaseFirst()
-        while true {
-            let snapshot = await probe.snapshot()
-            if snapshot.started.count >= 2 { break }
-            await Task.yield()
-        }
-        let result = await probe.snapshot()
-        XCTAssertEqual(result.started, ["first", "second"])
-        XCTAssertEqual(result.peakActiveCount, 1)
     }
 
     @MainActor

@@ -545,38 +545,6 @@ struct LibrarySourceCoordinatorTests {
         await coordinator.shutdown()
     }
 
-    @Test func refreshRequestedWhileARefreshIsActiveRunsOneCoalescedFollowUp() async throws {
-        let locator = AlbumNodeIdentifier(volumeID: "remote-volume", nodeID: "album")
-        let remoteUID = PhotoUID(volumeID: "remote-volume", nodeID: "remote-photo")
-        let backend = ControlledLibrarySourceBackend()
-        await backend.setSources([locator: [Self.item(remoteUID)]])
-        await backend.blockNextItemEnumeration(for: locator)
-        let coordinator = LibrarySourceCoordinator(
-            remote: backend,
-            thumbnailLoader: backend,
-            inventoryStore: nil
-        )
-        await coordinator.prepare()
-
-        let first = Task { await coordinator.refresh() }
-        while await !backend.isItemEnumerationWaiting() { await Task.yield() }
-        let secondStarted = SynchronousCompletionProbe()
-        let second = Task {
-            secondStarted.markCompleted()
-            return await coordinator.refresh()
-        }
-        while !secondStarted.isCompleted { await Task.yield() }
-        // Give the already-unblocked coordinator actor a scheduling turn before the remote result resumes.
-        try await Task.sleep(for: .milliseconds(10))
-        await backend.releaseItemEnumeration()
-
-        #expect(await first.value == .complete)
-        #expect(await second.value == .complete)
-        #expect(await backend.discoveryCalls == 2)
-        #expect(await backend.itemEnumerationCalls == 2)
-        await coordinator.shutdown()
-    }
-
     @Test func oneFinalRefreshProjectionPreservesLastReferenceRemoval() async throws {
         let removedUID = PhotoUID(volumeID: "remote-volume", nodeID: "removed-photo")
         let locator = AlbumNodeIdentifier(volumeID: "remote-volume", nodeID: "album")

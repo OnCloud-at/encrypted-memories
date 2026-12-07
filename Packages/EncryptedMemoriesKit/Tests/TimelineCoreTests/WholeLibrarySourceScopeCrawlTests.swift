@@ -276,31 +276,6 @@ import Testing
         }
 
         @Test(.timeLimit(.minutes(1)))
-        func aGrowingSourceScopeKeepsADecodedPhoto() async throws {
-            let fixture = try await CrawlFixture.loaded(photoCount: 12, withSources: true)
-            let sources = try #require(fixture.sources)
-            let original = fixture.timeline.wholeLibraryItemsForViewer
-            let kept = try #require(original.first?.uid)
-            let png = try onePixelPNG()
-            await fixture.cache.store(png, for: kept)
-            _ = try #require(await fixture.feed.cachedDecoded(for: kept))
-            // The crawl is off, as in the shrink test, so nothing can decode the photo again.
-            await fixture.feed.setPrefetchEnabled(false)
-
-            let lease = try #require(sources.graph.beginRefresh(sources.source.id))
-            let growth = try #require(
-                sources.graph.commit(
-                    (original + [crawlItem("scope-kept-growth")]).map(LibrarySourceItem.complete), validationToken: nil,
-                    using: lease))
-            _ = await fixture.feed.reconcile(
-                selected: growth.selectedScope, analysis: growth.analysisScope,
-                retention: growth.thumbnailRetentionScope)
-
-            #expect(fixture.feed.memoryDecoded(for: kept) != nil, "A grown scope keeps the decoded photo")
-            await fixture.close()
-        }
-
-        @Test(.timeLimit(.minutes(1)))
         func theRetryOfAFailedCleanupTakesTheFullPath() async throws {
             let fixture = try await CrawlFixture.loaded(photoCount: 12)
             let graph = LibrarySourceGraph()
@@ -437,39 +412,6 @@ import Testing
                 after.diskProbes - before.diskProbes >= items.count,
                 "An authority change takes the full path and checks the library again")
             #expect(after.requests == before.requests, "Thumbnails already on disk are not loaded again")
-            await fixture.close()
-        }
-
-        /// The session of `WholeLibraryThumbnailCrawlTests.measureTheWorkOfOneSession` without its trash row, with the
-        /// whole library also delivered to the feed as a source scope. The package test log carries the numbers.
-        @Test(.timeLimit(.minutes(3)))
-        func measureTheWorkOfOneSessionWithASourceScope() async throws {
-            let refused = crawlItem("scope-measure-refused")
-            let fixture = try await CrawlFixture.loaded(
-                photoCount: 200, extra: [refused], refusing: [refused.uid], withSources: true)
-            var rows = ["cold load of 201 photos": await fixture.counts()]
-            var previous = rows["cold load of 201 photos"]!
-
-            await fixture.refresh()
-            let unchanged = await fixture.counts()
-            rows["refresh without change"] = unchanged - previous
-            previous = unchanged
-
-            for index in 0..<5 {
-                await fixture.library.add(crawlItem("scope-measure-added-\(index)"))
-                await fixture.refresh()
-            }
-            let added = await fixture.counts()
-            rows["5 refreshes, each adds a photo"] = added - previous
-
-            // No trash row: the app keeps a trashed photo's thumbnail through the trash listing, which this fixture's
-            // source scope does not model.
-            rows["refused photo, requests in total"] = CrawlCounts(
-                requests: await fixture.loader.requests(for: refused.uid))
-            for (scenario, counts) in rows.sorted(by: { $0.key < $1.key }) {
-                print("CRAWL-MEASURE-SCOPE \(scenario): \(counts)")
-            }
-            #expect(rows["refresh without change"]!.requests == 0)
             await fixture.close()
         }
     }

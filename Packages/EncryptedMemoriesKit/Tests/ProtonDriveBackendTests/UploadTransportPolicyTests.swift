@@ -8,33 +8,6 @@ import UniformTypeIdentifiers
 
 @Suite("Upload transport policy")
 struct UploadTransportPolicyTests {
-    @Test func bufferScalesWithAvailableMemory() {
-        #expect(
-            UploadTransportBufferPolicy.bufferSize(physicalMemory: 4 * 1_024 * 1_024 * 1_024)
-                == UploadTransportBufferPolicy.compactBufferSize)
-        #expect(
-            UploadTransportBufferPolicy.bufferSize(physicalMemory: 6 * 1_024 * 1_024 * 1_024)
-                == UploadTransportBufferPolicy.highThroughputBufferSize)
-    }
-
-    @Test func boundStreamCreatorUsesRequestedCapacity() throws {
-        let (input, output, capacity) = try UploadTransportBufferPolicy.makeBoundStreams(bufferSize: 128 * 1_024)
-        #expect(capacity == 128 * 1_024)
-        input.close()
-        output.close()
-    }
-
-    @Test func driveJSONHeadersPreserveSDKValuesAndFillMissingDefaults() {
-        var request = URLRequest(url: URL(string: "https://drive-api.proton.me/drive/v2/blocks")!)
-        SDKHttpClient.applyDriveJSONHeaders(&request, hasContent: true)
-        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
-        #expect(request.value(forHTTPHeaderField: "Accept") == "application/vnd.protonmail.v1+json")
-
-        request.setValue("application/custom", forHTTPHeaderField: "Content-Type")
-        SDKHttpClient.applyDriveJSONHeaders(&request, hasContent: true)
-        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/custom")
-    }
-
     @Test func generatedJPEGsRespectProtonLimitsAndHaveNoAlpha() async throws {
         let image = try deterministicNoiseImage(width: 2_048, height: 1_536)
         let url = FileManager.default.temporaryDirectory

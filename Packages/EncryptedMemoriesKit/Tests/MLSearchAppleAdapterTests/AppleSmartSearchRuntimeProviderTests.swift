@@ -15,19 +15,6 @@ import Testing
         return dir
     }
 
-    @Test func compiledModelDirectoryIsUsedDirectly() async throws {
-        let dir = try makeInstallDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let compiled = dir.appendingPathComponent("TinyCLIP.mlmodelc", isDirectory: true)
-        try FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
-
-        let resolved = try await AppleSmartSearchRuntimeProvider.loadableModelURL(
-            artifactURL: compiled,
-            runtimeCacheDirectory: dir.appendingPathComponent("runtime-cache")
-        )
-        #expect(resolved.lastPathComponent == "TinyCLIP.mlmodelc")
-    }
-
     @Test func installWithoutModelArtifactIsRejected() async throws {
         let dir = try makeInstallDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

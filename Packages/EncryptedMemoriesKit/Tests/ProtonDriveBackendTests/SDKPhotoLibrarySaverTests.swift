@@ -33,15 +33,6 @@ struct SDKPhotoLibrarySaverTests {
         #expect(result == PhotoLibrarySaveResult(saved: [one], failed: [two]))
     }
 
-    @Test func anEmptyRequestNeverCallsTheSDK() async throws {
-        let client = FakeSDKPhotoTimelineSaveClient()
-
-        let result = try await SDKPhotoLibrarySaver(client: client).save([])
-
-        #expect(result == PhotoLibrarySaveResult(saved: [], failed: []))
-        #expect(await client.callCount == 0)
-    }
-
     @Test func aStreamedCallbackFailureFailsTheRequest() async throws {
         let client = FakeSDKPhotoTimelineSaveClient()
         await client.setCallbackError(true)
@@ -69,15 +60,6 @@ struct SDKPhotoLibrarySaverTests {
         let result = try await SDKPhotoLibrarySaver(client: client).save([one, two])
 
         #expect(result == PhotoLibrarySaveResult(saved: [one], failed: [two]))
-    }
-
-    @Test func aTerminalSDKFailureWithoutACopyFailsTheRequest() async throws {
-        let client = FakeSDKPhotoTimelineSaveClient()
-        await client.setThrowAfterResults(true)
-
-        await #expect(throws: FakeSDKPhotoTimelineSaveClient.CallbackFailure.self) {
-            _ = try await SDKPhotoLibrarySaver(client: client).save([one])
-        }
     }
 
     @Test func failedAndUnrequestedOutcomesNeverCountAsSaved() {

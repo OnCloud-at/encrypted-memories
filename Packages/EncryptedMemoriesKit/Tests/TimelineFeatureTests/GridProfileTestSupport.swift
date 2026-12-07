@@ -15,21 +15,8 @@ extension GridLevelProfile {
 }
 
 extension SquareTileGridEngine {
-    /// The width at which the exact-fill slot side of a level, less half a point, rounds to the nominal column
-    /// count of the level.
-    static let testReferenceWidth: CGFloat = 1280
-
-    static var testRegularLevels: [GridLevelMetrics] { GridLevelProfile.testRegularTimeline.levels }
-
     static func testRegular(sectionCounts: [Int]) -> SquareTileGridEngine {
         SquareTileGridEngine(sectionCounts: sectionCounts, profile: .testRegularTimeline)
-    }
-}
-
-extension GridZoomCommitDelta {
-    /// Horizontal shift in whole columns, rounded; this is the dominant component of the phase seam.
-    func anchorColumnShift(pitch: CGFloat) -> Int {
-        pitch > 0 ? Int((anchorDelta.width / pitch).rounded()) : 0
     }
 }
 

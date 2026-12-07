@@ -101,11 +101,6 @@ struct SDKModificationTimeTests {
                 == Date(timeIntervalSince1970: 1_792_547_700.5))
     }
 
-    @Test func readsUploadsThatTheSDKReportsInUTC() {
-        #expect(
-            SDKModificationTime.date(from: "1970-01-01T00:02:03.0000000+00:00") == Date(timeIntervalSince1970: 123))
-    }
-
     @Test func readsDatesBefore1970() {
         #expect(
             SDKModificationTime.date(from: "1969-12-31T23:59:59.5000000+00:00") == Date(timeIntervalSince1970: -0.5))

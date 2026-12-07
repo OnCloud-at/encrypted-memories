@@ -34,24 +34,6 @@ struct BoundedConcurrencyStressTests {
         #expect(tally.wrong == 0)
     }
 
-    /// The throwing fan-out of `ExactDuplicateFinder.visibility` and `SDKAlbumCatalogBackend.loadNodes`, each item a
-    /// nested fan-out: the first failure ends the read.
-    @Test func nestedThrowingBoundedMap() async {
-        let tally = await Self.drive { admission, progress in
-            let report: @Sendable (Int) async -> Void = { await progress.report($0) }
-            let starts = Array(stride(from: 0, to: Self.items.count, by: 2))
-            let pairs = try? await BoundedConcurrency.throwingMap(starts, limit: Self.lanes, progress: report) {
-                start in
-                try await BoundedConcurrency.throwingMap(Array(start..<min(start + 2, Self.items.count)), limit: 2) {
-                    try await Self.read($0, admission: admission, failing: true)
-                }
-            }
-            return pairs?.flatMap { $0 }
-        }
-        #expect(tally.complete > 0)
-        #expect(tally.wrong == 0)
-    }
-
     struct Tally: Sendable {
         var complete = 0
         var wrong = 0

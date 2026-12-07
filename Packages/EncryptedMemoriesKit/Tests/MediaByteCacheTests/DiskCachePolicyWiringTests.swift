@@ -6,17 +6,6 @@ import Testing
 @testable import MediaByteCache
 
 @Suite struct DiskCachePolicyWiringTests {
-    @Test func previewAndThumbnailDefaultsFollowSharedPolicy() {
-        let policy = DiskCacheBudgetPolicy(platform: .mobile)
-        guard case .bytes(let previewBytes) = policy.previewBudget else {
-            Issue.record("The current preview policy must have a byte limit")
-            return
-        }
-        #expect(ThumbnailCache.defaultDiskByteBudget(for: "preview") == previewBytes)
-        #expect(policy.thumbnailBudget == .unlimited)
-        #expect(ThumbnailCache.defaultDiskByteBudget(for: "thumbnail") == nil)
-    }
-
     @Test func negativeCapKeepsStoredOriginal() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

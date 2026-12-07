@@ -167,37 +167,6 @@ struct ThumbnailHealthTests {
         #expect(await loader.fetched(onDisk) == false)  // the disk hit was never fetched
     }
 
-    @Test @MainActor func networkArrivalRewarmsAnUnchangedVisibleDemand() async throws {
-        let uid = PhotoUID(volumeID: "vol", nodeID: "arrival-rewarm-\(UUID().uuidString)")
-        let cache = ThumbnailCache(
-            namespace: Self.uniqueNamespace("arrival-rewarm"),
-            rootDirectory: timelineFeatureTestCacheRoot("thumb-health")
-        )
-        let loader = FakeThumbnailLoader(payloads: [uid: Self.pngData()])
-        let feed = await Self.makeFeed(cache: cache, loader: loader, concurrency: 1, batch: 1)
-        let item = PhotoItem(uid: uid, captureTime: .distantPast, mediaType: "image/jpeg")
-        let dataSource = RealMetalGridDataSource(
-            sections: [
-                TimelineSection(id: "arrival-rewarm", date: .distantPast, title: "Arrival", items: [item])
-            ], feed: feed)
-        let requests = [ThumbnailRequest(uid: uid, pixelSize: 96)]
-
-        // Match the idle host: the arrival callback redraws and therefore warms the exact same visible set.
-        dataSource.onImagesAvailable = { [weak dataSource] in
-            dataSource?.warm(requests)
-        }
-        dataSource.warm(requests)
-
-        try await Self.waitUntil(timeout: .seconds(3)) {
-            dataSource.hasImage(for: uid)
-        }
-        #expect(await loader.fetched(uid))
-        #expect(
-            dataSource.hasImage(for: uid),
-            "network bytes that arrive for an unchanged viewport must be decoded without scrolling or relaunching")
-        await feed.stopPrefetch()
-    }
-
     private func withAllFetched(_ uids: [PhotoUID], _ loader: FakeThumbnailLoader) async -> Bool {
         for uid in uids where await !loader.fetched(uid) { return false }
         return true

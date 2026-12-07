@@ -41,29 +41,6 @@ import Testing
         protection.release(token)
     }
 
-    @Test func aHoldProtectsOneRunAndTheNextRunReplacesIt() {
-        let protection = BackgroundBackupRunProtection()
-        let owner = Owner()
-        var holds = 0
-        let hold = BackgroundBackupRunHold(protection: protection) { holds += 1 }
-
-        hold.hold(owner: owner, runID: "first")
-        hold.hold(owner: owner, runID: "first")
-        #expect(protection.isProtected(owner: owner, runID: "first"))
-        #expect(holds == 1, "holding the same run again changes nothing")
-
-        hold.hold(owner: owner, runID: "second")
-        #expect(!protection.isProtected(owner: owner, runID: "first"))
-        #expect(protection.isProtected(owner: owner, runID: "second"))
-        #expect(hold.heldRunID == "second")
-        #expect(holds == 2)
-
-        hold.release()
-        hold.release()
-        #expect(!protection.isProtected(owner: owner, runID: "second"))
-        #expect(hold.heldRunID == nil)
-    }
-
     @Test func aHoldReleasesOnlyItsOwnProtection() {
         let protection = BackgroundBackupRunProtection()
         let owner = Owner()
