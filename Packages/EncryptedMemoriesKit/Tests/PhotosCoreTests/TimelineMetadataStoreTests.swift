@@ -848,7 +848,7 @@ final class TimelineMetadataStoreTests: XCTestCase {
             try Data("x".utf8).write(to: sdkDir.appendingPathComponent(name))
         }
 
-        SDKMetadataStore.purgeMetadata(in: sdkDir, uid: uid)
+        XCTAssertTrue(SDKMetadataStore.purgeMetadataCompletely(in: sdkDir, uid: uid))
         LibraryDatabaseLocation.purgeAccountData(uid: uid, in: base)
 
         XCTAssertFalse(
