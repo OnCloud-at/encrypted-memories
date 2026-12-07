@@ -2036,11 +2036,29 @@ public actor BackupSyncRunner {
             message: resolved.omitsMissingPairedVideo ? Self.missingPairedVideoNote : nil, resolved: resolved)
     }
 
+    /// Parks a photo whose backup was removed from Proton Drive until the person chooses Back Up Again or Keep Deleted.
+    /// It uses no attempt. A photo that left the library ends without a row change.
+    private func parkForDeletionChoice(_ entry: UploadBackupSyncQueueEntry, from oldState: UploadBackupSyncQueueState) {
+        if sourceWasRemoved(entry) {
+            endActiveExecution(key: Self.key(entry), publish: false)
+            return
+        }
+        persist(
+            entry, from: oldState, to: .failedPermanent, attempts: entry.attempts,
+            lastError: BackupIssueRecord(
+                kind: .deletedElsewhere, detail: L10n.string("backup.issue_deleted_elsewhere")
+            ).persistedValue,
+            updatedAt: now(), endingExecutionOf: Self.key(entry))
+    }
+
     private func awaitDeletionCheck(
         _ entry: UploadBackupSyncQueueEntry, from oldState: UploadBackupSyncQueueState
     ) async {
+        // A runner without the deletion journal (an album sync) cannot run the check, and a retry asks the same
+        // question again. The photo ends at once; the person's choice lives in the photo backup, and the next sync
+        // reads it (#1734).
         guard let journal = editReplacement?.journal else {
-            retryOrPark(entry, from: oldState, error: UploadError.internalFailure(.deletionJournalUnavailable))
+            parkForDeletionChoice(entry, from: oldState)
             return
         }
         do {
@@ -2048,16 +2066,7 @@ public actor BackupSyncRunner {
             let elapsed = started.map { max(0, now().timeIntervalSince($0)) } ?? 0
             // A persisted timestamp proves a prior completed check, even when manual retry cleared last_error.
             if started != nil, elapsed >= 600 {
-                if sourceWasRemoved(entry) {
-                    endActiveExecution(key: Self.key(entry), publish: false)
-                    return
-                }
-                persist(
-                    entry, from: oldState, to: .failedPermanent, attempts: entry.attempts,
-                    lastError: BackupIssueRecord(
-                        kind: .deletedElsewhere, detail: L10n.string("backup.issue_deleted_elsewhere")
-                    ).persistedValue,
-                    updatedAt: now(), endingExecutionOf: Self.key(entry))
+                parkForDeletionChoice(entry, from: oldState)
                 return
             }
             try journal.startDeletionCheck(at: now(), for: entry.source)

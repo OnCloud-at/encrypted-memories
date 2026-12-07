@@ -247,6 +247,9 @@ public struct AlbumSyncReport: Sendable, Equatable {
     public let trashedSkipped: Int
     /// Photos that are in the Proton album, but whose backup is not complete after this run.
     public let incomplete: Int
+    /// Photos without a link whose backup was removed from Proton Drive: they wait for the person's choice in the
+    /// photo backup. They are listed, but count in no warning and not in `unattachable` (#1734).
+    public let deletionChoices: Int
     /// One item for each photo that needs attention after this run, with its reason.
     public let problems: [BackupFailedItem]
 
@@ -259,6 +262,7 @@ public struct AlbumSyncReport: Sendable, Equatable {
         unattachable: Int,
         trashedSkipped: Int,
         incomplete: Int = 0,
+        deletionChoices: Int = 0,
         problems: [BackupFailedItem] = []
     ) {
         self.remoteAlbumID = remoteAlbumID
@@ -269,9 +273,11 @@ public struct AlbumSyncReport: Sendable, Equatable {
         self.unattachable = unattachable
         self.trashedSkipped = trashedSkipped
         self.incomplete = incomplete
+        self.deletionChoices = deletionChoices
         self.problems = problems
     }
 
+    /// Nothing of this album asks the person here. A photo that waits for its deletion choice asks in the photo backup.
     public var isFullySynced: Bool {
         attachFailed == 0 && unattachable == 0 && trashedSkipped == 0 && incomplete == 0
     }

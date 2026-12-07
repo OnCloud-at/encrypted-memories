@@ -8,7 +8,8 @@ import XCTest
 
 /// An album sync ends while a photo of the album stays unavailable from Photos (#1719): the photos that are backed up
 /// go into the Proton album, the unavailable photo is listed with its reason, and the next sync tries it again. The
-/// photo library backup keeps waiting for such a photo with its regular retries.
+/// photo library backup keeps waiting for such a photo with its regular retries. A photo whose backup was removed from
+/// Proton Drive ends at once and names where the person chooses; after the choice, the next sync adds it (#1734).
 ///
 /// The real album executor, backup runner, dedupe pipeline, identity manifest, link lookup and album sync runner run.
 /// Only the PhotoKit scan, the resolver and the uploader are replaced.
@@ -26,6 +27,7 @@ final class AlbumSyncUnavailablePhotoTests: XCTestCase {
     private var checker: FakeChecker!
     private var resolver: ScriptedBackupResolver!
     private var uploader: MockUploader!
+    private var journal: EditReplacementJournalFileStore!
 
     override func setUpWithError() throws {
         tempDir = FileManager.default.temporaryDirectory
@@ -43,15 +45,19 @@ final class AlbumSyncUnavailablePhotoTests: XCTestCase {
         checker = FakeChecker()
         resolver = ScriptedBackupResolver(defaultModified: clock.now.addingTimeInterval(-3600))
         uploader = MockUploader(workDuration: .milliseconds(1), deliverProgress: false)
+        journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: tempDir))
     }
 
     override func tearDownWithError() throws {
         manifest.close()
+        journal = nil
         try? FileManager.default.removeItem(at: tempDir)
     }
 
     private func pipeline() -> UploadDedupePipeline {
-        UploadDedupePipeline(store: manifest, hasher: hasher, checker: checker, now: { [clock] in clock!.now })
+        UploadDedupePipeline(
+            store: manifest, hasher: hasher, checker: checker, replacementJournal: journal,
+            now: { [clock] in clock!.now })
     }
 
     private func candidate(_ identifier: String) -> UploadBackupAssetCandidate {
@@ -102,16 +108,21 @@ final class AlbumSyncUnavailablePhotoTests: XCTestCase {
             for: identifier)
     }
 
-    /// The record that the last album sync left on the row of `identifier` in the album queue: a wait for Photos,
-    /// without an attempt.
-    private func scratchRecord(_ identifier: String) throws -> BackupIssueRecord {
+    /// The row of `identifier` that the last album sync left in the album queue.
+    private func scratchRow(_ identifier: String) throws -> UploadBackupSyncQueueEntry {
         let queue = try XCTUnwrap(
             UploadBackupSyncQueueManifestStore(
                 url: accountDir.appendingPathComponent(PhotoAlbumBackupExecutor.queueDatabaseFileName)))
         defer { queue.close() }
-        let row = try XCTUnwrap(
+        return try XCTUnwrap(
             queue.entry(
                 for: photoLibrarySource(identifier), revision: UploadBackupRevision(date: resolver.defaultModified)))
+    }
+
+    /// The record that the last album sync left on the row of `identifier` in the album queue: a wait for Photos,
+    /// without an attempt.
+    private func scratchRecord(_ identifier: String) throws -> BackupIssueRecord {
+        let row = try scratchRow(identifier)
         XCTAssertEqual(row.state, .discovered, "the photo waits; it is no failure")
         XCTAssertEqual(row.attempts, 0)
         let record = try XCTUnwrap(BackupIssueRecord.decode(row.lastError))
@@ -203,6 +214,103 @@ final class AlbumSyncUnavailablePhotoTests: XCTestCase {
 
     func testAnAlbumSyncEndsWhileAPhotosRequestKeepsStallingAndAttachesTheOthers() async throws {
         try await assertAlbumSyncAttachesTheOthersWhileAPhotoStaysUnavailable(stalledRequest: true)
+    }
+
+    // MARK: - A photo whose backup was removed from Proton Drive
+
+    /// The photo was backed up and its backup was then removed from Proton Drive; the person has not chosen Back Up
+    /// Again or Keep Deleted yet. The duplicate check asks for that choice. The album sync has no deletion journal, so
+    /// it cannot ask: it ends the photo at once, without an attempt or a retry, and lists it calm with the reason and
+    /// where the person chooses. The photo counts in no warning of the album. The other photo goes into the Proton
+    /// album. After Back Up Again, the next sync of the same runner uploads the photo and adds it.
+    ///
+    /// `lastUploadInManifest`: before the sync, the upload manifest still names the removed upload, as after an edit
+    /// of the photo. The duplicate check of the new version drops that link from the manifest, so the album sync does
+    /// not try to attach the removed upload either. Otherwise only the deletion journal marks the earlier upload.
+    private func assertAlbumSyncEndsAPhotoThatWaitsForTheDeletionChoice(lastUploadInManifest: Bool) async throws {
+        let photos = ["photo", "gone"]
+        let gone = photoLibrarySource("gone")
+        if lastUploadInManifest {
+            // An earlier version with other bytes: the duplicate check marks its upload as replaced (superseded).
+            XCTAssertTrue(
+                manifest.upsert(
+                    UploadIdentityRecord(
+                        source: gone, filename: "gone.heic", correctedName: "gone.heic", fileSize: 4,
+                        modificationDate: resolver.defaultModified.addingTimeInterval(-86_400),
+                        sha1Hex: "earlier-version", nameHash: "nh(gone.heic)", contentHash: "ch(earlier-version)",
+                        hashKeyEpoch: "epoch", remoteVolumeID: "vol", remoteLinkID: "removed",
+                        outcome: UploadIdentityManifestStore.Outcome.uploaded.rawValue,
+                        updatedAt: resolver.defaultModified.addingTimeInterval(-86_400))))
+        } else {
+            try journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "removed"), for: gone)
+        }
+        let remote = AlbumSyncRecordingRemote(removedLinkIDs: ["removed"])
+        let (runner, lookup) = try makeAlbumRunner(photos: photos, remote: remote)
+
+        let report = try await syncEndingByItself(runner, photos: photos)
+
+        XCTAssertEqual(resolver.resolveCount(for: "gone"), 1, "no retry; sleeps \(clock.sleeps)")
+        // Only the short pause between two passes; no retry wait, which starts at one second.
+        XCTAssertTrue(clock.sleeps.allSatisfy { $0 < 1 }, "no retry wait; sleeps \(clock.sleeps)")
+        let row = try scratchRow("gone")
+        XCTAssertEqual(row.state, .failedPermanent)
+        XCTAssertEqual(row.attempts, 0, "the choice uses no attempt")
+        XCTAssertEqual(BackupIssueRecord.decode(row.lastError)?.kind, .deletedElsewhere)
+        XCTAssertEqual(uploader.requests.map(\.name), ["photo.heic"])
+        XCTAssertEqual(remote.memberLinkIDs, ["node-photo.heic"])
+        XCTAssertEqual(report.attached, 1)
+        XCTAssertEqual(report.attachFailed, 0, "no attach of the removed upload")
+        // Listed, but counted in no warning: the album row stays calm.
+        XCTAssertEqual(report.deletionChoices, 1)
+        XCTAssertEqual(report.unattachable, 0)
+        XCTAssertTrue(report.isFullySynced, "nothing asks the person in the album")
+        let item = try XCTUnwrap(report.problems.first)
+        XCTAssertEqual(report.problems.map(\.source?.identifier), ["gone"])
+        XCTAssertEqual(item.issue, .deletedElsewhere)
+        let pointer = L10n.string("albumsync.issue_deleted_elsewhere_choice")
+        XCTAssertEqual(item.reason, L10n.string("backup.issue_deleted_elsewhere") + " " + pointer)
+        // A final row shows no warning; the album list offers no action and no retry for it.
+        XCTAssertTrue(item.isPermanent)
+        XCTAssertFalse(item.isRetryable)
+        XCTAssertFalse(item.isDismissable)
+        XCTAssertEqual(mappingStore.mapping(localAlbumID: "album-1")?.lastFailedCount, 0)
+
+        // The person chooses Back Up Again for this version in the photo backup.
+        try journal.backUpAgain(revision: UploadBackupRevision(date: resolver.defaultModified), for: gone)
+        let second = try await syncEndingByItself(runner, photos: photos)
+        await lookup.shutdown()
+
+        XCTAssertTrue(second.isFullySynced, "problems \(second.problems.map(\.reason))")
+        XCTAssertEqual(second.problems, [])
+        XCTAssertEqual(second.deletionChoices, 0)
+        XCTAssertEqual(uploader.requests.map(\.name), ["photo.heic", "gone.heic"])
+        XCTAssertEqual(remote.memberLinkIDs, ["node-photo.heic", "node-gone.heic"])
+    }
+
+    func testAnAlbumSyncEndsAPhotoThatWaitsForTheDeletionChoiceAtOnceAndAddsItAfterTheChoice() async throws {
+        try await assertAlbumSyncEndsAPhotoThatWaitsForTheDeletionChoice(lastUploadInManifest: false)
+    }
+
+    func testAnAlbumSyncNamesTheDeletionChoiceWhenTheManifestStillNamesTheRemovedUpload() async throws {
+        try await assertAlbumSyncEndsAPhotoThatWaitsForTheDeletionChoice(lastUploadInManifest: true)
+    }
+
+    /// A photo that waits for its deletion choice leaves only its own count. Another photo that is not in the album
+    /// keeps its warning (#1734).
+    func testAPhotoThatWaitsForTheDeletionChoiceLeavesTheWarningOfAnotherPhoto() async throws {
+        let photos = ["gone", "cloud"]
+        try journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "removed"), for: photoLibrarySource("gone"))
+        makeUnavailable("cloud", stalledRequest: false)
+        let (runner, lookup) = try makeAlbumRunner(photos: photos, remote: AlbumSyncRecordingRemote())
+
+        let report = try await syncEndingByItself(runner, photos: photos)
+        await lookup.shutdown()
+
+        XCTAssertEqual(report.deletionChoices, 1)
+        XCTAssertEqual(report.unattachable, 1, "the unavailable photo keeps its count")
+        XCTAssertFalse(report.isFullySynced)
+        XCTAssertEqual(mappingStore.mapping(localAlbumID: "album-1")?.lastFailedCount, 1)
+        XCTAssertEqual(Set(report.problems.compactMap(\.source?.identifier)), ["gone", "cloud"])
     }
 
     // MARK: - The photo library backup keeps its waits

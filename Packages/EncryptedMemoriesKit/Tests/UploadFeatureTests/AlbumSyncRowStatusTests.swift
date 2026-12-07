@@ -38,4 +38,21 @@ final class AlbumSyncRowStatusTests: XCTestCase {
         album.needsAttentionCount = 0
         XCTAssertFalse(album.showsProblemList, "a clean run must not offer a stale list")
     }
+
+    /// A photo whose backup was removed from Proton Drive waits for the choice in the photo backup. It counts in no
+    /// warning, so the row stays calm, and the row still opens the list with its reason and pointer (#1734).
+    func testAPhotoThatWaitsForTheDeletionChoiceKeepsTheRowCalmAndListed() {
+        let syncedAt = Date(timeIntervalSince1970: 1_720_000_000)
+        var album = AlbumSyncController.SelectedAlbum(
+            id: "album-1", title: "Trip", assetCount: 2, state: .synced(syncedAt), needsAttentionCount: 0)
+        album.problems = [
+            BackupFailedItem(
+                id: "album/gone", filename: "gone.heic", reason: "removed", isPermanent: true,
+                issue: .deletedElsewhere)
+        ]
+
+        XCTAssertFalse(album.hasNeedsAttention, "no orange count and no orange row")
+        XCTAssertEqual(album.localizedRowStatusDescription, album.localizedStateDescription)
+        XCTAssertTrue(album.showsProblemList, "the row still opens the list with the reason and the pointer")
+    }
 }

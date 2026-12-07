@@ -5834,12 +5834,21 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(unpairedIssue.kind, .remoteService)
         XCTAssertEqual(unpairedIssue.detail, L10n.string("upload.error_remote_inconsistent"))
         XCTAssertEqual(state(of: unpaired), .failed, "a main photo without a remote reference parks")
+    }
 
+    /// A runner without the deletion journal, as in an album sync, cannot run the deletion check. A photo that waits
+    /// for the person's deletion choice ends at once with that reason, without an attempt or a retry (#1734).
+    func testAPhotoThatWaitsForTheDeletionChoiceEndsAtOnceInARunnerWithoutTheJournal() async throws {
         let waiting = seedEntry("waiting.jpg")
-        _ = await makeRunner(identityResolver: decided(["waiting.jpg": .awaitDeletionCheck])).runUntilDrained()
-        let waitingIssue = try storedIssue(of: waiting)
-        XCTAssertEqual(waitingIssue.kind, .remoteService)
-        XCTAssertEqual(waitingIssue.detail, "Deletion journal is unavailable", "no edit replacement holds a journal")
+        let identity = decided(["waiting.jpg": .awaitDeletionCheck])
+        _ = await makeRunner(identityResolver: identity).runUntilDrained()
+
+        XCTAssertEqual(state(of: waiting), .failedPermanent)
+        XCTAssertEqual(try queueStore.entry(for: waiting.source, revision: waiting.revision)?.attempts, 0)
+        let issue = try storedIssue(of: waiting)
+        XCTAssertEqual(issue.kind, .deletedElsewhere)
+        XCTAssertEqual(issue.detail, L10n.string("backup.issue_deleted_elsewhere"))
+        XCTAssertEqual(resolver.resolveCount(for: waiting.source.identifier), 1, "no retry")
     }
 
     /// A paired video whose copy states no role under its main photo is not final for this photo: in a one-shot drain

@@ -203,7 +203,12 @@ public actor AlbumSyncRunner {
             memberWithSameContent: sameContent
         )
         progress.alreadyMember = plan.alreadyMember
-        progress.unattachable = plan.missingRemote
+        // A photo whose backup waits for the deletion choice is listed but counts in no warning (#1734).
+        let deletionChoices = plan.missingRemoteIdentifiers.filter { identifier in
+            backupReport.problems[identifier].map(AlbumSyncProblemList.waitsForDeletionChoice) == true
+        }.count
+        let unattachable = plan.missingRemote - deletionChoices
+        progress.unattachable = unattachable
         progress.trashedSkipped = plan.trashedRemote
         publish()
         try checkStop()
@@ -233,9 +238,10 @@ public actor AlbumSyncRunner {
             attached: attachResult.attached,
             alreadyMember: plan.alreadyMember + attachResult.alreadyMember,
             attachFailed: attachResult.failed,
-            unattachable: plan.missingRemote,
+            unattachable: unattachable,
             trashedSkipped: plan.trashedRemote,
             incomplete: incompleteIdentifiers.count,
+            deletionChoices: deletionChoices,
             problems: AlbumSyncProblemList.items(
                 missingIdentifiers: plan.missingRemoteIdentifiers,
                 attachFailedIdentifiers: attachFailedIdentifiers,
