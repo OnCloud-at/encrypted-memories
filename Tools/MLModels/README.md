@@ -117,9 +117,10 @@ main once a week and by hand; a pull request that changes the key list gets only
 without the environment. It publishes nothing.
 
 Protect both environments in the repository settings: on `ml-model-production` and `ml-model-preview`,
-set required reviewers and a deployment policy that allows only `main` and the release tags
-(`ml-model-*`, and `ml-model-preview-*` for the preview environment). The jobs that read these
-environments run only for a release event or a manual run from `main`, never for a pull request.
+set a deployment policy that allows only the branch `main` and the tags `ml-model-*`. Do not set
+required reviewers: the weekly readiness job runs in `ml-model-production` and would wait for a person.
+The jobs that read these environments run only for a release event or a manual run from `main`,
+never for a pull request.
 
 Never publish a V2 pair signed with the old Ed25519 key, even when a copy of it turns up. New apps
 accept that key for one pinned document only, so the sequence chain would start with a pair that they

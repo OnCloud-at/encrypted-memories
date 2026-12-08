@@ -254,6 +254,11 @@ import Testing
         #expect(secondModels.first?["releaseSequence"] as? Int == 2)
         let secondDescriptor = try #require(secondModels.first?["descriptor"] as? [String: Any])
         #expect(secondDescriptor["version"] as? Int == 2)
+        // Shipped apps verify the root catalog-v1 with the legacy key, so a release never writes it.
+        let publisher = try String(contentsOf: second.output.appendingPathComponent("publish-r2.sh"), encoding: .utf8)
+        for name in ["catalog-v1.json", "catalog-v1.sig"] {
+            #expect(!publisher.contains("publish_catalog_mirror '\(name)'"), "the publisher writes the root \(name)")
+        }
     }
 
     @Test func retirementOnlyCandidateRejectsRemovingTheFinalV1Model() throws {
