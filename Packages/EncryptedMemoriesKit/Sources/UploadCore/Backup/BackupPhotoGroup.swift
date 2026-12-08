@@ -14,6 +14,10 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
     case notAvailable
     /// The backup was removed from Proton Drive; the person can back the photo up again or keep it deleted.
     case deletedInProton
+    /// The photo is on this device, but its copy at Proton stayed unfinished for a week (#1712, #1733): it is not
+    /// backed up, and nothing the person can fix causes it. Calm and listed with its reason; Back Up Now checks it
+    /// again.
+    case incompleteInProton
     /// No further automatic attempt: hidden or held by the person, kept deleted, or ended after several tries or a
     /// refusal.
     case other
@@ -28,10 +32,13 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
         state: UploadBackupSyncQueueState, record: BackupIssueRecord?, sourceKind: UploadSourceIdentity.Kind
     ) -> Self {
         let kind = record?.kind
-        // A copy at Proton that stayed unfinished for a week (#1712): not available until it becomes final. A recheck
-        // after a launch or Back Up Now parks the row again at once, so it never keeps the backup waiting.
-        if record?.remoteCopyUnavailable == true, state != .alreadyBackedUp, state != .completed {
-            return .notAvailable
+        // A copy at Proton that stayed unfinished for a week (#1712): not backed up, and a group of its own (#1733). A
+        // recheck by Back Up Now parks the row again at once, so it never keeps the backup waiting. A photo that left
+        // the device is not available, as every other photo that left.
+        if record?.remoteCopyUnavailable == true, state != .alreadyBackedUp, state != .completed,
+            state != .sourceMissing, kind != .sourceMissing
+        {
+            return .incompleteInProton
         }
         switch state {
         case .alreadyBackedUp, .completed:
@@ -66,7 +73,9 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
 
     /// The group of a photo with several rows at its newest revision (one per resource): the most urgent one.
     static func merged(_ lhs: Self, _ rhs: Self) -> Self {
-        let order: [Self] = [.needsPerson, .waiting, .deletedInProton, .other, .notAvailable, .backedUp]
+        let order: [Self] = [
+            .needsPerson, .waiting, .incompleteInProton, .deletedInProton, .other, .notAvailable, .backedUp,
+        ]
         return order.firstIndex(of: lhs)! <= order.firstIndex(of: rhs)! ? lhs : rhs
     }
 }
@@ -78,6 +87,7 @@ public struct BackupPhotoGroupCounts: Sendable, Equatable {
     public var needsPerson = 0
     public var notAvailable = 0
     public var deletedInProton = 0
+    public var incompleteInProton = 0
     public var other = 0
 
     public init() {}
@@ -90,6 +100,7 @@ public struct BackupPhotoGroupCounts: Sendable, Equatable {
             case .needsPerson: needsPerson
             case .notAvailable: notAvailable
             case .deletedInProton: deletedInProton
+            case .incompleteInProton: incompleteInProton
             case .other: other
             }
         }
@@ -100,11 +111,12 @@ public struct BackupPhotoGroupCounts: Sendable, Equatable {
             case .needsPerson: needsPerson = newValue
             case .notAvailable: notAvailable = newValue
             case .deletedInProton: deletedInProton = newValue
+            case .incompleteInProton: incompleteInProton = newValue
             case .other: other = newValue
             }
         }
     }
 
     /// Photos that are neither backed up nor still worked on: the gap that the info explains.
-    public var excluded: Int { notAvailable + deletedInProton + other }
+    public var excluded: Int { notAvailable + deletedInProton + incompleteInProton + other }
 }

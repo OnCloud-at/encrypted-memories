@@ -663,6 +663,24 @@
         "de": { "stringUnit": { "state": "translated", "value": "Nach mehreren Versuchen nicht gesichert." } }
       }
     },
+    "backup.issue_incomplete_in_proton": {
+      "extractionState": "manual",
+      "comment": "Backup problem list reason: the copy of this photo in Proton Drive never became complete; the Back up now button checks it again.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The copy in Proton Drive is not complete. “Back up now” checks it again."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Kopie in Proton Drive ist nicht vollständig. „Jetzt sichern“ prüft sie erneut."
+          }
+        }
+      }
+    },
     "backup.issue_source_not_ready": {
       "localizations": {
         "en": {"stringUnit": {"state": "translated", "value": "The camera is still processing this photo."}},
@@ -707,6 +725,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "In Proton Drive gelöscht"
+          }
+        }
+      }
+    },
+    "backup.section_incomplete_in_proton": {
+      "extractionState": "manual",
+      "comment": "Backup problem list section: photos on this device whose copy in Proton Drive never became complete.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomplete in Proton Drive"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Proton Drive unvollständig"
           }
         }
       }
@@ -1886,6 +1922,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "In Proton Drive gelöscht (%lld)"
+          }
+        }
+      }
+    },
+    "backup.info_incomplete_in_proton %lld": {
+      "extractionState": "manual",
+      "comment": "Backup info line: photos on this device whose copy in Proton Drive never became complete; opens the list.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incomplete in Proton Drive (%lld)"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Proton Drive unvollständig (%lld)"
           }
         }
       }

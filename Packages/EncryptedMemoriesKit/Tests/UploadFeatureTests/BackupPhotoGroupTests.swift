@@ -209,9 +209,6 @@ final class BackupPhotoGroupTests: XCTestCase {
             BackupAutomaticRetryPlanner.runsFailedRowsAgain(lastRun: now, now: now.addingTimeInterval(3_600)))
         XCTAssertTrue(
             BackupAutomaticRetryPlanner.runsFailedRowsAgain(lastRun: now, now: now.addingTimeInterval(interval)))
-        // #1712: only the first run of a launch rechecks a copy at Proton that ended its week.
-        XCTAssertFalse(BackupAutomaticRetryPlanner.skipsEndedRemoteCopyWaits(lastRun: nil), "the first run")
-        XCTAssertTrue(BackupAutomaticRetryPlanner.skipsEndedRemoteCopyWaits(lastRun: now), "a later run")
     }
 
     func testAnEmptyQueueCountsNoPhoto() throws {
@@ -261,7 +258,86 @@ final class BackupPhotoGroupTests: XCTestCase {
         XCTAssertEqual(deleted.section, .deletedInProton, "a calm choice, not an action")
     }
 
+    // MARK: - A copy at Proton that never became final
+
+    /// #1733: a photo on this device whose copy at Proton never became final is a calm group of its own: the card does
+    /// not say that everything is backed up, shows no warning, and names the photo in an info line that opens the list;
+    /// the list shows it with its reason. A photo that left the device shows nowhere.
+    func testAnIncompleteCopyInProtonIsACalmGroupOfItsOwn() throws {
+        let marker = BackupIssueRecord(
+            kind: .remoteService, detail: "not final",
+            remoteCopyWait: .init(since: Date(timeIntervalSince1970: 0), waits: 20), remoteCopyUnavailable: true)
+        func group(_ state: UploadBackupSyncQueueState, _ record: BackupIssueRecord = marker) -> BackupPhotoGroup {
+            BackupPhotoGroup.of(state: state, record: record, sourceKind: .photoLibraryAsset)
+        }
+        XCTAssertEqual(group(.failed), .incompleteInProton)
+        XCTAssertEqual(group(.discovered), .incompleteInProton, "a check by Back Up Now keeps nothing waiting")
+        XCTAssertEqual(group(.completed), .backedUp)
+        XCTAssertEqual(group(.sourceMissing), .notAvailable, "a photo that left the device")
+        var left = marker
+        left.kind = .sourceMissing
+        XCTAssertEqual(group(.discovered, left), .notAvailable)
+
+        seed("incomplete", record: marker)
+        var gone = marker
+        gone.kind = .sourceMissing
+        seed("gone", state: .sourceMissing, record: gone)
+        seed("safe", revisions: [1], state: .completed, kind: nil)
+
+        let counts = try XCTUnwrap(store.photoGroupCounts())
+        XCTAssertEqual(counts.incompleteInProton, 1)
+        XCTAssertEqual(counts.notAvailable, 1, "only the photo that left the device")
+        XCTAssertEqual(counts.backedUp, 1)
+        XCTAssertEqual(counts.excluded, 2)
+        let summary = try XCTUnwrap(store.summary())
+        XCTAssertEqual(summary.attention, 0, "no warning: the person cannot fix it")
+        XCTAssertEqual(summary.relaunchRetries, 0, "no automatic run checks it again")
+        XCTAssertEqual(summary.listedParked, 1, "the list shows it")
+        var status = BackupStatus(progress: BackupSyncProgress(summary: summary), isScanning: false)
+        status.photoGroups = counts
+        XCTAssertEqual(status.phase, .completed)
+        XCTAssertEqual(status.needsAttentionCount, 0)
+
+        let display = BackupStatusPresentation(status)
+        XCTAssertNotEqual(display.headlineKey, "backup.phase_completed", "no all-clear while a photo is not backed up")
+        XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_completed_with_omissions"))
+        XCTAssertEqual(display.accessory, .success, "no orange triangle")
+        XCTAssertNil(display.localizedReviewAction)
+        XCTAssertEqual(display.localizedSubtitle, L10n.string("backup.detail_photos \(1)"))
+        XCTAssertEqual(display.infoLines.map(\.group), [.notAvailable, .incompleteInProton])
+        let line = try XCTUnwrap(display.infoLines.last)
+        XCTAssertEqual(line.text, L10n.string("backup.info_incomplete_in_proton \(1)"))
+        XCTAssertTrue(line.opensList)
+
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: store))
+        XCTAssertEqual(snapshot.rows.map(\.item.filename), ["incomplete.heic"], "the photo that left shows nowhere")
+        let row = try XCTUnwrap(snapshot.rows.first?.item)
+        XCTAssertEqual(row.section, .incompleteInProton)
+        XCTAssertEqual(row.reason, L10n.string("backup.issue_incomplete_in_proton"))
+        XCTAssertEqual(row.section.localizedTitle, L10n.string("backup.section_incomplete_in_proton"))
+        XCTAssertFalse(row.showsWarningColor, "a calm row: the person cannot fix the cause")
+        XCTAssertTrue(
+            BackupFailedItem(
+                entry: .init(
+                    source: .init(kind: .photoLibraryAsset, identifier: "other"), revision: .init(rawValue: 1),
+                    originalFilename: "other.heic", state: .failed,
+                    lastError: BackupIssueRecord(kind: .remoteService, detail: "x").persistedValue, updatedAt: Date())
+            ).showsWarningColor, "other rows keep their color")
+        XCTAssertFalse(BackupItemOutcome(state: .failed, record: marker).raisesAttention)
+    }
+
     // MARK: - Helpers
+
+    private func seed(
+        _ name: String, state: UploadBackupSyncQueueState = .failed, record: BackupIssueRecord
+    ) {
+        XCTAssertTrue(
+            store.upsert(
+                .init(
+                    source: .init(kind: .photoLibraryAsset, identifier: name), revision: .init(rawValue: 1),
+                    originalFilename: "\(name).heic", state: state, lastError: record.persistedValue,
+                    updatedAt: Date())))
+    }
 
     private func seed(
         _ name: String, revisions: [Int64], state: UploadBackupSyncQueueState, kind: BackupIssueKind?,

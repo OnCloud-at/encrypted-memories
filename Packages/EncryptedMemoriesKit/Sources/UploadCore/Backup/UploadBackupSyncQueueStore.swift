@@ -1108,17 +1108,16 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
-    /// Resets every parked `.failed` row back to runnable with `attempts` already used: 0 gives the whole retry budget
-    /// (turning the backup on), a higher value leaves fewer attempts (the automatic runs of #1715 leave one).
-    /// The reason stays, so the photo keeps its place in the problem list until the runner tries it again.
+    /// The automatic run of failed rows: resets every parked `.failed` row back to runnable with `attempts` already
+    /// used (the runs of #1715 leave one). A row whose copy at Proton ended its week stays parked: each check reads the
+    /// whole original, and only Back Up Now or a new revision checks it again (#1732). The reason stays, so the photo
+    /// keeps its place in the problem list until the runner tries it again.
     @discardableResult
-    private func requeueFailedUnobserved(updatedAt: Date, attempts: Int, skippingEndedRemoteCopyWaits: Bool) -> Int {
+    private func requeueFailedUnobserved(updatedAt: Date, attempts: Int) -> Int {
         connection.withLock {
-            var exclusion = ""
-            if skippingEndedRemoteCopyWaits {
-                guard let ended = endedRemoteCopyWaitRowIDsLocked() else { return 0 }
-                if !ended.isEmpty { exclusion = "AND rowid NOT IN (\(ended.map(String.init).joined(separator: ",")))" }
-            }
+            guard let ended = endedRemoteCopyWaitRowIDsLocked() else { return 0 }
+            let exclusion =
+                ended.isEmpty ? "" : "AND rowid NOT IN (\(ended.map(String.init).joined(separator: ",")))"
             var stmt: OpaquePointer?
             guard
                 requireOperational(
@@ -1740,7 +1739,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                 summary.relaunchRetries += 1
             case .notAvailable, .backedUp:
                 break
-            case .deletedInProton:
+            case .deletedInProton, .incompleteInProton:
                 summary.listedParked += 1
             case .other:
                 summary.listedParked += 1
@@ -2407,11 +2406,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     }
 
     @discardableResult
-    public func requeueFailed(
-        updatedAt: Date, attempts: Int = 0, skippingEndedRemoteCopyWaits: Bool = false
-    ) -> Int {
-        let changed = requeueFailedUnobserved(
-            updatedAt: updatedAt, attempts: attempts, skippingEndedRemoteCopyWaits: skippingEndedRemoteCopyWaits)
+    public func requeueFailed(updatedAt: Date, attempts: Int = 0) -> Int {
+        let changed = requeueFailedUnobserved(updatedAt: updatedAt, attempts: attempts)
         if changed > 0 { notify(.all) }
         return changed
     }

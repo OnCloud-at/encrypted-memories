@@ -479,7 +479,8 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(BackupIssueCategory.decision.section, .actionNeeded)
         XCTAssertEqual(BackupIssueCategory.permanent.section, .notPossible)
         XCTAssertEqual(
-            BackupIssueSection.allCases, [.actionNeeded, .deletedInProton, .continuesByItself, .notPossible])
+            BackupIssueSection.allCases,
+            [.actionNeeded, .deletedInProton, .incompleteInProton, .continuesByItself, .notPossible])
     }
 
     func testIdleIsCalmWithNoSubtitle() {

@@ -2856,10 +2856,10 @@ public actor BackupSyncRunner {
         // typically another device's unfinished upload (#1609). A library pass waits for it without an attempt: the
         // wait doubles from the retry cap up to six hours, spread by the jitter so that rows which started together
         // do not recheck together, because each recheck reads the whole original again. The wait keeps its start and
-        // count across other errors between two checks. After a week of waiting the row parks as not available: the
-        // record keeps the start of the wait, so the recheck after the next launch or Back Up Now parks it again at
-        // once instead of starting another week, and the status no longer waits for it (#1712). A one-shot drain that
-        // the person waits for (an album or a folder backup) takes the finite attempts instead and ends (#1627).
+        // count across other errors between two checks. After a week of waiting the row parks: the record keeps the
+        // start of the wait and the time of this check, so a recheck by Back Up Now parks it again at once instead of
+        // starting another week, and the status no longer waits for it (#1712, #1732). A one-shot drain that the person
+        // waits for (an album or a folder backup) takes the finite attempts instead and ends (#1627).
         var parksNow = false
         var endedRemoteCopyWait: BackupIssueRecord.RemoteCopyWait?
         if case UploadError.internalFailure(.remoteCopyNotFinal) = error, drainMode == .eligibleOnly {
@@ -2889,7 +2889,7 @@ public actor BackupSyncRunner {
                 return
             }
             parksNow = true
-            endedRemoteCopyWait = .init(since: since, waits: waits)
+            endedRemoteCopyWait = .init(since: since, waits: waits, checkedAt: now())
         }
 
         let attempts = entry.attempts + 1

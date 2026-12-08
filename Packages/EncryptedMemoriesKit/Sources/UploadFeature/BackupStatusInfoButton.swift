@@ -3,7 +3,7 @@ import SwiftUI
 import UploadCore
 
 /// The small "i" beside the backup count on macOS, iOS and iPadOS. It lists the photos that the backup leaves out, in
-/// at most three calm lines, and shows only when one of them has a photo. A popover on macOS and iPad; on iPhone the
+/// one calm line per group, and shows only when one of them has a photo. A popover on macOS and iPad; on iPhone the
 /// popover becomes a sheet, and at accessibility text sizes it is a sheet everywhere.
 public struct BackupStatusInfoButton: View {
     private let lines: [BackupStatusPresentation.InfoLine]
