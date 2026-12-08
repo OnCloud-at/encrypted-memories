@@ -2705,6 +2705,24 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertEqual(checker.linkVisibilityCallCount, 1)
     }
 
+    /// The SDK fallback has no roles, so it cannot show the stack that holds a frame. The main photo of a series waits
+    /// for the detailed rows instead of adopting a standalone copy with its name and bytes (#1716).
+    func testTheSDKFallbackNeverDecidesForASeriesMainPhoto() async throws {
+        checker.findError = UploadError.backend("duplicates endpoint down")
+        checker.exactActiveDuplicates = [PhotoUID(volumeID: "vol", nodeID: "standalone")]
+        checker.linkVisibilityByID["standalone"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        let seriesMain = descriptor().withPhotoLibraryIdentity(
+            identifier: nil, edited: false, seriesMemberSHA1Hex: [fakeSHA1Hex(seed: "frame")])
+
+        do {
+            let result = try await pipeline.resolve(seriesMain)
+            XCTFail("expected the lookup error, got \(result.decision)")
+        } catch {
+            // The photo waits for the next check, like any failed lookup.
+        }
+        XCTAssertEqual(checker.exactFindCallCount, 0)
+    }
+
     /// Stores a trusted primary row of another file with these bytes, as an earlier version wrote it.
     private func storePrimaryRow(_ path: String, linkID: String, seed: String, updatedAt: Date) {
         let sha1 = fakeSHA1Hex(seed: seed)

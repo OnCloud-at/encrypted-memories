@@ -199,7 +199,12 @@ public struct BackupResolvedResource: BackupResourceMaterializing {
             identifier: photos?.iCloudID ?? candidate.snapshot.externalIdentity?.identifier,
             edited: candidate.snapshot.editRevision == .unavailable, editTime: photoLibraryEditTime,
             creationDate: photoLibraryCreationDate, isUnique: externalIdentifierIsUnique,
-            originalSHA1Hex: originals)
+            originalSHA1Hex: originals,
+            seriesMemberSHA1Hex: Set(
+                secondaries.compactMap { secondary in
+                    guard secondary.descriptor.source.resource.isBurstMember else { return nil }
+                    return secondary.descriptor.precomputedSHA1Digest.map(UploadContentSHA1.hexString(digest:))
+                }))
         self.mediaType = mediaType
         self.additionalMetadata = additionalMetadata
         self.captureDate = captureDate

@@ -29,6 +29,10 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         case duplicateActive
         /// The server reported the identity as trashed - skipped, user deleted it intentionally.
         case duplicateTrashed
+        /// The main photo of a series that Proton holds as a frame of an earlier main photo (#1716). `remote_link` names
+        /// that main photo, the stack of the series, which has other bytes. Only album sync reads it; the manifest fast
+        /// path, the content lookup of other sources and the edit replacement never adopt it.
+        case seriesStack
     }
 
     private let connection: SQLiteStoreConnection
