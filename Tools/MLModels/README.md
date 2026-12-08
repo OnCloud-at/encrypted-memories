@@ -185,6 +185,12 @@ Remove a strict reader only after its apps no longer read the channel. A rollbac
 models of an earlier pair at a new sequence and does not apply these checks. Before a production
 rollback, confirm that the earlier pair still contains every model that strict readers can select.
 
+To remove the active pair, run `ml-model-rollback.yml` from `main` with the confirmation `DEACTIVATE`
+and an empty `source_pair_sha256`. The run deletes only `active-pair.json`. Then it requires HTTP 404 for
+the pointer and the legacy SHA-256 for the root `catalog-v1.json`. Apps without an accepted pair then
+read the root `catalog-v1` again. An app that accepted a pair keeps it until a pair with a higher
+sequence arrives. The root V2 mirrors and the history stay, so the next release continues the sequence.
+
 ## Local preview channel
 
 Preview composition is available only in Debug builds. In Xcode, use the `EncryptedMemories`
