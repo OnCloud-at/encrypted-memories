@@ -128,11 +128,7 @@ import UploadCore
     }
 
     private func eventually(_ condition: () async -> Bool) async -> Bool {
-        for _ in 0..<200 {
-            if await condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return false
+        (try? await pollUntil(condition)) ?? false
     }
 
     @Test func aMergeShowsTheFavoriteThatTheKeptPhotoCarriesNow() async throws {

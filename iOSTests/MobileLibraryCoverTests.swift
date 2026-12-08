@@ -38,10 +38,7 @@ final class MobileLibraryCoverTests: XCTestCase {
             hosted.window.rootViewController?.presentedViewController?.dismiss(animated: false)
             hosted.close()
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while !context.presentsOverContent, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(50))
-        }
+        _ = try await pollUntil(every: .milliseconds(50)) { context.presentsOverContent }
         XCTAssertTrue(
             context.presentsOverContent, "the presentation does not cover the library", file: file, line: line)
     }

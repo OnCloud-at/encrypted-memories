@@ -111,8 +111,10 @@ final class MobileGridRotationTests: XCTestCase {
                 scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
                     errors.append(error.localizedDescription)
                 }
-                for _ in 0..<50 where scene.interfaceOrientation != orientation {
-                    try await Task.sleep(for: .milliseconds(100))
+                // The first request gets 5 s before it is repeated; the repeated one waits for the shared limit.
+                let wait = attempt == 1 ? Duration.seconds(5) : hostedWaitLimit
+                _ = try await pollUntil(timeout: wait, every: .milliseconds(100)) {
+                    scene.interfaceOrientation == orientation
                 }
             }
             XCTAssertEqual(

@@ -36,11 +36,16 @@ final class MobileSearchLandingLayoutTests: XCTestCase {
                         .environment(\.dynamicTypeSize, size)
                         .ignoresSafeArea())
                 try await Task.sleep(for: .milliseconds(100))
+                let clearance: CGFloat = placement.width == .regular && placement.height == .regular ? 0 : 56
+                _ = try await pollUntil {
+                    host.view.layoutIfNeeded()
+                    return scrollView(in: host.view).map { abs($0.contentInset.bottom - clearance) <= 1 } == true
+                }
                 host.view.layoutIfNeeded()
                 let scroll = try XCTUnwrap(scrollView(in: host.view))
                 XCTAssertEqual(
                     scroll.contentInset.bottom,
-                    placement.width == .regular && placement.height == .regular ? 0 : 56, accuracy: 1,
+                    clearance, accuracy: 1,
                     "Only a bottom search field needs clearance, at every text size")
             }
         }

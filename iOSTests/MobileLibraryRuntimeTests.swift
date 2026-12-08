@@ -10,7 +10,7 @@ import UploadCore
 /// The timeline model belongs to one account runtime. A retry ends that runtime but keeps its photos visible until the
 /// next runtime shows its own library.
 @MainActor @Suite struct MobileLibraryRuntimeTests {
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func aRetryKeepsThePhotosVisibleWhileItRetiresTheRuntime() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -39,7 +39,7 @@ import UploadCore
         await fixture.feed.stopPrefetch()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func replacingARetiredRuntimeReleasesItsTimelineModel() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -66,7 +66,7 @@ import UploadCore
         await fixture.feed.stopPrefetch()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func aRetryKeepsGridRevisionsAboveEarlierPendingPhotos() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -102,7 +102,7 @@ import UploadCore
         await fixture.feed.stopPrefetch()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func aRefreshAfterAFailedFirstLoadShowsTheLibrary() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }

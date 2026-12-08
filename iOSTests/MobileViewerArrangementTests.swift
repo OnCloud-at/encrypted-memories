@@ -67,7 +67,8 @@ final class MobileViewerArrangementTests: XCTestCase {
                     return !current.0.isNull && hasLowerPart && current == previous
                 }
             }, object: nil)
-        await fulfillment(of: [settled], timeout: 10)
+        // test-rule-exception: UIKit state without an injectable clock; hostedWaitLimit only ends a hung wait (#1723)
+        await fulfillment(of: [settled], timeout: hostedWaitLimitSeconds)
         return (window.bounds, window.safeAreaInsets, frames.media, frames.lowerPart, frames.isSideBySide)
     }
 }

@@ -207,11 +207,11 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
     /// Polls `condition` until it holds, so a fast machine returns immediately and a slow one still
     /// gets the full ceiling instead of a fixed sleep (issue #1012's wait-helper pattern).
     @MainActor private func waitUntil(
-        _ what: String, timeout: Duration = .seconds(30), _ condition: @MainActor () -> Bool
+        _ what: String, _ condition: @MainActor () -> Bool
     ) async throws {
-        let held = try await pollUntil(timeout: timeout, every: .milliseconds(50)) { condition() }
+        let held = try await pollUntil(every: .milliseconds(50)) { condition() }
         if held { return }
-        XCTFail("timed out after \(timeout): \(what)")
+        XCTFail("timed out after \(hostedWaitLimit): \(what)")
         throw MobileFixtureError.unavailable
     }
 }

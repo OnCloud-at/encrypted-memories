@@ -104,7 +104,7 @@ final class MobileDuplicateCachedThumbnailTests: XCTestCase {
     /// Polls until the condition holds. The limit only guards against a hang; a saturated hosted runner may need
     /// several seconds, so the tests prove the image source instead of measuring time.
     private func waitUntil(_ condition: () -> Bool) async throws {
-        _ = try await pollUntil(timeout: .seconds(10), condition)
+        _ = try await pollUntil(condition)
     }
 
     /// SwiftUI tears a removed view down on a later main-actor turn.

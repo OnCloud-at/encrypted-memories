@@ -19,6 +19,7 @@ final class MobileMapClusterBarTests: XCTestCase {
             hosted.close()
         }
         try await Task.sleep(for: .seconds(1))
+        _ = try await pollUntil { state.readEdge }
         XCTAssertTrue(state.readEdge)
         let previous = L10n.string("map.previous_page")
         let next = L10n.string("map.next_page")
@@ -35,17 +36,25 @@ final class MobileMapClusterBarTests: XCTestCase {
             XCTAssertFalse(previousItem.isEnabled, "The first page has no previous page")
             XCTAssertTrue(nextItem.isEnabled)
             try activate(nextItem)
-            try await Task.sleep(for: .milliseconds(500))
+            _ = try await pollUntil {
+                state.pageIndex == 1
+                    && navigationBarItems(in: window).first { label(of: $0) == previous }?.isEnabled == true
+                    && navigationBarItems(in: window).first { label(of: $0) == next }?.isEnabled == false
+            }
             XCTAssertEqual(state.pageIndex, 1)
             XCTAssertTrue(try XCTUnwrap(navigationBarItems(in: window).first { label(of: $0) == previous }).isEnabled)
             XCTAssertFalse(try XCTUnwrap(navigationBarItems(in: window).first { label(of: $0) == next }).isEnabled)
             state.isBusy = true
-            try await Task.sleep(for: .milliseconds(500))
+            _ = try await pollUntil {
+                navigationBarItems(in: window).first { label(of: $0) == previous }?.isEnabled == false
+            }
             XCTAssertFalse(try XCTUnwrap(navigationBarItems(in: window).first { label(of: $0) == previous }).isEnabled)
             state.isBusy = false
-            try await Task.sleep(for: .milliseconds(500))
+            _ = try await pollUntil {
+                navigationBarItems(in: window).first { label(of: $0) == previous }?.isEnabled == true
+            }
             try activate(try XCTUnwrap(navigationBarItems(in: window).first { label(of: $0) == previous }))
-            try await Task.sleep(for: .milliseconds(500))
+            _ = try await pollUntil { state.pageIndex == 0 }
             XCTAssertEqual(state.pageIndex, 0)
         } else {
             XCTAssertFalse(

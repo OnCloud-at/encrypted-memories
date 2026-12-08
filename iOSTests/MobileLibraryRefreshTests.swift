@@ -11,7 +11,7 @@ import TimelineCore
 /// metadata change, nothing without an admitted source inventory, nothing after sign-out, and never a photo that
 /// was moved to the trash while the refresh read the library.
 @MainActor @Suite struct MobileLibraryRefreshTests {
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func anEqualLibraryPublishesNothing() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -32,7 +32,7 @@ import TimelineCore
         await runtime.shutdown()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func aMetadataChangeReplacesTheShownPhoto() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -60,7 +60,7 @@ import TimelineCore
         await runtime.shutdown()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func aLibraryWithoutAdmittedSourcesStaysSilent() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -83,7 +83,7 @@ import TimelineCore
         #expect(model.loadState == loadState, "A failed background refresh shows nothing")
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func aRefreshThatEndsAfterSignOutPublishesNothing() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -92,7 +92,7 @@ import TimelineCore
         install(fixture, into: model) { await read.load() }
         let runtime = await installSourceRuntime(into: model, fixture: fixture, startingWith: .authoritative)
         let refresh = Task { await model.refreshIsolatedLibraryForTesting() }
-        #expect(try await pollUntil(timeout: .seconds(5)) { await read.isHeld })
+        #expect(try await pollUntil { await read.isHeld })
 
         model.configure(session: nil, store: SessionKeychainStore())
         #expect(model.items.isEmpty)
@@ -107,7 +107,7 @@ import TimelineCore
         await fixture.feed.stopPrefetch()
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.hostedTimeLimit)
     func aPhotoTrashedDuringARefreshStaysHidden() async throws {
         let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
         defer { fixture.removeCache() }
@@ -118,7 +118,7 @@ import TimelineCore
         install(fixture, into: model) { await read.load() }
         let runtime = await installSourceRuntime(into: model, fixture: fixture, startingWith: .authoritative)
         let refresh = Task { await model.refreshIsolatedLibraryForTesting() }
-        #expect(try await pollUntil(timeout: .seconds(5)) { await read.isHeld })
+        #expect(try await pollUntil { await read.isHeld })
 
         try await model.trashItems([trashed])
         #expect(!model.items.contains { $0.uid == trashed })
@@ -131,7 +131,7 @@ import TimelineCore
     }
 
     #if DEBUG
-        @Test(.timeLimit(.minutes(1)))
+        @Test(.hostedTimeLimit)
         func aSavedLibraryKeepsTheActivityPillUntilTheLaunchRefreshEnds() async throws {
             let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
             defer { fixture.removeCache() }
@@ -150,14 +150,14 @@ import TimelineCore
             model.setApplicationActive(false)
             let runtime = await installSourceRuntime(into: model, fixture: fixture)
             let loading = Task { await model.loadIsolatedInitialTimelineForTesting(repository: backend) }
-            try #require(try await pollUntil(timeout: .seconds(10)) { await read.isHeld }, "SETUP: the listing is held")
+            try #require(try await pollUntil { await read.isHeld }, "SETUP: the listing is held")
             #expect(Set(model.gridItems.map(\.uid)) == Set(saved.flatMap(\.items).map(\.uid)))
             // The saved photos have their thumbnails: the thumbnail work ends, and only the launch refresh remains.
             try #require(
-                try await pollUntil(timeout: .seconds(30)) { !model.isBackgroundLoading },
+                try await pollUntil { !model.isBackgroundLoading },
                 "SETUP: no thumbnail work holds the pill")
             #expect(
-                try await pollUntil(timeout: .seconds(30)) { model.isRefreshingAtLaunch },
+                try await pollUntil { model.isRefreshingAtLaunch },
                 "A saved library on screen is not yet current")
             #expect(!model.isBackgroundLoading)
             #expect(await read.isHeld, "The listing still runs")
@@ -171,7 +171,7 @@ import TimelineCore
             #expect(Set(model.gridItems.map(\.uid)) == Set(fixture.items.map(\.uid)))
             #expect(!model.isRefreshingAtLaunch, "The launch refresh ends with the listing")
             #expect(
-                try await pollUntil(timeout: .seconds(30)) {
+                try await pollUntil {
                     !MobileTimelineSurface.library.presentsActivityBanner(connectivity: .hidden, library: model)
                 }, "The pill ends when the library is current")
             await runtime.shutdown()

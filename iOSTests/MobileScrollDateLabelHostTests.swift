@@ -220,9 +220,7 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
             indicator.layer.add(animation, forKey: "opacity")
             CATransaction.flush()
             // Wait only for the render transaction, not for a time-sensitive animation phase.
-            for _ in 0..<100 where indicator.layer.presentation()?.opacity != presentedAlpha {
-                try await Task.sleep(for: .milliseconds(10))
-            }
+            _ = try await pollUntil { indicator.layer.presentation()?.opacity == presentedAlpha }
             XCTAssertEqual(try XCTUnwrap(indicator.layer.presentation()).opacity, presentedAlpha)
             XCTAssertEqual(indicator.layer.opacity, modelAlpha)
             var accepted = false
@@ -1220,10 +1218,7 @@ final class MobileScrollDateLabelHostTests: XCTestCase {
             controller = host.scrollDateLabel.controller
             released = host
         }
-        let deadline = ContinuousClock.now + .seconds(2)
-        while controller?.isRetired == false, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        _ = try await pollUntil { controller?.isRetired != false }
         XCTAssertNil(released)
         XCTAssertEqual(controller?.isRetired, true, "deinit retires the label, so no build or fade outlives the host")
     }

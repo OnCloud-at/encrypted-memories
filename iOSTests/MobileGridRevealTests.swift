@@ -88,8 +88,8 @@ final class MobileGridRevealTests: XCTestCase {
 
             grid.setTopAccessoryHeight(90, animationDuration: 0.2)
 
-            // The render loop moves the rows; the wait ends as soon as they arrive, at most after five seconds.
-            let arrived = try await pollUntil(timeout: .seconds(5)) {
+            // The render loop moves the rows; the wait ends as soon as they arrive.
+            let arrived = try await pollUntil {
                 guard let frame = proxy.windowFrameForItem?(target) else { return false }
                 return abs(frame.minY - before.minY - 90) < 0.5
             }
@@ -148,7 +148,7 @@ final class MobileGridRevealTests: XCTestCase {
             hosted.close()
         }
         // The grid is ready once it holds the photos and has laid out below the bars.
-        let ready = try await pollUntil(timeout: .seconds(10)) {
+        let ready = try await pollUntil {
             guard let grid = descendants(window).compactMap({ $0 as? UIKitTimelineGridHostView }).first else {
                 return false
             }

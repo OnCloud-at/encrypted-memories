@@ -136,11 +136,8 @@ import UIKit
             secondHosted.close()
             firstHosted.close()
         }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while firstContext.window !== firstWindow || secondContext.window !== secondWindow,
-            ContinuousClock.now < deadline
-        {
-            try await Task.sleep(for: .milliseconds(50))
+        _ = try await pollUntil(every: .milliseconds(50)) {
+            firstContext.window === firstWindow && secondContext.window === secondWindow
         }
 
         #expect(firstContext.window === firstWindow)
@@ -177,17 +174,18 @@ import UIKit
         }
 
         var second: UIWindowScene?
-        for _ in 0..<50 where second == nil {
-            try await Task.sleep(for: .milliseconds(200))
+        _ = try await pollUntil(every: .milliseconds(200)) {
             second =
                 UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
                 .first { !existing.contains($0.session.persistentIdentifier) }
+            return second != nil
         }
         let secondScene = try #require(second, "the platform must connect a second window scene")
         let secondID = secondScene.session.persistentIdentifier
         defer { UIApplication.shared.requestSceneSessionDestruction(secondScene.session, options: nil) }
         try await Task.sleep(for: .seconds(2))
+        _ = try await pollUntil(every: .milliseconds(200)) { runtime.sceneLedger.phase(of: secondID) != nil }
 
         #expect(runtime.isStarted)
         #expect(runtime.sceneLedger.phase(of: secondID) != nil, "the new scene must report into the account ledger")
@@ -211,9 +209,7 @@ import UIKit
         // where the platform closes the scene; the platform's answer decides, never the device idiom.
         switch await MobileSceneCloser.close(secondScene) {
         case .closed:
-            for _ in 0..<50 where runtime.sceneLedger.phase(of: secondID) != nil {
-                try await Task.sleep(for: .milliseconds(200))
-            }
+            _ = try await pollUntil(every: .milliseconds(200)) { runtime.sceneLedger.phase(of: secondID) == nil }
             #expect(runtime.sceneLedger.phase(of: secondID) == nil, "a closed window leaves the ledger")
         case .refused(let reason):
             print("scene destruction refused by the platform, ledger departure not checked: \(reason)")
@@ -226,9 +222,7 @@ import UIKit
             error in
             Issue.record("first scene re-activation failed: \(error)")
         }
-        for _ in 0..<50 where firstScene.activationState != .foregroundActive {
-            try await Task.sleep(for: .milliseconds(200))
-        }
+        _ = try await pollUntil(every: .milliseconds(200)) { firstScene.activationState == .foregroundActive }
         try await Task.sleep(for: .milliseconds(500))
         #expect(firstScene.activationState == .foregroundActive)
         #expect(
