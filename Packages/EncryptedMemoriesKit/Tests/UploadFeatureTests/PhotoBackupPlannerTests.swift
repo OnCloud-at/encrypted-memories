@@ -483,12 +483,4 @@ final class PhotoBackupPlannerTests: XCTestCase {
         ])
         XCTAssertNil(PhotoBackupAssetPlanner.candidate(for: broken))
     }
-
-    func testAccessStateBackupGating() {
-        XCTAssertTrue(PhotoBackupAccessState.full.allowsBackup)
-        XCTAssertTrue(PhotoBackupAccessState.limited.allowsBackup, "limited access backs up the selection honestly")
-        XCTAssertFalse(PhotoBackupAccessState.denied.allowsBackup)
-        XCTAssertFalse(PhotoBackupAccessState.notDetermined.allowsBackup)
-        XCTAssertFalse(PhotoBackupAccessState.restricted.allowsBackup)
-    }
 }

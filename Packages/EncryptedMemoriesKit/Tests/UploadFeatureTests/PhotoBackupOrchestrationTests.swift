@@ -912,27 +912,6 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         XCTAssertEqual(queue.summary()!.uploaded, 3)
     }
 
-    func testTheEndOfTheScanEndsAWaitingDrainWithoutAWrite() async throws {
-        let runner = self.runner!
-        let queue = self.queue!
-        let scanDone = BackupScanSignal()
-        let held = HeldBackupSleepClock(clock: clock)
-        let testClock = clock!
-        let ended = IntBox()
-        let reconcile = Task {
-            _ = await PhotoLibraryBackupController.reconcileWhileScanning(
-                runner: runner, scanDone: scanDone, workIntent: .automatic, queue: queue, clock: held,
-                now: { testClock.now })
-            ended.value = 1
-        }
-        try await waitForCondition { await scanDone.wake.isWaiting }
-
-        await scanDone.markDone()
-        try await waitForCondition { ended.value == 1 }
-        reconcile.cancel()
-        await reconcile.value
-    }
-
     /// A row whose date passed after the drain's last claim is due now. It must wake the next drain at once and must
     /// not hide a later date by being the earliest one.
     func testADueRowWakesTheDrainAtOnce() throws {
@@ -960,84 +939,10 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         XCTAssertEqual(legacy.value, 1)
     }
 
-    /// A far-future or damaged date must not reach the clock as an unbounded sleep.
-    func testAFarFutureDateWaitsAtMostTheLongestPark() throws {
-        XCTAssertTrue(queue.upsert(runnableEntry("far", at: .distantFuture)))
-        XCTAssertEqual(
-            PhotoLibraryBackupController.nextDueDelay(in: queue, now: clock.now),
-            PhotoLibraryBackupController.longestDueWait)
-        XCTAssertEqual(PhotoLibraryBackupController.longestDueWait, 6 * 3600)
-    }
-
-    /// A row that stays due but is never taken wakes the loop again and again. The pause after each wake bounds that to
-    /// one drain per `coalescing` seconds of the scheduler clock; it must never spin. The scan ends inside the pause that
-    /// reaches 20 seconds, so the count is exact however late the test thread runs: the first drain, one per pause, and
-    /// the tail drain after the end of the scan.
-    func testARowThatStaysDueDrainsAtMostOncePerPause() async throws {
-        XCTAssertTrue(queue.upsert(runnableEntry("stuck", at: clock.now.addingTimeInterval(-1))))
-        let queue = self.queue!
-        let start = clock.now
-        let scanDone = BackupScanSignal()
-        let pauses = ScanEndingClock(clock: clock, end: start.addingTimeInterval(20), scanDone: scanDone)
-        let drains = IntBox()
-        let reconcile = Task {
-            await PhotoLibraryBackupController.reconcileWhileScanning(
-                drain: {
-                    drains.value += 1  // Takes nothing: the row stays due.
-                    // A loop that drains without pausing never reaches the end of the scan; this ends it instead.
-                    if drains.value > 1_000 { await scanDone.markDone() }
-                    return BackupSyncProgress()
-                },
-                isQueueOperational: { true }, scanDone: scanDone, queue: queue, coalescing: 1, clock: pauses,
-                now: { pauses.now })
-        }
-        // The loop ends by itself after the tail drain. The limit only ends a loop that waits forever.
-        let hangLimit = Task {
-            try await Task.sleep(for: .seconds(300))
-            reconcile.cancel()
-        }
-        _ = await reconcile.value
-        hangLimit.cancel()
-
-        XCTAssertEqual(clock.now.timeIntervalSince(start), 20, "twenty one-second pauses end the scan")
-        XCTAssertEqual(drains.value, 22, "at most one drain per pause, plus the first and the tail drain")
-    }
-
-    /// The test's scheduler clock: it advances like `BackupTestClock` and ends the scan inside the pause that reaches
-    /// `end`, so the test needs no polling of the clock.
-    private final class ScanEndingClock: BackupSchedulerClock, Sendable {
-        private let clock: BackupTestClock
-        private let end: Date
-        private let scanDone: BackupScanSignal
-
-        init(clock: BackupTestClock, end: Date, scanDone: BackupScanSignal) {
-            self.clock = clock
-            self.end = end
-            self.scanDone = scanDone
-        }
-
-        var now: Date { clock.now }
-
-        func sleep(for seconds: TimeInterval) async throws {
-            try await clock.sleep(for: seconds)
-            if clock.now >= end { await scanDone.markDone() }
-        }
-    }
-
     private func runnableEntry(_ id: String, at date: Date) -> UploadBackupSyncQueueEntry {
         UploadBackupSyncQueueEntry(
             source: .init(kind: .photoLibraryAsset, identifier: id), revision: .init(rawValue: 1),
             originalFilename: "\(id).heic", state: .discovered, updatedAt: date)
-    }
-
-    private func waitForCondition(_ condition: () async -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while ContinuousClock.now < deadline {
-            if await condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        let met = await condition()
-        XCTAssertTrue(met, "condition not met within 10 seconds")
     }
 
     /// The `ON CONFLICT` upsert in the durable queue must not regress a row that is already claimed

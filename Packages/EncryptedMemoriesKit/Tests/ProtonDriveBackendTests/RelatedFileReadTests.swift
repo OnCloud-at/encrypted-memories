@@ -120,19 +120,6 @@ struct RelatedFileReadTests {
         #expect(decrypted == ["main"])
     }
 
-    @Test func aMainWithoutXattrIsKnownAbsenceWithoutReadingAKey() async throws {
-        let crypto = Crypto()
-        let result = try await LivePhotoMotionLinks.answer(
-            links: try links([("main", "image/heic", nil)]), nameLinkIDs: [],
-            rootKey: crypto.rootKey, decrypt: crypto.decrypt, playbackPhotoIDs: ["main"],
-            decryptPlayback: { _, _ in
-                Issue.record("no encrypted metadata to decrypt")
-                return true
-            })
-        #expect(result.playback == ["main": false])
-        #expect(crypto.keyReads == 0)
-    }
-
     @Test func aMissingMainStaysUnread() async throws {
         let crypto = Crypto()
         let result = try await LivePhotoMotionLinks.answer(

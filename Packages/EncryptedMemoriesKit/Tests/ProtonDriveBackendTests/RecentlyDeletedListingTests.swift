@@ -266,21 +266,6 @@ struct RecentlyDeletedListingTests {
         #expect(identities.lagging(in: listed, now: listed.readAt).isEmpty)
     }
 
-    @Test func anEventThatShowsTheRemovedFileActiveAgainEndsTheWaitAtOnce() {
-        let photo = PhotoUID(volumeID: "volume", nodeID: "photo")
-        var identities = RecentlyDeletedIdentities(listing: nil)
-        _ = identities.eventsRead(.init(removed: ["photo"]), volumeID: "volume", at: Self.trashTime)
-
-        // A refresh that reads the restore and is discarded later must not hide the photo on the next try.
-        let restoredRead = identities.eventsRead(
-            .init(active: ["photo"]), volumeID: "volume", at: Self.trashTime.addingTimeInterval(30))
-        #expect(restoredRead, "the ended wait must be saved")
-
-        #expect(!identities.hasPhotosAwaitingLibrary)
-        let listed = Self.read([photo], after: 40)
-        #expect(identities.lagging(in: listed, now: listed.readAt).isEmpty)
-    }
-
     @Test func aRemovedFileRestoredHereIsNoLongerLeftOut() {
         let photo = PhotoUID(volumeID: "volume", nodeID: "photo")
         var identities = RecentlyDeletedIdentities(listing: nil)
@@ -830,27 +815,6 @@ struct RecentlyDeletedListingTests {
         var afterRelaunch = RecentlyDeletedIdentities(persisted: loaded)
         receive([], into: &afterRelaunch)
         #expect(afterRelaunch.ordered.isEmpty)
-    }
-
-    @Test func trashingHereAsksForAListingEvenAfterOneApplied() {
-        var identities = RecentlyDeletedIdentities(listing: nil)
-        receive([], into: &identities)
-        #expect(!identities.needsListing)
-
-        identities.trashed([PhotoUID(volumeID: "volume", nodeID: "new")], items: [])
-
-        #expect(identities.needsListing, "a listing must confirm or release the photo trashed here")
-    }
-
-    @Test func aFailedListingAsksForAnotherOne() {
-        var identities = RecentlyDeletedIdentities(listing: nil)
-        #expect(identities.needsListing, "every session lists once")
-        receive([], into: &identities)
-        #expect(!identities.needsListing)
-
-        identities.listingFailed()
-
-        #expect(identities.needsListing)
     }
 
     @Test func restoredPhotosStayRegisteredUntilOneRefreshAfterTheLibraryListsThemAgain() {

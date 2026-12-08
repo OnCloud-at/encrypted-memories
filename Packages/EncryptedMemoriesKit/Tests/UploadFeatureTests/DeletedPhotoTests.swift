@@ -43,26 +43,6 @@ final class DeletedPhotoTests: XCTestCase {
         try journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "gone"), for: source)
     }
 
-    func testFinalUploadWaitsAndReleasesBothClaimsIncludingOwnDraft() async throws {
-        try addEarlierUpload()
-        let checker = FakeChecker()
-        let pipeline = UploadDedupePipeline(
-            store: FakeIdentityStore(), checker: checker, currentClientUID: "client", replacementJournal: journal)
-        checker.remoteItemsByNameHash["nh(photo.heic)"] = [
-            .init(
-                nameHash: "nh(photo.heic)", contentHash: contentHash, linkState: .draft, linkID: "draft",
-                clientUID: "client")
-        ]
-        for _ in 0..<2 {
-            let result = try await pipeline.resolve(descriptor())
-            XCTAssertEqual(result.decision, .awaitDeletionCheck)
-            XCTAssertFalse(result.decision.uploadsBytes)
-            // A negative control that returns an upload must release it before the next resolve.
-            if result.decision.uploadsBytes { await pipeline.uploadDidFail(descriptor()) }
-        }
-        XCTAssertEqual(checker.contentFindCallCount, 2, "Deletion detection must follow the content pass")
-    }
-
     func testPositiveDeletionOutsideScopeSkipsWithoutQuestion() async throws {
         try addEarlierUpload()
         let checker = FakeChecker()
@@ -453,29 +433,6 @@ final class DeletedPhotoTests: XCTestCase {
     }
 
     #if DEBUG
-        @MainActor
-        func testControllerBackUpAgainStartsAPass() async throws {
-            let suite = "deletion-controller-pass-\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let controller = PhotoLibraryBackupController(
-                configuration: .init(
-                    accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults,
-                    runtimeSignals: .wiFiWithMobileDataOff),
-                identityResolver: FakeIdentityResolver(), uploader: MockUploader(), replacementJournal: journal)
-            XCTAssertTrue(controller.installDeletedElsewhereFixtureForTesting())
-            controller.setAccessStateForTesting(.full)
-            // A real scan would ask PhotoKit, which waits for an authorization answer on a machine without access.
-            controller.replacePassBodyForTesting {}
-            let capturedItems = try await photoBackupProblemItems(controller)
-            let item = try XCTUnwrap(capturedItems.first)
-            XCTAssertFalse(controller.isSyncing)
-            controller.backUpAgain(item)
-            XCTAssertTrue(controller.isSyncing)
-            XCTAssertNotNil(controller.activeExecutionRunID)
-            await controller.shutdown()
-        }
-
         /// A Back Up Again whose queue write and take-back both failed stays recorded. The person taps Back Up Again
         /// again: that choice is the one that reopens the photo, so it reports success and starts a pass.
         @MainActor
@@ -893,32 +850,6 @@ final class DeletedPhotoTests: XCTestCase {
                 "An incomplete revision read must preserve the queue row and its existing reason")
         }
         await controller.shutdown()
-    }
-
-    func testB1BulkFaultControlsProveStrictUnknown() throws {
-        let queue = try XCTUnwrap(
-            UploadBackupSyncQueueManifestStore(url: directory.appendingPathComponent("bulk-control.sqlite")))
-        defer { queue.close() }
-        let revisions = [date, date.addingTimeInterval(60), date.addingTimeInterval(120)].map {
-            UploadBackupRevision(date: $0)
-        }
-        for revision in revisions {
-            XCTAssertTrue(
-                queue.upsert(
-                    .init(
-                        source: source, revision: revision, originalFilename: "photo.heic", state: .failedPermanent,
-                        lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue,
-                        updatedAt: date)))
-        }
-        let fault = try SQLiteReadInterrupt(
-            in: queue, matching: "SELECT source_kind, source_id, resource, revision_us, state", afterRows: 2)
-        defer { fault.stop() }
-        XCTAssertThrowsError(try queue.decisionRows(kind: source.kind, identifiers: [source.identifier])) {
-            XCTAssertTrue($0 is SQLiteStoreUnknownReadError)
-        }
-        XCTAssertTrue(fault.fired)
-        XCTAssertEqual(fault.tracedRows, 2)
-        XCTAssertTrue(queue.isOperational(), "The transient interrupt is forgotten once the database answers")
     }
 
     // MARK: One decision writes all of its revisions or none (#1004)

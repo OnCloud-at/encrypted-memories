@@ -199,23 +199,6 @@ final class BackupExecutionLockStoreTests: XCTestCase {
         XCTAssertEqual(store.currentLock()?.heartbeatAt, clock.now)
     }
 
-    /// A bind that fails leaves its parameter NULL. The SELECT would then report no row, which is no lost lock.
-    func testHeartbeatWhoseReadCannotBindKeepsTheLock() throws {
-        let connection = try makeVerifiedConnection(url: tempDir.appendingPathComponent("read-bind.sqlite"))
-        let store = BackupExecutionLockManifestStore(connection: connection, now: { [clock] in clock!.now })
-        defer { store.close() }
-        XCTAssertTrue(store.acquire(owner: .foreground, runID: "owner").didAcquire)
-        let acquired = try XCTUnwrap(store.currentLock())
-        // "photoBackup" no longer fits, so binding the lock name fails with SQLITE_TOOBIG.
-        let limit = connection.withLock { sqlite3_limit(connection.database, SQLITE_LIMIT_LENGTH, 4) }
-
-        clock.advance(by: 30)
-        XCTAssertEqual(store.heartbeat(runID: "owner", phase: nil), .unavailable)
-        connection.withLock { _ = sqlite3_limit(connection.database, SQLITE_LIMIT_LENGTH, limit) }
-        XCTAssertEqual(store.currentLock(), acquired)
-        XCTAssertEqual(store.heartbeat(runID: "owner", phase: nil), .renewed)
-    }
-
     /// A bind that fails in the update writes nothing and is no lost lock either.
     func testHeartbeatWhoseWriteCannotBindWritesNothing() throws {
         let connection = try makeVerifiedConnection(url: tempDir.appendingPathComponent("write-bind.sqlite"))

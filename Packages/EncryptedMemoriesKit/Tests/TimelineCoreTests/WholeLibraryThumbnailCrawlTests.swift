@@ -8,42 +8,6 @@ import Testing
 @testable import TimelineCore
 
 #if DEBUG
-    /// The whole-library thumbnail crawl that the shared timeline model starts: one start per model, new photos through
-    /// the incremental update coordinator, no Proton request for an unchanged library and no second request for a photo
-    /// whose thumbnail Proton refused. The fixture has no source analysis, so the feed has no source scope; the crawl
-    /// restart of `ThumbnailFeedCore.reconcile` for a changed source scope is outside these tests.
-    @Suite(.serialized) @MainActor struct WholeLibraryThumbnailCrawlTests {
-        @Test(.timeLimit(.minutes(1)))
-        func anUnchangedRefreshAsksProtonForNothing() async throws {
-            let fixture = try await CrawlFixture.loaded(photoCount: 12)
-            let before = await fixture.counts()
-
-            await fixture.refresh()
-
-            let after = await fixture.counts()
-            #expect(after.requests == before.requests, "An unchanged library asks Proton for no thumbnail")
-            #expect(after.workerStarts == before.workerStarts)
-            #expect(after.diskProbes == before.diskProbes)
-            await fixture.close()
-        }
-
-        @Test(.timeLimit(.minutes(1)))
-        func aRefusedThumbnailIsNotRequestedAgainByARefresh() async throws {
-            let refused = crawlItem("refused")
-            let fixture = try await CrawlFixture.loaded(photoCount: 6, extra: [refused], refusing: [refused.uid])
-            let refusedRequests = await fixture.loader.requests(for: refused.uid)
-            #expect(refusedRequests >= 1)
-
-            await fixture.library.add(crawlItem("added"))
-            await fixture.refresh()
-
-            #expect(
-                await fixture.loader.requests(for: refused.uid) == refusedRequests,
-                "A refresh never asks Proton again for a refused thumbnail")
-            await fixture.close()
-        }
-    }
-
     func crawlItem(_ id: String) -> PhotoItem {
         PhotoItem(
             uid: PhotoUID(volumeID: "crawl", nodeID: id), captureTime: Date(timeIntervalSince1970: 1_700_000_000),

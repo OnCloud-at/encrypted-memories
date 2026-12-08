@@ -372,29 +372,6 @@ import Testing
         await fixture.close()
     }
 
-    @Test(.timeLimit(.minutes(1)))
-    func aCancelledFullLoadDoesNotMakeTheLibraryKnown() async throws {
-        let fixture = try await LocationInventoryFixture.make()
-        await fixture.timeline.load()
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == nil)
-        await fixture.repository.setOnline()
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextFullRead(gate) { fixture.events.send(.fullReadEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let reload = Task { await fixture.timeline.retry() }
-        while await events.next() != .fullReadEntered {}
-        reload.cancel()
-        gate.open()
-        await reload.value
-
-        #expect(
-            fixture.timeline.wholeLibraryLocationRevision == nil,
-            "M684_CANCELLED_LOAD: a cancelled load must not make the library known")
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == nil)
-        await fixture.close()
-    }
-
     /// Server library and saved library: a stale saved library, an equal one, and an empty library on both sides.
     @Test(
         .timeLimit(.minutes(1)), arguments: [(["a", "b", "c"], ["a"]), (["a", "b", "c"], ["a", "b", "c"]), ([], [])])

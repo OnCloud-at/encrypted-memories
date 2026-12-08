@@ -1097,6 +1097,58 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             XCTAssertTrue(returnedAfterWriters)
         }
 
+        func testShutdownDoesNotReturnBeforeNonCooperativeInstantWriterCompletes() async throws {
+            let suite = "photo-backup-controller-shutdown-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent(suite, isDirectory: true)
+            defer {
+                defaults.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: directory)
+            }
+
+            let controller = PhotoLibraryBackupController(
+                configuration: .init(
+                    accountDataDirectory: directory,
+                    databasePolicy: .conservative,
+                    defaults: defaults
+                ),
+                identityResolver: nil,
+                uploader: MockUploader()
+            )
+            let writer = NonCooperativeWriterLatch()
+            let writeTask = Task.detached(priority: .utility) {
+                await writer.markStarted()
+                await writer.waitUntilReleased()
+                await writer.markCompleted()
+            }
+            controller.installInstantWorkTaskForTesting(writeTask)
+
+            let shutdownStarted = CompletionLatch()
+            let shutdownReturned = CompletionLatch()
+            let shutdownTask = Task { @MainActor in
+                await shutdownStarted.markCompleted()
+                await controller.shutdown()
+                await shutdownReturned.markCompleted()
+            }
+
+            await shutdownStarted.waitUntilCompleted()
+            await writer.waitUntilStarted()
+            await writer.waitUntilBlocked()
+            await Task.yield()
+            let returnedBeforeRelease = await shutdownReturned.isCompleted()
+            XCTAssertFalse(
+                returnedBeforeRelease,
+                "shutdown must not return while the non-cooperative writer remains blocked"
+            )
+            await writer.release()
+            await writeTask.value
+            await shutdownTask.value
+            let writerCompleted = await writer.isCompleted()
+            let returnedAfterRelease = await shutdownReturned.isCompleted()
+            XCTAssertTrue(writerCompleted)
+            XCTAssertTrue(returnedAfterRelease)
+        }
     #endif
 
     func testLivePhotoLibraryChangesAreAvailableBeforePersistentHistoryCatchesUp() {

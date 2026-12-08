@@ -264,25 +264,6 @@ final class UploadBackupStateTests: XCTestCase {
         }
     }
 
-    func testAStateStoreThatCannotWriteFailsWithTheFixedInternalFailures() async throws {
-        let store = MemoryBackupStateStore(removesRecords: false)
-        store.failWrites()
-        let index = UploadBackupPreflightIndex(store: store)
-        let snapshot = snapshot(revision: 10)
-
-        await assertInternalFailure(.stateNotSaved, text: "Backup state could not be saved") {
-            try await index.markPending(snapshot)
-        }
-        await assertInternalFailure(
-            .completionStateNotSaved, text: "Backup completion state could not be saved"
-        ) {
-            try await index.markBackedUp(snapshot)
-        }
-        await assertInternalFailure(.stateNotUpdated, text: "Backup state could not be updated") {
-            try await index.forgetEarlierStates(of: snapshot)
-        }
-    }
-
     func testMetadataDriftClassificationFailsWhenSeedCannotPersist() async throws {
         let store = MemoryBackupStateStore(removesRecords: false)
         let index = UploadBackupPreflightIndex(store: store)

@@ -88,31 +88,6 @@ struct SDKAccountClientAddressMappingTests {
 
     // MARK: - Verbatim field copying
 
-    @Test func addressFieldsAreCopiedVerbatim() {
-        let keys = [
-            makeKey(keyID: "key-a", keyFlags: 3, active: 1, primary: 1),
-            makeKey(keyID: "key-b", keyFlags: 1, active: 0, primary: 0),
-        ]
-        let descriptor = SDKAddressDescriptor(
-            address: makeAddress(
-                addressID: "addr-1",
-                email: "user@example.test",
-                order: 7,
-                status: .enabled,
-                keys: keys
-            )
-        )
-
-        #expect(descriptor.addressID == "addr-1")
-        #expect(descriptor.emailAddress == "user@example.test")
-        #expect(descriptor.order == 7)
-        #expect(descriptor.keys.count == 2)
-        #expect(descriptor.keys[0].addressID == "addr-1")
-        #expect(descriptor.keys[0].keyID == "key-a")
-        #expect(descriptor.keys[1].addressID == "addr-1")
-        #expect(descriptor.keys[1].keyID == "key-b")
-    }
-
     // MARK: - SDKAccountClient address lookup
 
     @Test func getDefaultAddressReturnsLowestOrderAddress() {

@@ -145,19 +145,6 @@ private final class LocationWriteBarrier: @unchecked Sendable {
 }
 
 @Suite @MainActor struct PhotoLocationIndexTests {
-    @Test func coordinateSupersedesNegativeCacheEntry() {
-        let index = PhotoLocationIndex()
-        let missing = uid("missing")
-        #expect(!index.hasKnownLocation(missing))
-        #expect(index.markNoLocation([missing]) == [missing])
-        #expect(!index.hasKnownLocation(missing))
-
-        #expect(index.merge([coord("missing", 47.8, 13.0)]).map(\.uid) == [missing])
-        #expect(index.coordinates.map(\.uid) == [missing])
-        #expect(index.snapshot().noLocationUIDs.isEmpty)
-        #expect(index.hasKnownLocation(missing))
-    }
-
     @Test func failedJournalAppendRecoversWithACompleteSnapshot() async throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

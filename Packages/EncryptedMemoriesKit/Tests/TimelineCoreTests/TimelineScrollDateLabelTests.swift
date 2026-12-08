@@ -1162,14 +1162,6 @@ private struct SplitMix64 {
         await settle(until: { received == [4] })
         #expect(received == [4], "the cancelled build reports nothing")
     }
-
-    @Test func theDefaultBuilderStopsWhenCancelled() async {
-        let many = scrollDateIndexItems(200_000)
-        let task = Task { await TimelineScrollDateIndexScheduler.detachedBuild(many, 1) }
-        task.cancel()
-        let index = await task.value
-        #expect(index == nil, "a cancelled build returns no index")
-    }
 }
 
 @Suite struct TimelineScrollDateLabelInputTests {

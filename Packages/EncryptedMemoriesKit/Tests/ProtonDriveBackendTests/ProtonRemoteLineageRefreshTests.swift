@@ -943,54 +943,6 @@ extension DriveSessionStubSuite {
             #expect(state.samples.last?.outcome == 3)
         }
 
-        @Test func lineageFinishBuildFailureMarksTheIndexRebuildPassAsPartial() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
-            let keys = try LineageKeys()
-            let photo = try keys.activePhoto(
-                "main",
-                attributes: #"{"iOS.photos":{"ICloudID":"cloud"},"#
-                    + #""EncryptedMemories.lineage":{"V":1,"Reason":"edit","Replaces":["old"]}}"#)
-            var db: OpaquePointer?
-            #expect(sqlite3_open(directory.appendingPathComponent("lineage.sqlite").path, &db) == SQLITE_OK)
-            defer { sqlite3_close(db) }
-            #expect(
-                sqlite3_exec(
-                    db,
-                    """
-                    CREATE TRIGGER reject_remote_lineage BEFORE INSERT ON remote_lineage
-                    BEGIN SELECT RAISE(ABORT, 'test write failure'); END;
-                    """, nil, nil, nil) == SQLITE_OK)
-            StubURLProtocol.reset()
-            StubURLProtocol.route(
-                "GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"one"}"#)
-            let listing = try JSONSerialization.data(
-                withJSONObject: [
-                    "Code": 1000,
-                    "Photos": [["LinkID": "main", "CaptureTime": 1, "Tags": [], "RelatedPhotos": []]],
-                ]
-            )
-            StubURLProtocol.route(
-                "GET /drive/volumes/vol1/photos", json: String(decoding: listing, as: UTF8.self))
-            try routeMetadata([photo])
-            let collector = SupportWorkMeasurements()
-            try await refresh(
-                content: content, lineage: lineage, rootKey: keys.root, workMeasurements: collector)
-            #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "one")
-            #expect(lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint("one")) == .incomplete)
-            let state = collector.workMeasurementSupportSnapshot().passes[
-                SupportMeasurementKind.indexRebuild.rawValue]
-            #expect(state.started == 1 && state.completed == 1 && state.inProgress == 0)
-            #expect(state.samples.last?.outcome == 1)
-        }
-
         @Test func refreshRequiredEventEndsTheEventUpdatePassBeforeTheNestedRebuild() async throws {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

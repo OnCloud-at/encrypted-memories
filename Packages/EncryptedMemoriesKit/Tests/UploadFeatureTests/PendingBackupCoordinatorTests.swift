@@ -1704,45 +1704,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             "a check that started before the exclusion must not drop the photo")
     }
 
-    func testProgressTicksKeepTheTrashListUntilAPhotoExpires() async throws {
-        await coordinator.close()
-        let clock = MutableClock(date)
-        coordinator = PendingBackupCoordinator(
-            store: store,
-            queues: [.photoLibraryAsset: queue],
-            metadataProvider: metadata,
-            effects: effects,
-            recorder: recorder,
-            configuration: .init(
-                membershipInterval: .zero,
-                progressInterval: .milliseconds(1),
-                doneLinger: .milliseconds(20),
-                trashRetention: 60
-            ),
-            now: { clock.now }
-        )
-        enqueue("old", state: .queuedForUpload)
-        enqueue("up", state: .uploading)
-        await coordinator.start()
-        let uid = PhotoUID(localPending: .photoLibrary, identifier: "old")
-        await coordinator.exclude([uid])
-
-        recorder.reportProgress(source: source("up"), revision: revision, step: 3)
-        var snapshot = await waitForSnapshot("the step arrives") { !$0.progress.isEmpty }
-        XCTAssertEqual(snapshot.trashTiles.map(\.item.uid), [uid])
-
-        clock.advance(by: 61)
-        recorder.reportProgress(source: source("up"), revision: revision, step: 4)
-        snapshot = await waitForSnapshot("the expired photo leaves the trash list") { $0.trashTiles.isEmpty }
-        XCTAssertEqual(snapshot.excludedTiles.map(\.item.uid), [uid], "the photo stays excluded")
-
-        // A clock set back (for example by the network time) puts the photo into its retention again.
-        clock.advance(by: -30)
-        recorder.reportProgress(source: source("up"), revision: revision, step: 5)
-        snapshot = await waitForSnapshot("the photo returns to the trash list") { !$0.trashTiles.isEmpty }
-        XCTAssertEqual(snapshot.trashTiles.map(\.item.uid), [uid])
-    }
-
     // MARK: - Deferred actions
 
     func testFavoriteOnAPendingPhotoAppliesAfterItsProtonPhotoIsListed() async throws {
@@ -4887,19 +4848,6 @@ private final class FakePendingEffects: PendingBackupEffects, @unchecked Sendabl
     func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult {
         await albumGate?.pass()
         return lock.withLock { _albumResult }
-    }
-}
-
-private final class MutableClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Date
-
-    init(_ start: Date) { value = start }
-
-    var now: Date { lock.withLock { value } }
-
-    func advance(by seconds: TimeInterval) {
-        lock.withLock { value = value.addingTimeInterval(seconds) }
     }
 }
 

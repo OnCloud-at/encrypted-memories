@@ -57,6 +57,24 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.afterRankingPage = nil
     }
 
+    func testAnUnreadableCandidateStaysHiddenAndOffersRetryAfterTheWorkerFinishes() async {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+        finder.unreadableGroups = ["A"]
+        let (model, _) = makeModel(finder)
+        await model.load(checkAllGroups: true)
+        XCTAssertFalse(model.isCheckingGroups)
+        XCTAssertNil(model.rankingProgress)
+        XCTAssertEqual(model.visibleGroups.map(\.id), ["B"])
+        XCTAssertEqual(model.checkFailedNote, L10n.string("duplicates.check_failed"))
+        XCTAssertNil(model.metadataCheckNote)
+        XCTAssertEqual(finder.rankedGroups.flatMap { $0 }, ["A", "B"], "a failed read is attempted only once")
+        finder.unreadableGroups = []
+        await model.load()
+        XCTAssertEqual(model.visibleGroups.map(\.id), ["A", "B"])
+        XCTAssertNil(model.checkFailedNote)
+        XCTAssertEqual(finder.rankedGroups.last, ["A"], "retry does not reread checked copies")
+    }
+
     /// The screen goes away as SwiftUI ends it: it disappears, and its load task is cancelled.
     private func leaveScreen(_ model: ExactDuplicatesModel, load: Task<Void, Never>) {
         model.screenDisappeared()

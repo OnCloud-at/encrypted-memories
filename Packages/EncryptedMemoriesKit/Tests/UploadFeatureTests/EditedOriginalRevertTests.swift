@@ -338,6 +338,40 @@ final class EditedOriginalRevertTests: XCTestCase {
 
     // MARK: - Ordering and resume safety tests
 
+    /// F3: Pins that the carry-over (favorite + albums) runs before the trash. The operation log captures the exact sequence.
+    func testCarryOverRunsBeforeTrash() async throws {
+        let restoredName = "IMG_0001 (original).heic"
+        let copyUID = try await makeOrchestrator().revert(
+            editedMain: editedMain, original: original, restoredName: restoredName)
+
+        let log = server.operationLog()
+        // Expected order: upload -> favorite -> albums -> trash
+        let uploadIdx = log.firstIndex { $0.starts(with: "upload:") }
+        let favoriteIdx = log.firstIndex { $0.starts(with: "favorite:") }
+        let albumIdx = log.firstIndex { $0.starts(with: "album:") }
+        let trashIdx = log.firstIndex { $0.starts(with: "trash:") }
+
+        XCTAssertNotNil(uploadIdx, "upload should occur")
+        XCTAssertNotNil(favoriteIdx, "favorite write should occur")
+        XCTAssertNotNil(albumIdx, "album add should occur")
+        XCTAssertNotNil(trashIdx, "trash should occur")
+
+        if let u = uploadIdx, let f = favoriteIdx, let a = albumIdx, let t = trashIdx {
+            XCTAssertTrue(
+                u < f && f < a && a < t,
+                "Order violation: expected upload → favorite → album(s) → trash, got \(log)")
+        }
+
+        // Assert the copy has the favorite and albums
+        XCTAssertTrue(server.favoriteWrites().contains(copyUID))
+        let albumAdds = server.albumAdds()
+        for albumID in ["album1", "album2"] {
+            XCTAssertTrue(
+                albumAdds.contains { $0.album.albumID == albumID && $0.uid == copyUID },
+                "missing add to \(albumID)")
+        }
+    }
+
     /// F4: A crashed session committed the upload on the server but never recorded it in the journal. The next
     /// revert adopts the committed photo instead of uploading the original a second time.
     func testRevertAfterCommittedUploadAdoptsWithoutDuplicateUpload() async throws {

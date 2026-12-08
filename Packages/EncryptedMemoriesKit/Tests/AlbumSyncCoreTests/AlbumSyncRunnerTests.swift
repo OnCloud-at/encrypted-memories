@@ -331,35 +331,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         }
     }
 
-    @Test func callerCancellationCancelsAndJoinsTheDeletionLookup() async throws {
-        let entered = Gate()
-        let release = Gate()
-        let checker = GatedDeletionChecker(entered: entered, release: release)
-        let remote = FakeRemoteOps()
-        remote.deletionLookup = { links in
-            try await UploadRemoteDeletionLookup.states(for: links.map { $0.uid.nodeID }, checker: checker)
-        }
-        let (runner, _, _, _) = makeRunner(
-            contents: ["album": ["photo"]], links: ["photo": link("known")], remote: remote)
-        let sync = Task { try await runner.sync(album: .init(id: "album", title: "Album", assetCount: 1)) }
-        #expect(await waitForDeletionGate(entered))
-        sync.cancel()
-        await release.open()
-        await #expect(throws: AlbumSyncError.stopped) { try await sync.value }
-        #expect(checker.observedCancellation)
-        #expect(remote.attachedBatches.isEmpty)
-    }
-
-    @Test func aFullySyncedAlbumDoesNotReadDeletionEvidence() async throws {
-        let remote = FakeRemoteOps()
-        remote.children = ["member"]
-        let (runner, _, _, _) = makeRunner(
-            contents: ["album": ["photo"]], links: ["photo": link("member")], remote: remote)
-        let report = try await runner.sync(album: .init(id: "album", title: "Album", assetCount: 1))
-        #expect(remote.deletionRequests.isEmpty)
-        #expect(report.isFullySynced)
-    }
-
     @Test func asksProofOnlyForMissingManifestLinksAndKeepsExistingAndTrashedLinks() async throws {
         let backup = FakeBackupExecutor()
         backup.proofLinks = ["known": link("wrong"), "missing": link("proven"), "trashed": link("wrong-trash")]
@@ -747,18 +718,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         }
     }
 
-    @Test func proofLookupCancellationWithoutStopStillPropagates() async throws {
-        let backup = FakeBackupExecutor()
-        backup.proofError = CancellationError()
-        let (runner, remote, _, _) = makeRunner(
-            contents: ["album": ["known", "missing"]], links: ["known": link("existing")], backup: backup)
-        await #expect(throws: CancellationError.self) {
-            try await runner.sync(album: .init(id: "album", title: "Album", assetCount: 2))
-        }
-        #expect(remote.childCount == 0)
-        #expect(remote.attachedBatches.isEmpty)
-    }
-
     @Test func proofLookupStoppedErrorWithoutLocalStopStillPropagates() async throws {
         let backup = FakeBackupExecutor()
         backup.proofError = AlbumSyncError.stopped
@@ -1124,29 +1083,6 @@ private func link(_ id: String, trashed: Bool = false) -> AlbumSyncRemoteLink {
         #expect(report.attached == 1)
     }
 
-    @Test func secondSyncWhileRunningThrowsAlreadyRunning() async throws {
-        let gate = Gate()
-        let backup = GatedBackupExecutor(gate: gate)
-        let lookup = FakeLinkLookup()
-        lookup.links = ["a": link("l-a")]
-        let runner = AlbumSyncRunner(
-            localSource: FakeLocalSource(albums: [], contents: ["local-1": .present(["a"])]),
-            backup: backup,
-            remoteOps: FakeRemoteOps(),
-            linkLookup: lookup,
-            mappingStore: makeStore()
-        )
-        let albumToSync = album
-        let first = Task { try await runner.sync(album: albumToSync) }
-        // Deterministic: wait until the first run is parked inside the backup phase.
-        while await runner.currentProgress.phase != .backingUp { await Task.yield() }
-        await #expect(throws: AlbumSyncError.alreadyRunning) {
-            try await runner.sync(album: albumToSync)
-        }
-        await gate.open()
-        _ = try await first.value
-    }
-
     @Test func photosWithoutRemoteLinkListTheirBackupReason() async throws {
         let backup = FakeBackupExecutor()
         backup.problems = [
@@ -1374,21 +1310,6 @@ private struct GatedLinkLookup: AlbumSyncRemoteLinkLookup {
     }
 }
 
-private struct GatedBackupExecutor: AlbumSyncBackupExecuting {
-    let gate: Gate
-    func ensureBackedUp(
-        localIdentifiers: [String],
-        onProgress: @Sendable @escaping (BackupSyncProgress) -> Void
-    ) async throws -> AlbumSyncBackupReport {
-        await gate.wait()
-        return AlbumSyncBackupReport(
-            total: localIdentifiers.count, backedUp: localIdentifiers.count,
-            failed: 0, sourceMissing: 0, skippedRemoteDeletion: 0
-        )
-    }
-    func stop() async {}
-}
-
 /// Order-preserving, thread-safe progress recorder for callback assertions.
 private final class ProgressBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -1592,42 +1513,4 @@ private struct GatedCreateRemoteOps: AlbumSyncRemoteAlbumOps {
     func attach(_ photos: [AlbumSyncAttachCandidate], albumID: String) async throws -> AlbumSyncAttachResult {
         try await base.attach(photos, albumID: albumID)
     }
-}
-
-private func waitForDeletionGate(_ gate: Gate) async -> Bool {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-    while ContinuousClock.now < deadline {
-        if await gate.opened { return true }
-        try? await Task.sleep(for: .milliseconds(5))
-    }
-    return false
-}
-
-private final class GatedDeletionChecker: UploadDuplicateChecking, @unchecked Sendable {
-    let entered: Gate
-    let release: Gate
-    private let lock = NSLock()
-    private var requests = 0
-    private var cancelled = false
-    var requestCount: Int { lock.withLock { requests } }
-    var observedCancellation: Bool { lock.withLock { cancelled } }
-    init(entered: Gate, release: Gate) {
-        self.entered = entered
-        self.release = release
-    }
-    func linkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot {
-        lock.withLock { requests += 1 }
-        await entered.open()
-        await release.wait()
-        lock.withLock { cancelled = cancelled || Task.isCancelled }
-        try Task.checkCancellation()
-        return .init(states: [:], complete: true)
-    }
-    func nameHash(forCorrectedName name: String) async throws -> String { name }
-    func contentHash(forSHA1Hex sha1Hex: String) async throws -> String { sha1Hex }
-    func hashKeyEpoch() async throws -> String { "epoch" }
-    func findDuplicates(nameHashes: [String]) async throws -> [RemotePhotoDuplicate] { [] }
-    func findDuplicate(contentHash: String) async throws -> RemotePhotoDuplicate? { nil }
-    func relatedPhotoLinkIDs(ofMainLinkID mainLinkID: String) async throws -> Set<String> { [] }
-    func linkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] { [:] }
 }

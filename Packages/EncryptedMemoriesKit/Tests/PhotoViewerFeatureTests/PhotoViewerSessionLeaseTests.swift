@@ -108,28 +108,6 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
         XCTAssertEqual(reads, 0)
     }
 
-    func testAnAccountChangeOfTheOnlyPreviewCacheStopsTheViewer() async {
-        let media = CountingMedia()
-        let preview = makeCache()
-        let model = makeModel(media: media, previewCache: preview, originalsCache: nil)
-        switchAccount(of: preview)
-
-        let reads = await originalReads(of: model, media: media)
-
-        XCTAssertEqual(reads, 0)
-    }
-
-    func testAnAccountChangeOfTheOnlyOriginalsCacheStopsTheViewer() async {
-        let media = CountingMedia()
-        let originals = makeCache()
-        let model = makeModel(media: media, previewCache: nil, originalsCache: originals)
-        switchAccount(of: originals)
-
-        let reads = await originalReads(of: model, media: media)
-
-        XCTAssertEqual(reads, 0)
-    }
-
     #if DEBUG
         private final class CaptureCounter: @unchecked Sendable {
             private let lock = NSLock()

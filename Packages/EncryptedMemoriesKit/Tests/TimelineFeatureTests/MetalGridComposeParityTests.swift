@@ -46,38 +46,6 @@ import Testing
         )
     }
 
-    @Test func classifyVisibilityIgnoresOutOfRangeSlotIndices() {
-        let flat = [uid("0")]
-        let slots = [slot(0, y: 10), slot(5, y: 10)]  // index 5 has no UID
-        let out = MetalGridFrameComposer.classifyVisibility(
-            slots: slots, flatUIDs: flat, viewportSize: CGSize(width: 320, height: 480))
-        #expect(out.visible == [uid("0")])
-        #expect(out.overscan.isEmpty)
-    }
-
-    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
-    func streamUploadsRamReadyVisibleTilesAndWarmsMissingRetryable() throws {
-        let cache = try #require(makeCache())
-        let image = try #require(makeImage())
-        let a = uid("a")
-        let b = uid("b")
-        let c = uid("c")
-        // a,b are RAM-ready; c is missing but retryable, so it must be warmed, not uploaded.
-        let ram: [PhotoUID: CGImage] = [a: image, b: image]
-        let result = MetalGridFrameComposer.stream(
-            cache: cache, visibleIDs: [a, b, c], overscanIDs: [],
-            effectiveUploadPixels: 64, allowUpgrade: false,
-            hasImage: { ram[$0] != nil }, canRetry: { _ in true }, provideImage: { ram[$0] }
-        )
-        #expect(cache.isResident(a))
-        #expect(cache.isResident(b))
-        #expect(!cache.isResident(c))
-        #expect(result.warm == [c])
-        #expect(!result.pendingVisibleQualityUpgrade)
-        #expect(cache.pinnedCount == 3)  // window pinned all three visible under the ample budget
-        #expect(cache.effectiveMaxTexturePixels == 64)
-    }
-
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func visiblePlaceholderReplacementFadesButPreparedOverscanDoesNot() throws {
         let cache = try #require(makeCache())

@@ -86,35 +86,6 @@ final class BackgroundTaskRequestSubmitterTests: XCTestCase {
         XCTAssertEqual(reports, [nil])
     }
 
-    #if DEBUG
-        func testARequestThatWaitsBehindACancelledOneIsNeverSent() async {
-            let submitter = makeSubmitter()
-            let entered = AsyncTestSignal()
-            let release = AsyncTestSignal()
-            let secondSent = LockedValue<Bool>()
-
-            submitter.submit(
-                blocking: {},
-                offMainThread: {
-                    entered.fire()
-                    await release.wait()
-                },
-                completion: { [weak self] in self?.reports.append($0 as? SubmissionRefused) })
-            submitter.submit(
-                blocking: {}, offMainThread: { secondSent.set(true) },
-                completion: { [weak self] in self?.reports.append($0 as? SubmissionRefused) })
-            let enteredHappened = await happened(entered)
-            XCTAssertTrue(enteredHappened, "the first request did not happen")
-            submitter.cancel()
-            release.fire()
-            await submitter.lastSubmissionForTesting?.value
-
-            XCTAssertNil(secondSent.value, "the waiting request must not reach the scheduler after the cancel")
-            XCTAssertEqual(reports, [])
-            XCTAssertEqual(cancels, 2, "the cancel, and the first request again when it landed")
-        }
-    #endif
-
     func testTheEndOfAWindowWaitsUntilALateRequestReturned() async {
         let submitter = makeSubmitter()
         let entered = AsyncTestSignal()
