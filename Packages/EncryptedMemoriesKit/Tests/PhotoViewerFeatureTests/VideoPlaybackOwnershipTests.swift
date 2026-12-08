@@ -120,6 +120,68 @@ struct VideoPlaybackOwnershipTests {
         withExtendedLifetime((first, second)) {}
     }
 
+    /// A paused video no longer holds automatic backup back; playing it again does.
+    @Test @MainActor func aPauseReleasesThePermitAndPlayingAgainHoldsIt() async throws {
+        let runtime = LibraryRuntimeState()
+        let controller = VideoPlaybackController(runtimeState: runtime)
+        let stream = heldStream(owner: HeldVideoLoader())
+        controller.playStreaming(
+            asset: stream.asset, retaining: stream, uid: PhotoUID(volumeID: "test", nodeID: "pause"))
+        defer { controller.teardown() }
+        let player = try #require(controller.player)
+        #expect(!automaticBackupRuns(runtime))
+
+        player.pause()
+        for _ in 0..<200 where runtime.snapshot().activeVideoPlaybackCount != 0 { await Task.yield() }
+        #expect(runtime.snapshot().activeVideoPlaybackCount == 0)
+        #expect(automaticBackupRuns(runtime))
+
+        player.play()
+        for _ in 0..<200 where runtime.snapshot().activeVideoPlaybackCount != 1 { await Task.yield() }
+        #expect(runtime.snapshot().activeVideoPlaybackCount == 1)
+        #expect(!automaticBackupRuns(runtime))
+    }
+
+    @Test @MainActor func theEndOfTheVideoReleasesThePermit() async throws {
+        let runtime = LibraryRuntimeState()
+        let controller = VideoPlaybackController(runtimeState: runtime)
+        let stream = heldStream(owner: HeldVideoLoader())
+        controller.playStreaming(
+            asset: stream.asset, retaining: stream, uid: PhotoUID(volumeID: "test", nodeID: "ended"))
+        defer { controller.teardown() }
+        let item = try #require(controller.player?.currentItem)
+        #expect(!automaticBackupRuns(runtime))
+
+        NotificationCenter.default.post(name: .AVPlayerItemDidPlayToEndTime, object: item)
+        for _ in 0..<200 where !controller.hasPlayedToEnd { await Task.yield() }
+        #expect(runtime.snapshot().activeVideoPlaybackCount == 0)
+        #expect(automaticBackupRuns(runtime))
+    }
+
+    @Test @MainActor func theMoveToTheBackgroundReleasesThePermitAndTheReturnHoldsIt() {
+        let runtime = LibraryRuntimeState()
+        let controller = VideoPlaybackController(runtimeState: runtime)
+        let stream = heldStream(owner: HeldVideoLoader())
+        controller.playStreaming(
+            asset: stream.asset, retaining: stream, uid: PhotoUID(volumeID: "test", nodeID: "background"))
+        defer { controller.teardown() }
+
+        controller.setSceneActive(false)
+        #expect(runtime.snapshot().activeVideoPlaybackCount == 0)
+        #expect(automaticBackupRuns(runtime))
+
+        controller.setSceneActive(true)
+        #expect(runtime.snapshot().activeVideoPlaybackCount == 1)
+        #expect(!automaticBackupRuns(runtime))
+    }
+
+    private func automaticBackupRuns(_ runtime: LibraryRuntimeState) -> Bool {
+        LibraryResourcePolicy().budget(
+            for: LibraryWorkRequest(workload: .backupMaterialization, intent: .automatic, memoryClass: .small),
+            snapshot: runtime.snapshot()
+        ).isAdmitted
+    }
+
     private func makeStream(owner: VideoOwnerProbe) -> StreamingVideoAsset {
         StreamingVideoAsset(
             asset: AVURLAsset(url: URL(string: "protonvideo://ownership/video.mov")!),

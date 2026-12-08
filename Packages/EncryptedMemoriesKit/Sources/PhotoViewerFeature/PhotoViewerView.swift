@@ -180,6 +180,7 @@ private final class PlayerLayerHostView: NSView {
 /// in the style of the burst filmstrip.
 public struct PhotoViewerView: View {
     @State private var model: PhotoViewerModel
+    @Environment(\.scenePhase) private var scenePhase
     private let onClose: () -> Void
     private let onPinchDismissBegan: () -> Void
     private let onPinchDismissChanged: (CGFloat) -> Void
@@ -274,6 +275,7 @@ public struct PhotoViewerView: View {
             model.start()
         }
         .onDisappear { model.stop() }  // closing cancels in-flight work + stops playback
+        .onChange(of: scenePhase, initial: true) { _, phase in model.video.setSceneActive(phase == .active) }
         .onExitCommand { onClose() }  // Esc closes the photo
     }
 

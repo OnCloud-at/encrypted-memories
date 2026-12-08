@@ -48,8 +48,10 @@ public final class VideoPlaybackController {
     /// teardown removed again.
     package private(set) var attachedPlayerCount = 0
     private var attachmentIdentity: VideoPlaybackAttachmentIdentity?
-    private var playbackActivity: LibraryRuntimeActivityRegistration?
-    private let runtimeState: LibraryRuntimeState
+    /// Counts as video playback only while the video plays or waits to play, in an active scene.
+    private let playbackHold: LibraryRuntimeActivityHold
+    private var playsOrWaitsToPlay = false
+    private var sceneIsActive = true
 
     /// Seconds to wait for initial playback before declaring the attempt stuck. The timer measures startup, not
     /// display readiness.
@@ -62,7 +64,7 @@ public final class VideoPlaybackController {
         diagnostics: VideoPlaybackDiagnosticSink? = nil
     ) {
         startupDeadline = firstFrameDeadline
-        self.runtimeState = runtimeState
+        playbackHold = LibraryRuntimeActivityHold(.videoPlayback, runtimeState: runtimeState)
         self.diagnostics = diagnostics
     }
 
@@ -83,12 +85,19 @@ public final class VideoPlaybackController {
     /// `AVPlayer.timeControlStatus` proves that playback actually started.
     public func playStreaming(asset: AVURLAsset, retaining: AnyObject, uid: PhotoUID) {
         teardown()
-        playbackActivity = runtimeState.beginActivity(.videoPlayback)
+        setPlaysOrWaitsToPlay(true)
         currentUID = uid
         isStreaming = true
         streamingAsset = retaining
         transition(.preparingStream)
         attach(AVPlayerItem(asset: asset), uid: uid, initial: .buffering(nil))
+    }
+
+    /// The host reports whether the scene that shows the video is active. Playback in a scene that is not active does
+    /// not hold automatic work back.
+    public func setSceneActive(_ isActive: Bool) {
+        sceneIsActive = isActive
+        updatePlaybackHold()
     }
 
     /// Hard failure (resolution/download path gave up). Shows the error; no player.
@@ -215,13 +224,16 @@ public final class VideoPlaybackController {
         logPlayer(item: player.currentItem, player: player)
         switch player.timeControlStatus {
         case .waitingToPlayAtSpecifiedRate:
+            setPlaysOrWaitsToPlay(true)
             transition(.buffering(nil))
             startWatchdogIfNeeded(uid: uid, identity: identity)
         case .playing:
+            setPlaysOrWaitsToPlay(true)
             hasStartedPlayback = true
             cancelWatchdog()
             transition(.playing)
         case .paused:
+            setPlaysOrWaitsToPlay(false)
             cancelWatchdog()
             if state.isBusy { transition(.ready) }
         @unknown default:
@@ -253,6 +265,7 @@ public final class VideoPlaybackController {
     private func onEnded(uid: PhotoUID, identity: VideoPlaybackAttachmentIdentity) {
         guard isCurrent(uid: uid, identity: identity) else { return }
         cancelWatchdog()
+        setPlaysOrWaitsToPlay(false)
         hasPlayedToEnd = true
         transition(.ready)
     }
@@ -324,8 +337,7 @@ public final class VideoPlaybackController {
         player = nil
         (streamingAsset as? StreamingVideoAsset)?.close()
         streamingAsset = nil
-        playbackActivity?.end()
-        playbackActivity = nil
+        setPlaysOrWaitsToPlay(false)
         currentUID = nil
         hasStartedPlayback = false
         isStreaming = false
@@ -337,6 +349,15 @@ public final class VideoPlaybackController {
         let uid = currentUID
         teardown()
         currentUID = uid
+    }
+
+    private func setPlaysOrWaitsToPlay(_ value: Bool) {
+        playsOrWaitsToPlay = value
+        updatePlaybackHold()
+    }
+
+    private func updatePlaybackHold() {
+        playbackHold.update(isInUse: playsOrWaitsToPlay, sceneIsActive: sceneIsActive)
     }
 
     // MARK: - State + logging
