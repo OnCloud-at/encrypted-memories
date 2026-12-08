@@ -6,6 +6,7 @@ on:
       - ".github/workflows/ml-model-release.yml"
       - ".github/workflows/ml-model-rollback.yml"
       - ".github/workflows/ml-model-preview.yml"
+      - "scripts/deactivate-ml-catalog-pair.sh"
       - "scripts/extract-ml-release-candidate.py"
       - "scripts/generate-ml-catalog-key.swift"
       - "scripts/install-rclone.sh"
@@ -72,6 +73,7 @@ jobs:
           python3 -m py_compile scripts/verify-ml-release-pair.py
           python3 -m unittest discover -s scripts/tests -p 'test_*.py'
           bash -n scripts/install-rclone.sh
+          bash -n scripts/deactivate-ml-catalog-pair.sh
           zsh -n scripts/rollback-ml-model-release.sh
 
       - name: Test model release contracts
