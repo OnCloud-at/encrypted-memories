@@ -43,10 +43,12 @@ private struct CatalogModelV1: Codable, Equatable {
 private struct CatalogV1: Codable, Equatable {
     let schemaVersion: Int
     let models: [CatalogModelV1]
+    let mlFeatures: [String: MLFeatureEntry]?
 
-    init(models: [CatalogModelV1]) {
+    init(models: [CatalogModelV1], mlFeatures: [String: MLFeatureEntry]? = nil) {
         schemaVersion = 1
         self.models = models
+        self.mlFeatures = mlFeatures
     }
 }
 
@@ -108,12 +110,26 @@ private struct CatalogV2: Codable, Equatable {
     let schemaVersion: Int
     let catalogSequence: UInt64
     let models: [CatalogModelV2]
+    let mlFeatures: [String: MLFeatureEntry]?
 
-    init(catalogSequence: UInt64, models: [CatalogModelV2]) {
+    init(catalogSequence: UInt64, models: [CatalogModelV2], mlFeatures: [String: MLFeatureEntry]? = nil) {
         schemaVersion = 2
         self.catalogSequence = catalogSequence
         self.models = models
+        self.mlFeatures = mlFeatures
     }
+}
+
+/// One entry of the optional `mlFeatures` map. The catalog holds only data about ML models and ML features; sharing,
+/// family, plans, prices and entitlements never belong there.
+private struct MLFeatureEntry: Codable, Equatable {
+    let state: String
+    let notice: [String: String]?
+}
+
+private struct MLFeaturesManifest: Decodable {
+    let schemaVersion: Int
+    let mlFeatures: [String: MLFeatureEntry]
 }
 
 private struct Qualification: Codable {
@@ -388,6 +404,7 @@ private struct Options {
     let previousCatalogV2: URL?
     let previousSignatureV2: URL?
     let retiredModelsManifest: URL?
+    let mlFeaturesManifest: URL?
     let allowUnchangedCandidate: Bool
     let allowEmptyV1: Bool
     let models: [ModelInput]
@@ -463,7 +480,7 @@ private enum ReleaseError: Error, CustomStringConvertible {
         switch self {
         case .usage:
             return
-                "Usage: prepare-ml-model-release.swift --private-key PATH --output DIR --bucket NAME --base-url URL --candidate-root DIR --evidence-dir DIR --qualification-dir DIR --notices-dir DIR --repository-revision SHA --released-at ISO8601 --catalog-sequence NUMBER [--model ID=DIR ...] [--retired-models FILE] [--previous-catalog-v1 FILE --previous-signature-v1 FILE [--previous-catalog-v2 FILE --previous-signature-v2 FILE]] [--rclone-remote NAME] [--channel production|preview] [--compatibility FILE] [--allow-unchanged-candidate] [--allow-empty-v1]"
+                "Usage: prepare-ml-model-release.swift --private-key PATH --output DIR --bucket NAME --base-url URL --candidate-root DIR --evidence-dir DIR --qualification-dir DIR --notices-dir DIR --repository-revision SHA --released-at ISO8601 --catalog-sequence NUMBER [--model ID=DIR ...] [--retired-models FILE] [--ml-features FILE] [--previous-catalog-v1 FILE --previous-signature-v1 FILE [--previous-catalog-v2 FILE --previous-signature-v2 FILE]] [--rclone-remote NAME] [--channel production|preview] [--compatibility FILE] [--allow-unchanged-candidate] [--allow-empty-v1]"
         case .invalid(let reason):
             return reason
         case .missing(let url):
@@ -482,7 +499,7 @@ private func parseOptions() throws -> Options {
         "--private-key", "--output", "--bucket", "--rclone-remote", "--base-url",
         "--candidate-root", "--evidence-dir", "--qualification-dir", "--notices-dir",
         "--repository-revision", "--released-at", "--catalog-sequence",
-        "--retired-models",
+        "--retired-models", "--ml-features",
         "--previous-catalog-v1", "--previous-signature-v1", "--previous-catalog-v2",
         "--previous-signature-v2",
         "--allow-empty-v1", "--channel", "--compatibility",
@@ -559,7 +576,13 @@ private func parseOptions() throws -> Options {
         ?? (FileManager.default.fileExists(
             atPath: candidateRootURL.appendingPathComponent("retired-models.json").path
         ) ? candidateRootURL.appendingPathComponent("retired-models.json") : nil)
-    guard !models.isEmpty || retiredModelsManifest != nil else {
+    let mlFeaturesManifest =
+        values["--ml-features"]
+        .map(URL.init(fileURLWithPath:))
+        ?? (FileManager.default.fileExists(
+            atPath: candidateRootURL.appendingPathComponent("ml-features.json").path
+        ) ? candidateRootURL.appendingPathComponent("ml-features.json") : nil)
+    guard !models.isEmpty || retiredModelsManifest != nil || mlFeaturesManifest != nil else {
         throw ReleaseError.usage
     }
 
@@ -599,6 +622,7 @@ private func parseOptions() throws -> Options {
         previousCatalogV2: values["--previous-catalog-v2"].map(URL.init(fileURLWithPath:)),
         previousSignatureV2: values["--previous-signature-v2"].map(URL.init(fileURLWithPath:)),
         retiredModelsManifest: retiredModelsManifest,
+        mlFeaturesManifest: mlFeaturesManifest,
         allowUnchangedCandidate: allowUnchangedCandidate,
         allowEmptyV1: allowEmptyV1,
         models: models.sorted { $0.id < $1.id },
@@ -808,6 +832,40 @@ private func loadRetiredModelIDs(_ options: Options) throws -> Set<String> {
         throw ReleaseError.invalid("Retired models manifest must contain unique model IDs")
     }
     return Set(manifest.modelIDs)
+}
+
+/// The `mlFeatures` map of the candidate, or nil to keep the map of the previous catalog. An empty map ends every pause.
+private func loadMLFeatures(_ options: Options) throws -> [String: MLFeatureEntry]? {
+    guard let manifestURL = options.mlFeaturesManifest else { return nil }
+    let file = try validateCandidateFile(manifestURL, root: options.candidateRoot, label: "ML features manifest")
+    let manifest = try load(MLFeaturesManifest.self, from: file)
+    guard manifest.schemaVersion == 1 else {
+        throw ReleaseError.invalid("ML features manifest must use schemaVersion 1")
+    }
+    return manifest.mlFeatures
+}
+
+/// Apps ignore an entry that they cannot read, so the tool publishes only entries that apps read as written.
+private func validateMLFeatures(_ features: [String: MLFeatureEntry]) throws {
+    for (id, entry) in features.sorted(by: { $0.key < $1.key }) {
+        guard id.range(of: "^[a-z][A-Za-z0-9]{0,63}$", options: .regularExpression) != nil,
+            entry.state == "available" || entry.state == "paused"
+        else {
+            throw ReleaseError.invalid("ML feature \(id) has an invalid ID or state")
+        }
+        let notice = entry.notice ?? [:]
+        for (language, text) in notice {
+            guard language.range(of: "^[a-z]{2,3}(-[a-z0-9]{2,8})?$", options: .regularExpression) != nil,
+                !text.isEmpty, text.count <= 300,
+                text == text.trimmingCharacters(in: .whitespacesAndNewlines)
+            else {
+                throw ReleaseError.invalid("ML feature \(id) has an invalid notice")
+            }
+        }
+        guard entry.state != "paused" || notice["en"] != nil else {
+            throw ReleaseError.invalid("Paused ML feature \(id) needs an English notice")
+        }
+    }
 }
 
 private func regularFiles(under root: URL) throws -> [(path: String, url: URL)] {
@@ -1632,10 +1690,17 @@ do {
         }
         throw ReleaseError.invalid("Retirement would remove the final V1 model")
     }
-    let catalogV1 = CatalogV1(models: v1ByID.values.sorted { $0.id < $1.id })
+    // Apps read the V1 or the V2 catalog of a pair, so both carry the same map.
+    let mlFeatures = try loadMLFeatures(options) ?? previousV2?.mlFeatures ?? previousV1?.mlFeatures ?? [:]
+    try validateMLFeatures(mlFeatures)
+    let catalogV1 = CatalogV1(
+        models: v1ByID.values.sorted { $0.id < $1.id },
+        mlFeatures: mlFeatures.isEmpty ? nil : mlFeatures
+    )
     let catalogV2 = CatalogV2(
         catalogSequence: options.catalogSequence,
-        models: v2ByID.values.sorted { $0.id < $1.id }
+        models: v2ByID.values.sorted { $0.id < $1.id },
+        mlFeatures: mlFeatures.isEmpty ? nil : mlFeatures
     )
     try validateStrictReaders(options.strictReaders, previous: previousModels, candidate: catalogV2)
     try validateCatalogPair(v1: catalogV1, v2: catalogV2, baseURL: options.baseURL, recipes: options.recipes)

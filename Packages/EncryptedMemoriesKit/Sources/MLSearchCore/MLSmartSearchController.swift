@@ -121,6 +121,11 @@ public final class MLSmartSearchController {
         Task { await lifecycle.noteConditionsChanged() }
     }
 
+    /// The Smart Search settings are visible: Smart Search that is off reads the signed catalog only then.
+    public func noteSettingsVisible() {
+        Task { await lifecycle.noteSettingsVisible() }
+    }
+
     /// The underlying lifecycle, for query coordination and host memory-pressure wiring.
     public nonisolated var lifecycleActor: MLSmartSearchLifecycle { lifecycle }
 }

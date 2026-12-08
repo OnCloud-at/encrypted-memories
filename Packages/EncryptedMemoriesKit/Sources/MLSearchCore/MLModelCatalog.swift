@@ -401,9 +401,17 @@ public struct MLModelCatalogEntry: Sendable, Equatable, Identifiable {
 /// data, not policy: enable/select/install decisions belong to `MLSmartSearchLifecycle`.
 public struct MLModelCatalog: Sendable, Equatable {
     public let entries: [MLModelCatalogEntry]
+    /// The ML feature states of the signed catalog; none for the built-in catalog.
+    public let mlFeatures: MLFeatureStates
 
-    public init(entries: [MLModelCatalogEntry]) {
+    public init(entries: [MLModelCatalogEntry], mlFeatures: MLFeatureStates = .none) {
         self.entries = entries
+        self.mlFeatures = mlFeatures
+    }
+
+    /// The catalog gate of one ML feature.
+    public func mlFeature(_ id: MLFeatureID) -> MLFeatureAvailability {
+        mlFeatures.availability(of: id)
     }
 
     public func entry(for id: MLModelID) -> MLModelCatalogEntry? {

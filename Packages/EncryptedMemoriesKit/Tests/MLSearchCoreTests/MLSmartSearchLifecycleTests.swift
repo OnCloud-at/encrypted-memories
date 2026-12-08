@@ -698,9 +698,15 @@ import Testing
 
     private actor RecordingCatalogProvider: MLModelCatalogProvider {
         private var value: MLModelCatalog
+        private let cached: MLModelCatalog?
         private(set) var requestCount = 0
 
-        init(_ value: MLModelCatalog) { self.value = value }
+        init(_ value: MLModelCatalog, cached: MLModelCatalog? = nil) {
+            self.value = value
+            self.cached = cached
+        }
+
+        func cachedCatalog() -> MLModelCatalog? { cached }
 
         func replace(_ value: MLModelCatalog) { self.value = value }
 
@@ -1655,6 +1661,114 @@ import Testing
             return
         }
         #expect(harness.provider.builtCount == sessionsBefore, "the active model is neither reloaded nor dropped")
+        await harness.lifecycle.shutdown()
+    }
+
+    private func pausedCatalog(_ entries: [MLModelCatalogEntry]) -> MLModelCatalog {
+        MLModelCatalog(entries: entries, mlFeatures: .paused(.smartSearch, notice: ["en": "Paused"]))
+    }
+
+    @Test func smartSearchThatIsOffReadsTheCatalogOnlyWhileItsSettingsAreOpen() async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "model", payload: payload)
+        let catalogProvider = RecordingCatalogProvider(pausedCatalog([entry]))
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: []), payloads: [url: payload], assets: [uid("asset")],
+            catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+
+        await harness.lifecycle.start()
+        await harness.lifecycle.noteConditionsChanged()
+        #expect(await catalogProvider.requestCount == 0, "no request at launch or foreground while off")
+        #expect(await !harness.lifecycle.currentSnapshot().hasVerifiedCatalog)
+
+        await harness.lifecycle.noteSettingsVisible()
+        #expect(await catalogProvider.requestCount == 1)
+        let paused = await harness.lifecycle.currentSnapshot()
+        #expect(paused.hasVerifiedCatalog)
+        #expect(paused.mlFeature != .available)
+        #expect(await !harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 1))
+        await harness.lifecycle.enable(with: entry.id)
+        #expect(await !harness.lifecycle.currentSnapshot().isEnabled)
+        #expect(harness.transport.downloadCount == 0)
+
+        // A later catalog without the pause makes the switch usable again.
+        await catalogProvider.replace(MLModelCatalog(entries: [entry]))
+        await harness.lifecycle.noteSettingsVisible()
+        #expect(await harness.lifecycle.currentSnapshot().mlFeature == .available)
+        #expect(await harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 2))
+        await harness.lifecycle.awaitRecommendedStart()
+        #expect(await waitForCompleteIndex(harness, total: 1))
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test func aVerifiedCopyFromAnEarlierReadServesTheGateWithoutARequest() async throws {
+        let (entry, _) = downloadableEntry(id: "model", payload: Data("model".utf8))
+        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]), cached: pausedCatalog([entry]))
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: []), payloads: [:], assets: [], catalogProvider: catalogProvider)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+
+        await harness.lifecycle.start()
+
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        #expect(snapshot.hasVerifiedCatalog)
+        #expect(snapshot.mlFeature != .available)
+        #expect(await catalogProvider.requestCount == 0)
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test func aPauseThatArrivesDuringASwitchOnStopsItBeforeAnyDownload() async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "model", payload: payload)
+        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]))
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: []), payloads: [url: payload], assets: [uid("asset")],
+            catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        await harness.lifecycle.start()
+        await harness.lifecycle.noteSettingsVisible()
+
+        // The switch-on reads the list again and finds the pause there.
+        await catalogProvider.replace(pausedCatalog([entry]))
+        #expect(await harness.lifecycle.enableRecommended(preferredLanguages: ["en"], intent: 1))
+        await harness.lifecycle.awaitRecommendedStart()
+
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        #expect(!snapshot.isEnabled)
+        #expect(snapshot.phase == .disabled)
+        #expect(!snapshot.isStartPending)
+        #expect(harness.transport.downloadCount == 0)
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test func aPauseKeepsTheRunningIndexAndStartsNoDownload() async throws {
+        let payload = Data("model".utf8)
+        let update = Data("model-update".utf8)
+        let (entry, url) = downloadableEntry(id: "model", payload: payload)
+        let (updated, updateURL) = downloadableEntry(id: "model", payload: update, revision: "rev2")
+        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entry]))
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload, updateURL: update],
+            assets: [uid("asset")], catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        #expect(await waitForCompleteIndex(harness, total: 1))
+        let sessionsBefore = harness.provider.builtCount
+
+        // A weight update in the same catalog as the pause waits for the pause to end.
+        await catalogProvider.replace(pausedCatalog([updated]))
+        await harness.lifecycle.noteConditionsChanged()
+
+        let snapshot = await harness.lifecycle.currentSnapshot()
+        #expect(snapshot.mlFeature != .available)
+        #expect(snapshot.isEnabled)
+        #expect(snapshot.isSearchAvailable, "the running index keeps serving")
+        #expect(!snapshot.allowsModelChoice)
+        if case .ready = snapshot.phase {} else { Issue.record("search must stay ready: \(snapshot.phase)") }
+        #expect(harness.transport.downloadCount == 1, "no download starts while the catalog pauses Smart Search")
+        #expect(harness.provider.builtCount == sessionsBefore)
         await harness.lifecycle.shutdown()
     }
 

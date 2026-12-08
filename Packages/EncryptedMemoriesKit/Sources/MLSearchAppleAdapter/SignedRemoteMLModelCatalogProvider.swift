@@ -262,6 +262,31 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         }
     }
 
+    /// The last verified catalog from the cache, with the same checks as a fallback after a failed request.
+    public func cachedCatalog() async -> MLModelCatalog? {
+        upgradeCachedFileProtectionIfNeeded()
+        switch catalogVersion {
+        case .v1:
+            return try? cachedV1(document: cacheURL, signature: signatureCacheURL)
+        case .v2:
+            if usesAtomicPointer, let pair = try? loadCachedAtomicPair() {
+                if let resolved = try? acceptAtomicPair(pair, cache: false) { return resolved }
+            } else if !usesAtomicPointer, let document = try? Data(contentsOf: cacheURL),
+                let signature = try? Data(contentsOf: signatureCacheURL),
+                let resolved = try? acceptV2(document: document, signature: signature)
+            {
+                return resolved
+            }
+            // As for a failed request: the legacy copy serves only before the first accepted V2 catalog.
+            guard legacyRemoteCatalogURL != nil, (try? acceptedCatalogState()) == .some(nil) else { return nil }
+            return try? cachedV1(document: legacyCacheURL, signature: legacySignatureCacheURL)
+        }
+    }
+
+    private func cachedV1(document: URL, signature: URL) throws -> MLModelCatalog {
+        try verifyAndResolveV1(document: Data(contentsOf: document), signature: Data(contentsOf: signature))
+    }
+
     private func fetchV1OrCached() async throws -> MLModelCatalog {
         do {
             return try await fetchV1(
@@ -623,7 +648,8 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         let appResolved: MLModelCatalog
         if let releaseTrackOverride {
             appResolved = MLModelCatalog(
-                entries: resolved.entries.map { $0.withReleaseTrack(releaseTrackOverride) }
+                entries: resolved.entries.map { $0.withReleaseTrack(releaseTrackOverride) },
+                mlFeatures: resolved.mlFeatures
             )
         } else {
             appResolved = resolved
