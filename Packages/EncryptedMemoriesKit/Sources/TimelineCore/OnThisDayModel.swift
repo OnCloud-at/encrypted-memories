@@ -113,6 +113,17 @@ public struct OnThisDayHostState: Equatable, Sendable {
     }
 }
 
+/// The photos of a complete library that a widget link can open (`OnThisDayModel.linkablePhotos`).
+public struct OnThisDayLinkablePhotos: Sendable {
+    let snapshot: TimelineSnapshot
+    let hidden: Set<PhotoUID>
+
+    /// Every photo of the library in its order, without the hidden memories.
+    public var uids: some Sequence<PhotoUID> {
+        snapshot.items.lazy.map(\.uid).filter { !hidden.contains($0) }
+    }
+}
+
 /// A memory that `OnThisDayModel.hide(_:in:)` hid, for its undo.
 public struct OnThisDayHiddenMemory: Equatable, Sendable {
     public let uid: PhotoUID
@@ -483,13 +494,27 @@ public final class OnThisDayModel {
     /// library keeps the area open with its notice; a photo the grid cannot place closes the area silently.
     public func reveal(_ uid: PhotoUID, gridHoldsItem: Bool = true) -> OnThisDayReveal {
         guard library?.snapshot.index(of: uid) != nil else {
-            stopPlayback()
-            targetUnavailableNotice &+= 1
-            showsTargetUnavailable = true
+            showTargetUnavailable()
             return .targetUnavailable
         }
         close()
         return gridHoldsItem ? .reveal(uid) : .notPlaceable
+    }
+
+    /// Shows "No longer in your library" in the open area, for a photo that "Show in Library" or a widget link names
+    /// and that the complete library no longer offers.
+    public func showTargetUnavailable() {
+        stopPlayback()
+        targetUnavailableNotice &+= 1
+        showsTargetUnavailable = true
+    }
+
+    /// The photos that a widget link can open while the memories are ready: every photo of the library that On This Day
+    /// does not hide, also a photo of another day than the shown one. Nil while the memories are not ready, so a photo
+    /// that is not known yet is never taken for gone.
+    public var linkablePhotos: OnThisDayLinkablePhotos? {
+        guard case .ready = content, let library else { return nil }
+        return OnThisDayLinkablePhotos(snapshot: library.snapshot, hidden: hiddenMemories.hiddenUIDs)
     }
 
     /// A widget link for the library area: its token, until when the area can take it, and its number.
