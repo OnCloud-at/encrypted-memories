@@ -6,6 +6,8 @@ Smart Search builds an encrypted, on-device index for private discovery across t
 
 In Settings, turn on **Smart Search**. It starts at once with the search model that suits your device language: **Fast and efficient** for English, **Accurate and multilingual** for other languages. The app downloads the model and indexes your library on this device. Text search already works while the model downloads.
 
+The switch is available after the app has loaded the signed model catalog. While Smart Search is off, the app loads the catalog only when the Smart Search settings are open. The catalog can pause Smart Search: the switch then stays off and shows the reason, and no model downloads. Smart Search that is already on keeps its index and keeps searching.
+
 You can choose the other model at any time. While the first model still downloads, the choice stops that download and takes the other model without asking. Later, a switch asks first, because the library is then indexed again.
 
 When the device has too little free space for the model, Smart Search shows how much space it needs. Free up space and select **Try again**.

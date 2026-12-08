@@ -163,6 +163,8 @@ public actor MLSmartSearchLifecycle {
         )?
     private var lastEmittedDownloadFraction: Double = -1
     private var lastCatalogRefreshAt: ContinuousClock.Instant?
+    /// A verified catalog is present: a read in this process or the last verified copy on disk.
+    private var isCatalogVerified = false
     private var catalogRefreshInProgress = false
     private var catalogRefreshTask: Task<Void, Never>?
     private var activationGeneration: UInt64 = 0
@@ -323,6 +325,8 @@ public actor MLSmartSearchLifecycle {
             hasActivatedModel: persistent.activatedRevision != nil,
             isStartPending: pendingRecommendedEnable != nil,
             startIntent: startIntentSequence,
+            hasVerifiedCatalog: isCatalogVerified,
+            mlFeature: catalog.mlFeature(.smartSearch),
             availableModels: catalog.selectableEntries(
                 allowsDeveloperModels: deps.allowsDeveloperModels, keeping: persistent.selectedModelID),
             isSearchAvailable: persistent.isEnabled
@@ -360,6 +364,12 @@ public actor MLSmartSearchLifecycle {
             return
         }
         await resumePersistentState()
+        // Smart Search that is off reads no catalog at launch; a verified copy from an earlier read serves the gate.
+        if !persistent.isEnabled, !isCatalogVerified, let cached = await deps.catalogProvider.cachedCatalog() {
+            catalog = cached
+            isCatalogVerified = true
+            emit()
+        }
     }
 
     private func restorePersistentState() -> Bool {
@@ -446,7 +456,7 @@ public actor MLSmartSearchLifecycle {
         startIntentSequence = intent
         stopWaitingRecommendedStart()
         guard started, !isShutDown, deps.featureAvailability == .available, !persistent.isEnabled,
-            persistent.pendingOperation == nil, !stateLoadFailed
+            persistent.pendingOperation == nil, !stateLoadFailed, isNotPaused
         else {
             // The snapshot carries the applied intent, so the host stops showing the refused switch-on.
             emit()
@@ -495,6 +505,11 @@ public actor MLSmartSearchLifecycle {
             pendingRecommendedEnable != nil
         else { return }
         pendingRecommendedEnable = nil
+        guard isNotPaused else {
+            phase = .disabled
+            emit()
+            return
+        }
         let choices = catalog.selectableEntries(allowsDeveloperModels: deps.allowsDeveloperModels)
             .filter { $0.releaseTrack == .production }
         guard
@@ -517,7 +532,7 @@ public actor MLSmartSearchLifecycle {
             await select(id)
             return
         }
-        guard persistent.pendingOperation == nil, !stateLoadFailed,
+        guard persistent.pendingOperation == nil, !stateLoadFailed, isNotPaused,
             let target = catalog.entry(for: id), isSelectable(target)
         else { return }
         activationGeneration &+= 1
@@ -857,6 +872,12 @@ public actor MLSmartSearchLifecycle {
         await refreshCatalogIfDue()
     }
 
+    /// The Smart Search settings are visible. Smart Search that is off contacts the model server only then, at most
+    /// once per refresh interval, so the switch can follow the gate of the signed catalog.
+    public func noteSettingsVisible() async {
+        await refreshCatalogIfDue(whileOff: true)
+    }
+
     /// Platform hosts grant execution time, not a second indexer. Closing the opportunity joins
     /// the current quantum without disabling Smart Search or discarding its durable progress.
     public func setIndexingExecutionAllowed(_ allowed: Bool) async {
@@ -1108,6 +1129,12 @@ public actor MLSmartSearchLifecycle {
         // This lifecycle-wide stop owns every installation, so cancel them before joining callers.
         await deps.installer.cancelAllInstalls()
         for task in tasks { await task.value }
+    }
+
+    /// The signed catalog does not pause Smart Search. A pause stops a new activation and a model download; it never
+    /// stops a running index and never deletes data.
+    private var isNotPaused: Bool {
+        catalog.mlFeature(.smartSearch) == .available
     }
 
     /// A model may be chosen now in this environment: developer environments see every entry; release
@@ -1422,6 +1449,13 @@ public actor MLSmartSearchLifecycle {
         expectedGeneration: UInt64? = nil
     ) async -> MLModelInstallRecord? {
         if isSuperseded(expectedGeneration) { return nil }
+        guard isNotPaused else {
+            // A model that serves keeps serving; without one, Smart Search waits for the pause to end.
+            phase = previousModel == nil ? .notInstalled(downloadable: false) : .ready(lastCoverage)
+            emit()
+            startIndexingLoopIfAvailable()
+            return nil
+        }
         phase = .downloading(MLModelTransferProgress(bytesReceived: 0, totalBytes: entry.downloadPlan?.totalByteCount))
         lastEmittedDownloadFraction = -1
         emit()
@@ -2409,6 +2443,7 @@ public actor MLSmartSearchLifecycle {
             guard !isShutDown else { return false }
             catalog = refreshed
             lastCatalogRefreshAt = .now
+            isCatalogVerified = true
             return true
         } catch {
             // A cancelled request belongs to an intent that a newer one replaced; it reports nothing.
@@ -2424,8 +2459,10 @@ public actor MLSmartSearchLifecycle {
         }
     }
 
-    private func refreshCatalogIfDue() async {
-        guard started, !isShutDown, persistent.isEnabled, !catalogRefreshInProgress else { return }
+    private func refreshCatalogIfDue(whileOff: Bool = false) async {
+        guard started, !isShutDown, deps.featureAvailability == .available, persistent.isEnabled || whileOff,
+            !catalogRefreshInProgress
+        else { return }
         let now = ContinuousClock.now
         if let lastCatalogRefreshAt,
             lastCatalogRefreshAt.duration(to: now) < configuration.catalogRefreshInterval
@@ -2444,7 +2481,9 @@ public actor MLSmartSearchLifecycle {
                 throttleSeconds: 60)
             return
         }
-        guard !isShutDown, persistent.isEnabled else { return }
+        guard !isShutDown else { return }
+        let wasVerified = isCatalogVerified
+        isCatalogVerified = true
         lastCatalogRefreshAt = now
         let previousCatalog = catalog
         catalog = refreshed
@@ -2454,7 +2493,9 @@ public actor MLSmartSearchLifecycle {
             } else {
                 false
             }
-        if previousCatalog != refreshed || recoveredFromCatalogFailure { emit() }
+        if previousCatalog != refreshed || recoveredFromCatalogFailure || !wasVerified { emit() }
+        // Smart Search that is off uses only the gate of the catalog.
+        guard persistent.isEnabled else { return }
 
         if persistent.selectedModelID == nil {
             enterModelSelection()

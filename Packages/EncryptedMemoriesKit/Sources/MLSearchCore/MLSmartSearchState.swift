@@ -124,6 +124,10 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     /// The last switch-on or switch-off intent the lifecycle applied. Hosts keep showing the person's newer intent
     /// until a snapshot with that number arrives.
     public let startIntent: UInt64
+    /// A verified signed catalog is present: a fresh one or the last verified copy. The switch is offered only then.
+    public let hasVerifiedCatalog: Bool
+    /// The gate of the signed catalog for Smart Search.
+    public let mlFeature: MLFeatureAvailability
     /// Selectable catalog entries for this environment.
     public let availableModels: [MLModelCatalogEntry]
     /// `true` once any enabled backend has searchable coverage.
@@ -140,6 +144,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         hasActivatedModel: Bool = false,
         isStartPending: Bool = false,
         startIntent: UInt64 = 0,
+        hasVerifiedCatalog: Bool = false,
+        mlFeature: MLFeatureAvailability = .available,
         availableModels: [MLModelCatalogEntry],
         isSearchAvailable: Bool,
         indexingState: MLSmartSearchIndexingState = .idle
@@ -152,6 +158,8 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
         self.hasActivatedModel = hasActivatedModel
         self.isStartPending = isStartPending
         self.startIntent = startIntent
+        self.hasVerifiedCatalog = hasVerifiedCatalog
+        self.mlFeature = mlFeature
         self.availableModels = availableModels
         self.isSearchAvailable = isSearchAvailable
         self.indexingState = indexingState
@@ -168,9 +176,9 @@ public struct MLSmartSearchSnapshot: Sendable, Equatable {
     )
 
     /// The person may choose a model now: whenever no model work runs, and while the first model downloads,
-    /// which the choice stops.
+    /// which the choice stops. A pause of the signed catalog allows no choice.
     public var allowsModelChoice: Bool {
-        guard isEnabled else { return false }
+        guard isEnabled, mlFeature == .available else { return false }
         if case .downloading = phase, !hasActivatedModel { return true }
         return !phase.isBusy
     }

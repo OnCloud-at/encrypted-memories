@@ -332,6 +332,32 @@ class VerifyMLReleasePairTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must map to an active V2 model"):
             MODULE.verify_pair(root)
 
+    def test_pair_and_artifact_list_accept_a_catalog_with_and_without_ml_features(self) -> None:
+        for ml_features in (None, {"smartSearch": {"state": "paused", "notice": {"en": "Paused"}}}):
+            with self.subTest(ml_features=ml_features):
+                temporary, root, manifest = self.make_pair()
+                self.addCleanup(temporary.cleanup)
+                catalog = json.loads((root / "catalog-v2.json").read_text(encoding="utf-8"))
+                catalog["models"][0]["artifacts"] = [{
+                    "path": "Model.mlmodelc/weights.bin",
+                    "url": "https://models.oncloud.at/models/model-one/revision-1/Model.mlmodelc/weights.bin",
+                    "sha256": "a" * 64,
+                    "bytes": 7,
+                }]
+                legacy = json.loads((root / "catalog-v1.json").read_text(encoding="utf-8"))
+                if ml_features is not None:
+                    catalog["mlFeatures"] = ml_features
+                    legacy["mlFeatures"] = ml_features
+                (root / "catalog-v2.json").write_text(json.dumps(catalog), encoding="utf-8")
+                (root / "catalog-v1.json").write_text(json.dumps(legacy), encoding="utf-8")
+                self.refresh_manifest_files(root, manifest)
+
+                self.assertEqual(MODULE.verify_pair(root)[1], 4)
+                self.assertEqual(
+                    len(MODULE.verify_artifact_list(root / "catalog-v2.json", "https://models.oncloud.at/models/")),
+                    1,
+                )
+
     def test_pair_rejects_unknown_availability(self) -> None:
         temporary, root, manifest = self.make_pair()
         self.addCleanup(temporary.cleanup)

@@ -2,6 +2,12 @@ import Foundation
 
 public protocol MLModelCatalogProvider: Sendable {
     func catalog() async throws -> MLModelCatalog
+    /// The last verified catalog on this device, read without a network request; nil when none exists.
+    func cachedCatalog() async -> MLModelCatalog?
+}
+
+extension MLModelCatalogProvider {
+    public func cachedCatalog() async -> MLModelCatalog? { nil }
 }
 
 public struct StaticMLModelCatalogProvider: MLModelCatalogProvider {
@@ -56,10 +62,13 @@ public struct MLRemoteModelCatalogDocument: Sendable, Equatable, Codable {
 
     public let schemaVersion: Int
     public let models: [Model]
+    /// Optional; its reader never fails, so a changed or removed map never rejects the catalog.
+    public let mlFeatures: MLFeatureStates?
 
-    public init(schemaVersion: Int = supportedSchemaVersion, models: [Model]) {
+    public init(schemaVersion: Int = supportedSchemaVersion, models: [Model], mlFeatures: MLFeatureStates? = nil) {
         self.schemaVersion = schemaVersion
         self.models = models
+        self.mlFeatures = mlFeatures
     }
 }
 
@@ -134,15 +143,19 @@ public struct MLRemoteModelCatalogDocumentV2: Sendable, Equatable, Codable {
     public let schemaVersion: Int
     public let catalogSequence: UInt64
     public let models: [Model]
+    /// Optional; its reader never fails, so a changed or removed map never rejects the catalog.
+    public let mlFeatures: MLFeatureStates?
 
     public init(
         schemaVersion: Int = supportedSchemaVersion,
         catalogSequence: UInt64,
-        models: [Model]
+        models: [Model],
+        mlFeatures: MLFeatureStates? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.catalogSequence = catalogSequence
         self.models = models
+        self.mlFeatures = mlFeatures
     }
 }
 
@@ -235,7 +248,9 @@ public struct MLRemoteModelCatalogResolver: Sendable {
                     distribution?.0,
                     qualification: distribution?.1
                 )
-            })
+            },
+            mlFeatures: document.mlFeatures ?? .none
+        )
     }
 
     /// Resolve a v2 document against the finite app-shipped compatibility registry.
@@ -347,7 +362,7 @@ public struct MLRemoteModelCatalogResolver: Sendable {
 
         let resolvedIDs = Set(resolvedEntries.map(\.id))
         let legacyEntries = trustedCatalog.entries.filter { !resolvedIDs.contains($0.id) }
-        return MLModelCatalog(entries: legacyEntries + resolvedEntries)
+        return MLModelCatalog(entries: legacyEntries + resolvedEntries, mlFeatures: document.mlFeatures ?? .none)
     }
 
     private func makePlan(
