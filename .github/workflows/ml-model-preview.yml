@@ -276,8 +276,13 @@ jobs:
           if [[ -f "$retired_manifest" ]]; then
             retirement_args+=(--retired-models "$retired_manifest")
           fi
-          (( ${#model_args[@]} > 0 || ${#retirement_args[@]} > 0 )) || {
-            echo "Preview candidate contains no model updates or retirements" >&2
+          feature_args=()
+          ml_features_manifest="$CANDIDATE_ROOT/ml-features.json"
+          if [[ -f "$ml_features_manifest" ]]; then
+            feature_args+=(--ml-features "$ml_features_manifest")
+          fi
+          (( ${#model_args[@]} > 0 || ${#retirement_args[@]} > 0 || ${#feature_args[@]} > 0 )) || {
+            echo "Preview candidate contains no model updates, retirements or ML feature states" >&2
             exit 1
           }
           previous_args=()
@@ -299,6 +304,7 @@ jobs:
             --allow-empty-v1 \
             "${previous_args[@]}" \
             "${retirement_args[@]}" \
+            "${feature_args[@]}" \
             "${model_args[@]}"
 
           xcrun swift scripts/verify-ml-catalog-signature.swift --pointer "$RELEASE_ROOT/active-pair.json"

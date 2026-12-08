@@ -34,6 +34,20 @@ enum SmartSearchSettingsPolicy {
         return isStarting ? .starting : .off
     }
 
+    /// Smart Search can be turned on only with a verified catalog that does not pause it. Smart Search that is on or
+    /// starting stays switchable, so it can always be turned off.
+    static func blocksSwitchOn(
+        isEnabled: Bool, isStarting: Bool, hasVerifiedCatalog: Bool, mlFeature: MLFeatureAvailability
+    ) -> Bool {
+        !isEnabled && !isStarting && (!hasVerifiedCatalog || mlFeature != .available)
+    }
+
+    /// The text of a pause from the signed catalog, shown below the switch.
+    static func pauseNotice(_ mlFeature: MLFeatureAvailability) -> String? {
+        if case .paused(let notice) = mlFeature { return notice }
+        return nil
+    }
+
     /// Replacing a model that was activated rebuilds its index, so it asks first, also while that model is not
     /// loaded. Before the first model is ready, the choice only stops or skips a download.
     static func asksBeforeSwitching(hasActivatedModel: Bool) -> Bool {
@@ -66,8 +80,20 @@ public struct SmartSearchSettingsSection: View {
                 Text(MLSmartSearchPresentation.productName)
             }
             // Removal must commit before Smart Search can be turned on again.
-            .disabled(content == .unsupported || snapshot.phase == .deleting)
+            .disabled(
+                content == .unsupported || snapshot.phase == .deleting
+                    || SmartSearchSettingsPolicy.blocksSwitchOn(
+                        isEnabled: snapshot.isEnabled, isStarting: isStarting,
+                        hasVerifiedCatalog: snapshot.hasVerifiedCatalog, mlFeature: snapshot.mlFeature)
+            )
             .accessibilityIdentifier("smartsearch.toggle")
+
+            if content != .unsupported, let notice = SmartSearchSettingsPolicy.pauseNotice(snapshot.mlFeature) {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             switch content {
             case .off:
@@ -91,6 +117,13 @@ public struct SmartSearchSettingsSection: View {
                 .foregroundStyle(.secondary)
         }
         .animation(.easeInOut(duration: 0.2), value: content)
+        // The switch follows the signed catalog; Smart Search that is off reads it only while these settings show.
+        .task {
+            while !Task.isCancelled {
+                controller.noteSettingsVisible()
+                try? await Task.sleep(for: .seconds(15 * 60))
+            }
+        }
         .alert(
             L10n.string("mlsearch.disable_confirm_title \(MLSmartSearchPresentation.productName)"),
             isPresented: $confirmingDisable
