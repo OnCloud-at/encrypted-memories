@@ -332,6 +332,98 @@ private struct ActivePairPayload: Codable, Equatable {
 private struct ActivePairPointer: Codable, Equatable {
     let payload: ActivePairPayload
     let signature: String
+    let algorithm: String
+}
+
+/// `ml-catalog-keys.json`, the keys that apps accept. Same rules as `MLCatalogTrustedKeys` in the app: a key with
+/// `documents` verifies only those SHA-256 values, and a key of an unknown algorithm verifies nothing.
+private struct TrustedKeyList: Decodable {
+    struct Entry: Decodable {
+        let algorithm: String
+        let publicKey: String
+        let documents: [String]?
+    }
+
+    let schemaVersion: Int
+    let keys: [Entry]
+
+    /// The app rejects the whole list when a key of a known algorithm is invalid, and so does this tool. A key of an
+    /// unknown algorithm stays skipped.
+    var holdsOnlyValidKnownKeys: Bool {
+        keys.allSatisfy { entry in
+            let publicKey = Data(base64Encoded: entry.publicKey) ?? Data()
+            switch entry.algorithm {
+            case "ed25519": return (try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey)) != nil
+            case "ml-dsa-87": return (try? MLDSA87.PublicKey(rawRepresentation: publicKey)) != nil
+            default: return true
+            }
+        }
+    }
+
+    func isValidSignature(_ signature: Data, algorithm: String, for document: Data) -> Bool {
+        let digest = sha256(document)
+        return keys.contains { entry in
+            guard entry.algorithm == algorithm, entry.documents?.contains(digest) ?? true,
+                let publicKey = Data(base64Encoded: entry.publicKey)
+            else { return false }
+            switch algorithm {
+            case "ed25519":
+                return (try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey))?
+                    .isValidSignature(signature, for: document) ?? false
+            case CatalogSigner.algorithm:
+                return (try? MLDSA87.PublicKey(rawRepresentation: publicKey))?
+                    .isValidSignature(signature, for: document) ?? false
+            default:
+                return false
+            }
+        }
+    }
+
+    /// A detached signature file holds `{"algorithm": ..., "signature": base64}`, or 64 raw legacy Ed25519 bytes.
+    func isValidDetachedSignature(_ file: Data, for document: Data) -> Bool {
+        if file.count == 64 { return isValidSignature(file, algorithm: "ed25519", for: document) }
+        guard let detached = try? JSONDecoder().decode(DetachedSignature.self, from: file),
+            let signature = Data(base64Encoded: detached.signature)
+        else { return false }
+        return isValidSignature(signature, algorithm: detached.algorithm, for: document)
+    }
+}
+
+private struct DetachedSignature: Codable {
+    let algorithm: String
+    let signature: String
+}
+
+/// Signs with the ML-DSA-87 key of a 32-byte seed whose public key the trusted key list holds without a document limit.
+private struct CatalogSigner {
+    static let algorithm = "ml-dsa-87"
+    let mlDSA: MLDSA87.PrivateKey
+
+    init(seed: URL, trustedKeys: TrustedKeyList) throws {
+        let seedData = try Data(contentsOf: seed)
+        guard seedData.count == 32, let key = try? MLDSA87.PrivateKey(seedRepresentation: seedData, publicKey: nil)
+        else {
+            throw ReleaseError.invalid("The signing seed must contain exactly 32 raw ML-DSA-87 seed bytes")
+        }
+        let publicKey = key.publicKey.rawRepresentation.base64EncodedString()
+        guard
+            trustedKeys.keys.contains(where: {
+                $0.algorithm == Self.algorithm && $0.publicKey == publicKey && $0.documents == nil
+            })
+        else {
+            throw ReleaseError.invalid("The signing key is not in the trusted catalog key list")
+        }
+        self.mlDSA = key
+    }
+
+    func signature(for data: Data) throws -> Data { try mlDSA.signature(for: data) }
+
+    func detachedSignature(for data: Data) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(
+            DetachedSignature(algorithm: Self.algorithm, signature: try signature(for: data).base64EncodedString()))
+    }
 }
 
 private struct AnyEncodable: Encodable {
@@ -371,7 +463,8 @@ private struct RetiredModelsManifest: Decodable {
 }
 
 private struct Options {
-    let privateKey: URL
+    let signingSeed: URL
+    let trustedKeys: TrustedKeyList
     let output: URL
     let bucket: String
     let rcloneRemote: String
@@ -439,6 +532,11 @@ private struct CompatibilityFile: Decodable {
     let strictReaders: [String: [StrictReader]]
 }
 
+private let defaultTrustedKeysFile = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("Packages/EncryptedMemoriesKit/Sources/MLSearchAppleAdapter/Resources/ml-catalog-keys.json")
+
 private let defaultCompatibilityFile = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
@@ -463,7 +561,7 @@ private enum ReleaseError: Error, CustomStringConvertible {
         switch self {
         case .usage:
             return
-                "Usage: prepare-ml-model-release.swift --private-key PATH --output DIR --bucket NAME --base-url URL --candidate-root DIR --evidence-dir DIR --qualification-dir DIR --notices-dir DIR --repository-revision SHA --released-at ISO8601 --catalog-sequence NUMBER [--model ID=DIR ...] [--retired-models FILE] [--previous-catalog-v1 FILE --previous-signature-v1 FILE [--previous-catalog-v2 FILE --previous-signature-v2 FILE]] [--rclone-remote NAME] [--channel production|preview] [--compatibility FILE] [--allow-unchanged-candidate] [--allow-empty-v1]"
+                "Usage: prepare-ml-model-release.swift --signing-seed PATH --output DIR --bucket NAME --base-url URL --candidate-root DIR --evidence-dir DIR --qualification-dir DIR --notices-dir DIR --repository-revision SHA --released-at ISO8601 --catalog-sequence NUMBER [--model ID=DIR ...] [--retired-models FILE] [--previous-catalog-v1 FILE --previous-signature-v1 FILE [--previous-catalog-v2 FILE --previous-signature-v2 FILE]] [--rclone-remote NAME] [--channel production|preview] [--compatibility FILE] [--trusted-keys FILE] [--allow-unchanged-candidate] [--allow-empty-v1]"
         case .invalid(let reason):
             return reason
         case .missing(let url):
@@ -479,7 +577,7 @@ private func parseOptions() throws -> Options {
     var allowEmptyV1 = false
     var index = 1
     let allowed = Set([
-        "--private-key", "--output", "--bucket", "--rclone-remote", "--base-url",
+        "--signing-seed", "--trusted-keys", "--output", "--bucket", "--rclone-remote", "--base-url",
         "--candidate-root", "--evidence-dir", "--qualification-dir", "--notices-dir",
         "--repository-revision", "--released-at", "--catalog-sequence",
         "--retired-models",
@@ -518,7 +616,7 @@ private func parseOptions() throws -> Options {
         index += 2
     }
 
-    guard let privateKey = values["--private-key"],
+    guard let signingSeed = values["--signing-seed"],
         let output = values["--output"],
         let bucket = values["--bucket"], !bucket.isEmpty,
         let base = values["--base-url"],
@@ -581,8 +679,18 @@ private func parseOptions() throws -> Options {
         channel: channel
     )
 
+    let trustedKeys = try load(
+        TrustedKeyList.self,
+        from: values["--trusted-keys"].map(URL.init(fileURLWithPath:)) ?? defaultTrustedKeysFile
+    )
+    guard trustedKeys.schemaVersion == 1 else { throw ReleaseError.invalid("Unsupported trusted catalog key list") }
+    guard trustedKeys.holdsOnlyValidKnownKeys else {
+        throw ReleaseError.invalid("The trusted catalog key list holds an invalid key of a known algorithm")
+    }
+
     return Options(
-        privateKey: URL(fileURLWithPath: privateKey),
+        signingSeed: URL(fileURLWithPath: signingSeed),
+        trustedKeys: trustedKeys,
         output: URL(fileURLWithPath: output, isDirectory: true),
         bucket: bucket,
         rcloneRemote: values["--rclone-remote"] ?? "r2",
@@ -983,11 +1091,11 @@ private func loadVerifiedCatalog<T: Decodable>(
     _ type: T.Type,
     catalogURL: URL,
     signatureURL: URL,
-    publicKey: Curve25519.Signing.PublicKey
+    trustedKeys: TrustedKeyList
 ) throws -> T {
     let data = try Data(contentsOf: catalogURL)
     let signature = try Data(contentsOf: signatureURL)
-    guard signature.count == 64, publicKey.isValidSignature(signature, for: data) else {
+    guard trustedKeys.isValidDetachedSignature(signature, for: data) else {
         throw ReleaseError.invalid("Previous catalog signature verification failed: \(catalogURL.lastPathComponent)")
     }
     return try JSONDecoder().decode(type, from: data)
@@ -1390,8 +1498,6 @@ private func uploadScript(
     historyFiles: [(url: URL, path: String)],
     metadataFiles: [(url: URL, path: String)],
     pairID: String,
-    catalogV1URL: URL,
-    signatureV1URL: URL,
     catalogV2URL: URL,
     signatureV2URL: URL,
     pairManifestURL: URL,
@@ -1480,9 +1586,9 @@ private func uploadScript(
         )
     }
 
+    // The root catalog-v1.json and catalog-v1.sig stay the published legacy pair: shipped apps verify them with the
+    // legacy key, which signs nothing new. They read the V1 copy of a pair only after the pointer verifies.
     for (url, name) in [
-        (signatureV1URL, "catalog-v1.sig"),
-        (catalogV1URL, "catalog-v1.json"),
         (signatureV2URL, "catalog-v2.sig"),
         (catalogV2URL, "catalog-v2.json"),
     ] {
@@ -1512,12 +1618,7 @@ do {
     _ = try validateCandidateDirectory(
         options.noticesDirectory, root: options.candidateRoot, label: "Notices directory")
 
-    let keyData = try Data(contentsOf: options.privateKey)
-    guard keyData.count == 32,
-        let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: keyData)
-    else {
-        throw ReleaseError.invalid("The signing key must contain exactly 32 raw Ed25519 bytes")
-    }
+    let signer = try CatalogSigner(seed: options.signingSeed, trustedKeys: options.trustedKeys)
 
     var previousV1: CatalogV1?
     var previousV2: CatalogV2?
@@ -1533,7 +1634,7 @@ do {
             CatalogV1.self,
             catalogURL: catalogV1URL,
             signatureURL: signatureV1URL,
-            publicKey: key.publicKey
+            trustedKeys: options.trustedKeys
         )
     }
     if let catalogV2URL = options.previousCatalogV2,
@@ -1543,7 +1644,7 @@ do {
             CatalogV2.self,
             catalogURL: catalogV2URL,
             signatureURL: signatureV2URL,
-            publicKey: key.publicKey
+            trustedKeys: options.trustedKeys
         )
     }
     if let previousV1, let previousV2 {
@@ -1643,17 +1744,17 @@ do {
     let catalogV1URL = options.output.appendingPathComponent("catalog-v1.json")
     let catalogV1Data = try writeJSON(catalogV1, to: catalogV1URL)
     let signatureV1URL = options.output.appendingPathComponent("catalog-v1.sig")
-    try key.signature(for: catalogV1Data).write(to: signatureV1URL, options: .atomic)
+    try signer.detachedSignature(for: catalogV1Data).write(to: signatureV1URL, options: .atomic)
 
     let catalogV2URL = options.output.appendingPathComponent("catalog-v2.json")
     let catalogV2Data = try writeJSON(catalogV2, to: catalogV2URL)
     let signatureV2URL = options.output.appendingPathComponent("catalog-v2.sig")
-    try key.signature(for: catalogV2Data).write(to: signatureV2URL, options: .atomic)
+    try signer.detachedSignature(for: catalogV2Data).write(to: signatureV2URL, options: .atomic)
 
     guard try JSONDecoder().decode(CatalogV1.self, from: catalogV1Data) == catalogV1,
         try JSONDecoder().decode(CatalogV2.self, from: catalogV2Data) == catalogV2,
-        key.publicKey.isValidSignature(try Data(contentsOf: signatureV1URL), for: catalogV1Data),
-        key.publicKey.isValidSignature(try Data(contentsOf: signatureV2URL), for: catalogV2Data)
+        options.trustedKeys.isValidDetachedSignature(try Data(contentsOf: signatureV1URL), for: catalogV1Data),
+        options.trustedKeys.isValidDetachedSignature(try Data(contentsOf: signatureV2URL), for: catalogV2Data)
     else {
         throw ReleaseError.invalid("Generated catalogs failed round-trip verification")
     }
@@ -1704,14 +1805,15 @@ do {
         objects: pointerObjects
     )
     let pointerPayloadData = try canonicalJSON(pointerPayload)
-    let pointerSignature = try key.signature(for: pointerPayloadData).base64EncodedString()
+    let pointerSignature = try signer.signature(for: pointerPayloadData).base64EncodedString()
     let pointerURL = options.output.appendingPathComponent("active-pair.json")
     let pointerData = try writeJSON(
-        ActivePairPointer(payload: pointerPayload, signature: pointerSignature),
+        ActivePairPointer(payload: pointerPayload, signature: pointerSignature, algorithm: CatalogSigner.algorithm),
         to: pointerURL
     )
     guard let pointerSignatureData = Data(base64Encoded: pointerSignature),
-        key.publicKey.isValidSignature(pointerSignatureData, for: pointerPayloadData),
+        options.trustedKeys.isValidSignature(
+            pointerSignatureData, algorithm: CatalogSigner.algorithm, for: pointerPayloadData),
         try JSONDecoder().decode(ActivePairPointer.self, from: pointerData).payload == pointerPayload
     else {
         throw ReleaseError.invalid("Generated active catalog pointer failed verification")
@@ -1796,8 +1898,6 @@ do {
         historyFiles: historyFiles,
         metadataFiles: metadataFiles,
         pairID: pairID,
-        catalogV1URL: catalogV1URL,
-        signatureV1URL: signatureV1URL,
         catalogV2URL: catalogV2URL,
         signatureV2URL: signatureV2URL,
         pairManifestURL: pairManifestURL,

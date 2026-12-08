@@ -397,6 +397,27 @@ class VerifyMLReleasePairTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pointer signature"):
             MODULE.verify_pointer(root / "active-pair.json", pair_id)
 
+    def test_pointer_signature_length_follows_its_algorithm(self) -> None:
+        temporary, root, _ = self.make_pair()
+        self.addCleanup(temporary.cleanup)
+        pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
+        self.write_pointer(root, pair_id)
+        pointer = json.loads((root / "active-pair.json").read_text(encoding="utf-8"))
+        pointer["algorithm"] = "ml-dsa-87"
+        for signature_bytes, algorithm, accepted in (
+            (4627, "ml-dsa-87", True),
+            (64, "ml-dsa-87", False),
+            (4627, "unknown", False),
+        ):
+            pointer["algorithm"] = algorithm
+            pointer["signature"] = base64.b64encode(b"p" * signature_bytes).decode("ascii")
+            (root / "active-pair.json").write_text(json.dumps(pointer), encoding="utf-8")
+            if accepted:
+                self.assertEqual(MODULE.verify_pointer(root / "active-pair.json", pair_id), (pair_id, 4))
+            else:
+                with self.assertRaisesRegex(ValueError, "pointer signature"):
+                    MODULE.verify_pointer(root / "active-pair.json", pair_id)
+
 
 if __name__ == "__main__":
     unittest.main()

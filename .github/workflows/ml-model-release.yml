@@ -7,6 +7,7 @@ on:
       - ".github/workflows/ml-model-rollback.yml"
       - ".github/workflows/ml-model-preview.yml"
       - "scripts/extract-ml-release-candidate.py"
+      - "scripts/generate-ml-catalog-key.swift"
       - "scripts/install-rclone.sh"
       - "scripts/prepare-ml-model-release.swift"
       - "scripts/prepare-ml-model-rollback.swift"
@@ -65,6 +66,7 @@ jobs:
           xcrun swiftc -typecheck scripts/prepare-ml-model-release.swift
           xcrun swiftc -typecheck scripts/prepare-ml-model-rollback.swift
           xcrun swiftc -typecheck scripts/verify-ml-catalog-signature.swift
+          xcrun swiftc -typecheck scripts/generate-ml-catalog-key.swift
           python3 -m py_compile scripts/extract-ml-release-candidate.py
           python3 -m py_compile scripts/r2_request.py
           python3 -m py_compile scripts/verify-ml-release-pair.py
@@ -85,7 +87,8 @@ jobs:
 
   publish:
     name: Publish signed catalog pair
-    if: github.event_name != 'pull_request'
+    # Never on a pull request: this job reads the ml-model-production secrets. A manual retry runs only from main.
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     needs: validate
     runs-on: xcode-27
     timeout-minutes: 60
@@ -169,16 +172,17 @@ jobs:
             exit 1
           }
 
-      - name: Decode catalog signing key
+      - name: Decode catalog signing seed
         env:
-          SIGNING_KEY_BASE64: ${{ secrets.ML_CATALOG_ED25519_PRIVATE_KEY_BASE64 }}
+          SIGNING_SEED_BASE64: ${{ secrets.ML_CATALOG_MLDSA87_SEED_BASE64 }}
         run: |
           set -euo pipefail
-          [[ -n "$SIGNING_KEY_BASE64" ]] || { echo "Catalog signing key is unavailable" >&2; exit 1; }
+          set +x
+          [[ -n "$SIGNING_SEED_BASE64" ]] || { echo "Catalog signing seed is unavailable" >&2; exit 1; }
           umask 077
-          printf '%s' "$SIGNING_KEY_BASE64" | base64 -D > "$RUNNER_TEMP/catalog-ed25519.key"
-          [[ "$(stat -f %z "$RUNNER_TEMP/catalog-ed25519.key")" == 32 ]] || {
-            echo "Catalog signing key must decode to 32 raw bytes" >&2
+          printf '%s' "$SIGNING_SEED_BASE64" | base64 -D > "$RUNNER_TEMP/catalog-mldsa87.seed"
+          [[ "$(stat -f %z "$RUNNER_TEMP/catalog-mldsa87.seed")" == 32 ]] || {
+            echo "Catalog signing seed must decode to 32 raw bytes" >&2
             exit 1
           }
 
@@ -203,14 +207,12 @@ jobs:
               --connect-timeout 15 --max-time 60 --output "$output" \
               --write-out '%{http_code}' "$catalog_root$path?$cache_bust"
           }
-          public_key='qXMyoYhp7TbPPXPAyEKDoy+kkl8He7I5RNXWgjNc5Kk='
           previous_args=()
           pointer_status=$(fetch active-pair.json "$previous/active-pair.json")
 
           if [[ "$pointer_status" == 200 ]]; then
             python3 scripts/verify-ml-release-pair.py --pointer "$previous/active-pair.json"
-            xcrun swift scripts/verify-ml-catalog-signature.swift \
-              --pointer "$previous/active-pair.json" "$public_key"
+            xcrun swift scripts/verify-ml-catalog-signature.swift --pointer "$previous/active-pair.json"
             current_pair=$(jq -er '.payload.pairID' "$previous/active-pair.json")
             for name in catalog-v1.json catalog-v1.sig catalog-v2.json catalog-v2.sig release-pair.json; do
               path=$(jq -er --arg name "$name" '.payload.objects[] | select(.name == $name) | .path' "$previous/active-pair.json")
@@ -220,8 +222,8 @@ jobs:
               }
             done
             python3 scripts/verify-ml-release-pair.py "$previous" --expected-pair "$current_pair"
-            xcrun swift scripts/verify-ml-catalog-signature.swift "$previous/catalog-v1.json" "$previous/catalog-v1.sig" "$public_key"
-            xcrun swift scripts/verify-ml-catalog-signature.swift "$previous/catalog-v2.json" "$previous/catalog-v2.sig" "$public_key"
+            xcrun swift scripts/verify-ml-catalog-signature.swift "$previous/catalog-v1.json" "$previous/catalog-v1.sig"
+            xcrun swift scripts/verify-ml-catalog-signature.swift "$previous/catalog-v2.json" "$previous/catalog-v2.sig"
             pointer_sequence=$(jq -er '.payload.catalogSequence' "$previous/active-pair.json")
             catalog_sequence=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["catalogSequence"])' "$previous/catalog-v2.json")
             [[ "$pointer_sequence" == "$catalog_sequence" ]] || {
@@ -245,8 +247,8 @@ jobs:
                 echo "Legacy active catalog pair is incomplete" >&2
                 exit 1
               }
-              xcrun swift scripts/verify-ml-catalog-signature.swift "$previous/catalog-v1.json" "$previous/catalog-v1.sig" "$public_key"
-              xcrun swift scripts/verify-ml-catalog-signature.swift "$previous/catalog-v2.json" "$previous/catalog-v2.sig" "$public_key"
+              xcrun swift scripts/verify-ml-catalog-signature.swift "$previous/catalog-v1.json" "$previous/catalog-v1.sig"
+              xcrun swift scripts/verify-ml-catalog-signature.swift "$previous/catalog-v2.json" "$previous/catalog-v2.sig"
               sequence=$(python3 -c 'import json,sys; value=json.load(open(sys.argv[1]))["catalogSequence"]; assert isinstance(value,int) and 0 < value < 2**64-1; print(value + 1)' "$previous/catalog-v2.json")
               previous_args=(
                 --previous-catalog-v1 "$previous/catalog-v1.json"
@@ -256,7 +258,7 @@ jobs:
               )
             elif [[ "$legacy_v1_status" == 200 && "$legacy_v1_sig_status" == 200 && "$legacy_v2_status" == 404 && "$legacy_v2_sig_status" == 404 ]]; then
               xcrun swift scripts/verify-ml-catalog-signature.swift \
-                "$previous/catalog-v1.json" "$previous/catalog-v1.sig" "$public_key"
+                "$previous/catalog-v1.json" "$previous/catalog-v1.sig"
               sequence=1
               previous_args=(
                 --previous-catalog-v1 "$previous/catalog-v1.json"
@@ -314,7 +316,7 @@ jobs:
           fi
 
           xcrun swift scripts/prepare-ml-model-release.swift \
-            --private-key "$RUNNER_TEMP/catalog-ed25519.key" \
+            --signing-seed "$RUNNER_TEMP/catalog-mldsa87.seed" \
             --output "$RELEASE_ROOT" \
             --bucket "$MODEL_BUCKET" \
             --base-url "$MODEL_BASE_URL" \
@@ -330,11 +332,9 @@ jobs:
             "${retirement_args[@]}" \
             "${model_args[@]}"
 
-          public_key='qXMyoYhp7TbPPXPAyEKDoy+kkl8He7I5RNXWgjNc5Kk='
-          xcrun swift scripts/verify-ml-catalog-signature.swift \
-            --pointer "$RELEASE_ROOT/active-pair.json" "$public_key"
-          xcrun swift scripts/verify-ml-catalog-signature.swift "$RELEASE_ROOT/catalog-v1.json" "$RELEASE_ROOT/catalog-v1.sig" "$public_key"
-          xcrun swift scripts/verify-ml-catalog-signature.swift "$RELEASE_ROOT/catalog-v2.json" "$RELEASE_ROOT/catalog-v2.sig" "$public_key"
+          xcrun swift scripts/verify-ml-catalog-signature.swift --pointer "$RELEASE_ROOT/active-pair.json"
+          xcrun swift scripts/verify-ml-catalog-signature.swift "$RELEASE_ROOT/catalog-v1.json" "$RELEASE_ROOT/catalog-v1.sig"
+          xcrun swift scripts/verify-ml-catalog-signature.swift "$RELEASE_ROOT/catalog-v2.json" "$RELEASE_ROOT/catalog-v2.sig"
           zsh -n "$RELEASE_ROOT/publish-r2.sh"
           pair_id=$(tr -d '\r\n' < "$RELEASE_ROOT/release-pair.sha256")
           [[ ${#pair_id} == 64 && "$pair_id" != *[^0-9a-f]* ]] || { echo "Invalid catalog pair hash" >&2; exit 1; }
@@ -359,6 +359,7 @@ jobs:
           R2_ENDPOINT: ${{ secrets.ML_MODEL_R2_ENDPOINT }}
         run: |
           set -euo pipefail
+          set +x
           for name in R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_ENDPOINT; do
             [[ -n "${!name}" ]] || { echo "$name is unavailable" >&2; exit 1; }
           done
@@ -386,9 +387,7 @@ jobs:
               sleep 10
               continue
             fi
-            if ! xcrun swift scripts/verify-ml-catalog-signature.swift \
-                --pointer "$public/active-pair.json" \
-                qXMyoYhp7TbPPXPAyEKDoy+kkl8He7I5RNXWgjNc5Kk=; then
+            if ! xcrun swift scripts/verify-ml-catalog-signature.swift --pointer "$public/active-pair.json"; then
               sleep 10
               continue
             fi
@@ -416,7 +415,8 @@ jobs:
               && cmp -s "$public/catalog-v2.sig" "$RUNNER_TEMP/release/catalog-v2.sig" \
               && cmp -s "$public/release-pair.json" "$RUNNER_TEMP/release/release-pair.json"; then
               legacy_ok=true
-              for name in catalog-v1.json catalog-v1.sig catalog-v2.json catalog-v2.sig; do
+              # The root catalog-v1 stays the published legacy pair; only the V2 mirrors follow the release.
+              for name in catalog-v2.json catalog-v2.sig; do
                 if ! curl --fail --silent --show-error --location \
                     "$catalog_root$name?release-legacy=$PAIR_ID-$attempt" \
                     --output "$public/legacy-$name" \
@@ -433,13 +433,17 @@ jobs:
             sleep 10
           done
           [[ "$verified" == true ]] || { echo "Public catalog pair did not converge" >&2; exit 1; }
-          public_key='qXMyoYhp7TbPPXPAyEKDoy+kkl8He7I5RNXWgjNc5Kk='
-          xcrun swift scripts/verify-ml-catalog-signature.swift "$public/catalog-v1.json" "$public/catalog-v1.sig" "$public_key"
-          xcrun swift scripts/verify-ml-catalog-signature.swift "$public/catalog-v2.json" "$public/catalog-v2.sig" "$public_key"
+          xcrun swift scripts/verify-ml-catalog-signature.swift "$public/catalog-v1.json" "$public/catalog-v1.sig"
+          xcrun swift scripts/verify-ml-catalog-signature.swift "$public/catalog-v2.json" "$public/catalog-v2.sig"
+          curl --fail --silent --show-error --location "${catalog_root}catalog-v1.json?legacy=$PAIR_ID" \
+            --output "$public/root-catalog-v1.json"
+          curl --fail --silent --show-error --location "${catalog_root}catalog-v1.sig?legacy=$PAIR_ID" \
+            --output "$public/root-catalog-v1.sig"
+          xcrun swift scripts/verify-ml-catalog-signature.swift "$public/root-catalog-v1.json" "$public/root-catalog-v1.sig"
           actual_pair=$(jq -er '.payload.pairID' "$public/active-pair.json")
           actual_sequence=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["catalogSequence"])' "$public/catalog-v2.json")
           [[ "$actual_pair" == "$PAIR_ID" && "$actual_sequence" == "$CATALOG_SEQUENCE" ]]
 
       - name: Remove ephemeral signing material
         if: always()
-        run: rm -f "$RUNNER_TEMP/catalog-ed25519.key"
+        run: rm -f "$RUNNER_TEMP/catalog-mldsa87.seed"

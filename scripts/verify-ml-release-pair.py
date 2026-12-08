@@ -18,6 +18,7 @@ EXPECTED_FILES = {
 }
 POINTER_OBJECT_NAMES = EXPECTED_FILES | {"release-pair.json"}
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+SIGNATURE_BYTES = {"ed25519": 64, "ml-dsa-87": 4627}
 MODEL_ID = re.compile(r"^(?:[a-z0-9]|[a-z0-9](?:[a-z0-9]|-(?!-)){0,126}[a-z0-9])$")
 MODEL_REVISION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 MAX_ARTIFACT_BYTES = 1_073_741_824
@@ -116,14 +117,15 @@ def verify_artifact_list(catalog_path: Path, base_url: str) -> list[str]:
 
 def verify_pointer(pointer_path: Path, expected_pair: str | None = None) -> tuple[str, int]:
     pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
-    if set(pointer) != {"payload", "signature"}:
+    if set(pointer) not in ({"payload", "signature"}, {"payload", "signature", "algorithm"}):
         raise ValueError("active pointer fields are invalid")
     signature = pointer.get("signature")
     try:
         signature_bytes = base64.b64decode(signature, validate=True)
     except (ValueError, TypeError):
         raise ValueError("active pointer signature is invalid") from None
-    if len(signature_bytes) != 64:
+    # A pointer without an algorithm carries a legacy Ed25519 signature.
+    if len(signature_bytes) != SIGNATURE_BYTES.get(pointer.get("algorithm", "ed25519")):
         raise ValueError("active pointer signature is invalid")
 
     payload = pointer.get("payload")

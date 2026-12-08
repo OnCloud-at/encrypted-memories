@@ -124,9 +124,10 @@ runs.each { |run| puts Base64.strict_encode64(run) }
 
     def test_rollback_publishes_each_signature_before_its_catalog_and_pointer_last(self) -> None:
         rollback = ROLLBACK_SCRIPT.read_text(encoding="utf-8")
+        # Shipped apps verify the root catalog-v1 with the legacy key, so a rollback never replaces it.
+        self.assertNotIn('"$prepared/catalog-v1.json" catalog-v1.json', rollback)
+        self.assertNotIn('"$prepared/catalog-v1.sig" catalog-v1.sig', rollback)
         calls = [
-            rollback.index('publish_mutable_verified "$prepared/catalog-v1.sig" catalog-v1.sig'),
-            rollback.index('publish_mutable_verified "$prepared/catalog-v1.json" catalog-v1.json'),
             rollback.index('publish_mutable_verified "$prepared/catalog-v2.sig" catalog-v2.sig'),
             rollback.index('publish_mutable_verified "$prepared/catalog-v2.json" catalog-v2.json'),
             rollback.index('publish_mutable_verified "$prepared/active-pair.json" active-pair.json'),
