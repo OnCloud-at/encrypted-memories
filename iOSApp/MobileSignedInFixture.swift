@@ -1075,7 +1075,9 @@ import os
             }
             CVPixelBufferUnlockBaseAddress(frame, [])
             for index in 0..<seconds {
-                let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+                // A loaded hosted runner can take minutes to accept a frame (#1723). The bound only ends a writer that
+                // never takes it; a free runner takes each frame at once.
+                let deadline = ContinuousClock.now.advanced(by: .seconds(600))
                 while !input.isReadyForMoreMediaData, writer.status == .writing, ContinuousClock.now < deadline {
                     try await Task.sleep(for: .milliseconds(10))
                 }
