@@ -3851,6 +3851,9 @@ public actor ThumbnailFeedCore {
         /// Debug-only seam that reports how many workers sleep for a crawl lane.
         func crawlLaneWaiterCountForTesting() -> Int { laneWaiters.count }
 
+        /// Debug-only seam that reports the batches that timed out and still download.
+        func timedOutLoaderCountForTesting() -> Int { timedOutLoaders }
+
         /// Debug-only seam that reports how often the workers started.
         func workerStartCountForTesting() -> Int { workerStarts }
 

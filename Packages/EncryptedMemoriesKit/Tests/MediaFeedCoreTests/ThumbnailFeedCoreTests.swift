@@ -1388,7 +1388,6 @@ struct ThumbnailFeedCoreTests {
         #expect(stopped.value() == 1, "the crawl workers stop while the device is critically hot")
         waiter.cancel()
         _ = try? await waiter.value
-        try await Task.sleep(for: .milliseconds(200))
         #expect(await loader.requests.isEmpty, "the crawl loads nothing")
         #expect(await feed.hasPendingThumbnailWork(), "the crawl keeps its place")
 
@@ -1436,8 +1435,9 @@ struct ThumbnailFeedCoreTests {
         defer { withExtendedLifetime(state) {} }
         await feed.startPrefetch(crawled)
 
+        // Settled: every worker runs a batch or sleeps for a lane, so no further batch can start.
         try await Self.waitUntil { await loader.activeCrawlLoads == slow.lanes }
-        try await Task.sleep(for: .milliseconds(300))
+        try await Self.waitUntil { await feed.crawlLaneWaiterCountForTesting() == SlowCrawlState.workers - slow.lanes }
         #expect(await loader.activeCrawlLoads == slow.lanes, "crawl batches at once: \(slow.name)")
 
         // A photo on screen takes no lane: it loads while every lane is in use. With a lane for each worker, every
@@ -1479,15 +1479,16 @@ struct ThumbnailFeedCoreTests {
         let setup = try await Self.oneLaneWithFourWorkers("sleeping-lanes")
         let feed = setup.feed
 
-        // The three workers found the lane in use once each. While the batch runs, nothing wakes them.
+        // The three workers found the lane in use once each and sleep. While the batch runs, nothing wakes them.
         let before = await feed.crawlLaneRefusalCountForTesting()
-        try await Task.sleep(for: .milliseconds(600))
+        #expect(before == 3)
+        await Self.settle()
         #expect(await feed.crawlLaneRefusalCountForTesting() == before, "no wake-up while the lane stays in use")
         #expect(await feed.crawlLaneWaiterCountForTesting() == 3)
 
         // A change of the state that grants no lane wakes nobody either.
         setup.runtimeState.update { $0.thermalLevel = .fair }
-        try await Task.sleep(for: .milliseconds(200))
+        await Self.settle()
         #expect(await feed.crawlLaneRefusalCountForTesting() == before, "a change without a free lane wakes nobody")
 
         // The lane frees: the crawl goes on, one batch at a time.
@@ -1548,8 +1549,8 @@ struct ThumbnailFeedCoreTests {
         )
         await feed.startPrefetch([late] + onDisk)
 
-        try await Self.waitUntil { await loader.requests.count == 1 }
-        try await Task.sleep(for: .milliseconds(2_500))
+        try await Self.waitUntil { await feed.timedOutLoaderCountForTesting() == 1 }
+        await Self.settle()
         #expect(await feed.crawlLaneWaiterCountForTesting() == 0, "no worker sleeps for a lane without pressure")
         #expect(await feed.crawlLaneRefusalCountForTesting() == 0, "no lane is refused without pressure")
 
@@ -1606,7 +1607,6 @@ struct ThumbnailFeedCoreTests {
         try await Self.waitUntil { stopped.value() == 1 }
         waiter.cancel()
         _ = try? await waiter.value
-        try await Task.sleep(for: .milliseconds(200))
         #expect(await loader.requests.flatMap(\.uids) == Array(crawled.prefix(3)), "the hot device holds the crawl")
 
         runtimeState.update { $0.thermalLevel = .nominal }
@@ -1630,12 +1630,13 @@ struct ThumbnailFeedCoreTests {
         )
         await feed.startPrefetch(crawled)
 
-        try await Self.waitUntil { await loader.requests.count == 1 }
-        try await Task.sleep(for: .milliseconds(2_500))
+        // The batch times out and its late download keeps the only lane: every worker sleeps for it.
+        try await Self.waitUntil { await feed.timedOutLoaderCountForTesting() == 1 }
+        try await Self.waitUntil { await feed.crawlLaneWaiterCountForTesting() == 4 }
         #expect(await loader.requests.count == 1, "the late batch still occupies the only lane")
-        // Every worker sleeps for the lane that the late download holds: nothing wakes them, and nothing spins.
+        // Nothing wakes them, and nothing spins.
         let refusals = await feed.crawlLaneRefusalCountForTesting()
-        try await Task.sleep(for: .milliseconds(500))
+        await Self.settle()
         #expect(await feed.crawlLaneRefusalCountForTesting() == refusals, "no wake-up while the late download runs")
         #expect(await feed.crawlLaneWaiterCountForTesting() == 4)
 
@@ -5611,6 +5612,11 @@ struct ThumbnailFeedCoreTests {
             defer { group.cancelAll() }
             try await group.next()
         }
+    }
+
+    /// Gives the other tasks many turns to run, without a clock: what a spin or a wake would do shows by then.
+    private static func settle() async {
+        for _ in 0..<1_000 { await Task.yield() }
     }
 
     /// Waits up to thirty seconds and records an issue when the condition never holds.

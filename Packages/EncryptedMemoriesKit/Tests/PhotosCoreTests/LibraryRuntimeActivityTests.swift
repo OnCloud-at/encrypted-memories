@@ -66,18 +66,23 @@ private final class Counter: @unchecked Sendable {
         let state = LibraryRuntimeState()
         var updates = state.updates().makeAsyncIterator()
         _ = await updates.next()  // the current state
-        let published = Counter()
-        let consumer = Task {
-            while await updates.next() != nil { published.increment() }
+        // The consumer counts what it receives until the heat change, which ends it.
+        let consumer = Task { () -> Int in
+            var received = 0
+            while let snapshot = await updates.next() {
+                received += 1
+                if snapshot.thermalLevel == .serious { break }
+            }
+            return received
         }
-        defer { consumer.cancel() }
+        // The consumer waits for the next snapshot, so a published one reaches it and is not merged with the next.
+        for _ in 0..<1_000 { await Task.yield() }
         let upload = state.beginActivity(.upload)
         #expect(state.runningUploadCount() == 1)
         upload.end()
         #expect(state.runningUploadCount() == 0)
-        state.update { $0.thermalLevel = .serious }  // a published change shows that the consumer is alive
-        for _ in 0..<100 where published.value < 1 { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(published.value == 1, "only the heat change reached the subscriber")
+        state.update { $0.thermalLevel = .serious }
+        #expect(await consumer.value == 1, "only the heat change reached the subscriber")
     }
 
     @Test func aNewGenerationEndsEveryUploadRegistration() {
