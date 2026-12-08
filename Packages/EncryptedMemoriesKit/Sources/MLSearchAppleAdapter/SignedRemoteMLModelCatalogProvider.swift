@@ -42,6 +42,8 @@ private struct ActiveCatalogPayload: Codable, Equatable {
 private struct ActiveCatalogPointer: Codable, Equatable {
     let payload: ActiveCatalogPayload
     let signature: String
+    /// The algorithm of `signature`; a pointer without it carries a legacy Ed25519 signature.
+    let algorithm: String?
 }
 
 /// Fetches the signed distribution catalog and falls back to the last verified copy.
@@ -78,8 +80,9 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
     public static let artifactBaseURL = URL(string: "https://models.oncloud.at/models/")!
 
     private static let defaultSignatureURL = URL(string: "https://models.oncloud.at/catalog-v1.sig")!
-    private static let publicKeyBase64 = "qXMyoYhp7TbPPXPAyEKDoy+kkl8He7I5RNXWgjNc5Kk="
     private static let maximumCatalogBytes = 1 << 20
+    /// A detached ML-DSA-87 signature file holds 4,627 signature bytes in base64 with its algorithm id.
+    private static let maximumSignatureBytes = 16 * 1024
     private static let acceptedStateLock = NSLock()
 
     private let trustedCatalog: MLModelCatalog
@@ -95,7 +98,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
     private let legacyRemoteCatalogURL: URL?
     private let legacyRemoteSignatureURL: URL?
     private let remoteArtifactBaseURL: URL
-    private let publicKey: Data
+    private let trustedKeys: MLCatalogTrustedKeys
     private let usesAtomicPointer: Bool
     private let pointerCacheURL: URL?
     /// The directories of the cached catalog files. The legacy directory is the Smart Search root.
@@ -116,7 +119,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
             endpoint: endpoint,
             session: session,
             legacyCacheDirectory: legacyCacheDirectory,
-            publicKey: Data(base64Encoded: Self.publicKeyBase64) ?? Data()
+            trustedKeys: .production
         )
     }
 
@@ -131,6 +134,24 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         self.init(
             trustedCatalog: trustedCatalog,
             cacheDirectory: cacheDirectory,
+            endpoint: endpoint,
+            session: session,
+            legacyCacheDirectory: legacyCacheDirectory,
+            trustedKeys: .unrestrictedEd25519(publicKey)
+        )
+    }
+
+    init(
+        trustedCatalog: MLModelCatalog,
+        cacheDirectory: URL,
+        endpoint: AppleSmartSearchCatalogEndpoint,
+        session: URLSession = MLModelNetworkSession.shared,
+        legacyCacheDirectory: URL? = nil,
+        trustedKeys: MLCatalogTrustedKeys
+    ) {
+        self.init(
+            trustedCatalog: trustedCatalog,
+            cacheDirectory: cacheDirectory,
             session: session,
             catalogVersion: .v2,
             catalogURL: endpoint.activePairURL,
@@ -139,7 +160,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
             legacySignatureURL: endpoint.channel == .production ? Self.defaultSignatureURL : nil,
             legacyCacheDirectory: endpoint.channel == .production ? legacyCacheDirectory : nil,
             artifactBaseURL: endpoint.artifactBaseURL,
-            publicKey: publicKey,
+            trustedKeys: trustedKeys,
             releaseTrackOverride: endpoint.channel == .preview ? .developerOnly : nil
         )
     }
@@ -164,7 +185,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
             legacySignatureURL: nil,
             legacyCacheDirectory: nil,
             artifactBaseURL: artifactBaseURL,
-            publicKey: publicKey
+            trustedKeys: .unrestrictedEd25519(publicKey)
         )
     }
 
@@ -192,7 +213,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
             legacySignatureURL: legacySignatureURL,
             legacyCacheDirectory: legacyCacheDirectory,
             artifactBaseURL: artifactBaseURL,
-            publicKey: publicKey
+            trustedKeys: .unrestrictedEd25519(publicKey)
         )
     }
 
@@ -207,7 +228,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         legacySignatureURL: URL?,
         legacyCacheDirectory: URL?,
         artifactBaseURL: URL,
-        publicKey: Data,
+        trustedKeys: MLCatalogTrustedKeys,
         releaseTrackOverride: MLModelReleaseTrack? = nil
     ) {
         self.trustedCatalog = trustedCatalog
@@ -227,7 +248,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         self.legacyRemoteCatalogURL = legacyCatalogURL
         self.legacyRemoteSignatureURL = legacySignatureURL
         self.remoteArtifactBaseURL = artifactBaseURL
-        self.publicKey = publicKey
+        self.trustedKeys = trustedKeys
         self.releaseTrackOverride = releaseTrackOverride
         self.usesAtomicPointer =
             catalogVersion == .v2
@@ -284,7 +305,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         }
         do {
             async let documentData = fetch(remoteCatalogURL, maximumBytes: Self.maximumCatalogBytes)
-            async let signatureData = fetch(remoteSignatureURL, maximumBytes: 128)
+            async let signatureData = fetch(remoteSignatureURL, maximumBytes: Self.maximumSignatureBytes)
             let (document, signature) = try await (documentData, signatureData)
             return try acceptV2(document: document, signature: signature)
         } catch let primaryError {
@@ -336,7 +357,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
             let url = try pointerObjectURL(object.path)
             let data = try await fetch(
                 url,
-                maximumBytes: object.name.hasSuffix(".sig") ? 128 : Self.maximumCatalogBytes
+                maximumBytes: object.name.hasSuffix(".sig") ? Self.maximumSignatureBytes : Self.maximumCatalogBytes
             )
             guard data.count == object.bytes,
                 sha256(data) == object.sha256
@@ -445,7 +466,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
             pointer.payload.pairID.count == 64,
             pointer.payload.pairID.allSatisfy({ $0.isHexDigit && !$0.isUppercase }),
             let signature = Data(base64Encoded: pointer.signature),
-            signature.count == 64,
+            let algorithm = MLCatalogTrustedKeys.Algorithm(rawValue: pointer.algorithm ?? "ed25519"),
             pointer.payload.objects.count == 5
         else {
             throw MLRemoteCatalogTransportError.invalidActiveCatalogPointer
@@ -467,8 +488,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let payloadData = try? encoder.encode(pointer.payload),
-            let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey),
-            publicKey.isValidSignature(signature, for: payloadData)
+            trustedKeys.isValidSignature(signature, algorithm: algorithm, for: payloadData)
         else {
             throw MLRemoteCatalogTransportError.invalidActiveCatalogPointer
         }
@@ -497,7 +517,7 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         signatureCacheURL: URL
     ) async throws -> MLModelCatalog {
         async let documentData = fetch(catalogURL, maximumBytes: Self.maximumCatalogBytes)
-        async let signatureData = fetch(signatureURL, maximumBytes: 128)
+        async let signatureData = fetch(signatureURL, maximumBytes: Self.maximumSignatureBytes)
         let (document, signature) = try await (documentData, signatureData)
         let resolved = try verifyAndResolveV1(document: document, signature: signature)
         try cache(
@@ -539,10 +559,8 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
     }
 
     private func verifySignature(_ document: Data, signature: Data) throws {
-        guard let key = try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey) else {
-            throw MLRemoteCatalogTransportError.invalidPublicKey
-        }
-        guard key.isValidSignature(signature, for: document) else {
+        guard !trustedKeys.keys.isEmpty else { throw MLRemoteCatalogTransportError.invalidPublicKey }
+        guard trustedKeys.isValidDetachedSignature(signature, for: document) else {
             throw MLRemoteCatalogTransportError.invalidSignature
         }
     }

@@ -48,12 +48,76 @@ private struct ActivePairPayload: Codable, Equatable {
 private struct ActivePairPointer: Codable, Equatable {
     let payload: ActivePairPayload
     let signature: String
+    let algorithm: String
 }
+
+/// The entries of `ml-catalog-keys.json` that the signing key must match.
+private struct TrustedKeyList: Decodable {
+    struct Entry: Decodable {
+        let algorithm: String
+        let publicKey: String
+        let documents: [String]?
+    }
+
+    let schemaVersion: Int
+    let keys: [Entry]
+}
+
+private struct DetachedSignature: Encodable {
+    let algorithm: String
+    let signature: String
+}
+
+/// Signs with the ML-DSA-87 key of a 32-byte seed whose public key the trusted key list holds without a document limit.
+private struct CatalogSigner {
+    static let algorithm = "ml-dsa-87"
+    let mlDSA: MLDSA87.PrivateKey
+
+    init(seed: URL, trustedKeys: TrustedKeyList) throws {
+        let seedData = try Data(contentsOf: seed)
+        guard seedData.count == 32, let key = try? MLDSA87.PrivateKey(seedRepresentation: seedData, publicKey: nil)
+        else {
+            throw RollbackError.invalid("The signing seed must contain exactly 32 raw ML-DSA-87 seed bytes")
+        }
+        let publicKey = key.publicKey.rawRepresentation.base64EncodedString()
+        guard trustedKeys.schemaVersion == 1,
+            trustedKeys.keys.contains(where: {
+                $0.algorithm == Self.algorithm && $0.publicKey == publicKey && $0.documents == nil
+            })
+        else {
+            throw RollbackError.invalid("The signing key is not in the trusted catalog key list")
+        }
+        self.mlDSA = key
+    }
+
+    func signature(for data: Data) throws -> Data { try mlDSA.signature(for: data) }
+
+    func detachedSignature(for data: Data) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return try encoder.encode(
+            DetachedSignature(algorithm: Self.algorithm, signature: try signature(for: data).base64EncodedString()))
+    }
+
+    func isValidDetachedSignature(_ file: Data, for data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: file) as? [String: String],
+            object["algorithm"] == Self.algorithm,
+            let signature = object["signature"].flatMap({ Data(base64Encoded: $0) })
+        else { return false }
+        return mlDSA.publicKey.isValidSignature(signature, for: data)
+    }
+}
+
+private let defaultTrustedKeysFile = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("Packages/EncryptedMemoriesKit/Sources/MLSearchAppleAdapter/Resources/ml-catalog-keys.json")
 
 private struct Options {
     let catalogV1: URL
     let catalogV2: URL
-    let privateKey: URL
+    let signingSeed: URL
+    let trustedKeys: URL
     let output: URL
     let catalogSequence: UInt64
     let repositoryRevision: String
@@ -69,7 +133,7 @@ private enum RollbackError: Error, CustomStringConvertible {
         switch self {
         case .usage:
             return
-                "Usage: prepare-ml-model-rollback.swift --catalog-v1 FILE --catalog-v2 FILE --private-key FILE --output DIR --catalog-sequence NUMBER --repository-revision SHA --released-at ISO8601 --source-pair SHA256"
+                "Usage: prepare-ml-model-rollback.swift --catalog-v1 FILE --catalog-v2 FILE --signing-seed FILE --output DIR --catalog-sequence NUMBER --repository-revision SHA --released-at ISO8601 --source-pair SHA256 [--trusted-keys FILE]"
         case .invalid(let reason):
             return reason
         }
@@ -79,7 +143,7 @@ private enum RollbackError: Error, CustomStringConvertible {
 private func parseOptions() throws -> Options {
     var values: [String: String] = [:]
     let allowed = Set([
-        "--catalog-v1", "--catalog-v2", "--private-key", "--output", "--catalog-sequence",
+        "--catalog-v1", "--catalog-v2", "--signing-seed", "--trusted-keys", "--output", "--catalog-sequence",
         "--repository-revision", "--released-at", "--source-pair",
     ])
     var index = 1
@@ -93,7 +157,7 @@ private func parseOptions() throws -> Options {
     }
     guard let catalogV1 = values["--catalog-v1"],
         let catalogV2 = values["--catalog-v2"],
-        let privateKey = values["--private-key"],
+        let signingSeed = values["--signing-seed"],
         let output = values["--output"],
         let rawSequence = values["--catalog-sequence"],
         let sequence = UInt64(rawSequence), sequence > 0,
@@ -110,7 +174,8 @@ private func parseOptions() throws -> Options {
     return Options(
         catalogV1: URL(fileURLWithPath: catalogV1),
         catalogV2: URL(fileURLWithPath: catalogV2),
-        privateKey: URL(fileURLWithPath: privateKey),
+        signingSeed: URL(fileURLWithPath: signingSeed),
+        trustedKeys: values["--trusted-keys"].map(URL.init(fileURLWithPath:)) ?? defaultTrustedKeysFile,
         output: URL(fileURLWithPath: output, isDirectory: true),
         catalogSequence: sequence,
         repositoryRevision: repositoryRevision,
@@ -208,12 +273,10 @@ private func requireEmptyOutputDirectory(_ directory: URL) throws {
 do {
     let options = try parseOptions()
     try requireEmptyOutputDirectory(options.output)
-    let keyData = try Data(contentsOf: options.privateKey)
-    guard keyData.count == 32,
-        let key = try? Curve25519.Signing.PrivateKey(rawRepresentation: keyData)
-    else {
-        throw RollbackError.invalid("The signing key must contain exactly 32 raw Ed25519 bytes")
-    }
+    let signer = try CatalogSigner(
+        seed: options.signingSeed,
+        trustedKeys: JSONDecoder().decode(TrustedKeyList.self, from: Data(contentsOf: options.trustedKeys))
+    )
 
     let sourceV1 = try Data(contentsOf: options.catalogV1)
     let sourceV2 = try Data(contentsOf: options.catalogV2)
@@ -275,7 +338,7 @@ do {
     let catalogV1URL = options.output.appendingPathComponent("catalog-v1.json")
     try sourceV1.write(to: catalogV1URL, options: .atomic)
     let signatureV1URL = options.output.appendingPathComponent("catalog-v1.sig")
-    try key.signature(for: sourceV1).write(to: signatureV1URL, options: .atomic)
+    try signer.detachedSignature(for: sourceV1).write(to: signatureV1URL, options: .atomic)
 
     v2["catalogSequence"] = options.catalogSequence
     v2["models"] = v2Models.map { model in
@@ -290,7 +353,7 @@ do {
     let catalogV2URL = options.output.appendingPathComponent("catalog-v2.json")
     try catalogV2Data.write(to: catalogV2URL, options: .atomic)
     let signatureV2URL = options.output.appendingPathComponent("catalog-v2.sig")
-    try key.signature(for: catalogV2Data).write(to: signatureV2URL, options: .atomic)
+    try signer.detachedSignature(for: catalogV2Data).write(to: signatureV2URL, options: .atomic)
 
     let files = try [
         digest(catalogV1URL, path: "catalog-v1.json"),
@@ -337,17 +400,17 @@ do {
         objects: pointerObjects
     )
     let pointerPayloadData = try canonicalJSON(pointerPayload)
-    let pointerSignature = try key.signature(for: pointerPayloadData).base64EncodedString()
+    let pointerSignature = try signer.signature(for: pointerPayloadData).base64EncodedString()
     let pointerURL = options.output.appendingPathComponent("active-pair.json")
     let pointerData = try writeJSON(
-        ActivePairPointer(payload: pointerPayload, signature: pointerSignature),
+        ActivePairPointer(payload: pointerPayload, signature: pointerSignature, algorithm: CatalogSigner.algorithm),
         to: pointerURL
     )
 
-    guard key.publicKey.isValidSignature(try Data(contentsOf: signatureV1URL), for: sourceV1),
-        key.publicKey.isValidSignature(try Data(contentsOf: signatureV2URL), for: catalogV2Data),
+    guard signer.isValidDetachedSignature(try Data(contentsOf: signatureV1URL), for: sourceV1),
+        signer.isValidDetachedSignature(try Data(contentsOf: signatureV2URL), for: catalogV2Data),
         let pointerSignatureData = Data(base64Encoded: pointerSignature),
-        key.publicKey.isValidSignature(pointerSignatureData, for: pointerPayloadData),
+        signer.mlDSA.publicKey.isValidSignature(pointerSignatureData, for: pointerPayloadData),
         try JSONDecoder().decode(ActivePairPointer.self, from: pointerData).payload == pointerPayload
     else {
         throw RollbackError.invalid("Generated rollback signatures are invalid")

@@ -1,0 +1,12 @@
+{
+  "keys" : [
+    {
+      "algorithm" : "ed25519",
+      "documents" : [
+        "9e799b21e61ffc0a5e5feb784523e6cbf0170cd0537a7efaab1dac8cd65531b1"
+      ],
+      "publicKey" : "qXMyoYhp7TbPPXPAyEKDoy+kkl8He7I5RNXWgjNc5Kk="
+    }
+  ],
+  "schemaVersion" : 1
+}
