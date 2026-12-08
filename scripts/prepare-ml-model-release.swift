@@ -347,6 +347,19 @@ private struct TrustedKeyList: Decodable {
     let schemaVersion: Int
     let keys: [Entry]
 
+    /// The app rejects the whole list when a key of a known algorithm is invalid, and so does this tool. A key of an
+    /// unknown algorithm stays skipped.
+    var holdsOnlyValidKnownKeys: Bool {
+        keys.allSatisfy { entry in
+            let publicKey = Data(base64Encoded: entry.publicKey) ?? Data()
+            switch entry.algorithm {
+            case "ed25519": return (try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey)) != nil
+            case "ml-dsa-87": return (try? MLDSA87.PublicKey(rawRepresentation: publicKey)) != nil
+            default: return true
+            }
+        }
+    }
+
     func isValidSignature(_ signature: Data, algorithm: String, for document: Data) -> Bool {
         let digest = sha256(document)
         return keys.contains { entry in
@@ -671,6 +684,9 @@ private func parseOptions() throws -> Options {
         from: values["--trusted-keys"].map(URL.init(fileURLWithPath:)) ?? defaultTrustedKeysFile
     )
     guard trustedKeys.schemaVersion == 1 else { throw ReleaseError.invalid("Unsupported trusted catalog key list") }
+    guard trustedKeys.holdsOnlyValidKnownKeys else {
+        throw ReleaseError.invalid("The trusted catalog key list holds an invalid key of a known algorithm")
+    }
 
     return Options(
         signingSeed: URL(fileURLWithPath: signingSeed),

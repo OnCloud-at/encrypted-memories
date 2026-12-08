@@ -121,6 +121,11 @@ set required reviewers and a deployment policy that allows only `main` and the r
 (`ml-model-*`, and `ml-model-preview-*` for the preview environment). The jobs that read these
 environments run only for a release event or a manual run from `main`, never for a pull request.
 
+Never publish a V2 pair signed with the old Ed25519 key, even when a copy of it turns up. New apps
+accept that key for one pinned document only, so the sequence chain would start with a pair that they
+reject. No V2 pair was ever published in production: the first ML-DSA-87 pair starts the chain at
+`catalogSequence` 1, from the branch of the release workflow that finds no `active-pair.json`.
+
 Rotate a key: add the new public key to the list, ship the app, then sign with the new key, and
 later delete the old entry. A key rotation changes no catalog format version; V2 stays V2 until its
 content changes. `catalogSequence` rises on every publish. A compromised key: delete its entry in an

@@ -127,6 +127,51 @@ import Testing
         #expect(try verify(other) != 0)
     }
 
+    @Test func everyToolRejectsAListWithAnInvalidKeyOfAKnownAlgorithm() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let invalid: [String: Any] = ["algorithm": "ml-dsa-87", "publicKey": Data(count: 31).base64EncodedString()]
+        let unknown: [String: Any] = ["algorithm": "future-algorithm", "publicKey": "AA=="]
+        let message = "The trusted catalog key list holds an invalid key of a known algorithm"
+
+        // The app skips an unknown algorithm, so the tools accept it too.
+        let release = try runRelease(fixture, legacyKeys: [unknown])
+        #expect(release.status == 0, Comment(rawValue: release.error))
+
+        let rejectedRelease = try runRelease(fixture, legacyKeys: [invalid])
+        #expect(rejectedRelease.status != 0)
+        #expect(rejectedRelease.error.contains(message))
+
+        let keys = try trustedKeys(fixture, legacy: [invalid])
+        let rollback = try Self.run(
+            executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+            arguments: [
+                "swift", Self.repositoryRoot.appendingPathComponent("scripts/prepare-ml-model-rollback.swift").path,
+                "--catalog-v1", fixture.output.appendingPathComponent("catalog-v1.json").path,
+                "--catalog-v2", fixture.output.appendingPathComponent("catalog-v2.json").path,
+                "--signing-seed", fixture.signingSeed.path,
+                "--trusted-keys", keys.path,
+                "--output", fixture.root.appendingPathComponent("rollback", isDirectory: true).path,
+                "--catalog-sequence", "2",
+                "--repository-revision", String(repeating: "d", count: 40),
+                "--released-at", "2026-08-25T21:00:00Z",
+                "--source-pair", String(repeating: "e", count: 64),
+            ]
+        )
+        #expect(rollback.status != 0)
+        #expect(rollback.error.contains(message))
+
+        let verify = try Self.run(
+            executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+            arguments: [
+                "swift", Self.repositoryRoot.appendingPathComponent("scripts/verify-ml-catalog-signature.swift").path,
+                "--keys", keys.path, "--pointer", fixture.output.appendingPathComponent("active-pair.json").path,
+            ]
+        )
+        #expect(verify.status != 0)
+        #expect(verify.error.contains(message))
+    }
+
     @Test func tamperedArtifactManifestIsRejectedBeforeSigning() throws {
         let fixture = try makeFixture(manifestHash: String(repeating: "0", count: 64))
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -361,6 +406,7 @@ import Testing
         #expect(migrationResult.status == 0, Comment(rawValue: migrationResult.error))
         let migratedV1 = try Self.loadJSON(migration.output.appendingPathComponent("catalog-v1.json"))
         let migratedV2 = try Self.loadJSON(migration.output.appendingPathComponent("catalog-v2.json"))
+        #expect(migratedV2["catalogSequence"] as? Int == 1)
         let v1Models = try #require(migratedV1["models"] as? [[String: Any]])
         let v2Models = try #require(migratedV2["models"] as? [[String: Any]])
         #expect(
