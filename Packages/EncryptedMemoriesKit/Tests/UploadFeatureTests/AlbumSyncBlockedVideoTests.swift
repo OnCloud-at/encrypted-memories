@@ -7,18 +7,24 @@ import XCTest
 
 @testable import PhotoLibraryBackupAdapter
 
-/// A Proton album that only records the photos attached to it.
+/// A Proton album that only records the photos attached to it. A photo that was removed from Proton Drive cannot be
+/// attached.
 final class AlbumSyncRecordingRemote: AlbumSyncRemoteAlbumOps, @unchecked Sendable {
     private let lock = NSLock()
     private var members: Set<String> = []
+    private let removed: Set<String>
     var memberLinkIDs: Set<String> { lock.withLock { members } }
+    init(removedLinkIDs: Set<String> = []) { removed = removedLinkIDs }
     func listAlbums() async throws -> [AlbumSyncRemoteAlbum] { [] }
     func createAlbum(name: String) async throws -> String { "remote-album" }
     func childMainLinkIDs(albumID: String) async throws -> Set<String> { memberLinkIDs }
     func attach(_ photos: [AlbumSyncAttachCandidate], albumID: String) async throws -> AlbumSyncAttachResult {
-        lock.withLock { members.formUnion(photos.map(\.uid.nodeID)) }
+        let attachable = photos.filter { !removed.contains($0.uid.nodeID) }
+        lock.withLock { members.formUnion(attachable.map(\.uid.nodeID)) }
         var result = AlbumSyncAttachResult()
-        result.attached = photos.count
+        result.attached = attachable.count
+        result.failedLinkIDs = photos.map(\.uid.nodeID).filter { removed.contains($0) }
+        result.failed = result.failedLinkIDs.count
         return result
     }
 }

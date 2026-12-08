@@ -53,6 +53,12 @@ public enum AlbumSyncProblemList {
         return items
     }
 
+    /// A photo whose backup was removed from Proton Drive waits for the person's choice in the photo backup. The person
+    /// cannot decide in the album list, so the photo counts in no warning of the album; its row stays calm (#1734).
+    public static func waitsForDeletionChoice(_ item: BackupFailedItem) -> Bool {
+        item.issue == .deletedElsewhere
+    }
+
     static func remoteDeletionItem(identifier: String, backup: AlbumSyncBackupReport) -> BackupFailedItem {
         if let problem = backup.problems[identifier], problem.issue == .remoteDeletion {
             return albumItem(from: problem)
@@ -67,9 +73,14 @@ public enum AlbumSyncProblemList {
 
     /// The album scratch queue runs only on Sync now. A backup wait therefore does not continue by
     /// itself here: the row's Sync now is the retry, and no retry date applies.
+    /// The album list offers no Back Up Again: a photo whose backup was removed from Proton Drive names where the
+    /// person chooses (#1734).
     static func albumItem(from item: BackupFailedItem, id: String? = nil) -> BackupFailedItem {
-        BackupFailedItem(
-            id: id ?? item.id, filename: item.filename, reason: item.reason, isPermanent: item.isPermanent,
+        let reason =
+            waitsForDeletionChoice(item)
+            ? item.reason + " " + L10n.string("albumsync.issue_deleted_elsewhere_choice") : item.reason
+        return BackupFailedItem(
+            id: id ?? item.id, filename: item.filename, reason: reason, isPermanent: item.isPermanent,
             issue: item.issue, nextAttemptAt: nil, isRetryable: item.isRetryable, source: item.source,
             revision: item.revision,
             category: item.category == .automatic ? .userResolvable : item.category,

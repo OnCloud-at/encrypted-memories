@@ -65,8 +65,12 @@ public final class AlbumSyncController {
         public var problems: [BackupFailedItem] = []
 
         public var hasNeedsAttention: Bool { needsAttentionCount > 0 }
-        /// The row opens the shared problem list only when that list has photos.
-        public var showsProblemList: Bool { hasNeedsAttention && !problems.isEmpty }
+        /// The row opens the shared problem list only when that list has photos of the last run. A photo that waits for
+        /// its deletion choice counts in no warning, so it opens the list without one (#1734).
+        public var showsProblemList: Bool {
+            !problems.isEmpty
+                && (hasNeedsAttention || problems.contains(where: AlbumSyncProblemList.waitsForDeletionChoice))
+        }
 
         /// Shared en/de wording (PhotosCore catalog) - platforms never re-invent these states.
         public var localizedStateDescription: String {

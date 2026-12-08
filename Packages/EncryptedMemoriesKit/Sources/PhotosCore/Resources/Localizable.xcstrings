@@ -2901,6 +2901,14 @@
         "de": { "stringUnit": { "state": "translated", "value": "Noch nicht gesichert." } }
       }
     },
+    "albumsync.issue_deleted_elsewhere_choice": {
+      "extractionState": "manual",
+      "comment": "Second sentence of the album list reason for a photo whose backup was removed from Proton Drive. It names where the person decides; the button names match backup.back_up_again and backup.keep_deleted, the place matches the Backup settings title.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Choose “Back Up Again” or “Keep Deleted” in Backup." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wähle unter Backup „Erneut sichern“ oder „Gelöscht lassen“." } }
+      }
+    },
     "albumsync.issue_photo_fallback": {
       "extractionState": "manual",
       "comment": "Name shown for a photo in the album problem list when its filename is unknown.",
