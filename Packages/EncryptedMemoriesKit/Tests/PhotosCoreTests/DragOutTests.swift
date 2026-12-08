@@ -643,6 +643,27 @@ final class DragOutTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: live.path), "a finished session is no longer owned")
     }
 
+    /// The app quits: no grace cleanup runs after the process ends, so a session that still waits for its grace must
+    /// go together with the abandoned ones.
+    func testEndingAllSessionsRemovesALiveSessionAndAnAbandonedOne() async throws {
+        let temporary = try makeTemporaryDirectory()
+        let live = DragOutStager.sharedStagingDirectory(temporaryDirectory: temporary)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let stager = DragOutStager(
+            fileProvider: FakeFileProvider(bytes: 32), stagingDirectory: live, safetyMarginBytes: 0,
+            removeLocationWhenSharing: { false })
+        _ = await stager.beginPrefetch(items: [item(10)])
+        let staged = try await stager.awaitStaged(uid: uid(10)).get()
+        let abandoned = try leaveSession(named: UUID().uuidString, in: temporary)
+
+        XCTAssertTrue(DragOutStager.endAllSessions(temporaryDirectory: temporary))
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: staged.path), "a live session must not keep its file")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: live.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: abandoned.path))
+        await stager.finishAndCleanup()
+    }
+
     func testTheSweepNeverFollowsALinkOutOfTheFolder() throws {
         let temporary = try makeTemporaryDirectory()
         let outside = try makeTemporaryDirectory()
