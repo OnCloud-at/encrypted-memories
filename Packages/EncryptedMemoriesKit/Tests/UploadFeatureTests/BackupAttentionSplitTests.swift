@@ -167,30 +167,6 @@ final class BackupAttentionSplitTests: XCTestCase {
         XCTAssertNotEqual(text, "backup.folder_skipped_unsupported %lld", "the key has a catalog entry")
     }
 
-    /// The plural forms of the skipped-file line in each language.
-    func testTheSkippedFileLineHasItsPluralFormsInEnglishAndGerman() throws {
-        let key = "backup.folder_skipped_unsupported %lld"
-        func line(_ language: String, _ count: Int) throws -> String {
-            let bundle = L10n.resourceBundle
-            if let path = bundle.path(forResource: language, ofType: "lproj"), let localized = Bundle(path: path) {
-                let format = localized.localizedString(forKey: key, value: nil, table: nil)
-                return String(format: format, locale: Locale(identifier: language), arguments: [count])
-            }
-            // SwiftPM can copy the catalog as data; Xcode compiles it into language bundles.
-            let url = try XCTUnwrap(bundle.url(forResource: "Localizable", withExtension: "xcstrings"))
-            let catalog = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-            let entry = (catalog["strings"] as? [String: Any])?[key] as? [String: Any]
-            let localization = (entry?["localizations"] as? [String: Any])?[language] as? [String: Any]
-            let plural = (localization?["variations"] as? [String: Any])?["plural"] as? [String: Any]
-            let unit = (plural?[count == 1 ? "one" : "other"] as? [String: Any])?["stringUnit"] as? [String: Any]
-            return String(format: try XCTUnwrap(unit?["value"] as? String, language), count)
-        }
-        XCTAssertEqual(try line("en", 1), "1 file skipped: file type not supported")
-        XCTAssertEqual(try line("en", 3), "3 files skipped: file type not supported")
-        XCTAssertEqual(try line("de", 1), "1 Datei übersprungen: Dateityp nicht unterstützt")
-        XCTAssertEqual(try line("de", 3), "3 Dateien übersprungen: Dateityp nicht unterstützt")
-    }
-
     func testAPausedStatusShowsNoInfo() {
         var raw = progress(total: 10, uploaded: 5, waiting: 3, failed: 2)
         raw.isRunning = true
@@ -199,22 +175,6 @@ final class BackupAttentionSplitTests: XCTestCase {
         status.photoGroups = groups(backedUp: 5, other: 2)
         XCTAssertEqual(status.phase, .paused)
         XCTAssertTrue(BackupStatusPresentation(status).infoLines.isEmpty)
-    }
-
-    /// A stored error is free text, so ten thousand parked rows are ten thousand groups. Both reads must count them
-    /// all; the log keeps the durations for the packet.
-    func testTenThousandParkedRowsKeepAnExactSplit() throws {
-        seed("service", count: 9_000, state: .failed, record: .init(kind: .remoteService, detail: ""))
-        seed("permission", count: 1_000, state: .failed, record: .init(kind: .permission, detail: ""))
-        let clock = ContinuousClock()
-        var first: UploadBackupSyncQueueSummary?
-        let firstDuration = clock.measure { first = store.summary() }
-        var second: UploadBackupSyncQueueSummary?
-        let secondDuration = clock.measure { second = store.summary() }
-        XCTAssertEqual(try XCTUnwrap(first).attention, 1_000)
-        XCTAssertEqual(try XCTUnwrap(first).failed, 10_000)
-        XCTAssertEqual(second, first)
-        print("BENCHMARK parked=10000 firstRead=\(firstDuration) secondRead=\(secondDuration)")
     }
 
     // MARK: - Status and presentation

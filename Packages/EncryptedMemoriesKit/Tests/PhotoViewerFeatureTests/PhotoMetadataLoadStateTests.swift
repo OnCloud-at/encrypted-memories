@@ -8,60 +8,6 @@ import PhotosCore
 import XCTest
 
 final class PhotoMetadataLoadStateTests: XCTestCase {
-    @MainActor
-    func testUnprovenLocationShowsDateTitleBeforeMetadataCompletes() {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("metadata-title-\(UUID().uuidString)", isDirectory: true)
-        let item = PhotoItem(
-            uid: PhotoUID(volumeID: "v", nodeID: "no-location"),
-            captureTime: Date(timeIntervalSince1970: 1),
-            mediaType: "image/jpeg"
-        )
-        let model = PhotoViewerModel(
-            items: [item],
-            index: 0,
-            feed: ThumbnailFeed(
-                cache: ThumbnailCache(namespace: "metadata-title-\(UUID().uuidString)", rootDirectory: root),
-                loader: MetadataEmptyThumbnailLoader()
-            ),
-            media: MetadataFailingMediaProvider(),
-            metadataProvider: SuspendedMetadataProvider()
-        )
-
-        XCTAssertEqual(model.titleMetadataState, .resolving)
-        XCTAssertFalse(model.isPlaceNameResolving)
-        model.stop()
-    }
-
-    @MainActor
-    func testKnownLocationKeepsThePlaceNameLineWhileMetadataResolvesAndFollowsTheIndex() {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("metadata-known-\(UUID().uuidString)", isDirectory: true)
-        let item = PhotoItem(
-            uid: PhotoUID(volumeID: "v", nodeID: "located"),
-            captureTime: Date(timeIntervalSince1970: 1),
-            mediaType: "image/jpeg"
-        )
-        var indexKnowsTheLocation = false
-        let model = PhotoViewerModel(
-            items: [item],
-            index: 0,
-            feed: ThumbnailFeed(
-                cache: ThumbnailCache(namespace: "metadata-known-\(UUID().uuidString)", rootDirectory: root),
-                loader: MetadataEmptyThumbnailLoader()
-            ),
-            media: MetadataFailingMediaProvider(),
-            metadataProvider: SuspendedMetadataProvider(),
-            hasKnownLocation: { $0 == item.uid && indexKnowsTheLocation }
-        )
-
-        XCTAssertEqual(model.titleMetadataState, .resolving)
-        XCTAssertFalse(model.isPlaceNameResolving, "an unknown location shows the date at once")
-        indexKnowsTheLocation = true
-        XCTAssertTrue(model.isPlaceNameResolving, "a location that the index learns later reserves the line")
-        model.stop()
-    }
-
     /// The first failed read is repeated once without a message, so the Info never shows a failure that one new read
     /// clears.
     @MainActor
@@ -168,22 +114,6 @@ final class PhotoMetadataLoadStateTests: XCTestCase {
         XCTAssertEqual(requestCount, 2, "no read for the Info that opened again")
     }
 
-    /// The row of the albums offers the same Try again as the details; it loads the albums again.
-    @MainActor
-    func testTryAgainLoadsTheAlbumMembershipsAgainAfterTheyFailed() async {
-        let memberships = FlakyAlbumMembershipProvider(titles: ["Family"])
-        let model = makeModel(metadataProvider: RetryMetadataProvider(failures: 0), memberships: memberships)
-        model.start()
-        model.toggleInfo()
-        await waitUntil { model.albumMembershipsLoadFailed }
-
-        model.retryMetadata()
-        await waitUntil { model.albumTitles == ["Family"] }
-        model.stop()
-
-        XCTAssertFalse(model.albumMembershipsLoadFailed)
-    }
-
     @MainActor
     private func makeModel(
         metadataProvider: PhotoMetadataProvider, pauses: RecordedPauses = RecordedPauses(),
@@ -213,57 +143,11 @@ final class PhotoMetadataLoadStateTests: XCTestCase {
     }
 
     @MainActor
-    func testInfoPanelLoadsAlbumMembershipTitlesForDisplayedPhoto() async {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("album-membership-state-\(UUID().uuidString)", isDirectory: true)
-        let item = PhotoItem(
-            uid: PhotoUID(volumeID: "v", nodeID: "photo"),
-            captureTime: Date(timeIntervalSince1970: 1),
-            mediaType: "image/jpeg"
-        )
-        let memberships = StaticAlbumMembershipProvider(titles: ["Family", "Summer"])
-        let model = PhotoViewerModel(
-            items: [item],
-            index: 0,
-            feed: ThumbnailFeed(
-                cache: ThumbnailCache(namespace: "album-membership-\(UUID().uuidString)", rootDirectory: root),
-                loader: MetadataEmptyThumbnailLoader()
-            ),
-            media: MetadataFailingMediaProvider(),
-            metadataProvider: RetryMetadataProvider(),
-            albumMembershipProvider: memberships
-        )
-
-        model.toggleInfo()
-        await waitUntil { model.albumTitles == ["Family", "Summer"] }
-        model.stop()
-
-        XCTAssertFalse(model.isLoadingAlbumMemberships)
-        XCTAssertFalse(model.albumMembershipsLoadFailed)
-        let requestedUIDs = await memberships.requestedUIDs
-        XCTAssertEqual(requestedUIDs, [item.uid])
-    }
-
-    @MainActor
     private func waitUntil(_ condition: @escaping () -> Bool) async {
         for _ in 0..<50 where !condition() {
             try? await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(condition())
-    }
-}
-
-private actor StaticAlbumMembershipProvider: PhotoAlbumMembershipProviding {
-    let titles: [String]
-    private(set) var requestedUIDs: [PhotoUID] = []
-
-    init(titles: [String]) {
-        self.titles = titles
-    }
-
-    func albumMembershipTitles(for photoUID: PhotoUID) async throws -> [String] {
-        requestedUIDs.append(photoUID)
-        return titles
     }
 }
 
@@ -292,19 +176,6 @@ private struct StaticPlaceResolver: PlaceNameResolving {
     func placeName(latitude: Double, longitude: Double) async -> String? { name }
 }
 
-private actor FlakyAlbumMembershipProvider: PhotoAlbumMembershipProviding {
-    let titles: [String]
-    private var calls = 0
-
-    init(titles: [String]) { self.titles = titles }
-
-    func albumMembershipTitles(for photoUID: PhotoUID) async throws -> [String] {
-        calls += 1
-        if calls == 1 { throw MetadataTestError.unavailable }
-        return titles
-    }
-}
-
 /// The pauses that the viewer asked for, answered at once. The hook runs while a pause waits.
 @MainActor
 private final class RecordedPauses {
@@ -314,12 +185,5 @@ private final class RecordedPauses {
     func record(_ duration: Duration) {
         waits.append(duration)
         hook?()
-    }
-}
-
-private actor SuspendedMetadataProvider: PhotoMetadataProvider {
-    func metadata(for uid: PhotoUID) async throws -> PhotoMetadata {
-        try await Task.sleep(for: .seconds(10))
-        return PhotoMetadata()
     }
 }

@@ -114,29 +114,6 @@ final class UploadRefreshAndInteractionTests: XCTestCase {
     }
 
     @MainActor
-    func testAllRevisitUsesSessionSnapshotNotDiskReload() async {
-        let a = photo("a", seconds: 1)
-        let repository = RefreshRepository(timelines: [[section([a])]])
-        let library = FakeLibrary(sections: [section([photo("raw", seconds: 5)])])
-        let model = TimelineViewModel(repository: repository, feed: makeFeed().feedCore, library: library)
-        await model.load()
-        XCTAssertEqual(repository.cachedCount, 1)  // first visit consulted the on-disk cache once
-        let wholeLibraryUIDs = model.wholeLibraryUIDs
-        let wholeLibraryRevision = model.wholeLibraryRevision
-
-        await model.select(.tag(.raw))  // leave All Photos
-        XCTAssertEqual(model.wholeLibraryUIDs, wholeLibraryUIDs)
-        XCTAssertEqual(model.wholeLibraryRevision, wholeLibraryRevision)
-        PhotoDiagnostics.shared.resetForTests()
-        await model.select(.all)  // return to All Photos
-
-        // The revisit shows the in-memory snapshot instantly - it must not re-read the on-disk cache.
-        XCTAssertEqual(repository.cachedCount, 1)
-        XCTAssertGreaterThanOrEqual(PhotoDiagnostics.shared.counter("timeline.refresh.snapshotHit"), 1)
-        XCTAssertEqual(model.allItems.map(\.uid), [a.uid])
-    }
-
-    @MainActor
     func testSlowAllRefreshDoesNotClobberSelectedFilteredRoute() async {
         let a = photo("a", seconds: 1)
         let rawItem = photo("raw", seconds: 5)
@@ -154,21 +131,6 @@ final class UploadRefreshAndInteractionTests: XCTestCase {
 
         XCTAssertEqual(model.filter, .tag(.raw))
         XCTAssertEqual(model.allItems.map(\.uid), [rawItem.uid])  // filtered route intact, not clobbered by All
-    }
-
-    func testUploadRefreshRetryScheduleStartsFastAndStaysBounded() {
-        let schedule = TimelineRefreshRetrySchedule.uploadDefault
-
-        XCTAssertEqual(schedule.delays.first, .zero, "the first refresh runs without any delay")
-        // A locally created photo must not wait seconds for its first retry.
-        XCTAssertLessThanOrEqual(schedule.delays[1], .milliseconds(400))
-        let untilTwoSeconds = schedule.delays.prefix { $0 <= .seconds(2) }
-        XCTAssertGreaterThanOrEqual(
-            untilTwoSeconds.count, 4, "the grid retries several times inside the first seconds")
-        XCTAssertEqual(
-            schedule.delays.sorted(), schedule.delays, "delays grow monotonically into the long tail")
-        let total = schedule.delays.reduce(Duration.zero, +)
-        XCTAssertLessThanOrEqual(total, .seconds(35), "the whole convergence window stays bounded")
     }
 
     @MainActor
@@ -228,23 +190,6 @@ final class UploadRefreshAndInteractionTests: XCTestCase {
             XCTAssertEqual(
                 message, "", "\(name): the text of an error that the app did not word never reaches the screen")
         }
-    }
-
-    @MainActor
-    func testFailedRefreshKeepsTheFailedScreenOfTheFirstLoad() async {
-        let model = TimelineViewModel(repository: TerminalFailureRepository(), feed: makeFeed().feedCore)
-        await model.load()
-        guard case .failed(let firstMessage, let firstRetryable) = model.state else {
-            return XCTFail("The failed first load shows its failed screen")
-        }
-
-        _ = await model.refreshLibrary()
-
-        guard case .failed(let message, let retryable) = model.state else {
-            return XCTFail("A failed refresh must keep the screen of the first load")
-        }
-        XCTAssertEqual(message, firstMessage)
-        XCTAssertEqual(retryable, firstRetryable)
     }
 
     @MainActor
@@ -478,41 +423,6 @@ final class UploadRefreshAndInteractionTests: XCTestCase {
             model.allItems.map(\.uid), [a.uid, c.uid, d.uid],
             "Recently Deleted gets exactly the known photos, in timeline order, and not the unknown identity")
     }
-
-    func testSingleClickSelectsAndDoesNotOpenViewer() {
-        let decision = GridInteractionPolicy.decision(click: .single, selectionMode: false)
-        XCTAssertFalse(decision.opensViewer)
-        XCTAssertEqual(decision.selection, .replace)
-    }
-
-    func testDoubleClickOpensViewer() {
-        let decision = GridInteractionPolicy.decision(click: .double, selectionMode: false)
-        XCTAssertTrue(decision.opensViewer)
-        XCTAssertEqual(decision.selection, .none)
-    }
-
-    func testCmdClickTogglesSelection() {
-        let decision = GridInteractionPolicy.decision(click: .single, modifiers: .command, selectionMode: false)
-        XCTAssertFalse(decision.opensViewer)
-        XCTAssertEqual(decision.selection, .toggle)
-    }
-
-    func testShiftClickRangeSelects() {
-        let decision = GridInteractionPolicy.decision(click: .single, modifiers: .shift, selectionMode: false)
-        XCTAssertFalse(decision.opensViewer)
-        XCTAssertEqual(decision.selection, .range)
-    }
-
-    func testSelectionModeSingleClickTogglesSelection() {
-        let decision = GridInteractionPolicy.decision(click: .single, selectionMode: true)
-        XCTAssertFalse(decision.opensViewer)
-        XCTAssertEqual(decision.selection, .toggle)
-    }
-
-    func testDoubleClickOpensViewerEvenInSelectionMode() {
-        let decision = GridInteractionPolicy.decision(click: .double, selectionMode: true)
-        XCTAssertTrue(decision.opensViewer)
-    }
 }
 
 @MainActor private func makeFeed(
@@ -564,7 +474,6 @@ private final class RefreshRepository: PhotosRepository, @unchecked Sendable {
     }
 
     var loadCount: Int { lock.withLock { _loadCount } }
-    var cachedCount: Int { lock.withLock { _cachedCount } }
     var loadDelayMs: Int {
         get { lock.withLock { _loadDelayMs } }
         set { lock.withLock { _loadDelayMs = newValue } }

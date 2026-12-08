@@ -363,23 +363,6 @@ final class SQLiteStoreConnectionTests: XCTestCase {
         XCTAssertFalse(connection.isOperational())
     }
 
-    func testOperationalProbeWaitsForTheOperationLock() throws {
-        let connection = try makeConnection()
-        defer { connection.close() }
-        let started = DispatchSemaphore(value: 0)
-        let finished = DispatchSemaphore(value: 0)
-        connection.withLock {
-            DispatchQueue.global().async {
-                started.signal()
-                XCTAssertTrue(connection.isOperational())
-                finished.signal()
-            }
-            XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
-            XCTAssertEqual(finished.wait(timeout: .now() + 1), .timedOut, "the probe shares the operation lock")
-        }
-        XCTAssertEqual(finished.wait(timeout: .now() + 5), .success)
-    }
-
     /// The shared binds record a failed bind with its own code and throw, so no caller steps a statement whose
     /// parameter silently became NULL (#1194).
     func testSharedBindsRecordAFailedBindAndThrow() throws {

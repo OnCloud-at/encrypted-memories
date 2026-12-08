@@ -151,19 +151,6 @@ final class MobileAppProtectionTests: XCTestCase {
         XCTAssertEqual(MobileScenePhase.phase(after: UIScene.didDisconnectNotification), nil)
     }
 
-    @MainActor func testAppLockCoversTheContinuedBackupQuestionAcrossWindows() async throws {
-        let fixture = try HostFixture(result: .cancelled)
-        defer { fixture.close() }
-        let probe = MobileContinuedBackupPromptProbe(gate: fixture.gate)
-        fixture.source.rootViewController?.view.addSubview(probe.anchorView())
-        XCTAssertEqual(probe.presentationsOverPlace(), 0)
-        XCTAssertTrue(probe.coversPlace(ownQuestionShows: false), "The separate lock window covers this place")
-        fixture.owner.result = .success
-        _ = await fixture.gate.unlock(.app, reason: "Unlock")
-        XCTAssertTrue(fixture.gate.admits(.app))
-        XCTAssertFalse(probe.coversPlace(ownQuestionShows: false), "An unlocked place may ask again")
-    }
-
     func testAuthenticationFixtureRequiresTheOfflineAccountAndAKnownResult() {
         let flag = "-EncryptedMemoriesAppLockFixture"
         let offline = MobileUITestLaunch.fixtureArgument

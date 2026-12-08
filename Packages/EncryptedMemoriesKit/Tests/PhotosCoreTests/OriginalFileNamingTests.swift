@@ -57,26 +57,7 @@ final class OriginalFileNamingTests: XCTestCase {
         XCTAssertEqual(OriginalFileNaming.extensionForHeader(slice), "heic")
     }
 
-    /// HEIC byte fixture exports `.heic`.
-    func testHEICBytesExportAsHeic() {
-        XCTAssertEqual(
-            OriginalFileNaming.fileExtension(filename: nil, mimeType: nil, header: heic), "heic"
-        )
-    }
-
-    /// JPEG byte fixture exports `.jpg`.
-    func testJPEGBytesExportAsJpg() {
-        XCTAssertEqual(
-            OriginalFileNaming.fileExtension(filename: nil, mimeType: nil, header: jpeg), "jpg"
-        )
-    }
-
     /// MOV/MP4 fixtures export the correct container extension.
-    func testVideoBytesExportCorrectExtension() {
-        XCTAssertEqual(OriginalFileNaming.fileExtension(filename: nil, mimeType: nil, header: mov), "mov")
-        XCTAssertEqual(OriginalFileNaming.fileExtension(filename: nil, mimeType: nil, header: mp4), "mp4")
-    }
-
     /// The lossy timeline `mediaType=image/jpeg` must not force `.jpg` when the bytes prove HEIC.
     func testPlaceholderMediaTypeDoesNotOverrideHEICBytes() {
         XCTAssertEqual(

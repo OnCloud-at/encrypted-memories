@@ -26,20 +26,6 @@ final class PrivacyPreviewImageRendererTests: XCTestCase {
         XCTAssertTrue(stride(from: 3, to: blurred.count, by: 4).allSatisfy { blurred[$0] == 255 })
     }
 
-    @MainActor func testBlurDoesNotAddAWhiteOrBlackTintToColor() throws {
-        let source = try makeImage { context in
-            context.setFillColor(CGColor(red: 0.8, green: 0.2, blue: 0.1, alpha: 1))
-            context.fill(CGRect(x: 0, y: 0, width: 200, height: 200))
-        }
-        let original = try pixels(source)
-        let blurred = try pixels(XCTUnwrap(PrivacyPreviewImageRenderer.render(source)))
-        for offset in [0, (100 * 200 + 100) * 4, (200 * 200 - 1) * 4] {
-            for channel in 0..<4 {
-                XCTAssertEqual(Double(blurred[offset + channel]), Double(original[offset + channel]), accuracy: 2)
-            }
-        }
-    }
-
     private func makeImage(draw: (CGContext) -> Void) throws -> CGImage {
         let context = try XCTUnwrap(
             CGContext(

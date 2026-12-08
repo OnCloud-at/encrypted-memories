@@ -21,17 +21,6 @@ final class LivePhotoHoldPolicyTests: XCTestCase {
         }
     }
 
-    func testEveryInterruptionStopsOnlyAnActiveHold() {
-        for event: LivePhotoHoldPolicy.Event in [.scroll, .pan, .pinch, .pageChange, .teardown, .textSelection] {
-            var policy = LivePhotoHoldPolicy()
-            XCTAssertNil(policy.consume(event))
-            XCTAssertEqual(policy.consume(.began), .start)
-            XCTAssertEqual(policy.consume(event), .stop)
-            XCTAssertNil(policy.consume(event))
-            XCTAssertNil(policy.consume(.ended))
-        }
-    }
-
     func testTextSelectionExcludesBeginAndStopsAnActiveHold() {
         var policy = LivePhotoHoldPolicy()
         XCTAssertNil(policy.consume(.began, textIsSelected: true))

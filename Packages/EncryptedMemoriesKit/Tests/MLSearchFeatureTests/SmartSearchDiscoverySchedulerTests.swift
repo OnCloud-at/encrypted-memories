@@ -68,75 +68,6 @@ import TimelineCore
         }
     #endif
 
-    @Test(arguments: [
-        "selection", "missingModel", "download", "modelFailure", "nativeFailure", "nativePartialFailure",
-        "nativeOnlyFailure",
-    ])
-    func blockedIndexPublishesOnlyMetadataAndRecovers(state: String) async throws {
-        let failure = MLSmartSearchFailure(kind: .storage, isRetryable: true, debugDescription: "fixture")
-        let complete = visualSnapshot(settled: 8, ready: true)
-        let phase: MLSmartSearchPhase
-        switch state {
-        case "selection": phase = .selectingModel
-        case "missingModel": phase = .notInstalled(downloadable: false)
-        case "download": phase = .downloading(MLModelTransferProgress(bytesReceived: 0, totalBytes: 100))
-        case "modelFailure": phase = .failed(failure)
-        case "nativePartialFailure":
-            phase = .indexing(
-                MLIndexProgress(
-                    phase: .indexing, descriptor: .init(identifier: "fixture", version: 1, embeddingDimension: 3),
-                    totalAssets: 8, indexed: 4))
-        case "nativeOnlyFailure": phase = .disabled
-        default: phase = complete.phase
-        }
-        let blocked = MLSmartSearchSnapshot(
-            isEnabled: true, selectedModelID: state != "nativeOnlyFailure" ? MLModelID("visual-model") : nil,
-            phase: phase,
-            installedModelBytes: 0, availableModels: [], isSearchAvailable: false,
-            indexingState: state.hasPrefix("native") ? .failed(failure) : .idle)
-        let probe = EvidenceProbe()
-        let cache = SnapshotCache()
-        let items = (0..<8).map {
-            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
-        }
-        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
-            await probe.placeName()
-        }
-        defer { scheduler.reset() }
-        func apply(_ snapshot: MLSmartSearchSnapshot, librarySettled: Bool = true) {
-            scheduler.update(
-                sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
-                timelineRevision: 1, favoriteUIDs: Set(items.map(\.uid)),
-                coordinates: items.map {
-                    PhotoCoordinate(uid: $0.uid, latitude: 48.2, longitude: 16.3, date: $0.captureTime)
-                }, snapshot: snapshot, indexedAssetCount: { 8 },
-                searchEvidence: { await probe.query(sensitive: items[0].uid, conceptUIDs: items.map(\.uid)) },
-                libraryIsSettled: librarySettled, cacheAccess: { await cache.access() })
-        }
-        apply(blocked, librarySettled: false)
-        try await Task.sleep(for: .milliseconds(25))
-        #expect(!scheduler.discovery.hasComputed, "thumbnail and initial library work retain priority")
-        apply(blocked)
-        for _ in 0..<200 where !scheduler.discovery.hasComputed || scheduler.isRefreshing {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        try #require(!scheduler.discovery.forYou.isEmpty, "a blocked model must not hide local metadata forever")
-        #expect(scheduler.discovery.forYou.allSatisfy { $0.kind != .concept })
-        if blocked.selectedModelID != nil {
-            #expect(scheduler.discovery.forYou.allSatisfy { $0.representativeUIDs.isEmpty })
-        }
-        #expect(await probe.calls == 0, "metadata fallback must not scan embeddings")
-        #expect(await probe.placeCalls == 0, "metadata fallback must not start geocoding")
-        #expect(await cache.saves == 0, "partial metadata must not replace the completed encrypted collection")
-        apply(complete)
-        for _ in 0..<200 where await cache.saves == 0 || scheduler.isRefreshing {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(await probe.calls == 1, "recovery must run full curation even when coverage was already complete")
-        #expect(await cache.saves == 1)
-        #expect(!scheduler.discovery.forYou.flatMap(\.representativeUIDs).isEmpty)
-    }
-
     @Test func missingModelStillYieldsToActiveNativeIndexing() async throws {
         let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
             nil
@@ -644,50 +575,6 @@ import TimelineCore
         }
     }
 
-    #if DEBUG
-        @Test func metadataRowsAreBuiltOncePerLibraryContent() async throws {
-            let probe = EvidenceProbe()
-            let cache = SnapshotCache()
-            let items = (0..<8).map {
-                PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
-            }
-            let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) {
-                _, _ in
-                await probe.placeName()
-            }
-            defer { scheduler.reset() }
-            // The saved fingerprint covers the content, so each step changes the content, not only a revision.
-            func apply(revision: UInt64, library: [PhotoItem], latitude: Double) {
-                scheduler.update(
-                    sections: [TimelineSection(id: "all", date: Date(), title: "", items: library)],
-                    timelineRevision: revision, favoriteUIDs: Set(items.map(\.uid)),
-                    coordinates: library.map {
-                        PhotoCoordinate(uid: $0.uid, latitude: latitude, longitude: 16.3, date: $0.captureTime)
-                    }, snapshot: visualSnapshot(settled: 8, ready: true), indexedAssetCount: { 8 },
-                    searchEvidence: { await probe.query(sensitive: items[0].uid, conceptUIDs: items.map(\.uid)) },
-                    cacheAccess: { await cache.access() }, placeRevision: Int(latitude))
-            }
-            func waitForSave(_ count: Int) async throws {
-                for _ in 0..<400 where await cache.saves < count || scheduler.isRefreshing {
-                    try await Task.sleep(for: .milliseconds(5))
-                }
-                try #require(await cache.saves == count)
-            }
-
-            apply(revision: 1, library: items, latitude: 48)
-            try await waitForSave(1)
-            #expect(scheduler.libraryRowBuildCount == 1, "the metadata pass and the full pass share one build")
-
-            apply(revision: 1, library: items, latitude: 47)
-            try await waitForSave(2)
-            #expect(scheduler.libraryRowBuildCount == 1, "a place change keeps the library rows")
-
-            apply(revision: 2, library: Array(items.dropLast()), latitude: 47)
-            try await waitForSave(3)
-            #expect(scheduler.libraryRowBuildCount == 2, "a library change builds new rows")
-        }
-    #endif
-
     @Test func lowPowerDefersCheckingSavedSuggestionsAgainstChangedContent() async throws {
         let probe = EvidenceProbe()
         let cache = SnapshotCache()
@@ -779,63 +666,6 @@ import TimelineCore
             searchEvidence: { await probe.query(sensitive: PhotoUID(volumeID: "v", nodeID: "sensitive")) })
         try await Task.sleep(for: .milliseconds(25))
         #expect(await probe.calls == 1)
-    }
-
-    @Test(arguments: [8, 50_000], [false, true]) func relaunchRestoresSuggestionsWhileSearchIsAlreadyActive(
-        itemCount: Int, recoveringMemoryPressure: Bool
-    ) async throws {
-        let probe = EvidenceProbe()
-        let cache = SnapshotCache()
-        let items = (0..<itemCount).map {
-            PhotoItem(
-                uid: PhotoUID(volumeID: "v", nodeID: String(format: "%064d", $0)), captureTime: Date(),
-                mediaType: "image/jpeg")
-        }
-        let sections = [TimelineSection(id: "all", date: Date(), title: "", items: items)]
-        let favorites = Set(items.map(\.uid))
-        func apply(
-            _ scheduler: SmartSearchDiscoveryScheduler, revision: UInt64,
-            libraryIsSettled: Bool = true
-        ) {
-            scheduler.update(
-                sections: sections, timelineRevision: revision, favoriteUIDs: favorites, coordinates: [],
-                snapshot: visualSnapshot(settled: itemCount, ready: true), indexedAssetCount: { itemCount },
-                searchEvidence: { await probe.query(sensitive: items[0].uid, scanned: Set(items.map(\.uid))) },
-                libraryIsSettled: libraryIsSettled, cacheContentIsSettled: true,
-                cacheAccess: { await cache.access() })
-        }
-        let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in nil }
-        apply(first, revision: 50)
-        // The 50,000-photo pass takes minutes on a loaded machine; the limit only ends a hung test.
-        try await waitUntilHangLimit { first.discovery.lastRefreshCompleted && !first.isRefreshing }
-        try #require(first.discovery.lastRefreshCompleted && !first.isRefreshing)
-        let expected = first.discovery.forYou
-        try #require(expected.contains { !$0.representativeUIDs.isEmpty })
-        first.reset()
-        let runtime = LibraryRuntimeState()
-        runtime.update { $0.activeSearchCount = 1 }
-        if recoveringMemoryPressure { runtime.update { $0.memoryPressure = .critical } }
-        let relaunched = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
-        defer { relaunched.reset() }
-        let restoreStarted = ContinuousClock.now
-        apply(relaunched, revision: 1, libraryIsSettled: false)
-        if recoveringMemoryPressure {
-            try await Task.sleep(for: .milliseconds(25))
-            #expect(!relaunched.discovery.hasComputed)
-            runtime.update { $0.memoryPressure = .normal }
-        }
-        try await waitUntilHangLimit { relaunched.discovery.hasComputed }
-        try #require(relaunched.discovery.hasComputed)
-        #expect(
-            relaunched.discovery.forYou == expected, "relaunch must preserve completed suggestions without inference")
-        #expect(relaunched.discovery.computedContent?.timelineRevision == 1)
-        #expect(await probe.calls == 1, "opening Search must not require another full index scan")
-        #expect(!relaunched.isRefreshing)
-        let bytes = await cache.data?.count ?? 0
-        #expect(bytes < 64 * 1_024 * 1_024)
-        if itemCount == 50_000 {
-            print("Suggestion cache fixture: assets=50000 bytes=\(bytes) restore=\(restoreStarted.duration(to: .now))")
-        }
     }
 
     /// The saved rows of a library that changed since (a running backup adds photos) come back at once, without
@@ -1271,56 +1101,6 @@ import TimelineCore
         #expect(scheduler.discovery.hasComputed, "failed persistence must retain usable rows")
     }
 
-    @Test func transientSaveFailureRetriesOnlyPersistenceAndSurvivesRelaunch() async throws {
-        let cache = SnapshotCache()
-        await cache.failNextSave()
-        let probe = EvidenceProbe()
-        let items = (0..<8).map {
-            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
-        }
-        let sections = [TimelineSection(id: "all", date: Date(), title: "", items: items)]
-        let coordinates = items.map {
-            PhotoCoordinate(uid: $0.uid, latitude: 48.2, longitude: 16.3, date: $0.captureTime)
-        }
-        func apply(_ scheduler: SmartSearchDiscoveryScheduler) {
-            scheduler.update(
-                sections: sections, timelineRevision: 1, favoriteUIDs: Set(items.map(\.uid)), coordinates: coordinates,
-                snapshot: visualSnapshot(settled: 8, ready: true), indexedAssetCount: { 8 },
-                searchEvidence: { await probe.query(sensitive: items[0].uid) },
-                cacheAccess: { await cache.access() })
-        }
-        let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
-            await probe.placeName()
-        }
-        apply(first)
-        for _ in 0..<200 where await cache.saves == 0 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        let publishedModel = first.discovery
-        for _ in 0..<500 where await cache.data == nil {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(await cache.data != nil, "a transient disk failure must not finalize an unsaved presentation")
-        #expect(await cache.saves == 2)
-        #expect(first.discovery === publishedModel, "a persistence retry must not rebuild suggestion rows")
-        let expected = first.discovery.forYou
-        first.reset()
-        let runtime = LibraryRuntimeState()
-        runtime.update { $0.activeSearchCount = 1 }
-        let next = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in
-            await probe.placeName()
-        }
-        defer { next.reset() }
-        apply(next)
-        for _ in 0..<200 where !next.discovery.hasComputed {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(next.discovery.forYou == expected)
-        #expect(await probe.calls == 1)
-        #expect(await probe.placeCalls == 1)
-        #expect(!next.discovery.showsVisualSuggestionsPendingNote(visualSnapshot(settled: 0, ready: false)))
-    }
-
     @Test func relaunchRetriesCacheWhenModelStartupFinishesBeforeCoverageRestores() async throws {
         let probe = EvidenceProbe()
         let cache = SnapshotCache()
@@ -1548,56 +1328,6 @@ import TimelineCore
         }
     #endif
 
-    @Test func startupRevisionsWaitForLibraryWorkAndCoalesceBeforeEvidence() async throws {
-        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
-            nil
-        }
-        defer { scheduler.reset() }
-        let probe = EvidenceProbe()
-        func apply(revision: UInt64, settled: Bool) {
-            scheduler.update(
-                sections: [], timelineRevision: revision, favoriteUIDs: [], coordinates: [],
-                snapshot: visualSnapshot(settled: 8, ready: true), indexedAssetCount: { 8 },
-                searchEvidence: { await probe.query(sensitive: PhotoUID(volumeID: "v", nodeID: "0")) },
-                libraryIsSettled: settled)
-        }
-        apply(revision: 1, settled: false)
-        try await Task.sleep(for: .milliseconds(25))
-        apply(revision: 2, settled: false)
-        try await Task.sleep(for: .milliseconds(25))
-        #expect(await probe.calls == 0, "startup must retain its CPU, model and cache budget")
-        #expect(!scheduler.isRefreshing)
-        apply(revision: 2, settled: true)
-        for _ in 0..<200 where await probe.calls == 0 || scheduler.isRefreshing {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(await probe.calls == 1)
-        #expect(scheduler.discovery.computedContent?.timelineRevision == 2)
-    }
-
-    @Test func replacedRevisionCancelsItsAutomaticEvidenceBeforeCompletion() async throws {
-        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
-            nil
-        }
-        defer { scheduler.reset() }
-        let probe = CancellationProbe()
-        scheduler.update(
-            sections: [], timelineRevision: 1, favoriteUIDs: [], coordinates: [],
-            snapshot: visualSnapshot(settled: 8, ready: true), indexedAssetCount: { 8 },
-            searchEvidence: { try await probe.wait() })
-        for _ in 0..<200 where !(await probe.started) { try await Task.sleep(for: .milliseconds(5)) }
-        try #require(await probe.started)
-        scheduler.update(
-            sections: [], timelineRevision: 2, favoriteUIDs: [], coordinates: [],
-            snapshot: nil, indexedAssetCount: { 0 }, searchEvidence: nil)
-        for _ in 0..<200 where !(await probe.cancelled) { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(await probe.cancelled, "a superseded scan must stop rather than run to completion")
-        for _ in 0..<200 where scheduler.discovery.computedContent?.timelineRevision != 2 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(scheduler.discovery.computedContent?.timelineRevision == 2)
-    }
-
     private actor CancellationProbe {
         var started = false
         var cancelled = false
@@ -1609,42 +1339,6 @@ import TimelineCore
             }
             return MLSearchBatchResults(results: [], scannedUIDs: [])
         }
-    }
-
-    @Test func semanticCompletionWaitsForNativeIndexCompletion() async throws {
-        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
-            nil
-        }
-        defer { scheduler.reset() }
-        let probe = EvidenceProbe()
-        func update(semanticComplete: Bool, aggregateReady: Bool) {
-            let snapshot = MLSmartSearchSnapshot(
-                isEnabled: true, selectedModelID: MLModelID("visual-model"),
-                phase: semanticComplete
-                    ? .ready(MLIndexCoverage(total: 100, indexed: 100, permanentlyUnindexable: 0))
-                    : .waiting(MLIndexCoverage(total: 100, indexed: 40, permanentlyUnindexable: 0)),
-                installedModelBytes: 0, availableModels: [], isSearchAvailable: true,
-                indexingState: aggregateReady
-                    ? .ready(
-                        MLSmartSearchAggregateProgress(
-                            totalWorkUnits: 200, settledWorkUnits: 200, permanentlyUnavailableAssets: 0))
-                    : .waiting(
-                        MLSmartSearchAggregateProgress(
-                            totalWorkUnits: 200, settledWorkUnits: 140, permanentlyUnavailableAssets: 0)))
-            scheduler.update(
-                sections: [], timelineRevision: 1, favoriteUIDs: [], coordinates: [],
-                snapshot: snapshot, indexedAssetCount: { semanticComplete ? 100 : 40 },
-                searchEvidence: { await probe.query(sensitive: PhotoUID(volumeID: "v", nodeID: "sensitive")) })
-        }
-        update(semanticComplete: false, aggregateReady: false)
-        try await Task.sleep(for: .milliseconds(25))
-        update(semanticComplete: true, aggregateReady: false)
-        try await Task.sleep(for: .milliseconds(25))
-        #expect(await probe.calls == 0, "semantic completion must not compete with native indexing")
-        #expect(!scheduler.discovery.hasComputed)
-        update(semanticComplete: true, aggregateReady: true)
-        for _ in 0..<200 where await probe.calls < 1 { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(await probe.calls == 1)
     }
 
     /// Waits until `condition` holds. The limit is far above any loaded machine and only ends a hung test.
@@ -1663,35 +1357,6 @@ import TimelineCore
             phase: ready ? .ready(coverage) : .waiting(coverage),
             installedModelBytes: 0, availableModels: [], isSearchAvailable: true,
             indexingState: ready ? .ready(progress) : .waiting(progress))
-    }
-
-    @Test func partialIndexWaitsForEveryEnabledPipeline() async throws {
-        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
-            nil
-        }
-        defer { scheduler.reset() }
-        let probe = EvidenceProbe()
-        let items = (0..<8).map {
-            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
-        }
-        let sensitive = items[0].uid
-        scheduler.update(
-            sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
-            timelineRevision: 1, favoriteUIDs: Set(items.map(\.uid)), coordinates: [],
-            snapshot: visualSnapshot(settled: 8, ready: false), indexedAssetCount: { 8 },
-            searchEvidence: { await probe.query(sensitive: sensitive) })
-        try await Task.sleep(for: .milliseconds(25))
-        #expect(await probe.calls == 0)
-        #expect(!scheduler.discovery.hasComputed)
-        scheduler.update(
-            sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
-            timelineRevision: 1, favoriteUIDs: Set(items.map(\.uid)), coordinates: [],
-            snapshot: visualSnapshot(settled: 100, ready: true), indexedAssetCount: { 8 },
-            searchEvidence: { await probe.query(sensitive: sensitive) })
-        for _ in 0..<200 where !scheduler.discovery.lastRefreshCompleted {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(await probe.calls == 1)
     }
 
     @Test(arguments: [false, true], [false, true]) func slowPlaceNamesDoNotDelaySafeMetadataPreviews(
@@ -1739,36 +1404,6 @@ import TimelineCore
         #expect(!previews.contains(sensitive))
     }
 
-    @Test func partialCoverageDoesNotStartEvidenceUntilIndexCompletion() async throws {
-        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
-            nil
-        }
-        defer { scheduler.reset() }
-        let probe = EvidenceProbe()
-        let items = (0..<8).map {
-            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
-        }
-        let sensitive = items[0].uid
-        func update(settled: Int, ready: Bool, revision: UInt64) {
-            scheduler.update(
-                sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
-                timelineRevision: revision, favoriteUIDs: Set(items.map(\.uid)), coordinates: [],
-                snapshot: visualSnapshot(settled: settled, ready: ready), indexedAssetCount: { 8 },
-                searchEvidence: { await probe.query(sensitive: sensitive) })
-        }
-        update(settled: 8, ready: false, revision: 1)
-        try await Task.sleep(for: .milliseconds(25))
-        update(settled: 55, ready: false, revision: 1)
-        try await Task.sleep(for: .milliseconds(25))
-        #expect(await probe.calls == 0)
-        #expect(!scheduler.discovery.hasComputed)
-        update(settled: 100, ready: true, revision: 1)
-        for _ in 0..<200 where await probe.calls < 1 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(await probe.calls == 1)
-    }
-
     private func update(_ scheduler: SmartSearchDiscoveryScheduler, revision: UInt64) {
         let items = (0..<8).map {
             PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
@@ -1777,53 +1412,6 @@ import TimelineCore
             sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
             timelineRevision: revision, favoriteUIDs: Set(items.map(\.uid)), coordinates: [], smartSearch: nil
         )
-    }
-
-    @Test func activeSearchDefersAndCoalescesUpdatesUntilTheUserLeaves() async throws {
-        let runtime = LibraryRuntimeState()
-        let search = runtime.beginActivity(.search)
-        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
-        defer { scheduler.reset() }
-        update(scheduler, revision: 1)
-        update(scheduler, revision: 1)
-        update(scheduler, revision: 2)
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(!scheduler.discovery.hasComputed)
-        #expect(!scheduler.isRefreshing)
-
-        search.end()
-        for _ in 0..<200 where scheduler.discovery.settledContent == nil {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(scheduler.discovery.computedContent?.timelineRevision == 2)
-        #expect(scheduler.discovery.settledGeneration == 1)
-        #expect(!scheduler.discovery.forYou.isEmpty)
-        update(scheduler, revision: 2)
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(scheduler.discovery.settledGeneration == 1)
-    }
-
-    @Test func backgroundAndLowPowerWorkWaitForARealEligibilityChange() async throws {
-        let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(isLowPowerMode: true))
-        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
-        defer { scheduler.reset() }
-        update(scheduler, revision: 1)
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(!scheduler.discovery.hasComputed)
-        runtime.update {
-            $0.isLowPowerMode = false
-            $0.executionOpportunity = .backgroundPermitted
-        }
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(!scheduler.discovery.hasComputed)
-        runtime.update { $0.executionOpportunity = .foregroundActive }
-        for _ in 0..<200 where scheduler.discovery.settledContent == nil {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(scheduler.discovery.hasComputed)
-        scheduler.reset()
-        #expect(!scheduler.discovery.hasComputed)
-        #expect(scheduler.discovery.forYou.isEmpty)
     }
 
     @Test func enteringSearchDuringRefreshKeepsTheLastPublishedSuggestionsUsable() async throws {

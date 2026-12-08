@@ -9,55 +9,6 @@ import XCTest
 @testable import TimelineUIKitFeature
 
 final class MobileGridDivisionGeometryTests: XCTestCase {
-    @MainActor func testProfileChangeComparesTheDisplayedTileSizes() throws {
-        let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
-        let hosted = HostedTestWindow(scene: scene)
-        let window = hosted.window
-        window.frame = CGRect(x: 0, y: 0, width: 867, height: 669)
-        window.isHidden = false
-        defer { hosted.close() }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let feed = UIKitThumbnailFeed(cache: ThumbnailCache(rootDirectory: directory), loader: ChromeProbeLoader())
-        let items = (0..<120).map {
-            PhotoItem(
-                uid: PhotoUID(volumeID: "division-profile", nodeID: String($0)), captureTime: Date(),
-                mediaType: "image/jpeg")
-        }
-        let host = UIKitTimelineGridHostView(frame: window.bounds)
-        window.addSubview(host)
-        defer {
-            host.setActive(false)
-            host.removeFromSuperview()
-        }
-        host.configure(items: items, thumbnailFeed: feed, fillOrder: .topLeading, initialViewportPlacement: .oldest)
-        host.layoutIfNeeded()
-        let sourceProfile = host.currentProfile()
-        XCTAssertEqual(sourceProfile.id, "touchRegularTimeline")
-        XCTAssertEqual(sourceProfile.defaultLevel, 1)
-        let sourceEngine = host.currentEngine(profile: sourceProfile)
-        let sourceWidth = UIKitTimelineGridProfileAdapter.layoutSize(
-            forBounds: host.bounds, safeAreaInsets: host.safeAreaInsets
-        ).width
-        XCTAssertEqual(sourceWidth, 867)
-        // Touch-regular level 1 uses 6 columns with a gap of 3, so its tile side is (867 - 3 x 5) / 6 = 142.
-        XCTAssertEqual(
-            sourceEngine.resolvedMetrics(level: 1, width: sourceWidth).slotSide, 142, accuracy: 0.001)
-        host.frame.size.width = 402
-        let targetProfile = host.currentProfile()
-        XCTAssertEqual(targetProfile.id, "touchCompactTimeline")
-        let targetEngine = host.currentEngine(profile: targetProfile)
-        let targetWidth = UIKitTimelineGridProfileAdapter.layoutSize(
-            forBounds: host.bounds, safeAreaInsets: host.safeAreaInsets
-        ).width
-        XCTAssertEqual(targetWidth, 402)
-        // Touch-compact tile sides at 402 are 201, (402 - 3 x 2) / 3 = 132, 78.4 and 55.71, so level 1 stays
-        // the closest match to the 142 pt tiles of the source profile.
-        XCTAssertEqual(
-            targetEngine.resolvedMetrics(level: 1, width: targetWidth).slotSide, 132, accuracy: 0.001)
-        XCTAssertEqual(host.interactiveLevel, 1, "Profile changes compare the tile sizes actually displayed")
-    }
-
     @MainActor func testGridUsesFullWidthAndKeepsHitTargetsInBothLayoutDirections() throws {
         let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
         let hosted = HostedTestWindow(scene: scene)

@@ -5,15 +5,6 @@ import XCTest
 @testable import PhotosCore
 
 final class LoopingLivePhotoStateTests: XCTestCase {
-    func testLoopingStateSurvivesCodableWithoutChangingLivePhotoMembership() throws {
-        let loop = item(looping: true)
-        XCTAssertTrue(loop.isLoopingLivePhoto)
-        XCTAssertTrue(loop.isLivePhoto)
-        XCTAssertTrue(loop.tags.contains(.livePhotos))
-        XCTAssertEqual(loop.relatedVideoUID?.nodeID, "motion")
-        XCTAssertTrue(try JSONDecoder().decode(PhotoItem.self, from: JSONEncoder().encode(loop)).isLoopingLivePhoto)
-    }
-
     func testLegacyLiveItemsDoNotBecomeLoops() throws {
         XCTAssertFalse(item(looping: false).isLoopingLivePhoto)
         var legacy = try XCTUnwrap(

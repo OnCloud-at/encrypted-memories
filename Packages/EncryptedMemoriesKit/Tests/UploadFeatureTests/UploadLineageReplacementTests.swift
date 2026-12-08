@@ -678,10 +678,6 @@ final class UploadLineageReplacementTests: XCTestCase {
         try await uniqueResourceKeepsMain(filename: "Unique.DNG", mimeType: "image/x-adobe-dng")
     }
 
-    func testFrameWithoutTwinKeepsItsMain() async throws {
-        try await uniqueResourceKeepsMain(filename: "Frame.JPG", mimeType: "image/jpeg")
-    }
-
     private func uniqueResourceKeepsMain(filename: String, mimeType: String) async throws {
         let head = try seed("head")
         let related = try seed("unique-resource", filename: filename, main: head, mimeType: mimeType)

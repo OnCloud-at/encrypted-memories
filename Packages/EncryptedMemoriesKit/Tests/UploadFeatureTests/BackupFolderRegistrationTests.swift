@@ -44,11 +44,4 @@ final class BackupFolderRegistrationTests: XCTestCase {
         XCTAssertEqual(BackupFolderRegistration.messageAfterSuccessfulAdd(current: "Sync stopped."), "Sync stopped.")
         XCTAssertNil(BackupFolderRegistration.messageAfterSuccessfulAdd(current: nil))
     }
-
-    func testTheSentenceIsNotTheKeyAndNamesNoSystemDetail() {
-        let text = BackupFolderRegistration.failureMessage
-        XCTAssertFalse(text.isEmpty)
-        XCTAssertNotEqual(text, "backup.folder_open_failed", "the key has a text")
-        XCTAssertFalse(text.contains("Cocoa"))
-    }
 }

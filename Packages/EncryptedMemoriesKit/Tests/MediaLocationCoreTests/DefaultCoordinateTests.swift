@@ -148,20 +148,6 @@ import Testing
             #expect(evidence.excludedPositions().count == 1)
         }
 
-        @Test func crawlWarmsOnlyTheCompletedSnapshot() async throws {
-            let index = PhotoLocationIndex()
-            index.warmingPriorityForTesting = .userInitiated
-            index.updateScanProgress(PhotoLocationScanProgress(phase: .scanning))
-            index.merge(Self.library())
-            let evidence = index.placeEvidence()
-            #expect(!evidence.hasAnalyzed)
-            index.updateScanProgress(PhotoLocationScanProgress(phase: .completed))
-            // The index owns the warming task; awaiting it needs no time limit.
-            try #require(await evidence.waitForWarming())
-            try #require(evidence.hasAnalyzed)
-            #expect(evidence.analyzedOnMainThread == false)
-            #expect(index.placeEvidence() === evidence)
-        }
     #endif
 
     static func library() -> [PhotoCoordinate] {

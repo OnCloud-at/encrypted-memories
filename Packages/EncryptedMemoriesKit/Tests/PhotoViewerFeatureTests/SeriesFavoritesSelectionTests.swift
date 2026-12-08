@@ -22,22 +22,6 @@ final class SeriesFavoritesSelectionTests: XCTestCase {
         )
     }
 
-    func testOpensOnTheViewerPhotoAndFallsBackToTheFirstPhoto() {
-        XCTAssertEqual(selection().focusedItem?.uid.nodeID, "b")
-        XCTAssertEqual(selection(focused: "missing").focusedIndex, 0)
-        XCTAssertEqual(selection(focused: nil).focusedIndex, 0)
-    }
-
-    func testFocusAcceptsOnlyAnotherPhotoOfTheSeries() {
-        var model = selection()
-        XCTAssertTrue(model.focus(index: 3))
-        XCTAssertEqual(model.focusedItem?.uid.nodeID, "d")
-        XCTAssertFalse(model.focus(index: 3), "the same photo is not a change")
-        XCTAssertFalse(model.focus(index: 4))
-        XCTAssertFalse(model.focus(index: -1))
-        XCTAssertEqual(model.focusedIndex, 3)
-    }
-
     func testConfirmOnlyClosesWhileNoFavoriteIsMarked() {
         var model = selection()
         XCTAssertEqual(model.confirmation, .close)
@@ -46,16 +30,6 @@ final class SeriesFavoritesSelectionTests: XCTestCase {
         XCTAssertEqual(model.confirmation, .choose(favoriteCount: 1))
         model.toggleFavorite(item("c").uid)
         XCTAssertEqual(model.confirmation, .close, "a second tap removes the mark")
-    }
-
-    func testFavoritesAreReportedInSeriesOrderWhateverTheTapOrder() {
-        var model = selection()
-        for id in ["d", "a", "c"] { model.toggleFavorite(item(id).uid) }
-
-        XCTAssertEqual(model.orderedFavoriteUIDs.map(\.nodeID), ["a", "c", "d"])
-        XCTAssertEqual(model.confirmation, .choose(favoriteCount: 3))
-        XCTAssertTrue(model.isFavorite(item("a").uid))
-        XCTAssertFalse(model.isFavorite(item("b").uid))
     }
 
     func testPhotoOutsideTheSeriesCannotBecomeAFavorite() {

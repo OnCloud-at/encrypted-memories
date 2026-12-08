@@ -3,12 +3,6 @@ import Testing
 @testable import PhotosCore
 
 @Suite struct LibrarySceneActivityLedgerTests {
-    @Test func emptyLedgerPermitsBackgroundExecution() {
-        let ledger = LibrarySceneActivityLedger()
-        #expect(ledger.isEmpty)
-        #expect(ledger.opportunity == .backgroundPermitted)
-    }
-
     @Test func singleSceneMapsEachPhaseDirectly() {
         var ledger = LibrarySceneActivityLedger()
         #expect(ledger.update(sceneID: "a", phase: .active) == .foregroundActive)

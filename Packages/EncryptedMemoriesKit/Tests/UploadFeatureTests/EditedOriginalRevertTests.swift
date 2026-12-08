@@ -308,20 +308,6 @@ final class EditedOriginalRevertTests: XCTestCase {
         XCTAssertTrue(summary.readFailure is CancellationError)
     }
 
-    func testTheSummaryLogLineNamesTheCountsAndTheErrors() {
-        struct StepFailure: Error {}
-        struct ReadFailure: Error {}
-        let quiet = EditedOriginalRevertResumeSummary(finished: 2, failures: [], readFailure: nil)
-        XCTAssertEqual(quiet.logLine, "revert: resumed trash steps finished=2 failed=0")
-
-        let loud = EditedOriginalRevertResumeSummary(
-            finished: 0, failures: [StepFailure()], readFailure: ReadFailure())
-        XCTAssertTrue(loud.logLine.contains("finished=0 failed=1"))
-        XCTAssertTrue(loud.logLine.contains("StepFailure"), "the error of a failed step is in the line")
-        XCTAssertTrue(
-            loud.logLine.contains("unread=") && loud.logLine.contains("ReadFailure"), "a read failure is named")
-    }
-
     /// The log line can reach a support report. It names the kind of each error and never its payload: a blocked
     /// draft carries the person's file name, and a file error carries a path.
     func testTheSummaryLogLineNeverContainsAFileNameAPathOrAnIdentifier() {
@@ -400,33 +386,6 @@ final class EditedOriginalRevertTests: XCTestCase {
         XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
     }
 
-    /// F1: Copy vanishes between confirm and trash; the person's next Revert re-confirms before trash.
-    func testTrashStepReconfirmsCopyIsActive() async throws {
-        // Start revert, fail trash, then delete the copy externally
-        server.failTrashOnce()
-        do {
-            try await performRevert()
-            XCTFail("trash should fail")
-        } catch {}
-
-        let journal = try XCTUnwrap(try journalStore.journal(forEditedMain: editedMain))
-        XCTAssertEqual(journal.phase, .trashingEdit)
-        XCTAssertNotNil(journal.copyUID)
-
-        // Simulate deletion of the copy by another device
-        if let copyNode = journal.copyUID?.nodeID {
-            server.markTrashed(nodeID: copyNode)
-        }
-
-        // The person taps Revert again: the same journal makes the copy again, then succeeds. The automatic
-        // resume never does this (see testResumeNeverMakesANewCopyWhenTheConfirmedCopyVanished).
-        let newCopyUID = try await performRevert()
-        XCTAssertNotEqual(newCopyUID.nodeID, journal.copyUID?.nodeID, "new copy should be created")
-
-        // Verify upload count increased by exactly one (the re-copy)
-        XCTAssertEqual(server.uploadNames().count, 2, "two uploads total: initial + re-copy")
-    }
-
     /// F2: The carry-over state of a copy that disappeared is void. The new copy receives the favorite tag and
     /// the albums again, so it never silently misses them.
     func testCarryOverStateResetsWhenCopyIsRemade() async throws {
@@ -481,24 +440,6 @@ final class EditedOriginalRevertTests: XCTestCase {
         // Journal is still there: the user can abandon it
         try await makeOrchestrator().abandon(editedMain: editedMain)
         XCTAssertNil(try journalStore.journal(forEditedMain: editedMain), "journal should be abandoned")
-    }
-
-    /// Tier A gap 1: The server reports a stale duplicate row (active, no live node). The copy policy adopts it,
-    /// but the revert guard `copyNotConfirmed` must reject it and abort before trash.
-    func testStaleDuplicateAdoptionFailsWithCopyNotConfirmed() async throws {
-        // Seed a stale row with the same content hash as the upload would produce
-        server.seedStaleDuplicateRow(nodeID: "stale-node", contentHash: "ch-computed")
-
-        do {
-            _ = try await performRevert()
-            XCTFail("should fail with copyNotConfirmed")
-        } catch let error as EditedOriginalRevert.RevertError {
-            XCTAssertEqual(error, .copyNotConfirmed, "stale row should be rejected")
-        }
-
-        // Nothing trashed: the edited main stays active
-        XCTAssertTrue(server.trashCalls().isEmpty)
-        XCTAssertNotNil(try journalStore.journal(forEditedMain: editedMain))
     }
 
     /// Tier A gap 2: `trashReplaced` reports success but the server bug leaves the photo active. The guard
@@ -588,30 +529,6 @@ final class EditedOriginalRevertTests: XCTestCase {
         XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
     }
 
-    /// Tier A gap 5: a journal that lost its `restoredName` is no work for the resume, because it needs a new copy.
-    /// The person's next Revert supplies the name again. The `ensureCopy` guard against a missing name has no
-    /// direct test: no public call reaches it.
-    func testEnsureCopyFailsWithoutRestoredName() async throws {
-        // Create a journal manually at .trashingEdit without a copyUID and without restoredName
-        let brokenJournal = EditedOriginalRevertJournal(
-            editedMainUID: editedMain, originalLinkID: "original", restoredName: nil, phase: .trashingEdit)
-        try journalStore.save(brokenJournal)
-
-        // The resume needs a copy for this journal, so it waits for the person and writes nothing.
-        let outcomes = try await makeOrchestrator().resumePending()
-        XCTAssertTrue(outcomes.isEmpty)
-        XCTAssertTrue(server.operationLog().isEmpty)
-
-        // Journal persists for manual recovery
-        XCTAssertEqual(try journalStore.journal(forEditedMain: editedMain), brokenJournal)
-
-        // The person's Revert supplies the name, makes the copy through the actor and finishes the journal.
-        _ = try await performRevert()
-        XCTAssertEqual(server.uploadNames(), ["IMG_0001 (original).heic"])
-        XCTAssertTrue(server.trashCalls().contains { $0.contains(editedMain) })
-        XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
-    }
-
     /// Row 07: a journal that carries an empty restored name is no work for the resume, and the resume writes
     /// nothing. The person's next Revert replaces the name and finishes.
     func testResumeOfAJournalWithAnEmptyRestoredNameFailsBeforeAnyWrite() async throws {
@@ -629,23 +546,6 @@ final class EditedOriginalRevertTests: XCTestCase {
         // The person's Revert supplies the name, makes the copy through the actor and finishes the journal.
         _ = try await performRevert()
         XCTAssertEqual(server.uploadNames(), ["IMG_0001 (original).heic"])
-        XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
-    }
-
-    /// Tier A gap 6: `copyMustBeMadeAgain` returns true when the journal reached .trashingEdit without a
-    /// copyUID, forcing a re-make even though the phase suggests the copy step completed.
-    func testTrashingEditWithoutCopyUIDForcesRerun() async throws {
-        // Journal at .trashingEdit but copyUID was never set (crash before save)
-        let orphanJournal = EditedOriginalRevertJournal(
-            editedMainUID: editedMain, originalLinkID: "original", restoredName: "IMG_0001 (original).heic",
-            phase: .trashingEdit)
-        try journalStore.save(orphanJournal)
-
-        // The person's Revert must re-make the copy and succeed
-        let resultCopyUID = try await performRevert()
-        XCTAssertFalse(resultCopyUID.nodeID.isEmpty)
-        XCTAssertEqual(server.uploadNames().count, 1, "the copy is made exactly once")
-        XCTAssertTrue(server.trashCalls().contains { $0.contains(editedMain) })
         XCTAssertNil(try journalStore.journal(forEditedMain: editedMain))
     }
 

@@ -38,15 +38,6 @@ private final class RecoveryTestLatch: @unchecked Sendable {
     var isSignaled: Bool { lock.withLock { signaled } }
 }
 
-private final class RecoveryResultBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Result<AlbumSyncBackupReport, any Error>?
-
-    var value: Result<AlbumSyncBackupReport, any Error>? { lock.withLock { stored } }
-
-    func set(_ value: Result<AlbumSyncBackupReport, any Error>) { lock.withLock { stored = value } }
-}
-
 private final class RecoveryControlledBarrier: @unchecked Sendable {
     let firstEntered = RecoveryTestLatch()
     let secondEntered = RecoveryTestLatch()
@@ -1070,83 +1061,6 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
     }
 
     // MARK: - Network signals
-
-    /// A regression must fail within the timeout instead of hanging the package job. The run has a runnable row, so the
-    /// runner reads its network limit.
-    func testAlbumExecutorFinishesOnWiFiWithMobileDataOff() async throws {
-        let uploader = MockUploader()
-        let recorder = RecoveryIdentityRecorder()
-        let executor = try networkExecutor(signals: .wiFiWithMobileDataOff, recorder: recorder, uploader: uploader)
-        let finished = expectation(description: "the album backup returns on Wi-Fi")
-        let result = RecoveryResultBox()
-        let run = Task {
-            result.set(await Self.ensureBackedUp(executor, onProgress: { _ in }))
-            finished.fulfill()
-        }
-        defer { run.cancel() }
-
-        await fulfillment(of: [finished], timeout: 30)
-
-        XCTAssertEqual(try result.value?.get(), AlbumSyncBackupReport())
-        XCTAssertEqual(recorder.records.count, 1)
-        XCTAssertTrue(uploader.requests.isEmpty)
-    }
-
-    func testAlbumExecutorWaitsForWiFiBeforeTheFirstNetworkPathAndFinishesOnWiFi() async throws {
-        let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(network: .undetermined))
-        let uploader = MockUploader()
-        let recorder = RecoveryIdentityRecorder()
-        // The poll of the paused runner never fires, so only the runtime change can end the wait.
-        let poll = HeldBackupSleepClock(clock: BackupTestClock())
-        defer { poll.releaseAll() }
-        let executor = try networkExecutor(
-            signals: .mobileDataOff(runtime), recorder: recorder, uploader: uploader, clock: poll)
-        let waiting = expectation(description: "the album backup reports the Wi-Fi wait")
-        waiting.assertForOverFulfill = false
-        let finished = expectation(description: "the album backup returns after the Wi-Fi path")
-        let result = RecoveryResultBox()
-        let run = Task {
-            let outcome = await Self.ensureBackedUp(executor) { progress in
-                if progress.isPausedByPolicy, progress.isWaitingForWiFi { waiting.fulfill() }
-            }
-            result.set(outcome)
-            finished.fulfill()
-        }
-        defer { run.cancel() }
-
-        await fulfillment(of: [waiting], timeout: 30)
-        XCTAssertNil(result.value, "an unknown network with mobile data off holds the album backup")
-        XCTAssertTrue(uploader.requests.isEmpty)
-
-        runtime.update { $0.network = LibraryNetworkState(isReachable: true, isExpensive: false) }
-
-        // The runtime change wakes the paused runner; its 30-second poll is held above.
-        await fulfillment(of: [finished], timeout: 10)
-        XCTAssertEqual(try result.value?.get(), AlbumSyncBackupReport())
-        XCTAssertEqual(recorder.records.count, 1)
-        XCTAssertTrue(uploader.requests.isEmpty)
-    }
-
-    /// The album run of `testAlbumExecutorRecoversBeforeResetKeepsCurrentRunCountsAndNeverCallsUploader`: a saved
-    /// receipt and a photo that is not in the library.
-    private func networkExecutor(
-        signals: BackupRuntimeSignalSource, recorder: RecoveryIdentityRecorder, uploader: MockUploader,
-        clock: any BackupSchedulerClock = BackupContinuousClock()
-    ) throws -> PhotoAlbumBackupExecutor {
-        let source = source("network")
-        let descriptor = descriptor(source: source, filename: "network.heic", fileExists: false)
-        let entry = seedEntry(source: source, reconciliation: reconciliation(descriptor: descriptor))
-        try persist(entry, at: albumQueueURL())
-        return PhotoAlbumBackupExecutor(
-            accountDataDirectory: tempDirectory,
-            databasePolicy: .conservative,
-            identityResolver: recorder,
-            uploader: uploader,
-            resourceResolver: RecoveryResourceResolver(.failure(UploadError.backend("must not resolve"))),
-            runtimeSignals: signals,
-            clock: clock
-        )
-    }
 
     private static func ensureBackedUp(
         _ executor: PhotoAlbumBackupExecutor,

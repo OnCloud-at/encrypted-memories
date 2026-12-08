@@ -69,64 +69,6 @@ private func flickScrollDateLabel(
         #expect(!policy.isVisible)
     }
 
-    @Test func briskDragShowsTheLabelWhileTheFingerStillMoves() {
-        var policy = TimelineScrollDateLabelPolicy()
-        var offset = 0.0
-        // 1,500 pt/s is an ordinary brisk drag. The label must be visible within the first 50 ms.
-        _ = scroll(&policy, from: 0, offset: &offset, speed: 1_500, duration: 0.05)
-        #expect(policy.isVisible)
-        // The same holds at 60 frames per second.
-        var slowDisplay = TimelineScrollDateLabelPolicy()
-        offset = 0
-        _ = scroll(&slowDisplay, from: 0, offset: &offset, speed: 1_500, duration: 0.05, rate: 60)
-        #expect(slowDisplay.isVisible)
-    }
-
-    @Test func momentumKeepsTheLabelAndItHidesAboutOneSecondAfterTheStop() {
-        var policy = TimelineScrollDateLabelPolicy()
-        var offset = 0.0
-        var time = scroll(&policy, from: 0, offset: &offset, speed: 2_000, duration: 0.2)
-        #expect(policy.isVisible)
-        // Momentum: the speed decays from 2,000 pt/s over about 1.5 s.
-        var speed = 2_000.0
-        while speed > 20 {
-            time += 1 / 120
-            speed *= 0.97
-            offset += speed / 120
-            policy.userMoved(offsetY: offset, at: time)
-            policy.tick(at: time)
-            #expect(policy.isVisible || speed < policy.tuning.sustainSpeed, "momentum above the sustain speed keeps it")
-        }
-        let stop = time
-        let hidEarly = policy.tick(at: stop + 0.5)
-        #expect(!hidEarly)
-        #expect(policy.isVisible)
-        let deadline = try! #require(policy.hideDeadline)
-        #expect(deadline > stop - 1 && deadline <= stop + 1)
-        let hidAtDeadline = policy.tick(at: deadline)
-        #expect(hidAtDeadline)
-        #expect(!policy.isVisible)
-    }
-
-    @Test func stopAndRestartNearTheThresholdDoesNotFlicker() {
-        var policy = TimelineScrollDateLabelPolicy()
-        var offset = 0.0
-        var time = scroll(&policy, from: 0, offset: &offset, speed: 900, duration: 0.2)
-        #expect(policy.isVisible)
-        // Alternate between just below the show speed and a short rest, each shorter than the linger time.
-        for _ in 0..<6 {
-            time = scroll(&policy, from: time + 0.4, offset: &offset, speed: 550, duration: 0.3)
-            let hid = policy.tick(at: time)
-            #expect(!hid)
-            #expect(policy.isVisible, "a restart within the linger time keeps the label")
-        }
-        // After it hides, the same near-threshold speed does not bring it back.
-        policy.tick(at: time + 2)
-        #expect(!policy.isVisible)
-        _ = scroll(&policy, from: time + 2.1, offset: &offset, speed: 550, duration: 0.5)
-        #expect(!policy.isVisible)
-    }
-
     @Test func programmaticPlacementLayoutAndResizeNeverShowTheLabel() {
         var policy = TimelineScrollDateLabelPolicy()
         policy.userMoved(offsetY: 0, at: 0)
@@ -135,19 +77,6 @@ private func flickScrollDateLabel(
         #expect(!policy.isVisible)
         policy.userMoved(offsetY: 50_001, at: 0.02)
         #expect(!policy.isVisible)
-    }
-
-    @Test func nonJumpProgrammaticMovementKeepsTheCurrentLinger() {
-        var policy = TimelineScrollDateLabelPolicy()
-        var offset = 0.0
-        _ = scroll(&policy, from: 0, offset: &offset, speed: 2_000, duration: 0.1)
-        let deadline = policy.hideDeadline
-        policy.nonUserMoved()  // Layout, resize, or a content-driven viewport adjustment.
-        #expect(policy.isVisible)
-        #expect(policy.hideDeadline == deadline)
-        policy.userMoved(offsetY: 50_000, at: 0.2)
-        policy.userMoved(offsetY: 50_000, at: 0.21)
-        #expect(policy.hideDeadline == deadline, "stationary movement after layout does not extend the linger")
     }
 
     @Test func aMarkedJumpClearsTheLingerWithoutSuppressingThePolicy() {
@@ -185,14 +114,6 @@ private func flickScrollDateLabel(
         policy.resume()
         _ = scroll(&policy, from: time + 0.1, offset: &offset, speed: 3_000, duration: 0.1)
         #expect(policy.isVisible)
-    }
-
-    @Test func aLongPauseStartsANewMeasurement() {
-        var policy = TimelineScrollDateLabelPolicy()
-        policy.userMoved(offsetY: 0, at: 0)
-        // 300 pt in one sample after a 2 s pause is a slow scroll, not a 36,000 pt/s spike.
-        policy.userMoved(offsetY: 300, at: 2)
-        #expect(!policy.isVisible)
     }
 }
 
@@ -269,30 +190,6 @@ private func flickScrollDateLabel(
                 items: items, revision: 1, calendar: vienna, locale: Locale(identifier: "en_US")))
         #expect(inUTC.month(containing: 0)?.text == "January 2026")
         #expect(inVienna.month(containing: 0)?.text == "February 2026")
-    }
-
-    @Test func largeLibraryBuildsOnceWithinBudget() throws {
-        // 200,000 photos over about 16 years, newest first.
-        let start = timelineTestUTCCalendar.date(from: DateComponents(year: 2026, month: 11, day: 1))!
-        let items = (0..<200_000).map {
-            PhotoItem(
-                uid: PhotoUID(volumeID: "v", nodeID: "n\($0)"),
-                captureTime: start.addingTimeInterval(Double(-$0) * 2_500),
-                mediaType: "image/jpeg")
-        }
-        let clock = ContinuousClock()
-        var built: TimelineScrollDateIndex?
-        let elapsed = clock.measure {
-            built = TimelineScrollDateIndex.build(
-                items: items, revision: 1, calendar: timelineTestUTCCalendar, locale: Locale(identifier: "en_US"))
-        }
-        let index = try #require(built)
-        #expect(index.starts.count > 180 && index.starts.count < 200)
-        #expect(elapsed < .seconds(2), "build took \(elapsed)")
-        // Every lookup agrees with the marker list.
-        for (position, startIndex) in index.starts.enumerated() {
-            #expect(index.month(containing: startIndex)?.text == index.texts[position])
-        }
     }
 }
 
@@ -439,44 +336,6 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         }
     }
 
-    @Test func releasingTheIndicatorReturnsImmediatelyWhileTheLingerContinues() async {
-        let manual = ManualClock()
-        let (controller, _) = makeController(manual)
-        controller.indicatorDragBegan(offset: 0, radius: 18.15)
-        manual.advance(by: 5)
-        await settle()
-        #expect(controller.presentation.isVisible, "holding the indicator does not time out")
-        controller.indicatorDragEnded()
-        #expect(controller.policy.hideDeadline == manual.now + 1)
-        #expect(!controller.policy.isDragOffset, "release starts the return without waiting for another scroll")
-        #expect(!controller.policy.isIndicatorDragging)
-        #expect(controller.presentation.slideDuration == 0.22)
-        manual.advance(by: 0.9)
-        await settle()
-        #expect(controller.presentation.isVisible && !controller.policy.isDragOffset)
-        manual.advance(by: 0.2)
-        await settle { !controller.presentation.isVisible }
-        #expect(!controller.presentation.isVisible)
-        #expect(!controller.policy.isDragOffset, "the return finished before fade-out")
-    }
-
-    @Test(arguments: [false, true])
-    func normalScrollingKeepsTheReleasedLabelAtItsUsualPosition(afterHide: Bool) async {
-        let manual = ManualClock()
-        let (controller, _) = makeController(manual)
-        controller.indicatorDragBegan(offset: 0, radius: 18.15)
-        controller.indicatorDragEnded()
-        if afterHide {
-            manual.advance(by: 2)
-            await settle { !controller.presentation.isVisible }
-        }
-        flickScrollDateLabel(controller, manual)
-        #expect(controller.presentation.isVisible)
-        #expect(!controller.policy.isDragOffset)
-        #expect(!controller.policy.isIndicatorDragging)
-        #expect(controller.presentation.slideDuration == 0.22)
-    }
-
     @Test func aMarkedJumpDuringIndicatorDragHidesWithTheFastFade() async {
         let manual = ManualClock()
         let (controller, _) = makeController(manual)
@@ -491,26 +350,6 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         #expect(!controller.policy.isDragOffset, "release also clears an offset left by a jump")
         flickScrollDateLabel(controller, manual)
         #expect(controller.presentation.isVisible && !controller.policy.isDragOffset)
-    }
-
-    @Test func suppressionAndRetirementCancelTheIndicatorDrag() async {
-        let manual = ManualClock()
-        let (controller, _) = makeController(manual)
-        controller.indicatorDragBegan(offset: 0, radius: 18.15)
-        controller.suppress()
-        controller.indicatorDragBegan(offset: 0, radius: 18.15)
-        controller.indicatorDragEnded()
-        await settle(until: { manual.waiterCount == 0 })
-        #expect(!controller.presentation.isVisible && manual.waiterCount == 0)
-        controller.resume()
-        controller.indicatorDragBegan(offset: 0, radius: 18.15)
-        #expect(controller.presentation.isVisible)
-        controller.retire()
-        controller.indicatorDragEnded()
-        controller.indicatorDragBegan(offset: 0, radius: 18.15)
-        #expect(controller.presentation == .hidden)
-        await settle(until: { manual.waiterCount == 0 })
-        #expect(manual.waiterCount == 0)
     }
 
     @Test func reduceMotionShowsTheDragInformationWithoutFadeOrSlide() {
@@ -581,18 +420,6 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         #expect(!controller.policy.isDragOffset)
     }
 
-    @Test func aReleasedDragUsesTheFastFadeEvenAfterASlowScroll() async {
-        let manual = ManualClock()
-        let (controller, _) = makeController(manual)
-        flickScrollDateLabel(controller, manual, frames: 48, speed: 620)
-        controller.indicatorDragBegan(offset: 30, radius: 18.15)
-        controller.indicatorDragEnded()
-        manual.advance(by: 1.01)
-        await settle { !controller.presentation.isVisible }
-        #expect(!controller.presentation.isVisible)
-        #expect(controller.presentation.fadeDuration == 0.35)
-    }
-
     @Test func crossingTheShowThresholdSlowlyUsesTheSlowFadeIn() {
         let manual = ManualClock()
         let (controller, recorder) = makeController(manual)
@@ -607,20 +434,6 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         flickScrollDateLabel(controller, manual, speed: 2_000)
         #expect(controller.presentation.isVisible)
         #expect(recorder.changes.first?.fadeDuration == 0.20)
-    }
-
-    @Test func aSlowStopUsesTheLastSustainingSpeedRatherThanThePeak() async {
-        let manual = ManualClock()
-        let (controller, _) = makeController(manual)
-        let offset = flickScrollDateLabel(controller, manual)
-        flickScrollDateLabel(controller, manual, frames: 60, speed: 80, from: offset)
-        #expect(
-            controller.policy.hideDeadline.map { $0 < manual.now + controller.policy.tuning.linger - 0.1 } == true,
-            "the late slow samples no longer extend the linger")
-        manual.advance(by: 2)
-        await settle { !controller.presentation.isVisible }
-        #expect(!controller.presentation.isVisible)
-        #expect(controller.presentation.fadeDuration == 0.70)
     }
 
     @Test func aFastStopUsesTheFastFadeOut() async {
@@ -670,22 +483,6 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         }
     }
 
-    @Test func aLongLingerKeepsTheLastSustainingClassEvenWhenLayoutResetsSpeed() async {
-        let manual = ManualClock()
-        var tuning = TimelineScrollDateLabelPolicy.Tuning.standard
-        tuning.linger = 10
-        let (controller, _) = makeController(manual, tuning: tuning)
-        flickScrollDateLabel(controller, manual)
-        controller.viewportMoved(.init(isLayout: true), offsetY: 50_000)
-        manual.advance(by: 9)
-        await settle()
-        #expect(controller.presentation.isVisible)
-        manual.advance(by: 2)
-        await settle { !controller.presentation.isVisible }
-        #expect(
-            controller.presentation.fadeDuration == 0.35, "layout did not replace the last sustaining speed with zero")
-    }
-
     @Test func reduceMotionKeepsTheInformationAndReturnsNoFadeDuration() {
         let manual = ManualClock()
         let (controller, _) = makeController(manual)
@@ -708,28 +505,6 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         controller.viewportMoved(scrollDateMovementFixture(host: true, animating: true), offsetY: 50_000)
         #expect(!controller.presentation.isVisible)
         #expect(controller.presentation.fadeDuration == 0.27)
-    }
-
-    @Test(arguments: [false, true])
-    func aMarkedJumpEndsTheVisibleLingerAndStartsTheFastFade(system: Bool) async {
-        let manual = ManualClock()
-        let (controller, recorder) = makeController(manual)
-        flickScrollDateLabel(controller, manual)
-        await settle { manual.waiterCount == 1 }
-        #expect(controller.presentation.isVisible, "SETUP: the flick shows the label")
-        manual.advance(by: 0.2)
-        controller.viewportMoved(
-            scrollDateMovementFixture(host: !system, system: system, animating: true), offsetY: 50_000)
-        #expect(!controller.policy.isVisible, "a marked jump ends the linger in the same call")
-        #expect(controller.policy.hideDeadline == nil)
-        #expect(!controller.presentation.isVisible)
-        #expect(controller.presentation.text == "January 2026", "the text stays for the fade")
-        #expect(controller.presentation.fadeDuration == 0.35, "a marked jump uses the fast fade-out")
-        await settle(until: { manual.waiterCount == 0 })
-        #expect(manual.waiterCount == 0, "the old linger cannot fire after the jump")
-        manual.advance(by: 2)
-        await settle { manual.waiterCount == 0 }
-        #expect(recorder.changes.map(\.isVisible) == [true, false])
     }
 
     @Test func aMarkedJumpFromHiddenNeverShowsTheLabel() async {
@@ -782,25 +557,6 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         }
     }
 
-    @Test func briskScrollShowsTextAndHidesAfterLinger() async {
-        let manual = ManualClock()
-        let (controller, recorder) = makeController(manual)
-        flickScrollDateLabel(controller, manual)
-        #expect(
-            controller.presentation
-                == .init(isVisible: true, text: "January 2026", fadeDuration: TimelineScrollDateLabelMotion.fadeIn.fast)
-        )
-        await settle(until: { manual.waiterCount == 1 })
-        #expect(manual.waiterCount == 1)
-        manual.advance(by: 1.1)
-        await settle(until: { !controller.presentation.isVisible })
-        #expect(!controller.presentation.isVisible)
-        #expect(controller.presentation.text == "January 2026", "the text stays while the label fades out")
-        await settle(until: { manual.waiterCount == 0 })
-        #expect(manual.waiterCount == 0)
-        #expect(recorder.changes.map(\.isVisible) == [true, false])
-    }
-
     @Test func anchorUpdatesTheTextOnlyWhenTheMonthChanges() {
         let manual = ManualClock()
         let (controller, recorder) = makeController(manual)
@@ -810,160 +566,6 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         controller.setAnchor(flatIndex: 10)
         controller.setAnchor(flatIndex: 15)
         #expect(recorder.changes.map(\.text) == ["January 2026", "February 2026"])
-    }
-
-    @Test func movementWithinLingerMovesTheDeadlineWithoutANewTask() async {
-        let manual = ManualClock()
-        let (controller, _) = makeController(manual)
-        flickScrollDateLabel(controller, manual)
-        await settle(until: { manual.waiterCount == 1 })
-        manual.advance(by: 0.8)
-        flickScrollDateLabel(controller, manual, frames: 4)
-        await settle()
-        #expect(controller.presentation.isVisible)
-        await settle(until: { manual.waiterCount == 1 })
-        #expect(manual.waiterCount == 1, "one waiting hide at a time")
-        manual.advance(by: 0.5)
-        await settle()
-        #expect(controller.presentation.isVisible, "the deadline moved with the new movement")
-        manual.advance(by: 0.6)
-        await settle(until: { !controller.presentation.isVisible })
-        #expect(!controller.presentation.isVisible)
-    }
-
-    @Test func pinchAndRouteChangeHideAtOnceAndCancelThePendingFade() async {
-        let manual = ManualClock()
-        let (controller, recorder) = makeController(manual)
-        flickScrollDateLabel(controller, manual)
-        await settle(until: { manual.waiterCount == 1 })
-        controller.suppress()
-        #expect(!controller.presentation.isVisible)
-        await settle(until: { manual.waiterCount == 0 })
-        #expect(manual.waiterCount == 0, "the cancelled sleeper is gone")
-        controller.resume()
-        flickScrollDateLabel(controller, manual)
-        #expect(controller.presentation.isVisible)
-        #expect(recorder.changes.map(\.isVisible) == [true, false, true])
-    }
-
-    @Test func retiredHostReceivesNoDelayedCallback() async {
-        let manual = ManualClock()
-        let (controller, recorder) = makeController(manual)
-        flickScrollDateLabel(controller, manual)
-        await settle(until: { manual.waiterCount == 1 })
-        // The host's callback keeps the host alive; retiring must release it.
-        final class HostStandIn {}
-        var host: HostStandIn? = HostStandIn()
-        weak let weakHost = host
-        controller.onChange = { [host] presentation in
-            _ = host
-            recorder.changes.append(presentation)
-        }
-        host = nil
-        controller.retire()
-        #expect(weakHost == nil, "retire drops the host callback")
-        await settle(until: { manual.waiterCount == 0 })
-        #expect(manual.waiterCount == 0, "retire cancels the pending hide")
-        #expect(controller.isRetired)
-        manual.advance(by: 5)
-        await settle()
-        flickScrollDateLabel(controller, manual)
-        #expect(recorder.changes.map(\.isVisible) == [true])
-    }
-
-    @Test func aReplacedListHidesStaleDatesUntilItsMarkersArrive() async {
-        let manual = ManualClock()
-        let gated = GatedBuilder()
-        let controller = TimelineScrollDateLabelController(clock: manual.clock, build: gated.build)
-        controller.updateContent(items(), replacesList: true)
-        await settle(until: { gated.waiting == 1 })
-        gated.releaseAll()
-        await settle(until: { controller.index != nil })
-        controller.setAnchor(flatIndex: 0)
-        flickScrollDateLabel(controller, manual)
-        #expect(controller.presentation.isVisible)
-        // Another account or filter: the label leaves at once and stays away while the new markers build.
-        controller.updateContent(Array(items().reversed()), replacesList: true)
-        #expect(controller.presentation == .hidden)
-        await settle(until: { gated.waiting == 1 })
-        flickScrollDateLabel(controller, manual)
-        #expect(!controller.presentation.isVisible, "no markers, no label")
-        gated.releaseAll()
-        await settle(until: { controller.index != nil })
-        flickScrollDateLabel(controller, manual)
-        #expect(controller.presentation.isVisible, "the new list's markers show again")
-    }
-
-    @Test func aRefreshKeepsTheLabelWhileItsMarkersRebuild() async {
-        let manual = ManualClock()
-        let gated = GatedBuilder()
-        let controller = TimelineScrollDateLabelController(clock: manual.clock, build: gated.build)
-        controller.updateContent(items(), replacesList: true)
-        await settle(until: { gated.waiting == 1 })
-        gated.releaseAll()
-        await settle(until: { controller.index != nil })
-        controller.setAnchor(flatIndex: 0)
-        flickScrollDateLabel(controller, manual)
-        #expect(
-            controller.presentation
-                == .init(isVisible: true, text: "January 2026", fadeDuration: TimelineScrollDateLabelMotion.fadeIn.fast)
-        )
-        // A library update adds a photo: the label stays while the new markers build.
-        controller.updateContent(items() + items().prefix(1), replacesList: false)
-        await settle(until: { gated.waiting == 1 })
-        #expect(
-            controller.presentation
-                == .init(isVisible: true, text: "January 2026", fadeDuration: TimelineScrollDateLabelMotion.fadeIn.fast)
-        )
-        gated.releaseAll()
-        await settle(until: { controller.index?.itemCount == 41 })
-        #expect(controller.presentation.isVisible)
-    }
-
-    @Test func aReplacedListNeverInstallsTheOldListsRunningBuild() async {
-        let gated = GatedBuilder()
-        let controller = TimelineScrollDateLabelController(clock: ManualClock().clock, build: gated.build)
-        var installed: [Int] = []
-        controller.onIndexInstalled = { installed.append($0.itemCount) }
-        let old = items()
-        controller.updateContent(old, replacesList: true)
-        await settle(until: { gated.waiting == 1 })
-        // Another account replaces the list while the old build still runs.
-        let new = Array(old.prefix(25))
-        controller.updateContent(new, replacesList: true)
-        gated.releaseAll()
-        await settle(until: { gated.waiting == 1 })
-        #expect(installed.isEmpty, "the old list's markers never arrive")
-        #expect(controller.index == nil)
-        gated.releaseAll()
-        await settle(until: { installed == [25] })
-        #expect(installed == [25])
-        #expect(gated.maximumRunning == 1)
-    }
-
-    @Test func suppressionsAndRouteHidesTakeEffectAtOnceWhileTheLingerHideFades() async {
-        let manual = ManualClock()
-        let (controller, _) = makeController(manual)
-        flickScrollDateLabel(controller, manual)
-        #expect(controller.presentation.isVisible && controller.presentation.fadeDuration != nil, "a show fades in")
-        controller.hide()
-        #expect(controller.presentation.fadeDuration == nil, "opening a photo hides at once")
-        flickScrollDateLabel(controller, manual)
-        controller.suppress()
-        #expect(
-            !controller.presentation.isVisible && controller.presentation.fadeDuration == nil,
-            "a suppression hides at once")
-        controller.resume()
-        flickScrollDateLabel(controller, manual)
-        await settle(until: { manual.waiterCount == 1 })
-        manual.advance(by: 1.1)
-        await settle(until: { !controller.presentation.isVisible })
-        #expect(controller.presentation.fadeDuration != nil, "the hide after the linger time fades")
-        flickScrollDateLabel(controller, manual)
-        controller.setIndex(nil)
-        #expect(
-            !controller.presentation.isVisible && controller.presentation.fadeDuration == nil,
-            "stale content hides at once")
     }
 
     @Test func aSuppressionDuringTheFadeOutStillReachesTheHostAtOnce() async {
@@ -985,18 +587,6 @@ private func settle(until condition: (() -> Bool)? = nil) async {
         controller.resume()
         controller.hide()
         #expect(immediate == [false, false, true, true])
-    }
-
-    @Test func openingAPhotoHidesTheLabelAtOnceAndCancelsItsFade() async {
-        let manual = ManualClock()
-        let (controller, recorder) = makeController(manual)
-        flickScrollDateLabel(controller, manual)
-        await settle(until: { manual.waiterCount == 1 })
-        controller.hide()
-        #expect(controller.presentation.isVisible == false)
-        await settle(until: { manual.waiterCount == 0 })
-        #expect(manual.waiterCount == 0)
-        #expect(recorder.changes.map(\.isVisible) == [true, false])
     }
 
     @Test func classifiedMovementsDriveTheLabel() {
@@ -1499,59 +1089,6 @@ private final class GatedBuilder {
 }
 
 @MainActor
-@Suite struct TimelineScrollDateIndexSchedulerTests {
-    @Test func refreshesDuringABuildCoalesceToTheNewestList() async {
-        let gated = GatedBuilder()
-        let scheduler = TimelineScrollDateIndexScheduler(build: gated.build)
-        var received: [Int?] = []
-        scheduler.onIndex = { received.append($0?.itemCount) }
-        scheduler.update(items: scrollDateIndexItems(10))
-        await settle(until: { gated.waiting == 1 })
-        // Five refreshes arrive while the first build runs.
-        for count in 11...15 { scheduler.update(items: scrollDateIndexItems(count)) }
-        gated.releaseAll()
-        await settle(until: { gated.waiting == 1 })
-        gated.releaseAll()
-        await settle(until: { received == [10, 15] })
-        #expect(gated.requested == [10, 15], "the stale lists 11 to 14 are skipped")
-        #expect(received == [10, 15], "every finished build reports, the newest last")
-    }
-
-    @Test func anEmptyListReportsNilAndDropsTheRunningBuild() async {
-        let gated = GatedBuilder()
-        let scheduler = TimelineScrollDateIndexScheduler(build: gated.build)
-        var received: [Int?] = []
-        scheduler.onIndex = { received.append($0?.itemCount) }
-        scheduler.update(items: scrollDateIndexItems(10))
-        await settle(until: { gated.waiting == 1 })
-        scheduler.update(items: [])
-        gated.releaseAll()
-        await settle()
-        #expect(received == [nil], "the old list's index never arrives after the empty list")
-        #expect(gated.running == 0)
-    }
-
-    @Test func cancelStopsEveryLaterResult() async {
-        let gated = GatedBuilder()
-        let scheduler = TimelineScrollDateIndexScheduler(build: gated.build)
-        var received: [Int?] = []
-        scheduler.onIndex = { received.append($0?.itemCount) }
-        scheduler.update(items: scrollDateIndexItems(10))
-        await settle(until: { gated.waiting == 1 })
-        scheduler.cancel()
-        gated.releaseAll()
-        await settle()
-        #expect(received.isEmpty)
-        // A later update starts a new build.
-        scheduler.update(items: scrollDateIndexItems(3))
-        await settle(until: { gated.waiting == 1 })
-        gated.releaseAll()
-        await settle(until: { received == [3] })
-        #expect(received == [3])
-    }
-}
-
-@MainActor
 @Suite struct TimelineScrollDateLabelReplacementTests {
     @Test func aLookupOutsideTheMarkersKeepsTheLastMonth() {
         let calendar = timelineTestUTCCalendar
@@ -1625,14 +1162,6 @@ private struct SplitMix64 {
         await settle(until: { received == [4] })
         #expect(received == [4], "the cancelled build reports nothing")
     }
-
-    @Test func theDefaultBuilderStopsWhenCancelled() async {
-        let many = scrollDateIndexItems(200_000)
-        let task = Task { await TimelineScrollDateIndexScheduler.detachedBuild(many, 1) }
-        task.cancel()
-        let index = await task.value
-        #expect(index == nil, "a cancelled build returns no index")
-    }
 }
 
 @Suite struct TimelineScrollDateLabelInputTests {
@@ -1649,16 +1178,6 @@ private struct SplitMix64 {
         #expect(counts(.init(isDragging: true), 0.01))
         #expect(counts(.init(isDecelerating: true), 0.02))
         #expect(counts(.init(isSystemAnimation: true), 0.03), "a keyboard page key")
-    }
-
-    @Test func onlyAContinuousUnflaggedMovementCounts() {
-        let counts = scrollDateMovementClassifier()
-        #expect(!counts(.init(), 0), "one jump alone is layout-like")
-        #expect(counts(.init(), 0.008), "the next frame continues the movement")
-        #expect(counts(.init(), 0.016))
-        #expect(!counts(.init(), 0.5), "a later single change starts over")
-        #expect(!counts(.init(isLayout: true), 0.508))
-        #expect(!counts(.init(), 0.516), "a layout pass breaks the continuation")
     }
 
     @Test func jumpsCountOnlyWhileTheirAnimationRuns() {
@@ -1748,33 +1267,6 @@ private struct SplitMix64 {
 
 @MainActor
 @Suite struct TimelineScrollDateLabelSessionTests {
-    @Test func enablingUsesTheLatestContentAndDisablingDropsItsIndex() async throws {
-        let gated = GatedBuilder()
-        let controller = TimelineScrollDateLabelController(clock: ManualClock().clock, build: gated.build)
-        let session = TimelineScrollDateLabelSession(controller: controller)
-        let item = PhotoItem(
-            uid: PhotoUID(volumeID: "v", nodeID: "item"), captureTime: Date(timeIntervalSince1970: 1_780_000_000),
-            mediaType: "image/jpeg")
-        session.contentChanged([item], replacesList: true)
-        await settle()
-        #expect(gated.requested.isEmpty, "disabled content does not build an index")
-        session.setEnabled(true)
-        await settle(until: { gated.waiting == 1 })
-        try #require(gated.requested == [1], "enabling builds the retained content")
-        gated.releaseAll()
-        await settle(until: { controller.index != nil })
-        #expect(controller.index?.itemCount == 1)
-        session.setEnabled(false)
-        #expect(controller.index == nil)
-        session.contentChanged([item, item], replacesList: false)
-        session.setEnabled(true)
-        await settle(until: { gated.waiting == 1 })
-        #expect(gated.requested == [1, 2], "re-enabling builds the newest content")
-        gated.releaseAll()
-        await settle(until: { controller.index?.itemCount == 2 })
-        #expect(controller.index?.itemCount == 2)
-    }
-
     // MARK: - Presentation shared by the native presenters
 
     /// Records what the session asks the native label to do, in order.

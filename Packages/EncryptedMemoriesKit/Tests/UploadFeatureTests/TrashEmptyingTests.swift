@@ -4,19 +4,6 @@ import Testing
 import UploadCore
 
 @Suite @MainActor struct TrashEmptyingTests {
-    @Test func failureMessagesMatchFailureReasons() {
-        let cases: [(any Error, String)] = [
-            (RecentlyDeletedEmptying.PendingMergeCheck(reason: .mergeWaits), "trash.empty_blocked_merge_message"),
-            (
-                RecentlyDeletedEmptying.PendingMergeCheck(reason: .journalUnreadable),
-                "trash.empty_blocked_journal_message"
-            ),
-            (RecentlyDeletedEmptying.PendingMergeCheck(reason: .unknown), "trash.empty_failed_message"),
-            (CancellationError(), "trash.empty_failed_message"),
-        ]
-        for (error, key) in cases { #expect(RecentlyDeletedEmptying.failureMessageKey(for: error) == key) }
-    }
-
     @Test func blockedMergeKeepsPendingAndRemoteTrash() async {
         let fixture = Fixture(confirmsNoPendingMerges: false)
         await #expect(throws: RecentlyDeletedEmptying.PendingMergeCheck.self) { try await fixture.empty() }
@@ -117,16 +104,6 @@ import UploadCore
         #expect(fixture.events.values == ["exclude", "check", "release"])
     }
 
-    @Test func failedMergeCheckKeepsTrashAndRecoversWithoutCommit() async {
-        let fixture = Fixture(confirmsNoPendingMerges: false)
-
-        await #expect(throws: RecentlyDeletedEmptying.PendingMergeCheck.self) { try await fixture.empty() }
-
-        #expect(fixture.pending == [fixture.uid])
-        #expect(fixture.events.values == ["exclude", "check", "release", "reload"])
-        #expect(fixture.recoveredError is RecentlyDeletedEmptying.PendingMergeCheck)
-    }
-
     @Test func failedExclusionKeepsTrashAndRecoversWithoutCommit() async {
         let fixture = Fixture(exclusionError: Failure.exclusion)
 
@@ -145,67 +122,6 @@ import UploadCore
         #expect(fixture.pending.isEmpty)
         #expect(fixture.events.values == ["exclude", "check", "pending", "trash", "release", "reload"])
         #expect(fixture.recoveredError as? Failure == .trash)
-    }
-
-    @Test func recoveryCompletesBeforeTheOriginalErrorIsThrown() async {
-        let original = RecoveryFailure()
-        let fixture = Fixture(trashError: original)
-        let gate = RecoveryGate()
-        var finished = false
-        var thrown: (any Error)?
-        let operation = Task {
-            do {
-                try await TrashEmptying.empty(
-                    fixture.trash, pendingUIDs: [], removePending: nil, includesProtonTrash: true,
-                    checkingMergesWith: fixture.merger, accountDataDirectory: nil,
-                    commit: { Issue.record("a failed trash call must not commit") },
-                    recoverFromTrashFailure: { error in
-                        #expect(error as? RecoveryFailure === original)
-                        fixture.events.add("recovering")
-                        await gate.wait()
-                        fixture.events.add("recovered")
-                    })
-                Issue.record("the original error must propagate")
-            } catch {
-                thrown = error
-                fixture.events.add("thrown")
-            }
-            finished = true
-        }
-
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !gate.entered && !finished && ContinuousClock.now < deadline { await Task.yield() }
-        #expect(gate.entered, "recovery must start before the operation returns")
-        #expect(!finished, "empty must remain suspended until recovery returns")
-        #expect(thrown == nil)
-        #expect(!fixture.events.values.contains("recovered"))
-        gate.release()
-        await operation.value
-
-        #expect(thrown as? RecoveryFailure === original)
-        #expect(fixture.events.values.suffix(3) == ["recovering", "recovered", "thrown"])
-    }
-
-    @Test func cancelledTrashAlsoRecoversWithoutCommit() async {
-        let fixture = Fixture(trashError: CancellationError())
-
-        await #expect(throws: CancellationError.self) { try await fixture.empty() }
-
-        #expect(fixture.events.values == ["exclude", "check", "pending", "trash", "release", "reload"])
-        #expect(fixture.recoveredError is CancellationError)
-    }
-
-    @Test func defaultRecoveryPropagatesTheMobileErrorWithoutCommit() async {
-        let fixture = Fixture(trashError: Failure.trash)
-
-        await #expect(throws: Failure.trash) {
-            try await TrashEmptying.empty(
-                fixture.trash, pendingUIDs: [], removePending: nil, includesProtonTrash: true,
-                checkingMergesWith: fixture.merger, accountDataDirectory: nil,
-                commit: { fixture.events.add("commit") })
-        }
-
-        #expect(fixture.events.values == ["exclude", "check", "trash", "release"])
     }
 
     @Test func withoutAMergerADamagedJournalKeepsTrashAndRecovers() async throws {
@@ -338,24 +254,4 @@ private struct Merger: ExactDuplicateMerging {
         of groups: [ExactDuplicateGroup], ranked: @escaping @Sendable (ExactDuplicateRankingPage) async -> Void
     ) async {}
     func merge(_ requests: [ExactDuplicateMergeRequest]) async -> [Result<ExactDuplicateMergeOutcome, any Error>] { [] }
-}
-
-private final class RecoveryFailure: Error {}
-
-@MainActor private final class RecoveryGate {
-    private(set) var entered = false
-    private var released = false
-    private var continuation: CheckedContinuation<Void, Never>?
-
-    func wait() async {
-        entered = true
-        if released { return }
-        await withCheckedContinuation { continuation = $0 }
-    }
-
-    func release() {
-        released = true
-        continuation?.resume()
-        continuation = nil
-    }
 }

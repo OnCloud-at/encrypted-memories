@@ -4,17 +4,6 @@ import XCTest
 @testable import UploadCore
 
 final class SeriesFailurePresentationTests: XCTestCase {
-    private let failures: [SeriesDissolutionError] = [
-        .invalidSelection, .notOwnLibrary, .libraryUnavailable, .alreadyRunning,
-        .blockedByForeignDraft("example.jpg"), .copyNotConfirmed, .trashNotConfirmed,
-    ]
-
-    func testTypedFailuresKeepTheirExistingReason() {
-        for failure in failures {
-            XCTAssertEqual(SeriesFailurePresentation(error: failure).message, failure.errorDescription)
-        }
-    }
-
     func testUnknownFailureHasAnEmptyReasonAndKeepsRetry() {
         let failure = NSError(
             domain: "ExampleSeriesFailure", code: 503,

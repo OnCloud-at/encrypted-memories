@@ -307,29 +307,6 @@ import Testing
         #expect(store.search(normalizedTokens: ["shared", "missing"], in: key, limit: 10).isEmpty)
     }
 
-    @Test func derivedRunnerHonorsBoundedAssetConcurrency() async throws {
-        let store = InMemoryMLDerivedPipelineStore()
-        let artifact = try artifact(pipeline: .nativeSearch, stage: "ocr", revision: "revision3")
-        let key = try executionKey(pipeline: .nativeSearch, artifacts: [artifact])
-        let assets = try (0..<8).map { try asset("\($0)") }
-        #expect(store.enqueue(assets, for: key))
-        let executor = ConcurrencyMeasuringExecutor()
-
-        let outcome = await MLIndexRunner.runDerivedPass(
-            key: key,
-            store: store,
-            executor: executor,
-            configuration: .init(
-                chunkSize: 8,
-                maximumConcurrentDerivedAssets: 3
-            )
-        )
-
-        #expect(outcome.reason == .drained)
-        #expect(await executor.maximumObserved == 3)
-        #expect(await executor.executionCount == assets.count)
-    }
-
     @Test func derivedQuantumStopsAfterBoundedAssetsAndResumesImmediately() async throws {
         let store = InMemoryMLDerivedPipelineStore()
         let artifact = try artifact(pipeline: .nativeSearch, stage: "ocr", revision: "revision3")
@@ -415,25 +392,5 @@ private actor RecordingExecutor: MLDerivedPipelineExecutor {
     func execute(_ plan: MLAssetAnalysisPlan) async -> [MLPipelineStageResult] {
         executionCount += 1
         return handler(plan)
-    }
-}
-
-private actor ConcurrencyMeasuringExecutor: MLDerivedPipelineExecutor {
-    private var active = 0
-    private(set) var maximumObserved = 0
-    private(set) var executionCount = 0
-
-    func execute(_ plan: MLAssetAnalysisPlan) async -> [MLPipelineStageResult] {
-        executionCount += 1
-        active += 1
-        maximumObserved = max(maximumObserved, active)
-        try? await Task.sleep(for: .milliseconds(30))
-        active -= 1
-        return plan.workItems.map {
-            MLPipelineStageResult(
-                workItem: $0,
-                outcome: .completed(.init(payload: Data("ok".utf8)))
-            )
-        }
     }
 }

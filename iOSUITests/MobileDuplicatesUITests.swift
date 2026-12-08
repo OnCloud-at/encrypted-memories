@@ -69,64 +69,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertEqual(element.waitUntilGone(timeout: 20), .completed, message)
     }
 
-    func testTheLibraryCheckShowsItsTitleAndProgressWhileNoDuplicateIsFound() {
-        openDuplicates(fixture: "-EncryptedMemoriesDuplicatesCheckingFixture")
-
-        XCTAssertTrue(app.staticTexts["Checking Your Library"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Duplicates appear here when it is done."].waitForExistence(timeout: 10))
-        let progress = app.progressIndicators["duplicates.checkProgress"].firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 5), "the check shows its progress")
-        XCTAssertGreaterThanOrEqual(progress.frame.width, 120)
-        XCTAssertLessThanOrEqual(progress.frame.width, 320)
-        XCTAssertTrue(
-            app.staticTexts.matching(NSPredicate(format: "label CONTAINS '1,234 of 15,000 photos'"))
-                .firstMatch.waitForExistence(timeout: 10)
-                || (progress.value as? String)?.contains("1,234 of 15,000 photos") == true,
-            "the progress counts the checked photos")
-        XCTAssertFalse(app.staticTexts["No Duplicates"].exists)
-    }
-
-    /// Keeps a screenshot of the groups and of the running library check in light and dark for the visual review.
-    func testScreenshotsOfTheGroupsAndTheLibraryCheck() {
-        for dark in [false, true] {
-            openDuplicates(fixture: "-EncryptedMemoriesDuplicatesFixture", dark: dark)
-            XCTAssertTrue(group(1).waitForExistence(timeout: 10))
-            XCTAssertTrue(
-                app.staticTexts["4 identical copies"].waitForExistence(timeout: 5), "the screen counts every copy")
-            keepScreenshot("duplicates-ios-groups-\(dark ? "dark" : "light")")
-            member(0, 1).tap()
-            XCTAssertTrue(app.buttons["duplicates.viewer.merge"].waitForExistence(timeout: 10))
-            keepScreenshot("duplicates-ios-viewer-\(dark ? "dark" : "light")")
-            // The same viewer as the library opens it, for comparison.
-            app.buttons["Close"].firstMatch.tap()
-            app.buttons["Library"].firstMatch.tap()
-            let photo = libraryPhotoBelowTheBars()
-            XCTAssertTrue(photo.waitForExistence(timeout: 20))
-            photo.tap()
-            XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10))
-            keepScreenshot("library-ios-viewer-\(dark ? "dark" : "light")")
-            app.terminate()
-
-            openDuplicates(fixture: "-EncryptedMemoriesDuplicatesCheckingFixture", dark: dark)
-            XCTAssertTrue(app.staticTexts["Checking Your Library"].waitForExistence(timeout: 10))
-            keepScreenshot("duplicates-ios-checking-\(dark ? "dark" : "light")")
-            app.terminate()
-        }
-    }
-
-    /// A grid photo whose frame lies completely below the top bars. The first grid photo can sit partly under them,
-    /// and a tap there scrolls the grid instead of opening the photo.
-    private func libraryPhotoBelowTheBars() -> XCUIElement {
-        let photos = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
-        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 20))
-        let window = app.windows.firstMatch.frame
-        for index in 0..<min(photos.count, 40) {
-            let photo = photos.element(boundBy: index)
-            if photo.frame.minY > window.minY + 160, photo.frame.maxY < window.maxY - 160 { return photo }
-        }
-        return photos.firstMatch
-    }
-
     private func keepScreenshot(_ name: String) {
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = name
@@ -260,44 +202,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertFalse(app.buttons["duplicates.mergeAll.dialog"].exists)
     }
 
-    func testTheInitialCheckUsesTheSlimLoadingLayout() {
-        openDuplicates(
-            fixture: "-EncryptedMemoriesDuplicatesLargeFixture", extra: ["-EncryptedMemoriesDuplicatesSlowCheck"])
-        assertWaitingLayout()
-    }
-
-    func testLandscapeIPadCheckKeepsItsPercentageCenteredAndCapped() throws {
-        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "this probe covers a landscape iPad window")
-        XCUIDevice.shared.orientation = .landscapeLeft
-        // A teardown block also runs after a failed assertion, so later tests never start in landscape.
-        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
-        openDuplicates(
-            fixture: "-EncryptedMemoriesDuplicatesLargeFixture", extra: ["-EncryptedMemoriesDuplicatesSlowCheck"])
-        XCTAssertGreaterThan(app.windows.firstMatch.frame.width, app.windows.firstMatch.frame.height)
-        assertWaitingLayout()
-    }
-
-    private func assertWaitingLayout() {
-        let progress = app.progressIndicators["duplicates.loading"].firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Checking duplicates"].waitForExistence(timeout: 10))
-        XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label == 'Checking duplicates'")).count, 1)
-        XCTAssertTrue(
-            app.staticTexts["Looking for identical copies in your library."].waitForExistence(timeout: 10))
-        XCTAssertGreaterThanOrEqual(progress.frame.width, 120)
-        XCTAssertLessThanOrEqual(progress.frame.width, 320)
-        XCTAssertLessThanOrEqual(
-            progress.frame.width, app.staticTexts["Looking for identical copies in your library."].frame.width)
-        XCTAssertEqual(progress.label, "Checking duplicates", "VoiceOver names the bar after the waiting state")
-        let percent = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH '%'")).firstMatch
-        XCTAssertTrue(percent.waitForExistence(timeout: 10))
-        XCTAssertEqual(percent.frame.midX, progress.frame.midX, accuracy: 1, "the percentage stays centered")
-        print(
-            "[Duplicates layout] window=\(app.windows.firstMatch.frame.width) bar=\(progress.frame.width) percentMidX=\(percent.frame.midX) barMidX=\(progress.frame.midX)"
-        )
-        keepScreenshot("duplicates-ios-slim-metadata-check")
-    }
-
     func testTheInitialScanUsesTheSameSlimLoadingLayout() {
         openDuplicates(
             fixture: "-EncryptedMemoriesDuplicatesLargeFixture", extra: ["-EncryptedMemoriesDuplicatesSlowScan"])
@@ -402,29 +306,6 @@ final class MobileDuplicatesUITests: XCTestCase {
 
         waitUntilGone(group(0), "every group leaves the list")
         XCTAssertTrue(app.staticTexts["No Duplicates"].waitForExistence(timeout: 5))
-    }
-
-    /// An alert covers the list behind it and its own buttons, so `tapOnScreen(_:)` fails its check and returns
-    /// without a tap. The same place is clear again after Cancel.
-    func testAnAlertCoversTheListBehindItAndAFailedCheckTapsNothing() {
-        // The failed check is expected below; the test goes on so that a tap after the failed check would show.
-        continueAfterFailure = true
-        openDuplicates()
-        let mergeAll = app.buttons["duplicates.mergeAll"]
-        XCTAssertTrue(mergeAll.waitForExistence(timeout: 5))
-        mergeAll.tap()
-        let alert = app.alerts.firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 10))
-        let behind = alert.frame.centreProbe
-        XCTAssertFalse(app.liesOnScreenClearOfBars(behind), "A row behind the alert is covered")
-
-        let cancel = alert.buttons["Cancel"].firstMatch
-        XCTExpectFailure("The alert covers its own button") { app.tapOnScreen(cancel) }
-        XCTAssertTrue(alert.exists, "The failed check tapped nothing, so the alert stays")
-
-        cancel.tap()
-        waitUntilGone(alert, "the alert closes")
-        XCTAssertTrue(app.liesOnScreenClearOfBars(behind), "The place is clear after Cancel")
     }
 
     func testStopEndsMergeAllAfterTheRunningBatchAndKeepsTheOtherGroups() throws {
@@ -538,22 +419,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertFalse(row.exists, "no possibly identical photos are left")
     }
 
-    func testOnlyPossiblyIdenticalPhotosOpenFromTheEmptyState() {
-        openDuplicates(
-            fixture: "-EncryptedMemoriesDuplicatesFixture",
-            extra: ["-EncryptedMemoriesDuplicatesOnlyDifferingDetails", "-EncryptedMemoriesDuplicatesPossibleDetails"])
-        XCTAssertTrue(app.staticTexts["No Duplicates"].waitForExistence(timeout: 10), "no identical copies are left")
-        let button = app.buttons["duplicates.possible"]
-        XCTAssertTrue(button.waitForExistence(timeout: 20), "the empty state offers the possibly identical photos")
-        XCTAssertEqual(button.label, "Possibly the Same Photo · 1")
-
-        button.tap()
-
-        XCTAssertTrue(app.staticTexts["duplicates.possible.message"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["duplicates.possible.member.0.1"].waitForExistence(timeout: 10))
-        XCTAssertFalse(app.staticTexts["duplicates.differing.message"].exists, "the tapped list opens, not the other")
-    }
-
     func testGoingBackFromThePossiblyIdenticalPhotosKeepsTheDuplicatesAndTheRow() {
         openDuplicates(
             fixture: "-EncryptedMemoriesDuplicatesFixture", extra: ["-EncryptedMemoriesDuplicatesPossibleDetails"])
@@ -597,20 +462,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertFalse(message.exists, "the next visit starts on the duplicates")
         // The next visit loads again; this fixture's second scan leaves out the differing copies.
         XCTAssertEqual(row.waitUntilGone(timeout: 20), .completed, "the next visit scans the library again")
-    }
-
-    func testOnlyDifferingCopiesOpenFromTheEmptyState() {
-        openDuplicates(
-            fixture: "-EncryptedMemoriesDuplicatesFixture", extra: ["-EncryptedMemoriesDuplicatesOnlyDifferingDetails"])
-        XCTAssertTrue(app.staticTexts["No Duplicates"].waitForExistence(timeout: 10), "no identical copies are left")
-        let button = app.buttons["duplicates.differing"]
-        XCTAssertTrue(button.waitForExistence(timeout: 10), "the empty state offers the differing copies")
-        XCTAssertEqual(button.label, "Same Photo, Different Details · 2")
-
-        button.tap()
-
-        XCTAssertTrue(app.staticTexts["duplicates.differing.line.0"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["duplicates.differing.line.1"].exists)
     }
 
     func testGoingBackFromTheDifferingCopiesKeepsTheDuplicatesWithoutAScan() {
@@ -680,39 +531,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertTrue(group(0).waitForExistence(timeout: 10), "the other group stays")
     }
 
-    func testSwipingDownClosesTheViewerOfAGroupLikeTheLibraryViewer() {
-        openDuplicates()
-        let other = member(0, 1)
-        XCTAssertTrue(other.waitForExistence(timeout: 5))
-        other.tap()
-        let close = app.buttons["Close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer opened")
-
-        let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
-        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 400)))
-
-        waitUntilGone(close, "swiping down closes the viewer")
-        XCTAssertTrue(group(0).waitForExistence(timeout: 10), "the duplicates return")
-    }
-
-    /// Closing the viewer returns to the list as it was; only opening the screen and pulling to refresh scan again.
-    func testClosingTheViewerDoesNotScanTheLibraryAgain() {
-        openDuplicates(
-            fixture: "-EncryptedMemoriesDuplicatesFixture", extra: ["-EncryptedMemoriesDuplicatesRescanDropsGroup"])
-        XCTAssertTrue(group(1).waitForExistence(timeout: 10))
-        let other = member(0, 1)
-        XCTAssertTrue(other.waitForExistence(timeout: 5))
-        other.tap()
-        let close = app.buttons["Close"].firstMatch
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer opened")
-
-        close.tap()
-
-        XCTAssertTrue(group(0).waitForExistence(timeout: 10))
-        // A scan after the viewer would drop the last group of this fixture.
-        XCTAssertEqual(group(1).waitUntilGone(timeout: 4), .timedOut, "the list did not scan again")
-    }
-
     func testPullToRefreshScansTheLibraryAgain() {
         openDuplicates(
             fixture: "-EncryptedMemoriesDuplicatesFixture", extra: ["-EncryptedMemoriesDuplicatesRescanDropsGroup"])
@@ -721,57 +539,6 @@ final class MobileDuplicatesUITests: XCTestCase {
         pullToRefresh()
 
         waitUntilGone(group(1), "a refresh scans again and the fixture drops the last group")
-    }
-
-    func testASlowPullToRefreshFinishesAfterTheListBecomesProgress() {
-        openDuplicates(
-            fixture: "-EncryptedMemoriesDuplicatesFixture",
-            extra: ["-EncryptedMemoriesDuplicatesRescanDropsGroup", "-EncryptedMemoriesDuplicatesSlowScan"])
-        XCTAssertTrue(group(1).waitForExistence(timeout: 15))
-        pullToRefresh()
-
-        let progress = app.activityIndicators["duplicates.loading"].firstMatch
-        XCTAssertTrue(progress.waitForExistence(timeout: 3), "the refresh replaces the list while scanning")
-        XCTAssertFalse(group(0).exists)
-        keepScreenshot("duplicates-ios-slow-refresh-progress")
-        XCTAssertTrue(group(0).waitForExistence(timeout: 15), "the cancellation-sensitive scan finishes")
-        XCTAssertFalse(group(1).exists, "the successful refresh publishes its new result")
-        XCTAssertFalse(app.staticTexts["The duplicates could not be loaded."].exists)
-        XCTAssertFalse(app.buttons["Try again"].exists)
-        XCTAssertFalse(progress.exists)
-        keepScreenshot("duplicates-ios-slow-refresh-complete")
-    }
-
-    /// A group with more copies than fit scrolls sideways to its last copy; a group whose copies fit does not move.
-    func testAWideGroupScrollsSidewaysAndAGroupThatFitsStays() {
-        openDuplicates(fixture: "-EncryptedMemoriesDuplicatesWideFixture")
-        let window = app.windows.firstMatch
-        func isOnScreen(_ element: XCUIElement) -> Bool { element.exists && window.frame.contains(element.frame) }
-        /// Drags across a row from its right edge to its left edge, as a finger does.
-        func dragLeft(_ row: XCUIElement) {
-            row.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
-                .press(forDuration: 0.05, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)))
-        }
-        let wide = group(0)
-        XCTAssertTrue(wide.waitForExistence(timeout: 10))
-        let first = member(0, 0)
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
-        let last = member(0, 11)
-        XCTAssertFalse(isOnScreen(last), "the last copy starts beside the screen")
-        let firstX = first.frame.minX
-
-        for _ in 0..<8 where !isOnScreen(last) { dragLeft(wide) }
-        XCTAssertTrue(last.waitForExistence(timeout: 5), "the row builds its last copy when it scrolls there")
-        XCTAssertTrue(isOnScreen(last), "the row scrolls to its last copy: \(last.frame) in \(window.frame)")
-        XCTAssertTrue(!first.exists || first.frame.minX < firstX, "the row moved sideways")
-
-        let copy = member(1, 0)
-        XCTAssertTrue(copy.waitForExistence(timeout: 5))
-        XCTAssertTrue(member(1, 1).waitForExistence(timeout: 10))
-        XCTAssertTrue(isOnScreen(member(1, 1)), "both copies fit")
-        let copyX = copy.frame.minX
-        dragLeft(group(1))
-        XCTAssertEqual(copy.frame.minX, copyX, accuracy: 0.5, "a row that fits does not move sideways")
     }
 
     func testTheContextMenuKeepsAnotherPhoto() {

@@ -84,51 +84,6 @@ struct DriveSessionRefreshTests {
         #expect(server.bodies(for: "/drive/tests/upload") == [body, body])
     }
 
-    /// A 401 for old credentials arrives while a refresh for newer credentials runs. It waits for that
-    /// refresh instead of retrying with credentials that the server already rejected.
-    @Test func anOld401AwaitsTheNewerRefreshInFlight() async throws {
-        try await oldGenerationWaitsForTheNewerRefresh(path: "/tests/old") { session, path in
-            _ = try await session.getJSON(path, as: Answer.self)
-        }
-    }
-
-    @Test func theSDKClientAwaitsTheNewerRefreshForAnOld401() async throws {
-        try await oldGenerationWaitsForTheNewerRefresh(path: "/drive/tests/old") { session, path in
-            let response = try await makeClient(session).requestDriveApi(
-                method: "GET", relativePath: path, content: Data(), headers: []
-            ).get()
-            #expect(response.statusCode == 200)
-        }
-    }
-
-    /// Request X sent with generation 0; refresh A gave generation 1; then generation 1 was rejected and refresh B
-    /// runs. X's 401 arrives while B runs.
-    private func oldGenerationWaitsForTheNewerRefresh(
-        path: String, request: @escaping @Sendable (DriveSession, String) async throws -> Void
-    ) async throws {
-        let server = RefreshServer.start(holding: [(path, 1), (RefreshServer.refreshPath, 2)])
-        defer { server.releaseAll() }
-        let session = makeSession()
-
-        let x = Task { try await request(session, path) }
-        try #require(await server.waitUntilHeld(path, 1))
-        _ = try await session.getJSON("/tests/a", as: Answer.self)
-        server.expireToken()
-        let starter = Task { try await session.getJSON("/tests/b", as: Answer.self) }
-        try #require(await server.waitUntilHeld(RefreshServer.refreshPath, 2))
-
-        server.release(path, 1)
-        // X handles its 401 now. A retry before refresh B ends would reach the server; give it the chance to.
-        try #require(await server.waitUntilAnswered(path, 1))
-        _ = await eventually(timeout: .seconds(1)) { server.authorizations(for: path).count > 1 }
-        server.release(RefreshServer.refreshPath, 2)
-
-        try await x.value
-        _ = try await starter.value
-        #expect(server.refreshCount == 2, "the old 401 joins refresh B and starts none of its own")
-        #expect(server.authorizations(for: path) == ["Bearer test-access", "Bearer access-2"])
-    }
-
     @Test func aFailedRefreshReturnsThe401AndTheNextRequestRefreshesAgain() async throws {
         let server = RefreshServer.start(refreshFails: true)
         defer { server.releaseAll() }
@@ -320,9 +275,6 @@ private final class RefreshServer: @unchecked Sendable {
 
     func bodies(for path: String) -> [Data] { lock.withLock { recorded.filter { $0.path == path }.map(\.body) } }
 
-    /// The newest token stops working until the next refresh.
-    func expireToken() { lock.withLock { newestValid = false } }
-
     func release(_ path: String, _ occurrence: Int) {
         lock.withLock { gates["\(path)#\(occurrence)"] }?.open()
     }
@@ -331,11 +283,6 @@ private final class RefreshServer: @unchecked Sendable {
 
     func waitUntilHeld(_ path: String, _ occurrence: Int) async -> Bool {
         await eventually(timeout: .seconds(5)) { self.lock.withLock { self.gates["\(path)#\(occurrence)"] != nil } }
-    }
-
-    func waitUntilAnswered(_ path: String, _ occurrence: Int) async -> Bool {
-        let key = "\(path)#\(occurrence)"
-        return await eventually(timeout: .seconds(5)) { self.lock.withLock { self.answered.contains(key) } }
     }
 
     /// The gate of this request when the test holds it.

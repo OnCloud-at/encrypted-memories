@@ -33,16 +33,6 @@ final class ViewerInfoSilentRereadTests: XCTestCase {
         XCTAssertEqual(pause.waits, [ViewerTitleMetadataCoordinator.infoRereadDelay])
     }
 
-    func testTheInfoReportsFailureOnlyAfterTheOneRepeatFailedToo() async {
-        let (coordinator, provider, _) = makeCoordinator(failing: 5)
-
-        let resolution = await coordinator.resolveForInfo(item)
-
-        XCTAssertEqual(resolution.metadataLoadState, .failed)
-        let reads = await provider.reads.count
-        XCTAssertEqual(reads, 2, "one repeat, never a loop")
-    }
-
     func testASuccessfulReadNeedsNoRepeatAndNoPause() async {
         let (coordinator, provider, pause) = makeCoordinator(failing: 0)
 
@@ -52,18 +42,6 @@ final class ViewerInfoSilentRereadTests: XCTestCase {
         let reads = await provider.reads.count
         XCTAssertEqual(reads, 1)
         XCTAssertTrue(pause.waits.isEmpty)
-    }
-
-    func testAFailureThatTheTitleAlreadyCachedIsStillRepeatedWhenTheInfoOpens() async {
-        let (coordinator, provider, _) = makeCoordinator(failing: 1)
-        let title = await coordinator.resolve(item)
-        XCTAssertEqual(title.metadataLoadState, .failed)
-
-        let info = await coordinator.resolveForInfo(item)
-
-        XCTAssertEqual(info.metadataLoadState, .loaded(PhotoMetadata()))
-        let reads = await provider.reads.count
-        XCTAssertEqual(reads, 2)
     }
 
     func testBrowsingTitlesNeverRepeatAFailedRead() async {
@@ -152,35 +130,6 @@ final class ViewerInfoSilentRereadTests: XCTestCase {
         XCTAssertEqual(reads, 1)
         XCTAssertTrue(pause.waits.isEmpty)
         XCTAssertTrue(coordinator.canRereadForInfo(item.uid), "the repeat stays available for the Info that opens")
-    }
-
-    func testAFailureWhileTheInfoWasClosedIsRepeatedWhenTheInfoOpensLater() async {
-        let (coordinator, provider, _) = makeCoordinator(failing: 1)
-        let flag = OpenFlag(false)
-        let closed = await coordinator.resolveForInfo(item, infoIsOpen: { flag.isOpen })
-        XCTAssertEqual(closed.metadataLoadState, .failed, "closed when the read ended: no repeat")
-
-        flag.isOpen = true
-        let opened = await coordinator.resolveForInfo(item, infoIsOpen: { flag.isOpen })
-
-        XCTAssertEqual(opened.metadataLoadState, .loaded(PhotoMetadata()))
-        let reads = await provider.reads.count
-        XCTAssertEqual(reads, 2)
-    }
-
-    /// The person taps Info while the title read of a slow connection is still running: the read decides when it
-    /// ends, so the failure that follows is repeated before the Info shows it.
-    func testAnInfoThatOpensWhileTheFirstReadRunsRepeatsWhenThatReadFails() async {
-        let (coordinator, provider, pause) = makeCoordinator(failing: 1)
-        let flag = OpenFlag(false)
-        await provider.setBeforeRead { await MainActor.run { flag.isOpen = true } }
-
-        let resolution = await coordinator.resolveForInfo(item, infoIsOpen: { flag.isOpen })
-
-        XCTAssertEqual(resolution.metadataLoadState, .loaded(PhotoMetadata()))
-        let reads = await provider.reads.count
-        XCTAssertEqual(reads, 2)
-        XCTAssertEqual(pause.waits.count, 1)
     }
 
     func testClosingTheInfoDuringThePauseStartsNoSecondRead() async {

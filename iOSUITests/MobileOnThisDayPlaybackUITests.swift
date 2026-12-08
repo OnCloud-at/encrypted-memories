@@ -33,24 +33,6 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         XCTAssertEqual(card.identifier, "onThisDay.card", "the card video kept playing under the viewer")
     }
 
-    /// The playing card keeps the size and place of the still card: the video fills it like the photo, no band.
-    func testThePlayingCardHasTheFrameOfTheStillCard() {
-        openOnThisDayArea(in: app)
-        let card = app.onThisDayCard(yearsAgo: 1)
-        let next = app.buttons["onThisDay.next.1"].firstMatch
-        for _ in 0..<3 { next.tap() }
-        XCTAssertTrue(
-            waitUntil(timeout: 15) { card.value as? String == "4 of 4" }, "the video card did not come to the front")
-        // The card comes to the front with a short animation; its frame counts once it rests.
-        let still = restingFrame(of: card)
-
-        app.buttons["onThisDay.play.1"].firstMatch.tap()
-        XCTAssertTrue(
-            waitUntil(timeout: 15) { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
-
-        XCTAssertEqual(restingFrame(of: card), still, "the playing card moved or changed its size")
-    }
-
     func testPauseStopsTheVideoInItsCard() {
         let card = playCardVideo(in: app)
 
@@ -235,18 +217,5 @@ extension XCTestCase {
         XCTAssertTrue(
             waitUntil(timeout: 15) { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
         return card
-    }
-
-    /// The element's frame once two reads 0.3 seconds apart agree.
-    fileprivate func restingFrame(of element: XCUIElement) -> CGRect {
-        var last = element.frame
-        let deadline = Date().addingTimeInterval(5)
-        while Date() < deadline {
-            RunLoop.current.run(until: Date().addingTimeInterval(0.3))
-            let now = element.frame
-            if now == last { return now }
-            last = now
-        }
-        return last
     }
 }

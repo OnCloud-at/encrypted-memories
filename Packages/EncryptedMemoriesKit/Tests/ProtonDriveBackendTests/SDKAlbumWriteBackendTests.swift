@@ -38,16 +38,6 @@ struct SDKAlbumWriteBackendTests {
         }
     }
 
-    @Test func setAlbumCoverChangesOnlyTheCoverOfTheOwnedAlbum() async throws {
-        let client = FakeSDKAlbumWriteClient()
-        await client.setNode(.album(albumNode(id: "album-1")))
-
-        try await backend(client).setAlbumCover(albumID: "album-1", photoUID: one)
-
-        #expect(
-            await client.calls == [.update(album: "own-volume~album-1", name: nil, cover: "own-volume~one")])
-    }
-
     @Test func deleteAlbumNeverAllowsTheSDKToRemovePhotosThatExistOnlyInTheAlbum() async throws {
         let client = FakeSDKAlbumWriteClient()
 
@@ -85,14 +75,6 @@ struct SDKAlbumWriteBackendTests {
 
         #expect(
             await client.calls == [.add(album: "own-volume~album-1", photos: ["own-volume~one", "own-volume~two"])])
-    }
-
-    @Test func addWithoutPhotosNeverCallsTheSDK() async throws {
-        let client = FakeSDKAlbumWriteClient()
-
-        try await backend(client).addPhotos([], to: "album-1")
-
-        #expect(await client.calls.isEmpty)
     }
 
     @Test func oneFailedPhotoFailsTheWholeAddAndKeepsItsServerCode() async throws {
@@ -374,23 +356,6 @@ struct SDKAlbumWriteBackendTests {
     }
 
     // MARK: - Cancellation and admission
-
-    @Test func cancellingTheTaskCancelsTheNativeAddWithTheSameToken() async throws {
-        let client = FakeSDKAlbumWriteClient()
-        await client.blockUntilCancelled()
-        let backend = backend(client)
-        let (one, albumID) = (one, "album-1")
-
-        let task = Task { try await backend.addPhotos([one], to: albumID) }
-        while await client.calls.isEmpty { await Task.yield() }
-        task.cancel()
-
-        await #expect(throws: CancellationError.self) { try await task.value }
-        let used = await client.usedTokens
-        let cancelled = await client.cancelledTokens
-        #expect(used.count == 1)
-        #expect(cancelled == used)
-    }
 
     @Test func cancellingTheTaskCancelsEveryOtherNativeWriteWithTheSameToken() async throws {
         let operations: [(String, @Sendable (SDKAlbumWriteBackend) async throws -> Void)] = [

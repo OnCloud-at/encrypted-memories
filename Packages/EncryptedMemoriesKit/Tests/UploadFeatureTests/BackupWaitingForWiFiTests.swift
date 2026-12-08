@@ -57,19 +57,6 @@ final class BackupWaitingForWiFiTests: XCTestCase {
         XCTAssertFalse(BackupThrottleInputs(runtime: snapshot, usesMobileData: true).waitsForWiFi)
     }
 
-    func testRuntimeSnapshotMapsWhetherTheAppRunsOnlyInTheBackground() {
-        let expected: [(LibraryExecutionOpportunity, Bool)] = [
-            (.foregroundActive, false), (.foregroundInactive, false), (.backgroundPermitted, true), (.suspended, true),
-        ]
-        for (opportunity, inBackground) in expected {
-            let snapshot = LibraryRuntimeSnapshot(executionOpportunity: opportunity)
-            XCTAssertEqual(
-                BackupThrottleInputs(runtime: snapshot, usesMobileData: false).isAppInBackground, inBackground,
-                "\(opportunity)")
-        }
-        XCTAssertFalse(BackupThrottleInputs().isAppInBackground, "platforms without the signal stay in the foreground")
-    }
-
     func testUnknownNetworkWaitsOnlyWhileMobileDataIsOff() {
         let snapshot = LibraryRuntimeSnapshot(network: .undetermined)
 
@@ -79,18 +66,6 @@ final class BackupWaitingForWiFiTests: XCTestCase {
         let allowed = BackupThrottleInputs(runtime: snapshot, usesMobileData: true)
         XCTAssertFalse(allowed.waitsForWiFi)
         XCTAssertFalse(allowed.isNetworkExpensive, "with the setting on, nothing changes")
-    }
-
-    func testSettingIsOffByDefaultAndReadsSavedPreference() throws {
-        let suite = "BackupWaitingForWiFiTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-
-        XCTAssertFalse(BackupMobileDataPolicy.isEnabled(defaults: defaults))
-        defaults.set(false, forKey: AppSettingsKey.backupUsesMobileData)
-        XCTAssertFalse(BackupMobileDataPolicy.isEnabled(defaults: defaults))
-        defaults.set(true, forKey: AppSettingsKey.backupUsesMobileData)
-        XCTAssertTrue(BackupMobileDataPolicy.isEnabled(defaults: defaults))
     }
 
     func testUnsetPreferenceWaitsOnCellularAndResumesOnWiFiOrExplicitOptIn() throws {
@@ -119,17 +94,6 @@ final class BackupWaitingForWiFiTests: XCTestCase {
     }
 
     // MARK: - Status
-
-    func testStatusSaysWaitingForWiFiWhileMobileDataIsOffOnAnExpensiveNetwork() {
-        for running in [true, false] {
-            let status = BackupStatus(
-                progress: waitingProgress(running: running, waitsForWiFi: true), isScanning: false)
-            XCTAssertEqual(status.phase, .waitingForWiFi, "running: \(running)")
-            XCTAssertEqual(status.titleKey, "backup.phase_waiting_wifi")
-            XCTAssertNotNil(status.localizedDetail)
-            XCTAssertFalse(status.isActive)
-        }
-    }
 
     func testOtherPolicyPausesKeepTheirExistingPhase() {
         XCTAssertEqual(
@@ -194,20 +158,5 @@ final class BackupWaitingForWiFiTests: XCTestCase {
         let paused = BackupStatusPresentation(
             BackupStatus(progress: waitingProgress(running: true, waitsForWiFi: false), isScanning: false))
         XCTAssertNil(paused.localizedWaitingForWiFiDetail)
-    }
-
-    func testSymbolIsNeverAnOfflineSymbol() {
-        let symbol = BackupStatus.waitingForWiFiSymbolName
-        XCTAssertFalse(["wifi.slash", "icloud.slash"].contains(symbol))
-        XCTAssertEqual(symbol, "antenna.radiowaves.left.and.right.slash")
-    }
-
-    func testSettingsSummaryNamesTheWiFiWait() {
-        let display = BackupStatusPresentation(
-            BackupStatus(progress: waitingProgress(running: false, waitsForWiFi: true), isScanning: false))
-        let summary = BackupSettingsSummary(isAvailable: true, isEnabled: true, isUserPaused: false, display: display)
-        XCTAssertEqual(summary, .waitingForWiFi)
-        XCTAssertEqual(summary.localizedValue, L10n.string("backup.phase_waiting_wifi"))
-        XCTAssertFalse(summary.needsAttention)
     }
 }

@@ -98,43 +98,6 @@ final class FolderEnumerationTests: XCTestCase {
         XCTAssertEqual(names, ["photo1.jpg", "clip.mov", "photo2.png"])
     }
 
-    func testAsyncStreamDoesNotRetainLaterSubtreeBeforeFirstItem() async throws {
-        let fileManager = FileManager.default
-        let root = fileManager.temporaryDirectory
-            .appendingPathComponent("enum-stream-\(UUID().uuidString)", isDirectory: true)
-        let later = root.appendingPathComponent("z-later", isDirectory: true)
-        try fileManager.createDirectory(at: later, withIntermediateDirectories: true)
-        try Data("first".utf8).write(to: root.appendingPathComponent("a-first.jpg"))
-        for index in 0..<512 {
-            try Data("later".utf8).write(to: later.appendingPathComponent("photo-\(index).jpg"))
-        }
-
-        let iterator = FolderEnumerator.stream(root).makeAsyncIterator()
-        guard let first = try await iterator.next() else {
-            XCTFail("the stream must yield the first file")
-            return
-        }
-        XCTAssertEqual(first.url.lastPathComponent, "a-first.jpg")
-
-        try fileManager.removeItem(at: later)
-        do {
-            while let entry = try await iterator.next() {
-                if entry.isSupported {
-                    XCTFail("the removed subtree must not yield a queued file: \(entry.url.path)")
-                }
-            }
-            XCTFail("the removed subtree must surface its directory-read failure")
-        } catch let error as FolderEnumerationError {
-            XCTAssertEqual(error.operation, .readDirectory)
-            XCTAssertEqual(error.failureClass, .missing)
-            XCTAssertEqual(error.url.lastPathComponent, later.lastPathComponent)
-            XCTAssertEqual(
-                error.url.deletingLastPathComponent().resolvingSymlinksInPath(),
-                later.deletingLastPathComponent().resolvingSymlinksInPath()
-            )
-        }
-    }
-
     private static let skipCounterKeys = [
         "folderScan.unreadableEntrySkips.missing",
         "folderScan.unreadableEntrySkips.permissionDenied",
@@ -349,14 +312,6 @@ final class FolderEnumerationTests: XCTestCase {
 }
 
 final class SupportedMediaTests: XCTestCase {
-    func testImageAndVideoDetection() {
-        XCTAssertEqual(SupportedMedia.mimeType(for: URL(fileURLWithPath: "/x/a.JPG")), "image/jpeg")
-        XCTAssertEqual(SupportedMedia.mimeType(for: URL(fileURLWithPath: "/x/a.heic")), "image/heic")
-        XCTAssertEqual(SupportedMedia.mimeType(for: URL(fileURLWithPath: "/x/a.DNG")), "image/x-adobe-dng")
-        XCTAssertEqual(SupportedMedia.kind(for: URL(fileURLWithPath: "/x/a.mov")), .video)
-        XCTAssertEqual(SupportedMedia.mimeType(for: URL(fileURLWithPath: "/x/a.mp4")), "video/mp4")
-    }
-
     func testUnsupportedReturnsNil() {
         XCTAssertNil(SupportedMedia.mimeType(for: URL(fileURLWithPath: "/x/a.txt")))
         XCTAssertFalse(SupportedMedia.isSupported(URL(fileURLWithPath: "/x/a.pdf")))

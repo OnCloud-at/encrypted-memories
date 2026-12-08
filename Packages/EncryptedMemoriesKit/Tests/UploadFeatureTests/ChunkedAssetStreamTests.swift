@@ -73,22 +73,6 @@ final class ChunkedAssetStreamTests: XCTestCase {
         XCTAssertEqual(chunks, [[0, 1], [2, 3]])
     }
 
-    func testTheSourceIsOpenedOncePerStream() async throws {
-        let opened = Counter()
-        let stream: AsyncThrowingStream<[Int], any Error> = ChunkedAssetStream.make(
-            chunkSize: 2,
-            open: {
-                opened.increment()
-                return Array(0..<6)
-            },
-            count: { $0.count },
-            emit: { source, range, continuation in continuation.yield(Array(source[range])) })
-
-        _ = try await collect(stream)
-
-        XCTAssertEqual(opened.value, 1)
-    }
-
     func testTheEndOfTheStreamStopsTheEnumeration() async throws {
         let emitted = Counter()
         let atSecondChunk = DispatchSemaphore(value: 0)

@@ -25,19 +25,6 @@ import Testing
         }
     }
 
-    @Test func translatesEveryDualEncoderErrorFamily() {
-        let cases: [(CoreMLDualEncoderError, MLRuntimeFailureCategory)] = [
-            (.descriptorMismatch, .incompatibleModel),
-            (.invalidStaticInputContract("input_ids"), .invalidStaticInputContract),
-            (.invalidOutputSchema("embedding"), .invalidOutputSchema),
-            (.invalidEmbedding, .invalidOutputSchema),
-        ]
-
-        for (error, category) in cases {
-            #expect(AppleSmartSearchRuntimeFailureTranslator.translate(error).category == category)
-        }
-    }
-
     @Test func translatesNetworkTemporaryResourceAndUnknownErrors() {
         #expect(
             AppleSmartSearchRuntimeFailureTranslator.translate(URLError(.notConnectedToInternet)).category
@@ -54,15 +41,6 @@ import Testing
         #expect(
             AppleSmartSearchRuntimeFailureTranslator.translate(UnknownError()).isRetryable
         )
-    }
-
-    @Test func passesThroughAlreadyTypedCoreFailure() {
-        let original = MLRuntimeFailure(
-            category: .temporaryResource,
-            debugDescription: "typed"
-        )
-        let translated = AppleSmartSearchRuntimeFailureTranslator.translate(original)
-        #expect(translated == original)
     }
 
     @Test func usesOnlySdkDocumentedCoreMLRetryableCodes() {

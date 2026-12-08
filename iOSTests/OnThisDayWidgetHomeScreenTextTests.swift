@@ -92,8 +92,17 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         ("en", Locale(identifier: "en_US")), ("de", Locale(identifier: "de_DE")),
     ]
 
-    /// Every text size, up to the largest accessibility size.
-    static let textSizes = Array(DynamicTypeSize.allCases)
+    /// The widgets of the text check: the smallest and the largest size of each family. The smallest small widget
+    /// (141 points) is where the German hints are cut first.
+    static let checkedDevices = [
+        "small-141", "small-188", "medium-292x141", "medium-412x188", "large-292x311", "large-412x412",
+    ]
+
+    /// The text sizes of the text check: the smallest, the limit of the small widget (xxLarge), the limit of the
+    /// medium and the large widget (xxxLarge), and the largest accessibility size, where the text was cut before the
+    /// limits existed. The text grows with the text size up to the limit, so a cut shows first at the limit; above
+    /// it, the card draws the text at the limit.
+    static let textSizes: [DynamicTypeSize] = [.xSmall, .xxLarge, .xxxLarge, .accessibility5]
 
     // MARK: Texts
 
@@ -278,9 +287,11 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
         var failures: [String] = []
         var shrunk: [String] = []
         var checked = 0
+        let devices = Self.devices.filter { Self.checkedDevices.contains($0.name) }
+        XCTAssertEqual(devices.count, Self.checkedDevices.count)
         for language in Self.languages {
             for state in Self.states(language: language.name, locale: language.locale) {
-                for device in Self.devices {
+                for device in devices {
                     for textSize in Self.textSizes {
                         checked += 1
                         let name = "\(state.name)-\(language.name)-\(device.name)-\(textSize)"
@@ -298,7 +309,7 @@ final class OnThisDayWidgetHomeScreenTextTests: XCTestCase {
             }
         }
         print("SHRUNK-BEGIN\n\(shrunk.joined(separator: "\n"))\nSHRUNK-END")
-        XCTAssertEqual(checked, 2 * 10 * Self.devices.count * 12)
+        XCTAssertEqual(checked, 2 * 10 * Self.checkedDevices.count * Self.textSizes.count)
         XCTAssertTrue(failures.isEmpty, "\(failures.count) bad texts:\n" + failures.joined(separator: "\n"))
     }
 

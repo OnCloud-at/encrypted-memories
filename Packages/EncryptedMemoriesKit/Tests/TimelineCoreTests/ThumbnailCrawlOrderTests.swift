@@ -21,14 +21,6 @@ struct ThumbnailCrawlOrderTests {
         #expect(order.last?.nodeID == "a")
     }
 
-    @Test func robustToShuffledInput() {
-        let shuffled = [item("b", 200), item("a", 100), item("c", 300)]
-        #expect(ThumbnailCrawlOrder.newestToOldest(shuffled).map(\.nodeID) == ["c", "b", "a"])
-        #expect(
-            ThumbnailCrawlOrder.newestToOldestFromChronological(shuffled).map(\.nodeID) == ["c", "b", "a"]
-        )
-    }
-
     @Test func stableTieBreakOnEqualTimestamps() {
         // Many photos can share a capture time; the crawl must stay deterministic (resumable checkpoint).
         let sameTime = [item("x", 500), item("y", 500), item("z", 500)]

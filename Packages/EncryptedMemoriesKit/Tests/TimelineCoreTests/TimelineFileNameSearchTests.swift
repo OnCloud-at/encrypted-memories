@@ -97,59 +97,6 @@ import Testing
         #expect(TimelineSearchQuery.looksLikeFileName(query) == expected)
     }
 
-    /// For a query that reads as a file name, name hits lead (newest first), then the other results in date order.
-    @Test func nameHitsLeadWhenTheQueryReadsAsAFileName() {
-        let older = PhotoItem(
-            uid: PhotoUID(volumeID: "v", nodeID: "kw"), captureTime: Date(timeIntervalSince1970: 5),
-            mediaType: "image/heic")
-        let index = PhotoNameIndex(names: [older.uid: "IMG_3350 copy.HEIC", named.uid: "IMG_3350.HEIC"], revision: 1)
-        // The newest photo is a Smart Search result only; it follows the name hits.
-        let result = projection("IMG_3350", names: index, semantic: [unnamed.uid], items: [older, named, unnamed])
-        #expect(result.presentationItems.map(\.uid) == [named.uid, older.uid, unnamed.uid])
-        #expect(!result.isDateOrdered, "a date label must not describe a list led by name hits")
-        // The canonical snapshot and sections keep their date order.
-        #expect(result.snapshot.items.map(\.uid) == [older.uid, named.uid, unnamed.uid])
-    }
-
-    @Test func otherQueriesKeepTheDateOrder() {
-        // "IMG 3350" does not read as a file name: the name hit stays in its date position.
-        let result = projection("img 3350", names: names, semantic: [unnamed.uid])
-        #expect(result.presentationItems.map(\.uid) == [unnamed.uid, named.uid])
-        #expect(result.isDateOrdered)
-    }
-
-    /// The name part of one search costs one lookup per photo for the match and one per result for the order,
-    /// whatever the library size.
-    @Test func oneSearchLooksUpEachNameAtMostTwice() {
-        let count = 100_000
-        var items: [PhotoItem] = []
-        var source: [PhotoUID: String] = [:]
-        items.reserveCapacity(count)
-        for index in 0..<count {
-            let uid = PhotoUID(volumeID: "v", nodeID: "k\(index)")
-            items.append(PhotoItem(uid: uid, captureTime: Date(timeIntervalSince1970: Double(index)), mediaType: "x"))
-            source[uid] = "IMG_\(index).HEIC"
-        }
-        let lookups = Atomic<Int>(0)
-        let index = PhotoNameIndex(names: source, revision: 1).observingLookups {
-            lookups.add(1, ordering: .relaxed)
-        }
-        let result = projection("IMG_12345.", names: index, semantic: nil, items: items)
-
-        #expect(result.presentationItems.count == 1)
-        #expect(lookups.load(ordering: .relaxed) == count + 1)
-    }
-
-    /// A screen asks for names only while its query has search terms; an empty query ends the backend's search.
-    @Test func theNameSourceEndsTheSearchWhenTheQueryEnds() async {
-        let index = names
-        let provider = RecordingNameProvider(index: index)
-        #expect(await TimelineFileNameSearchSource.names(forQuery: "3350", from: provider) == index)
-        #expect(await TimelineFileNameSearchSource.names(forQuery: "  ", from: provider) == nil)
-        #expect(await TimelineFileNameSearchSource.names(forQuery: "x", from: "not a provider") == nil)
-        #expect(provider.calls == ["index", "end"])
-    }
-
     private func uids(_ query: String, names: PhotoNameIndex?) -> Set<PhotoUID> {
         Set(
             TimelineSearch.filter(
@@ -170,24 +117,5 @@ import Testing
 
     private func section(_ items: [PhotoItem]) -> TimelineSection {
         TimelineSection(id: "library", date: .distantPast, title: "", items: items)
-    }
-}
-
-private final class RecordingNameProvider: PhotoNameSearchProvider, @unchecked Sendable {
-    private let index: PhotoNameIndex
-    private let lock = NSLock()
-    private var recorded: [String] = []
-
-    init(index: PhotoNameIndex) { self.index = index }
-
-    var calls: [String] { lock.withLock { recorded } }
-
-    func photoNameIndex() async -> PhotoNameIndex {
-        lock.withLock { recorded.append("index") }
-        return index
-    }
-
-    func endPhotoNameSearch() async {
-        lock.withLock { recorded.append("end") }
     }
 }

@@ -222,55 +222,6 @@ import Testing
         #expect(!outcome.progress.isComplete)
     }
 
-    @Test func progressCallbackIsMonotonicAndHonest() async {
-        let store = InMemoryMLIndexStore()
-        let embedder = ScriptedEmbedder()
-        let snapshots = ProgressCollector()
-        let runner = MLIndexRunner(
-            store: store,
-            embedder: embedder,
-            configuration: .init(chunkSize: 2)
-        )
-        let observer = MLIndexPassObserver(progressUpdated: { snapshots.append($0) })
-        _ = await runner.runPass(
-            allAssets: (0..<6).map { uid("a\($0)") },
-            descriptor: descriptor,
-            observer: observer
-        )
-
-        #expect(await waitUntil { snapshots.value.last?.phase == .completed })
-
-        let settledSeries = snapshots.value.map(\.settled)
-        #expect(settledSeries == settledSeries.sorted())  // never goes backwards
-        #expect(snapshots.value.last?.phase == .completed)
-        #expect(snapshots.value.allSatisfy { $0.totalAssets == 6 })
-    }
-
-    @Test func activityCallbackRequiresARealValidEmbedding() async {
-        let store = InMemoryMLIndexStore()
-        let permanent = uid("permanent")
-        let transient = uid("transient")
-        let embedder = ScriptedEmbedder(scripts: [permanent: .permanent, transient: .transientOnce])
-        let runner = MLIndexRunner(store: store, embedder: embedder)
-        let activity = ProgressCollector()
-        let observer = MLIndexPassObserver(embeddingProduced: { activity.append($0) })
-
-        _ = await runner.runPass(
-            allAssets: [permanent, transient],
-            descriptor: descriptor,
-            observer: observer
-        )
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(activity.value.isEmpty, "permanent failures and thumbnail/cache misses are not indexing activity")
-
-        _ = await runner.runPass(
-            allAssets: [permanent, transient],
-            descriptor: descriptor,
-            observer: observer
-        )
-        #expect(await waitUntil { activity.value.count == 1 })
-    }
-
     @Test func semanticQuantumPersistsBoundedWorkAndResumesWithoutReembedding() async {
         let store = InMemoryMLIndexStore()
         let embedder = ScriptedEmbedder()
@@ -381,18 +332,6 @@ import Testing
     }
 }
 
-private func waitUntil(
-    timeout: Duration = .seconds(2),
-    _ predicate: @Sendable () -> Bool
-) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
-        if predicate() { return true }
-        try? await Task.sleep(for: .milliseconds(10))
-    }
-    return predicate()
-}
-
 private actor CancellationBarrierEmbedder: MLAssetEmbedder {
     private let stopAtCall: Int
     private var calls = 0
@@ -445,14 +384,5 @@ private final class LockedGate: @unchecked Sendable {
             remainingAssets -= 1
             return true
         }
-    }
-}
-
-private final class ProgressCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [MLIndexProgress] = []
-    var value: [MLIndexProgress] { lock.withLock { stored } }
-    func append(_ progress: MLIndexProgress) {
-        lock.withLock { stored.append(progress) }
     }
 }

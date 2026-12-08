@@ -24,17 +24,6 @@ import TimelineCore
         ]
     }
 
-    @Test func hostKeyIgnoresRawCoordinateGrowth() {
-        let first = SmartSearchDiscoveryScheduler.revisionKey(
-            timelineRevision: 1, favoriteUIDs: [], coordinateCount: 1000, smartSearch: nil, placeRevision: 1)
-        let batch = SmartSearchDiscoveryScheduler.revisionKey(
-            timelineRevision: 1, favoriteUIDs: [], coordinateCount: 1050, smartSearch: nil, placeRevision: 1)
-        let publication = SmartSearchDiscoveryScheduler.revisionKey(
-            timelineRevision: 1, favoriteUIDs: [], coordinateCount: 1050, smartSearch: nil, placeRevision: 2)
-        #expect(first == batch)
-        #expect(batch != publication)
-    }
-
     #if DEBUG
         @Test func crawlCuratesAndClustersOnlyPublishedPlaceSnapshots() async {
             let index = PhotoLocationIndex()

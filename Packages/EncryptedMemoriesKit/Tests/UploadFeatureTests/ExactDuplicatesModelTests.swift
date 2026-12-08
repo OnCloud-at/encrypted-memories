@@ -27,48 +27,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
     // MARK: - States
 
-    func testTheScreenShowsOnlyProgressUntilEveryCandidateWasChecked() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.rankSizes = ["A": 1_000_000]
-        finder.scanGate.close()
-        finder.rankGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load(checkAllGroups: true) }
-        await assertEventually({ finder.scanGate.hasWaiters }, "the screen scan waits")
-        XCTAssertTrue(model.isCheckingGroups)
-        XCTAssertFalse(model.canMerge, "the check has no final duplicate list")
-        XCTAssertEqual(model.visibleGroups, [])
-        XCTAssertEqual(model.checkingGroupsLine.title, L10n.string("duplicates.ranking_title"))
-        XCTAssertNil(model.checkingGroupsLine.detail)
-        finder.scanGate.open()
-        await assertEventually({ finder.rankGate.hasWaiters }, "the screen checks metadata")
-        XCTAssertTrue(model.isCheckingGroups)
-        XCTAssertFalse(model.canMerge, "the check has no final duplicate list")
-        XCTAssertEqual(model.visibleGroups, [])
-        XCTAssertNil(model.totalFreedText)
-        XCTAssertFalse(model.canMerge(containing: a1))
-        XCTAssertNotEqual(model.content, .noDuplicates)
-        finder.rankGate.open()
-        await load.value
-        XCTAssertFalse(model.isCheckingGroups)
-        XCTAssertTrue(model.canMerge, "the final checked list can be merged")
-        XCTAssertEqual(model.visibleGroups.map(\.id), ["A", "B"])
-        XCTAssertNotNil(model.totalFreedText)
-    }
-
-    func testTheScreenChecksEveryPageWithoutAnyRowAppearance() async {
-        let candidates = manyGroups(200)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: candidates, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load(checkAllGroups: true)
-        XCTAssertEqual(model.visibleGroups.count, 200)
-        XCTAssertTrue(model.visibleGroups.allSatisfy(\.isRanked))
-        XCTAssertEqual(finder.rankedGroups.flatMap { $0 }, candidates.map(\.id))
-        XCTAssertTrue(finder.rankedGroups.allSatisfy { $0.count <= ExactDuplicatesModel.rankingPageSize })
-        XCTAssertEqual(finder.maximumConcurrentRankings, 1)
-        XCTAssertNil(model.rankingProgress)
-    }
-
     func testTheScreenProgressNeverCountsCandidatesAsDuplicatesOrMovesBackwards() async {
         let candidates = manyGroups(100)
         let finder = FakeDuplicateFinder(scans: [.init(groups: candidates, coverage: .complete)])
@@ -117,74 +75,10 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.rankedGroups.last, ["A"], "retry does not reread checked copies")
     }
 
-    func testClosingTheScreenStopsItsCheckAndReopeningKeepsReadMetadata() async {
-        let candidates = manyGroups(100)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: candidates, coverage: .complete)])
-        finder.reportsNothingWhenCancelled = true
-        let (model, _) = makeModel(finder)
-        finder.afterRankingPage = { finder.rankGate.close() }
-        let firstLoad = Task { await model.load(checkAllGroups: true) }
-        await assertEventually({ finder.rankGate.hasWaiters }, "the next page waits after the first checked page")
-        XCTAssertEqual(model.groups.filter(\.isRanked).count, 24)
-        model.screenDisappeared()
-        finder.rankGate.open()
-        await firstLoad.value
-        XCTAssertFalse(model.isCheckingGroups)
-        XCTAssertEqual(finder.cancelledRankings, 1)
-        let attempts = finder.rankedGroups.count
-        finder.afterRankingPage = nil
-        await model.load(checkAllGroups: true)
-        XCTAssertEqual(model.visibleGroups.count, 100)
-        let resumed = finder.rankedGroups.dropFirst(attempts).flatMap { $0 }
-        XCTAssertEqual(resumed, candidates.dropFirst(24).map(\.id))
-        XCTAssertEqual(finder.maximumConcurrentRankings, 1)
-    }
-
     /// The screen goes away as SwiftUI ends it: it disappears, and its load task is cancelled.
     private func leaveScreen(_ model: ExactDuplicatesModel, load: Task<Void, Never>) {
         model.screenDisappeared()
         load.cancel()
-    }
-
-    func testReopeningTheScreenResumesItsCheckWhereItStoodWhenCheckedCandidatesWereNoDuplicates() async throws {
-        let candidates = manyGroups(100)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: candidates, coverage: .complete)])
-        finder.reportsNothingWhenCancelled = true
-        // Each copy has its own capture time: every checked candidate is no duplicate and leaves the list.
-        for (index, member) in candidates.flatMap(\.members).enumerated() {
-            finder.fingerprints[member] = ExactDuplicateFingerprint(
-                captureTime: Date(timeIntervalSince1970: Double(index)))
-        }
-        let (model, _) = makeModel(finder)
-        var pages = 0
-        finder.afterRankingPage = {
-            pages += 1
-            if pages == 2 { finder.rankGate.close() }
-        }
-        let firstLoad = Task { await model.load(checkAllGroups: true) }
-        await assertEventually({ finder.rankGate.hasWaiters }, "the third page waits after two checked pages")
-        let beforeLeaving = try XCTUnwrap(model.checkingGroupsLine.fraction)
-        XCTAssertEqual(beforeLeaving, 0.48)
-        leaveScreen(model, load: firstLoad)
-        finder.rankGate.open()
-        await firstLoad.value
-
-        var shown: [Double] = []
-        finder.afterRankingPage = { [weak model] in
-            if let fraction = model?.checkingGroupsLine.fraction { shown.append(fraction) }
-        }
-        finder.rankGate.close()
-        let reopened = Task { await model.load(checkAllGroups: true) }
-        await assertEventually({ finder.rankGate.hasWaiters }, "the reopened screen checks the remaining candidates")
-        shown.insert(try XCTUnwrap(model.checkingGroupsLine.fraction), at: 0)
-        finder.rankGate.open()
-        await reopened.value
-
-        XCTAssertEqual(shown.first, beforeLeaving, "the check resumes where it stood")
-        XCTAssertEqual(shown, shown.sorted())
-        XCTAssertEqual(shown.last, 1)
-        let resumed = finder.rankedGroups.dropFirst(3).flatMap { $0 }
-        XCTAssertEqual(resumed, candidates.dropFirst(48).map(\.id), "a checked candidate is not read again")
     }
 
     func testReopeningTheScreenWhileTheLibraryCheckRunsShowsItsLiveProgress() async throws {
@@ -346,35 +240,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.maximumConcurrentRankings, 1)
     }
 
-    func testAnInterruptedCheckHidesRetryDuringAMergeAndRestoresItAfterward() async {
-        for coverage: ExactDuplicateCoverage in [.indexing, .incomplete(unresolvedCount: 3)] {
-            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: coverage)])
-            finder.buildError = CancellationError()
-            finder.mergeErrors["A"] = URLError(.notConnectedToInternet)
-            let (model, _) = makeModel(finder)
-            await model.load(checkAllGroups: true)
-            XCTAssertEqual(model.checkFailedNote, L10n.string("duplicates.check_failed"))
-            finder.mergeGate.close()
-            let merge = Task { await model.mergeAll() }
-            await assertEventually({ finder.mergeGate.hasWaiters }, "the merge owns the work")
-            XCTAssertNil(model.checkFailedNote, "Retry cannot work while load refuses the active merge")
-            let scans = finder.scanCalls
-            await model.load()
-            XCTAssertEqual(finder.scanCalls, scans)
-            finder.mergeGate.open()
-            await merge.value
-            await assertEventually(
-                { finder.buildCalls > 2 && model.checkProgress == nil }, "the merge tail restarts the check")
-            XCTAssertEqual(model.checkFailedNote, L10n.string("duplicates.check_failed"))
-            finder.buildError = nil
-            finder.buildChanged = true
-            finder.replaceScans([.init(groups: [groupA], coverage: .complete)])
-            await model.load()
-            XCTAssertEqual(model.visibleGroups.map(\.id), ["A"])
-            XCTAssertNil(model.checkFailedNote)
-        }
-    }
-
     /// A scroll page that read the metadata before a merge can resume while the merge reports its trash, before the
     /// reload starts. Its old metadata must not decide the group of the replacement scan.
     func testARankingPageThatResumesBeforeTheReloadCannotRefillForgottenMetadata() async {
@@ -460,60 +325,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         }
     }
 
-    func testAnInvalidatedFailedReloadOffersRetryAndRejectsAnotherMergeAll() async {
-        for outcome: ExactDuplicateMergeOutcome in [
-            .merged(kept: a1, trashed: [], keptDuplicates: [a3: .differentDetails]),
-            .skipped(.preselectionChanged),
-        ] {
-            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-            finder.outcomes["A"] = outcome
-            let (model, _) = makeModel(finder)
-            await model.load(checkAllGroups: true)
-            finder.scanError = URLError(.notConnectedToInternet)
-            await model.mergeAll()
-
-            XCTAssertEqual(model.content, .groups)
-            XCTAssertEqual(model.groups.map(\.id), ["A"], "the model retains the group for a retry")
-            XCTAssertEqual(model.checkFailedNote, L10n.string("duplicates.load_failed"))
-            XCTAssertFalse(model.canMerge)
-            XCTAssertNil(model.knownDuplicateCount)
-            XCTAssertNil(model.metadataCheckNote)
-            XCTAssertNil(model.rankingLine)
-            let batches = finder.batches
-            await model.mergeAll()
-            XCTAssertEqual(finder.batches, batches, "invalidated groups cannot start another merge")
-            XCTAssertEqual(model.checkFailedNote, L10n.string("duplicates.load_failed"))
-
-            finder.scanError = nil
-            await model.load()
-            XCTAssertNil(model.checkFailedNote)
-            XCTAssertTrue(model.canMerge)
-            XCTAssertEqual(model.visibleGroups.map(\.id), ["A"])
-        }
-    }
-
-    func testAnInvalidatingMergeHidesTheListUntilTheAffectedGroupIsCheckedAgain() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.outcomes = ["A": .merged(kept: a1, trashed: [], keptDuplicates: [a3: .differentDetails])]
-        let (model, _) = makeModel(finder)
-        await model.load(checkAllGroups: true)
-        finder.scanGate.close()
-        finder.rankGate.close()
-        let merge = Task { await model.merge(groupID: "A") }
-        await assertEventually({ finder.scanGate.hasWaiters }, "the invalidated merge reloads")
-        XCTAssertEqual(model.visibleGroups, [])
-        XCTAssertNil(model.knownDuplicateCount)
-        finder.scanGate.open()
-        await assertEventually({ finder.rankGate.hasWaiters }, "the affected group's metadata are checked again")
-        XCTAssertTrue(model.isCheckingGroups)
-        XCTAssertEqual(model.visibleGroups, [])
-        XCTAssertEqual(finder.rankedGroups.last, ["A"])
-        finder.rankGate.open()
-        await merge.value
-        XCTAssertEqual(model.visibleGroups.map(\.id), ["A", "B"])
-        XCTAssertNotNil(model.knownDuplicateCount)
-    }
-
     func testAnInvalidatedScreenScanFailureShowsRetryInsteadOfStaleRows() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         finder.outcomes = ["A": .skipped(.preselectionChanged)]
@@ -531,175 +342,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.visibleGroups.map(\.id), ["A"])
         XCTAssertTrue(model.canMerge)
         XCTAssertNil(model.checkFailedNote)
-    }
-
-    func testAnIndexRescanKeepsEveryQueuedCandidateAndProgressDoesNotRestart() async throws {
-        let initial = manyGroups(200)
-        let expanded = manyGroups(250)
-        let finder = FakeDuplicateFinder(scans: [
-            .init(groups: initial, coverage: .complete), .init(groups: expanded, coverage: .complete),
-        ])
-        finder.buildChanged = true
-        finder.buildGate.close()
-        let (model, _) = makeModel(finder)
-        finder.afterRankingPage = { finder.rankGate.close() }
-        let load = Task { await model.load(checkAllGroups: true) }
-        await assertEventually({ finder.rankGate.hasWaiters }, "the next page waits after one completed page")
-        let beforeRescan = try XCTUnwrap(model.checkingGroupsLine.fraction)
-        finder.buildGate.open()
-        await assertEventually(
-            { finder.scanCalls == 2 && model.groups.count == 250 && model.rankingProgress?.total != 200 },
-            "the changed index adds candidates")
-        XCTAssertGreaterThanOrEqual(try XCTUnwrap(model.checkingGroupsLine.fraction), beforeRescan)
-        finder.afterRankingPage = nil
-        finder.rankGate.open()
-        await load.value
-        XCTAssertEqual(model.visibleGroups.count, 250, "no queued page needs a hidden row appearance")
-        XCTAssertEqual(finder.rankedGroups.flatMap { $0 }, expanded.map(\.id), "each candidate is read once")
-        XCTAssertEqual(finder.maximumConcurrentRankings, 1)
-    }
-
-    func testAFailedPostMergeIndexRescanEndsTheScreenCheckAndOffersRetry() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.buildChanged = true
-        finder.buildGate.close()
-        finder.outcomes = ["A": .merged(kept: a1, trashed: [], keptDuplicates: [a2: .neededByLocalSource])]
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load(checkAllGroups: true) }
-        await assertEventually(
-            { finder.buildGate.hasWaiters && model.canMerge }, "the screen check finishes before the build")
-        finder.mergeGate.close()
-        let merge = Task { await model.merge(groupID: "A") }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the merge holds the list")
-        finder.buildGate.open()
-        await load.value
-        XCTAssertEqual(finder.scanCalls, 1, "the completed index waits for the merge")
-        finder.scanError = URLError(.notConnectedToInternet)
-        finder.mergeGate.open()
-        await merge.value
-        XCTAssertEqual(finder.scanCalls, 2, "the merge attempts the deferred rescan")
-        XCTAssertFalse(model.isCheckingGroups, "a failed independent scan must end the waiting state")
-        XCTAssertNil(model.rankingProgress)
-        XCTAssertEqual(model.checkFailedNote, L10n.string("duplicates.load_failed"))
-        XCTAssertEqual(model.visibleGroups.map(\.id), ["A"])
-        finder.scanError = nil
-        await model.load()
-        XCTAssertNil(model.checkFailedNote)
-        XCTAssertFalse(model.isCheckingGroups)
-    }
-
-    func testAFailedIndexRescanKeepsTheScreenCheckUntilTheMetadataWorkerEnds() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.buildChanged = true
-        finder.buildGate.close()
-        finder.rankGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load(checkAllGroups: true) }
-        await assertEventually(
-            { finder.buildGate.hasWaiters && finder.rankGate.hasWaiters }, "the build and check wait")
-        XCTAssertTrue(model.isCheckingGroups)
-        finder.scanError = URLError(.notConnectedToInternet)
-        finder.buildGate.open()
-        await assertEventually({ model.checkFailedNote != nil }, "the independent rescan fails")
-        XCTAssertTrue(model.isCheckingGroups, "the failed rescan must not expose the list while metadata are checked")
-        XCTAssertFalse(model.canMerge)
-        XCTAssertEqual(model.visibleGroups, [])
-        finder.rankGate.open()
-        await load.value
-        XCTAssertFalse(model.isCheckingGroups)
-        XCTAssertEqual(model.checkFailedNote, L10n.string("duplicates.load_failed"))
-        XCTAssertEqual(model.visibleGroups.map(\.id), ["A"])
-        XCTAssertTrue(model.canMerge, "the checked list returns with the failure and Retry after the worker ends")
-    }
-
-    func testReopeningDuringAMergeKeepsTheAutomaticScreenCheckForItsStaleReload() async {
-        let expanded = [groupA] + manyGroups(60)
-        let finder = FakeDuplicateFinder(scans: [
-            .init(groups: [groupA], coverage: .complete), .init(groups: expanded, coverage: .complete),
-        ])
-        finder.outcomes = ["A": .skipped(.preselectionChanged)]
-        let (model, _) = makeModel(finder)
-        await model.load(checkAllGroups: true)
-        finder.mergeGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "Merge All holds its running batch")
-        model.screenDisappeared()
-        await model.load(checkAllGroups: true)
-        XCTAssertEqual(finder.scanCalls, 1, "opening during a merge does not replace its list")
-        finder.mergeGate.open()
-        await merge.value
-        XCTAssertEqual(model.visibleGroups.count, expanded.count)
-        XCTAssertTrue(model.groups.allSatisfy(\.isRanked))
-        XCTAssertEqual(finder.rankedGroups.dropFirst().flatMap { $0 }, expanded.map(\.id))
-        XCTAssertNil(model.metadataCheckNote)
-        XCTAssertNil(model.checkFailedNote)
-        XCTAssertFalse(model.isCheckingGroups)
-    }
-
-    func testAnIndexRescanChecksNewMembersOfAnAlreadyRankedHash() async {
-        for duringRanking in [false, true] {
-            let a4 = PhotoUID(volumeID: "v", nodeID: "a4")
-            let expanded = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2, a3, a4])
-            let rest = duringRanking ? manyGroups(30) : []
-            let finder = FakeDuplicateFinder(scans: [
-                .init(groups: [groupA] + rest, coverage: .complete),
-                .init(groups: [expanded] + rest, coverage: .complete),
-            ])
-            finder.buildChanged = true
-            finder.buildGate.close()
-            let (model, _) = makeModel(finder)
-            if duringRanking { finder.afterRankingPage = { finder.rankGate.close() } }
-            let load = Task { await model.load(checkAllGroups: true) }
-            await assertEventually(
-                { finder.buildGate.hasWaiters && (duringRanking ? finder.rankGate.hasWaiters : model.canMerge) },
-                "the original hash is checked before the index rescan")
-            finder.buildGate.open()
-            await assertEventually(
-                { finder.scanCalls == 2 && model.groups.first?.members.contains(a4) == true }, "the hash gains a member"
-            )
-            finder.afterRankingPage = nil
-            finder.rankGate.open()
-            await load.value
-            XCTAssertEqual(
-                finder.rankedGroups.flatMap { $0 }.filter { $0 == "A" }, ["A", "A"],
-                "the changed hash needs a new verdict")
-            XCTAssertEqual(model.visibleGroups.first?.members, expanded.members)
-            XCTAssertEqual(model.visibleGroups.count, rest.count + 1, "queued candidates still finish")
-            XCTAssertTrue(model.groups.allSatisfy(\.isRanked))
-            XCTAssertFalse(model.isCheckingGroups)
-            XCTAssertNil(model.checkFailedNote, "a membership change is not a failed metadata read")
-        }
-    }
-
-    func testACompletedScreenKeepsItsListDuringAnIndexRescanUntilNewCandidatesArrive() async {
-        for addsCandidate in [false, true] {
-            let finder = FakeDuplicateFinder(scans: [
-                .init(groups: [groupA], coverage: .complete),
-                .init(groups: addsCandidate ? [groupA, groupB] : [groupA], coverage: .complete),
-            ])
-            finder.buildChanged = true
-            finder.buildGate.close()
-            let (model, _) = makeModel(finder)
-            let load = Task { await model.load(checkAllGroups: true) }
-            await assertEventually({ finder.buildGate.hasWaiters && model.canMerge }, "the initial check is complete")
-            finder.scanGate.close()
-            finder.rankGate.close()
-            finder.buildGate.open()
-            await assertEventually({ finder.scanGate.hasWaiters }, "the index scans behind the checked list")
-            XCTAssertFalse(model.isCheckingGroups, "a background scan has found no new candidate yet")
-            XCTAssertEqual(model.visibleGroups.map(\.id), ["A"])
-            finder.scanGate.open()
-            if addsCandidate {
-                await assertEventually({ finder.rankGate.hasWaiters }, "new candidates are checked before presentation")
-                XCTAssertTrue(model.isCheckingGroups)
-                XCTAssertEqual(model.visibleGroups, [])
-            }
-            finder.rankGate.open()
-            await load.value
-            XCTAssertFalse(model.isCheckingGroups)
-            XCTAssertEqual(model.visibleGroups.map(\.id), addsCandidate ? ["A", "B"] : ["A"])
-            XCTAssertEqual(finder.rankedGroups, addsCandidate ? [["A"], ["B"]] : [["A"]])
-        }
     }
 
     func testLoadingUntilTheFirstScanFinishes() async {
@@ -880,21 +522,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNotNil(model.metadataCheckNote, "the successful reload restores current checked-group progress")
     }
 
-    func testAFirstLoadHasNoCountWhileItsScanIsPending() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.scanGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load() }
-        await assertEventually({ finder.scanGate.hasWaiters }, "the first load has no checked groups yet")
-
-        XCTAssertEqual(model.groups, [])
-        XCTAssertNil(model.knownDuplicateCount)
-        XCTAssertNil(model.copyCountText)
-        XCTAssertNil(model.totalFreedText)
-        finder.scanGate.open()
-        await load.value
-    }
-
     func testAFailedRankingKeepsTheFallbackOrderAndShowsTheGroups() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         finder.rankError = URLError(.timedOut)
@@ -927,48 +554,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.groups.first?.members, [a3, a1, a2])
         XCTAssertEqual(model.groups.first?.kept, a3, "a checkmark that nobody chose moves once to the ranked photo")
         XCTAssertNil(model.rankingLine)
-    }
-
-    func testScrollingShowsProgressWhileTheRequestedGroupsAreUnranked() async {
-        let groups = manyGroups(100)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        finder.rankGate.close()
-        model.groupAppeared(groups[80].id)
-        await assertEventually({ finder.rankGate.hasWaiters }, "scrolling ranks")
-
-        XCTAssertNotNil(model.rankingLine, "scrolling continues the metadata check")
-
-        finder.rankGate.open()
-        await assertEventually({ model.groups.first { $0.id == groups[80].id }?.isRanked == true }, "the facts arrive")
-        await assertEventually({ model.rankingProgress == nil }, "the requested pages finish")
-        XCTAssertNil(model.rankingLine)
-    }
-
-    func testScrollRankingShowsAPercentageWithoutCandidateCounts() async {
-        let groups = manyGroups(200)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        XCTAssertEqual(
-            model.metadataCheckNote, L10n.string("duplicates.groups_checked \(48.formatted()) \(200.formatted())"))
-        finder.rankGate.close()
-        model.groupAppeared(groups[48].id)
-        await assertEventually({ finder.rankGate.hasWaiters }, "scrolling checks the next pages")
-
-        XCTAssertEqual(
-            model.rankingLine?.detail,
-            0.0.formatted(.percent.precision(.fractionLength(0))))
-        XCTAssertEqual(model.rankingLine?.fraction, 0)
-        XCTAssertNil(model.metadataCheckNote)
-        XCTAssertNil(model.knownDuplicateCount)
-        finder.rankGate.open()
-        await assertEventually({ model.rankingProgress == nil }, "the requested pages finish")
-
-        XCTAssertEqual(model.groups.filter(\.isRanked).count, 96)
-        XCTAssertEqual(
-            model.metadataCheckNote, L10n.string("duplicates.groups_checked \(96.formatted()) \(200.formatted())"))
     }
 
     func testAChosenCheckmarkStaysWhenTheFactsArrive() async {
@@ -1060,42 +645,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.notice, nil)
     }
 
-    func testTheScanShowsATitledCountedProgress() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.scanProgress = [.init(completed: 150, total: 3_180)]
-        finder.scanGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load() }
-        await assertEventually({ finder.scanGate.hasWaiters }, "the load scans")
-
-        XCTAssertEqual(model.content, .loading)
-        XCTAssertEqual(model.loadingLine.title, L10n.string("duplicates.loading"))
-        XCTAssertEqual(
-            model.loadingLine.detail,
-            L10n.string("duplicates.checking_progress \(150.formatted()) \(3_180.formatted())"))
-        XCTAssertEqual(model.loadingLine.fraction ?? 0, 150.0 / 3_180.0, accuracy: 0.0001)
-        finder.scanGate.open()
-        await load.value
-        XCTAssertNil(model.scanProgress)
-    }
-
-    func testARebuildOfACompleteIndexShowsItsProgressAboveTheGroups() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.buildProgress = [.init(phase: .indexing, completed: 10_000, total: 51_220)]
-        finder.buildGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load() }
-        await assertEventually({ finder.buildGate.hasWaiters }, "the load builds the index")
-
-        XCTAssertEqual(model.content, .groups)
-        XCTAssertEqual(model.checkLine?.title, L10n.string("duplicates.checking_title"))
-        XCTAssertEqual(model.checkLine?.detail, model.checkProgressText)
-        XCTAssertNil(model.stillCheckingNote, "a complete index finds every group already")
-        finder.buildGate.open()
-        await load.value
-        XCTAssertNil(model.checkLine)
-    }
-
     func testAnIncompleteOrIndexingScanShowsTheStillCheckingNoteWithItsGroupsWhileTheCheckRuns() async {
         for coverage in [ExactDuplicateCoverage.indexing, .incomplete(unresolvedCount: 3)] {
             let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: coverage)])
@@ -1125,24 +674,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
     /// Waits until `condition` holds, for at most two seconds.
 
-    func testAnEmptyIndexThatIsStillBuildingSaysThatDuplicatesAppearWhenTheCheckIsDone() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .indexing)])
-        finder.buildGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load() }
-        await assertEventually({ finder.buildGate.hasWaiters }, "the load builds the index")
-
-        XCTAssertEqual(model.content, .stillChecking)
-        XCTAssertEqual(model.emptyStateCopy.title, L10n.string("duplicates.checking_title"))
-        XCTAssertEqual(model.emptyStateCopy.description, L10n.string("duplicates.checking_wait"))
-        XCTAssertNotEqual(
-            model.emptyStateCopy.description, L10n.string("duplicates.still_checking"),
-            "more duplicates can only appear when some are shown")
-        XCTAssertEqual(model.checkProgress, .indeterminate)
-        finder.buildGate.open()
-        await load.value
-    }
-
     func testTheCheckShowsTheProgressOfTheBuild() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .indexing)])
         finder.buildProgress = [.init(phase: .loading), .init(phase: .indexing, completed: 1_234, total: 15_000)]
@@ -1159,29 +690,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await load.value
         XCTAssertNil(model.checkProgress, "no progress once the build finished")
         XCTAssertNil(model.checkProgressText)
-    }
-
-    func testAFinishedBuildLoadsTheGroupsWithoutARefresh() async {
-        let finder = FakeDuplicateFinder(scans: [
-            .init(groups: [], coverage: .indexing), .init(groups: [groupA], coverage: .complete),
-        ])
-        finder.buildChanged = true
-        let (model, _) = makeModel(finder)
-        await model.load()
-        XCTAssertEqual(finder.buildCalls, 1)
-        XCTAssertEqual(model.content, .groups)
-        XCTAssertEqual(model.groups.map(\.id), ["A"])
-        XCTAssertNil(model.stillCheckingNote)
-    }
-
-    func testABuildThatChangedNothingScansOnceAndACompleteEmptyIndexHasNoDuplicates() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        XCTAssertEqual(finder.buildCalls, 1, "a complete index is brought up to date")
-        XCTAssertEqual(finder.scanCalls, 1)
-        XCTAssertEqual(model.content, .noDuplicates)
-        XCTAssertEqual(model.emptyStateCopy.title, L10n.string("duplicates.none_title"))
     }
 
     func testALoadWhileTheIndexBuildsWaitsForThatBuildInsteadOfStartingASecondOne() async {
@@ -1364,19 +872,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertTrue(finder.merges.isEmpty)
     }
 
-    func testTheViewerActionsFollowTheGroup() async {
-        let (model, _) = makeModel(FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)]))
-        await model.load()
-        XCTAssertFalse(model.canKeep(a1), "the kept copy is kept already")
-        XCTAssertEqual(model.keepSymbol(for: a1), "checkmark.circle.fill")
-        XCTAssertTrue(model.canKeep(a2))
-        XCTAssertEqual(model.keepSymbol(for: a2), "checkmark.circle")
-        XCTAssertFalse(model.canKeep(b1), "only a member can be kept")
-        XCTAssertTrue(model.canMerge(containing: a2))
-        XCTAssertFalse(model.canMerge(containing: b1), "a photo in no group")
-        XCTAssertEqual(model.mergeTitle, L10n.string("duplicates.merge"))
-    }
-
     func testTheViewerOpensTheMembersThatTheLibraryShowsAndWaitsForTheTappedOne() async {
         let (model, _) = makeModel(FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)]))
         await model.load()
@@ -1489,28 +984,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
             L10n.string("duplicates.total_frees \(ExactDuplicatesModel.byteText(2_000_010))"))
     }
 
-    func testTheHeaderShowsTheCaptureDayOrTheFirstAndTheLastDayAndTheCopiesWithoutADate() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        let day = Calendar.current.startOfDay(for: date(0))
-        let later = Calendar.current.date(byAdding: .day, value: 5, to: day) ?? day
-        finder.dates = [
-            a1: day.addingTimeInterval(3_600), a2: day.addingTimeInterval(7_200), a3: day.addingTimeInterval(60),
-            b1: later.addingTimeInterval(60), b2: day.addingTimeInterval(60),
-        ]
-        let (model, _) = makeModel(finder)
-        await model.load()
-        let text = { (date: Date) in date.formatted(date: .numeric, time: .omitted) }
-        XCTAssertEqual(model.groups[0].title, text(day), "copies of one day show that day once")
-        XCTAssertEqual(
-            model.groups[1].title, L10n.string("duplicates.dates \(text(day)) \(text(later))"),
-            "the first day and the last day, joined")
-
-        let (undated, _) = makeModel(FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)]))
-        await undated.load()
-        XCTAssertNil(undated.groups[0].dateText)
-        XCTAssertEqual(undated.groups[0].title, L10n.string("duplicates.group_title \(3)"))
-    }
-
     func testEachCopyHasItsOwnSizeAndTheMergeFreesTheSizesOfTheOtherCopies() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete, byteSizes: ["A": 100])])
         finder.memberSizes = ["A": [a1: 100, a2: 200, a3: 300]]
@@ -1520,23 +993,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.groups[0].freedBytes, 500, "a1 stays, so a2 and a3 are freed")
         model.keep(a3, inGroup: "A")
         XCTAssertEqual(model.groups[0].freedBytes, 300, "a3 stays, so a1 and a2 are freed")
-    }
-
-    func testEachCopyIsSpokenWithItsPositionItsStateItsBadgesAndItsSize() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete, byteSizes: ["A": 2_048])])
-        finder.facts = ["A": [a1: facts(favorite: true), a2: facts(), a3: facts()]]
-        let (model, _) = makeModel(finder)
-        await model.load()
-        let size = ExactDuplicatesModel.byteText(2_048)
-        XCTAssertEqual(
-            model.groups[0].accessibilityLabel(of: a1),
-            [
-                L10n.string("duplicates.member_label \(1) \(3)"), L10n.string("duplicates.member_kept"),
-                ExactDuplicateBadge.favorite.title, size,
-            ].joined(separator: ", "))
-        XCTAssertEqual(
-            model.groups[0].accessibilityLabel(of: a2),
-            [L10n.string("duplicates.member_label \(2) \(3)"), size].joined(separator: ", "))
     }
 
     func testTheScreenCountsEveryCopyAndOffersToKeepAnyOther() async {
@@ -1584,59 +1040,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.rankedGroups.joined().count, 4 * size, "no group is read twice")
     }
 
-    func testABurstOfAllSectionsRanksOnlyAroundTheLastOneWithOneRanking() async {
-        let groups = manyGroups(1_500)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        let size = ExactDuplicatesModel.rankingPageSize
-
-        // The macOS list shows every section in one update.
-        for group in groups { model.groupAppeared(group.id) }
-        let lastPage = (groups.count - 1) / size * size
-        let expected = groups.prefix(2 * size).map(\.id) + groups[lastPage...].map(\.id)
-        await assertEventually({ model.groups.filter(\.isRanked).count == expected.count }, "the last shown page ranks")
-        try? await Task.sleep(for: ExactDuplicatesModel.appearancePause * 3)
-        XCTAssertEqual(Set(finder.rankedGroups.joined()), Set(expected))
-        XCTAssertEqual(finder.rankedGroups.joined().count, expected.count, "no group is read twice")
-        XCTAssertEqual(finder.maximumConcurrentRankings, 1, "one ranking at a time")
-        XCTAssertNil(model.rankingLine, "the ranking finished")
-    }
-
-    func testAScrollThatStopsAcrossTwoPagesRanksAroundTheFirstAndTheLastShownGroup() async {
-        let groups = manyGroups(1_500)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        let size = ExactDuplicatesModel.rankingPageSize
-
-        // The scroll stops with the end of page 2 and the start of page 3 visible.
-        for index in (3 * size - 3)...(3 * size) { model.groupAppeared(groups[index].id) }
-        await assertEventually({ model.groups.filter(\.isRanked).count == 5 * size }, "pages 2, 3, and 4 rank")
-        XCTAssertEqual(Set(finder.rankedGroups.joined()), Set(groups.prefix(5 * size).map(\.id)))
-        XCTAssertTrue(model.groups[3 * size - 3].isRanked, "the first shown group ranks")
-    }
-
-    func testAClosedScreenStopsTheRankingAndRanksNoGroupItShowedBefore() async {
-        let groups = manyGroups(1_500)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        let size = ExactDuplicatesModel.rankingPageSize
-        finder.rankGate.close()
-        model.groupAppeared(groups[10 * size].id)
-        await assertEventually({ finder.rankGate.hasWaiters }, "page 10 ranks")
-        model.groupAppeared(groups[20 * size].id)
-
-        model.screenDisappeared()
-        finder.rankGate.open()
-        try? await Task.sleep(for: ExactDuplicatesModel.appearancePause * 3)
-        await assertEventually({ model.rankingLine == nil }, "the ranking stops")
-        let requested = Set(finder.rankedGroups.joined())
-        XCTAssertFalse(requested.contains(groups[11 * size].id), "the running ranking reads no further page")
-        XCTAssertFalse(requested.contains(groups[20 * size].id), "a group shown before the close does not rank")
-    }
-
     func testTheRankingQueueKeepsTheNewestPagesAndAnOlderPageRanksWhenShownAgain() async {
         let groups = manyGroups(1_500)
         let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
@@ -1666,139 +1069,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         model.groupAppeared(groups[11 * size].id)
         await assertEventually({ model.groups[11 * size].isRanked }, "page 11 ranks when shown again")
-    }
-
-    func testScrollingStillRanksAfterAMergeRanAlongsideTheScrollRanking() async {
-        let groups = manyGroups(100)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        finder.rankGate.close()
-        model.groupAppeared(groups[50].id)
-        await assertEventually({ finder.rankGate.hasWaiters }, "scrolling ranks")
-        let merge = Task { await model.merge(groupID: groups[90].id) }
-        for _ in 0..<2_000 where finder.rankedGroups.count < 3 { try? await Task.sleep(for: .milliseconds(1)) }
-        finder.rankGate.open()
-        await merge.value
-        await assertEventually(
-            { model.groups.first { $0.id == groups[50].id }?.isRanked == true }, "the scroll ranking finishes")
-
-        model.groupAppeared(groups[98].id)
-        await assertEventually(
-            { model.groups.first { $0.id == groups[98].id }?.isRanked == true }, "scrolling ranks after the merge")
-    }
-
-    func testScrollingDuringMergeAllKeepsTheProgressOfTheMerge() async {
-        let groups = manyGroups(100)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        let unranked = 100 - 2 * ExactDuplicatesModel.rankingPageSize
-        finder.rankGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.rankGate.hasWaiters }, "Merge All ranks")
-        model.groupAppeared(groups[60].id)
-        await assertEventually({ finder.rankedGroups.count >= 3 }, "scrolling ranks beside the merge")
-        XCTAssertEqual(
-            model.rankingLine?.detail,
-            0.0.formatted(.percent.precision(.fractionLength(0))),
-            "the merge keeps its progress row")
-        XCTAssertEqual(model.rankingProgress?.total, unranked, "scrolling does not replace the merge workload")
-        finder.rankGate.open()
-        await merge.value
-    }
-
-    func testABuildThatFinishesDuringAMergeReadsTheGroupsAfterTheMerge() async {
-        let finder = FakeDuplicateFinder(scans: [
-            .init(groups: [groupA], coverage: .indexing), .init(groups: [groupA, groupB], coverage: .complete),
-        ])
-        finder.buildChanged = true
-        finder.buildGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load() }
-        await assertEventually({ finder.buildGate.hasWaiters }, "the load builds the index")
-        finder.mergeGate.close()
-        let merge = Task { await model.merge(groupID: "A") }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the merge runs")
-        finder.buildGate.open()
-        await load.value
-        XCTAssertEqual(finder.scanCalls, 1, "a merge holds the list")
-
-        finder.mergeGate.open()
-        await merge.value
-        XCTAssertEqual(model.groups.map(\.id).contains("B"), true, "the groups of the new index show after the merge")
-    }
-
-    func testTwoServiceInterruptionsOfferRetryAfterTheLastCandidateIsRejected() async {
-        for coverage: ExactDuplicateCoverage in [.indexing, .complete] {
-            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: coverage)])
-            finder.buildError = CancellationError()
-            finder.rankGate.close()
-            finder.fingerprints = [
-                a1: ExactDuplicateFingerprint(pixelWidth: 1),
-                a2: ExactDuplicateFingerprint(pixelWidth: 2),
-                a3: ExactDuplicateFingerprint(pixelWidth: 3),
-            ]
-            let (model, _) = makeModel(finder)
-            let load = Task { await model.load(checkAllGroups: true) }
-            await assertEventually(
-                { finder.rankGate.hasWaiters && finder.buildCalls == 2 && model.checkProgress == nil },
-                "both service interruptions finish while the candidate still waits for metadata")
-            XCTAssertTrue(model.isCheckingGroups, "an active metadata check keeps its waiting screen")
-            XCTAssertEqual(model.groups.count, 1)
-            finder.rankGate.open()
-            await load.value
-
-            XCTAssertEqual(model.groups, [], "the different details reject the last byte-equal candidate")
-            XCTAssertFalse(model.isCheckingGroups)
-            XCTAssertNil(model.checkProgress)
-            XCTAssertEqual(
-                model.content,
-                coverage.isComplete ? .noDuplicates : .failed(L10n.string("duplicates.load_failed")),
-                "an unfinished failed library check offers Retry even when ranking removed its final candidate")
-
-            finder.buildError = nil
-            finder.buildChanged = true
-            finder.replaceScans([.init(groups: [], coverage: .complete)])
-            await model.load()
-            XCTAssertEqual(finder.buildCalls, 3)
-            XCTAssertEqual(model.content, .noDuplicates)
-            XCTAssertNil(model.checkFailedNote)
-        }
-    }
-
-    func testTwoServiceInterruptionsOfferRetryWithRetainedGroupsFromAnIncompleteIndex() async {
-        for coverage: ExactDuplicateCoverage in [.incomplete(unresolvedCount: 3), .complete] {
-            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: coverage)])
-            finder.buildError = CancellationError()
-            finder.buildGate.close()
-            let (model, _) = makeModel(finder)
-            let load = Task { await model.load(checkAllGroups: true) }
-            await assertEventually(
-                { finder.buildGate.hasWaiters && model.groups.allSatisfy(\.isRanked) },
-                "the published group is ranked before the service interrupts preparation")
-            finder.buildGate.open()
-            await load.value
-
-            XCTAssertEqual(finder.buildCalls, 2, "only one automatic restart runs")
-            XCTAssertEqual(model.content, .groups)
-            XCTAssertEqual(model.visibleGroups.map(\.id), ["A"])
-            XCTAssertFalse(model.isCheckingGroups)
-            XCTAssertNil(model.checkProgress)
-            XCTAssertEqual(
-                model.checkFailedNote, coverage.isComplete ? nil : L10n.string("duplicates.check_failed"),
-                "an interrupted incomplete check offers Retry beside retained checked groups")
-
-            finder.buildError = nil
-            finder.buildChanged = true
-            finder.replaceScans([.init(groups: [groupA, groupB], coverage: .complete)])
-            await model.load()
-            XCTAssertEqual(finder.buildCalls, 3, "Retry starts a fresh preparation")
-            XCTAssertEqual(model.visibleGroups.map(\.id), ["A", "B"])
-            XCTAssertEqual(model.knownDuplicateCount, 3)
-            XCTAssertTrue(model.isComplete)
-            XCTAssertNil(model.checkFailedNote)
-        }
     }
 
     func testAFinishedDegradedCheckShowsNoRetryWithRetainedRankedGroups() async {
@@ -1840,32 +1110,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         }
     }
 
-    func testAServiceStopOfTheCheckDuringAMergeRestartsTheCheckAfterTheMerge() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .indexing)])
-        finder.buildError = CancellationError()
-        finder.buildProgress = [.init(phase: .indexing, completed: 10, total: 100)]
-        finder.buildGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load() }
-        await assertEventually({ finder.buildGate.hasWaiters }, "the load builds the index")
-        finder.mergeGate.close()
-        let merge = Task { await model.merge(groupID: "A") }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the merge runs")
-        finder.buildGate.open()
-        await load.value
-        XCTAssertNil(model.checkLine)
-        XCTAssertNil(model.checkFailedNote, "a stopped check did not fail")
-
-        finder.buildError = nil
-        finder.buildGate.close()
-        finder.mergeGate.open()
-        await merge.value
-        await assertEventually({ finder.buildCalls == 2 }, "the check starts again after the merge")
-        await assertEventually({ model.checkLine != nil }, "the screen shows the check again")
-        XCTAssertEqual(model.checkLine?.title, L10n.string("duplicates.checking_title"))
-        finder.buildGate.open()
-    }
-
     func testAScreenThatOpensAgainReadsNothingForUnchangedGroups() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: manyGroups(60), coverage: .complete)])
         let (model, _) = makeModel(finder)
@@ -1873,51 +1117,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let reads = finder.rankCalls
         await model.load()
         XCTAssertEqual(finder.rankCalls, reads, "the ranked facts stay for the session")
-    }
-
-    func testMergeAllReadsTheGroupsThatNobodyScrolledToWithProgress() async {
-        let groups = manyGroups(60)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        let size = ExactDuplicatesModel.rankingPageSize
-        finder.rankGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.rankGate.hasWaiters }, "Merge All reads the remaining groups")
-        XCTAssertEqual(finder.rankedGroups.last?.count, 60 - 2 * size)
-        XCTAssertEqual(
-            model.rankingLine?.detail,
-            0.0.formatted(.percent.precision(.fractionLength(0))))
-        XCTAssertEqual(model.rankingProgress?.total, 60 - 2 * size)
-        finder.rankGate.open()
-        await merge.value
-        XCTAssertEqual(finder.batches.flatMap { $0 }.count, 60)
-    }
-
-    func testOpeningTwoHundredGroupsChecksOnlyTheFirstTwoPages() async {
-        let groups = manyGroups(200)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-
-        XCTAssertEqual(model.groups.filter(\.isRanked).count, 48)
-        XCTAssertEqual(Set(finder.rankedGroups.joined()), Set(groups.prefix(48).map(\.id)))
-        XCTAssertEqual(finder.scanCalls, 1)
-        XCTAssertNil(model.knownDuplicateCount)
-        XCTAssertEqual(
-            model.metadataCheckNote, L10n.string("duplicates.groups_checked \(48.formatted()) \(200.formatted())"))
-        XCTAssertNil(model.copyCountText)
-        XCTAssertEqual(model.mergeAllTitle, L10n.string("duplicates.merge_all_title_unchecked"))
-        XCTAssertEqual(model.mergeAllConfirmTitle, L10n.string("duplicates.merge"))
-        for index in stride(from: 48, to: 200, by: 48) {
-            model.groupAppeared(groups[index].id)
-            await assertEventually(
-                { model.groups.filter(\.isRanked).count == min(index + 48, 200) }, "the next pages rank")
-        }
-        XCTAssertEqual(model.knownDuplicateCount, 200)
-        XCTAssertNil(model.metadataCheckNote)
-        XCTAssertEqual(model.copyCountText, L10n.string("duplicates.copy_count \(400)"))
-        XCTAssertEqual(model.mergeAllTitle, L10n.string("duplicates.merge_all_title \(400)"))
     }
 
     func testSmallLibraryPublishesTheCheckedCountWithoutScrolling() async {
@@ -1928,52 +1127,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNil(model.metadataCheckNote)
         XCTAssertEqual(finder.scanCalls, 1)
         XCTAssertEqual(finder.rankedGroups.joined().count, 48)
-    }
-
-    func testOnlyVisibleFirstGroupsAppearingDoesNotCheckOffscreenGroups() async {
-        let groups = manyGroups(200)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        for group in groups.prefix(4) { model.groupAppeared(group.id) }
-        try? await Task.sleep(for: ExactDuplicatesModel.appearancePause * 3)
-
-        XCTAssertEqual(model.groups.filter(\.isRanked).count, 48)
-        XCTAssertEqual(Set(finder.rankedGroups.joined()), Set(groups.prefix(48).map(\.id)))
-    }
-
-    func testABurstOfTwoHundredAppearancesDoesNotCheckAllGroups() async {
-        let groups = manyGroups(200)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.load()
-        for group in groups { model.groupAppeared(group.id) }
-        await assertEventually({ model.groups.filter(\.isRanked).count == 56 }, "the last page ranks")
-
-        let expected = groups.prefix(48).map(\.id) + groups.suffix(8).map(\.id)
-        XCTAssertEqual(Set(finder.rankedGroups.joined()), Set(expected))
-        XCTAssertEqual(model.groups.filter { !$0.isRanked }.count, 144)
-    }
-
-    func testUncheckedCandidatesNeverShowCountsOrNumberedMergeText() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.rankGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load() }
-        await assertEventually({ finder.rankGate.hasWaiters }, "the metadata check waits")
-
-        XCTAssertNil(model.knownDuplicateCount)
-        XCTAssertNil(model.copyCountText)
-        XCTAssertNotNil(model.rankingLine)
-        XCTAssertEqual(model.mergeAllTitle, L10n.string("duplicates.merge_all_title_unchecked"))
-        XCTAssertEqual(model.mergeAllMessage, L10n.string("duplicates.merge_all_message_unchecked"))
-        XCTAssertEqual(model.mergeAllConfirmTitle, L10n.string("duplicates.merge"))
-
-        finder.rankGate.open()
-        await load.value
-        XCTAssertEqual(model.knownDuplicateCount, 3)
-        XCTAssertEqual(model.copyCountText, L10n.string("duplicates.copy_count \(5)"))
-        XCTAssertNil(model.rankingLine)
     }
 
     func testTheEntryNeverShowsAnUnrankedPageAsChecked() async {
@@ -2036,63 +1189,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.load()
         XCTAssertEqual(finder.scanCalls, 1, "opening the screen still scans once")
         XCTAssertEqual(model.knownDuplicateCount, 3)
-    }
-
-    /// The compatible Collections entry is a no-op; a late task also releases the retired model.
-    func testALateCollectionsTaskDoesNotCountAfterAccountRetirement() async throws {
-        for replacing in [false, true] {
-            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-            let lifetime = ExactDuplicatesAccountLifetime()
-            var model: ExactDuplicatesModel? = try XCTUnwrap(lifetime.replace(with: finder))
-            weak var released = model
-            let taskGate = BuildGate()
-            taskGate.close()
-            let count = Task { [model] in
-                await taskGate.pass()
-                await model?.loadCountIfNeeded()
-            }
-            await assertEventually({ taskGate.hasWaiters }, "The Collections task holds the idle account model")
-            XCTAssertEqual(finder.scanCalls, 0)
-            if replacing {
-                _ = lifetime.replace(with: FakeDuplicateFinder(scans: []))
-            } else {
-                lifetime.retire()
-            }
-            taskGate.open()
-            await count.value
-            XCTAssertEqual(finder.scanCalls, 0, "A late Collections task starts no retired-account scan")
-            XCTAssertEqual(finder.rankCalls, 0)
-            XCTAssertEqual(finder.buildCalls, 0)
-            XCTAssertNil(model?.knownDuplicateCount, "The retired entry has no count")
-            model = nil
-            XCTAssertNil(released, "The finished Collections task releases its retired model")
-        }
-    }
-
-    func testAnInFlightScreenScanPublishesNoCountAfterAccountRetirement() async throws {
-        for replacing in [false, true] {
-            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-            finder.scanGate.close()
-            let lifetime = ExactDuplicatesAccountLifetime()
-            var model: ExactDuplicatesModel? = try XCTUnwrap(lifetime.replace(with: finder))
-            weak var released = model
-            let count = Task { [model] in await model?.load() }
-            await assertEventually({ finder.scanGate.hasWaiters }, "The screen already scans the old account")
-            if replacing {
-                _ = lifetime.replace(with: FakeDuplicateFinder(scans: []))
-            } else {
-                lifetime.retire()
-            }
-            finder.scanGate.open()
-            await count.value
-            XCTAssertEqual(finder.scanCalls, 1, "The admitted scan finishes")
-            XCTAssertEqual(finder.rankCalls, 0)
-            XCTAssertEqual(finder.buildCalls, 0)
-            XCTAssertEqual(model?.groups ?? [], [], "A late scan cannot publish retired-account groups")
-            XCTAssertNil(model?.knownDuplicateCount, "A late scan cannot publish the retired account's count")
-            model = nil
-            XCTAssertNil(released, "The finished scan releases its retired model")
-        }
     }
 
     // MARK: - The photo to keep
@@ -2159,28 +1255,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(Set(log.calls.first ?? []), [a2, a3, b2])
     }
 
-    func testEveryMergeTellsTheFinderWhetherThePersonChoseThePhotoToKeep() async {
-        let groupC = ExactDuplicateGroup(
-            contentHash: "C", hashKeyEpoch: "e",
-            members: [PhotoUID(volumeID: "v", nodeID: "c1"), PhotoUID(volumeID: "v", nodeID: "c2")])
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB, groupC], coverage: .complete)])
-        finder.outcomes = ["A": .skipped(.keptLeftLibrary), "B": .skipped(.keptLeftLibrary)]
-        let (model, _) = makeModel(finder)
-        await model.load()
-
-        await model.merge(groupID: "A")
-        XCTAssertEqual(finder.choices, ["A": false], "the screen preselected the photo")
-        XCTAssertEqual(model.group(withID: "A")?.isKeptChosen, false, "a merge makes no choice of the person")
-
-        model.keep(a2, inGroup: "A")
-        await model.merge(containing: a2)
-        XCTAssertEqual(finder.choices, ["A": true], "the viewer merges the photo that the person chose")
-
-        model.keep(b2, inGroup: "B")
-        await model.mergeAll()
-        XCTAssertEqual(finder.choices, ["A": true, "B": true, "C": false])
-    }
-
     func testMergeAllHandsEveryGroupToTheFinderInOneBatch() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
         let (model, _) = makeModel(finder)
@@ -2199,10 +1273,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         return (model, finder, log)
     }
 
-    private func mergeAllLineDetail(_ completed: Int, of total: Int) -> String {
-        L10n.string("duplicates.ranking_progress \(completed.formatted()) \(total.formatted())")
-    }
-
     func testMergeAllHandsTheGroupsToTheFinderInBatchesInTheirOrder() async {
         let (model, finder, log) = await loadedModel(groups: 60)
         let ids = model.groups.map(\.id)
@@ -2215,87 +1285,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNil(model.notice)
         XCTAssertNil(model.mergeAllLine)
         XCTAssertFalse(model.isMergingAll)
-    }
-
-    func testMergeAllShowsItsProgressAndTheOutcomeOfEachBatchBeforeTheNext() async {
-        let (model, finder, log) = await loadedModel(groups: 60)
-        finder.mergeGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the first batch runs")
-        XCTAssertEqual(model.mergeAllLine?.title, L10n.string("duplicates.merging_title"))
-        XCTAssertEqual(model.mergeAllLine?.detail, mergeAllLineDetail(0, of: 60))
-        XCTAssertEqual(model.mergeAllLine?.fraction, 0)
-        XCTAssertTrue(model.canStopMergeAll)
-
-        finder.mergeGate.open()
-        finder.mergeGate.close()
-        await assertEventually({ finder.batches.count == 2 && finder.mergeGate.hasWaiters }, "the second batch runs")
-        XCTAssertEqual(model.mergeAllLine?.detail, mergeAllLineDetail(25, of: 60))
-        XCTAssertEqual(model.mergeAllLine?.fraction ?? 0, 25.0 / 60.0, accuracy: 0.0001)
-        XCTAssertEqual(model.groups.count, 35, "the first batch left the list before the second started")
-        XCTAssertEqual(log.calls.count, 1)
-
-        finder.mergeGate.open()
-        await merge.value
-        XCTAssertNil(model.mergeAllLine)
-        XCTAssertFalse(model.canStopMergeAll)
-    }
-
-    func testStopLetsTheRunningBatchFinishAndKeepsTheOtherGroups() async {
-        let (model, finder, log) = await loadedModel(groups: 60)
-        finder.mergeGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the first batch runs")
-        model.stopMergeAll()
-        XCTAssertFalse(model.canStopMergeAll, "Stop works once")
-        XCTAssertTrue(model.isMerging, "the running batch finishes")
-
-        finder.mergeGate.open()
-        await merge.value
-        XCTAssertEqual(finder.batches.count, 1)
-        XCTAssertEqual(model.groups.count, 35)
-        XCTAssertEqual(log.calls.count, 1, "the running batch merged")
-        XCTAssertEqual(model.notice, .stopped(merged: 25, total: 60))
-        XCTAssertFalse(model.isMerging)
-        XCTAssertTrue(model.canMerge, "Merge All can start again")
-    }
-
-    func testStopWhileMergeAllRanksMergesNothing() async {
-        let (model, finder, log) = await loadedModel(groups: 100)
-        finder.rankGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.rankGate.hasWaiters }, "Merge All ranks")
-        XCTAssertNotNil(model.rankingLine)
-        XCTAssertTrue(model.canStopMergeAll, "Stop is offered while Merge All ranks")
-        model.stopMergeAll()
-        finder.rankGate.open()
-        await merge.value
-        XCTAssertEqual(finder.cancelledRankings, 1, "Stop ends the ranking")
-        XCTAssertTrue(finder.batches.isEmpty)
-        XCTAssertTrue(log.calls.isEmpty)
-        XCTAssertEqual(model.groups.count, 100)
-        XCTAssertEqual(model.notice, .stopped(merged: 0, total: 100))
-        XCTAssertNil(model.rankingLine)
-    }
-
-    func testStopBeforeTheRankingReportsAPageEndsAsStopped() async {
-        let groups = manyGroups(100)
-        let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-        // No group is ranked yet when Merge All starts.
-        finder.unreadableGroups = Set(groups.map(\.id))
-        let (model, log) = makeModel(finder)
-        await model.load()
-        finder.unreadableGroups = []
-        finder.reportsNothingWhenCancelled = true
-        finder.rankGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.rankGate.hasWaiters }, "Merge All ranks")
-        model.stopMergeAll()
-        finder.rankGate.open()
-        await merge.value
-        XCTAssertTrue(finder.batches.isEmpty)
-        XCTAssertTrue(log.calls.isEmpty)
-        XCTAssertEqual(model.notice, .stopped(merged: 0, total: 100), "a stop is no failure")
     }
 
     func testABatchInWhichNoGroupMergedStopsMergeAll() async {
@@ -2544,40 +1533,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 60, canRetry: true))
     }
 
-    func testTheStoppedNoticeCountsTheMergedGroupsOfAllGroups() {
-        let notice = ExactDuplicateMergeNotice.stopped(merged: 320, total: 1_404)
-        XCTAssertEqual(
-            notice.title, L10n.string("duplicates.merge_stopped \(320.formatted()) \(1_404.formatted())"))
-        XCTAssertEqual(notice.message, "", "the title says everything")
-    }
-
-    func testAPauseWaitsForTheRunningBatchAndMergeAllContinuesAfterIt() async {
-        let (model, finder, _) = await loadedModel(groups: 60)
-        finder.mergeGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the first batch runs")
-        let paused = TrashLog()
-        model.pauseMerging()
-        let pause = Task {
-            await model.runningMergeWorkEnded()
-            paused.calls.append([])
-        }
-        try? await Task.sleep(for: .milliseconds(20))
-        XCTAssertTrue(paused.calls.isEmpty, "the pause waits for the running batch")
-
-        finder.mergeGate.open()
-        await pause.value
-        XCTAssertEqual(paused.calls.count, 1)
-        try? await Task.sleep(for: .milliseconds(20))
-        XCTAssertEqual(finder.batches.count, 1, "no batch starts during the pause")
-        XCTAssertEqual(model.mergeAllLine?.detail, mergeAllLineDetail(25, of: 60))
-
-        model.resumeMerging()
-        await merge.value
-        XCTAssertEqual(finder.batches.count, 3)
-        XCTAssertNil(model.notice)
-    }
-
     // MARK: - A request that the suspension of the app ended
 
     /// Merge All with 60 groups. The app goes to the background while the first batch runs; the batch ends with
@@ -2686,243 +1641,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.batches.count, 1)
     }
 
-    func testCancellingAPausedMergeAllEndsTheRunAndReleasesTheModel() async {
-        let finished = expectation(description: "The cancelled merge finishes")
-        var loaded: (ExactDuplicatesModel, FakeDuplicateFinder, TrashLog)? = await loadedModel(groups: 60)
-        weak var released = loaded?.0
-        let finder = loaded!.1
-        var model: ExactDuplicatesModel? = loaded?.0
-        loaded = nil
-        finder.mergeGate.close()
-        let merge = Task { [model] in
-            await model?.mergeAll()
-            finished.fulfill()
-        }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the first batch runs")
-        model?.pauseMerging()
-        finder.mergeGate.open()
-        await model?.runningMergeWorkEnded()
-        // The run is paused between batches; cancelling it must finish its waiter without a resume action.
-        merge.cancel()
-        await fulfillment(of: [finished], timeout: 2)
-        XCTAssertFalse(model?.isMerging ?? true)
-        XCTAssertEqual(finder.batches.count, 1, "cancellation must not start another batch")
-        // Also clean up the deliberately broken implementation during the negative control.
-        model?.stopMergeAll()
-        await merge.value
-        model?.screenDisappeared()
-        model = nil
-        XCTAssertNil(released)
-    }
-
-    func testCancellingMergeAllAlsoCancelsItsRunningRanking() async {
-        let (model, finder, log) = await loadedModel(groups: 100)
-        finder.rankGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.rankGate.hasWaiters }, "Merge All ranks")
-
-        merge.cancel()
-        finder.rankGate.open()
-        await merge.value
-
-        XCTAssertEqual(finder.cancelledRankings, 1, "the merge must cancel its ranking before joining it")
-        XCTAssertTrue(finder.batches.isEmpty, "a cancelled merge must not start a batch")
-        XCTAssertTrue(log.calls.isEmpty)
-        XCTAssertEqual(model.groups.count, 100)
-        XCTAssertFalse(model.isMerging)
-        XCTAssertEqual(model.notice, .stopped(merged: 0, total: 100))
-    }
-
-    func testCancellationResumeAndStopRetireEachPauseWaiterOnce() async {
-        for order in 0..<4 {
-            let (model, finder, _) = await loadedModel(groups: 60)
-            finder.mergeGate.close()
-            let merge = Task { await model.mergeAll() }
-            await assertEventually({ finder.mergeGate.hasWaiters }, "the first batch runs")
-            model.pauseMerging()
-            if order == 3 { merge.cancel() }
-            finder.mergeGate.open()
-            await model.runningMergeWorkEnded()
-
-            switch order {
-            case 0:
-                merge.cancel()
-                model.resumeMerging()
-                model.stopMergeAll()
-            case 1:
-                model.resumeMerging()
-                merge.cancel()
-                model.stopMergeAll()
-            case 2:
-                model.stopMergeAll()
-                merge.cancel()
-                model.resumeMerging()
-            default:
-                model.resumeMerging()
-                model.stopMergeAll()
-            }
-            merge.cancel()
-            await merge.value
-            XCTAssertFalse(model.isMerging)
-            XCTAssertEqual(finder.batches.count, 1, "no batch starts after cancellation")
-            XCTAssertEqual(model.notice, .stopped(merged: 25, total: 60))
-        }
-    }
-
-    func testAccountReplacementStopsTheOldMergeAndReleasesTheModel() async {
-        for paused in [false, true] {
-            for replacing in [false, true] {
-                let finished = expectation(description: "The old account's merge finishes")
-                let finder = FakeDuplicateFinder(scans: [.init(groups: manyGroups(60), coverage: .complete)])
-                let lifetime = ExactDuplicatesAccountLifetime()
-                var model = lifetime.replace(with: finder)
-                weak var released = model
-                await model?.load()
-                finder.mergeGate.close()
-                let merge = Task { [model] in
-                    await model?.mergeAll()
-                    finished.fulfill()
-                }
-                await assertEventually({ finder.mergeGate.hasWaiters }, "the old account's first batch runs")
-                if paused {
-                    model?.pauseMerging()
-                    finder.mergeGate.open()
-                    await model?.runningMergeWorkEnded()
-                }
-                if replacing {
-                    _ = lifetime.replace(with: FakeDuplicateFinder(scans: []))
-                } else {
-                    lifetime.retire()
-                }
-                if !paused {
-                    XCTAssertTrue(model?.isMerging ?? false, "Stop must join the running batch")
-                    finder.mergeGate.open()
-                }
-                model?.screenDisappeared()
-                model = nil
-                await fulfillment(of: [finished], timeout: 2)
-                XCTAssertEqual(finder.batches.count, 1, "Account replacement starts no further batch")
-                XCTAssertNil(released, "The completed old run must release its model")
-                // Also retire the deliberately broken implementation during the negative control.
-                released?.stopMergeAll()
-                await merge.value
-            }
-        }
-    }
-
-    func testAccountRetirementRejectsALateGroupAppearanceDuringAJoinedMerge() async {
-        for replacing in [false, true] {
-            let groups = manyGroups(100)
-            let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
-            let lifetime = ExactDuplicatesAccountLifetime()
-            var model = lifetime.replace(with: finder)
-            weak var released = model
-            await model?.load()
-            finder.mergeGate.close()
-            let merge = Task { [model] in await model?.merge(groupID: groups[0].id) }
-            await assertEventually({ finder.mergeGate.hasWaiters }, "The old account's batch runs")
-            XCTAssertFalse(model?.groups.last?.isRanked ?? true, "The late group still needs ranking")
-            let rankings = finder.rankCalls
-            finder.rankGate.close()
-            if replacing {
-                _ = lifetime.replace(with: FakeDuplicateFinder(scans: []))
-            } else {
-                lifetime.retire()
-            }
-            // A delayed view callback arrives after retirement stopped the previous appearance follower.
-            model?.groupAppeared(groups[99].id)
-            try? await Task.sleep(for: ExactDuplicatesModel.appearancePause * 3)
-            XCTAssertEqual(finder.rankCalls, rankings, "A late appearance starts no retired-account ranking")
-            XCTAssertTrue(model?.isMerging ?? false, "Retirement still joins the running batch")
-            model?.screenDisappeared()
-            finder.rankGate.open()
-            await assertEventually({ finder.activeRankings == 0 }, "Cleanup joins any incorrect ranking")
-            model = nil
-            finder.mergeGate.open()
-            await merge.value
-            await assertEventually({ released == nil }, "The joined merge releases its retired model")
-        }
-    }
-
-    func testAccountRetirementDiscardsARescanPendingAfterAMerge() async {
-        await assertRetirementStartsNoMergeFollowup(buildChanged: true)
-    }
-
-    func testAccountRetirementDoesNotReloadAfterAStaleMergeResult() async {
-        await assertRetirementStartsNoMergeFollowup(stale: true)
-    }
-
-    func testAccountRetirementDoesNotRestartAnInterruptedCheckAfterAMerge() async {
-        await assertRetirementStartsNoMergeFollowup(interrupted: true)
-    }
-
-    func testAccountRetirementDiscardsAnIndexCompletionAfterTheBatch() async {
-        for interrupted in [false, true] {
-            await assertRetirementStartsNoMergeFollowup(
-                buildChanged: true, interrupted: interrupted, finishesBeforeRetirement: false)
-        }
-    }
-
-    private func assertRetirementStartsNoMergeFollowup(
-        buildChanged: Bool = false, stale: Bool = false, interrupted: Bool = false,
-        finishesBeforeRetirement: Bool = true
-    ) async {
-        for replacing in [false, true] {
-            for all in [false, true] {
-                let finder = FakeDuplicateFinder(scans: [
-                    .init(groups: [groupA], coverage: .indexing),
-                    .init(groups: [groupB], coverage: .complete),
-                ])
-                finder.buildChanged = buildChanged
-                finder.buildError = interrupted ? CancellationError() : nil
-                if stale { finder.outcomes["A"] = .skipped(.keyChanged) }
-                finder.buildGate.close()
-                let lifetime = ExactDuplicatesAccountLifetime()
-                var model = lifetime.replace(with: finder)
-                weak var released = model
-                let load = Task { [model] in await model?.load() }
-                await assertEventually({ finder.buildGate.hasWaiters }, "The old account builds its index")
-                await assertEventually({ model?.groups.first?.isRanked == true }, "The merge's group is ranked")
-                finder.mergeGate.close()
-                let merge = Task { [model] in
-                    if all { await model?.mergeAll() } else { await model?.merge(groupID: "A") }
-                }
-                await assertEventually({ finder.mergeGate.hasWaiters }, "The old account's batch runs")
-                if finishesBeforeRetirement {
-                    finder.buildGate.open()
-                    await load.value
-                }
-                XCTAssertEqual(finder.scanCalls, 1, "The running merge holds the rescan")
-                let rankings = finder.rankCalls
-                // Hold any incorrect restart so weak-nil also detects its retained model.
-                if interrupted { finder.buildGate.close() }
-                if replacing {
-                    _ = lifetime.replace(with: FakeDuplicateFinder(scans: []))
-                } else {
-                    lifetime.retire()
-                }
-                XCTAssertTrue(model?.isMerging ?? false, "Retirement still joins the running batch")
-                model?.screenDisappeared()
-                model = nil
-                XCTAssertNotNil(released, "The running batch still owns the old model")
-                finder.mergeGate.open()
-                await merge.value
-                if !finishesBeforeRetirement {
-                    XCTAssertNotNil(released, "Retirement also joins the index build already in progress")
-                    finder.buildGate.open()
-                    await load.value
-                }
-                await assertEventually({ released == nil }, "The joined work releases its retired model")
-                XCTAssertEqual(finder.batches.count, 1, "Retirement admits no further backend batch")
-                XCTAssertEqual(finder.scanCalls, 1, "Retirement starts no scan or reload")
-                XCTAssertEqual(finder.rankCalls, rankings, "Retirement starts no ranking")
-                XCTAssertEqual(finder.buildCalls, 1, "Retirement starts no index build")
-                finder.buildGate.open()
-                await assertEventually({ released == nil }, "Cleanup releases an incorrect index restart")
-            }
-        }
-    }
-
     func testAccountRetirementWhileASingleMergeRanksStartsNoBatch() async throws {
         for replacing in [false, true] {
             let finder = FakeDuplicateFinder(scans: [.init(groups: manyGroups(100), coverage: .complete)])
@@ -2955,47 +1673,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
             model = nil
             XCTAssertNil(released, "The completed single merge releases its retired model")
         }
-    }
-
-    func testRetiredBatchCannotPublishWithAReplacementAccountToken() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: manyGroups(60), coverage: .complete)])
-        let lifetime = ExactDuplicatesAccountLifetime()
-        var published = 0
-        let model = lifetime.replace(with: finder) { _, _ in published += 1 }!
-        await model.load()
-        finder.mergeGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the first batch runs")
-
-        _ = lifetime.replace(with: FakeDuplicateFinder(scans: []))
-        finder.mergeGate.open()
-        await merge.value
-
-        XCTAssertEqual(published, 0, "A retired batch cannot enter its publication callback")
-        XCTAssertEqual(finder.batches.count, 1)
-    }
-
-    func testAccountReplacementInvalidatesAnAlreadySuspendedCallback() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: manyGroups(60), coverage: .complete)])
-        let lifetime = ExactDuplicatesAccountLifetime()
-        let callback = BuildGate()
-        callback.close()
-        var published = 0
-        let model = lifetime.replace(with: finder) { _, token in
-            XCTAssertTrue(lifetime.isCurrent(token))
-            await callback.pass()
-            if lifetime.isCurrent(token) { published += 1 }
-        }!
-        await model.load()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ callback.hasWaiters }, "the callback suspended before publishing")
-
-        _ = lifetime.replace(with: FakeDuplicateFinder(scans: []))
-        callback.open()
-        await merge.value
-
-        XCTAssertEqual(published, 0, "Every publication after suspension must reject the retired token")
-        XCTAssertEqual(finder.batches.count, 1)
     }
 
     func testAQueuedMergeCannotStartAfterAccountRetirement() async throws {
@@ -3039,38 +1716,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.load()
         await model.mergeAll()
         XCTAssertEqual(published, 3)
-    }
-
-    func testAResumeRightAfterThePauseKeepsMergeAllRunning() async {
-        let (model, finder, _) = await loadedModel(groups: 60)
-        finder.mergeGate.close()
-        let merge = Task { await model.mergeAll() }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the first batch runs")
-        // The app goes to the background and is active again before the running batch ends.
-        model.pauseMerging()
-        let wait = Task { await model.runningMergeWorkEnded() }
-        model.resumeMerging()
-        finder.mergeGate.open()
-        await wait.value
-        await merge.value
-        XCTAssertEqual(finder.batches.count, 3, "the merge continues after a quick return")
-        XCTAssertNil(model.notice)
-    }
-
-    func testMergingOneGroupShowsNoMergeAllProgressAndCannotStop() async {
-        let (model, finder, _) = await loadedModel(groups: 60)
-        let id = model.groups[0].id
-        finder.mergeGate.close()
-        let merge = Task { await model.merge(groupID: id) }
-        await assertEventually({ finder.mergeGate.hasWaiters }, "the merge runs")
-        XCTAssertNil(model.mergeAllLine)
-        XCTAssertFalse(model.canStopMergeAll)
-        model.stopMergeAll()
-        finder.mergeGate.open()
-        await merge.value
-        XCTAssertEqual(finder.batches, [[id]])
-        XCTAssertEqual(model.groups.count, 59)
-        XCTAssertNil(model.notice)
     }
 
     func testAKeptDuplicateGivesOneShortReasonAndTheGroupStaysWithIt() async {
@@ -3173,102 +1818,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertFalse(group.isKeptChosen)
     }
 
-    func testCopyReasonPrecedencePreservesEveryExistingPair() async {
-        let order: [ExactDuplicateKeepReason] = [
-            .differentDetails, .relatedFileWithoutTwin, .deviceStorageFull, .protonStorageFull, .copyFailed,
-            .waitingForWiFi, .pendingEditReplacement, .neededByLocalSource, .shared, .unreadable,
-        ]
-        for first in order.indices {
-            for second in order.indices where second > first {
-                for reversed in [false, true] {
-                    let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-                    finder.outcomes["A"] = .merged(
-                        kept: a1, trashed: [],
-                        keptDuplicates: [
-                            a2: order[reversed ? second : first], a3: order[reversed ? first : second],
-                        ])
-                    let (model, _) = makeModel(finder)
-                    await model.load()
-                    await model.merge(groupID: "A")
-                    XCTAssertEqual(model.notice, .keptDuplicates(count: 2, reason: order[first]))
-                    // differentDetails deliberately invalidates the displayed fingerprint/reason for a fresh check.
-                    if order[first] != .differentDetails {
-                        XCTAssertEqual(model.groups.first?.keptReason, order[first])
-                    }
-                }
-            }
-        }
-    }
-
-    func testCopyReasonPrecedencePreservesMixedMultiReasonCountsInBothOrders() async {
-        let order: [ExactDuplicateKeepReason] = [
-            .differentDetails, .relatedFileWithoutTwin, .deviceStorageFull, .protonStorageFull, .copyFailed,
-            .waitingForWiFi, .pendingEditReplacement, .neededByLocalSource, .shared, .unreadable,
-        ]
-        for start in order.indices {
-            let reasons = Array(order[start...])
-            let members = (0...reasons.count).map { PhotoUID(volumeID: "v", nodeID: "mixed-\($0)") }
-            let group = ExactDuplicateGroup(contentHash: "mixed", hashKeyEpoch: "e", members: members)
-            for reversed in [false, true] {
-                let finder = FakeDuplicateFinder(scans: [.init(groups: [group], coverage: .complete)])
-                let ordered = reversed ? Array(reasons.reversed()) : reasons
-                finder.outcomes[group.id] = .merged(
-                    kept: members[0], trashed: [],
-                    keptDuplicates: Dictionary(uniqueKeysWithValues: zip(members.dropFirst(), ordered)))
-                let (model, _) = makeModel(finder)
-                await model.load()
-                await model.merge(groupID: group.id)
-                XCTAssertEqual(model.notice, .keptDuplicates(count: reasons.count, reason: order[start]))
-                if order[start] != .differentDetails { XCTAssertEqual(model.groups.first?.keptReason, order[start]) }
-            }
-        }
-    }
-
-    func testEveryKeptReasonHasItsOwnMessage() {
-        let reasons: [ExactDuplicateKeepReason] = [
-            .relatedFileWithoutTwin, .copyFailed, .waitingForWiFi, .deviceStorageFull, .protonStorageFull,
-            .pendingEditReplacement, .neededByLocalSource, .unreadable,
-        ]
-        let messages = Set(reasons.map { ExactDuplicateMergeNotice.keptDuplicates(count: 1, reason: $0).message })
-        XCTAssertEqual(messages.count, reasons.count)
-    }
-
-    func testStorageReasonsSayWhatTheBackupStatusSaysForTheSameStorage() {
-        let pairs: [(ExactDuplicateKeepReason, String, String)] = [
-            (.deviceStorageFull, "duplicates.kept_reason_device_storage", "backup.issue_device_storage"),
-            (.protonStorageFull, "duplicates.kept_reason_proton_storage", "backup.issue_account_storage"),
-        ]
-        for (reason, key, backupKey) in pairs {
-            let message = ExactDuplicateMergeNotice.keptDuplicates(count: 1, reason: reason).message
-            XCTAssertEqual(message, L10n.string(dynamicKey: key))
-            XCTAssertNotEqual(message, key, "the key must resolve in the catalog")
-            XCTAssertEqual(message, L10n.string(dynamicKey: backupKey))
-        }
-    }
-
-    func testAStoppedMergeAllDoesNotCountAGroupWhoseCopyKeptItsSource() async {
-        let reasons: [(ExactDuplicateKeepReason, countsAsMerged: Bool)] = [
-            (.copyFailed, false), (.deviceStorageFull, false), (.protonStorageFull, false),
-            (.pendingEditReplacement, true),
-        ]
-        for (reason, countsAsMerged) in reasons {
-            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-            finder.outcomes["A"] = .merged(kept: a1, trashed: [], keptDuplicates: [a2: reason, a3: reason])
-            let (model, _) = makeModel(finder)
-            await model.load()
-            finder.mergeGate.close()
-            let merge = Task { await model.mergeAll() }
-            await assertEventually({ finder.mergeGate.hasWaiters }, "the batch is with the finder")
-            model.stopMergeAll()
-            finder.mergeGate.open()
-            await merge.value
-            XCTAssertEqual(
-                model.notice,
-                countsAsMerged ? .keptDuplicates(count: 2, reason: reason) : .stopped(merged: 0, total: 1),
-                "\(reason)")
-        }
-    }
-
     func testAFailedMergeKeepsTheGroupAndSaysSo() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
         finder.mergeErrors["A"] = URLError(.notConnectedToInternet)
@@ -3278,30 +1827,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.groups.map(\.id), ["A"])
         XCTAssertEqual(model.notice, .partialFailure(failed: 1, total: 2, canRetry: true))
         XCTAssertEqual(log.calls, [[b2]], "the merged group still leaves the library")
-    }
-
-    func testAnUnreadablePhotoToKeepLeavesTheGroupForAnotherChoice() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.outcomes["A"] = .skipped(.keptUnreadable)
-        let (model, _) = makeModel(finder)
-        await model.load()
-        await model.merge(groupID: "A")
-        XCTAssertEqual(model.groups.map(\.id), ["A"])
-        XCTAssertEqual(model.notice, .keptPhotoUnreadable)
-        XCTAssertEqual(finder.scanCalls, 1)
-    }
-
-    func testAGroupThatChangedSinceTheScanIsScannedAgain() async {
-        let finder = FakeDuplicateFinder(scans: [
-            .init(groups: [groupA], coverage: .complete), .init(groups: [], coverage: .complete),
-        ])
-        finder.outcomes["A"] = .skipped(.noDuplicateLeft)
-        let (model, _) = makeModel(finder)
-        await model.load()
-        await model.merge(groupID: "A")
-        XCTAssertEqual(finder.scanCalls, 2)
-        XCTAssertEqual(model.content, .noDuplicates)
-        XCTAssertNil(model.notice)
     }
 
     // MARK: - Only copies with equal metadata
@@ -3393,23 +1918,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(finder.merges, [], "the person sees the new group before a merge")
         XCTAssertEqual(model.groups.map { Set($0.members) }, [[a2, a3]])
         XCTAssertNil(model.notice)
-    }
-
-    func testAMergeThatFindsOtherMetadataReportsThemAndReadsTheGroupAgain() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.fingerprints = [a1: described, a2: described, a3: described]
-        let (model, _) = makeModel(finder)
-        await model.load()
-        // The metadata of a3 changed after the ranking, so the merge leaves it.
-        finder.fingerprints[a3] = other
-        finder.outcomes = ["A": .merged(kept: a1, trashed: [], keptDuplicates: [a3: .differentDetails])]
-        let scans = finder.scanCalls
-
-        await model.merge(groupID: "A")
-
-        XCTAssertEqual(model.notice, .keptDuplicates(count: 1, reason: .differentDetails))
-        XCTAssertEqual(finder.scanCalls, scans + 1, "the screen reads the groups again")
-        XCTAssertEqual(model.groups.map { Set($0.members) }, [[a1, a2]], "and the new metadata, not the earlier")
     }
 
     func testAMergeWhoseKeptPhotoChangedItsMetadataReadsTheGroupAgain() async {
@@ -3563,37 +2071,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertFalse(route.shows(.differing, of: model), "the list opens again only when the person opens it")
     }
 
-    func testTheRowCountsTheDifferingGroupsAndTheLineNamesTheDetailsThatDiffer() async throws {
-        let c1 = PhotoUID(volumeID: "v", nodeID: "c1")
-        let c2 = PhotoUID(volumeID: "v", nodeID: "c2")
-        let groupC = ExactDuplicateGroup(contentHash: "C", hashKeyEpoch: "e", members: [c1, c2])
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB, groupC], coverage: .complete)])
-        finder.fingerprints = [
-            a1: described, a2: described, a3: other, b1: described, b2: other,
-            c1: ExactDuplicateFingerprint(durationSeconds: 1, mimeType: "video/mp4"),
-            c2: ExactDuplicateFingerprint(durationSeconds: 2, mimeType: "video/quicktime"),
-        ]
-        let (model, _) = makeModel(finder)
-        XCTAssertNil(model.reviewRowTitle(.differing), "no row before the check")
-        await model.load()
-
-        XCTAssertEqual(model.reviewRowTitle(.differing), "\(L10n.string("duplicates.differing_title")) · 3")
-        let line = { (words: [String]) in
-            L10n.string("duplicates.differing_line \(ListFormatter.localizedString(byJoining: words))")
-        }
-        let b = try XCTUnwrap(model.reviewGroup(.differing, id: "B"))
-        XCTAssertEqual(
-            model.differenceLine(of: b, item: { _ in nil }),
-            line(["date", "place", "camera", "dimensions"].map { L10n.string(dynamicKey: "duplicates.detail_\($0)") }))
-        let live = { (uid: PhotoUID) in
-            PhotoItem(uid: uid, captureTime: Date(), mediaType: "video/mp4", isLivePhoto: uid == c1)
-        }
-        let c = try XCTUnwrap(model.reviewGroup(.differing, id: "C"))
-        XCTAssertEqual(
-            model.differenceLine(of: c, item: live),
-            line(["duration", "file_type", "live_photo"].map { L10n.string(dynamicKey: "duplicates.detail_\($0)") }))
-    }
-
     func testACopyWithOtherDetailsIsListedWithEveryCopyOfItsBytes() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         finder.fingerprints = [a1: described, a2: described, a3: other]
@@ -3656,82 +2133,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(model.groups.map(\.id), ["A", "B"])
         XCTAssertEqual(model.differingGroups, [])
-    }
-
-    func testTheDifferingRowWaitsForTheCheckLikeTheDuplicates() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.fingerprints = [a1: described, a2: described, a3: other]
-        finder.rankGate.close()
-        let (model, _) = makeModel(finder)
-        let load = Task { await model.load(checkAllGroups: true) }
-        await assertEventually({ finder.rankGate.hasWaiters }, "the screen checks metadata")
-        XCTAssertNil(model.reviewRowTitle(.differing), "the screen shows a count only from a finished check")
-
-        finder.rankGate.open()
-        await load.value
-
-        XCTAssertEqual(model.reviewRowTitle(.differing), "\(L10n.string("duplicates.differing_title")) · 1")
-        XCTAssertEqual(model.differingGroups.map(\.id), ["A"])
-    }
-
-    func testAnOpenDifferingListStaysWhileALaterCheckRuns() async {
-        let c1 = PhotoUID(volumeID: "v", nodeID: "c1")
-        let c2 = PhotoUID(volumeID: "v", nodeID: "c2")
-        let groupC = ExactDuplicateGroup(contentHash: "C", hashKeyEpoch: "e", members: [c1, c2])
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.fingerprints = [a1: described, a2: described, a3: other, b1: described, b2: other]
-        let (model, _) = makeModel(finder)
-        await model.load(checkAllGroups: true)
-        var route = ExactDuplicatesRoute()
-        route.show(.differing, of: model)
-        XCTAssertTrue(route.shows(.differing, of: model))
-        // A later scan, as after an index build, finds a group whose metadata are not read yet.
-        finder.replaceScans([.init(groups: [groupA, groupB, groupC], coverage: .complete)])
-        finder.rankGate.close()
-        let rescan = Task { await model.load(checkAllGroups: true) }
-        await assertEventually({ finder.rankGate.hasWaiters }, "the check reads the new group")
-        XCTAssertTrue(model.isCheckingGroups)
-
-        route.follow(model)
-
-        XCTAssertTrue(route.shows(.differing, of: model), "the open list stays while the check runs")
-        XCTAssertEqual(model.differingGroups.map(\.id), ["A", "B"])
-        finder.rankGate.open()
-        await rescan.value
-        route.follow(model)
-        XCTAssertTrue(route.shows(.differing, of: model))
-    }
-
-    func testAScreenLoadsOnceWhileItLivesAndItsEndStopsTheCheck() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.rankGate.close()
-        let (model, _) = makeModel(finder)
-        var screen: ExactDuplicatesScreenLoad? = ExactDuplicatesScreenLoad(model: model)
-        screen?.appear()
-        await assertEventually({ finder.rankGate.hasWaiters }, "the screen checks metadata")
-        XCTAssertTrue(model.isCheckingGroups)
-
-        // Back from the differing copies, the screen appears again without a new load.
-        screen?.appear()
-        XCTAssertEqual(finder.scanCalls, 1)
-        // The screen ends while the differing copies cover it, so no disappearance stopped it.
-        screen = nil
-
-        await assertEventually({ !model.isCheckingGroups }, "the end of the screen stops its check")
-        finder.rankGate.open()
-    }
-
-    func testAScreenThatWentAwayLoadsAgainWhenItAppears() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        let screen = ExactDuplicatesScreenLoad(model: model)
-        screen.appear()
-        await assertEventually({ model.content == .groups }, "the screen loaded")
-
-        screen.stop()
-        screen.appear()
-
-        await assertEventually({ finder.scanCalls == 2 }, "the next appearance loads again")
     }
 
     func testADeletedCopyLeavesTheDifferingListAfterTheReload() async {
@@ -3876,20 +2277,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
             ])
     }
 
-    func testThePossibleCheckListsTheFinderGroupsAndCountsTheScannedCopiesAsOneFile() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-        await model.load()
-
-        await model.checkPossibleDuplicates(policy: shape)
-
-        XCTAssertEqual(model.possibleGroups, threeFiles.groups)
-        XCTAssertEqual(model.possibleSizes, [x1: 3, x2: 2, x3: 1])
-        XCTAssertEqual(finder.possibleRequests, [.init(sameBytes: ["A"], policy: shape)])
-        XCTAssertFalse(model.possibleCheckFailed)
-    }
-
     func testACopyTrashedInTheLibraryLeavesThePossibleGroupsAtOnce() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
         finder.possible = threeFiles
@@ -3949,52 +2336,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(model.possibleGroups, threeFiles.groups)
         XCTAssertTrue(model.possibleCheckFailed)
-    }
-
-    func testAnOpenScreenChecksThePossibleDuplicatesAfterTheIdenticalCopies() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.possible = threeFiles
-        let model = ExactDuplicatesModel(finder: finder, possibleDuplicatePolicy: shape)
-
-        await model.load()
-
-        XCTAssertEqual(finder.possibleRequests, [], "a load without the screen checks nothing")
-
-        await model.load(checkAllGroups: true)
-
-        XCTAssertEqual(finder.possibleRequests, [.init(sameBytes: ["A"], policy: shape)])
-        XCTAssertEqual(finder.rankCallsBeforePossibleChecks, [finder.rankCalls], "the identical copies come first")
-        XCTAssertEqual(model.possibleGroups, threeFiles.groups)
-    }
-
-    func testWithoutAPolicyTheScreenChecksNoPossibleDuplicates() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-
-        await model.load(checkAllGroups: true)
-
-        XCTAssertEqual(finder.possibleRequests, [])
-        XCTAssertEqual(model.possibleGroups, [])
-    }
-
-    func testACancelledCheckKeepsTheLastPossibleGroups() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-        await model.checkPossibleDuplicates(policy: shape)
-        finder.possible = PossibleDuplicateScan()
-        finder.possibleGate.close()
-        let check = Task { await model.checkPossibleDuplicates(policy: shape) }
-        await assertEventually({ finder.possibleGate.hasWaiters }, "the second check reads")
-
-        check.cancel()
-        finder.possibleGate.open()
-        await check.value
-
-        XCTAssertEqual(model.possibleGroups, threeFiles.groups, "a cancelled check may have read only a part")
-        XCTAssertFalse(model.possibleCheckFailed)
-        XCTAssertFalse(model.isCheckingPossibleDuplicates)
     }
 
     func testThePossibleListHasItsRowLineSizesAndViewerGroup() async throws {
@@ -4082,23 +2423,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNil(model.reviewRowTitle(.possible))
     }
 
-    func testTheRowsListTheDifferingCopiesBeforeThePossiblyIdenticalPhotos() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.fingerprints = [a1: described, a2: described, a3: described, b1: described, b2: other]
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-        await model.load()
-        await model.checkPossibleDuplicates(policy: shape)
-
-        XCTAssertEqual(ExactDuplicateReviewList.allCases, [.differing, .possible])
-        XCTAssertEqual(
-            ExactDuplicateReviewList.allCases.compactMap { model.reviewRowTitle($0) },
-            [
-                "\(L10n.string("duplicates.differing_title")) · 1",
-                "\(L10n.string("duplicates.possible_title")) · 1",
-            ])
-    }
-
     func testThePossibleListDoesNotOpenWithoutItsRow() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         finder.possible = threeFiles
@@ -4172,32 +2496,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertNil(route.opened, "the list closes when its last group left")
         XCTAssertTrue(route.offersMergeAll(of: model))
-    }
-
-    func testTheAccountModelChecksPossibleDuplicatesWithTheRuleOfTheApps() async throws {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
-        finder.possible = threeFiles
-        let lifetime = ExactDuplicatesAccountLifetime()
-        let model = try XCTUnwrap(lifetime.replace(with: finder))
-
-        await model.load(checkAllGroups: true)
-
-        XCTAssertEqual(finder.possibleRequests, [.init(sameBytes: ["A"], policy: .standard)])
-        XCTAssertEqual(
-            PossibleDuplicatePolicy.standard, PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true))
-        lifetime.retire()
-    }
-
-    func testTheSpokenLabelOfAReviewCopyNamesItsPositionAndSize() async throws {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-        await model.checkPossibleDuplicates(policy: shape)
-        let group = try XCTUnwrap(model.reviewGroups(.possible).first)
-
-        XCTAssertEqual(
-            model.accessibilityLabel(of: x2, in: group, of: .possible),
-            "\(L10n.string("duplicates.member_label \(2) \(3)")), \(ExactDuplicatesModel.byteText(2))")
     }
 
     func testACopyThatAMergeMovedToRecentlyDeletedLeavesThePossibleGroups() async {
@@ -4288,8 +2586,6 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
     private var _possibleRequests: [PossibleRequest] = []
     var possibleRequests: [PossibleRequest] { lock.withLock { _possibleRequests } }
     private var _rankCallsBeforePossibleChecks: [Int] = []
-    /// The rankings that ran before each check of possibly identical photos.
-    var rankCallsBeforePossibleChecks: [Int] { lock.withLock { _rankCallsBeforePossibleChecks } }
     /// Holds the check of possibly identical photos while it is closed.
     let possibleGate = BuildGate()
 

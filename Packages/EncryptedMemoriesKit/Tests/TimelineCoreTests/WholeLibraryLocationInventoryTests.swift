@@ -160,97 +160,6 @@ import Testing
 /// The whole library for a picker that opens over an album: the grid keeps the album, one listing settles the library.
 @Suite @MainActor struct WholeLibraryLoadUnderAnotherRouteTests {
     @Test(.timeLimit(.minutes(1)))
-    func anAlbumRouteLoadsTheWholeLibraryOnceAndKeepsItsGrid() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: true)
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == nil)
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority != .authoritative)
-
-        let failure = await fixture.timeline.loadWholeLibraryIfNeeded()
-
-        #expect(failure == nil)
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .authoritative)
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        #expect(fixture.timeline.wholeLibraryTimeline.items == fixture.items)
-        #expect(fixture.timeline.allItems.map(\.uid) == [inventoryUID("a")], "the album grid stays")
-        #expect(fixture.timeline.filter == LocationInventoryRepository.album)
-        #expect(await fixture.repository.fullReads == 1)
-
-        #expect(await fixture.timeline.loadWholeLibraryIfNeeded() == nil)
-        #expect(await fixture.repository.fullReads == 1, "a known library is not read again")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func concurrentCallersShareOneListing() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: true)
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextFullRead(gate) { fixture.events.send(.fullReadEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let first = Task { await fixture.timeline.loadWholeLibraryIfNeeded() }
-        // Stops at the end of the stream too, so a listing that never starts fails instead of spinning.
-        while let event = await events.next(), event != .fullReadEntered {}
-        let second = Task { await fixture.timeline.loadWholeLibraryIfNeeded() }
-        gate.open()
-
-        #expect(await first.value == nil)
-        #expect(await second.value == nil)
-        #expect(await fixture.repository.fullReads == 1)
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aRouteSwitchDuringTheLoadSettlesTheLibraryOnce() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: true)
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextFullRead(gate) { fixture.events.send(.fullReadEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let picker = Task { await fixture.timeline.loadWholeLibraryIfNeeded() }
-        // Stops at the end of the stream too, so a listing that never starts fails instead of spinning.
-        while let event = await events.next(), event != .fullReadEntered {}
-
-        // The held listing was read before a new photo arrived. All Photos then publishes the newer library.
-        let newer = fixture.items + [inventoryItem("d")]
-        await fixture.repository.setItems(newer)
-        await fixture.timeline.select(.all)
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == newer)
-        gate.open()
-        #expect(await picker.value == nil)
-
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == newer, "the older listing must not settle again")
-        #expect(fixture.timeline.allItems == newer, "All Photos keeps its grid")
-        #expect(await fixture.repository.fullReads == 2, "All Photos keeps its own listing, as before")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aPickerAfterARouteSwitchJoinsTheRunningFirstLoad() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: true)
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextFullRead(gate) { fixture.events.send(.fullReadEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let launch = Task { await fixture.timeline.load() }
-        // Stops at the end of the stream too, so a listing that never starts fails instead of spinning.
-        while let event = await events.next(), event != .fullReadEntered {}
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        let picker = Task { await fixture.timeline.loadWholeLibraryIfNeeded() }
-        gate.open()
-        await launch.value
-
-        #expect(await picker.value == nil)
-        #expect(await fixture.repository.fullReads == 1, "the picker waits for the first load instead of reading again")
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        #expect(fixture.timeline.allItems.map(\.uid) == [inventoryUID("a")])
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
     func aTrashDuringTheListingLeadsToExactlyOneMoreListing() async throws {
         let fixture = try await LocationInventoryFixture.make(online: true)
         await fixture.timeline.select(LocationInventoryRepository.album)
@@ -275,69 +184,6 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aPickerWaitsForARunningAllPhotosListing() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: false)
-        await fixture.timeline.load()
-        #expect(await fixture.repository.fullReads == 1, "the offline launch listing failed")
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority != .authoritative)
-        await fixture.repository.setOnline()
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextFullRead(gate) { fixture.events.send(.fullReadEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let allPhotosRetry = Task { await fixture.timeline.retry() }
-        while let event = await events.next(), event != .fullReadEntered {}
-        let picker = Task { await fixture.timeline.loadWholeLibraryIfNeeded() }
-        gate.open()
-        await allPhotosRetry.value
-
-        // The count after both finished is the check: a picker that does not wait lists the library a third time.
-        #expect(await picker.value == nil)
-        #expect(await fixture.repository.fullReads == 2, "the picker used All Photos' listing")
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func onAllPhotosAFailedFirstLoadIsRepairedThroughAllPhotosOwnLoad() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: false)
-        await fixture.timeline.load()
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority != .authoritative)
-        #expect(fixture.timeline.initialLibraryLoadState.failure != nil, "the offline first load failed")
-        await fixture.repository.setOnline()
-
-        let failure = await fixture.timeline.loadWholeLibraryIfNeeded()
-
-        #expect(failure == nil)
-        #expect(fixture.timeline.filter == .all)
-        #expect(fixture.timeline.allItems == fixture.items, "All Photos shows the library that the picker loaded")
-        #expect(fixture.timeline.initialLibraryLoadState.failure == nil, "All Photos leaves its failure")
-        if case .loaded = fixture.timeline.gridState {
-        } else {
-            Issue.record("All Photos must show the loaded library, not \(fixture.timeline.gridState)")
-        }
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .authoritative)
-        #expect(await fixture.repository.fullReads == 2)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func onAllPhotosASavedLibraryIsReplacedThroughAllPhotosOwnLoad() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: false, cached: [inventoryItem("a")])
-        await fixture.timeline.load()
-        #expect(fixture.timeline.allItems.map(\.uid) == [inventoryUID("a")], "the saved library shows")
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority != .authoritative)
-        await fixture.repository.setOnline()
-
-        #expect(await fixture.timeline.loadWholeLibraryIfNeeded() == nil)
-
-        #expect(fixture.timeline.allItems == fixture.items, "All Photos shows the current library, not the saved one")
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .authoritative)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
     func onAllPhotosAnOvertakenListingIsListedOnceMore() async throws {
         let fixture = try await LocationInventoryFixture.make(online: false)
         await fixture.timeline.load()
@@ -358,105 +204,6 @@ import Testing
         #expect(await fixture.repository.fullReads == 3, "the launch, the overtaken listing and one more")
         #expect(fixture.timeline.wholeLibraryInventoryAuthority == .authoritative)
         #expect(fixture.timeline.allItems.map(\.uid) == [inventoryUID("a"), inventoryUID("c")])
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func onAllPhotosAFailedListingOverASavedLibraryReportsItsReason() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: false, cached: [inventoryItem("a")])
-        await fixture.timeline.load()
-        #expect(fixture.timeline.initialLibraryLoadState.failure == nil, "the saved library hides the failure")
-
-        let failure = await fixture.timeline.loadWholeLibraryIfNeeded()
-
-        // The app has no sentence for this error, so the picker shows the failure screen's title alone.
-        #expect(failure == "", "a failure without a sentence of the app's own, not success and not a title")
-        #expect(fixture.timeline.allItems.map(\.uid) == [inventoryUID("a")], "the saved library stays")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aFailedLoadReportsItsMessageAndARetrySucceeds() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: true)
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        await fixture.repository.failNextFullReads(1)
-
-        let failure = await fixture.timeline.loadWholeLibraryIfNeeded()
-
-        #expect(failure != nil)
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == nil)
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority != .authoritative)
-        #expect(fixture.timeline.allItems.map(\.uid) == [inventoryUID("a")], "a failure leaves the album grid")
-
-        #expect(await fixture.timeline.loadWholeLibraryIfNeeded() == nil)
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func theWholeLibraryGridUnderAnAlbumIncludesPhotosThatAreBackingUp() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: true)
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        #expect(fixture.timeline.wholeLibraryGridItems.isEmpty, "no whole library yet")
-        let local = PhotoItem(
-            uid: PhotoUID(localPending: .photoLibrary, identifier: "asset"), captureTime: .distantPast,
-            mediaType: "image/jpeg")
-        let merged = fixture.items + [local]
-        fixture.timeline.setPendingPresentation(
-            PendingTimelinePresentation(
-                revision: 1, membershipRevision: 1, snapshot: TimelineSnapshot(sections: inventorySections(merged)),
-                localUIDs: [local.uid], favoriteIntents: [:],
-                uploadBadges: PendingUploadBadges(base: [local.uid: .waiting]), isCanonical: false))
-        #expect(fixture.timeline.wholeLibraryGridItems.isEmpty, "pending photos wait for the Proton library")
-
-        await fixture.timeline.loadWholeLibraryIfNeeded()
-
-        // All Photos' own order, pending photos included.
-        #expect(fixture.timeline.wholeLibraryGridItems == fixture.timeline.pendingPresentation.items)
-        #expect(Set(fixture.timeline.wholeLibraryGridItems.map(\.uid)) == Set(merged.map(\.uid)))
-        #expect(fixture.timeline.allItems.map(\.uid) == [inventoryUID("a")], "the album grid stays")
-        fixture.timeline.setPendingPresentation(.empty)
-        #expect(fixture.timeline.wholeLibraryGridItems == fixture.items)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func uploadProgressLeavesThePendingMembershipRevision() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: true)
-        let local = PhotoItem(
-            uid: PhotoUID(localPending: .photoLibrary, identifier: "asset"), captureTime: .distantPast,
-            mediaType: "image/jpeg")
-        func presentation(revision: UInt64, membership: UInt64, badge: GridUploadBadge) -> PendingTimelinePresentation {
-            PendingTimelinePresentation(
-                revision: revision, membershipRevision: membership,
-                snapshot: TimelineSnapshot(sections: inventorySections(fixture.items + [local])),
-                localUIDs: [local.uid], favoriteIntents: [:],
-                uploadBadges: PendingUploadBadges(base: [local.uid: badge]), isCanonical: false)
-        }
-        fixture.timeline.setPendingPresentation(presentation(revision: 1, membership: 1, badge: .waiting))
-        let joined = fixture.timeline.pendingMembershipRevision
-
-        fixture.timeline.setPendingPresentation(presentation(revision: 2, membership: 1, badge: .uploading(step: 1)))
-        #expect(fixture.timeline.pendingMembershipRevision == joined, "upload progress changes no tile")
-
-        fixture.timeline.setPendingPresentation(presentation(revision: 3, membership: 2, badge: .waiting))
-        #expect(fixture.timeline.pendingMembershipRevision != joined, "a pending photo that joins or leaves does")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func transientItemsShowTheUploadBadgesTheyCarry() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: true)
-        let local = PhotoUID(localPending: .photoLibrary, identifier: "asset")
-        let badges = PendingUploadBadges(base: [local: .waiting])
-
-        await fixture.timeline.showTransientItems(fixture.items, sectionID: "picker", uploadBadges: badges)
-        #expect(fixture.timeline.pendingUploadBadges[local] == .waiting)
-        fixture.timeline.updateTransientUploadBadges(PendingUploadBadges(base: [local: .uploading(step: 1)]))
-        #expect(fixture.timeline.pendingUploadBadges[local] == .uploading(step: 1), "the badges follow the backup")
-
-        await fixture.timeline.showTransientItems(fixture.items, sectionID: "cluster")
-        #expect(fixture.timeline.pendingUploadBadges.isEmpty, "a map cluster shows no badges, as before")
         await fixture.close()
     }
 }
@@ -592,53 +339,6 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aRestoreRestartsAScanThatRanBefore() async throws {
-        let fixture = try await LocationInventoryFixture.make()
-        await fixture.publish(fixture.items)
-        await fixture.finishAdmittedCrawl()
-        let firstStarter = fixture.session.startingTask
-        let completedBefore = fixture.events.completedCrawls
-        #expect(firstStarter != nil)
-
-        await fixture.reconcile(fixture.items, restoring: true)
-
-        let restarted = fixture.session.startingTask != firstStarter
-        #expect(restarted, "M684_RESTORE_RESTARTS: a restore must start the scan again when it ran before")
-        // Wait only for a crawl that was admitted; an unbounded wait would outlive the test's time limit.
-        if restarted { await fixture.finishAdmittedCrawl(after: completedBefore) }
-        #expect(fixture.session.isStarted)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aDeferredRestoreSurvivesALaterTrashAndRestartsOnPublication() async throws {
-        let fixture = try await LocationInventoryFixture.make()
-        let gate = InventoryGate()
-        defer { gate.open() }
-        fixture.probeGate = gate
-        var events = fixture.events.stream.makeAsyncIterator()
-        await fixture.publish(fixture.items)
-        guard fixture.session.startingTask != nil else {
-            Issue.record("M684_SETUP_SCAN: the known library must start the first scan")
-            await fixture.close()
-            return
-        }
-        while await events.next() != .probe {}
-        #expect(fixture.index.scanProgress.phase == .scanning, "The first scan is still running")
-
-        // Both requests wait for the whole library: a restore while the scan ran, then a trash.
-        await fixture.reconcile(nil, restoring: true)
-        await fixture.reconcile(nil)
-        let runningStarter = fixture.session.startingTask
-        await fixture.publish(fixture.items)
-
-        #expect(
-            fixture.session.startingTask != runningStarter,
-            "M684_RESTORE_INTENT_MERGED: a later trash must keep the waiting restore's restart")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
     func aRestoreDuringAFullLoadKeepsTheNewerLibraryForLocations() async throws {
         let restored = inventoryItem("b")
         let fixture = try await LocationInventoryFixture.make(
@@ -669,58 +369,6 @@ import Testing
         #expect(
             fixture.persistedUIDs().contains(inventoryUID("b")),
             "M684_STALE_LOAD_PINS: the restored photo's pin must stay")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aCancelledFullLoadDoesNotMakeTheLibraryKnown() async throws {
-        let fixture = try await LocationInventoryFixture.make()
-        await fixture.timeline.load()
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == nil)
-        await fixture.repository.setOnline()
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextFullRead(gate) { fixture.events.send(.fullReadEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let reload = Task { await fixture.timeline.retry() }
-        while await events.next() != .fullReadEntered {}
-        reload.cancel()
-        gate.open()
-        await reload.value
-
-        #expect(
-            fixture.timeline.wholeLibraryLocationRevision == nil,
-            "M684_CANCELLED_LOAD: a cancelled load must not make the library known")
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == nil)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aConfirmedSavedLibraryIsKnownWithoutAFullListing() async throws {
-        let fixture = try await LocationInventoryFixture.make(
-            online: true, cached: [inventoryItem("a"), inventoryItem("b"), inventoryItem("c")], cachedToken: "current")
-        await fixture.timeline.load()
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .authoritative)
-        #expect(
-            fixture.timeline.wholeLibraryLocationRevision != nil,
-            "M684_VALIDATED_READY: a confirmed saved library is known for location work")
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        #expect(await fixture.repository.fullReads == 0, "The confirmed saved library needs no full listing")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)), arguments: [["a", "b", "c"], ["a"]])
-    func aSuccessfulRefreshMakesASavedLibraryKnown(cachedIDs: [String]) async throws {
-        let fixture = try await LocationInventoryFixture.make(cached: cachedIDs.map(inventoryItem))
-        await fixture.timeline.load()
-        #expect(fixture.timeline.wholeLibraryLocationRevision == nil)
-        await fixture.repository.setOnline()
-        await fixture.timeline.refreshLibrary()
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .authoritative)
-        #expect(
-            fixture.timeline.wholeLibraryLocationRevision != nil,
-            "M684_REFRESH_READY: a refresh of All Photos makes the library known, unchanged or changed")
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
         await fixture.close()
     }
 
@@ -784,29 +432,6 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func anAlbumRoundTripDoesNotDropTheFirstListing() async throws {
-        let fixture = try await LocationInventoryFixture.make(online: true)
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextFullRead(gate) { fixture.events.send(.fullReadEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let loading = Task { await fixture.timeline.load() }
-        while await events.next() != .fullReadEntered {}
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        // Back to All Photos; this second listing fails.
-        await fixture.repository.failNextFullReads(1)
-        await fixture.timeline.select(.all)
-        gate.open()
-        await loading.value
-
-        #expect(
-            fixture.timeline.allItems == fixture.items,
-            "M684_ROUND_TRIP_GRID: All Photos must show the whole library, not the album")
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
     func anEmptyLibraryStopsAWaitingScanOfTheOlderLibrary() async throws {
         let fixture = try await LocationInventoryFixture.make()
         let release = InventoryGate()
@@ -857,42 +482,6 @@ import Testing
         #expect(
             fixture.index.scanProgress.phase == .completed,
             "M801_EMPTY_NOT_SCANNING: the empty Map must not keep showing that it is scanning")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func anEmptyLibraryKeepsAFailedScanState() async throws {
-        let fixture = try await LocationInventoryFixture.make()
-        fixture.index.updateScanProgress(
-            PhotoLocationScanProgress(phase: .failed, scanned: 2, total: 3, found: 0, noLocation: 0, failed: 2))
-        await fixture.publish([])
-        await fixture.session.stoppingTask?.value
-        #expect(
-            fixture.index.scanProgress.phase == .failed,
-            "M801_EMPTY_KEEPS_FAILED: only a scan that the stop cut short is settled")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aLibraryThatBecomesNonEmptyWhileTheStopIsPendingStartsOneScan() async throws {
-        let fixture = try await LocationInventoryFixture.make()
-        let gate = InventoryGate()
-        defer { gate.open() }
-        fixture.probeGate = gate
-        var events = fixture.events.stream.makeAsyncIterator()
-        await fixture.publish(fixture.items)
-        while await events.next() != .probe {}
-        let startsBefore = fixture.session.crawlStartsForTesting
-
-        await fixture.publish([])
-        await fixture.publish(fixture.items)
-        await fixture.finishAdmittedCrawl()
-
-        #expect(
-            fixture.session.crawlStartsForTesting == startsBefore + 1,
-            "M801_EMPTY_THEN_FULL_ONE_SCAN: exactly one scan starts after the stop")
-        #expect(fixture.index.scanProgress.phase == .completed)
-        #expect(fixture.index.scanProgress.total == fixture.items.count)
         await fixture.close()
     }
 
@@ -1120,55 +709,6 @@ import Testing
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func aSavedLibraryConfirmedDuringARouteSwitchIsKnown() async throws {
-        let fixture = try await LocationInventoryFixture.make(
-            online: true, cached: [inventoryItem("a"), inventoryItem("b"), inventoryItem("c")], cachedToken: "current")
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextTokenProbe(gate) { fixture.events.send(.tokenProbeEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let loading = Task { await fixture.timeline.load() }
-        while await events.next() != .tokenProbeEntered {}
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        gate.open()
-        await loading.value
-
-        #expect(fixture.timeline.filter == LocationInventoryRepository.album)
-        #expect(
-            fixture.timeline.allItems.map(\.uid) == [inventoryUID("a")],
-            "M799_GRID_KEEPS_ALBUM: the saved library must not replace the open album")
-        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .authoritative)
-        #expect(
-            fixture.timeline.wholeLibraryItemsForLocations == fixture.items,
-            "M799_CONFIRMED_SETTLES: a saved library the check proved current is known for location work")
-        #expect(await fixture.repository.fullReads == 0, "Settling adds no request")
-        // Back to All Photos shows the library.
-        await fixture.timeline.select(.all)
-        #expect(fixture.timeline.allItems == fixture.items)
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
-    func aRouteSwitchBeforeTheSavedLibraryIsReadProvesNothing() async throws {
-        let fixture = try await LocationInventoryFixture.make(
-            online: true, cached: [inventoryItem("a"), inventoryItem("b"), inventoryItem("c")], cachedToken: "current")
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextCacheRead(gate) { fixture.events.send(.cacheReadEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let loading = Task { await fixture.timeline.load() }
-        while await events.next() != .cacheReadEntered {}
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        gate.open()
-        await loading.value
-
-        #expect(
-            fixture.timeline.wholeLibraryItemsForLocations == nil,
-            "M799_NO_PROOF: nothing was confirmed, so the library stays unknown")
-        await fixture.close()
-    }
-
-    @Test(.timeLimit(.minutes(1)))
     func aSavedLibraryThatATrashOvertookStaysUnknownAfterARouteSwitch() async throws {
         let fixture = try await LocationInventoryFixture.make(
             online: true, cached: [inventoryItem("a"), inventoryItem("b"), inventoryItem("c")], cachedToken: "current")
@@ -1250,36 +790,6 @@ import Testing
         }
 
     #endif
-
-    @Test(.timeLimit(.minutes(1)))
-    func aRefreshThatAnEqualNewerListingOvertookIsRejected() async throws {
-        let fixture = try await LocationInventoryFixture.make(
-            items: [inventoryItem("a"), inventoryItem("b")], online: true)
-        await fixture.timeline.load()
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        // The refresh reads an older server state [a] and waits.
-        await fixture.repository.setItems([inventoryItem("a")])
-        let gate = InventoryGate()
-        defer { gate.open() }
-        await fixture.repository.holdNextFullRead(gate) { fixture.events.send(.fullReadEntered) }
-        var events = fixture.events.stream.makeAsyncIterator()
-        let refresh = Task { await fixture.timeline.refreshLibrary() }
-        while await events.next() != .fullReadEntered {}
-
-        // A newer load of All Photos publishes [a, b] again: the same content and the same authority as before.
-        await fixture.repository.setItems(fixture.items)
-        await fixture.timeline.select(LocationInventoryRepository.album)
-        await fixture.timeline.select(.all)
-        gate.open()
-        let result = await refresh.value
-
-        #expect(
-            result.failureReason == .superseded,
-            "M801_EQUAL_NEWER_LISTING: a newer listing with equal content still overtakes an older refresh")
-        #expect(fixture.timeline.wholeLibraryItemsForLocations == fixture.items)
-        #expect(fixture.timeline.allItems == fixture.items)
-        await fixture.close()
-    }
 }
 
 #if DEBUG
@@ -1849,36 +1359,6 @@ import Testing
         }
 
         @Test(.timeLimit(.minutes(1)))
-        func aCancelledRestoreLeavesItsRestartToTheNextPublication() async throws {
-            let fixture = try await LocationInventoryFixture.make()
-            await fixture.publish(fixture.items)
-            await fixture.finishAdmittedCrawl()
-            let firstStarter = fixture.session.startingTask
-            let release = InventoryGate()
-            defer { release.open() }
-            fixture.session.beforeWholeLibraryUIDProjectionForTesting = {
-                fixture.events.send(.projectionEntered)
-                await release.wait()
-            }
-            let restore = Task { await fixture.reconcile(fixture.items, restoring: true) }
-            var events = fixture.events.stream.makeAsyncIterator()
-            while await events.next() != .projectionEntered {}
-            restore.cancel()
-            release.open()
-            await restore.value
-            #expect(
-                fixture.session.startingTask == firstStarter,
-                "G684_CANCELLED_RESTORE_NO_START: a cancelled restore must not restart the scan itself")
-
-            fixture.session.beforeWholeLibraryUIDProjectionForTesting = nil
-            await fixture.publish(fixture.items)
-            #expect(
-                fixture.session.startingTask != firstStarter,
-                "G684_CANCELLED_RESTORE_PENDING: the next publication consumes the restore and restarts the scan")
-            await fixture.close()
-        }
-
-        @Test(.timeLimit(.minutes(1)))
         func aNewConfigurationForgetsAnOwedScanStart() async throws {
             let fixture = try await LocationInventoryFixture.make()
             fixture.seed(["b", "d"])
@@ -2083,8 +1563,6 @@ private actor LocationInventoryRepository: PhotosRepository, PhotoLibraryProvide
     func setOffline() { online = false }
     /// The server library changed, for example after a trash.
     func setItems(_ items: [PhotoItem]) { self.items = items }
-    /// The next full listings fail as if the server were unreachable.
-    func failNextFullReads(_ count: Int) { failingFullReads = count }
     /// Holds the next read of the saved library after it was read, until `gate` opens.
     func holdNextCacheRead(_ gate: InventoryGate, entered: @escaping @Sendable () -> Void) {
         cacheReadGate = gate

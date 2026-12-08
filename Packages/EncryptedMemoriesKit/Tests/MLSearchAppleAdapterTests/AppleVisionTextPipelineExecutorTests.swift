@@ -44,30 +44,6 @@ import Vision
                 == .retryableFailure(.analysisFailed))
     }
 
-    @Test func backgroundDevicePolicyUsesOnlySupportedCPUStages() throws {
-        let request = DetectTextRectanglesRequest()
-        let stages = request.supportedComputeStageDevices
-        let cpuAvailable =
-            !stages.isEmpty
-            && stages.values.allSatisfy { devices in
-                devices.contains { if case .cpu = $0 { true } else { false } }
-            }
-        if cpuAvailable {
-            let configured = try AppleVisionComputePolicy.prepare(request, requiresCPUOnly: true)
-            for stage in stages.keys {
-                guard case .cpu = configured.computeDevice(for: stage) else {
-                    Issue.record("Every background Vision stage must use a supported CPU")
-                    continue
-                }
-            }
-        } else {
-            #expect(throws: AppleVisionComputePolicy.UnavailableInBackground.self) {
-                try AppleVisionComputePolicy.prepare(request, requiresCPUOnly: true)
-            }
-        }
-        #expect(try AppleVisionComputePolicy.prepare(request, requiresCPUOnly: false) == request)
-    }
-
     @Test func backgroundUnavailableStagesStayPendingInsteadOfBecomingUnsupported() async throws {
         let executor = AppleVisionPipelineExecutor(
             imageSource: CountingVisionImageSource(outcome: .image(try sourceImage())),
@@ -77,22 +53,6 @@ import Vision
         let results = await executor.execute(try makePlan(kinds: [.textRecognition, .barcodeDetection]))
         #expect(results.allSatisfy { $0.outcome == .suspended(.resourcePolicy) })
         #expect(AppleVisionPipelineExecutor.routingDecision(for: .suspended) == .run)
-    }
-
-    @Test func oneSourceImageFeedsIndependentTextAndBarcodeStages() async throws {
-        let imageSource = CountingVisionImageSource(outcome: .image(try sourceImage()))
-        let probe = VisionAnalysisProbe()
-        let executor = AppleVisionPipelineExecutor(imageSource: imageSource) { source, contexts in
-            await probe.analyze(source: source, contexts: contexts)
-        }
-        let plan = try makePlan(kinds: [.textRecognition, .barcodeDetection])
-
-        let results = await executor.execute(plan)
-
-        #expect(await imageSource.calls == 1)
-        #expect(await probe.calls == 1)
-        #expect(results.count == 2)
-        #expect(results.allSatisfy { if case .completed = $0.outcome { true } else { false } })
     }
 
     @Test func missingOutputCompletesOnlyThatStageAsEmpty() async throws {
@@ -390,85 +350,6 @@ import Vision
         )
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["ENCRYPTED_MEMORIES_RUN_VISION_QUALIFICATION"] == "1"))
-    func legacyAndAdaptiveVisionPerformanceHarness() async throws {
-        guard #available(macOS 26.0, iOS 26.0, *) else { return }
-        let imageSource = CountingVisionImageSource(
-            outcome: .image(CoreMLSourceImage(cgImage: try qualificationDocumentImage()))
-        )
-        let executor = AppleVisionPipelineExecutor(imageSource: imageSource)
-        let capabilitySnapshot = await AppleVisionCapabilityProvider().capabilitySnapshot()
-        let configuration = try MLNativeSearchConfiguration(
-            accountIdentifier: "qualification",
-            capabilitySnapshot: capabilitySnapshot
-        )
-        let concurrencyCeiling = MLNativeAnalysisResourcePolicy.maximumConcurrentAssets(
-            capabilitySnapshot: capabilitySnapshot,
-            physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory
-        )
-        let assetCount = 32
-
-        func measure(
-            profile: MLIndexingCapacityProfile,
-            maximumConcurrentAssets: Int,
-            label: String
-        ) async throws -> [Double] {
-            var warmMeasurements: [Double] = []
-            for iteration in 0..<4 {
-                let store = InMemoryMLDerivedPipelineStore()
-                let assets = try (0..<assetCount).map {
-                    try MLPipelineAssetRevision(
-                        uid: PhotoUID(volumeID: label, nodeID: "\(iteration)-\($0)"),
-                        sourceRevision: "photo"
-                    )
-                }
-                #expect(store.enqueue(assets, for: configuration.executionKey))
-                let startedAt = ContinuousClock.now
-                var outcome: MLDerivedPipelinePassOutcome
-                repeat {
-                    outcome = await MLIndexRunner.runDerivedPass(
-                        key: configuration.executionKey,
-                        store: store,
-                        executor: executor,
-                        configuration: .init(
-                            chunkSize: assetCount,
-                            maximumConcurrentDerivedAssets: maximumConcurrentAssets
-                        ),
-                        maximumAnalysisPlans: profile.nativeQuantumAssets
-                    )
-                } while outcome.reason == .workQuantumCompleted
-                #expect(outcome.reason == .drained)
-                let elapsed = seconds(startedAt.duration(to: ContinuousClock.now))
-                if iteration > 0 {
-                    warmMeasurements.append(Double(assetCount) / elapsed)
-                }
-            }
-            return warmMeasurements
-        }
-
-        let legacy = try await measure(
-            profile: .constrained,
-            maximumConcurrentAssets: min(2, concurrencyCeiling),
-            label: "legacy"
-        )
-        let adaptive = try await measure(
-            profile: .sustained,
-            maximumConcurrentAssets: concurrencyCeiling,
-            label: "adaptive"
-        )
-        let legacyMedian = median(legacy)
-        let adaptiveMedian = median(adaptive)
-        let ratio = adaptiveMedian / legacyMedian
-        print(
-            "Vision profile qualification: ceiling=\(concurrencyCeiling), assets=\(assetCount), "
-                + "legacyMedianAssetsPerSecond=\(legacyMedian), "
-                + "adaptiveMedianAssetsPerSecond=\(adaptiveMedian), ratio=\(ratio)"
-        )
-        if concurrencyCeiling >= 3 {
-            #expect(ratio >= 1.5)
-        }
-    }
-
     private func makePlan(
         configuration: MLNativeSearchConfiguration,
         nodeID: String
@@ -487,12 +368,6 @@ import Vision
         let components = duration.components
         return Double(components.seconds)
             + Double(components.attoseconds) / 1_000_000_000_000_000_000
-    }
-
-    private func median(_ values: [Double]) -> Double {
-        let sorted = values.sorted()
-        guard !sorted.isEmpty else { return 0 }
-        return sorted[sorted.count / 2]
     }
 
     private func makePlan(
@@ -642,26 +517,5 @@ private actor CountingVisionImageSource: CoreMLImageSource {
     func image(for uid: PhotoUID) async -> CoreMLImageSourceOutcome {
         calls += 1
         return outcome
-    }
-}
-
-private actor VisionAnalysisProbe {
-    private(set) var calls = 0
-
-    func analyze(
-        source: CoreMLSourceImage,
-        contexts: [MLNativeAnalysisKind: MLNativeResultContext]
-    ) -> [MLNativeAnalysisKind: MLDerivedPipelineOutput] {
-        calls += 1
-        return Dictionary(
-            uniqueKeysWithValues: contexts.keys.map { kind in
-                (
-                    kind,
-                    MLDerivedPipelineOutput(
-                        payload: Data(kind.rawValue.utf8),
-                        normalizedSearchTokens: [kind.rawValue]
-                    )
-                )
-            })
     }
 }

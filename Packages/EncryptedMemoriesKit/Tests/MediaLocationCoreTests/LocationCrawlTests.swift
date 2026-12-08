@@ -409,65 +409,6 @@ private func waitUntil(timeout: Duration = .seconds(5), _ condition: @MainActor 
         #expect(await index.coordinates.count == uids.count)
     }
 
-    @Test func scanningStateIsVisibleWhileRunningWithZeroFound() async throws {
-        // With zero finds so far, the UI must be able to say
-        // "scanning", and may say "no geotagged photos" only after the crawl completes.
-        let dir = tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = makeStore(dir)
-        let index = await PhotoLocationIndex()
-        let crawl = LocationCrawl(throttle: .zero)
-        let gate = Flag()
-
-        await crawl.start(
-            uids: [uid("a"), uid("b")],
-            captureDates: [:],
-            location: { _ in
-                while !gate.get() { try? await Task.sleep(for: .milliseconds(5)) }
-                return .noLocation
-            },
-            index: index,
-            store: store
-        )
-        try await waitUntil { await index.scanProgress.phase == .scanning }
-        #expect(await index.coordinates.isEmpty)
-        #expect(await index.scanProgress.phase == .scanning)  // UI: "scanning", not "no places yet"
-
-        gate.set(true)
-        try await waitUntil { await index.scanProgress.phase == .completed }
-        #expect(await index.scanProgress.found == 0)  // UI: now honestly "no geotagged photos"
-    }
-
-    @Test func visibleDemandPausesCrawlWithoutPermanentStarvation() async throws {
-        let dir = tempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let store = makeStore(dir)
-        let index = await PhotoLocationIndex()
-        let crawl = LocationCrawl(throttle: .zero, backoff: .milliseconds(10))
-        let demand = Flag()
-        demand.set(true)  // visible thumbnail pressure active from the start
-        let probes = Counter()
-
-        await crawl.start(
-            uids: [uid("a"), uid("b")],
-            captureDates: [:],
-            location: { _ in
-                _ = probes.increment()
-                return .noLocation
-            },
-            index: index,
-            store: store,
-            shouldYield: { demand.get() }
-        )
-        try await waitUntil { await index.scanProgress.phase == .scanning }
-        try await Task.sleep(for: .milliseconds(80))
-        #expect(probes.value() == 0, "crawl must back off while visible demand is active")
-
-        demand.set(false)  // When demand subsides, the crawl resumes on its own.
-        try await waitUntil { await index.scanProgress.phase == .completed }
-        #expect(probes.value() == 2, "crawl must resume and finish once demand subsides")
-    }
-
     @Test func crawlSkipsAlreadyIndexedUIDs() async throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

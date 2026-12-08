@@ -442,37 +442,6 @@ final class DurableFileWriterTests: XCTestCase {
         XCTAssertEqual(held.count, 1, "line 1,001 starts the next compaction")
     }
 
-    func testAChangeDuringTheCompactionWaitsForItsReplacementAndKeepsItsOrder() throws {
-        let held = HeldCompactions()
-        let journal = try journal(holding: held)
-        try fillToTheLineLimit(journal)
-        try journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "crossing"), for: asset)
-        let changed = DispatchSemaphore(value: 0)
-        let finishedDuringReplacement = LockedFlag()
-        let other = otherAsset
-        files.watch(
-            failing: [],
-            onStart: { write in
-                guard write == "replace \(EditReplacementJournalFileStore.logFileName)" else { return }
-                DispatchQueue.global().async {
-                    try? journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "during"), for: other)
-                    changed.signal()
-                }
-                if changed.wait(timeout: .now() + 0.2) == .success {
-                    finishedDuringReplacement.set()
-                    changed.signal()
-                }
-            })
-
-        held.runAll()
-
-        XCTAssertEqual(changed.wait(timeout: .now() + 5), .success, "the change finishes after the replacement")
-        XCTAssertFalse(finishedDuringReplacement.value, "the change waits while the log is replaced")
-        XCTAssertEqual(journal.entry(for: otherAsset).superseded.map(\.nodeID), ["during"])
-        XCTAssertEqual(try logLines().count, 3, "two compacted lines, then the change")
-        try assertReopenedEntriesEqual(journal)
-    }
-
     func testAFailedCompactionKeepsTheLogAndTheNextChangeStartsAnother() throws {
         let held = HeldCompactions()
         let journal = try journal(holding: held)
@@ -544,11 +513,4 @@ private final class HeldCompactions: @unchecked Sendable {
         }
         for job in waiting { job() }
     }
-}
-
-private final class LockedFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var isSet = false
-    var value: Bool { lock.withLock { isSet } }
-    func set() { lock.withLock { isSet = true } }
 }

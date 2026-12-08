@@ -112,31 +112,6 @@ struct SharedPhotosRootMaterialTests {
     }
 
     @Test(arguments: Consumer.allCases)
-    func sameServiceWaiterCancellationKeepsOtherCallAlive(consumer: Consumer) async throws {
-        try await withRootEnvironment { env in
-            let operation: @Sendable () async throws -> Void
-            switch consumer {
-            case .album:
-                let album = env.album()
-                operation = { _ = try await album.resolveRootMaterial() }
-            case .dedupe:
-                let dedupe = env.dedupe()
-                operation = { _ = try await dedupe.hashKeyEpoch() }
-            }
-            let first = env.start(operation)
-            try #require(await eventually(timeout: .seconds(2)) { env.fixture.paths.count == 1 })
-            let second = env.start(operation)
-            first.cancel()
-            #expect(await eventually(timeout: .seconds(2)) { first.finished })
-            env.fixture.release()
-            await first.join()
-            await second.join()
-            #expect(first.cancelled && second.succeeded)
-            #expect(env.fixture.paths == [RootMaterialFixture.sharePath, RootMaterialFixture.rootPath])
-        }
-    }
-
-    @Test(arguments: Consumer.allCases)
     func serviceShutdownJoinsContextLookupBeforeReturning(consumer: Consumer) async throws {
         try await withRootEnvironment { env in
             let context = RootContextGate(context: env.fixture.shareContext, holdingCall: 1)

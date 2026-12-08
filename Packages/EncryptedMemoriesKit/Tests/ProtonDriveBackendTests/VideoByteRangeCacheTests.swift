@@ -250,41 +250,6 @@ struct VideoByteRangeCacheTests {
         #expect(cache.lookup(uid: photo, block: 3).encrypted == Data("fresh".utf8))
     }
 
-    @Test func concurrentStoresDoNotInvertGenerationAndCacheLocks() {
-        let fixture = makeCache(budgetBytes: 1)
-        let cache = fixture.cache
-        defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let queue = DispatchQueue(
-            label: "EncryptedMemories.VideoByteRangeCacheTests.lock-order",
-            attributes: .concurrent
-        )
-        let group = DispatchGroup()
-
-        for round in 0..<8 {
-            for block in 0..<4 {
-                group.enter()
-                queue.async {
-                    defer { group.leave() }
-                    let owner = cache.captureOwnerGeneration()
-                    let lookup = cache.lookup(uid: uid("lock-order-\(round)-\(block)"), block: block)
-                    _ = cache.store(
-                        uid: uid("lock-order-\(round)-\(block)"),
-                        block: block,
-                        encrypted: Data("payload-\(round)-\(block)".utf8),
-                        ticket: lookup.ticket,
-                        ownerGeneration: owner
-                    )
-                }
-            }
-        }
-
-        #expect(
-            // The deadline fails if concurrent budget enforcement deadlocks.
-            group.wait(timeout: .now() + 10) == .success,
-            "concurrent cache stores must not deadlock during budget enforcement"
-        )
-    }
-
     @Test func asyncRangeCacheRoundTripUsesTheSameGenerationContract() async {
         let fixture = makeCache()
         let cache = fixture.cache

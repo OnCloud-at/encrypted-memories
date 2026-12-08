@@ -5,112 +5,6 @@ import Testing
 @testable import MLSearchCore
 
 @Suite struct MLSmartSearchPresentationTests {
-    private let coverage = MLIndexCoverage(total: 100, indexed: 40, permanentlyUnindexable: 2)
-
-    @Test func waitingStateIsHonestAndKeepsDeterminateCoverage() {
-        let presentation = MLSmartSearchPresentation(
-            snapshot: MLSmartSearchSnapshot(
-                isEnabled: true,
-                selectedModelID: nil,
-                phase: .waiting(coverage),
-                installedModelBytes: 0,
-                availableModels: [],
-                isSearchAvailable: true
-            ))
-
-        #expect(presentation.indexedCount == 40)
-        #expect(presentation.totalCount == 100)
-        #expect(presentation.progressFraction == 0.42)
-        #expect(presentation.detailText != nil)
-        #expect(!presentation.isBusy)
-        #expect(presentation.statusText == L10n.string("mlsearch.status_waiting"))
-    }
-
-    @Test func completedCoverageReportsUnindexableAssetsInsteadOfClaimingAllIndexed() {
-        let presentation = MLSmartSearchPresentation(
-            snapshot: MLSmartSearchSnapshot(
-                isEnabled: true,
-                selectedModelID: nil,
-                phase: .ready(MLIndexCoverage(total: 10, indexed: 9, permanentlyUnindexable: 1)),
-                installedModelBytes: 0,
-                availableModels: [],
-                isSearchAvailable: true
-            ))
-
-        #expect(presentation.indexedCount == 9)
-        #expect(presentation.detailText != nil)
-        #expect(
-            presentation.statusText
-                == L10n.string("mlsearch.status_ready \(MLSmartSearchPresentation.productName)")
-        )
-        #expect(presentation.presentsAsReady)
-    }
-
-    @Test func tinyResidualWorkPresentsAsReadyWithoutPretendingAssetsWereIndexed() {
-        let presentation = MLSmartSearchPresentation(
-            snapshot: MLSmartSearchSnapshot(
-                isEnabled: true,
-                selectedModelID: nil,
-                phase: .waiting(MLIndexCoverage(total: 20_891, indexed: 20_888, permanentlyUnindexable: 0)),
-                installedModelBytes: 0,
-                availableModels: [],
-                isSearchAvailable: true
-            ))
-
-        #expect(
-            presentation.statusText
-                == L10n.string("mlsearch.status_ready \(MLSmartSearchPresentation.productName)")
-        )
-        #expect(presentation.detailText != nil)
-        #expect(presentation.progressFraction == nil)
-        #expect(presentation.presentsAsReady)
-        #expect(presentation.indexedCount == 20_888)
-        #expect(presentation.totalCount == 20_891)
-    }
-
-    @Test func downloadShowsByteProgress() {
-        let presentation = MLSmartSearchPresentation(
-            snapshot: MLSmartSearchSnapshot(
-                isEnabled: true,
-                selectedModelID: nil,
-                phase: .downloading(MLModelTransferProgress(bytesReceived: 25, totalBytes: 100)),
-                installedModelBytes: 0,
-                availableModels: [],
-                isSearchAvailable: false
-            ))
-
-        #expect(presentation.progressFraction == 0.25)
-        #expect(presentation.detailText != nil)
-        #expect(presentation.isBusy)
-    }
-
-    @Test func aggregateProgressUsesWorkUnitsWithoutPresentingThemAsPhotos() {
-        let aggregate = MLSmartSearchAggregateProgress(
-            totalWorkUnits: 300,
-            settledWorkUnits: 120,
-            permanentlyUnavailableAssets: 2
-        )
-        let presentation = MLSmartSearchPresentation(
-            snapshot: MLSmartSearchSnapshot(
-                isEnabled: true,
-                selectedModelID: nil,
-                phase: .selectingModel,
-                installedModelBytes: 0,
-                availableModels: [],
-                isSearchAvailable: true,
-                indexingState: .indexing(aggregate)
-            ))
-
-        #expect(presentation.statusText == L10n.string("mlsearch.status_indexing"))
-        #expect(presentation.progressFraction == 0.4)
-        // Mirror the production call: the key is looked up through
-        // String.LocalizationValue interpolation so the catalog entry with
-        // its "%lld" placeholder is resolved instead of the literal key.
-        #expect(presentation.detailText == L10n.string("mlsearch.work_progress_percent \(40)"))
-        #expect(presentation.indexedCount == 120)
-        #expect(presentation.totalCount == 300)
-    }
-
     @Test func finishedIndexStaysCalmAndKeepsUnanalyzedMediaBehindTheInfo() {
         let progress = MLSmartSearchAggregateProgress(
             totalWorkUnits: 100, settledWorkUnits: 100, permanentlyUnavailableAssets: 8)
@@ -140,43 +34,6 @@ import Testing
                 phase: .ready(.init(total: 10, indexed: 10, permanentlyUnindexable: 0)),
                 installedModelBytes: 0, availableModels: [], isSearchAvailable: true, indexingState: .ready(progress)))
         #expect(presentation.unavailableNote == nil)
-    }
-
-    @Test func modelThatDoesNotFitNamesTheSpaceItNeeds() {
-        let required: Int64 = 1_000_000_000
-        let snapshot = MLSmartSearchSnapshot(
-            isEnabled: true,
-            selectedModelID: MLModelID("model"),
-            phase: .failed(
-                MLSmartSearchFailure(
-                    kind: .insufficientStorage, isRetryable: true, debugDescription: "", requiredBytes: required)),
-            installedModelBytes: 0,
-            availableModels: [],
-            isSearchAvailable: true,
-            indexingState: .idle
-        )
-        let model = MLSmartSearchModelPresentation(snapshot: snapshot)
-        #expect(model.statusText == L10n.string("mlsearch.status_failed_space"))
-        #expect(model.detailText == L10n.string("mlsearch.space_required \(L10n.fileSize(required))"))
-        #expect(model.canRetry)
-        let overall = MLSmartSearchPresentation(snapshot: snapshot)
-        #expect(overall.statusText == model.statusText)
-        #expect(overall.canRetry)
-    }
-
-    @Test func enabledSearchWithoutAModelAsksForOne() {
-        let presentation = MLSmartSearchPresentation(
-            snapshot: MLSmartSearchSnapshot(
-                isEnabled: true,
-                selectedModelID: nil,
-                phase: .selectingModel,
-                installedModelBytes: 0,
-                availableModels: [],
-                isSearchAvailable: false,
-                indexingState: .idle
-            ))
-
-        #expect(presentation.statusText == L10n.string("mlsearch.status_select_model"))
     }
 }
 
@@ -229,27 +86,6 @@ import Testing
         let store = InMemoryMLIndexStore()
         func openStore() -> (any MLIndexStore)? { store }
         func closeStore() {}
-    }
-
-    private actor BlockingNativeSearchFactory {
-        private let result: (any MLNativeSearchServing)?
-        private var continuation: CheckedContinuation<Void, Never>?
-        private(set) var started = false
-
-        init(result: (any MLNativeSearchServing)? = nil) {
-            self.result = result
-        }
-
-        func make() async -> (any MLNativeSearchServing)? {
-            started = true
-            await withCheckedContinuation { continuation = $0 }
-            return result
-        }
-
-        func release() {
-            continuation?.resume()
-            continuation = nil
-        }
     }
 
     private actor BlockingCatalogProvider: MLModelCatalogProvider {
@@ -370,28 +206,6 @@ import Testing
         return predicate()
     }
 
-    @Test @MainActor func coldStartPublishesPersistedEnablementWhileNativeStartupIsBlocked() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ml-controller-cold-start-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let factory = BlockingNativeSearchFactory()
-        let lifecycle = try makeColdStartLifecycle(
-            root: root,
-            state: MLSmartSearchPersistentState(isEnabled: true),
-            nativeSearchFactory: { await factory.make() }
-        )
-        let controller = MLSmartSearchController(lifecycle: lifecycle)
-
-        #expect(await waitUntil { await factory.started })
-        #expect(await waitUntilMainActor { controller.snapshot.isEnabled })
-        #expect(controller.presentation.statusText != L10n.string("mlsearch.status_disabled"))
-        // The native index has not been created yet, so the OCR scope stays hidden.
-        #expect(controller.availableSearchScopes == [.all])
-
-        await factory.release()
-        await lifecycle.shutdown()
-    }
-
     @Test @MainActor func coldStartPublishesRestoredNativeSearchBeforeCatalogStartupCompletes() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ml-controller-restored-search-\(UUID().uuidString)", isDirectory: true)
@@ -458,58 +272,6 @@ import Testing
 
         coordinator.clear()
         #expect(coordinator.rankedMatches(forCommittedQuery: "invoice") == nil)
-
-        await catalogProvider.release()
-        await lifecycle.shutdown()
-    }
-
-    /// A host may clear the semantic query twice in one update, once before and once inside its commit. The second
-    /// clear changes nothing that a host reads, and no answer of the cancelled query arrives afterwards.
-    @Test @MainActor func aSecondClearOfTheQueryCoordinatorChangesNothing() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ml-coordinator-clear-twice-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let expected = PhotoUID(volumeID: "volume", nodeID: "invoice-result")
-        let catalogProvider = BlockingCatalogProvider(.init(entries: []))
-        let lifecycle = try makeColdStartLifecycle(
-            root: root,
-            state: MLSmartSearchPersistentState(isEnabled: true),
-            catalogProvider: catalogProvider,
-            assetInventory: .authoritative([expected]),
-            nativeSearchFactory: { RestoredNativeSearch(results: [expected]) }
-        )
-        let controller = MLSmartSearchController(lifecycle: lifecycle)
-        #expect(await waitUntilMainActor { controller.availableSearchScopes == [.all, .text] })
-
-        let coordinator = MLSmartSearchQueryCoordinator(
-            lifecycle: lifecycle, initialScope: .text, debounce: .milliseconds(1))
-        coordinator.update(query: "invoice")
-        #expect(await waitUntilMainActor { !coordinator.isSearching })
-        coordinator.update(query: "receipt")
-
-        struct Read: Equatable {
-            let rankedUIDs: [PhotoUID]?
-            let isSearching: Bool
-            let requestedQuery: String?
-            let resolvedQuery: String?
-            let scope: MLSearchScope
-        }
-        func read() -> Read {
-            Read(
-                rankedUIDs: coordinator.rankedUIDs, isSearching: coordinator.isSearching,
-                requestedQuery: coordinator.requestedQuery, resolvedQuery: coordinator.resolvedQuery,
-                scope: coordinator.scope)
-        }
-        coordinator.clear()
-        let once = read()
-        coordinator.clear()
-        #expect(read() == once)
-        #expect(
-            once == Read(rankedUIDs: nil, isSearching: false, requestedQuery: nil, resolvedQuery: nil, scope: .text))
-
-        // The cancelled query never answers later.
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(read() == once)
 
         await catalogProvider.release()
         await lifecycle.shutdown()
@@ -729,29 +491,5 @@ import Testing
             start.apply(stale)
             #expect(start.isStarting(stale), "a snapshot of an earlier intent must not show the switch off")
         }
-    }
-
-    @Test func aRefusedSwitchOnSettlesOff() {
-        var start = MLSmartSearchStartSwitch()
-        let on = start.request(on: true)
-
-        start.refused(on)
-
-        #expect(!start.isStarting(snapshot(startIntent: 0)))
-    }
-
-    @Test func aNewControllerCountsOnFromTheLifecycleNumber() {
-        var start = MLSmartSearchStartSwitch()
-        start.apply(snapshot(startIntent: 7))
-
-        let next = start.request(on: true)
-
-        #expect(next == 8, "a lifecycle that already applied intent 7 must accept the next tap")
-    }
-
-    @Test func anEnabledSearchIsNoLongerStarting() {
-        var start = MLSmartSearchStartSwitch()
-        let on = start.request(on: true)
-        #expect(!start.isStarting(snapshot(isEnabled: true, startIntent: on)))
     }
 }

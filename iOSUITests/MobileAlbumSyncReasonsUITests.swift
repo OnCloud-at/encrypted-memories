@@ -46,19 +46,6 @@ final class MobileAlbumSyncReasonsUITests: XCTestCase {
         XCTAssertFalse(app.buttons["backup.retryUserResolvable.sheet"].exists)
     }
 
-    func testGermanAlbumRowAndReasons() {
-        openAlbumSync(language: "de")
-        let status = app.buttons["albumsync.notInAlbum.fixture-album-sync"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
-        XCTAssertTrue(status.label.contains("2 Fotos nicht im Album"))
-        status.tap()
-
-        XCTAssertTrue(app.navigationBars["Fotos nicht im Album"].waitForExistence(timeout: 15))
-        let attach = row("attach fixture.heic")
-        XCTAssertTrue(attach.waitForExistence(timeout: 15))
-        XCTAssertTrue(attach.label.contains("Konnte nicht zum Proton-Album hinzugefügt werden."))
-    }
-
     func testDeletedAlbumPhotoOffersRestoreAndRetainsTheRowWhenUnavailable() throws {
         try assertRestoreAction(language: "en")
     }

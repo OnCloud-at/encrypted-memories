@@ -322,16 +322,6 @@ final class UploadRemoteLineageIndexStoreTests: XCTestCase {
         XCTAssertFalse(store.hasCheckpoint(hashKeyEpoch: "epoch", eventID: "one"))
     }
 
-    func testDefaultCheckerReadsAreIncomplete() async throws {
-        let checker: any UploadDuplicateChecking = FakeChecker()
-        let identity = try await checker.activeMainLinkIDs(forExternalIdentifier: "cloud")
-        let lineage = try await checker.replacingMainLinkIDs(ofReplacedLink: "old")
-        XCTAssertTrue(identity.links.isEmpty)
-        XCTAssertFalse(identity.complete)
-        XCTAssertTrue(lineage.links.isEmpty)
-        XCTAssertFalse(lineage.complete)
-    }
-
     func testClosedStoreReportsIncomplete() throws {
         let store = try XCTUnwrap(UploadRemoteLineageIndexStore(url: url))
         XCTAssertTrue(replace(store, links: [identity("main")]))

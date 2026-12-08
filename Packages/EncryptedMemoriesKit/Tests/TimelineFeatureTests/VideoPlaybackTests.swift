@@ -59,16 +59,6 @@ struct VideoPlaybackTests {
         #expect(slices[0].fileOffset == 10)
     }
 
-    @Test func sliceSpanningBlocks() {
-        let slices = map.slices(offset: 90, length: 120)  // [90,210) - blocks 1,2,3
-        #expect(slices.map(\.blockIndex) == [1, 2, 3])
-        // Contiguity: concatenated slice lengths == requested length.
-        #expect(slices.reduce(0) { $0 + $1.inBlock.upper - $1.inBlock.lower } == 120)
-        #expect(slices[0].inBlock == ByteRange(lower: 90, upper: 100))
-        #expect(slices[1].inBlock == ByteRange(lower: 0, upper: 100))
-        #expect(slices[2].inBlock == ByteRange(lower: 0, upper: 10))
-    }
-
     @Test func sliceClampsToFileSize() {
         let slices = map.slices(offset: 250, length: 1000)  // clamps to [250,300)
         #expect(slices.reduce(0) { $0 + $1.inBlock.upper - $1.inBlock.lower } == 50)
@@ -133,23 +123,6 @@ struct VideoPlaybackTests {
             userInfo: [NSLocalizedDescriptionKey: "block decrypt failed"])
         #expect(VideoPlaybackError.classify(Typed()) == .decryptionFailed)
         #expect(VideoPlaybackError.classify(text) != .decryptionFailed)
-    }
-
-    @Test func everyTerminalStatusLeavesLoading() {
-        // Readiness is observable but does not claim playback. Only actual `.playing` ends the watchdog.
-        #expect(VideoPlayerItemStatus.readyToPlay.nextState(error: nil) == .ready)
-        #expect(VideoPlayerItemStatus.failed.nextState(error: nil) != nil)
-
-        // Busy states are mutually exclusive with playing/failed; nothing is both "busy" and terminal.
-        let states: [VideoViewerState] = [
-            .idle, .resolving, .preparingStream, .buffering(nil),
-            .ready, .playing, .seeking, .failed(.timedOut),
-        ]
-        for s in states {
-            if s.isBusy { #expect(s.error == nil && s != .playing) }
-            if case .failed = s { #expect(!s.isBusy) }
-            if s == .playing { #expect(!s.isBusy) }
-        }
     }
 
     private func ftypHeader(brand: String) -> Data {

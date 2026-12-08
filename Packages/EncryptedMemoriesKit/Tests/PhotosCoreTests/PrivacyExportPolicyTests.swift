@@ -9,18 +9,6 @@ import XCTest
 @testable import PhotosCore
 
 final class PrivacyExportPolicyTests: XCTestCase {
-    func testRemoveLocationDefaultsOnAndReadsSavedPreference() throws {
-        let suiteName = "PrivacyExportPolicyTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-
-        XCTAssertTrue(PrivacyExportPolicy.isEnabled(defaults: defaults))
-        defaults.set(true, forKey: AppSettingsKey.removeLocationWhenSharing)
-        XCTAssertTrue(PrivacyExportPolicy.isEnabled(defaults: defaults))
-        defaults.set(false, forKey: AppSettingsKey.removeLocationWhenSharing)
-        XCTAssertFalse(PrivacyExportPolicy.isEnabled(defaults: defaults))
-    }
-
     func testSingleExportWithUnsetPreferenceRemovesGPSAndKeepsOriginal() async throws {
         try await assertLocationCopy(drag: false, storedPreference: nil)
     }

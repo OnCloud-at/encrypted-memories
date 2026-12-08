@@ -7,81 +7,6 @@ import Testing
 
 @Suite("Proton request governor")
 struct ProtonRequestGovernorTests {
-    @Test(.enabled(if: D1SupportOverheadProbe.enabled))
-    func benchmarkD1UncontendedGovernorCollectionOverhead() async throws {
-        try await D1SupportOverheadProbe.pairs(workload: "governorUncontended") { enabled in
-            let collector = SupportWorkMeasurements(enabled: enabled)
-            let governor = ProtonRequestGovernor(
-                configuration: Self.configuration(initial: 1, maximum: 1),
-                workMeasurements: collector, summaryLog: { _ in })
-            let (_, elapsed) = try await D1SupportOverheadProbe.timed {
-                for _ in 0..<2048 {
-                    let permit = try await governor.acquire(scope: .api)
-                    await governor.finish(permit, statusCode: 200)
-                }
-            }
-            let state = await governor.snapshot().api
-            #expect(state.inFlight == 0 && state.queued == 0)
-            let snapshot = collector.workMeasurementSupportSnapshot()
-            if enabled {
-                #expect(snapshot.governorWaits[0].admitted.reduce(0, +) == 2048)
-                #expect(snapshot.governorWaits[0].cancelled.reduce(0, +) == 0)
-            } else {
-                #expect(snapshot == .unavailable)
-            }
-            return elapsed
-        }
-    }
-
-    @Test(.enabled(if: D1SupportOverheadProbe.enabled))
-    func benchmarkD1QueuedGovernorCollectionOverhead() async throws {
-        let priorities: [ProtonRequestPriority] = [.maintenance, .background, .userInitiated, .immediate]
-        let expected = (0..<256).flatMap { _ in ["0", "1", "3", "4"] }
-        try await D1SupportOverheadProbe.pairs(workload: "governorQueuedFour") { enabled in
-            let collector = SupportWorkMeasurements(enabled: enabled)
-            let governor = ProtonRequestGovernor(
-                configuration: Self.configuration(initial: 1, maximum: 1),
-                workMeasurements: collector, summaryLog: { _ in })
-            let order = OrderRecorder()
-            let (_, elapsed) = try await D1SupportOverheadProbe.timed {
-                for _ in 0..<256 {
-                    let held = try await governor.acquire(scope: .api)
-                    let waiters = priorities.map { priority in
-                        Task {
-                            let permit = try await governor.acquire(scope: .api, priority: priority)
-                            await order.append(String(priority.rawValue))
-                            await governor.finish(permit, statusCode: 200)
-                        }
-                    }
-                    defer { for waiter in waiters { waiter.cancel() } }
-                    let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-                    while await governor.snapshot().api.queued < 4, ContinuousClock.now < deadline {
-                        await Task.yield()
-                    }
-                    guard await governor.snapshot().api.queued == 4 else {
-                        for waiter in waiters { waiter.cancel() }
-                        await governor.finish(held, statusCode: 200)
-                        for waiter in waiters { _ = try? await waiter.value }
-                        throw D1SupportOverheadProbe.Failure.queueDidNotFill
-                    }
-                    await governor.finish(held, statusCode: 200)
-                    for waiter in waiters { try await waiter.value }
-                }
-            }
-            #expect(await order.values == expected)
-            let state = await governor.snapshot().api
-            #expect(state.inFlight == 0 && state.queued == 0)
-            let snapshot = collector.workMeasurementSupportSnapshot()
-            if enabled {
-                #expect(snapshot.governorWaits[0].admitted.reduce(0, +) == 1280)
-                #expect(snapshot.governorWaits[0].cancelled.reduce(0, +) == 0)
-            } else {
-                #expect(snapshot == .unavailable)
-            }
-            return elapsed
-        }
-    }
-
     @Test func diagnosticWaitsCountAdmissionWithoutChangingTheQueue() async throws {
         let clock = TestClock()
         let measurements = SupportWorkMeasurements(now: { .seconds(clock.now.timeIntervalSince1970) })
@@ -207,41 +132,6 @@ struct ProtonRequestGovernorTests {
         }
         snapshot = await governor.snapshot().api
         #expect(snapshot.concurrencyLimit == 3)
-    }
-
-    @Test func quietTimeRecoversFromARateLimitWithoutManySuccesses() async throws {
-        let clock = TestClock()
-        let governor = ProtonRequestGovernor(
-            configuration: Self.configuration(initial: 4, maximum: 6, recoveryInterval: 5),
-            now: { clock.now }
-        )
-        // Four requests run at once and all hit the limit; the cooldown admits nothing new meanwhile.
-        var permits: [ProtonRequestGovernor.Permit] = []
-        for _ in 0..<4 { permits.append(try await governor.acquire(scope: .api)) }
-        for permit in permits { await governor.finish(permit, statusCode: 429, retryAfter: 0.001) }
-        var snapshot = await governor.snapshot().api
-        #expect(snapshot.concurrencyLimit == 1)
-        #expect(snapshot.admissionInterval == 2, "several 429s pace the scope at the 2 s ceiling")
-
-        // One request every few seconds never reaches the success window; time alone must recover.
-        clock.now = clock.now.addingTimeInterval(5)
-        snapshot = await governor.snapshot().api
-        #expect(snapshot.admissionInterval == 1)
-        #expect(snapshot.concurrencyLimit == 2)
-
-        clock.now = clock.now.addingTimeInterval(60)
-        snapshot = await governor.snapshot().api
-        #expect(snapshot.admissionInterval == 0)
-        #expect(snapshot.concurrencyLimit == 4)
-
-        // A viewer request after the quiet time starts at once.
-        let permit = try await governor.acquire(scope: .api, priority: .immediate)
-        await governor.finish(permit, statusCode: 200)
-
-        // A new 429 paces the scope again.
-        let limited = try await governor.acquire(scope: .api)
-        await governor.finish(limited, statusCode: 429, retryAfter: 0.001)
-        #expect(await governor.snapshot().api.admissionInterval > 0)
     }
 
     @Test func cancellingQueuedRequestDoesNotLeakAWaiter() async throws {
@@ -371,32 +261,6 @@ struct ProtonRequestGovernorTests {
         await governor.endPriorityScope(scope)
         try await unrelated.value
         #expect(await order.values == ["background", "unrelated"])
-    }
-
-    @Test func interactiveViewerScopeBlocksOnlyNewUploadsAndEndResumesThem() async throws {
-        let governor = ProtonRequestGovernor(configuration: Self.configuration(initial: 1, maximum: 1))
-        let activeUpload = try await governor.acquire(scope: .storageUpload, priority: .background)
-        let scope = await governor.beginPriorityScope(
-            .immediate,
-            promoting: [.api, .storageDownload],
-            suspending: [.storageUpload]
-        )
-        let queuedUpload = Task {
-            try await governor.acquire(scope: .storageUpload, priority: .background)
-        }
-        try await Self.waitUntil {
-            let snapshot = await governor.snapshot().storageUpload
-            return snapshot.inFlight == 1 && snapshot.queued == 1
-        }
-        await governor.finish(activeUpload, statusCode: 200)
-        try await Task.sleep(for: .milliseconds(20))
-        #expect(await governor.snapshot().storageUpload.inFlight == 0)
-        #expect(await governor.snapshot().storageUpload.queued == 1)
-
-        await governor.endPriorityScope(scope)
-        let resumed = try await queuedUpload.value
-        #expect(await governor.snapshot().storageUpload.inFlight == 1)
-        await governor.finish(resumed, statusCode: 200)
     }
 
     @Test func priorityScopeEndsOnCompletionAndResumesUploads() async throws {

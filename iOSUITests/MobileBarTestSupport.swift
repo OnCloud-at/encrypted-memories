@@ -24,11 +24,6 @@ func tabColumn(of frames: [CGRect]) -> CGRect? {
     return frames.dropFirst().reduce(first) { $0.union($1) }
 }
 
-extension CGRect {
-    /// A 40 point square at the centre: a row that a test puts at a place to check what covers it.
-    var centreProbe: CGRect { CGRect(x: midX - 20, y: midY - 20, width: 40, height: 40) }
-}
-
 extension XCUIApplication {
     /// The titles of the first three tabs, in English and in German.
     static let englishTabTitles = ["Library", "Collections", "Search"]

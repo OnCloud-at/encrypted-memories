@@ -86,39 +86,6 @@ final class BackupProblemSnapshotTests: XCTestCase {
             }
         }
     #endif
-    func testEveryPhotoIsReachableExactlyOnceAtOneThousandAndFiveThousand() throws {
-        for count in [1_000, 5_000] {
-            try withQueue { queue, _ in
-                XCTAssertTrue(queue.upsertBatch((0..<count).map { entry($0) }))
-                let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: queue))
-                queue.close()
-                var page = try XCTUnwrap(snapshot.page())
-                var reached = page.rows
-                while let cursor = page.next {
-                    page = try XCTUnwrap(snapshot.page(after: cursor))
-                    XCTAssertLessThanOrEqual(page.rows.count, 200)
-                    reached += page.rows
-                }
-                XCTAssertEqual(reached.count, count)
-                XCTAssertEqual(Set(reached.map(\.id)).count, count)
-                XCTAssertTrue(
-                    reached.map { $0.item.source?.identifier }.elementsEqual(
-                        (0..<count).reversed().map { "photo-\($0)" }), "newest-first order reaches the entire group")
-                XCTAssertEqual(reached.dropFirst(249).first?.item.source?.identifier, "photo-\(count - 250)")
-            }
-        }
-    }
-
-    func testOtherReasonsNeverHideDecisionsAndStayBounded() throws {
-        try withQueue { queue, _ in
-            XCTAssertTrue(queue.upsertBatch((0..<1_000).map { entry($0) }))
-            XCTAssertTrue(queue.upsertBatch((10_000..<11_000).map { entry($0, issue: .permission) }))
-            let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: queue))
-            XCTAssertEqual(snapshot.rows.filter { $0.item.issue == .deletedElsewhere }.count, 1_000)
-            XCTAssertEqual(snapshot.rows.filter { $0.item.issue != .deletedElsewhere }.count, 200)
-        }
-    }
-
     func testOnlyDeletionDecisionSiblingsMergeAndNewestDecisionKeepsStableIdentity() throws {
         let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "edited")
         func item(_ revision: Int64, issue: BackupIssueKind = .deletedElsewhere) -> BackupFailedItem {

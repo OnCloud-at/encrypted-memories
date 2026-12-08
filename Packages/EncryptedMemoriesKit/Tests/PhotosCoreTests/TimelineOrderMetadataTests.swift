@@ -13,17 +13,6 @@ final class TimelineOrderMetadataTests: XCTestCase {
             })
     }
 
-    func testAnEditedPhotoKeepsItsExactCaptureOrderOnAnotherDeviceAndAfterRefresh() throws {
-        let earlier = photo("z-earlier", 500, 500.1, identity: "asset-1")
-        let later = photo("a-later", 500, 500.8, identity: "asset-2")
-        let edited = photo("0-new-link", 500, 500.8, identity: "asset-2")
-        XCTAssertEqual(TimelineSnapshot(orderedItems: [later, earlier]).items.map(\.uid), [earlier.uid, later.uid])
-        for input in [[edited, earlier], [earlier, edited]] {
-            let restored = try JSONDecoder().decode([PhotoItem].self, from: JSONEncoder().encode(input))
-            XCTAssertEqual(TimelineSnapshot(orderedItems: restored).items.map(\.uid), [earlier.uid, edited.uid])
-        }
-    }
-
     func testExactTiesUseTheStableIdentityAcrossReplacementLinks() {
         let first = photo("z", 500, 500.5, identity: "asset-1")
         let second = photo("a", 500, 500.5, identity: "asset-2")

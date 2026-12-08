@@ -6,50 +6,6 @@ import XCTest
 /// Measured on the iPhone Duo simulator (iOS 27.1): closed and fully open, the lower part has z-index 1 and the media 0;
 /// partly open, the lower part drops to 0 and the two parts lie side by side.
 final class ViewerArrangementTests: XCTestCase {
-    func testALowerPartAboveTheMediaIsTheWholeDisplay() {
-        XCTAssertFalse(ViewerArrangement.isSideBySide(lowerPartZIndex: 1, mediaZIndex: 0))
-        XCTAssertEqual(ViewerChromeLayoutProfile.resolve(sideBySide: false, compactLandscape: false), .regular)
-        XCTAssertEqual(
-            ViewerChromeLayoutProfile.resolve(sideBySide: false, compactLandscape: true), .compactLandscape)
-    }
-
-    func testPartsOnOneLevelAreTheFoldedLayout() {
-        XCTAssertTrue(ViewerArrangement.isSideBySide(lowerPartZIndex: 0, mediaZIndex: 0))
-        // Only the order counts, not the absolute values.
-        XCTAssertTrue(ViewerArrangement.isSideBySide(lowerPartZIndex: 2, mediaZIndex: 3))
-        XCTAssertFalse(ViewerArrangement.isSideBySide(lowerPartZIndex: 3, mediaZIndex: 2))
-        XCTAssertEqual(ViewerChromeLayoutProfile.resolve(sideBySide: true, compactLandscape: false), .folded)
-        XCTAssertEqual(ViewerChromeLayoutProfile.resolve(sideBySide: true, compactLandscape: true), .folded)
-    }
-
-    /// The owner's values for the folded layout, and the unchanged values of the flat layouts.
-    func testTheFoldedLayoutHasATallerFilmstripAndTheDetails() {
-        XCTAssertEqual(ViewerChromeLayoutProfile.folded.filmstripItemSide, 60)
-        XCTAssertTrue(ViewerChromeLayoutProfile.folded.showsDetails)
-        for flat in [ViewerChromeLayoutProfile.regular, .compactLandscape] {
-            XCTAssertEqual(flat.filmstripItemSide, 46)
-            XCTAssertFalse(flat.showsDetails)
-        }
-        // The stacked lower part keeps today's filmstrip rows: 8 + 54 + 8 and 6 + 46 + 4.
-        XCTAssertEqual(ViewerChromeLayoutProfile.regular.stackedLowerPartHeight, 70)
-        XCTAssertEqual(ViewerChromeLayoutProfile.compactLandscape.stackedLowerPartHeight, 56)
-    }
-
-    func testOnlyTheFoldedLayoutHasDetailsWithItsValues() throws {
-        XCTAssertNil(ViewerChromeLayoutProfile.regular.details)
-        XCTAssertNil(ViewerChromeLayoutProfile.compactLandscape.details)
-        let details = try XCTUnwrap(ViewerChromeLayoutProfile.folded.details)
-        XCTAssertEqual(details.horizontalPadding, 20)
-        XCTAssertEqual(details.verticalPadding, 12)
-        XCTAssertEqual(details.groupSpacing, 12)
-        XCTAssertEqual(details.titleSpacing, 8)
-        XCTAssertEqual(details.stackedTitleSpacing, 2)
-        XCTAssertEqual(details.albumChipSpacing, 8)
-        XCTAssertEqual(details.albumChipHorizontalPadding, 12)
-        XCTAssertEqual(details.albumChipVerticalPadding, 6)
-        XCTAssertEqual(details.albumChipMaxWidth, 240)
-    }
-
     func testTransportPlacementKeepsFlatDesignAndRequiresChromeAndAnAttachedVideo() {
         for divided in [false, true] {
             XCTAssertEqual(

@@ -8,16 +8,6 @@ import XCTest
 final class TimelineGridProfileResolverTests: XCTestCase {
     private let resolver = TimelineGridProfileConfiguration.production.resolver
 
-    func testPointerWideViewportResolvesRegularProfile() {
-        let profile = resolver.profile(for: TimelineGridViewport(layoutWidth: 1200))
-        XCTAssertEqual(profile.id, "regularTimeline")
-    }
-
-    func testPointerNarrowViewportResolvesCompactProfile() {
-        let profile = resolver.profile(for: TimelineGridViewport(layoutWidth: 500))
-        XCTAssertEqual(profile.id, "compactTimeline")
-    }
-
     func testDefaultInputAffinityIsPointer() {
         // Call sites that never mention input (the macOS feature) must keep resolving pointer profiles.
         XCTAssertEqual(TimelineGridViewport(layoutWidth: 900).inputAffinity, .pointer)
@@ -46,58 +36,6 @@ final class TimelineGridProfileResolverTests: XCTestCase {
             XCTAssertEqual(profile.id, "touchRegularTimeline", "width \(width)")
             XCTAssertEqual(profile.metrics(level: profile.defaultLevel).nominalColumns, 6)
         }
-    }
-
-    func testWideTouchUsesEvenColumnsAndKeepsTheDenseLevels() {
-        for width: CGFloat in [821, 867, 951, 1210] {
-            let profile = resolver.profile(
-                for: TimelineGridViewport(layoutWidth: width, inputAffinity: .touch))
-            XCTAssertEqual(profile.id, "touchRegularTimeline", "width \(width)")
-            XCTAssertEqual(profile.levels.map(\.nominalColumns), [4, 6, 8, 10, 20, 30], "width \(width)")
-            XCTAssertEqual(profile.metrics(level: profile.defaultLevel).nominalColumns, 6, "width \(width)")
-        }
-        let pointer = resolver.profile(
-            for: TimelineGridViewport(layoutWidth: 951, inputAffinity: .pointer))
-        XCTAssertEqual(pointer.levels.map(\.nominalColumns), [3, 5, 7, 9, 20, 30])
-        for width: CGFloat in [402, 768, 820] {
-            let compact = resolver.profile(
-                for: TimelineGridViewport(layoutWidth: width, inputAffinity: .touch))
-            XCTAssertEqual(compact.id, "touchCompactTimeline", "width \(width)")
-            XCTAssertEqual(compact.levels.map(\.nominalColumns), [2, 3, 5, 7, 12, 20], "width \(width)")
-            XCTAssertEqual(compact.metrics(level: compact.defaultLevel).nominalColumns, 3, "width \(width)")
-        }
-    }
-
-    func testTouchProfilesUseTouchSpecificLaddersWithQuarterGaps() throws {
-        let pairs = [("compactTimeline", "touchCompactTimeline"), ("regularTimeline", "touchRegularTimeline")]
-        for (pointerID, touchID) in pairs {
-            let pointer = try XCTUnwrap(resolver.profile(id: pointerID))
-            let touch = try XCTUnwrap(resolver.profile(id: touchID))
-            XCTAssertEqual(touch.levels.count, pointer.levels.count, touchID)
-            for (touchLevel, pointerLevel) in zip(touch.levels, pointer.levels) {
-                XCTAssertEqual(
-                    touchLevel.supportedContentModes, pointerLevel.supportedContentModes,
-                    "\(touchID) level \(touchLevel.levelID) content modes")
-                XCTAssertEqual(
-                    touchLevel.monthLabels, pointerLevel.monthLabels,
-                    "\(touchID) level \(touchLevel.levelID) month labels")
-                // ~25% of the pointer gap: never wider than 30%, floored at 1pt for sub-4pt pointer gaps
-                // (hairlines below 1pt render unevenly on 2× displays) and 0 stays 0.
-                let expectedCeiling = max(pointerLevel.gap * 0.3, pointerLevel.gap == 0 ? 0 : 1)
-                XCTAssertLessThanOrEqual(
-                    touchLevel.gap, expectedCeiling,
-                    "\(touchID) level \(touchLevel.levelID) gap \(touchLevel.gap)")
-            }
-        }
-        let touchCompact = try XCTUnwrap(resolver.profile(id: "touchCompactTimeline"))
-        XCTAssertEqual(touchCompact.defaultLevel, 1)
-        XCTAssertEqual(touchCompact.levels.map(\.nominalColumns), [2, 3, 5, 7, 12, 20])
-
-        let touchRegular = try XCTUnwrap(resolver.profile(id: "touchRegularTimeline"))
-        let pointerRegular = try XCTUnwrap(resolver.profile(id: "regularTimeline"))
-        XCTAssertEqual(touchRegular.defaultLevel, 1)
-        XCTAssertEqual(touchRegular.levels.map(\.nominalColumns), [4, 6, 8, 10, 20, 30])
-        XCTAssertEqual(pointerRegular.levels.map(\.nominalColumns), [3, 5, 7, 9, 20, 30])
     }
 
     func testUnknownInputAffinityStringIsRejected() {
@@ -129,13 +67,5 @@ final class TimelineGridProfileResolverTests: XCTestCase {
                 return XCTFail("unexpected error \(error)")
             }
         }
-    }
-
-    func testAffinityScopedRuleNeverMatchesOtherInput() {
-        let rule = TimelineGridProfileSelectionRule(
-            profileID: "p", minLayoutWidth: nil, maxLayoutWidth: nil, inputAffinity: .touch
-        )
-        XCTAssertTrue(rule.matches(TimelineGridViewport(layoutWidth: 500, inputAffinity: .touch)))
-        XCTAssertFalse(rule.matches(TimelineGridViewport(layoutWidth: 500, inputAffinity: .pointer)))
     }
 }

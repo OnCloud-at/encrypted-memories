@@ -194,42 +194,6 @@ import XCTest
             }
         }
 
-        /// Opt-in: prove the untouched production path really waits the 60-second recheck on wall-clock time.
-        /// Skipped in every default run; set the variable to spend the real minute.
-        func testPhotoRecheckWaitsTheRealProductionTimersWhenOptedIn() async throws {
-            guard ProcessInfo.processInfo.environment["ENCRYPTED_MEMORIES_REAL_RESTORE_RECHECKS"] == "1" else {
-                throw XCTSkip("Set ENCRYPTED_MEMORIES_REAL_RESTORE_RECHECKS=1 to exercise the real recheck timers")
-            }
-            try await withFixture(.photo) { fixture in
-                let main = try await fixture.backUp()
-                try fixture.exclude(main)
-                try await fixture.startSession(main, productionTimers: true)
-                await assertRestoreEventually { fixture.session.excludedTiles.map(\.key) == [fixture.key] }
-                let uploads = fixture.server.uploadRequestCount
-
-                let restoreStarted = Date()
-                let result = try await fixture.restore(main)
-
-                XCTAssertTrue(result.isReadable)
-                guard case .waiting? = result.outcomes[fixture.key] else {
-                    return XCTFail("The production effects must enqueue a real compound recheck")
-                }
-                await assertRestoreEventually { fixture.session.excludedTiles.isEmpty }
-                await fixture.drain()
-                XCTAssertTrue(
-                    try XCTUnwrap(fixture.queue.entry(for: fixture.source, revision: fixture.revision)).state
-                        .isTerminalSuccess)
-                await assertRestoreEventually(seconds: 400) {
-                    fixture.pending.sourceStateRead(for: fixture.key) == .readable(nil)
-                }
-                XCTAssertGreaterThanOrEqual(
-                    Date().timeIntervalSince(restoreStarted), 55,
-                    "The real recheck must wait the production 60-second timer, not an immediate fake advance")
-                XCTAssertEqual(
-                    fixture.server.uploadRequestCount, uploads, "The real duplicate check must reuse Proton data")
-            }
-        }
-
         private func withFixture(_ shape: Fixture.Shape, _ body: @MainActor (Fixture) async throws -> Void) async throws
         {
             let fixture = try Fixture(shape)

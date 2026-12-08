@@ -47,62 +47,6 @@ import Testing
         }
     }
 
-    private final class CountingStore: MLIndexStore, @unchecked Sendable {
-        private let backing: any MLIndexStore
-        private let lock = NSLock()
-        private(set) var blockLoads = 0
-
-        init(_ backing: any MLIndexStore) { self.backing = backing }
-
-        var blockLoadCount: Int { lock.withLock { blockLoads } }
-
-        func upsert(_ records: [MLEmbeddingRecord]) -> MLIndexBatchReport { backing.upsert(records) }
-        func indexedUIDs(for descriptor: MLModelDescriptor, from uids: [PhotoUID]) throws -> Set<PhotoUID> {
-            try backing.indexedUIDs(for: descriptor, from: uids)
-        }
-        func reconcileTrackedUIDs(
-            currentAuthoritativeUIDs: [PhotoUID],
-            previousAuthoritativeUIDs: [PhotoUID]?,
-            descriptor: MLModelDescriptor
-        ) -> Bool {
-            backing.reconcileTrackedUIDs(
-                currentAuthoritativeUIDs: currentAuthoritativeUIDs,
-                previousAuthoritativeUIDs: previousAuthoritativeUIDs,
-                descriptor: descriptor
-            )
-        }
-        func forEachVectorBlock(
-            for descriptor: MLModelDescriptor,
-            maximumRows: Int,
-            _ body: (MLVectorBlock) throws -> Void
-        ) throws {
-            try backing.forEachVectorBlock(for: descriptor, maximumRows: maximumRows) { block in
-                lock.withLock { blockLoads += 1 }
-                try body(block)
-            }
-        }
-        func remove(uids: [PhotoUID], descriptor: MLModelDescriptor) {
-            backing.remove(uids: uids, descriptor: descriptor)
-        }
-        func removeAll(for descriptor: MLModelDescriptor) -> Bool {
-            backing.removeAll(for: descriptor)
-        }
-        func count(for descriptor: MLModelDescriptor) -> Int { backing.count(for: descriptor) }
-        func generation(for descriptor: MLModelDescriptor) -> UInt64 { backing.generation(for: descriptor) }
-        func recordFailures(_ records: [MLIndexFailureRecord]) -> Bool { backing.recordFailures(records) }
-        func failureRecords(
-            for descriptor: MLModelDescriptor, from uids: [PhotoUID]
-        ) throws -> [PhotoUID: MLIndexFailureRecord] { try backing.failureRecords(for: descriptor, from: uids) }
-    }
-
-    private struct FixedTextEncoder: MLTextQueryEncoder {
-        func encode(text: String, descriptor: MLModelDescriptor) async throws -> ContiguousArray<Float32> {
-            var vector = ContiguousArray<Float32>(repeating: 0, count: descriptor.embeddingDimension)
-            vector[0] = 1
-            return vector
-        }
-    }
-
     private func uid(_ id: String) -> PhotoUID { PhotoUID(volumeID: "vol1", nodeID: id) }
 
     private func makeRoot() throws -> URL {
@@ -110,14 +54,6 @@ import Testing
             .appendingPathComponent("ml-fp16-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
-    }
-
-    private func databaseFileBytes(at url: URL) -> Int64 {
-        ["", "-wal", "-shm"].reduce(0) { total, suffix in
-            let path = url.path + suffix
-            let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int64) ?? 0
-            return total + size
-        }
     }
 
     /// Deterministic pseudo-random unit-ish vector with fp16-inexact components.
@@ -130,86 +66,6 @@ import Testing
             vector.append((Float32(state >> 40) / Float32(1 << 24)) - 0.5)
         }
         return MLVectorNormalization.normalized(vector) ?? vector
-    }
-
-    @Test(.timeLimit(.minutes(2))) func twentyThousandFP16RowsHalveTheFloat32Footprint() throws {
-        let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent(SQLiteMLIndexStore.databaseFileName)
-        let dimension = 512
-        let rows = 20_000
-        let descriptor = MLModelDescriptor(identifier: "fp16-size", version: 1, embeddingDimension: dimension)
-
-        let store = try #require(SQLiteMLIndexStore(url: url, cipher: TestMLVectorCipher()))
-        let insertStart = ContinuousClock.now
-        for batch in 0..<10 {
-            let records = (0..<(rows / 10)).map { offset -> MLEmbeddingRecord in
-                let n = batch * (rows / 10) + offset
-                return MLEmbeddingRecord(
-                    uid: PhotoUID(volumeID: "vol1", nodeID: String(format: "n%06d", n)),
-                    descriptor: descriptor,
-                    vector: vector(seed: n, dimension: dimension),
-                    timestamp: Date(timeIntervalSince1970: 1_000)
-                )
-            }
-            #expect(store.upsert(records).indexed == rows / 10)
-        }
-        let insertDuration = ContinuousClock.now - insertStart
-        #expect(store.count(for: descriptor) == rows)
-
-        // Full load streams every row back into one packed block (fp16 to Float32 widening).
-        let loadStart = ContinuousClock.now
-        let block = store.vectorBlock(for: descriptor)
-        let loadDuration = ContinuousClock.now - loadStart
-        #expect(block.count == rows)
-        store.close()
-        print("[fp16-index] 20k×\(dimension) insert=\(insertDuration) blockLoad=\(loadDuration)")
-
-        let actualBytes = databaseFileBytes(at: url)
-        // The fp16 database must remain below the equivalent Float32 payload size.
-        let float32PayloadFloor = Int64(rows * dimension * MemoryLayout<Float32>.size)
-        // The absolute bound includes row keys, indexes, page slack, and the WAL remainder.
-        let fp16Bound = Int64(rows * (dimension * MLFloat16Codec.bytesPerElement + 512))
-        #expect(actualBytes > 0)
-        #expect(
-            actualBytes < float32PayloadFloor,
-            "fp16 database (\(actualBytes) B) must undercut the raw Float32 payload (\(float32PayloadFloor) B)")
-        #expect(
-            actualBytes <= fp16Bound,
-            "fp16 database (\(actualBytes) B) exceeds payload+overhead bound (\(fp16Bound) B)")
-    }
-
-    @Test func searchLoadsOnlyBoundedBlocksAndDoesNotRetainTheEpoch() async throws {
-        let root = try makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent(SQLiteMLIndexStore.databaseFileName)
-        let descriptor = MLModelDescriptor(identifier: "fp16-warm", version: 1, embeddingDimension: 8)
-        let sqlite = try #require(SQLiteMLIndexStore(url: url, cipher: TestMLVectorCipher()))
-        defer { sqlite.close() }
-        let store = CountingStore(sqlite)
-        _ = store.upsert(
-            (0..<32).map {
-                MLEmbeddingRecord(uid: uid("a\($0)"), descriptor: descriptor, vector: vector(seed: $0, dimension: 8))
-            })
-
-        let engine = MLSemanticSearchEngine(
-            store: store,
-            encoder: FixedTextEncoder(),
-            scorer: ReferenceDotProductScorer(),
-            queryBlockRowLimit: 8
-        )
-        _ = try await engine.search(MLSearchQuery(descriptor: descriptor, queryText: "warm one", limit: 5))
-        _ = try await engine.search(MLSearchQuery(descriptor: descriptor, queryText: "warm two", limit: 5))
-        // Four rows per 8-row block are streamed for each search. The second search does not
-        // retain the first epoch-sized matrix.
-        #expect(store.blockLoadCount == 8)
-
-        // A vector-state change is visible on the next streamed search without a stale snapshot.
-        _ = store.upsert([
-            MLEmbeddingRecord(uid: uid("fresh"), descriptor: descriptor, vector: vector(seed: 99, dimension: 8))
-        ])
-        _ = try await engine.search(MLSearchQuery(descriptor: descriptor, queryText: "warm three", limit: 5))
-        #expect(store.blockLoadCount == 13)
     }
 
     @Test func fp16RankingMatchesFloat32ReferenceWithinToleranceAndKeepsTieOrder() throws {

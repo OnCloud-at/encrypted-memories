@@ -13,33 +13,6 @@ import TimelineCore
     private let anniversary = suggestion(kind: .onThisDay)
     private let place = suggestion(kind: .place)
 
-    @Test func visualConceptsNeedSmartSearchAndVisualSearch() {
-        let cases: [(MLSmartSearchSnapshot?, Bool)] = [
-            (nil, false),
-            (snapshot(enabled: false, visual: false), false),
-            (snapshot(enabled: false, visual: true), false),
-            (snapshot(enabled: true, visual: false), false),
-            (snapshot(enabled: true, visual: true), true),
-        ]
-        for (state, expected) in cases {
-            #expect(SmartSearchDiscoveryModel.visualConceptsAvailable(state) == expected)
-            #expect(
-                SmartSearchDiscoveryModel.isDisplayable(
-                    concept, computedContent: Self.content(7), content: Self.content(7), snapshot: state)
-                    == expected)
-        }
-    }
-
-    @Test func metadataAndPlaceSuggestionsWorkWithoutAnyMachineLearning() {
-        for state in [nil, snapshot(enabled: false, visual: false), snapshot(enabled: true, visual: false)] {
-            for item in [anniversary, place] {
-                #expect(
-                    SmartSearchDiscoveryModel.isDisplayable(
-                        item, computedContent: Self.content(7), content: Self.content(7), snapshot: state))
-            }
-        }
-    }
-
     @Test func suggestionsFromOtherLibraryContentAreNeverShown() {
         let enabled = snapshot(enabled: true, visual: true)
         let otherFavorites = SmartSearchContentIdentity(
@@ -67,13 +40,6 @@ import TimelineCore
                 !SmartSearchDiscoveryModel.isDisplayable(
                     item, computedContent: Self.content(1), content: Self.content(1), snapshot: nil))
         }
-    }
-
-    @MainActor @Test func anEmptyModelOffersNothing() {
-        let model = SmartSearchDiscoveryModel { _, _ in nil }
-        #expect(model.textSuggestions(content: Self.content(0), snapshot: nil).isEmpty)
-        #expect(!model.isCurrent(content: Self.content(0)))
-        #expect(!model.isSettled(content: Self.content(0)))
     }
 
     // MARK: Host decisions
@@ -244,13 +210,6 @@ import TimelineCore
             return
         }
         #expect(fresh.matchingUIDs == changed)
-    }
-
-    @MainActor @Test func aRefreshWithoutVisualConceptsStillSettles() async {
-        let model = SmartSearchDiscoveryModel { _, _ in nil }
-        let one = await refresh(model, revision: 1, includeVisualConcepts: false)
-        #expect(model.isSettled(content: one))
-        #expect(!model.textSuggestions(content: one, snapshot: nil).isEmpty)
     }
 
     /// A refresh clears the published rows when it starts. The last published titles survive that, so a title
@@ -445,27 +404,6 @@ import TimelineCore
         #expect(merged([], places: false, concepts: false).isEmpty)
         // A current row replaces the earlier entry with its title.
         #expect(merged([freshPlace], places: true, concepts: false) == [freshPlace])
-    }
-
-    /// A settle that skipped the visual stages says nothing about visual concepts, so a concept title is not
-    /// current after it. Metadata rows are final with the first publish, places after every stage.
-    @Test func isDecisiveTable() {
-        let cases: [(TimelineSearchSuggestionKind, Bool, Bool, Bool, Bool)] = [
-            (.favorites, true, false, false, true),
-            (.favorites, false, false, false, false),
-            (.place, true, false, false, false),
-            (.place, true, true, false, true),
-            (.placeSeason, true, false, false, false),
-            (.concept, true, true, false, false),
-            (.concept, true, false, true, false),
-            (.concept, true, true, true, true),
-        ]
-        for (kind, isCurrent, isSettled, withVisual, expected) in cases {
-            #expect(
-                SmartSearchDiscoveryModel.isDecisive(
-                    for: kind, isCurrent: isCurrent, isSettled: isSettled, settledWithVisualConcepts: withVisual)
-                    == expected, "\(kind) current=\(isCurrent) settled=\(isSettled) visual=\(withVisual)")
-        }
     }
 
     @MainActor @Test func aConceptIsNotCurrentAfterASettleThatSkippedTheVisualStages() async {

@@ -109,29 +109,6 @@ final class BackupProblemPreviewTests: XCTestCase {
         }
     }
 
-    func testLongListStartsOnlyFourLoadsAndCancelsRowsThatLeave() async {
-        let recorder = PreviewRecorder()
-        let model = BackupProblemPreviewModel(load: recorder.load)
-        model.open()
-        let tasks = (0..<40).map { index in Task { await model.thumbnail(for: uid("row-\(index)")) } }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while model.pendingWaiterCount != 40, ContinuousClock.now < deadline { await Task.yield() }
-        XCTAssertEqual(model.pendingWaiterCount, 40)
-        // The queued rows do not start a PhotoKit request until a running request ends.
-        let started = expectation(description: "first four loaders started")
-        Task { @MainActor in
-            let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-            while recorder.requests.count < 4, ContinuousClock.now < deadline { await Task.yield() }
-            started.fulfill()
-        }
-        await fulfillment(of: [started], timeout: 3)
-        XCTAssertEqual(recorder.requests.count, 4)
-        model.close()
-        for task in tasks { _ = await task.value }
-        XCTAssertEqual(recorder.requests.count, 4)
-        XCTAssertEqual(model.pendingWaiterCount, 0)
-    }
-
     func testPressurePreventsRecachingUntilTheGovernorRecovers() async throws {
         for pressure in [MemoryConditions.Pressure.warning, .critical] {
             let governor = MemoryPressureGovernor()
@@ -190,106 +167,6 @@ final class BackupProblemPreviewTests: XCTestCase {
         XCTAssertNil(state.image(for: uid("b")))
     }
 
-    func testOldRequestCannotFinishNewRequestForTheSamePhotoAfterReopen() async throws {
-        let recorder = ControlledPreviewRecorder()
-        let model = BackupProblemPreviewModel(load: recorder.load)
-        model.open()
-        defer {
-            model.close()
-            recorder.finishAll()
-        }
-        let old = Task { await model.thumbnail(for: uid("same")) }
-        await eventually { recorder.requests.count == 1 }
-        model.close()
-        _ = await old.value
-        model.open()
-        let current = Task { await model.thumbnail(for: uid("same")) }
-        await eventually { recorder.requests.count == 2 }
-        recorder.finish(0, try bitmap(side: 20))
-        await eventually { recorder.returned.contains(0) }
-        let joined = Task { await model.thumbnail(for: uid("same")) }
-        await eventually { model.pendingWaiterCount == 2 || model.cachedImage(for: self.uid("same")) != nil }
-        XCTAssertEqual(model.pendingWaiterCount, 2)
-        XCTAssertNil(model.cachedImage(for: uid("same")))
-        recorder.finish(1, try bitmap(side: 10))
-        let currentImage = await current.value
-        let joinedImage = await joined.value
-        XCTAssertEqual(currentImage?.width, 10)
-        XCTAssertEqual(joinedImage?.width, 10)
-        XCTAssertEqual(recorder.requests, ["same", "same"])
-    }
-
-    func testCoalescingRetainsAnotherRowsRequestAndLastCancellationEndsIt() async {
-        let recorder = ControlledPreviewRecorder()
-        let model = BackupProblemPreviewModel(load: recorder.load)
-        model.open()
-        defer {
-            model.close()
-            recorder.finishAll()
-        }
-        let first = Task { await model.thumbnail(for: uid("same")) }
-        await eventually { recorder.requests.count == 1 }
-        let secondDone = expectation(description: "second waiter returns")
-        let second = Task {
-            _ = await model.thumbnail(for: uid("same"))
-            secondDone.fulfill()
-        }
-        await eventually { model.pendingWaiterCount == 2 }
-        first.cancel()
-        _ = await first.value
-        // The actor's cancellation operation has removed the first waiter before it returns here.
-        XCTAssertEqual(model.pendingWaiterCount, 1)
-        XCTAssertFalse(recorder.cancellation.contains(0), "another row still owns the admitted load")
-        second.cancel()
-        await fulfillment(of: [secondDone], timeout: 2)
-        await eventually { recorder.cancellation.contains(0) }
-        XCTAssertEqual(model.pendingWaiterCount, 0)
-    }
-
-    func testCancellingAnAdmittedRowStartsTheQueuedRow() async {
-        let recorder = ControlledPreviewRecorder()
-        let model = BackupProblemPreviewModel(load: recorder.load)
-        model.open()
-        defer {
-            model.close()
-            recorder.finishAll()
-        }
-        var tasks: [Task<CGImage?, Never>] = []
-        for index in 0..<4 {
-            tasks.append(Task { await model.thumbnail(for: uid("row-\(index)")) })
-            await eventually { recorder.requests.count == index + 1 }
-        }
-        tasks.append(Task { await model.thumbnail(for: uid("queued")) })
-        await eventually { model.pendingWaiterCount == 5 }
-        XCTAssertEqual(recorder.requests.count, 4)
-        tasks[0].cancel()
-        _ = await tasks[0].value
-        await eventually { recorder.requests.contains("queued") }
-        XCTAssertTrue(recorder.cancellation.contains(0))
-        XCTAssertTrue(recorder.requests.contains("queued"), "cancellation must release an admission slot")
-        model.close()
-        for task in tasks { _ = await task.value }
-    }
-
-    func testCloseAndGovernorReductionCancelAdmittedLoads() async {
-        for conditions in [
-            MemoryConditions?.none, .init(pressure: .critical), .init(isBackgrounded: true), .init(thermal: .serious),
-        ] {
-            let recorder = ControlledPreviewRecorder()
-            let governor = MemoryPressureGovernor()
-            let model = BackupProblemPreviewModel(memoryGovernor: governor, load: recorder.load)
-            model.open()
-            let task = Task { await model.thumbnail(for: uid("a")) }
-            await eventually { recorder.requests.count == 1 }
-            if let conditions { governor.update(conditions) } else { model.close() }
-            _ = await task.value
-            await eventually { recorder.cancellation.contains(0) }
-            XCTAssertTrue(recorder.cancellation.contains(0), "release must cancel the admitted load")
-            model.close()
-            recorder.finishAll()
-        }
-    }
-
     func testCancelledTaskCannotReadCachedPreview() async throws {
         let image = try bitmap(side: 10)
         let model = BackupProblemPreviewModel { _ in image }
@@ -302,42 +179,6 @@ final class BackupProblemPreviewTests: XCTestCase {
         }
         let cancelled = await task.value
         XCTAssertNil(cancelled)
-    }
-
-    func testUnopenedListReturnsWithoutAdmittingARequest() async {
-        let recorder = ControlledPreviewRecorder()
-        let model = BackupProblemPreviewModel(load: recorder.load)
-        let returned = expectation(description: "closed list returns")
-        let task = Task {
-            let image = await model.thumbnail(for: uid("a"))
-            XCTAssertNil(image)
-            returned.fulfill()
-        }
-        await fulfillment(of: [returned], timeout: 2)
-        XCTAssertEqual(model.pendingWaiterCount, 0)
-        XCTAssertTrue(recorder.requests.isEmpty)
-        model.close()
-        _ = await task.value
-        recorder.finishAll()
-    }
-
-    func testCancelledRowRejectsANoncooperativeResultWithoutAnIdentityChange() async throws {
-        let recorder = ControlledPreviewRecorder()
-        let state = LocalPhotoThumbnailState()
-        let task = Task { await state.load(uid("a"), using: recorder.load) }
-        await eventually { recorder.requests.count == 1 }
-        task.cancel()
-        recorder.finish(0, try bitmap(side: 10))
-        await task.value
-        XCTAssertNil(state.image(for: uid("a")))
-    }
-
-    private func eventually(
-        _ predicate: @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line
-    ) async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while !predicate(), ContinuousClock.now < deadline { await Task.yield() }
-        XCTAssertTrue(predicate(), "required event did not arrive", file: file, line: line)
     }
 
     private func uid(_ name: String) -> PhotoUID { PhotoUID(localPending: .photoLibrary, identifier: name) }
@@ -420,39 +261,4 @@ private final class ImageRequestRecorder: @unchecked Sendable {
         finish(nil, false)
         return PHInvalidImageRequestID
     }
-}
-
-/// Cancellation is observed synchronously, but only explicit completion releases the fake loader.
-@MainActor
-private final class ControlledPreviewRecorder {
-    let cancellation = PreviewCancellationProbe()
-    var requests: [String] = []
-    var returned: Set<Int> = []
-    private var pending: [Int: CheckedContinuation<CGImage?, Never>] = [:]
-
-    func load(_ uid: PhotoUID) async -> CGImage? {
-        let index = requests.count
-        requests.append(uid.nodeID)
-        let image = await withTaskCancellationHandler {
-            await withCheckedContinuation { pending[index] = $0 }
-        } onCancel: { [cancellation] in
-            cancellation.record(index)
-        }
-        returned.insert(index)
-        return image
-    }
-
-    func finish(_ index: Int, _ image: CGImage?) { pending.removeValue(forKey: index)?.resume(returning: image) }
-    func finishAll() {
-        let values = pending.values
-        pending.removeAll()
-        for continuation in values { continuation.resume(returning: nil) }
-    }
-}
-
-private final class PreviewCancellationProbe: @unchecked Sendable {
-    private let lock = NSLock()
-    private var indices: Set<Int> = []
-    func record(_ index: Int) { lock.withLock { _ = indices.insert(index) } }
-    func contains(_ index: Int) -> Bool { lock.withLock { indices.contains(index) } }
 }

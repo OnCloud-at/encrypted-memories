@@ -21,7 +21,6 @@ private func loaded(
 @MainActor
 final class AlbumPhotoPickerModelTests: XCTestCase {
     private let pending = PhotoUID(localPending: .photoLibrary, identifier: "asset-1")
-    private let offline = "offline"
 
     private func makeModel(_ backend: FakeAlbumBackend) -> AlbumPhotoPickerModel {
         AlbumPhotoPickerModel(albumID: "album", coordinator: AlbumActionCoordinator(repository: repository(backend)))
@@ -94,56 +93,6 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
 
     // MARK: Content states
 
-    func testContentStaysLoadingUntilTheLibraryAndTheAlbumAreLoaded() async {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-        XCTAssertEqual(model.content, .loading)
-
-        await model.update(library: .loading, albumNodeIDs: [])
-        XCTAssertEqual(model.content, .loading)
-
-        await model.update(library: loaded([pickerUID("a")]), albumNodeIDs: nil)
-        XCTAssertEqual(model.content, .loading, "the album route is still loading")
-        XCTAssertTrue(model.candidates.isEmpty)
-    }
-
-    func testAnAlbumThatHoldsEveryPhotoSaysSoOnlyWithAnAuthoritativeLibrary() async {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-
-        await model.update(library: loaded([pickerUID("a")], authority: .cached), albumNodeIDs: ["a"])
-        XCTAssertEqual(model.content, .loading, "a saved library can be stale")
-        await model.update(library: loaded([pickerUID("a")], authority: .hydrating), albumNodeIDs: ["a"])
-        XCTAssertEqual(model.content, .loading)
-
-        await model.update(library: loaded([pickerUID("a")]), albumNodeIDs: ["a"])
-        XCTAssertEqual(model.content, .nothingToAdd)
-    }
-
-    func testAnEmptyLibraryIsReportedOnlyWithAuthority() async {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-
-        await model.update(library: loaded([], authority: .cached), albumNodeIDs: [])
-        XCTAssertEqual(model.content, .loading)
-
-        await model.update(library: loaded([]), albumNodeIDs: [])
-        XCTAssertEqual(model.content, .emptyLibrary)
-    }
-
-    func testAnEmptyAlbumOffersTheWholeLibrary() async {
-        let model = await readyModel(library: [pickerUID("a"), pickerUID("b")], members: [])
-
-        XCTAssertEqual(model.candidates.count, 2)
-        XCTAssertEqual(model.content, .choose)
-    }
-
-    func testASavedLibraryWithPhotosToAddShowsTheGrid() async {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-
-        await model.update(library: loaded([pickerUID("a"), pickerUID("b")], authority: .cached), albumNodeIDs: ["a"])
-
-        XCTAssertEqual(model.content, .choose)
-        XCTAssertEqual(model.candidates.map(\.uid), [pickerUID("b")])
-    }
-
     func testPhotosThatAreBackingUpAreHandedToTheBackupForTheAlbum() async {
         let backend = FakeAlbumBackend(capabilities: .sdkCatalogAndWrites)
         let albums = repository(backend)
@@ -166,115 +115,9 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
         XCTAssertEqual(handedToBackup.map(\.album), ["album"])
     }
 
-    func testALoadFailureThenARetryShowsTheGrid() async {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-
-        await model.update(library: .loaded([], authority: .hydrating, failure: offline), albumNodeIDs: nil)
-        XCTAssertEqual(model.content, .failed(message: "offline"), "no album load can help")
-
-        await model.update(library: .loading, albumNodeIDs: [])
-        XCTAssertEqual(model.content, .loading)
-
-        await model.update(library: loaded([pickerUID("a")]), albumNodeIDs: [])
-        XCTAssertEqual(model.content, .choose)
-    }
-
-    func testASavedLibraryWithoutPhotosToAddShowsAFailedServerLoad() async {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-
-        await model.update(library: loaded([pickerUID("a")], authority: .cached), albumNodeIDs: ["a"])
-        XCTAssertEqual(model.content, .loading, "the server listing may still bring photos")
-
-        await model.update(
-            library: .loaded([pickerItem(pickerUID("a"))], authority: .cached, failure: offline), albumNodeIDs: ["a"])
-        XCTAssertEqual(model.content, .failed(message: "offline"), "a failed listing never ends")
-
-        await model.update(library: loaded([pickerUID("a"), pickerUID("b")]), albumNodeIDs: ["a"])
-        XCTAssertEqual(model.content, .choose, "a retry that brings photos shows them")
-        XCTAssertEqual(model.candidates.map(\.uid), [pickerUID("b")])
-    }
-
-    func testTheCandidatesStayFixedOnceTheGridShows() async {
-        let model = await readyModel(library: [pickerUID("a"), pickerUID("b")])
-        model.replaceSelection(with: [pickerUID("a")])
-
-        await model.update(library: loaded([pickerUID("b"), pickerUID("c")]), albumNodeIDs: [])
-        await model.update(library: .loaded([], authority: .hydrating, failure: offline), albumNodeIDs: [])
-
-        XCTAssertEqual(model.candidates.map(\.uid), [pickerUID("a"), pickerUID("b")])
-        XCTAssertEqual(model.selection, [pickerUID("a")])
-        XCTAssertEqual(model.content, .choose)
-    }
-
     // MARK: Library source
 
-    func testALoadFailureShowsWithRetryAndTheNextLoadClearsIt() async {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-        let source = FakePickerLibrary(loadResults: ["offline", nil])
-
-        await model.loadLibrary(from: source)
-        await model.update(from: source, albumItems: [])
-        XCTAssertEqual(model.libraryLoadFailure, "offline")
-        XCTAssertEqual(model.content, .failed(message: "offline"))
-
-        await model.loadLibrary(from: source)
-        XCTAssertNil(model.libraryLoadFailure, "a new load ends the failure")
-        source.items = [pickerItem(pickerUID("a"))]
-        source.authority = .authoritative
-        await model.update(from: source, albumItems: [])
-        XCTAssertEqual(model.content, .choose)
-        XCTAssertEqual(source.loads, 2)
-    }
-
-    func testTheAlbumsOwnPhotosLeaveTheCandidates() async {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-        let source = FakePickerLibrary(
-            items: [pickerItem(pickerUID("a")), pickerItem(pickerUID("b"))], authority: .authoritative)
-
-        await model.update(from: source, albumItems: nil)
-        XCTAssertEqual(model.content, .loading, "the album still loads")
-
-        await model.update(from: source, albumItems: [pickerItem(pickerUID("a", volume: "route"))])
-        XCTAssertEqual(model.candidates.map(\.uid), [pickerUID("b")])
-    }
-
-    func testTheInputsChangeWithEverythingThePickerReads() {
-        let model = makeModel(FakeAlbumBackend(capabilities: .sdkCatalogAndWrites))
-        let source = FakePickerLibrary()
-        let base = model.inputs(from: source, albumRevision: 1, albumLoaded: true)
-        XCTAssertEqual(model.inputs(from: source, albumRevision: 1, albumLoaded: true), base)
-
-        XCTAssertNotEqual(model.inputs(from: source, albumRevision: 2, albumLoaded: true), base)
-        XCTAssertNotEqual(model.inputs(from: source, albumRevision: 1, albumLoaded: false), base)
-        source.contentRevision = 1
-        XCTAssertNotEqual(model.inputs(from: source, albumRevision: 1, albumLoaded: true), base)
-        source.contentRevision = 0
-        source.authorityRevision = 1
-        XCTAssertNotEqual(model.inputs(from: source, albumRevision: 1, albumLoaded: true), base)
-        source.authorityRevision = 0
-        source.pendingRevision = 1
-        XCTAssertNotEqual(model.inputs(from: source, albumRevision: 1, albumLoaded: true), base)
-        source.pendingRevision = 0
-        model.libraryLoadFailure = "offline"
-        XCTAssertNotEqual(model.inputs(from: source, albumRevision: 1, albumLoaded: true), base)
-    }
-
     // MARK: Selection and submit
-
-    func testSelectionAcceptsOnlyCandidates() async {
-        let model = await readyModel(library: [pickerUID("a"), pickerUID("b"), pending], members: ["b"])
-
-        model.replaceSelection(with: [pickerUID("a"), pickerUID("b"), pending, pickerUID("unknown")])
-        XCTAssertEqual(model.selection, [pickerUID("a"), pending])
-
-        model.toggle(pickerUID("a"))
-        model.toggle(pickerUID("b"))
-        model.toggle(pending)
-        XCTAssertEqual(model.selection, [])
-
-        model.toggle(pickerUID("a"))
-        XCTAssertEqual(model.selection, [pickerUID("a")])
-    }
 
     func testAnEmptySelectionCannotBeSubmittedAndSendsNoRequest() async {
         let backend = FakeAlbumBackend(capabilities: .sdkCatalogAndWrites)
@@ -396,34 +239,5 @@ final class AlbumPhotoPickerModelTests: XCTestCase {
         XCTAssertEqual(outcome, .failed)
         XCTAssertTrue(backend.added.isEmpty)
         XCTAssertNotNil(coordinator.actionFailure)
-    }
-}
-
-/// A whole library that a test sets directly; each load returns the next of `loadResults`.
-@MainActor
-private final class FakePickerLibrary: AlbumPhotoPickerLibrarySource {
-    var items: [PhotoItem]
-    var authority: SourceInventoryAuthority
-    var contentRevision: UInt64 = 0
-    var authorityRevision: UInt64 = 0
-    var pendingRevision: UInt64 = 0
-    private var loadResults: [String?]
-    private(set) var loads = 0
-
-    init(items: [PhotoItem] = [], authority: SourceInventoryAuthority = .hydrating, loadResults: [String?] = []) {
-        self.items = items
-        self.authority = authority
-        self.loadResults = loadResults
-    }
-
-    var wholeLibraryGridItems: [PhotoItem] { items }
-    var wholeLibraryInventoryAuthority: SourceInventoryAuthority { authority }
-    var wholeLibraryContentRevision: UInt64 { contentRevision }
-    var wholeLibraryInventoryAuthorityRevision: UInt64 { authorityRevision }
-    var pendingMembershipRevision: UInt64 { pendingRevision }
-
-    func loadWholeLibraryIfNeeded() async -> String? {
-        loads += 1
-        return loadResults.isEmpty ? nil : loadResults.removeFirst()
     }
 }

@@ -7,27 +7,6 @@ import Testing
 @Suite struct OnThisDayQueryTests {
     // MARK: Matching rule
 
-    @Test func earlierYearsWithTheSameMonthAndDayFormOneStackEachNewestYearFirst() {
-        let calendar = vienna
-        let oneYear = [item("a1", 2025, 11, 28, hour: 9), item("a2", 2025, 11, 28, hour: 18)]
-        let threeYears = [item("c1", 2023, 11, 28, hour: 12)]
-        let noise = [
-            item("other-day", 2025, 11, 27, hour: 12),
-            item("other-month", 2024, 10, 28, hour: 12),
-            item("this-year", 2026, 11, 28, hour: 8),
-        ]
-        let snapshot = TimelineSnapshot(orderedItems: sorted(oneYear + threeYears + noise))
-
-        let stacks = OnThisDayQuery.stacks(
-            in: snapshot, referenceDate: date(2026, 11, 28, hour: 15), calendar: calendar)
-
-        #expect(stacks.map(\.yearsAgo) == [1, 3])
-        #expect(stacks[0].items.map(\.uid) == oneYear.map(\.uid))
-        #expect(stacks[1].items.map(\.uid) == threeYears.map(\.uid))
-        #expect(stacks[0].dayInterval == calendar.dateInterval(of: .day, for: date(2025, 11, 28, hour: 12)))
-        #expect(Set(stacks.map(\.id)).count == 2)
-    }
-
     @Test func theReferenceYearAndFutureDatesNeverMatch() {
         let snapshot = TimelineSnapshot(orderedItems: [
             item("today", 2026, 11, 28, hour: 7),

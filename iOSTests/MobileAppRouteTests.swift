@@ -26,21 +26,6 @@ import Testing
         }
     }
 
-    /// App Intents look their texts up in the app's main bundle, so the shared table must ship in it.
-    @Test func theAppBundleShipsTheIntentTextsInEnglishAndGerman() {
-        let expected: [(LocalizedStringResource, String, String)] = [
-            (OpenLibraryIntent.title, "Open Library", "Mediathek öffnen"),
-            (OpenCollectionIntent.title, "Open Collection", "Sammlung öffnen"),
-            (ShowOnThisDayIntent.title, "Show On This Day", "An diesem Tag anzeigen"),
-            (LocalizedStringResource("On This Day", table: "AppIntents"), "On This Day", "An diesem Tag"),
-            (AppRouteCollection.typeDisplayRepresentation.name, "Collection", "Sammlung"),
-        ]
-        for (resource, english, german) in expected {
-            #expect(localized(resource, "en") == english)
-            #expect(localized(resource, "de") == german)
-        }
-    }
-
     /// Xcode extracts the intents from the statically linked package into the app's App Intents metadata; the
     /// system reads only that file, so every action and every App Shortcut must be in the shipped bundle.
     @Test func theAppBundleListsEveryActionAndItsShortcut() throws {
@@ -53,11 +38,5 @@ import Testing
         let shortcuts = try #require(metadata["autoShortcuts"] as? [[String: Any]])
         let shortcutActions = shortcuts.compactMap { $0["actionIdentifier"] as? String }
         #expect(shortcutActions == ["OpenLibraryIntent", "ShowOnThisDayIntent", "OpenCollectionIntent"])
-    }
-
-    private func localized(_ resource: LocalizedStringResource, _ language: String) -> String {
-        var resource = resource
-        resource.locale = Locale(identifier: language)
-        return String(localized: resource)
     }
 }

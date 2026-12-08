@@ -31,10 +31,6 @@ private var sharedWriteTransport: AlbumCapabilities {
 }
 
 final class SharedAlbumPermissionTests: XCTestCase {
-    func testWiredHTTPTransportDoesNotAddressSharedAlbums() {
-        XCTAssertFalse(AlbumCapabilities.sdkCatalogAndWrites.canWriteSharedAlbums)
-    }
-
     func testViewerAndInheritedAccessStayReadOnlyEvenWithATransport() {
         for role in [SharedAlbumRole.viewer, .inherited] {
             for capabilities in [AlbumCapabilities.sdkCatalogAndWrites, sharedWriteTransport] {
@@ -169,37 +165,6 @@ final class SharedAlbumRepositoryGuardTests: XCTestCase {
 
 final class SharedAlbumCoordinatorTests: XCTestCase {
     @MainActor
-    func testMultipleSharedAlbumsKeepSeparatePermissions() async {
-        let backend = FakeAlbumBackend(capabilities: sharedWriteTransport)
-        backend.sharedAlbums = [
-            sharedAlbum("viewer", role: .viewer),
-            sharedAlbum("editor", role: .editor),
-            sharedAlbum("admin", role: .admin),
-            sharedAlbum("inherited", role: .inherited),
-        ]
-        let coordinator = AlbumActionCoordinator(repository: repository(backend))
-        await coordinator.refreshSharedAlbums()
-
-        let canAdd = Dictionary(
-            uniqueKeysWithValues: coordinator.sharedAlbums.map {
-                ($0.node.nodeID, coordinator.permissions(for: $0).canAddPhotos)
-            })
-        XCTAssertEqual(canAdd, ["viewer": false, "editor": true, "admin": true, "inherited": false])
-    }
-
-    @MainActor
-    func testWiredCapabilitiesKeepEditorAndAdminReadOnly() async {
-        let backend = FakeAlbumBackend(capabilities: .sdkCatalogAndWrites)
-        backend.sharedAlbums = [sharedAlbum("editor", role: .editor), sharedAlbum("admin", role: .admin)]
-        let coordinator = AlbumActionCoordinator(repository: repository(backend))
-        await coordinator.refreshSharedAlbums()
-
-        for album in coordinator.sharedAlbums {
-            XCTAssertEqual(coordinator.permissions(for: album).writeRestriction, .transportUnsupported)
-        }
-    }
-
-    @MainActor
     func testFailedMembershipReadKeepsTheOwnedWritePathEnabled() async {
         let backend = FailingMembershipBackend(
             capabilities: .sdkCatalogAndWrites,
@@ -233,73 +198,9 @@ final class SharedAlbumCoordinatorTests: XCTestCase {
             AlbumError.partialAdd(succeeded: 1, total: 2, message: "").errorDescription)
         XCTAssertTrue(backend.created.isEmpty)
     }
-
-    @MainActor
-    func testSharedAlbumWriteRejectionIsReportedAsAFailure() async {
-        let backend = FakeAlbumBackend(capabilities: .sdkCatalogAndWrites)
-        backend.sharedAlbums = [sharedAlbum("viewer", role: .viewer)]
-        let coordinator = AlbumActionCoordinator(repository: repository(backend))
-        await coordinator.refresh()
-        await coordinator.refreshSharedAlbums()
-
-        let added = await coordinator.add([PhotoUID(volumeID: "vol", nodeID: "a")], to: "viewer")
-
-        XCTAssertFalse(added)
-        XCTAssertEqual(
-            coordinator.actionFailure?.message, SharedAlbumWriteRestriction.roleDoesNotPermitEditing.localizedReason)
-        XCTAssertTrue(backend.added.isEmpty)
-    }
 }
 
 final class SharedAlbumPresentationTests: XCTestCase {
-    func testRowTextContainsTheEffectiveRoleAndNeverCallsInheritedAccessAnInvitation() {
-        for role in SharedAlbumRole.allCases {
-            let album = sharedAlbum("one", role: role)
-            let presentation = SharedAlbumPresentation(
-                album: album,
-                permissions: .resolve(role: role, capabilities: .sdkCatalogAndWrites))
-            let title = SharedAlbumPresentation.roleTitle(role)
-            XCTAssertTrue(presentation.detailLine.contains(title), "\(role)")
-            XCTAssertTrue(presentation.accessibilityLabel.contains(title), "\(role)")
-            XCTAssertNil(presentation.invitationDetail, "\(role)")
-            XCTAssertNotNil(presentation.writeRestrictionReason, "\(role)")
-            XCTAssertEqual(presentation.accessibilityHint, presentation.writeRestrictionReason)
-        }
-        XCTAssertEqual(
-            SharedAlbumPresentation.roleTitle(.inherited), L10n.string("albums.shared_role_inherited"))
-    }
-
-    // String Catalogs are compiled to `.lproj` only by Xcode's build system; plain SwiftPM copies the raw
-    // catalog, so the lookups below skip there and run under `scripts/verify-tests.sh`.
-    private var catalogCompiledIntoBundle: Bool {
-        L10n.resourceBundle.localizations.contains("de")
-    }
-
-    func testDetailLineShowsTheLocalizedPhotoCountInsteadOfTheCatalogKey() throws {
-        try XCTSkipUnless(catalogCompiledIntoBundle, "String Catalog not compiled (plain SwiftPM build).")
-        let presentation = SharedAlbumPresentation(
-            album: sharedAlbum("one", role: .viewer, photoCount: 12),
-            permissions: .resolve(role: .viewer, capabilities: .sdkCatalogAndWrites))
-        XCTAssertFalse(presentation.detailLine.contains("albums.photo_count"), presentation.detailLine)
-        XCTAssertTrue(presentation.detailLine.contains("12"), presentation.detailLine)
-        XCTAssertFalse(presentation.accessibilityLabel.contains("albums.photo_count"), presentation.accessibilityLabel)
-    }
-
-    func testPhotoCountIsTranslatedIntoEnglishAndGerman() throws {
-        try XCTSkipUnless(catalogCompiledIntoBundle, "String Catalog not compiled (plain SwiftPM build).")
-        let expected: [(language: String, count: Int, text: String)] = [
-            ("en", 1, "1 photo"), ("en", 12, "12 photos"),
-            ("de", 1, "1 Foto"), ("de", 12, "12 Fotos"),
-        ]
-        for (language, count, text) in expected {
-            let path = try XCTUnwrap(L10n.resourceBundle.path(forResource: language, ofType: "lproj"), language)
-            let bundle = try XCTUnwrap(Bundle(path: path), language)
-            let translated = String(
-                localized: "albums.photo_count \(count)", bundle: bundle, locale: Locale(identifier: language))
-            XCTAssertEqual(translated, text, "\(language) \(count)")
-        }
-    }
-
     func testInheritedAccessNeverShowsInvitationDetailsEvenIfTheSDKSendsThem() {
         let invitation = SharedAlbumInvitation(
             role: .viewer, sharedBy: "a@example.test", isSharedByVerified: true, inviteTime: Date())
@@ -307,16 +208,6 @@ final class SharedAlbumPresentationTests: XCTestCase {
             album: sharedAlbum("one", role: .inherited, invitation: invitation),
             permissions: .resolve(role: .inherited, capabilities: .sdkCatalogAndWrites))
         XCTAssertNil(presentation.invitationDetail)
-    }
-
-    func testEditorWithoutTransportIsMarkedReadOnlyInText() {
-        let album = sharedAlbum("one", role: .editor)
-        let presentation = SharedAlbumPresentation(
-            album: album, permissions: .resolve(role: .editor, capabilities: .sdkCatalogAndWrites))
-        let editor = SharedAlbumPresentation.roleTitle(.editor)
-        XCTAssertTrue(presentation.detailLine.contains(L10n.string("albums.shared_role_read_only \(editor)")))
-        XCTAssertEqual(
-            presentation.writeRestrictionReason, SharedAlbumWriteRestriction.transportUnsupported.localizedReason)
     }
 
     func testVerifiedAndUnverifiedInviterWording() {

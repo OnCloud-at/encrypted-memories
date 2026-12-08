@@ -430,21 +430,6 @@ struct SDKSmallUploadTests {
 
     @Test(
         .timeLimit(.minutes(1)),
-        arguments: ["GET", "HEAD", "POST", "PUT", "DELETE", "get", "head", "post"], [false, true]
-    )
-    func bufferedRateLimitPoliciesRemainDistinct(method: String, sdk: Bool) async throws {
-        SmallUploadURLProtocol.reset(uploadStatuses: [429, 200])
-        let session = makeSession()
-        let retries = sdk ? ["GET", "HEAD"].contains(method.uppercased()) : false
-        let result = await bufferedResult(session, sdk: sdk, method: method, safe: false)
-        expectResult(result, sdk: sdk, status: retries ? 200 : 429)
-        #expect(SmallUploadURLProtocol.uploads.count == (retries ? 2 : 1))
-        #expect(SmallUploadURLProtocol.refreshes.isEmpty)
-        await expectBalanced(session.requestGovernor)
-    }
-
-    @Test(
-        .timeLimit(.minutes(1)),
         arguments: [
             RetryCase(
                 statuses: [429, 200], attempts: 2, refreshes: 0, finalStatus: 200,

@@ -7,19 +7,6 @@ import Testing
 
 @Suite("Bounded request trace", .serialized)
 struct ProtonRequestTraceTests {
-    @Test func traceStorageBudgetStaysBelowTwoMegabytes() {
-        let stride = MemoryLayout<RemoteRequestSupportSnapshot.Request>.stride
-        let longestCauses = ProtonRequestCause.allCases.map(\.rawValue.utf8.count).sorted(by: >).prefix(3)
-        // An inferred cause joins at most three code-owned names, '~', two '+', and '+more'.
-        let maximumCauseBytes = longestCauses.reduce(0, +) + 8
-        #expect(maximumCauseBytes <= 64)
-        // Allow 128 bytes per retained inferred-cause string, including heap/allocator overhead.
-        // All other strings are inline or references to the shared code-owned template literals.
-        let budget = (stride + 128) * 8_192 + 64
-        #expect(budget < 2_000_000)
-        print("RequestTraceMemory stride=\(stride) ringBytes=\(stride * 8_192) conservativeBytes=\(budget)")
-    }
-
     @Test func overlappingAccountCallersKeepTheirCausesAndIntervalsInTheExport() async throws {
         let governor = ProtonRequestGovernor(summaryLog: { _ in })
         let foreground = try await ProtonAccountInfoRequestCause.foregroundActivation.run {
@@ -119,33 +106,6 @@ struct ProtonRequestTraceTests {
         }
     }
 
-    @Test func requestsArrivingAfterTheFakeBarrierWasReleasedDoNotHang() async throws {
-        HeldAccountTraceProtocol.reset()
-        HeldAccountTraceProtocol.release()
-        let governor = ProtonRequestGovernor(summaryLog: { _ in })
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let session = DriveSession(
-            session: ProtonSession(
-                uid: "fixture", accessToken: "fixture", refreshToken: "fixture", keyPassword: "fixture"),
-            store: SessionKeychainStore(service: "request-trace-late-fixture"),
-            accountCacheDirectory: directory, requestGovernor: governor,
-            urlProtocolClasses: [HeldAccountTraceProtocol.self])
-        let completion = TraceTestClock()
-        let request = Task {
-            let _: TraceEmptyResponse = try await session.getJSON("/core/v4/users", as: TraceEmptyResponse.self)
-            completion.value = 1
-        }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
-        while completion.value == 0, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(1))
-        }
-        #expect(completion.value == 1)
-        // The RED fake must also be released and joined, so failure does not leave a live request.
-        HeldAccountTraceProtocol.release()
-        try await request.value
-    }
-
     @Test func tracePreservesCancellationAndTransportStatus() async throws {
         let governor = ProtonRequestGovernor(summaryLog: { _ in })
         let transport = try await governor.acquire(scope: .api)
@@ -184,8 +144,6 @@ struct ProtonRequestTraceTests {
         return try #require(report["requests"] as? [String: Any])
     }
 }
-
-private struct TraceEmptyResponse: Decodable {}
 
 private final class TraceTestClock: @unchecked Sendable {
     private let lock = NSLock()

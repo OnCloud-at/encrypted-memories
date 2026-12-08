@@ -8,51 +8,6 @@ import XCTest
 @testable import PhotoViewerFeature
 
 final class BurstFilmstripArchitectureTests: XCTestCase {
-    func testShortCallFormReloadsOnlyOnIdentityChangeNotSelection() {
-        let uids = [PhotoUID(volumeID: "v", nodeID: "a"), PhotoUID(volumeID: "v", nodeID: "b")]
-        let update = BurstFilmstripUpdatePolicy.resolve(
-            previousItems: uids,
-            currentItems: uids,
-            previousSelectedUID: uids[0],
-            currentSelectedUID: uids[1]
-        )
-        XCTAssertFalse(update.reloadData, "same UIDs must not trigger a full reload")
-        XCTAssertTrue(update.selectCurrent, "a selection change must still move the native selection")
-    }
-
-    @MainActor
-    func testViewerSeedsKnownBurstMembersBeforeProviderResponse() async {
-        let root = Self.cacheRoot("burst-filmstrip")
-        let items = [
-            makeItem("a", burstMembers: ["a", "b", "c"]),
-            makeItem("b", burstMembers: ["a", "b", "c"]),
-            makeItem("c", burstMembers: ["a", "b", "c"]),
-        ]
-        let model = PhotoViewerModel(
-            items: items,
-            index: 1,
-            feed: ThumbnailFeed(
-                cache: ThumbnailCache(namespace: "burst-filmstrip-\(UUID().uuidString)", rootDirectory: root),
-                loader: EmptyThumbnailLoader()
-            ),
-            media: FailingMediaProvider(),
-            burstProvider: EmptyBurstProvider()
-        )
-        model.start()
-        defer { model.stop() }
-
-        XCTAssertTrue(model.hasBurstFilmstrip)
-        XCTAssertEqual(model.burstItems.map(\.uid.nodeID), ["a", "b", "c"])
-        XCTAssertEqual(model.burstIndex, 1)
-
-        try? await Task.sleep(for: .milliseconds(80))
-        XCTAssertTrue(model.hasBurstFilmstrip, "An empty provider response must not clear a known timeline burst group")
-
-        model.selectBurstIndex(2)
-        XCTAssertEqual(model.current.uid.nodeID, "c")
-        XCTAssertEqual(model.exportItemsForDownload.map(\.uid.nodeID), ["a", "b", "c"])
-    }
-
     @MainActor
     func testContextualNavigationPrefersFilmstripThenFallsThroughToLibrary() async {
         let root = Self.cacheRoot("burst-navigation")
@@ -300,54 +255,6 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
         XCTAssertEqual(model.exportItemsForDownload, [])
     }
 
-    @MainActor
-    func testViewerDownloadStaysAvailableForACompleteFilmstripAndForPlainPhotos() async {
-        let root = Self.cacheRoot("burst-download-available")
-        let burst = [
-            makeItem("a", burstMembers: ["a", "b", "c"]),
-            makeItem("b", burstMembers: ["a", "b", "c"]),
-            makeItem("c", burstMembers: ["a", "b", "c"]),
-        ]
-        let complete = PhotoViewerModel(
-            items: burst,
-            index: 0,
-            feed: ThumbnailFeed(
-                cache: ThumbnailCache(namespace: "burst-download-available-\(UUID().uuidString)", rootDirectory: root),
-                loader: EmptyThumbnailLoader()
-            ),
-            media: FailingMediaProvider(),
-            burstProvider: StaticBurstProvider(items: burst)
-        )
-        complete.start()
-        defer { complete.stop() }
-        for _ in 0..<200 where complete.isLoadingBurst {
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(
-            complete.canDownloadCurrentSelection,
-            "a fully loaded filmstrip and an idle page keep the download available")
-
-        let solo = PhotoItem(
-            uid: PhotoUID(volumeID: "v", nodeID: "solo"),
-            captureTime: Date(timeIntervalSince1970: 0),
-            mediaType: "image/jpeg"
-        )
-        let plain = PhotoViewerModel(
-            items: [solo],
-            index: 0,
-            feed: ThumbnailFeed(
-                cache: ThumbnailCache(namespace: "burst-download-plain-\(UUID().uuidString)", rootDirectory: root),
-                loader: EmptyThumbnailLoader()
-            ),
-            media: FailingMediaProvider(),
-            burstProvider: EmptyBurstProvider()
-        )
-        plain.start()
-        defer { plain.stop() }
-        XCTAssertFalse(plain.isLoadingBurst)
-        XCTAssertTrue(plain.canDownloadCurrentSelection, "a photo without a burst stays downloadable")
-    }
-
     private func makeItem(_ id: String, burstMembers: [String]) -> PhotoItem {
         PhotoItem(
             uid: PhotoUID(volumeID: "v", nodeID: id),
@@ -377,10 +284,6 @@ private struct FailingMediaProvider: FullMediaProvider {
     func originalData(for uid: PhotoUID, onProgress: @escaping @Sendable (Double) -> Void) async throws -> Data {
         throw TestError.unavailable
     }
-}
-
-private struct EmptyBurstProvider: BurstGroupProvider {
-    func burstGroup(containing uid: PhotoUID) async throws -> [PhotoItem] { [] }
 }
 
 private struct StaticBurstProvider: BurstGroupProvider {

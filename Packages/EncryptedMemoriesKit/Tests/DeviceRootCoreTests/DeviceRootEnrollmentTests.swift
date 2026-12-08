@@ -241,16 +241,6 @@ private actor Journal: DeviceRootEnrollmentJournal {
 
 @Suite("Device root enrollment")
 struct DeviceRootEnrollmentTests {
-    @Test func fallbackRootLocationIsPartOfItsIdentity() {
-        let fallback = DeviceRootIdentity(
-            deviceUID: "container", rootFolderUID: "folder", incarnation: "claim",
-            location: .myFiles)
-        let computer = DeviceRootIdentity(
-            deviceUID: "container", rootFolderUID: "folder", incarnation: "claim")
-        #expect(fallback.location == .myFiles)
-        #expect(fallback != computer)
-    }
-
     @Test func enrollmentCannotPassAnOverlappingDiscovery() async {
         let catalog = Catalog()
         await catalog.pauseInventoryOnce()

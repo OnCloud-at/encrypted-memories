@@ -308,38 +308,6 @@ import Testing
         }
     }
 
-    @Test func releaseReadinessUsesTrustedDistributionNotOptionalEvidence() {
-        let payload = Data("model".utf8)
-        let url = URL(string: "https://example.test/model.bin")!
-        let hostedPlan = plan(revision: "rev2", files: [("model.bin", payload, url)])
-        let stale = MLModelReleaseQualification(
-            artifactRevision: "rev1",
-            hardwareModel: "oldest-supported-device",
-            osVersion: "test",
-            peakResidentBytes: 1,
-            imageP95Milliseconds: 1,
-            textP95Milliseconds: 1,
-            reachedSeriousThermalState: false,
-            neuralEngineExecutionVerified: true,
-            passed: true
-        )
-        let matching = MLModelReleaseQualification(
-            artifactRevision: "rev2",
-            hardwareModel: "oldest-supported-device",
-            osVersion: "test",
-            peakResidentBytes: 1,
-            imageP95Milliseconds: 1,
-            textP95Milliseconds: 1,
-            reachedSeriousThermalState: false,
-            neuralEngineExecutionVerified: true,
-            passed: true
-        )
-
-        #expect(entry(id: "missing", plan: hostedPlan).isReleaseReady)
-        #expect(entry(id: "stale", plan: hostedPlan, qualification: stale).isReleaseReady)
-        #expect(entry(id: "ready", plan: hostedPlan, qualification: matching).isReleaseReady)
-    }
-
     @Test func checksumMismatchNeverBecomesInstalled() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }

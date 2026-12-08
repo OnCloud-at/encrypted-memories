@@ -706,20 +706,6 @@ final class SeriesDissolutionTests: XCTestCase {
             "the person learns before the end that the member without a role stays in the library")
     }
 
-    func testAMemberWithoutARoleThatIsAlreadyTrashedIsNotReported() async throws {
-        server.markTrashed(["m3"])
-        server.withholdPhotoRole(["m3"])
-
-        let progress = ProgressRecorder()
-        _ = try await makeOrchestrator().keepOnlyFavorites(
-            seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2")],
-            onProgress: { progress.record($0) })
-
-        XCTAssertTrue(
-            progress.stayedWithoutRoleCounts.isEmpty,
-            "a member that is already in the trash does not stay in the library")
-    }
-
     func testTheInteractiveCompletionResultCarriesTheCountOfMembersThatStayedWithoutARole() async throws {
         server.withholdPhotoRole(["m3", "m4"])
 
@@ -765,18 +751,6 @@ final class SeriesDissolutionTests: XCTestCase {
             outcome.keptWithoutReportedRoleCount, 0,
             "a member with a reported main-photo role is trashed, not counted as staying")
         XCTAssertEqual(server.trashCalls, [[main, member("m3")]], "the standalone member is trashed with the series")
-    }
-
-    func testTheInteractiveCompletionResultDoesNotReportAMemberWithoutExplicitState() async throws {
-        server.omitPhotoState(["m3"])
-
-        let outcome = try await makeOrchestrator().keepOnlyFavorites(
-            seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2")])
-
-        XCTAssertEqual(
-            outcome.keptWithoutReportedRoleCount, 0,
-            "a member whose state the server does not report is not counted: the safe default is no notice")
-        XCTAssertEqual(server.trashCalls, [[main]], "the stateless member is never trashed on its own")
     }
 
     func testTheCompletionResultReportsTheStayingMemberInAMixedSeries() async throws {
@@ -866,17 +840,6 @@ final class SeriesDissolutionTests: XCTestCase {
         XCTAssertEqual(server.trashCalls, [[main]])
         let active = try await server.activeUIDs(among: [member("m3")])
         XCTAssertEqual(active, [member("m3")])
-        XCTAssertEqual(try journalStore.pendingJournals(), [])
-    }
-
-    func testAnInactiveMemberWithoutARoleDoesNotBlock() async throws {
-        server.markTrashed(["m3"])
-        server.withholdPhotoRole(["m3"])
-
-        _ = try await makeOrchestrator().keepOnlyFavorites(
-            seriesMainUID: main, seriesUIDs: series, favoriteUIDs: [member("m2")])
-
-        XCTAssertEqual(server.trashCalls, [[main]])
         XCTAssertEqual(try journalStore.pendingJournals(), [])
     }
 

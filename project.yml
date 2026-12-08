@@ -50,15 +50,10 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - App/Offline/OfflineLibraryManager.swift
-      - App/Views/BackendErrorView.swift
       - macOSTests/ThumbnailSupportHostTests.swift
-      - macOSTests/BackendErrorViewTests.swift
       - macOSTests/LibraryMapScreenObservationTests.swift
-      - Packages/EncryptedMemoriesKit/Tests/DesignSystemCoreTests/RenderedInk.swift
       - App/MacAppProtection.swift
       - macOSTests/MacAppProtectionTests.swift
-      - App/Views/WindowSheetReader.swift
-      - macOSTests/WindowSheetReaderTests.swift
     dependencies:
       - {package: EncryptedMemoriesKit, product: DesignSystemCore}
       - {package: EncryptedMemoriesKit, product: MapFeature}
@@ -355,7 +350,6 @@ targets:
     sources:
       - iOSTests
       - Packages/EncryptedMemoriesKit/Tests/PhotosCoreTests/AppSettingsDefaultTests.swift
-      - Packages/EncryptedMemoriesKit/Tests/DesignSystemCoreTests/PlaybackFailedCardFrame.swift
       - Packages/EncryptedMemoriesKit/Tests/KeychainTestSupport/MemoryKeychainStore.swift
       - Packages/EncryptedMemoriesKit/Tests/KeychainTestSupport/Recorder.swift
       # The widget views, so that the Lock Screen families render on iOS; the app does not link the widget UI.

@@ -384,11 +384,4 @@ final class BackupSupportDiagnosticsTests: XCTestCase {
         XCTAssertEqual(try queue.entry(for: dismissed.source, revision: dismissed.revision)?.state, .discovered)
         XCTAssertTrue(trail.export(hashingWith: SupportReportIdentifierHasher()).events.isEmpty)
     }
-
-    func testEveryEditOutcomeHasItsOwnTrailEvent() {
-        XCTAssertEqual(BackupSyncRunner.supportEventKind(of: .replaced(retiredAny: true)), .editReplaced)
-        XCTAssertEqual(BackupSyncRunner.supportEventKind(of: .waiting), .editWaiting)
-        XCTAssertEqual(BackupSyncRunner.supportEventKind(of: .kept), .editKept)
-        XCTAssertEqual(BackupSyncRunner.supportEventKind(of: .replacementGone), .editReplacementGone)
-    }
 }

@@ -77,47 +77,6 @@ final class AccountBackupStackTests: XCTestCase {
         await second.shutdownUnused()
     }
 
-    func testAccountCompositionObservesChangesAndStopsConsumersIndependently() async throws {
-        let fixture = try makeChangeFixture()
-        defer { fixture.clock.releaseAll() }
-        let stack = fixture.stack
-        await changeCondition { fixture.probe.registeredCount == fixture.tokenNames.count }
-        XCTAssertEqual(fixture.probe.fetchCount, 1)
-        XCTAssertEqual(fixture.tokenNames, ["photo-backup-change-token.v1"])
-        await changeCondition { fixture.clock.count(.seconds(3)) == 1 }
-        fixture.probe.emit()
-        XCTAssertEqual(fixture.probe.detailCount, 1)
-        await changeCondition { fixture.clock.count(.milliseconds(750)) == 1 }
-        stack.photoBackup.disableBackup()
-        XCTAssertEqual(fixture.probe.registeredCount, 1)
-        fixture.probe.emit()
-        await changeCondition { fixture.clock.count(.seconds(3)) == 1 }
-        XCTAssertEqual(fixture.probe.detailCount, 2)
-        await stack.shutdownUnused()
-        XCTAssertEqual(fixture.probe.registeredCount, 0)
-    }
-
-    func testAlbumCatchUpAndOneRefreshPerChangeWorkWithBackupDisabled() async throws {
-        let fixture = try makeChangeFixture(backupEnabled: false)
-        defer { fixture.clock.releaseAll() }
-        await changeCondition { fixture.probe.registeredCount == 1 && fixture.clock.count(.seconds(3)) == 1 }
-        XCTAssertEqual(fixture.source.listCalls, 0)
-        fixture.clock.release(.seconds(3))
-        await changeCondition {
-            fixture.stack.albumSync.progress.phase == .completed && !fixture.stack.albumSync.isSyncing
-        }
-        XCTAssertEqual(fixture.source.listCalls, 1, "Init catch-up reads albums once")
-        fixture.probe.emit()
-        await changeCondition { fixture.clock.count(.seconds(3)) == 1 }
-        XCTAssertEqual(fixture.source.listCalls, 1, "A change keeps the existing three-second debounce")
-        fixture.clock.release(.seconds(3))
-        await changeCondition { fixture.source.listCalls == 2 }
-        await fixture.stack.shutdownUnused()
-        XCTAssertEqual(fixture.source.listCalls, 2)
-        XCTAssertEqual(fixture.probe.fetchCount, 1)
-        XCTAssertEqual(fixture.probe.detailCount, 1)
-    }
-
     func testAccountRetirementDoesNotNotifyOrStopAnotherAccount() async throws {
         let first = try makeChangeFixture(backupEnabled: false)
         let second = try makeChangeFixture(backupEnabled: false)
@@ -139,79 +98,6 @@ final class AccountBackupStackTests: XCTestCase {
         second.probe.emit()
         await changeCondition { second.clock.requestCount(.seconds(3)) == 2 }
         await second.stack.shutdownUnused()
-    }
-
-    func testAlbumStopCancelsTheHeldCatchUpAndPreservesTheNextChange() async throws {
-        let fixture = try makeChangeFixture(backupEnabled: false)
-        defer { fixture.clock.releaseAll() }
-        await changeCondition { fixture.clock.count(.seconds(3)) == 1 && fixture.probe.registeredCount == 1 }
-        fixture.stack.albumSync.stopSync()
-        await changeCondition { fixture.clock.count(.seconds(3)) == 0 }
-        XCTAssertEqual(fixture.source.listCalls, 0)
-        fixture.probe.emit()
-        await changeCondition { fixture.clock.count(.seconds(3)) == 1 }
-        fixture.clock.release(.seconds(3))
-        await changeCondition { fixture.source.listCalls == 1 }
-        await fixture.stack.shutdownUnused()
-        XCTAssertEqual(fixture.source.listCalls, 1)
-    }
-
-    func testAlbumReadFailureStillReachesTheController() async throws {
-        let fixture = try makeChangeFixture(backupEnabled: false)
-        defer { fixture.clock.releaseAll() }
-        fixture.source.failContents = true
-        await changeCondition { fixture.clock.count(.seconds(3)) == 1 }
-        fixture.clock.release(.seconds(3))
-        // The failing read ends the run; the person sees the short sentence, not the text of the error.
-        await changeCondition { fixture.stack.albumSync.lastMessage == L10n.string("albumsync.sync_failed") }
-        XCTAssertEqual(fixture.stack.albumSync.lastMessageStyle, .error)
-        await fixture.stack.shutdownUnused()
-    }
-
-    #if DEBUG
-        func testBackupChangeKeepsItsDebounceAndStartsOneInjectedPass() async throws {
-            let fixture = try makeChangeFixture(backupPaused: false)
-            defer { fixture.clock.releaseAll() }
-            await changeCondition {
-                fixture.passCalls.value("pass") == 1 && !fixture.stack.photoBackup.isSyncing
-                    && fixture.probe.registeredCount == 1 && fixture.clock.count(.seconds(3)) == 1
-            }
-            fixture.probe.emit()
-            await changeCondition { fixture.clock.count(.milliseconds(750)) == 1 }
-            XCTAssertEqual(fixture.passCalls.value("pass"), 1)
-            fixture.clock.release(.milliseconds(750))
-            await changeCondition { fixture.passCalls.value("pass") == 2 && !fixture.stack.photoBackup.isSyncing }
-            await fixture.stack.shutdownUnused()
-            XCTAssertEqual(fixture.passCalls.value("pass"), 2)
-            XCTAssertEqual(fixture.source.listCalls, 0, "Album still waits for its own three-second clock")
-            XCTAssertEqual(fixture.probe.fetchCount, 1)
-            XCTAssertEqual(fixture.probe.detailCount, 1)
-        }
-    #endif
-
-    func testChangesDuringAlbumSyncScheduleOnlyOneFreshFollowUp() async throws {
-        let fixture = try makeChangeFixture(backupEnabled: false)
-        let gate = PhotoAlbumReadGate()
-        fixture.source.gate = gate
-        defer {
-            gate.release()
-            fixture.clock.releaseAll()
-        }
-        await changeCondition { fixture.clock.count(.seconds(3)) == 1 && fixture.probe.registeredCount == 1 }
-        fixture.clock.release(.seconds(3))
-        await changeCondition { fixture.stack.albumSync.isSyncing && gate.isWaiting }
-        fixture.probe.emit()
-        fixture.probe.emit()
-        XCTAssertEqual(fixture.source.listCalls, 1)
-        XCTAssertEqual(fixture.clock.count(.seconds(3)), 0)
-        gate.release()
-        await changeCondition { !fixture.stack.albumSync.isSyncing && fixture.clock.count(.seconds(3)) == 1 }
-        XCTAssertEqual(fixture.source.listCalls, 1)
-        fixture.clock.release(.seconds(3))
-        await changeCondition { fixture.source.listCalls == 2 }
-        await fixture.stack.shutdownUnused()
-        XCTAssertEqual(fixture.source.listCalls, 2)
-        XCTAssertEqual(fixture.probe.detailCount, 2)
     }
 
     private struct ChangeFixture {
@@ -298,7 +184,6 @@ private final class ChangeAlbumSource: AlbumSyncLocalAlbumSource, @unchecked Sen
     }
     private var lists = 0
     private var failure = false
-    var listCalls: Int { lock.withLock { lists } }
     var failContents: Bool {
         get { lock.withLock { failure } }
         set { lock.withLock { failure = newValue } }

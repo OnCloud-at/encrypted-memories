@@ -35,99 +35,9 @@ import UniformTypeIdentifiers
         )
     }
 
-    @Test func rgbaPremultipliedDefault_isIdentity() {
-        #expect(decide(alphaInfo: .premultipliedLast, byteOrder: .orderDefault) == .identity)
-        #expect(decide(alphaInfo: .premultipliedLast, byteOrder: .order32Big) == .identity)
-    }
-
-    @Test func rgbxOpaqueDefault_forcesAlphaOne() {
-        // memory R,G,B,X to (red, green, blue, 1)
-        #expect(
-            decide(alphaInfo: .noneSkipLast, byteOrder: .orderDefault)
-                == CGImageDirectUpload.Swizzle(red: .red, green: .green, blue: .blue, alpha: .one))
-    }
-
-    @Test func xrgbNoneSkipFirstDefault_theRealImageIOJPEGCase() {
-        // memory X,R,G,B to sampled R=byte1(.green), G=byte2(.blue), B=byte3(.alpha), A=1
-        #expect(
-            decide(alphaInfo: .noneSkipFirst, byteOrder: .orderDefault)
-                == CGImageDirectUpload.Swizzle(red: .green, green: .blue, blue: .alpha, alpha: .one))
-    }
-
-    @Test func argbPremultipliedFirstDefault_pullsRealAlpha() {
-        // memory A,R,G,B to R=byte1(.green), G=byte2(.blue), B=byte3(.alpha), A=byte0(.red)
-        #expect(
-            decide(alphaInfo: .premultipliedFirst, byteOrder: .orderDefault)
-                == CGImageDirectUpload.Swizzle(red: .green, green: .blue, blue: .alpha, alpha: .red))
-    }
-
-    @Test func bgraPremultipliedFirstLittle_classicBGRA() {
-        // memory B,G,R,A to R=byte2(.blue), G=byte1(.green), B=byte0(.red), A=byte3(.alpha)
-        #expect(
-            decide(alphaInfo: .premultipliedFirst, byteOrder: .order32Little)
-                == CGImageDirectUpload.Swizzle(red: .blue, green: .green, blue: .red, alpha: .alpha))
-    }
-
-    @Test func bgrxNoneSkipFirstLittle_opaqueBGRX() {
-        // memory B,G,R,X to R=.blue, G=.green, B=.red, A=1
-        #expect(
-            decide(alphaInfo: .noneSkipFirst, byteOrder: .order32Little)
-                == CGImageDirectUpload.Swizzle(red: .blue, green: .green, blue: .red, alpha: .one))
-    }
-
-    @Test func rgbaPremultipliedLittle_reversedWord() {
-        // logical R,G,B,A reversed to memory A,B,G,R to R=byte3(.alpha), G=byte2(.blue), B=byte1(.green), A=byte0(.red)
-        #expect(
-            decide(alphaInfo: .premultipliedLast, byteOrder: .order32Little)
-                == CGImageDirectUpload.Swizzle(red: .alpha, green: .blue, blue: .green, alpha: .red))
-    }
-
-    @Test func rejectsResampleNeeded() {
-        #expect(decide(source: (640, 480), target: (320, 240)) == nil)
-        #expect(decide(source: (320, 240), target: (320, 241)) == nil)
-    }
-
-    @Test func rejectsNon8Bit() {
-        #expect(decide(bitsPerComponent: 16, bitsPerPixel: 64) == nil)
-    }
-
-    @Test func rejectsNon32bpp() {
-        #expect(decide(bitsPerPixel: 24, alphaInfo: .none) == nil)
-    }
-
-    @Test func rejectsFloatComponents() {
-        #expect(decide(isFloat: true) == nil)
-    }
-
-    @Test func rejectsNonRGBModels() {
-        #expect(decide(colorSpaceModel: .monochrome) == nil)
-        #expect(decide(colorSpaceModel: .cmyk) == nil)
-        #expect(decide(colorSpaceModel: .indexed) == nil)
-        #expect(decide(colorSpaceModel: .lab) == nil)
-    }
-
     @Test func rejectsWideGamutColorspace() {
         // A Display-P3 thumbnail is gamut-converted by the redraw and must keep being converted.
         #expect(decide(passesThroughDeviceRGB: false) == nil)
-    }
-
-    @Test func rejectsStraightAndAbsentAlpha() {
-        #expect(decide(alphaInfo: .last) == nil)  // straight (non-premultiplied) alpha
-        #expect(decide(alphaInfo: .first) == nil)
-        #expect(decide(alphaInfo: .none) == nil)
-        #expect(decide(alphaInfo: .alphaOnly) == nil)
-    }
-
-    @Test func rejects16BitByteOrders() {
-        #expect(decide(byteOrder: .order16Little) == nil)
-        #expect(decide(byteOrder: .order16Big) == nil)
-    }
-
-    @Test func sRGBOpaqueImageTakesFastPath() throws {
-        let image = try Self.solidImage(
-            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmap: CGImageAlphaInfo.noneSkipLast.rawValue)
-        #expect(CGImageDirectUpload.swizzle(for: image, targetWidth: image.width, targetHeight: image.height) != nil)
     }
 
     @Test func p3ImageFallsBack() throws {

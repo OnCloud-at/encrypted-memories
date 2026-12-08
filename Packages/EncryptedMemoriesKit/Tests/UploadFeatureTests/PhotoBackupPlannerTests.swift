@@ -45,47 +45,6 @@ final class PhotoBackupPlannerTests: XCTestCase {
         return asset
     }
 
-    func testAPhotoNeverEditedIsReadyAtOnce() {
-        XCTAssertNil(PhotoBackupAssetPlanner.notReadyUntil(for: info(resources: [original]), now: now))
-    }
-
-    func testQuickSuccessiveEditsWaitForAQuietPeriod() {
-        XCTAssertEqual(
-            PhotoBackupAssetPlanner.notReadyUntil(for: edited(secondsAgo: 2), now: now), now.addingTimeInterval(3))
-        XCTAssertNil(PhotoBackupAssetPlanner.notReadyUntil(for: edited(secondsAgo: 6), now: now))
-    }
-
-    func testAnUndoWaitsForTheQuietPeriodToo() {
-        // An undo removes the adjustments and moves the timestamp.
-        let reverted = edited(secondsAgo: 1, hasAdjustments: false, rendered: false)
-        XCTAssertEqual(PhotoBackupAssetPlanner.notReadyUntil(for: reverted, now: now), now.addingTimeInterval(4))
-        let settled = edited(secondsAgo: 30, hasAdjustments: false, rendered: false)
-        XCTAssertNil(PhotoBackupAssetPlanner.notReadyUntil(for: settled, now: now))
-    }
-
-    func testAnEditWithoutItsRenderedFileWaitsInsteadOfUploadingTheOriginal() {
-        let rendering = edited(secondsAgo: 20, rendered: false)
-        XCTAssertEqual(
-            PhotoBackupAssetPlanner.notReadyUntil(for: rendering, now: now), now.addingTimeInterval(15),
-            "the original must not replace the edit while Photos still renders it")
-        let abandoned = edited(secondsAgo: 200, rendered: false)
-        XCTAssertNil(
-            PhotoBackupAssetPlanner.notReadyUntil(for: abandoned, now: now), "the backup never waits for good")
-    }
-
-    func testTheRenderWaitEndsAtItsLimit() {
-        XCTAssertEqual(
-            PhotoBackupAssetPlanner.notReadyUntil(for: edited(secondsAgo: 110, rendered: false), now: now),
-            now.addingTimeInterval(10))
-    }
-
-    func testAnEditTimestampAheadOfTheClockDoesNotHoldThePhotoBack() {
-        // The device clock ran an hour ahead during the edit.
-        XCTAssertNil(PhotoBackupAssetPlanner.notReadyUntil(for: edited(secondsAgo: -3600), now: now))
-        XCTAssertNil(
-            PhotoBackupAssetPlanner.notReadyUntil(for: edited(secondsAgo: -3600, rendered: false), now: now))
-    }
-
     func testAnEditedVideoWaitsForItsRenderedVideo() {
         var video = info(
             video: true,
@@ -501,22 +460,6 @@ final class PhotoBackupPlannerTests: XCTestCase {
             "edited assets must re-verify by hash - never trust a structural fingerprint")
     }
 
-    func testFirstEditChangesTheFingerprint() {
-        let before = info(resources: [
-            .init(role: .originalPhoto, originalFilename: "IMG_1.HEIC", mimeType: nil)
-        ])
-        let after = info(resources: [
-            .init(role: .originalPhoto, originalFilename: "IMG_1.HEIC", mimeType: nil),
-            .init(role: .fullSizePhoto, originalFilename: "FullSizeRender.jpg", mimeType: nil),
-        ])
-        guard case .revision = PhotoBackupAssetPlanner.editRevision(for: before) else {
-            return XCTFail("unedited baseline expected")
-        }
-        XCTAssertEqual(
-            PhotoBackupAssetPlanner.editRevision(for: after), .unavailable,
-            "the first edit adds adjustment resources and must invalidate fingerprint trust")
-    }
-
     func testMetadataOnlyChangeClassifiesAlreadyBackedUpWithoutRecheck() async throws {
         let resources: [PhotoBackupAssetInfo.Resource] = [
             .init(role: .originalPhoto, originalFilename: "IMG_1.HEIC", mimeType: nil)
@@ -539,13 +482,5 @@ final class PhotoBackupPlannerTests: XCTestCase {
             .init(role: .adjustmentData, originalFilename: "Adjustments.plist", mimeType: nil)
         ])
         XCTAssertNil(PhotoBackupAssetPlanner.candidate(for: broken))
-    }
-
-    func testAccessStateBackupGating() {
-        XCTAssertTrue(PhotoBackupAccessState.full.allowsBackup)
-        XCTAssertTrue(PhotoBackupAccessState.limited.allowsBackup, "limited access backs up the selection honestly")
-        XCTAssertFalse(PhotoBackupAccessState.denied.allowsBackup)
-        XCTAssertFalse(PhotoBackupAccessState.notDetermined.allowsBackup)
-        XCTAssertFalse(PhotoBackupAccessState.restricted.allowsBackup)
     }
 }

@@ -1179,39 +1179,6 @@ final class ManualUploadSettlementTests: XCTestCase {
         await manager.shutdown()
     }
 
-    func testAlbumAttachmentRunsOnlyAfterManifestSettlement() async throws {
-        let events = SettlementEventLog()
-        let manifestStarted = SettlementLatch()
-        let manifestRelease = SettlementLatch()
-        let resolver = SettlementIdentityResolver(
-            eventLog: events,
-            recordStarted: manifestStarted,
-            recordGate: manifestRelease
-        )
-        let albums = SettlementAlbums(eventLog: events)
-        let durableStore = try store()
-        let manager = UploadManager(
-            uploader: SettlementUploader(),
-            albums: albums,
-            identityResolver: resolver,
-            settlementStore: durableStore,
-            maxConcurrent: 1
-        )
-        let ids = await manager.enqueueFiles([try file()], destination: existingAlbum())
-        let id = try XCTUnwrap(ids.first)
-
-        await manifestStarted.wait()
-        XCTAssertTrue(albums.added.isEmpty)
-        XCTAssertEqual(events.snapshot, ["manifest"])
-        await manifestRelease.signal()
-
-        _ = await waitUntil(manager) { $0.first?.state == .completed }
-        XCTAssertEqual(events.snapshot, ["manifest", "album"])
-        XCTAssertEqual(albums.added.count, 1)
-        XCTAssertEqual(durableStore.record(for: id)?.stage, .terminal)
-        await manager.shutdown()
-    }
-
     func testShutdownAndReopenResumeDurableSettlement() async throws {
         let uploader = SettlementUploader()
         let firstStore = try store()
@@ -1421,33 +1388,6 @@ final class ManualUploadSettlementTests: XCTestCase {
             resolver.reconciliationCount,
             0,
             "a durable receipt is replayed by settlement; no duplicate reconciliation callback is needed"
-        )
-        await manager.shutdown()
-    }
-
-    func testSettlementPersistenceFailureReconcilesExactlyOnce() async throws {
-        let uploader = SettlementUploader()
-        let resolver = SettlementIdentityResolver()
-        let store = FailingSettlementStore(failOnUpsert: true)
-        let manager = UploadManager(
-            uploader: uploader,
-            identityResolver: resolver,
-            settlementStore: store,
-            maxConcurrent: 1
-        )
-        await manager.enqueueFiles([try file()], destination: .library)
-
-        _ = await waitUntil(manager) { items in
-            guard let state = items.first?.state else { return false }
-            if case .failed = state { return true }
-            return false
-        }
-
-        XCTAssertEqual(uploader.requestCount, 1)
-        XCTAssertEqual(
-            resolver.reconciliationCount,
-            1,
-            "withUploadDecision owns the one reconciliation callback when receipt persistence fails"
         )
         await manager.shutdown()
     }

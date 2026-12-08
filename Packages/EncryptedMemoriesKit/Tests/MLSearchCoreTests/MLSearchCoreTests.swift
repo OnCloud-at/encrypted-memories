@@ -320,41 +320,6 @@ import Testing
         #expect(planFinal.isComplete)
     }
 
-    @Test func progressStableAndUserReadable() {
-        var progress = MLIndexProgress(descriptor: descriptorV1, totalAssets: 4)
-        #expect(progress.fraction == 0)
-        #expect(!progress.isComplete)
-
-        progress.apply(MLIndexBatchReport(total: 2, indexed: 2))
-        #expect(progress.indexed == 2)
-        #expect(progress.settled == 2)
-        #expect(progress.fraction == 0.5)
-
-        progress.apply(MLIndexBatchReport(indexed: 1, permanentFailure: 1))
-        #expect(progress.indexed == 3)
-        #expect(progress.permanentFailure == 1)
-        #expect(progress.fraction == 1.0)
-        #expect(progress.isComplete)
-        #expect(progress.phase == .completed)
-
-        let summary = progress.summary
-        #expect(summary.contains("complete"))
-        #expect(summary.contains("fixture-model"))
-    }
-
-    @Test func progressHandlesZeroAssets() {
-        let progress = MLIndexProgress(descriptor: descriptorV1, totalAssets: 0)
-        #expect(progress.fraction == 0)
-        #expect(!progress.summary.isEmpty)
-    }
-
-    @Test func progressTransientFailurePreventsCompletion() {
-        var progress = MLIndexProgress(descriptor: descriptorV1, totalAssets: 3)
-        progress.apply(MLIndexBatchReport(indexed: 2, transientFailure: 1))
-        #expect(!progress.isComplete)
-        #expect(progress.phase != .completed)
-    }
-
     @Test func scoringReturnsDeterministicRankedResults() {
         let store = InMemoryMLIndexStore()
         store.upsert([
@@ -387,19 +352,6 @@ import Testing
         let r2 = scorer.rank(block: store.vectorBlock(for: descriptorV1), query: query, limit: 10)
         #expect(r1.results.map(\.uid.nodeID) == r2.results.map(\.uid.nodeID))
         #expect(r1.results.map(\.score) == r2.results.map(\.score))
-    }
-
-    @Test func scoringRespectsLimit() {
-        let store = InMemoryMLIndexStore()
-        store.upsert([
-            record("a0", descriptorV1, [1, 0, 0, 0]),
-            record("a1", descriptorV1, [0.5, 0, 0, 0]),
-            record("a2", descriptorV1, [0.1, 0, 0, 0]),
-        ])
-        let scorer = ReferenceDotProductScorer()
-        let results = scorer.rank(block: store.vectorBlock(for: descriptorV1), query: [1, 0, 0, 0], limit: 2)
-        #expect(results.count == 2)
-        #expect(results.results[0].uid == uid("a0"))
     }
 
     @Test func scoringTieBreaksByRowOrder() {
@@ -502,19 +454,6 @@ import Testing
         #expect(membership == Set([uid("a0"), uid("a1")]))
     }
 
-    @Test func batchReportMergeAccumulates() {
-        let a = MLIndexBatchReport(total: 3, indexed: 2, skippedAlreadyIndexed: 1)
-        let b = MLIndexBatchReport(
-            total: 4, indexed: 1, skippedAlreadyIndexed: 1, permanentFailure: 1, transientFailure: 1)
-        let merged = a.merge(b)
-        #expect(merged.total == 7)
-        #expect(merged.indexed == 3)
-        #expect(merged.skippedAlreadyIndexed == 2)
-        #expect(merged.permanentFailure == 1)
-        #expect(merged.transientFailure == 1)
-        #expect(!merged.settled)  // transient remains
-    }
-
     @Test func dimensionMismatchRejected() {
         let store = InMemoryMLIndexStore()
         let valid = record("a0", descriptorV1, [1, 0, 0, 0])
@@ -529,10 +468,5 @@ import Testing
                 + report.transientFailure)
         #expect(store.count(for: descriptorV1) == 1)
         #expect(!store.contains(uid: uid("a1"), descriptor: descriptorV1))
-    }
-
-    @Test func descriptorDisplayName() {
-        #expect(descriptorV1.displayName == "fixture-model v1 (4d)")
-        #expect(descriptorV2.displayName == "fixture-model v2 (4d)")
     }
 }

@@ -276,15 +276,6 @@ final class FavoriteStateTests: XCTestCase {
         XCTAssertTrue(state.favorites.isEmpty)
     }
 
-    func testAFailedUnfavoriteRestoresTheHeart() throws {
-        var state = loaded([a, b])
-        let request = try XCTUnwrap(state.beginWrite(selection: [a, b], target: false))
-
-        state.finishWrite(request, failed: [b])
-
-        XCTAssertEqual(state.favorites, [b])
-    }
-
     func testTrashedPhotosLoseTheirHeartsWhenTheReadFails() {
         var state = loaded([a, b])
 

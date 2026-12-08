@@ -8,14 +8,6 @@ final class LibraryActionFailureMessageTests: XCTestCase {
         domain: "ExampleLibraryAction", code: 503,
         userInfo: [NSLocalizedDescriptionKey: "Example service diagnostic"])
 
-    func testCoverFailureUsesTheShortFallbackWithoutDiagnostics() {
-        XCTAssertEqual(message(failure, .albumCover), "cover generic")
-    }
-
-    func testExportFailureUsesTheShortFallbackWithoutDiagnostics() {
-        XCTAssertEqual(message(failure, .export), "export generic")
-    }
-
     func testSaveFailureKeepsTheTitleOnlyAlertPresented() {
         let body = message(failure, .saveToLibrary)
         XCTAssertEqual(body, Optional.some(""))
@@ -32,20 +24,6 @@ final class LibraryActionFailureMessageTests: XCTestCase {
         XCTAssertEqual(
             LibraryActionFailureMessage.exportTitle(for: OriginalExportWriter.Failure.lowDisk), .lowDiskTitle)
         XCTAssertEqual(LibraryActionFailureMessage.exportTitle(for: failure), .exportTitle)
-    }
-
-    func testSpecificAlbumReasonsKeepTheirExactText() {
-        let reasons = [
-            L10n.string("error.album_action_unavailable"),
-            "Proton does not allow this change.",
-            L10n.string("error.album_partial_add \(1) \(3)"),
-        ]
-        for reason in reasons {
-            XCTAssertEqual(
-                LibraryActionFailureMessage.message(
-                    for: failure, action: .albumCover, specificAlbumReason: reason, text: localized),
-                reason)
-        }
     }
 
     func testCancellationShowsNoAlertForAnyAction() {

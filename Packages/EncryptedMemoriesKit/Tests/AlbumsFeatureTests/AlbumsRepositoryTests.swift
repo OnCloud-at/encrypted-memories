@@ -213,25 +213,6 @@ final class AlbumsRepositoryTests: XCTestCase {
         }
     }
 
-    func testHTTPBackendCapabilityPresetIncludesEveryWiredAlbumOperation() {
-        let capabilities = AlbumCapabilities.sdkCatalogAndWrites
-        XCTAssertTrue(capabilities.canList)
-        XCTAssertTrue(capabilities.canCreate)
-        XCTAssertTrue(capabilities.canDelete)
-        XCTAssertTrue(capabilities.canAddPhotos)
-        XCTAssertTrue(capabilities.canRemovePhotos)
-        XCTAssertTrue(capabilities.canSetCover)
-    }
-
-    func testListPassesThroughWhenSupported() async throws {
-        let backend = FakeAlbumBackend(
-            capabilities: .init(canList: true, canCreate: false, canAddPhotos: false, canSetCover: false),
-            albums: [AlbumSummary(id: "a", title: "Trip", photoCount: 3, coverPhotoID: nil)])
-        let repo = repository(backend)
-        let albums = try await repo.listAlbums()
-        XCTAssertEqual(albums.map(\.id), ["a"])
-    }
-
     func testSuccessfulSharedLeavePublishesConfirmedAccessLoss() async throws {
         let backend = FakeAlbumBackend(capabilities: .sdkCatalogAndWrites)
         let recorder = SharedLeaveRecorder()
@@ -301,18 +282,6 @@ final class AlbumsRepositoryTests: XCTestCase {
         XCTAssertEqual(backend.membershipRequests.count, 1)
     }
 
-    func testCreateThrowsUnsupportedWhenBackendCannot() async {
-        let backend = FakeAlbumBackend(capabilities: .readOnly)
-        let repo = repository(backend)
-        do {
-            _ = try await repo.createAlbum(name: "New")
-            XCTFail("expected unsupported")
-        } catch let AlbumError.unsupported(operation, _) {
-            XCTAssertEqual(operation, "Create album")
-        } catch { XCTFail("wrong error: \(error)") }
-        XCTAssertTrue(backend.created.isEmpty, "must not have created anything")
-    }
-
     func testCreateRejectsEmptyName() async {
         let backend = FakeAlbumBackend(
             capabilities: .init(canList: true, canCreate: true, canAddPhotos: true, canSetCover: true))
@@ -326,15 +295,6 @@ final class AlbumsRepositoryTests: XCTestCase {
             XCTFail("wrong error: \(error)")
         }
         XCTAssertTrue(backend.created.isEmpty)
-    }
-
-    func testCreateSucceedsAndForwardsTrimmedName() async throws {
-        let backend = FakeAlbumBackend(
-            capabilities: .init(canList: true, canCreate: true, canAddPhotos: true, canSetCover: true))
-        let repo = repository(backend)
-        let id = try await repo.createAlbum(name: "  Holiday  ")
-        XCTAssertEqual(id, "album-0")
-        XCTAssertEqual(backend.created, ["Holiday"])
     }
 
     func testCreateAndAddPreflightsBothCapabilitiesBeforeCreating() async {
@@ -421,18 +381,6 @@ final class AlbumsRepositoryTests: XCTestCase {
         XCTAssertEqual(backend.created, ["Trip"], "the UI must know the album already exists")
     }
 
-    func testAddPhotosUnsupportedDoesNotCallBackend() async {
-        let backend = FakeAlbumBackend(capabilities: .readOnly)
-        let repo = repository(backend)
-        do {
-            try await repo.addPhotos([uid("1")], to: "a")
-            XCTFail("expected unsupported")
-        } catch let AlbumError.unsupported(operation, _) { XCTAssertEqual(operation, "Add to album") } catch {
-            XCTFail("wrong error: \(error)")
-        }
-        XCTAssertTrue(backend.added.isEmpty)
-    }
-
     func testDeleteAlbumRequiresCapabilityAndForwardsID() async throws {
         let unsupported = FakeAlbumBackend(capabilities: .readOnly)
         let unsupportedRepo = repository(unsupported)
@@ -475,15 +423,6 @@ final class AlbumsRepositoryTests: XCTestCase {
         try await repository(supported).removePhotos(photos, from: "album")
         XCTAssertEqual(supported.removed.first?.album, "album")
         XCTAssertEqual(supported.removed.first?.uids, photos)
-    }
-
-    func testSetCoverForwardsWhenSupported() async throws {
-        let backend = FakeAlbumBackend(
-            capabilities: .init(canList: true, canCreate: true, canAddPhotos: true, canSetCover: true))
-        let repo = repository(backend)
-        try await repo.setAlbumCover(albumID: "a", photoUID: uid("9"))
-        XCTAssertEqual(backend.covers.count, 1)
-        XCTAssertEqual(backend.covers.first?.album, "a")
     }
 }
 

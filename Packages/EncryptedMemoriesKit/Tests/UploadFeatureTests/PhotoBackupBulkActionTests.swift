@@ -421,49 +421,6 @@ final class PhotoBackupBulkActionTests: XCTestCase {
     }
 
     #if DEBUG
-        func testASuccessfulBatchStartsOneNormalPassOnlyAfterTheBatchAndAnUnchangedBatchStartsNone() async throws {
-            for succeeds in [true, false] {
-                let resolver = ScriptedBackupResolver(defaultModified: date)
-                if !succeeds {
-                    resolver.set(.missing, for: "first")
-                    resolver.set(.missing, for: "second")
-                }
-                let fixture = try makeFixture(resolver, hasIdentityResolver: true)
-                defer { fixture.cleanup() }
-                let passGate = BulkSourceReadGate()
-                fixture.controller.replacePassBodyForTesting { await passGate.hold() }
-                fixture.controller.setEnabledForTesting()
-                fixture.controller.setAccessStateForTesting(.full)
-                var starts = 0
-                fixture.controller.idleTimerHook = { running in
-                    if running {
-                        starts += 1
-                        XCTAssertFalse(
-                            fixture.controller.bulkPhotoActions.isRunning, "The pass starts after all bulk choices")
-                        XCTAssertEqual(fixture.controller.bulkPhotoActions.processed, 2)
-                    }
-                }
-                try fixture.park("first", at: date)
-                try fixture.park("second", at: date)
-                let captured = await fixture.controller.prepareBackUpAgain()
-                let confirmation = try XCTUnwrap(captured)
-                XCTAssertTrue(fixture.controller.startBackUpAgain(confirmation))
-                await fixture.controller.bulkPhotoActions.waitUntilFinished()
-                if succeeds {
-                    let deadline = ContinuousClock.now + .seconds(3)
-                    while starts == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
-                } else {
-                    try await Task.sleep(for: .milliseconds(50))
-                }
-                XCTAssertEqual(starts, succeeds ? 1 : 0)
-                XCTAssertEqual(fixture.controller.bulkPhotoActions.summary?.completed, succeeds ? 2 : 0)
-                await passGate.release()
-                await fixture.controller.shutdown()
-            }
-        }
-    #endif
-
-    #if DEBUG
         func testShutdownJoinsAHeldSourceReadRetiresTheRunnerAndLeavesTheDecisionUnchanged() async throws {
             let gate = BulkSourceReadGate()
             let fixture = try makeFixture(

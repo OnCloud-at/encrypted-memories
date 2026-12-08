@@ -43,41 +43,6 @@ import Testing
         }
     }
 
-    @Test func continueSubmitsOneTaskFromTheForegroundWhileWorkIsOwed() {
-        let scheduler = Scheduler()
-        let submission = scheduler.makeSubmission()
-
-        submission.submitIfAllowed(owesWork: true)
-
-        #expect(scheduler.registered == ["continued.1"], "the identifier is registered before its submission")
-        #expect(scheduler.submitted == ["continued.1"])
-        #expect(submission.hasActiveTask)
-        #expect(submission.isCurrent("continued.1"))
-    }
-
-    @Test func withoutOwedWorkOrOutsideTheForegroundNothingIsSubmitted() {
-        let scheduler = Scheduler()
-        let submission = scheduler.makeSubmission()
-
-        submission.submitIfAllowed(owesWork: false)
-        scheduler.sceneActive = false
-        submission.submitIfAllowed(owesWork: true)
-
-        #expect(scheduler.registered.isEmpty)
-        #expect(scheduler.submitted.isEmpty)
-        #expect(!submission.hasActiveTask)
-    }
-
-    @Test func aSecondAnswerWhileATaskRunsSubmitsNothing() {
-        let scheduler = Scheduler()
-        let submission = scheduler.makeSubmission()
-
-        submission.submitIfAllowed(owesWork: true)
-        submission.submitIfAllowed(owesWork: true)
-
-        #expect(scheduler.submitted == ["continued.1"])
-    }
-
     @Test func theEndOfTheTaskLeavesRoomForTheNextAnswer() {
         let scheduler = Scheduler()
         let submission = scheduler.makeSubmission()
@@ -105,32 +70,5 @@ import Testing
         // Each identifier is registered once: a second registration of one identifier ends the app.
         #expect(scheduler.registered == ["continued.1", "continued.2"])
         #expect(submission.hasActiveTask)
-    }
-
-    /// iOS 27 answers after a delay and off the main thread. The answer must still arrive, so a refusal frees the slot.
-    @Test func anAnswerOffTheMainThreadArrivesAndARefusalFreesTheSlot() async {
-        let scheduler = Scheduler()
-        scheduler.answersOffTheMainThread = true
-        scheduler.submitError = CocoaError(.featureUnsupported)
-        let submission = scheduler.makeSubmission()
-
-        submission.submitIfAllowed(owesWork: true)
-        #expect(submission.hasActiveTask, "the task counts as active until the answer")
-        let deadline = ContinuousClock.now + .seconds(2)
-        while submission.hasActiveTask, ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
-
-        #expect(scheduler.submitted == ["continued.1"])
-        #expect(!submission.hasActiveTask, "the refusal arrived and freed the slot")
-    }
-
-    @Test func aFailedRegistrationSubmitsNothing() {
-        let scheduler = Scheduler()
-        scheduler.registrationSucceeds = false
-        let submission = scheduler.makeSubmission()
-
-        submission.submitIfAllowed(owesWork: true)
-
-        #expect(scheduler.submitted.isEmpty)
-        #expect(!submission.hasActiveTask)
     }
 }

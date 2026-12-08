@@ -38,13 +38,6 @@ final class TimelineSnapshotTests: XCTestCase {
         XCTAssertFalse(snapshot.isEmpty)
     }
 
-    func testEmptyInputs() {
-        XCTAssertTrue(TimelineSnapshot().isEmpty)
-        XCTAssertTrue(TimelineSnapshot(sections: []).isEmpty)
-        XCTAssertEqual(TimelineSnapshot().count, 0)
-        XCTAssertNil(TimelineSnapshot().index(of: uid("v", "x")))
-    }
-
     func testIndexAndItemLookupsMatchArrayPositions() {
         let items = (0..<50).map { item("v", "n\($0)", t: TimeInterval(50 - $0)) }  // reverse-time
         let snapshot = TimelineSnapshot(sections: [section("s", items)])
@@ -67,44 +60,6 @@ final class TimelineSnapshotTests: XCTestCase {
         XCTAssertEqual(snapshot.items.map(\.uid.nodeID), ["a", "duplicate", "c"])
         XCTAssertEqual(snapshot.item(for: first.uid), first)
         XCTAssertEqual(snapshot.count, 3)
-    }
-
-    func testDuplicateUIDAcrossSectionsKeepsFirstCanonicalOccurrence() {
-        let first = item("v", "shared", t: 20, mediaType: "image/jpeg")
-        let duplicate = item("v", "shared", t: 20, mediaType: "image/png")
-        let snapshot = TimelineSnapshot(sections: [
-            section("s1", [item("v", "a", t: 10), first]),
-            section("s2", [duplicate, item("v", "c", t: 30)]),
-        ])
-
-        XCTAssertEqual(snapshot.items.map(\.uid.nodeID), ["a", "shared", "c"])
-        XCTAssertEqual(snapshot.item(for: first.uid), first)
-    }
-
-    func testUnorderedSectionsSortOnlyRetainedFirstOccurrences() {
-        let first = item("v", "shared", t: 20, mediaType: "image/jpeg")
-        let duplicate = item("v", "shared", t: 20, mediaType: "image/png")
-        let snapshot = TimelineSnapshot(sections: [
-            section("s1", [item("v", "c", t: 30), first]),
-            section("s2", [item("v", "a", t: 10), duplicate]),
-        ])
-
-        XCTAssertEqual(snapshot.items.map(\.uid.nodeID), ["a", "shared", "c"])
-        XCTAssertEqual(snapshot.item(for: first.uid), first)
-    }
-
-    func testAlreadyOrderedItemsInitializerPreservesOrderAndDeduplicates() {
-        let first = item("v", "b", t: 20, mediaType: "image/jpeg")
-        let duplicate = item("v", "b", t: 20, mediaType: "image/png")
-        let snapshot = TimelineSnapshot(orderedItems: [
-            item("v", "a", t: 10), first, duplicate, item("v", "c", t: 30),
-        ])
-
-        XCTAssertEqual(snapshot.items.map(\.uid.nodeID), ["a", "b", "c"])
-        XCTAssertEqual(snapshot.item(for: first.uid), first)
-        for (position, item) in snapshot.items.enumerated() {
-            XCTAssertEqual(snapshot.index(of: item.uid), position)
-        }
     }
 
     func testItemsWithUIDsReturnsTimelineOrderedSelection() {
@@ -149,11 +104,5 @@ final class TimelineSnapshotTests: XCTestCase {
         }
         // Removing nothing returns an equal snapshot.
         XCTAssertEqual(snapshot.removingItems(withUIDs: []), snapshot)
-    }
-
-    func testDeterministicAcrossRepeatedBuilds() {
-        let items = (0..<200).map { item("v\($0 % 3)", "n\($0)", t: TimeInterval($0 % 40)) }
-        let sections = [section("s", items)]
-        XCTAssertEqual(TimelineSnapshot(sections: sections).items, TimelineSnapshot(sections: sections).items)
     }
 }

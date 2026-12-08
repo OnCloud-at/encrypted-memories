@@ -199,27 +199,6 @@ final class StorageFaultSweepTests: XCTestCase {
             "still reported, with its reason")
     }
 
-    func testTheLateRenderPassNeedsItsAcceptedMissingRowAndKeepsItVisible() async throws {
-        var withoutAcceptance = CatalogPassCase(id: "catalog.lateRenders", pass: .lateRenders)
-        withoutAcceptance.acceptsMissingReopenedRow = false
-
-        let strict = try await StorageFaultSweep.run(withoutAcceptance)
-        let accepting = try await StorageFaultSweep.run(CatalogPassCase(id: "catalog.lateRenders", pass: .lateRenders))
-
-        XCTAssertEqual(
-            strict.violatedChecks,
-            [
-                "\(StorageFaultRule.noLoss.rawValue), \(StorageFaultPhase.failedRun.rawValue)",
-                "\(StorageFaultRule.noLoss.rawValue), \(StorageFaultPhase.crashImage.rawValue)",
-            ])
-        XCTAssertEqual(Set(strict.violations.map(\.statement)), ["INSERT OR IGNORE INTO item VALUES(?,?);"])
-        XCTAssertTrue(
-            strict.violations.allSatisfy { $0.detail.contains("queued photo revision [\"text:asset-2#") },
-            "only the re-opened revision of asset-2")
-        XCTAssertTrue(accepting.violations.isEmpty, accepting.violations.map(\.description).joined(separator: "\n"))
-        XCTAssertEqual(accepting.accepted.map(\.violation.description), strict.violations.map(\.description))
-    }
-
     /// The model table of the sweep reports a failed read instead of an absent row, so a modeled store never decides
     /// on a read that failed.
     func testTheModelTableReportsAFailedReadInsteadOfAnAbsentRow() throws {

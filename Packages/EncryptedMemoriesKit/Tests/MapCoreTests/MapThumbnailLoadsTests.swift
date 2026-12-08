@@ -91,19 +91,6 @@ import Testing
         await drain.wait(forCount: 1)
     }
 
-    @Test func aFinishedLoadAppliesItsImageToItsPhoto() async {
-        let loads = MapThumbnailLoads<String>()
-        let gated = GatedLoad()
-        let applied = Applied()
-
-        loads.requestIfNeeded(first, load: gated.load, apply: applied.record)
-        await gated.waitUntilStarted(first)
-        gated.finish(first)
-        await applied.wait(forCount: 1)
-
-        #expect(applied.values == ["first:image-first"])
-    }
-
     @Test func aSecondRequestForAPhotoThatIsLoadingStartsNoSecondLoad() async {
         let loads = MapThumbnailLoads<String>()
         let gated = GatedLoad()

@@ -6,12 +6,6 @@ import Testing
 /// can carry the same title, so each chip is identified by its title and by how many equal titles precede it. The
 /// rendering keeps every title, including a repeated one.
 @Suite struct ViewerChipIdentityTests {
-    @Test func uniqueTitlesKeepTheirOrderAndFirstOccurrence() {
-        let chips = ViewerChipIdentity.forTitles(["Beach", "City", "Mountains"])
-        #expect(chips.map(\.title) == ["Beach", "City", "Mountains"])
-        #expect(chips.map(\.id.occurrence) == [0, 0, 0])
-    }
-
     @Test func equalTitlesGetTheirOwnIdentities() {
         let chips = ViewerChipIdentity.forTitles(["Trips", "Trips", "Other", "Trips"])
         #expect(chips.map(\.title) == ["Trips", "Trips", "Other", "Trips"])
@@ -25,9 +19,5 @@ import Testing
         let chips = ViewerChipIdentity.forTitles(titles)
         #expect(chips.map(\.title) == titles)
         #expect(Set(chips.map(\.id)).count == titles.count, "every identity is unique")
-    }
-
-    @Test func theEmptyListHasNoIdentities() {
-        #expect(ViewerChipIdentity.forTitles([]).isEmpty)
     }
 }

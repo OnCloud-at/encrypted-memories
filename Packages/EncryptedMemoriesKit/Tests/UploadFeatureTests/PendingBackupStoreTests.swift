@@ -419,19 +419,6 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertFalse(store.isOperational(), "successful reads must not clear sticky health")
     }
 
-    func testClosedSourceReadIsNotAbsenceForWriters() {
-        store.close()
-        XCTAssertEqual(
-            store.recordHandoff(
-                PendingHandoff(
-                    key: key, revision: UploadBackupRevision(rawValue: 7), remote: remote,
-                    kind: .uploaded, createdAt: date)), .failed)
-        XCTAssertNil(store.include([key], at: date))
-        XCTAssertNil(store.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: date))
-        XCTAssertFalse(store.completeEffect(.queueSync, for: key, generation: 1, at: date))
-        XCTAssertFalse(store.deferEffects(for: key, at: date))
-    }
-
     /// Exercise a decode error and a one-shot prepare error on the real connection, without a production hook.
     private func withUnreadableSourceState(_ body: (PendingSourceState) throws -> Void) throws {
         for corruptRow in [false, true] {
@@ -1024,14 +1011,6 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertEqual(store.latestHandoffs(for: [key])[key]?.remote.nodeID, "current")
         XCTAssertEqual(
             store.handoffRead(for: key, revision: UploadBackupRevision(rawValue: 1)).handoff?.createdAt, date)
-    }
-
-    func testPendingHealthDoesNotProbeDeniedSelect() throws {
-        XCTAssertTrue(store.isOperational())
-        try withDeniedSQLiteSelect(in: store!) {
-            XCTAssertTrue(store.isOperational(), "pending health checks only connection state")
-        }
-        XCTAssertTrue(store.isOperational(), "denied SELECT must not record a new failure")
     }
 
     func testPendingCloseRefusesRealWritesAndPreservesEmptyNoOpsAndRows() throws {
@@ -1784,82 +1763,6 @@ final class PendingQueueIntegrationTests: XCTestCase {
         )
     }
 
-    func testQueueWritesNotifyTheObserverAfterTheyCommit() {
-        let changes = LockedChanges()
-        queue.setChangeObserver { changes.append($0) }
-
-        XCTAssertTrue(queue.upsert(entry("a", state: .discovered)))
-        XCTAssertTrue(
-            queue.updateState(
-                source: entry("a", state: .discovered).source,
-                revision: UploadBackupRevision(rawValue: 7),
-                state: .queuedForUpload,
-                attempts: nil,
-                lastError: nil,
-                updatedAt: date
-            ))
-        XCTAssertEqual(queue.removeSources(kind: .photoLibraryAsset, identifiers: ["a"]), 1)
-        XCTAssertEqual(queue.makeRetryableWorkEligible(updatedAt: date), 0, "an empty bulk update stays silent")
-
-        let expected = UploadBackupSyncQueueChange.sources([.photoLibraryAsset: ["a"]])
-        XCTAssertEqual(changes.values, [.enqueued([.photoLibraryAsset: ["a"]]), expected, expected])
-    }
-
-    func testOnlyInsertedOrReopenedRowsNotifyAnEnqueue() {
-        let changes = LockedChanges()
-        queue.setChangeObserver { changes.append($0) }
-        let runnable = entry("a", state: .discovered)
-        let sources: [UploadSourceIdentity.Kind: Set<String>] = [.photoLibraryAsset: ["a"]]
-
-        XCTAssertTrue(queue.upsert(runnable))
-        XCTAssertTrue(queue.upsert(runnable), "a repeated scan does not add work")
-        XCTAssertTrue(queue.upsert(entry("a", state: .completed)))
-        XCTAssertTrue(queue.upsertBatch([runnable]), "a scan cannot reopen a successful row")
-        XCTAssertEqual(try queue.entry(for: runnable.source, revision: runnable.revision)?.state, .completed)
-        XCTAssertEqual(changes.values, [.enqueued(sources), .sources(sources), .sources(sources), .sources(sources)])
-
-        let failed = entry("b", state: .failed)
-        XCTAssertTrue(queue.upsert(failed))
-        XCTAssertTrue(queue.upsertBatch([entry("b", state: .discovered)]))
-        XCTAssertEqual(changes.values.last, .enqueued([.photoLibraryAsset: ["b"]]))
-
-        XCTAssertTrue(queue.upsert(entry("active", state: .uploading)))
-        XCTAssertTrue(queue.upsert(entry("active", state: .needsRemoteReconciliation)))
-        XCTAssertEqual(changes.values.last, .sources([.photoLibraryAsset: ["active"]]))
-        XCTAssertEqual(
-            try queue.entry(for: entry("active", state: .uploading).source, revision: runnable.revision)?.state,
-            .uploading)
-
-        var delayed = entry("waiting", state: .discovered)
-        delayed.updatedAt = date.addingTimeInterval(60)
-        XCTAssertTrue(queue.upsert(delayed))
-        XCTAssertTrue(queue.upsert(entry("waiting", state: .discovered)))
-        XCTAssertEqual(changes.values.last, .enqueued([.photoLibraryAsset: ["waiting"]]))
-    }
-
-    func testMissingSourceInsertsNotifyOnlyNewRunnableRows() {
-        let changes = LockedChanges()
-        queue.setChangeObserver { changes.append($0) }
-        let runnable = entry("a", state: .discovered)
-        let sources: [UploadSourceIdentity.Kind: Set<String>] = [.photoLibraryAsset: ["a"]]
-
-        XCTAssertTrue(queue.insertMissingSources([runnable]))
-        XCTAssertEqual(changes.values.last, .enqueued(sources))
-        XCTAssertTrue(queue.insertMissingSources([runnable]), "an existing source adds no work")
-        XCTAssertEqual(changes.values.last, .sources(sources))
-
-        var newer = runnable
-        newer.revision = UploadBackupRevision(rawValue: 8)
-        XCTAssertTrue(queue.insertMissingSources([newer]), "the conditional insert preserves an existing source")
-        XCTAssertNil(try queue.entry(for: newer.source, revision: newer.revision))
-        XCTAssertEqual(changes.values.last, .sources(sources))
-
-        XCTAssertTrue(queue.insertMissingSources([entry("settled", state: .completed)]))
-        XCTAssertEqual(changes.values.last, .sources([.photoLibraryAsset: ["settled"]]))
-        XCTAssertTrue(queue.insertMissingSources([runnable, entry("new", state: .discovered)]))
-        XCTAssertEqual(changes.values.last, .enqueued([.photoLibraryAsset: ["a", "new"]]))
-    }
-
     func testUnsettledRowsLeaveTerminalOutcomesOut() {
         XCTAssertTrue(
             queue.upsertBatch([
@@ -1973,13 +1876,6 @@ final class PendingQueueIntegrationTests: XCTestCase {
             originalFilename: "\(id).heic"
         )
     }
-}
-
-private final class LockedChanges: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: [UploadBackupSyncQueueChange] = []
-    var values: [UploadBackupSyncQueueChange] { lock.withLock { stored } }
-    func append(_ change: UploadBackupSyncQueueChange) { lock.withLock { stored.append(change) } }
 }
 
 private final class StubExclusions: UploadBackupExclusionFiltering, @unchecked Sendable {

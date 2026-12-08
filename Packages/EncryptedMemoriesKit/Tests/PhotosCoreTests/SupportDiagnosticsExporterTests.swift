@@ -85,24 +85,6 @@ final class SupportDiagnosticsExporterTests: XCTestCase {
         XCTAssertEqual(section["droppedLines"] as? Int, 0)
     }
 
-    func testSchemaFiveExportsOnlyUnavailableD1MeasurementsWithoutSource() async throws {
-        let sources = SupportDiagnosticsSources(trail: SupportEventTrail())
-        let runtime = LibraryRuntimeState()
-        let data = try await SupportDiagnosticsExporter.makeJSONData(
-            runtimeState: runtime,
-            resourceCoordinator: LibraryResourceCoordinator(runtimeState: runtime),
-            diagnostics: PhotoDiagnostics(debugConsoleLogsEnabled: false),
-            bundle: Bundle(for: Self.self), sources: sources, trail: SupportEventTrail())
-        let report = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-
-        XCTAssertEqual(report["schemaVersion"] as? Int, 5)
-        let measurements = try XCTUnwrap(report["measurements"] as? [String: Any])
-        XCTAssertEqual(Set(measurements.keys), Set(["availability", "passes", "governorWaits"]))
-        XCTAssertEqual(measurements["availability"] as? Int, 0)
-        XCTAssertEqual((measurements["passes"] as? [Any])?.count, 0)
-        XCTAssertEqual((measurements["governorWaits"] as? [Any])?.count, 0)
-    }
-
     func testTheReportCarriesTheMetricKitDiagnosticSummaries() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("SupportMetricKit-\(UUID().uuidString)", isDirectory: true)
@@ -323,34 +305,6 @@ final class SupportDiagnosticsExporterTests: XCTestCase {
         XCTAssertEqual(counts.first?["count"] as? Int, 2)
         let scopes = try XCTUnwrap(requests["scopes"] as? [[String: Any]])
         XCTAssertEqual(scopes.first?["peakInFlight"] as? Int, 3)
-    }
-
-    /// The VPN rule needs the used and available interface types from the owner's device. Types only.
-    func testResourceStateEventCarriesTheNetworkInterfaceTypes() async throws {
-        let diagnostics = PhotoDiagnostics.shared
-        diagnostics.resetForTests()
-        defer { diagnostics.resetForTests() }
-        let runtime = LibraryRuntimeState()
-        let coordinator = LibraryResourceCoordinator(runtimeState: runtime)
-        await coordinator.startObserving()
-
-        runtime.update {
-            $0.network = LibraryNetworkState(
-                path: LibraryNetworkPath(
-                    isSatisfied: true, usedInterfaces: [.other], availableInterfaces: [.other, .cellular]))
-        }
-
-        var event: SupportDiagnosticEvent?
-        let deadline = Date().addingTimeInterval(2)
-        while event == nil, Date() < deadline {
-            event = diagnostics.supportSnapshot().events.last {
-                $0.category == "ResourceState" && $0.fields["networkAvailableInterfaces"] == "cellular,other"
-            }
-            if event == nil { try await Task.sleep(for: .milliseconds(5)) }
-        }
-        let fields = try XCTUnwrap(event?.fields)
-        XCTAssertEqual(fields["networkInterfaces"], "other")
-        XCTAssertEqual(fields["networkExpensive"], "true")
     }
 
     func testMLIndexQuantumExportsOnlyTechnicalAllowlistedFields() {

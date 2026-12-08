@@ -303,7 +303,6 @@ final class MockAlbumAttaching: AlbumAttaching, @unchecked Sendable {
 
     var createdNames: [String] { lock.withLock { _createdNames } }
     var addedSnapshot: [(PhotoUID, String)] { lock.withLock { _added } }
-    var coversSnapshot: [(String, PhotoUID)] { lock.withLock { _covers } }
 }
 
 /// Records every state each item passes through (deduping consecutive repeats) for state-machine assertions.

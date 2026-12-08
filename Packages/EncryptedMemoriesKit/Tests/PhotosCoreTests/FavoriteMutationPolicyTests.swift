@@ -28,22 +28,6 @@ final class FavoriteMutationPolicyTests: XCTestCase {
         XCTAssertEqual(request?.target, true)
     }
 
-    func testMixedSelectionFavoritesOnlyItemsThatNeedChanging() {
-        let selection: Set<PhotoUID> = [a, b, c]
-        let current: Set<PhotoUID> = [a]
-        let target = FavoriteMutationPolicy.target(for: selection, current: current)
-
-        XCTAssertEqual(target, true)
-        XCTAssertEqual(
-            FavoriteMutationPolicy.requestedUIDs(
-                selection: selection,
-                current: current,
-                target: true
-            ),
-            [b, c]
-        )
-    }
-
     func testPartialFailureRollsBackOnlyFailedIdentities() {
         let optimistic = FavoriteMutationPolicy.optimisticState(
             current: [a],

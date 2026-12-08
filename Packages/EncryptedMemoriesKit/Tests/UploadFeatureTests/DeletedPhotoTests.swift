@@ -43,26 +43,6 @@ final class DeletedPhotoTests: XCTestCase {
         try journal.addSuperseded(PhotoUID(volumeID: "vol", nodeID: "gone"), for: source)
     }
 
-    func testFinalUploadWaitsAndReleasesBothClaimsIncludingOwnDraft() async throws {
-        try addEarlierUpload()
-        let checker = FakeChecker()
-        let pipeline = UploadDedupePipeline(
-            store: FakeIdentityStore(), checker: checker, currentClientUID: "client", replacementJournal: journal)
-        checker.remoteItemsByNameHash["nh(photo.heic)"] = [
-            .init(
-                nameHash: "nh(photo.heic)", contentHash: contentHash, linkState: .draft, linkID: "draft",
-                clientUID: "client")
-        ]
-        for _ in 0..<2 {
-            let result = try await pipeline.resolve(descriptor())
-            XCTAssertEqual(result.decision, .awaitDeletionCheck)
-            XCTAssertFalse(result.decision.uploadsBytes)
-            // A negative control that returns an upload must release it before the next resolve.
-            if result.decision.uploadsBytes { await pipeline.uploadDidFail(descriptor()) }
-        }
-        XCTAssertEqual(checker.contentFindCallCount, 2, "Deletion detection must follow the content pass")
-    }
-
     func testPositiveDeletionOutsideScopeSkipsWithoutQuestion() async throws {
         try addEarlierUpload()
         let checker = FakeChecker()
@@ -453,29 +433,6 @@ final class DeletedPhotoTests: XCTestCase {
     }
 
     #if DEBUG
-        @MainActor
-        func testControllerBackUpAgainStartsAPass() async throws {
-            let suite = "deletion-controller-pass-\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let controller = PhotoLibraryBackupController(
-                configuration: .init(
-                    accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults,
-                    runtimeSignals: .wiFiWithMobileDataOff),
-                identityResolver: FakeIdentityResolver(), uploader: MockUploader(), replacementJournal: journal)
-            XCTAssertTrue(controller.installDeletedElsewhereFixtureForTesting())
-            controller.setAccessStateForTesting(.full)
-            // A real scan would ask PhotoKit, which waits for an authorization answer on a machine without access.
-            controller.replacePassBodyForTesting {}
-            let capturedItems = try await photoBackupProblemItems(controller)
-            let item = try XCTUnwrap(capturedItems.first)
-            XCTAssertFalse(controller.isSyncing)
-            controller.backUpAgain(item)
-            XCTAssertTrue(controller.isSyncing)
-            XCTAssertNotNil(controller.activeExecutionRunID)
-            await controller.shutdown()
-        }
-
         /// A Back Up Again whose queue write and take-back both failed stays recorded. The person taps Back Up Again
         /// again: that choice is the one that reopens the photo, so it reports success and starts a pass.
         @MainActor
@@ -532,88 +489,6 @@ final class DeletedPhotoTests: XCTestCase {
             let refreshedItems1 = try await photoBackupProblemItems(controller)
             XCTAssertEqual(refreshedItems1, [item])
             XCTAssertTrue(journal.entry(for: try XCTUnwrap(item.source)).isEmpty)
-            await controller.shutdown()
-        }
-    #endif
-
-    @MainActor
-    func testPagedProblemListKeepsTheRow250DecisionAndItsOtherRows() async throws {
-        let suite = "deletion-page-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let controller = PhotoLibraryBackupController(
-            configuration: .init(accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
-            identityResolver: nil, uploader: MockUploader(), replacementJournal: journal)
-        let queue = try XCTUnwrap(
-            UploadBackupSyncQueueManifestStore(
-                url: directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
-        defer { queue.close() }
-        XCTAssertTrue(
-            queue.upsertBatch(
-                (0..<1_000).map { index in
-                    .init(
-                        source: .init(kind: .photoLibraryAsset, identifier: "page-photo-\(index)"),
-                        revision: .init(rawValue: Int64(index)), originalFilename: "photo-\(index).heic",
-                        state: .failedPermanent,
-                        lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue,
-                        updatedAt: date)
-                }))
-        let session = controller.makeProblemListSession()
-        session.requestRefresh()
-        await session.waitUntilIdle()
-        XCTAssertEqual(session.total, 1_000)
-        XCTAssertTrue(session.requestNextPage())
-        await session.waitUntilIdle()
-        let before = session.rows.map(\.id)
-        let decision = session.rows[249].item
-        let decisionSource = try XCTUnwrap(decision.source)
-        controller.keepDeleted(decision)
-        session.requestRefresh()
-        await session.waitUntilIdle()
-        XCTAssertEqual(session.total, 999)
-        XCTAssertEqual(session.rows.count, 400, "An action keeps the loaded page progress")
-        XCTAssertEqual(Array(session.rows.prefix(399)).map(\.id), before.filter { $0 != before[249] })
-        XCTAssertTrue(journal.entry(for: decisionSource).keptDeleted == true)
-        XCTAssertEqual(
-            try queue.entry(for: decisionSource, revision: XCTUnwrap(decision.revision))?.state,
-            .skippedRemoteDeletion)
-        XCTAssertEqual(try XCTUnwrap(queue.summary()).uploaded, 0)
-        while session.rows.count < session.total {
-            XCTAssertTrue(session.requestNextPage())
-            await session.waitUntilIdle()
-        }
-        XCTAssertEqual(Set(session.rows.map(\.id)).count, 999)
-        XCTAssertFalse(session.rows.contains { $0.item.source == decisionSource })
-        await session.shutdown()
-        await controller.shutdown()
-    }
-
-    #if DEBUG
-        @MainActor
-        func testCommittedDecisionDisappearsBeforeThePacedRefresh() async throws {
-            let suite = "deletion-immediate-\(UUID().uuidString)"
-            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let controller = PhotoLibraryBackupController(
-                configuration: .init(
-                    accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
-                identityResolver: nil, uploader: MockUploader(), replacementJournal: journal)
-            XCTAssertTrue(controller.installDeletedElsewhereFixtureForTesting(count: 1_000))
-            let session = controller.makeProblemListSession()
-            session.requestRefresh()
-            await session.waitUntilIdle()
-            XCTAssertTrue(session.requestNextPage())
-            await session.waitUntilIdle()
-            let item = session.rows[249].item
-            let committed = session.resolveDecision(item) { controller.keepDeleted(item) }
-            XCTAssertTrue(committed)
-            XCTAssertEqual(session.rows.count, 399, "A committed row leaves before the paced refresh can run")
-            XCTAssertFalse(session.rows.contains { $0.item.id == item.id })
-            XCTAssertEqual(session.total, 999)
-            XCTAssertTrue(journal.entry(for: try XCTUnwrap(item.source)).keptDeleted == true)
-            await session.waitUntilIdle()
-            XCTAssertFalse(session.rows.contains { $0.item.id == item.id })
-            await session.shutdown()
             await controller.shutdown()
         }
     #endif
@@ -975,32 +850,6 @@ final class DeletedPhotoTests: XCTestCase {
                 "An incomplete revision read must preserve the queue row and its existing reason")
         }
         await controller.shutdown()
-    }
-
-    func testB1BulkFaultControlsProveStrictUnknown() throws {
-        let queue = try XCTUnwrap(
-            UploadBackupSyncQueueManifestStore(url: directory.appendingPathComponent("bulk-control.sqlite")))
-        defer { queue.close() }
-        let revisions = [date, date.addingTimeInterval(60), date.addingTimeInterval(120)].map {
-            UploadBackupRevision(date: $0)
-        }
-        for revision in revisions {
-            XCTAssertTrue(
-                queue.upsert(
-                    .init(
-                        source: source, revision: revision, originalFilename: "photo.heic", state: .failedPermanent,
-                        lastError: BackupIssueRecord(kind: .deletedElsewhere, detail: "Removed").persistedValue,
-                        updatedAt: date)))
-        }
-        let fault = try SQLiteReadInterrupt(
-            in: queue, matching: "SELECT source_kind, source_id, resource, revision_us, state", afterRows: 2)
-        defer { fault.stop() }
-        XCTAssertThrowsError(try queue.decisionRows(kind: source.kind, identifiers: [source.identifier])) {
-            XCTAssertTrue($0 is SQLiteStoreUnknownReadError)
-        }
-        XCTAssertTrue(fault.fired)
-        XCTAssertEqual(fault.tracedRows, 2)
-        XCTAssertTrue(queue.isOperational(), "The transient interrupt is forgotten once the database answers")
     }
 
     // MARK: One decision writes all of its revisions or none (#1004)

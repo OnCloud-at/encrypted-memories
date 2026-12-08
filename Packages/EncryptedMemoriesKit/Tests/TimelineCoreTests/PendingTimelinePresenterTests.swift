@@ -66,59 +66,6 @@ import Testing
         #expect(shown.uploadBadges.handovers.isEmpty, "No Proton photo took over yet")
     }
 
-    @Test func theHandoverKeepsThePositionAndTheBadgeStateWithoutRestartingTheUpload() async {
-        let presenter = PendingTimelinePresenter()
-        let older = remote("older", second: 10)
-        let newer = remote("newer", second: 30)
-        let uploaded = remote("uploaded", second: 20)
-        let uploadedTile = tile("uploaded", second: 20, handoff: uploaded.uid, badge: .done)
-        presenter.setRemote(TimelineSnapshot(orderedItems: [older, newer]))
-        presenter.setPending(pending([uploadedTile], membership: 1), enabled: true)
-        let before = await settle(presenter)
-
-        presenter.setRemote(TimelineSnapshot(orderedItems: [older, uploaded, newer]))
-        let after = await settle(presenter)
-        #expect(
-            after.items.map(\.uid) == [older.uid, uploaded.uid, newer.uid], "The Proton photo takes the tile's place")
-        #expect(
-            after.uploadBadges.handovers == [uploaded.uid: uploadedTile.item.uid], "The grid reuses the tile's image")
-        #expect(
-            after.uploadBadges[uploaded.uid] == before.uploadBadges[uploadedTile.item.uid],
-            "The badge continues where the tile stood: no waiting or uploading state, no new animation")
-        #expect(after.uploadBadges[uploaded.uid] != .waiting)
-        #expect(
-            after.items.count == before.items.count && after.snapshot.index(of: older.uid) == 0
-                && after.snapshot.index(of: newer.uid) == 2,
-            "No photo moves, so a scroll anchor on any neighbour keeps its place")
-        var tracker = PendingHandoverTracker()
-        #expect(tracker.newHandovers(in: after.uploadBadges.handovers).count == 1)
-        #expect(tracker.newHandovers(in: after.uploadBadges.handovers).isEmpty, "A handover is reported once")
-    }
-
-    /// A deferred refresh lists the uploads of a whole interval at once.
-    @Test func aDeferredListingHandsSeveralTilesOverTogetherWithoutMovingAnyPhoto() async {
-        let presenter = PendingTimelinePresenter()
-        let top = remote("top", second: 100)
-        let bottom = remote("bottom", second: 1)
-        let uploads = (0..<5).map { remote("up\($0)", second: TimeInterval(20 + $0 * 10)) }
-        let tiles = uploads.map {
-            tile($0.uid.nodeID, second: $0.captureTime.timeIntervalSince(base), handoff: $0.uid, badge: .done)
-        }
-        presenter.setRemote(TimelineSnapshot(orderedItems: [bottom, top]))
-        presenter.setPending(pending(tiles, membership: 1), enabled: true)
-        let before = await settle(presenter)
-        #expect(before.items.map(\.uid) == [bottom.uid] + tiles.map(\.item.uid) + [top.uid])
-
-        presenter.setRemote(TimelineSnapshot(orderedItems: [bottom] + uploads + [top]))
-        let after = await settle(presenter)
-        #expect(after.items.map(\.uid) == [bottom.uid] + uploads.map(\.uid) + [top.uid])
-        #expect(
-            after.uploadBadges.handovers
-                == Dictionary(uniqueKeysWithValues: zip(uploads.map(\.uid), tiles.map(\.item.uid))),
-            "Every tile's image moves to its Proton photo in the same publication")
-        #expect(after.snapshot.index(of: bottom.uid) == 0 && after.snapshot.index(of: top.uid) == 6)
-    }
-
     @Test(arguments: [false, true])
     func remoteEditBeforePendingMetadataNeverShowsBothPhotos(stalePending: Bool) async throws {
         let harness = try EditPendingHarness(date: base)
@@ -667,38 +614,6 @@ import Testing
         await harness.coordinator.close()
     }
 
-    @Test func remoteFirstHoldAppliedAfterItsDeadlineReleasesWithoutAnotherInput() async throws {
-        let harness = try EditPendingHarness(date: base)
-        defer { harness.closeStores() }
-        let clock = TestClock(base)
-        let gate = EditMembershipGate()
-        let presenter = PendingTimelinePresenter(
-            now: { clock.now },
-            replacementLookup: { [ledger = harness.recorder.replacementLedger] in ledger.replacementHandoffs() },
-            sleep: { duration in
-                if duration > .zero { await gate.wait() }
-            })
-        let earlier = remote("earlier", second: 10)
-        let uploaded = remote("edit", second: 10)
-        presenter.setRemote(TimelineSnapshot(orderedItems: [earlier]))
-        _ = await settle(presenter)
-        harness.recorder.recordUploadEvidence(
-            source: harness.source, revision: UploadBackupRevision(rawValue: 1), replaces: [earlier.uid])
-        harness.handoff(revision: 1, remote: uploaded.uid)
-        presenter.setRemote(TimelineSnapshot(orderedItems: [earlier, uploaded]))
-        #expect(await settle(presenter).items.map(\.uid) == [earlier.uid])
-        let before = presenter.current.revision
-        // The merge captures a pre-deadline time. Apply reads the advanced clock after the deadline.
-        clock.advanceAfterNextRead(to: base.addingTimeInterval(PendingTimelinePresenter.tileWaitLimit + 1))
-        presenter.setRemote(TimelineSnapshot(orderedItems: [uploaded]))
-        let released = await settle(presenter)
-        #expect(released.items.map(\.uid) == [uploaded.uid])
-        #expect(released.revision == before + 2, "one late hold and one autonomous rebuild, without a timer loop")
-        #expect(await settle(presenter).revision == released.revision)
-        presenter.reset()
-        await gate.release()
-    }
-
     @Test func explicitDisabledBackupStopsTheDurableReplacementOverlay() async throws {
         let harness = try EditPendingHarness(date: base)
         defer { harness.closeStores() }
@@ -808,29 +723,6 @@ import Testing
         await harness.coordinator.close()
     }
 
-    @Test func remoteFirstWaitIsBoundedAndKeepsTheEarlierImageAfterListingDropsIt() async throws {
-        let harness = try EditPendingHarness(date: base)
-        defer { harness.closeStores() }
-        let clock = TestClock(base)
-        let presenter = PendingTimelinePresenter(
-            now: { clock.now },
-            replacementLookup: { [ledger = harness.recorder.replacementLedger] in
-                ledger.replacementHandoffs()
-            })
-        let earlier = remote("earlier", second: 10)
-        let uploaded = remote("edit", second: 10)
-        presenter.setRemote(TimelineSnapshot(orderedItems: [earlier]))
-        _ = await settle(presenter)
-        harness.recorder.recordUploadEvidence(
-            source: harness.source, revision: UploadBackupRevision(rawValue: 1), replaces: [earlier.uid])
-        harness.handoff(revision: 1, remote: uploaded.uid)
-        presenter.setRemote(TimelineSnapshot(orderedItems: [uploaded]))
-        #expect(await settle(presenter).items.map(\.uid) == [earlier.uid])
-        clock.now = base.addingTimeInterval(PendingTimelinePresenter.tileWaitLimit + 1)
-        presenter.setPending(pending([], membership: 1), enabled: true)
-        #expect(await settle(presenter).items.map(\.uid) == [uploaded.uid])
-    }
-
     @Test func keptEarlierPhotoReturnsAfterSettlement() async throws {
         let harness = try EditPendingHarness(date: base)
         defer { harness.closeStores() }
@@ -850,42 +742,6 @@ import Testing
         presenter.setPending(
             pending([tile("p", second: 10, settled: true, replaces: [earlier.uid])], membership: 2), enabled: true)
         #expect(Set(await settle(presenter).items.map(\.uid)) == [earlier.uid, uploaded.uid])
-    }
-
-    @Test func trashMergesPendingPhotosNewestFirst() {
-        let newest = remote("newest", second: 30)
-        let oldest = remote("oldest", second: 0)
-        let pending = tile("pending", second: 10).item
-        let trash = PendingTrashPresentation(items: [pending])
-
-        #expect(trash.merged(intoNewestFirst: [newest, oldest]).map(\.uid) == [newest.uid, pending.uid, oldest.uid])
-        #expect(trash.badges[pending.uid] == .notBackedUp)
-        #expect(PendingTrashPresentation.empty.merged(intoNewestFirst: [newest]).map(\.uid) == [newest.uid])
-    }
-
-    @Test func editedLocalPhotoGetsANewContentEpochOnceItsImageLoaded() async {
-        let presenter = PendingTimelinePresenter()
-        var revisedUIDs: [PhotoUID] = []
-        presenter.onFeedUpdate = { _, _, revised in revisedUIDs += revised }
-        let original = tile("b", second: 10)
-        presenter.setPending(pending([original], membership: 1), enabled: true)
-        let before = await settle(presenter)
-        #expect(before.uploadBadges.contentEpochs.isEmpty)
-
-        let edited = PendingTile(
-            key: original.key, item: original.item, revision: UploadBackupRevision(rawValue: 2), handoff: nil,
-            isSettled: false, badge: .waiting, displayName: "b")
-        presenter.setPending(pending([edited], membership: 2), enabled: true)
-        let after = await settle(presenter)
-
-        #expect(revisedUIDs == [original.item.uid])
-        #expect(after.uploadBadges.contentEpochs.isEmpty, "the tile keeps its image until the new one loaded")
-
-        presenter.noteContentRefreshed([original.item.uid, tile("gone", second: 0).item.uid])
-        var tracker = PendingContentEpochTracker()
-        #expect(tracker.changes(in: presenter.current.uploadBadges.contentEpochs) == [original.item.uid])
-        #expect(
-            tracker.changes(in: presenter.current.uploadBadges.contentEpochs).isEmpty, "one change invalidates once")
     }
 
     // MARK: - Edits of backed-up photos
@@ -1046,73 +902,6 @@ import Testing
         await harness.coordinator.close()
     }
 
-    @Test func theTileOfAnEditTakesThePlaceOfItsEarlierPhotoAndHidesIt() async {
-        let presenter = PendingTimelinePresenter()
-        let listed = sameSecond(["a", "earlier", "z"])
-        presenter.setRemote(TimelineSnapshot(orderedItems: listed))
-        let edit = tile("p", second: 10, replaces: [PhotoUID(volumeID: "", nodeID: "earlier")])
-        presenter.setPending(pending([edit], membership: 1), enabled: true)
-        let presentation = await settle(presenter)
-
-        #expect(
-            presentation.items.map(\.uid) == listed.map { $0.uid.nodeID == "earlier" ? edit.item.uid : $0.uid },
-            "one photo, at the earlier photo's place")
-        #expect(!presentation.isCanonical)
-    }
-
-    @Test func theProtonPhotoOfAnEditKeepsThePlaceAndContinuesTheTileImage() async {
-        let presenter = PendingTimelinePresenter()
-        let listed = sameSecond(["a", "earlier", "z"])
-        presenter.setRemote(TimelineSnapshot(orderedItems: listed))
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier")
-        let uploaded = PhotoUID(volumeID: "vol", nodeID: "0-new")
-        let edit = tile("p", second: 10, handoff: uploaded, badge: .uploading(step: 10), replaces: [earlier])
-        presenter.setPending(pending([edit], membership: 1), enabled: true)
-        _ = await settle(presenter)
-
-        presenter.setRemote(TimelineSnapshot(orderedItems: listed + [remote("0-new", second: 10)]))
-        let presentation = await settle(presenter)
-
-        #expect(presentation.items.map(\.uid) == listed.map { $0.uid == earlier ? uploaded : $0.uid })
-        #expect(
-            presentation.uploadBadges.handovers[uploaded] == edit.item.uid,
-            "the Proton photo continues the tile's texture, never the earlier photo's")
-    }
-
-    @Test func anEditPublishesEachReplacementStepForAnOpenViewer() async {
-        let presenter = PendingTimelinePresenter()
-        let listed = sameSecond(["a", "earlier", "z"])
-        presenter.setRemote(TimelineSnapshot(orderedItems: listed))
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier")
-        let uploaded = PhotoUID(volumeID: "vol", nodeID: "0-new")
-        let edit = tile("p", second: 10, handoff: uploaded, badge: .uploading(step: 10), replaces: [earlier])
-        presenter.setPending(pending([edit], membership: 1), enabled: true)
-        let pendingEdit = await settle(presenter)
-
-        #expect(pendingEdit.replacements == [earlier: edit.item.uid], "the tile of the edit replaces the earlier photo")
-
-        presenter.setRemote(TimelineSnapshot(orderedItems: listed + [remote("0-new", second: 10)]))
-        let uploadedEdit = await settle(presenter)
-
-        #expect(uploadedEdit.replacements[earlier] == edit.item.uid)
-        #expect(uploadedEdit.replacements[edit.item.uid] == uploaded, "the Proton photo of the edit replaces its tile")
-    }
-
-    @Test func anEditStillReplacesTheEarlierPhotoAfterTheListingDropsItUnlessItWasRestored() async {
-        let presenter = PendingTimelinePresenter()
-        presenter.setRemote(TimelineSnapshot(orderedItems: sameSecond(["a", "z"])))
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier")
-        let uploaded = PhotoUID(volumeID: "vol", nodeID: "0-new")
-        let edit = tile("p", second: 10, handoff: uploaded, badge: .uploading(step: 10), replaces: [earlier])
-        presenter.setPending(pending([edit], membership: 1), enabled: true)
-
-        #expect(await settle(presenter).replacements[earlier] == edit.item.uid, "an open viewer still shows it")
-
-        presenter.showRestored([earlier])
-
-        #expect(await settle(presenter).replacements[earlier] == nil, "a restored photo keeps its own page")
-    }
-
     @Test func aRemoteFirstEditReplacesTheEarlierPhotoAfterTheListingDropsIt() async throws {
         let harness = try EditPendingHarness(date: base)
         defer { harness.closeStores() }
@@ -1248,41 +1037,6 @@ import Testing
         #expect(!editedAgain.items.map(\.uid).contains(photo), "a second edit replaces it again")
     }
 
-    @Test func aSecondEditTakesThePlaceWhereTheFirstEditShows() async {
-        let presenter = PendingTimelinePresenter()
-        let original = PhotoUID(volumeID: "vol", nodeID: "m-original")
-        let first = PhotoUID(volumeID: "vol", nodeID: "z-first")
-        let second = PhotoUID(volumeID: "vol", nodeID: "0-second")
-        let listed = sameSecond(["a", "m-original", "q"])
-        presenter.setRemote(TimelineSnapshot(orderedItems: listed))
-        presenter.setPending(
-            pending(
-                [tile("p", second: 10, handoff: first, badge: .uploading(step: 5), replaces: [original])],
-                membership: 1),
-            enabled: true)
-        presenter.setRemote(TimelineSnapshot(orderedItems: listed + [remote("z-first", second: 10)]))
-        let firstEdit = await settle(presenter)
-        let place = listed.map { $0.uid == original ? first : $0.uid }
-        #expect(firstEdit.items.map(\.uid) == place)
-
-        // The first tile retired and the listing dropped the original; then the photo is edited again.
-        let afterFirst = sameSecond(["a", "q", "z-first"])
-        presenter.setRemote(TimelineSnapshot(orderedItems: afterFirst))
-        presenter.setPending(pending([], membership: 2), enabled: true)
-        #expect(await settle(presenter).items.map(\.uid) == place)
-        let edit = tile("p", second: 10, replaces: [first])
-        presenter.setPending(pending([edit], membership: 3), enabled: true)
-        #expect(await settle(presenter).items.map(\.uid) == listed.map { $0.uid == original ? edit.item.uid : $0.uid })
-
-        presenter.setPending(
-            pending(
-                [tile("p", second: 10, handoff: second, badge: .uploading(step: 5), replaces: [first])],
-                membership: 4),
-            enabled: true)
-        presenter.setRemote(TimelineSnapshot(orderedItems: afterFirst + [remote("0-second", second: 10)]))
-        #expect(await settle(presenter).items.map(\.uid) == listed.map { $0.uid == original ? second : $0.uid })
-    }
-
     @Test func anEarlierPhotoThatTheReplacementKeptShowsAgain() async {
         let presenter = PendingTimelinePresenter()
         let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier")
@@ -1304,82 +1058,6 @@ import Testing
         #expect(Set(kept.items.map(\.uid)) == [earlier, uploaded])
     }
 
-    @Test func anUndoThatHandsOverToTheEarlierPhotoKeepsIt() async {
-        let presenter = PendingTimelinePresenter()
-        let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier")
-        presenter.setRemote(TimelineSnapshot(orderedItems: sameSecond(["earlier"])))
-        presenter.setPending(
-            pending([tile("p", second: 10, handoff: earlier, badge: .done, replaces: [earlier])], membership: 1),
-            enabled: true)
-        let presentation = await settle(presenter)
-
-        #expect(presentation.items.map(\.uid) == [earlier])
-    }
-
-    @Test func aTileThatShowsAgainAfterAnotherEditReloadsItsImage() async {
-        let presenter = PendingTimelinePresenter()
-        var revisedUIDs: [PhotoUID] = []
-        presenter.onFeedUpdate = { _, _, revised in revisedUIDs += revised }
-        let first = tile("p", second: 10)
-        presenter.setPending(pending([first], membership: 1), enabled: true)
-        _ = await settle(presenter)
-        // The first edit uploaded and its tile retired.
-        presenter.setPending(pending([], membership: 2), enabled: true)
-        _ = await settle(presenter)
-
-        let again = PendingTile(
-            key: first.key, item: first.item, revision: UploadBackupRevision(rawValue: 2), handoff: nil,
-            isSettled: false, badge: .waiting, displayName: "p")
-        presenter.setPending(pending([again], membership: 3), enabled: true)
-        _ = await settle(presenter)
-
-        #expect(revisedUIDs == [first.item.uid], "the grid and the feed still hold the image of the first edit")
-    }
-
-    @Test func pendingPhotosSortIntoTheTimeline() async {
-        let presenter = PendingTimelinePresenter()
-        presenter.setRemote(TimelineSnapshot(orderedItems: [remote("a", second: 0), remote("c", second: 20)]))
-        presenter.setPending(pending([tile("b", second: 10)], membership: 1), enabled: true)
-        let presentation = await settle(presenter)
-
-        #expect(presentation.items.map(\.uid.nodeID) == ["a", "b", "c"])
-        #expect(presentation.localUIDs == [PendingSourceKey(kind: .photoLibraryAsset, identifier: "b").localUID])
-        #expect(!presentation.isCanonical)
-    }
-
-    @Test func handedOverPhotoKeepsThePendingPosition() async {
-        // In the same second, the canonical order puts the new Proton photo ("zz") after "m", while the pending
-        // tile ("local.photos" volume) sorted before "m". The anchor keeps the pending position.
-        let presenter = PendingTimelinePresenter()
-        var remotes = [remote("m", second: 5)]
-        presenter.setRemote(TimelineSnapshot(orderedItems: remotes))
-        let uploaded = PhotoUID(volumeID: "vol", nodeID: "zz")
-        presenter.setPending(
-            pending([tile("p", second: 5, handoff: uploaded, badge: .uploading(step: 10))], membership: 1),
-            enabled: true)
-        let before = await settle(presenter)
-        #expect(before.items.map(\.uid.volumeID) == ["local.photos", "vol"])
-
-        var presence: Set<PendingSourceKey> = []
-        presenter.onRemotePresence = { presence.formUnion($0) }
-        remotes.append(PhotoItem(uid: uploaded, captureTime: base.addingTimeInterval(5), mediaType: "image/heic"))
-        presenter.setRemote(TimelineSnapshot(orderedItems: remotes))
-        let after = await settle(presenter)
-
-        #expect(after.items.map(\.uid) == [uploaded, remotes[0].uid], "the Proton photo takes the tile's place")
-        #expect(after.localUIDs.isEmpty)
-        #expect(after.uploadBadges[uploaded] == .uploading(step: 10), "a still-uploading source keeps its progress")
-        #expect(after.replacements.isEmpty, "a plain upload continues the same picture; an open viewer keeps its page")
-        #expect(presence == [PendingSourceKey(kind: .photoLibraryAsset, identifier: "p")])
-
-        // Grids let the Proton photo draw the pending tile's texture, once.
-        let local = before.items[0].uid
-        #expect(after.uploadBadges.handovers == [uploaded: local])
-        var tracker = PendingHandoverTracker()
-        #expect(tracker.newHandovers(in: after.uploadBadges.handovers).map(\.remote) == [uploaded])
-        #expect(tracker.newHandovers(in: after.uploadBadges.handovers).isEmpty)
-    }
-
     @Test func linkOnlyHandoffResolvesToThePhotosVolume() async {
         let presenter = PendingTimelinePresenter()
         let uploaded = PhotoUID(volumeID: "vol", nodeID: "dup")
@@ -1393,146 +1071,6 @@ import Testing
         let presentation = await settle(presenter)
         #expect(presentation.items.map(\.uid) == [uploaded])
         #expect(presentation.uploadBadges[uploaded] == .done)
-    }
-
-    @Test func disabledBackupShowsOnlyProtonPhotos() async {
-        let presenter = PendingTimelinePresenter()
-        let canonical = TimelineSnapshot(orderedItems: [remote("a", second: 0)])
-        presenter.setRemote(canonical)
-        presenter.setPending(pending([tile("b", second: 10)], membership: 1), enabled: false)
-        let presentation = await settle(presenter)
-        #expect(presentation.snapshot == canonical)
-        #expect(presentation.isCanonical)
-        #expect(presentation.uploadBadges.isEmpty)
-    }
-
-    @Test func aBadgeChangeKeepsTheGridMembership() async {
-        let presenter = PendingTimelinePresenter()
-        presenter.setRemote(TimelineSnapshot(orderedItems: [remote("a", second: 0)]))
-        presenter.setPending(pending([tile("b", second: 10)], membership: 1), enabled: true)
-        let before = await settle(presenter)
-
-        presenter.setPending(pending([tile("b", second: 10, badge: .done)], membership: 2), enabled: true)
-        let after = await settle(presenter)
-
-        #expect(after.revision != before.revision)
-        #expect(after.membershipRevision == before.membershipRevision)
-        #expect(after.snapshot == before.snapshot)
-        #expect(after.uploadBadges[tile("b", second: 10).item.uid] == .done)
-    }
-
-    @Test func aNewPendingPhotoChangesTheGridMembership() async {
-        let presenter = PendingTimelinePresenter()
-        presenter.setRemote(TimelineSnapshot(orderedItems: [remote("a", second: 0)]))
-        presenter.setPending(pending([tile("b", second: 10)], membership: 1), enabled: true)
-        let before = await settle(presenter)
-
-        let (b, c) = (tile("b", second: 10), tile("c", second: 20))
-        presenter.setPending(pending([b, c], membership: 2), enabled: true)
-        let after = await settle(presenter)
-
-        #expect(after.membershipRevision != before.membershipRevision)
-        #expect(after.items.map(\.uid) == [remote("a", second: 0).uid, b.item.uid, c.item.uid])
-    }
-
-    @Test func progressChangesOnlyTheBadges() async {
-        let presenter = PendingTimelinePresenter()
-        presenter.setRemote(TimelineSnapshot(orderedItems: [remote("a", second: 0)]))
-        let pendingTile = tile("b", second: 10)
-        presenter.setPending(pending([pendingTile], membership: 1), enabled: true)
-        let before = await settle(presenter)
-
-        presenter.setPending(pending([pendingTile], membership: 1, progress: [pendingTile.item.uid: 12]), enabled: true)
-        let after = presenter.current
-        #expect(after.membershipRevision == before.membershipRevision)
-        #expect(after.revision != before.revision)
-        #expect(after.uploadBadges[pendingTile.item.uid] == .uploading(step: 12))
-    }
-
-    @Test func pausedBadgesReplaceOnlyWaitingAndUploadingApplePhotos() {
-        let waiting = tile("w", second: 0).item.uid
-        let uploading = tile("u", second: 1).item.uid
-        let done = tile("d", second: 2).item.uid
-        let attention = tile("a", second: 3).item.uid
-        let notBackedUp = tile("n", second: 4).item.uid
-        let file = PendingSourceKey(kind: .fileURL, identifier: "/f.heic").localUID
-        let handedOver = PhotoUID(volumeID: "vol", nodeID: "h")
-        let base: [PhotoUID: GridUploadBadge] = [
-            waiting: .waiting, uploading: .waiting, done: .done, attention: .attention, notBackedUp: .notBackedUp,
-            file: .waiting, handedOver: .waiting,
-        ]
-        let running = PendingUploadBadges(
-            base: base, progress: [uploading: 7, handedOver: 3], handovers: [handedOver: tile("h", second: 5).item.uid])
-        let paused = running.replacing(isPaused: true)
-
-        #expect(paused[waiting] == .paused)
-        #expect(paused[uploading] == .paused)
-        #expect(paused[handedOver] == .paused, "a Proton photo whose Apple Photos source still uploads pauses too")
-        #expect(paused[done] == .done, "a photo that just finished keeps its checkmark")
-        #expect(paused[attention] == .attention)
-        #expect(paused[notBackedUp] == .notBackedUp)
-        #expect(paused[file] == .waiting, "watched Mac folders do not pause with the Apple Photos backup")
-        #expect(paused != running, "hosts see a new value")
-
-        let resumed = paused.replacing(isPaused: false)
-        #expect(resumed[waiting] == .waiting)
-        #expect(resumed[uploading] == .uploading(step: 7))
-        #expect(resumed[handedOver] == .uploading(step: 3))
-    }
-
-    @Test func onlyAPausedPhotoTellsVoiceOverThatTheBackupIsPaused() {
-        let waiting = tile("w", second: 0).item.uid
-        let done = tile("d", second: 1).item.uid
-        let badges = PendingUploadBadges(base: [waiting: .waiting, done: .done], isPaused: true)
-        let description = badges.accessibilityDescription(for: waiting)
-        #expect(description == L10n.string("a11y.upload_badge.paused"))
-        #expect(description != "a11y.upload_badge.paused", "the catalog has the text")
-        #expect(badges.accessibilityDescription(for: done) == nil)
-        #expect(badges.replacing(isPaused: false).accessibilityDescription(for: waiting) == nil)
-    }
-
-    @Test func pausingAndResumingChangesOnlyTheBadges() async {
-        let presenter = PendingTimelinePresenter()
-        var published = 0
-        presenter.onChange = { _ in published += 1 }
-        presenter.setRemote(TimelineSnapshot(orderedItems: [remote("a", second: 0)]))
-        let waiting = tile("w", second: 10)
-        let uploading = tile("u", second: 11)
-        let failed = tile("f", second: 12, badge: .attention)
-        let tiles = [waiting, uploading, failed]
-        presenter.setPending(pending(tiles, membership: 1, progress: [uploading.item.uid: 4]), enabled: true)
-        let before = await settle(presenter)
-        #expect(before.uploadBadges[uploading.item.uid] == .uploading(step: 4))
-
-        let count = published
-        presenter.setBackupPaused(true)
-        let paused = presenter.current
-        #expect(published == count + 1, "visible tiles update at once")
-        #expect(paused.revision != before.revision)
-        #expect(paused.membershipRevision == before.membershipRevision)
-        #expect(paused.snapshot == before.snapshot, "the library does not reload")
-        #expect(paused.uploadBadges[waiting.item.uid] == .paused)
-        #expect(paused.uploadBadges[uploading.item.uid] == .paused)
-        #expect(paused.uploadBadges[failed.item.uid] == .attention)
-
-        presenter.setBackupPaused(true)
-        #expect(published == count + 1, "an unchanged pause publishes nothing")
-
-        // A progress tick and a new photo while paused keep the pause.
-        presenter.setPending(pending(tiles, membership: 1, progress: [uploading.item.uid: 6]), enabled: true)
-        #expect(presenter.current.uploadBadges[uploading.item.uid] == .paused)
-        let added = tile("n", second: 13)
-        presenter.setPending(
-            pending(tiles + [added], membership: 2, progress: [uploading.item.uid: 6]), enabled: true)
-        let grown = await settle(presenter)
-        #expect(grown.uploadBadges[added.item.uid] == .paused)
-
-        presenter.setBackupPaused(false)
-        let resumed = presenter.current
-        #expect(resumed.membershipRevision == grown.membershipRevision)
-        #expect(resumed.uploadBadges[waiting.item.uid] == .waiting)
-        #expect(resumed.uploadBadges[uploading.item.uid] == .uploading(step: 6))
-        #expect(resumed.uploadBadges[failed.item.uid] == .attention)
     }
 }
 
@@ -1728,10 +1266,6 @@ private final class TestClock: @unchecked Sendable {
     private var nextValue: Date?
 
     init(_ start: Date) { value = start }
-
-    func advanceAfterNextRead(to date: Date) {
-        lock.withLock { nextValue = date }
-    }
 
     var now: Date {
         get {

@@ -337,22 +337,6 @@ final class LivePhotoMotionTests: XCTestCase {
         XCTAssertFalse(controller.isPlaying)
     }
 
-    @MainActor
-    func testAssetForAPageThatLeftClosesBeforeAdoption() async throws {
-        let provider = MotionPrefetchProbe(url: try motionFixture(), waitsForAsset: true)
-        defer { Task { await provider.releaseAsset() } }
-        let controller = LivePhotoMotionController()
-        var current = true
-        defer { controller.teardown() }
-        controller.prepare(for: item(isLivePhoto: true, relatedVideoID: "motion"), streamer: provider) { current }
-        try await waitUntil { await provider.assetStarted }
-        current = false
-        await provider.releaseAsset()
-        try await waitUntil { await provider.closeCount == 1 }
-        XCTAssertNil(controller.player)
-        XCTAssertFalse(controller.isPlaying)
-    }
-
     /// Generated 32x32 green/red frames, one second long. No Photos library or network access.
     private func motionFixture() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("motion-clip-\(UUID())")

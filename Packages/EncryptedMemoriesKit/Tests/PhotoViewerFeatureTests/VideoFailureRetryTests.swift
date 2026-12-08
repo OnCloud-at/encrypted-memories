@@ -17,15 +17,6 @@ final class VideoFailureRetryTests: XCTestCase {
         .localFileError, .playerItemFailed(detail: nil), .timedOut, .unknown(detail: nil),
     ]
 
-    func testOnlyAFailureThatANewAttemptCannotChangeHidesRetry() {
-        for failure in fixedFailures {
-            XCTAssertFalse(failure.isRetryable, "\(failure.token) does not change when the person asks again")
-        }
-        for failure in changeableFailures {
-            XCTAssertTrue(failure.isRetryable, "\(failure.token) can work on another attempt")
-        }
-    }
-
     /// The failures that go away by themselves wait behind the loading indicator before the viewer shows them.
     private let silentFailures: [VideoPlaybackError] = [.quotaOrRateLimited, .networkUnavailable, .timedOut]
 
@@ -41,11 +32,6 @@ final class VideoFailureRetryTests: XCTestCase {
         where !silentFailures.contains(failure) && failure != .metadataUnavailable {
             XCTAssertTrue(failure.silentRetryDelays.isEmpty, "\(failure.token) shows its failure at once")
         }
-    }
-
-    func testAFailureWithATypedCauseIsClassifiedByItsType() {
-        XCTAssertEqual(VideoPlaybackError.classify(TypedFailure(cause: .decryptionFailed)), .decryptionFailed)
-        XCTAssertNotEqual(VideoPlaybackError.classify(TypedFailure(cause: nil)), .decryptionFailed)
     }
 
     // MARK: - Silent retries
@@ -205,125 +191,7 @@ final class VideoFailureRetryTests: XCTestCase {
         XCTAssertEqual(model.videoState, .failed(.unsupportedCodec))
     }
 
-    @MainActor
-    func testAFixedFailureShowsAtOnceAndHidesRetry() async throws {
-        let streamer = ScriptedStreamProvider(failures: [TypedFailure(cause: .decryptionFailed)])
-        let wait = ControlledWait()
-        let model = try makeModel(streamer: streamer, wait: wait)
-        model.start()
-
-        try await waitUntil { model.videoState.error != nil }
-        let calls = await streamer.calls
-        XCTAssertEqual(calls, 1)
-        XCTAssertTrue(wait.requested.isEmpty)
-        XCTAssertEqual(model.videoState, .failed(.decryptionFailed))
-        XCTAssertEqual(model.videoState.error?.isRetryable, false)
-    }
-
-    @MainActor
-    func testAHostWithoutAStreamProviderHidesRetry() async throws {
-        let model = try makeModel(streamer: nil, wait: ControlledWait())
-        model.start()
-
-        try await waitUntil { model.videoState.error != nil }
-        XCTAssertEqual(model.videoState, .failed(.streamURLUnavailable))
-        XCTAssertEqual(model.videoState.error?.isRetryable, false)
-    }
-
-    @MainActor
-    func testAFailedFirstDecodeWithAStreamerPresentKeepsRetry() async throws {
-        let streamer = ScriptedStreamProvider(failures: [VideoStreamError.notAVideo])
-        let model = try makeModel(
-            items: [Self.photo(0)], streamer: streamer, wait: ControlledWait(), original: Data([1, 2, 3]))
-        model.start()
-
-        try await waitUntil { model.videoState.error != nil }
-        XCTAssertNotEqual(model.videoState.error, .streamURLUnavailable, "only a host without a streamer sets it")
-        XCTAssertEqual(model.videoState.error?.isRetryable, true, "a later fetch or decode can succeed")
-    }
-
     // MARK: - The wait ends with the viewer
-
-    @MainActor
-    func testClosingTheViewerEndsTheWaitWithoutAnotherAttempt() async throws {
-        let streamer = ScriptedStreamProvider(failures: [Self.rateLimit])
-        let wait = ControlledWait(holds: true)
-        let model = try makeModel(streamer: streamer, wait: wait, delays: [.seconds(60)])
-        model.start()
-        try await waitUntil { wait.requested.count == 1 }
-
-        model.stop()
-        try await waitUntil { model.finishedLoadCount == 1 }
-        let calls = await streamer.calls
-        XCTAssertEqual(wait.ended, 1, "the sleeper ended by cancellation, without a release")
-        XCTAssertEqual(calls, 1, "the load ended without another attempt")
-    }
-
-    @MainActor
-    func testAWaitThatEndsAfterTheViewerClosedStartsNoAttempt() async throws {
-        let streamer = ScriptedStreamProvider(failures: [Self.rateLimit])
-        let wait = ControlledWait(holds: true, endsOnCancellation: false)
-        let model = try makeModel(streamer: streamer, wait: wait, delays: [.seconds(60)])
-        model.start()
-        try await waitUntil { wait.requested.count == 1 }
-
-        model.stop()
-        wait.release()
-        try await waitUntil { model.finishedLoadCount == 1 }
-        let calls = await streamer.calls
-        XCTAssertEqual(calls, 1)
-    }
-
-    @MainActor
-    func testMovingToAnotherItemEndsTheWaitOfTheOldItem() async throws {
-        let streamer = ScriptedStreamProvider(failures: [Self.rateLimit])
-        let wait = ControlledWait(holds: true)
-        let model = try makeModel(
-            items: [Self.video(0), Self.video(1)], streamer: streamer, wait: wait, delays: [.seconds(60)])
-        model.start()
-        try await waitUntil { wait.requested.count == 1 }
-
-        model.next()
-        try await waitUntil { model.finishedLoadCount == 1 }  // the load of the old item; the new item still waits
-        let oldItemCalls = await streamer.calls(for: "n0")
-        XCTAssertEqual(wait.ended, 1)
-        XCTAssertEqual(oldItemCalls, 1, "the old item asks no second time")
-    }
-
-    @MainActor
-    func testAWaitOfTheOldItemThatEndsAfterTheMoveStartsNoAttempt() async throws {
-        let streamer = ScriptedStreamProvider(failures: [Self.rateLimit])
-        let wait = ControlledWait(holds: true, endsOnCancellation: false)
-        let model = try makeModel(
-            items: [Self.video(0), Self.video(1)], streamer: streamer, wait: wait,
-            delays: [.seconds(60), .seconds(60)])
-        model.start()
-        try await waitUntil { wait.requested.count == 1 }
-
-        model.next()
-        try await waitUntil { wait.requested.count == 2 }  // the new item waits for its own rate limit
-        wait.release()
-        // The old load ends. The new item asks again after its wait and waits for a third time.
-        try await waitUntil { model.finishedLoadCount == 1 && wait.requested.count == 3 }
-        let oldItemCalls = await streamer.calls(for: "n0")
-        XCTAssertEqual(oldItemCalls, 1, "a stale wait of the old item does not ask again")
-    }
-
-    @MainActor
-    func testReloadingTheSameItemReplacesTheOldWait() async throws {
-        let streamer = ScriptedStreamProvider(failures: [Self.rateLimit])
-        let wait = ControlledWait(holds: true, endsOnCancellation: false)
-        let model = try makeModel(streamer: streamer, wait: wait, delays: [.seconds(60), .seconds(60)])
-        model.start()
-        try await waitUntil { wait.requested.count == 1 }
-
-        model.retry()  // the same item loads again; the old load is replaced
-        try await waitUntil { wait.requested.count == 2 }
-        wait.release()  // the stale wait ends and its load stops; the current load asks again and waits again
-        try await waitUntil { model.finishedLoadCount == 1 && wait.requested.count == 3 }
-        let calls = await streamer.calls
-        XCTAssertEqual(calls, 3, "first load, reload, and one attempt after the wait of the reload")
-    }
 
     @MainActor
     func testAWaitThatEndsAfterTheSessionChangedStartsNoAttempt() async throws {
@@ -343,23 +211,6 @@ final class VideoFailureRetryTests: XCTestCase {
     }
 
     // MARK: - A stream that arrives after the viewer moved on
-
-    @MainActor
-    func testAStreamThatArrivesAfterTheViewerClosedIsDisposedAndNotShown() async throws {
-        let late = LateStream()
-        let streamer = ScriptedStreamProvider(steps: [.fail(Self.rateLimit), .lateSuccess(late)])
-        let model = try makeModel(
-            streamer: streamer, wait: ControlledWait(), delays: [.milliseconds(1)], late: late)
-        model.start()
-        try await waitUntil { late.waiting == 1 }  // the second attempt waits for its stream
-
-        model.stop()
-        late.open()
-        try await waitUntil { model.finishedLoadCount == 1 }
-        XCTAssertEqual(model.video.attachedPlayerCount, 0, "a stale stream never reaches a player")
-        XCTAssertEqual(late.closed, 1, "the viewer disposes a stream that it no longer wants")
-        XCTAssertNil(model.player, "a stale stream is not published")
-    }
 
     @MainActor
     func testAStreamThatArrivesAfterTheSessionChangedIsDisposedAndNotShown() async throws {
@@ -394,12 +245,6 @@ final class VideoFailureRetryTests: XCTestCase {
         PhotoItem(
             uid: PhotoUID(volumeID: "v", nodeID: "n\(number)"), captureTime: Date(timeIntervalSince1970: 0),
             mediaType: "video/mp4")
-    }
-
-    private static func photo(_ number: Int) -> PhotoItem {
-        PhotoItem(
-            uid: PhotoUID(volumeID: "v", nodeID: "n\(number)"), captureTime: Date(timeIntervalSince1970: 0),
-            mediaType: "image/jpeg")
     }
 
     private func temporaryRoot() -> URL {

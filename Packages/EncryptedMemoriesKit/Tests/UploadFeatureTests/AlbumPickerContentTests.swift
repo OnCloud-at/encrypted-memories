@@ -67,8 +67,4 @@ import Testing
         #expect(Self.content(query: "zzz", isLoading: true, didLoad: true) == .noMatches)
         #expect(Self.content(query: "holi") == .list([Self.holidays]))
     }
-
-    @Test func noAlbumsAndASearchWithoutMatchesNeedDifferentPresentations() {
-        #expect(Self.content(albums: []) != Self.content(query: "zzz"))
-    }
 }

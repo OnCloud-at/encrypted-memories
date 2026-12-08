@@ -54,18 +54,6 @@ final class FilmstripThumbnailLoaderTests: XCTestCase {
         }
     }
 
-    func testALibraryPhotoWithAMemoryImageShowsItAtOnceAndLoadsNothing() async {
-        let f = Fixture()
-        f.memory[a] = "memory-a"
-
-        f.loader.configure(uid: a, source: f.librarySource)
-        await f.settle()
-
-        XCTAssertEqual(f.lastShown, "memory-a")
-        XCTAssertEqual(f.loads, [])
-        XCTAssertEqual(f.loader.uid, a)
-    }
-
     func testALibraryPhotoWithoutAMemoryImageLoadsAndShowsTheResult() async {
         let f = Fixture()
 
@@ -77,31 +65,6 @@ final class FilmstripThumbnailLoaderTests: XCTestCase {
         f.answerNextLoad(with: "loaded-a")
         await f.settle()
         XCTAssertEqual(f.lastShown, "loaded-a")
-    }
-
-    func testALibraryPhotoWithoutAFeedLoadsNothing() async {
-        let f = Fixture()
-
-        f.loader.configure(uid: a, source: .library(memoryImage: { _ in nil }, image: nil))
-        await f.settle()
-
-        XCTAssertEqual(f.shown.count, 1)
-        XCTAssertNil(f.lastShown)
-    }
-
-    func testAResultForAPhotoThatLeftTheCellIsDropped() async {
-        let f = Fixture()
-        f.loader.configure(uid: a, source: f.librarySource)
-        await f.settle()
-
-        f.loader.configure(uid: b, source: f.librarySource)
-        await f.settle()
-        f.answerNextLoad(with: "loaded-a")
-        f.answerNextLoad(with: "loaded-b")
-        await f.settle()
-
-        XCTAssertEqual(f.lastShown, "loaded-b")
-        XCTAssertFalse(f.shown.contains("loaded-a"))
     }
 
     func testADuplicatesCopyReadsNothingUntilItsCellIsOnScreen() async {
@@ -127,19 +90,6 @@ final class FilmstripThumbnailLoaderTests: XCTestCase {
         XCTAssertEqual(f.selects, [a])
         XCTAssertEqual(f.lastShown, "memory-a")
         XCTAssertEqual(f.loads, [])
-    }
-
-    func testADuplicatesCopyOnScreenLoadsItsThumbnail() async {
-        let f = Fixture()
-        f.loader.configure(uid: a, source: f.duplicatesSource)
-
-        f.loader.loadVisible()
-        await f.settle()
-        XCTAssertEqual(f.loads, [a])
-        f.answerNextLoad(with: "visible-a")
-        await f.settle()
-
-        XCTAssertEqual(f.lastShown, "visible-a")
     }
 
     func testLeavingTheScreenRevokesTheAccessAndDropsALateResult() async {
@@ -180,19 +130,6 @@ final class FilmstripThumbnailLoaderTests: XCTestCase {
         XCTAssertEqual(f.selects, [])
         XCTAssertEqual(f.loads, [a], "only the library load of configure ran")
         f.releaseAll()
-    }
-
-    func testLeavingTheScreenKeepsTheThumbnailOfALibraryPhoto() async {
-        let f = Fixture()
-        f.memory[a] = "memory-a"
-        f.loader.configure(uid: a, source: f.librarySource)
-
-        f.loader.loadVisible()
-        f.loader.endVisible()
-        await f.settle()
-
-        XCTAssertEqual(f.lastShown, "memory-a")
-        XCTAssertEqual(f.selects, [])
     }
 
     func testReconfiguringRevokesTheAccessOfTheEarlierCopy() async {

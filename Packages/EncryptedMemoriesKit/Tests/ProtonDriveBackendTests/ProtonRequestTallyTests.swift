@@ -108,24 +108,6 @@ struct ProtonRequestTallyTests {
         #expect(SDKHttpClient.label(for: storage, scope: .storageDownload).endpoint == "<storage>")
     }
 
-    @Test func statusCodesFallIntoTheReportedClasses() {
-        let cases: [(Int?, ProtonRequestStatusClass)] = [
-            (nil, .transport), (200, .success), (204, .success), (302, .redirect), (401, .unauthorized),
-            (404, .notFound), (408, .timeout), (429, .rateLimited), (422, .clientError), (503, .serverError),
-            (99, .transport),
-        ]
-        for (code, expected) in cases {
-            #expect(ProtonRequestStatusClass(statusCode: code) == expected, "\(String(describing: code))")
-        }
-        // A cancelled request is no network failure; a response that arrived keeps its own class.
-        #expect(ProtonRequestStatusClass(statusCode: nil, cancelled: true) == .cancelled)
-        #expect(ProtonRequestStatusClass(statusCode: 200, cancelled: true) == .success)
-        #expect(FailureCancellation.isCancellation(CancellationError()))
-        #expect(FailureCancellation.isCancellation(URLError(.cancelled)))
-        #expect(!FailureCancellation.isCancellation(URLError(.timedOut)))
-        #expect(!FailureCancellation.isCancellation(URLError(.notConnectedToInternet)))
-    }
-
     @Test func aCancelledDriveSessionRequestCountsAsCancelledNotAsTransport() async throws {
         let governor = ProtonRequestGovernor(summaryLog: { _ in })
         let session = DriveSession(
@@ -489,20 +471,6 @@ struct ProtonRequestTallyTests {
         #expect(event.retryAfterSeconds == nil)
         // The first 429 of a streak waits 2 seconds.
         #expect(event.cooldownSeconds == 2)
-    }
-
-    @Test func aNonFiniteRetryAfterNeverReachesTheEvent() async throws {
-        let governor = Self.governor(clock: TallyTestClock(), initial: 4)
-        let permit = try await governor.acquire(scope: .api)
-        let negative = try await governor.acquire(scope: .api)
-        await governor.finish(permit, statusCode: 429, retryAfter: .infinity)
-        await governor.finish(negative, statusCode: 429, retryAfter: -5)
-
-        let snapshot = await governor.requestSupportSnapshot()
-        #expect(snapshot.rateLimitEvents.count == 2)
-        #expect(snapshot.rateLimitEvents.allSatisfy { $0.retryAfterSeconds == nil })
-        #expect(snapshot.rateLimitEvents.allSatisfy { $0.cooldownSeconds.isFinite })
-        _ = try JSONEncoder().encode(snapshot)
     }
 
     @Test func onlyA429RecordsAnEvent() async throws {

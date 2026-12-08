@@ -10,11 +10,6 @@ enum UITestApplication {
         app.launchEnvironment["OS_ACTIVITY_DT_MODE"] = "NO"
         return app
     }
-
-    /// True on the iPhone Duo simulator. Its model identifier is `iPhone19,4` (`simctl list devicetypes`).
-    static var runsOnIPhoneDuo: Bool {
-        ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4"
-    }
 }
 
 extension XCUIApplication {

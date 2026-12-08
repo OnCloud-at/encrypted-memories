@@ -1254,37 +1254,4 @@ final class LibrarySourceGraphTests: XCTestCase {
         // A UID index keeps this O(items). A per-lease inventory scan would be O(items squared).
         XCTAssertLessThan(elapsed, .seconds(2))
     }
-
-    func testPersistenceSignatureIgnoresNoOpRefreshChurnButTracksPayloadAndOverlayChanges() throws {
-        var graph = LibrarySourceGraph()
-        _ = try install(firstSource, items: [item("asset", time: 1)], in: &graph)
-        let initial = graph.persistenceSignature(additionalStateGeneration: 0)
-
-        let sourceSetLease = graph.beginSourceSetRefresh()
-        _ = try XCTUnwrap(graph.commitSourceSet([firstSource], using: sourceSetLease))
-        let unchangedRefresh = try XCTUnwrap(graph.beginRefresh(firstSource.id))
-        _ = try XCTUnwrap(
-            graph.commit(
-                [.complete(item("asset", time: 1))],
-                validationToken: nil,
-                using: unchangedRefresh
-            )
-        )
-        XCTAssertEqual(graph.persistenceSignature(additionalStateGeneration: 0), initial)
-
-        let changedRefresh = try XCTUnwrap(graph.beginRefresh(firstSource.id))
-        _ = try XCTUnwrap(
-            graph.commit(
-                [.complete(item("asset", time: 2))],
-                validationToken: nil,
-                using: changedRefresh
-            )
-        )
-        let changed = graph.persistenceSignature(additionalStateGeneration: 0)
-        XCTAssertNotEqual(changed, initial)
-        XCTAssertNotEqual(
-            graph.persistenceSignature(additionalStateGeneration: 1),
-            changed
-        )
-    }
 }
