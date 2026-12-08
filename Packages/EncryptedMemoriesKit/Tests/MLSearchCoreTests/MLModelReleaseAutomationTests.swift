@@ -15,11 +15,15 @@ import Testing
         let signature = try Data(contentsOf: fixture.output.appendingPathComponent("catalog-v1.sig"))
         let catalogV2 = try Data(contentsOf: fixture.output.appendingPathComponent("catalog-v2.json"))
         let signatureV2 = try Data(contentsOf: fixture.output.appendingPathComponent("catalog-v2.sig"))
-        let publicKey = try Curve25519.Signing.PrivateKey(
-            rawRepresentation: Data(contentsOf: fixture.privateKey)
+        let publicKey = try MLDSA87.PrivateKey(
+            seedRepresentation: Data(contentsOf: fixture.signingSeed), publicKey: nil
         ).publicKey
-        #expect(publicKey.isValidSignature(signature, for: catalog))
-        #expect(publicKey.isValidSignature(signatureV2, for: catalogV2))
+        for (signatureFile, document) in [(signature, catalog), (signatureV2, catalogV2)] {
+            let detached = try #require(JSONSerialization.jsonObject(with: signatureFile) as? [String: String])
+            #expect(detached["algorithm"] == "ml-dsa-87")
+            let raw = try #require(detached["signature"].flatMap { Data(base64Encoded: $0) })
+            #expect(publicKey.isValidSignature(raw, for: document))
+        }
         let catalogJSON = try #require(JSONSerialization.jsonObject(with: catalog) as? [String: Any])
         let catalogModels = try #require(catalogJSON["models"] as? [[String: Any]])
         let catalogQualification = try #require(catalogModels.first?["qualification"] as? [String: Any])
@@ -40,6 +44,7 @@ import Testing
         let pointer = try Self.loadJSON(fixture.output.appendingPathComponent("active-pair.json"))
         let pointerPayload = try #require(pointer["payload"] as? [String: Any])
         #expect(pointerPayload["pairID"] as? String == pairID)
+        #expect(pointer["algorithm"] as? String == "ml-dsa-87")
         #expect((pointerPayload["objects"] as? [[String: Any]])?.count == 5)
         let sbomData = try Data(contentsOf: fixture.output.appendingPathComponent("sbom.spdx.json"))
         let sbom = try #require(JSONSerialization.jsonObject(with: sbomData) as? [String: Any])
@@ -66,13 +71,11 @@ import Testing
         #expect(publisher.contains("headers[\"content-type\"]"))
         #expect(publisher.contains("active-pair.json is the only mutable activation object"))
         #expect(publisher.components(separatedBy: "r2_request PUT active-pair.json").count - 1 == 1)
-        let v1SignatureMirror = try #require(publisher.range(of: "publish_catalog_mirror 'catalog-v1.sig'"))
-        let v1CatalogMirror = try #require(publisher.range(of: "publish_catalog_mirror 'catalog-v1.json'"))
+        // Shipped apps verify the root catalog-v1 with the legacy key, so a release never replaces it.
+        #expect(!publisher.contains("publish_catalog_mirror 'catalog-v1"))
         let v2SignatureMirror = try #require(publisher.range(of: "publish_catalog_mirror 'catalog-v2.sig'"))
         let v2CatalogMirror = try #require(publisher.range(of: "publish_catalog_mirror 'catalog-v2.json'"))
         let pointerActivation = try #require(publisher.range(of: "publish_pointer '"))
-        #expect(v1SignatureMirror.lowerBound < v1CatalogMirror.lowerBound)
-        #expect(v1CatalogMirror.lowerBound < v2SignatureMirror.lowerBound)
         #expect(v2SignatureMirror.lowerBound < v2CatalogMirror.lowerBound)
         #expect(v2CatalogMirror.lowerBound < pointerActivation.lowerBound)
         #expect(!publisher.contains("rclone copyto"))
@@ -121,28 +124,122 @@ import Testing
         let release = try runRelease(fixture)
         #expect(release.status == 0, Comment(rawValue: release.error))
 
-        let privateKey = try Curve25519.Signing.PrivateKey(
-            rawRepresentation: Data(contentsOf: fixture.privateKey)
-        )
-        let publicKey = privateKey.publicKey.rawRepresentation.base64EncodedString()
+        let keys = try trustedKeys(fixture).path
         let verifier = Self.repositoryRoot.appendingPathComponent("scripts/verify-ml-catalog-signature.swift")
         let pointerURL = fixture.output.appendingPathComponent("active-pair.json")
         let accepted = try Self.run(
             executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
-            arguments: ["swift", verifier.path, "--pointer", pointerURL.path, publicKey]
+            arguments: ["swift", verifier.path, "--keys", keys, "--pointer", pointerURL.path]
         )
         #expect(accepted.status == 0, Comment(rawValue: accepted.error))
 
         var pointer = try Self.loadJSON(pointerURL)
-        pointer["signature"] = Data(repeating: 0, count: 64).base64EncodedString()
+        pointer["signature"] = Data(repeating: 0, count: 4627).base64EncodedString()
         let tamperedURL = fixture.root.appendingPathComponent("tampered-active-pair.json")
         try Self.writeJSON(pointer, to: tamperedURL)
         let rejected = try Self.run(
             executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
-            arguments: ["swift", verifier.path, "--pointer", tamperedURL.path, publicKey]
+            arguments: ["swift", verifier.path, "--keys", keys, "--pointer", tamperedURL.path]
         )
         #expect(rejected.status != 0)
         #expect(rejected.error.contains("Active pointer signature is invalid"))
+    }
+
+    @Test func signingSeedOutsideTheTrustedKeyListIsRefused() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        let result = try runRelease(fixture, signingKeyListed: false)
+
+        #expect(result.status != 0)
+        #expect(result.error.contains("The signing key is not in the trusted catalog key list"))
+        #expect(!FileManager.default.fileExists(atPath: fixture.output.appendingPathComponent("active-pair.json").path))
+    }
+
+    @Test func keyHelperPrintsOnlyTheSeedAndWritesItsPublicKey() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ml-catalog-key-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let helper = Self.repositoryRoot.appendingPathComponent("scripts/generate-ml-catalog-key.swift")
+        let publicKeyURL = root.appendingPathComponent("catalog-key.pub")
+
+        let generated = try Self.run(
+            executable: URL(fileURLWithPath: "/usr/bin/xcrun"), arguments: ["swift", helper.path, publicKeyURL.path])
+
+        #expect(generated.status == 0, Comment(rawValue: generated.error))
+        let lines = generated.output.split(separator: "\n")
+        #expect(lines.count == 1)
+        let seed = try #require(lines.first.flatMap { Data(base64Encoded: String($0)) })
+        #expect(seed.count == 32)
+        let publicKey = try MLDSA87.PrivateKey(seedRepresentation: seed, publicKey: nil).publicKey
+        let written = try String(contentsOf: publicKeyURL, encoding: .utf8)
+        #expect(written == publicKey.rawRepresentation.base64EncodedString() + "\n")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path) == ["catalog-key.pub"])
+
+        let repeated = try Self.run(
+            executable: URL(fileURLWithPath: "/usr/bin/xcrun"), arguments: ["swift", helper.path, publicKeyURL.path])
+        #expect(repeated.status != 0)
+        #expect(repeated.output.isEmpty)
+        #expect(try String(contentsOf: publicKeyURL, encoding: .utf8) == written)
+    }
+
+    @Test func readinessCheckNeedsTheActiveAndTheReserveKeyAndAListedSeed() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let verifier = Self.repositoryRoot.appendingPathComponent("scripts/verify-ml-catalog-signature.swift")
+        let reserve: [String: Any] = [
+            "algorithm": "ml-dsa-87",
+            "publicKey": try MLDSA87.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
+        ]
+        func check(_ keys: URL) throws -> (status: Int32, output: String, error: String) {
+            try Self.run(
+                executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+                arguments: ["swift", verifier.path, "--keys", keys.path, "--signing-seed", fixture.signingSeed.path])
+        }
+
+        let activeOnly = try check(trustedKeys(fixture))
+        #expect(activeOnly.status != 0)
+        #expect(activeOnly.error.contains("it needs the active and the reserve key"))
+
+        let both = try check(trustedKeys(fixture, legacy: [reserve]))
+        #expect(both.status == 0, Comment(rawValue: both.error))
+        let seed = try Data(contentsOf: fixture.signingSeed).base64EncodedString()
+        #expect(!both.output.contains(seed) && !both.error.contains(seed))
+
+        let other = try check(trustedKeys(fixture, legacy: [reserve], listSigningKey: false))
+        #expect(other.status != 0)
+        #expect(other.error.contains("does not match a listed ML-DSA-87 key"))
+    }
+
+    @Test func verifierAcceptsTheLegacyKeyOnlyForItsPinnedCatalog() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let verifier = Self.repositoryRoot.appendingPathComponent("scripts/verify-ml-catalog-signature.swift")
+        let legacyKey = Curve25519.Signing.PrivateKey()
+        let pinned = Data("published catalog".utf8)
+        let other = Data("new catalog".utf8)
+        let keys = try trustedKeys(
+            fixture,
+            legacy: [
+                [
+                    "algorithm": "ed25519", "publicKey": legacyKey.publicKey.rawRepresentation.base64EncodedString(),
+                    "documents": [Self.sha256(pinned)],
+                ]
+            ])
+        func verify(_ document: Data) throws -> Int32 {
+            let catalog = fixture.root.appendingPathComponent("catalog-\(UUID().uuidString).json")
+            let signature = fixture.root.appendingPathComponent("catalog-\(UUID().uuidString).sig")
+            try document.write(to: catalog)
+            try legacyKey.signature(for: document).write(to: signature)
+            return try Self.run(
+                executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+                arguments: ["swift", verifier.path, "--keys", keys.path, catalog.path, signature.path]
+            ).status
+        }
+
+        #expect(try verify(pinned) == 0)
+        #expect(try verify(other) != 0)
     }
 
     @Test func tamperedArtifactManifestIsRejectedBeforeSigning() throws {
@@ -207,7 +304,7 @@ import Testing
             try? FileManager.default.removeItem(at: first.root)
             try? FileManager.default.removeItem(at: second.root)
         }
-        try Data(contentsOf: first.privateKey).write(to: second.privateKey, options: .atomic)
+        try Data(contentsOf: first.signingSeed).write(to: second.signingSeed, options: .atomic)
         let firstResult = try runRelease(first)
         #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
 
@@ -236,7 +333,7 @@ import Testing
             try? FileManager.default.removeItem(at: first.root)
             try? FileManager.default.removeItem(at: retirement.root)
         }
-        try Data(contentsOf: first.privateKey).write(to: retirement.privateKey, options: .atomic)
+        try Data(contentsOf: first.signingSeed).write(to: retirement.signingSeed, options: .atomic)
 
         let firstResult = try runRelease(first)
         #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
@@ -259,7 +356,7 @@ import Testing
             try? FileManager.default.removeItem(at: first.root)
             try? FileManager.default.removeItem(at: retirement.root)
         }
-        try Data(contentsOf: first.privateKey).write(to: retirement.privateKey, options: .atomic)
+        try Data(contentsOf: first.signingSeed).write(to: retirement.signingSeed, options: .atomic)
         let firstResult = try runRelease(first)
         #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
 
@@ -326,7 +423,7 @@ import Testing
             try? FileManager.default.removeItem(at: first.root)
             try? FileManager.default.removeItem(at: migration.root)
         }
-        try Data(contentsOf: first.privateKey).write(to: migration.privateKey, options: .atomic)
+        try Data(contentsOf: first.signingSeed).write(to: migration.signingSeed, options: .atomic)
 
         let firstResult = try runRelease(first)
         #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
@@ -352,19 +449,29 @@ import Testing
         let previousV1Data = try JSONSerialization.data(
             withJSONObject: previousV1, options: [.prettyPrinted, .sortedKeys])
         try previousV1Data.write(to: previousV1URL)
-        let key = try Curve25519.Signing.PrivateKey(
-            rawRepresentation: Data(contentsOf: first.privateKey)
+        let legacyKey = Curve25519.Signing.PrivateKey()
+        let previousSignatureURL = first.root.appendingPathComponent("previous-catalog-v1.sig")
+        try legacyKey.signature(for: previousV1Data).write(to: previousSignatureURL)
+        let legacyEntry: (Data) -> [String: Any] = { document in
+            [
+                "algorithm": "ed25519", "publicKey": legacyKey.publicKey.rawRepresentation.base64EncodedString(),
+                "documents": [Self.sha256(document)],
+            ]
+        }
+
+        // The legacy key verifies only the catalog that its entry pins.
+        let unpinned = try runRelease(
+            migration,
+            previousV1Only: (previousV1URL, previousSignatureURL),
+            legacyKeys: [legacyEntry(Data("another catalog".utf8))]
         )
-        try key.signature(for: previousV1Data).write(
-            to: first.root.appendingPathComponent("previous-catalog-v1.sig")
-        )
+        #expect(unpinned.status != 0)
+        #expect(unpinned.error.contains("Previous catalog signature verification failed"))
 
         let migrationResult = try runRelease(
             migration,
-            previousV1Only: (
-                previousV1URL,
-                first.root.appendingPathComponent("previous-catalog-v1.sig")
-            )
+            previousV1Only: (previousV1URL, previousSignatureURL),
+            legacyKeys: [legacyEntry(previousV1Data)]
         )
         #expect(migrationResult.status == 0, Comment(rawValue: migrationResult.error))
         let migratedV1 = try Self.loadJSON(migration.output.appendingPathComponent("catalog-v1.json"))
@@ -398,7 +505,7 @@ import Testing
             try? FileManager.default.removeItem(at: first.root)
             try? FileManager.default.removeItem(at: migration.root)
         }
-        try Data(contentsOf: first.privateKey).write(to: migration.privateKey, options: .atomic)
+        try Data(contentsOf: first.signingSeed).write(to: migration.signingSeed, options: .atomic)
 
         let firstResult = try runRelease(first)
         #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
@@ -414,15 +521,19 @@ import Testing
         let previousV1Data = try JSONSerialization.data(
             withJSONObject: previousV1, options: [.prettyPrinted, .sortedKeys])
         try previousV1Data.write(to: previousV1URL)
-        let key = try Curve25519.Signing.PrivateKey(
-            rawRepresentation: Data(contentsOf: first.privateKey)
-        )
+        let legacyKey = Curve25519.Signing.PrivateKey()
         let previousSignatureURL = first.root.appendingPathComponent("previous-catalog-v1.sig")
-        try key.signature(for: previousV1Data).write(to: previousSignatureURL)
+        try legacyKey.signature(for: previousV1Data).write(to: previousSignatureURL)
 
         let migrationResult = try runRelease(
             migration,
-            previousV1Only: (previousV1URL, previousSignatureURL)
+            previousV1Only: (previousV1URL, previousSignatureURL),
+            legacyKeys: [
+                [
+                    "algorithm": "ed25519", "publicKey": legacyKey.publicKey.rawRepresentation.base64EncodedString(),
+                    "documents": [Self.sha256(previousV1Data)],
+                ]
+            ]
         )
         #expect(migrationResult.status != 0)
         #expect(migrationResult.error.contains("cannot safely reuse artifact metadata"))
@@ -435,7 +546,7 @@ import Testing
             try? FileManager.default.removeItem(at: first.root)
             try? FileManager.default.removeItem(at: second.root)
         }
-        try Data(contentsOf: first.privateKey).write(to: second.privateKey, options: .atomic)
+        try Data(contentsOf: first.signingSeed).write(to: second.signingSeed, options: .atomic)
         let firstResult = try runRelease(first)
         #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
 
@@ -452,7 +563,7 @@ import Testing
             try? FileManager.default.removeItem(at: first.root)
             try? FileManager.default.removeItem(at: retry.root)
         }
-        try Data(contentsOf: first.privateKey).write(to: retry.privateKey, options: .atomic)
+        try Data(contentsOf: first.signingSeed).write(to: retry.signingSeed, options: .atomic)
         let firstResult = try runRelease(first)
         #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
 
@@ -484,21 +595,29 @@ import Testing
             contentsOf: fixture.output.appendingPathComponent("release-pair.sha256"),
             encoding: .utf8
         ).trimmingCharacters(in: .whitespacesAndNewlines)
-        let result = try Self.run(
-            executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
-            arguments: [
-                "swift", script.path,
-                "--catalog-v1", fixture.output.appendingPathComponent("catalog-v1.json").path,
-                "--catalog-v2", fixture.output.appendingPathComponent("catalog-v2.json").path,
-                "--private-key", fixture.privateKey.path,
-                "--output", rollbackOutput.path,
-                "--catalog-sequence", "2",
-                "--repository-revision", String(repeating: "d", count: 40),
-                "--released-at", "2026-08-25T21:00:00Z",
-                "--source-pair", sourcePair,
-            ]
-        )
+        func rollback(keys: URL) throws -> (status: Int32, output: String, error: String) {
+            try Self.run(
+                executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+                arguments: [
+                    "swift", script.path,
+                    "--catalog-v1", fixture.output.appendingPathComponent("catalog-v1.json").path,
+                    "--catalog-v2", fixture.output.appendingPathComponent("catalog-v2.json").path,
+                    "--signing-seed", fixture.signingSeed.path,
+                    "--trusted-keys", keys.path,
+                    "--output", rollbackOutput.path,
+                    "--catalog-sequence", "2",
+                    "--repository-revision", String(repeating: "d", count: 40),
+                    "--released-at", "2026-08-25T21:00:00Z",
+                    "--source-pair", sourcePair,
+                ]
+            )
+        }
 
+        let unlisted = try rollback(keys: trustedKeys(fixture, listSigningKey: false))
+        #expect(unlisted.status != 0)
+        #expect(unlisted.error.contains("The signing key is not in the trusted catalog key list"))
+
+        let result = try rollback(keys: trustedKeys(fixture))
         #expect(result.status == 0, Comment(rawValue: result.error))
         let oldV1 = try Data(contentsOf: fixture.output.appendingPathComponent("catalog-v1.json"))
         let rollbackV1 = try Data(contentsOf: rollbackOutput.appendingPathComponent("catalog-v1.json"))
@@ -540,7 +659,8 @@ import Testing
                 "swift", script.path,
                 "--catalog-v1", fixture.output.appendingPathComponent("catalog-v1.json").path,
                 "--catalog-v2", fixture.output.appendingPathComponent("catalog-v2.json").path,
-                "--private-key", fixture.privateKey.path,
+                "--signing-seed", fixture.signingSeed.path,
+                "--trusted-keys", try trustedKeys(fixture).path,
                 "--output", rollbackOutput.path,
                 "--catalog-sequence", "2",
                 "--repository-revision", String(repeating: "d", count: 40),
@@ -578,7 +698,7 @@ import Testing
         let qualification: URL
         let notices: URL
         let output: URL
-        let privateKey: URL
+        let signingSeed: URL
         let modelID: String
     }
 
@@ -714,8 +834,9 @@ import Testing
             releaseEvidence,
             to: evidence.appendingPathComponent("\(modelID).json")
         )
-        let privateKey = root.appendingPathComponent("catalog.key")
-        try Curve25519.Signing.PrivateKey().rawRepresentation.write(to: privateKey)
+        // A key that this test creates in memory; the seed file lives only in the test directory.
+        let signingSeed = root.appendingPathComponent("catalog-mldsa87.seed")
+        try MLDSA87.PrivateKey().seedRepresentation.write(to: signingSeed)
         return Fixture(
             root: root,
             model: model,
@@ -723,7 +844,7 @@ import Testing
             qualification: qualification,
             notices: notices,
             output: output,
-            privateKey: privateKey,
+            signingSeed: signingSeed,
             modelID: modelID
         )
     }
@@ -740,10 +861,13 @@ import Testing
         channel: String? = nil,
         allowEmptyV1: Bool = false,
         compatibility: URL? = nil,
+        legacyKeys: [[String: Any]] = [],
+        signingKeyListed: Bool = true,
         interpreted: Bool = false
     ) throws -> (status: Int32, output: String, error: String) {
         var arguments = [
-            "--private-key", fixture.privateKey.path,
+            "--signing-seed", fixture.signingSeed.path,
+            "--trusted-keys", try trustedKeys(fixture, legacy: legacyKeys, listSigningKey: signingKeyListed).path,
             "--output", fixture.output.path,
             "--bucket", "test-bucket",
             "--base-url", "https://models.oncloud.at/models/",
@@ -805,6 +929,24 @@ import Testing
             executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
             arguments: ["swift", CompiledReleaseScript.source.path] + arguments
         )
+    }
+
+    /// A key list with `legacy` entries and, unless `listSigningKey` is false, the fixture's signing key.
+    private func trustedKeys(
+        _ fixture: Fixture, legacy: [[String: Any]] = [], listSigningKey: Bool = true
+    ) throws -> URL {
+        let key = try MLDSA87.PrivateKey(seedRepresentation: Data(contentsOf: fixture.signingSeed), publicKey: nil)
+        let url = fixture.root.appendingPathComponent("ml-catalog-keys-\(UUID().uuidString).json")
+        let signing: [String: Any] = [
+            "algorithm": "ml-dsa-87", "publicKey": key.publicKey.rawRepresentation.base64EncodedString(),
+        ]
+        let other: [String: Any] = [
+            "algorithm": "ml-dsa-87",
+            "publicKey": try MLDSA87.PrivateKey().publicKey.rawRepresentation.base64EncodedString(),
+        ]
+        try Self.writeJSON(
+            ["schemaVersion": 1, "keys": legacy + (listSigningKey ? [signing] : [other])], to: url)
+        return url
     }
 
     private static func run(

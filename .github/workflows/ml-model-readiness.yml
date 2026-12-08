@@ -1,0 +1,77 @@
+name: ML model release readiness
+
+# Reports by name which secrets and variables of ml-model-production are missing, and checks that the signing seed
+# belongs to a key of the trusted catalog key list. It publishes nothing and prints no secret value.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/ml-model-readiness.yml"
+      - ".github/workflows/ml-model-release.yml"
+      - ".github/workflows/ml-model-rollback.yml"
+      - "scripts/prepare-ml-model-release.swift"
+      - "scripts/prepare-ml-model-rollback.swift"
+      - "scripts/rollback-ml-model-release.sh"
+      - "scripts/verify-ml-catalog-signature.swift"
+      - "Packages/EncryptedMemoriesKit/Sources/MLSearchAppleAdapter/Resources/ml-catalog-keys.json"
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash {0}
+
+concurrency:
+  group: ml-model-readiness-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'main' }}
+  cancel-in-progress: true
+
+jobs:
+  readiness:
+    name: Check production release readiness
+    # A pull request from a fork gets no secrets; the check would only report them as missing.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: xcode-27
+    timeout-minutes: 15
+    environment: ml-model-production
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Report missing secrets and variables by name
+        env:
+          ML_CATALOG_MLDSA87_SEED_BASE64: ${{ secrets.ML_CATALOG_MLDSA87_SEED_BASE64 }}
+          ML_MODEL_R2_ACCESS_KEY_ID: ${{ secrets.ML_MODEL_R2_ACCESS_KEY_ID }}
+          ML_MODEL_R2_SECRET_ACCESS_KEY: ${{ secrets.ML_MODEL_R2_SECRET_ACCESS_KEY }}
+          ML_MODEL_R2_ENDPOINT: ${{ secrets.ML_MODEL_R2_ENDPOINT }}
+          ML_MODEL_R2_BUCKET: ${{ vars.ML_MODEL_R2_BUCKET }}
+          ML_MODEL_BASE_URL: ${{ vars.ML_MODEL_BASE_URL }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in ML_CATALOG_MLDSA87_SEED_BASE64 ML_MODEL_R2_ACCESS_KEY_ID ML_MODEL_R2_SECRET_ACCESS_KEY \
+            ML_MODEL_R2_ENDPOINT ML_MODEL_R2_BUCKET ML_MODEL_BASE_URL; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::$name is missing in the ml-model-production environment"
+              missing=1
+            else
+              echo "$name is present"
+            fi
+          done
+          exit "$missing"
+
+      - name: Check the signing seed against the trusted key list
+        if: ${{ !cancelled() }}
+        env:
+          SIGNING_SEED_BASE64: ${{ secrets.ML_CATALOG_MLDSA87_SEED_BASE64 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          seed="$RUNNER_TEMP/catalog-mldsa87.seed"
+          trap 'rm -f "$seed"' EXIT
+          printf '%s' "$SIGNING_SEED_BASE64" | base64 -D > "$seed"
+          xcrun swift scripts/verify-ml-catalog-signature.swift --signing-seed "$seed"

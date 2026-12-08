@@ -41,7 +41,7 @@ dry run for the first catalog uses this form:
 
 ```bash
 xcrun swift scripts/prepare-ml-model-release.swift \
-  --private-key /secure/catalog-ed25519.key \
+  --signing-seed /secure/catalog-mldsa87.seed \
   --output /safe/release-output \
   --bucket encrypted-memories-models \
   --base-url https://models.oncloud.at/models/ \
@@ -57,6 +57,7 @@ xcrun swift scripts/prepare-ml-model-release.swift \
 
 The command creates signed V1 and V2 catalogs, a paired history manifest, provenance, an SPDX
 SBOM, model license text, and an idempotent R2 publication script. It does not change remote state.
+The tool signs only with a seed whose public key is in the trusted key list (see Catalog signing keys).
 
 ## Activation contract
 
@@ -80,10 +81,45 @@ The publisher uses the macOS runner's Python 3 standard library for signed R2 re
 not use the preinstalled AWS CLI or rclone for immutable writes. Required variables are
 `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`.
 
-Legacy V1 clients continue to refresh from the signed root `catalog-v1.json` and `catalog-v1.sig`
-mirror. The publisher verifies the V1 signature mirror before the V1 catalog mirror, then refreshes
-the equivalent no-cache V2 mirrors, and activates `active-pair.json` last. Updated clients use the
-atomic pointer; V1 clients continue to adopt compatible model updates without an app update.
+The root `catalog-v1.json` and `catalog-v1.sig` stay the files that production serves since July
+2026. No publish or rollback writes them, because shipped apps verify them only with the legacy
+Ed25519 key, and nobody can sign with that key. Shipped apps reject a pointer that a new key signs
+and keep using the root catalog-v1 or their last verified copy. They get no model update. The
+publisher refreshes the no-cache V2 mirrors and activates `active-pair.json` last.
+
+## Catalog signing keys
+
+`Packages/EncryptedMemoriesKit/Sources/MLSearchAppleAdapter/Resources/ml-catalog-keys.json` is the
+one list of trusted keys for the apps, the release tools, the verifier and the workflows. Each entry
+has an algorithm id (`ed25519` or `ml-dsa-87`) and a base64 public key. A catalog, a detached
+signature or a pointer is valid when any listed key of its algorithm verifies it. A detached
+signature file holds `{"algorithm": ..., "signature": base64}`; the pointer carries `algorithm` next
+to `signature`.
+
+The `ed25519` entry is a bridge, not a normal key. Its private key is lost and a copy may exist. The
+entry lists `documents`: the SHA-256 of the published root catalog-v1.json. The apps and tools accept
+it for that document only. The first V2 pair carries the same models as that catalog, signed with
+ML-DSA-87. When the app update that reads the V2 pair has spread, a later app update deletes the
+`ed25519` entry and changes nothing else.
+
+Create the keys (the owner does this; nobody else sees a seed):
+
+1. Run `xcrun swift scripts/generate-ml-catalog-key.swift active.pub` and again with `reserve.pub`.
+   Each run prints one 32-byte seed as base64 and writes the public key to the named file.
+2. Store each seed in Proton Pass. Store the active seed as secret `ML_CATALOG_MLDSA87_SEED_BASE64`
+   in the `ml-model-production` and `ml-model-preview` environments. Keep the reserve seed offline.
+3. Add both public keys to the list as `ml-dsa-87` entries in a pull request.
+
+The release tool signs with the seed that it gets. To sign with the reserve key, pass its seed to
+the tool by hand. The `ML model release readiness` workflow checks by name that the secrets and
+variables of `ml-model-production` exist, and that the active seed matches a listed key. It runs on
+pull requests that change the release files and once a week. It publishes nothing.
+
+Rotate a key: add the new public key to the list, ship the app, then sign with the new key, and
+later delete the old entry. A key rotation changes no catalog format version; V2 stays V2 until its
+content changes. `catalogSequence` rises on every publish. A compromised key: delete its entry in an
+app update at once and sign with another listed key. Shipped apps trust the legacy Ed25519 key for
+ever; the write access to the hosting bucket is their second protection.
 
 ## Retirement and restore
 
@@ -136,6 +172,6 @@ Configure the protected GitHub Environment `ml-model-preview` with these values:
 - Variables: `ML_MODEL_PREVIEW_BASE_URL`, `ML_MODEL_PREVIEW_R2_BUCKET`.
 - Secrets: `ML_MODEL_PREVIEW_R2_ENDPOINT`, `ML_MODEL_PREVIEW_R2_ACCESS_KEY_ID`,
   `ML_MODEL_PREVIEW_R2_SECRET_ACCESS_KEY`.
-- Existing catalog signing secret: `ML_CATALOG_ED25519_PRIVATE_KEY_BASE64`.
+- Catalog signing secret: `ML_CATALOG_MLDSA87_SEED_BASE64` (the active seed, see Catalog signing keys).
 
 Do not add real values to this repository.

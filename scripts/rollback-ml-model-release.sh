@@ -2,25 +2,24 @@
 set -euo pipefail
 
 if [[ $# -lt 5 || $# -gt 7 ]]; then
-  echo "Usage: rollback-ml-model-release.sh SOURCE_PAIR NEW_SEQUENCE PRIVATE_KEY REPOSITORY_REVISION RELEASED_AT [RCLONE_REMOTE] [BUCKET]" >&2
+  echo "Usage: rollback-ml-model-release.sh SOURCE_PAIR NEW_SEQUENCE SIGNING_SEED REPOSITORY_REVISION RELEASED_AT [RCLONE_REMOTE] [BUCKET]" >&2
   exit 64
 fi
 
 source_pair=$1
 new_sequence=$2
-private_key=$3
+signing_seed=$3
 repository_revision=$4
 released_at=$5
 remote_name=${6:-r2}
 bucket=${7:-encrypted-memories-models}
-public_key_base64='qXMyoYhp7TbPPXPAyEKDoy+kkl8He7I5RNXWgjNc5Kk='
 
 [[ ${#source_pair} == 64 && "$source_pair" != *[^0-9a-f]* ]] || {
   echo "SOURCE_PAIR must be 64 lowercase hexadecimal characters" >&2
   exit 64
 }
 [[ "$new_sequence" == <1-> ]] || { echo "NEW_SEQUENCE must be a positive integer" >&2; exit 64; }
-[[ -f "$private_key" ]] || { echo "PRIVATE_KEY does not exist" >&2; exit 66; }
+[[ -f "$signing_seed" ]] || { echo "SIGNING_SEED does not exist" >&2; exit 66; }
 command -v rclone >/dev/null || { echo "rclone is required" >&2; exit 69; }
 command -v python3 >/dev/null || { echo "python3 is required for signed R2 requests" >&2; exit 69; }
 [[ -n "${R2_ENDPOINT:-}" ]] || { echo "R2_ENDPOINT is required" >&2; exit 64; }
@@ -68,14 +67,14 @@ for name in catalog-v1.json catalog-v1.sig catalog-v2.json catalog-v2.sig releas
 done
 python3 "$script_dir/verify-ml-release-pair.py" "$historical" --expected-pair "$source_pair"
 xcrun swift "$script_dir/verify-ml-catalog-signature.swift" \
-  "$historical/catalog-v1.json" "$historical/catalog-v1.sig" "$public_key_base64"
+  "$historical/catalog-v1.json" "$historical/catalog-v1.sig"
 xcrun swift "$script_dir/verify-ml-catalog-signature.swift" \
-  "$historical/catalog-v2.json" "$historical/catalog-v2.sig" "$public_key_base64"
+  "$historical/catalog-v2.json" "$historical/catalog-v2.sig"
 
 xcrun swift "$script_dir/prepare-ml-model-rollback.swift" \
   --catalog-v1 "$historical/catalog-v1.json" \
   --catalog-v2 "$historical/catalog-v2.json" \
-  --private-key "$private_key" \
+  --signing-seed "$signing_seed" \
   --output "$prepared" \
   --catalog-sequence "$new_sequence" \
   --repository-revision "$repository_revision" \
@@ -85,11 +84,11 @@ xcrun swift "$script_dir/prepare-ml-model-rollback.swift" \
 new_pair=$(tr -d '\r\n' < "$prepared/release-pair.sha256")
 python3 "$script_dir/verify-ml-release-pair.py" "$prepared" --expected-pair "$new_pair"
 xcrun swift "$script_dir/verify-ml-catalog-signature.swift" \
-  --pointer "$prepared/active-pair.json" "$public_key_base64"
+  --pointer "$prepared/active-pair.json"
 xcrun swift "$script_dir/verify-ml-catalog-signature.swift" \
-  "$prepared/catalog-v1.json" "$prepared/catalog-v1.sig" "$public_key_base64"
+  "$prepared/catalog-v1.json" "$prepared/catalog-v1.sig"
 xcrun swift "$script_dir/verify-ml-catalog-signature.swift" \
-  "$prepared/catalog-v2.json" "$prepared/catalog-v2.sig" "$public_key_base64"
+  "$prepared/catalog-v2.json" "$prepared/catalog-v2.sig"
 
 r2_request() {
   local method=$1 key=$2 file=${3:-} immutable=${4:-0} maximum_bytes=${5:-0}
@@ -163,8 +162,7 @@ for name in catalog-v1.sig catalog-v1.json catalog-v2.sig catalog-v2.json releas
 done
 upload_immutable "$prepared/release-pair.json" "model-releases/$new_pair/release-pair.json"
 
-publish_mutable_verified "$prepared/catalog-v1.sig" catalog-v1.sig
-publish_mutable_verified "$prepared/catalog-v1.json" catalog-v1.json
+# The root catalog-v1.json and catalog-v1.sig stay the published legacy pair that shipped apps verify.
 publish_mutable_verified "$prepared/catalog-v2.sig" catalog-v2.sig
 publish_mutable_verified "$prepared/catalog-v2.json" catalog-v2.json
 publish_mutable_verified "$prepared/active-pair.json" active-pair.json
