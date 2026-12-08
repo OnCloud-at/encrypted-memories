@@ -61,6 +61,19 @@ private struct TrustedKeyList: Decodable {
 
     let schemaVersion: Int
     let keys: [Entry]
+
+    /// The app rejects the whole list when a key of a known algorithm is invalid, and so does this tool. A key of an
+    /// unknown algorithm stays skipped.
+    var holdsOnlyValidKnownKeys: Bool {
+        keys.allSatisfy { entry in
+            let publicKey = Data(base64Encoded: entry.publicKey) ?? Data()
+            switch entry.algorithm {
+            case "ed25519": return (try? Curve25519.Signing.PublicKey(rawRepresentation: publicKey)) != nil
+            case "ml-dsa-87": return (try? MLDSA87.PublicKey(rawRepresentation: publicKey)) != nil
+            default: return true
+            }
+        }
+    }
 }
 
 private struct DetachedSignature: Encodable {
@@ -80,7 +93,10 @@ private struct CatalogSigner {
             throw RollbackError.invalid("The signing seed must contain exactly 32 raw ML-DSA-87 seed bytes")
         }
         let publicKey = key.publicKey.rawRepresentation.base64EncodedString()
-        guard trustedKeys.schemaVersion == 1,
+        guard trustedKeys.schemaVersion == 1, trustedKeys.holdsOnlyValidKnownKeys else {
+            throw RollbackError.invalid("The trusted catalog key list holds an invalid key of a known algorithm")
+        }
+        guard
             trustedKeys.keys.contains(where: {
                 $0.algorithm == Self.algorithm && $0.publicKey == publicKey && $0.documents == nil
             })
