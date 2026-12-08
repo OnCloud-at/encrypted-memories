@@ -1,5 +1,6 @@
 #!/bin/zsh
 set -euo pipefail
+set +x
 
 if [[ $# -lt 5 || $# -gt 7 ]]; then
   echo "Usage: rollback-ml-model-release.sh SOURCE_PAIR NEW_SEQUENCE SIGNING_SEED REPOSITORY_REVISION RELEASED_AT [RCLONE_REMOTE] [BUCKET]" >&2

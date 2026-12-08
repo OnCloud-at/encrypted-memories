@@ -113,7 +113,13 @@ Create the keys (the owner does this; nobody else sees a seed):
 The release tool signs with the seed that it gets. To sign with the reserve key, pass its seed to
 the tool by hand. The `ML model release readiness` workflow checks by name that the secrets and
 variables of `ml-model-production` exist, and that the active seed matches a listed key. It runs on
-pull requests that change the release files and once a week. It publishes nothing.
+main once a week and by hand; a pull request that changes the key list gets only a check of the list,
+without the environment. It publishes nothing.
+
+Protect both environments in the repository settings: on `ml-model-production` and `ml-model-preview`,
+set required reviewers and a deployment policy that allows only `main` and the release tags
+(`ml-model-*`, and `ml-model-preview-*` for the preview environment). The jobs that read these
+environments run only for a release event or a manual run from `main`, never for a pull request.
 
 Rotate a key: add the new public key to the list, ship the app, then sign with the new key, and
 later delete the old entry. A key rotation changes no catalog format version; V2 stays V2 until its
