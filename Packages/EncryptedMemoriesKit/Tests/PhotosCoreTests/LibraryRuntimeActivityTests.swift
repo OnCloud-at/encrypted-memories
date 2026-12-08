@@ -3,6 +3,13 @@ import Testing
 
 @testable import PhotosCore
 
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func increment() { lock.withLock { count += 1 } }
+    var value: Int { lock.withLock { count } }
+}
+
 @Suite struct LibraryRuntimeActivityTests {
     @Test func independentActivitiesCannotClearEachOthersDemand() {
         let state = LibraryRuntimeState()
@@ -35,6 +42,57 @@ import Testing
         current.end()
         #expect(!current.isActive)
         #expect(state.snapshot().activeVideoPlaybackCount == 0)
+    }
+
+    @Test func aRunningUploadIsCountedAndDoesNotMakeAutomaticWorkWait() {
+        let state = LibraryRuntimeState()
+        let first = state.beginActivity(.upload)
+        let second = state.beginActivity(.upload)
+        #expect(state.runningUploadCount() == 2)
+        #expect(state.snapshot().activeUserTransferCount == 0)
+        // The backup prepares its next item while one uploads; an upload must not hold that preparation back.
+        let preparation = LibraryWorkRequest(workload: .backupHashing, intent: .automatic, memoryClass: .small)
+        #expect(LibraryResourcePolicy().budget(for: preparation, snapshot: state.snapshot()).isAdmitted)
+        first.end()
+        first.end()
+        #expect(state.runningUploadCount() == 1)
+        second.end()
+        #expect(state.runningUploadCount() == 0)
+    }
+
+    @Test func aRunningUploadPublishesNoSnapshot() async throws {
+        // Every published snapshot wakes the subscribers and restarts the recovery wait of the resource coordinator;
+        // uploads start and end all the time.
+        let state = LibraryRuntimeState()
+        var updates = state.updates().makeAsyncIterator()
+        _ = await updates.next()  // the current state
+        // The consumer counts what it receives until the heat change, which ends it.
+        let consumer = Task { () -> Int in
+            var received = 0
+            while let snapshot = await updates.next() {
+                received += 1
+                if snapshot.thermalLevel == .serious { break }
+            }
+            return received
+        }
+        // The consumer waits for the next snapshot, so a published one reaches it and is not merged with the next.
+        for _ in 0..<1_000 { await Task.yield() }
+        let upload = state.beginActivity(.upload)
+        #expect(state.runningUploadCount() == 1)
+        upload.end()
+        #expect(state.runningUploadCount() == 0)
+        state.update { $0.thermalLevel = .serious }
+        #expect(await consumer.value == 1, "only the heat change reached the subscriber")
+    }
+
+    @Test func aNewGenerationEndsEveryUploadRegistration() {
+        let state = LibraryRuntimeState()
+        let old = state.beginActivity(.upload)
+        state.beginNewGeneration()
+        #expect(!old.isActive)
+        #expect(state.runningUploadCount() == 0)
+        old.end()
+        #expect(state.runningUploadCount() == 0)
     }
 
     @Test func activePlaybackAndTransfersYieldAutomaticWorkButAllowInteractiveSearch() {

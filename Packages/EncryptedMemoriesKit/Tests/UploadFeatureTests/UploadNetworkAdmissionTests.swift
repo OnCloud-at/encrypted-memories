@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 import Testing
 
 @testable import UploadCore
@@ -97,6 +98,42 @@ struct UploadNetworkAdmissionTests {
         #expect(admission.waitingCount == 1, "the second backup upload still runs")
         second.release()
         try await value(of: person).release()
+    }
+
+    @Test func everyRunningUploadRegistersItselfUntilItsReservationEnds() async throws {
+        let runtime = LibraryRuntimeState()
+        let admission = UploadNetworkAdmission(runtimeState: runtime)
+        let first = try await admission.reserve(allowsExpensiveNetwork: false)
+        let second = try await admission.reserve(allowsExpensiveNetwork: false)
+        #expect(runtime.runningUploadCount() == 2)
+
+        // An upload that waits does not run: the crawl yields to what transfers now, not to what waits.
+        let person = Task { try await admission.reserve(allowsExpensiveNetwork: true) }
+        try await waitUntil { admission.waitingCount == 1 }
+        #expect(runtime.runningUploadCount() == 2)
+
+        first.release()
+        first.release()
+        #expect(runtime.runningUploadCount() == 1, "a second release ends nothing more")
+        second.release()
+        let reservation = try await value(of: person)
+        #expect(runtime.runningUploadCount() == 1, "the upload of the person runs now")
+        reservation.release()
+        #expect(runtime.runningUploadCount() == 0)
+        #expect(runtime.snapshot().activeUserTransferCount == 0, "other work does not wait for an upload")
+    }
+
+    @Test func aCancelledWaitNeverRegistersAnUpload() async throws {
+        let runtime = LibraryRuntimeState()
+        let admission = UploadNetworkAdmission(runtimeState: runtime)
+        let backup = try await admission.reserve(allowsExpensiveNetwork: false)
+        let person = Task { try await admission.reserve(allowsExpensiveNetwork: true) }
+        try await waitUntil { admission.waitingCount == 1 }
+        person.cancel()
+        await #expect(throws: CancellationError.self) { try await value(of: person) }
+        #expect(runtime.runningUploadCount() == 1)
+        backup.release()
+        #expect(runtime.runningUploadCount() == 0)
     }
 
     @Test func aReservationBelongsToItsAdmission() async throws {

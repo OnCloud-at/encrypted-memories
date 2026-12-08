@@ -179,6 +179,10 @@ public final class LibraryRuntimeState: @unchecked Sendable {
     private let lock = NSLock()
     private var current: LibraryRuntimeSnapshot
     private var activities: [UUID: LibraryRuntimeActivity] = [:]
+    /// The registered `.upload` activities. Guarded by `lock`. They are not part of the snapshot: an upload starts
+    /// and ends often, and each snapshot change wakes every subscriber and restarts the recovery wait of the
+    /// resource coordinator.
+    private var runningUploads = 0
     /// Guards only `continuations`, and nothing holds it while it yields. A subscriber's stream ends inside its
     /// task's cancellation, while a writer under `lock` may be resuming that same task; the end therefore takes only
     /// this lock, never `lock`, so neither side waits for the other.
@@ -191,6 +195,12 @@ public final class LibraryRuntimeState: @unchecked Sendable {
 
     public func snapshot() -> LibraryRuntimeSnapshot {
         lock.withLock { current }
+    }
+
+    /// The uploads that hold a network reservation now: the backup, an upload that the person started, and related
+    /// copies. Only work that yields to a running upload reads it. Changing it publishes no snapshot.
+    public func runningUploadCount() -> Int {
+        lock.withLock { runningUploads }
     }
 
     @discardableResult
@@ -225,6 +235,7 @@ public final class LibraryRuntimeState: @unchecked Sendable {
         lock.withLock {
             let old = current
             activities.removeAll()
+            runningUploads = 0
             let generation = old.generation &+ 1
             current =
                 preservingSystemSignals
@@ -249,9 +260,16 @@ public final class LibraryRuntimeState: @unchecked Sendable {
     /// Independent windows and jobs cannot clear each other's demand. A generation reset retires all owners.
     public func beginActivity(_ activity: LibraryRuntimeActivity) -> LibraryRuntimeActivityRegistration {
         let id = UUID()
-        update { snapshot in
-            activities[id] = activity
-            Self.adjust(activity, in: &snapshot, by: 1)
+        if activity == .upload {
+            lock.withLock {
+                activities[id] = activity
+                runningUploads += 1
+            }
+        } else {
+            update { snapshot in
+                activities[id] = activity
+                Self.adjust(activity, in: &snapshot, by: 1)
+            }
         }
         return LibraryRuntimeActivityRegistration(
             isActive: { [weak self] in
@@ -260,11 +278,22 @@ public final class LibraryRuntimeState: @unchecked Sendable {
             },
             finish: { [weak self] in
                 guard let self else { return }
-                self.update { snapshot in
-                    guard let activity = self.activities.removeValue(forKey: id) else { return }
-                    Self.adjust(activity, in: &snapshot, by: -1)
-                }
+                self.endActivity(id)
             })
+    }
+
+    private func endActivity(_ id: UUID) {
+        let wasUpload = lock.withLock { () -> Bool in
+            guard activities[id] == .upload else { return false }
+            activities[id] = nil
+            runningUploads = max(0, runningUploads - 1)
+            return true
+        }
+        if wasUpload { return }
+        update { snapshot in
+            guard let activity = activities.removeValue(forKey: id) else { return }
+            Self.adjust(activity, in: &snapshot, by: -1)
+        }
     }
 
     private static func adjust(
@@ -274,6 +303,7 @@ public final class LibraryRuntimeState: @unchecked Sendable {
         case .videoPlayback: snapshot.activeVideoPlaybackCount = max(0, snapshot.activeVideoPlaybackCount + delta)
         case .userTransfer: snapshot.activeUserTransferCount = max(0, snapshot.activeUserTransferCount + delta)
         case .search: snapshot.activeSearchCount = max(0, snapshot.activeSearchCount + delta)
+        case .upload: break  // Counted apart from the snapshot; see `runningUploadCount()`.
         }
     }
 
@@ -301,6 +331,9 @@ public enum LibraryRuntimeActivity: Sendable {
     case videoPlayback
     case userTransfer
     case search
+    /// One upload holds its network reservation. Only the thumbnail crawl reads it, to yield to a running upload;
+    /// it is not a `userTransfer`, so other automatic work does not wait for it. It publishes no snapshot.
+    case upload
 }
 
 public final class LibraryRuntimeActivityRegistration: @unchecked Sendable {
