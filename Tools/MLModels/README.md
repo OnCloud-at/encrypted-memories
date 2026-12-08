@@ -19,6 +19,7 @@ evidence/<model-id>.json
 qualification/<model-id>.json
 notices/<model-id>.txt
 retired-models.json (optional)
+ml-features.json (optional)
 ```
 
 Use the schemas in this directory for the release manifest, release approval, and qualification
@@ -94,6 +95,24 @@ the next `releaseSequence`. Retired rows remain fully validated but are not sele
 
 A retirement-only candidate can omit model directories. A later qualified candidate for the same ID
 restores it as active with the next release sequence and the same compatibility recipe.
+
+## ML feature states
+
+`ml-features.json` is optional. It contains `schemaVersion: 1` and an `mlFeatures` map. A key is the
+ID of one ML feature, for example `smartSearch`. A value has a `state` (`available` or `paused`) and
+an optional `notice` map from a lowercase language code to a text of at most 300 characters. A
+`paused` entry needs an English (`en`) text. The catalog holds only data about ML models and ML
+features. Sharing, family, plans, prices and entitlements never belong there.
+
+The release tool copies the map into `catalog-v2.json`. Without the file, it keeps the map of the
+previous signed catalog. An empty map ends every pause. A candidate with only this file is a valid
+release.
+
+Apps from 1.2.0 read the map. A paused feature cannot be turned on and downloads no model. A
+feature that runs keeps its index and keeps searching. A missing entry, a missing map, an unknown
+state or an entry that the app cannot read means available. Earlier apps ignore the map. An app
+that has Smart Search off reads the catalog only while the Smart Search settings are open, at most
+once in 15 minutes; until then it uses its last verified copy.
 
 ## Shipped app readers
 

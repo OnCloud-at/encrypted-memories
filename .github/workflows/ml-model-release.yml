@@ -302,8 +302,13 @@ jobs:
           if [[ -f "$retired_manifest" ]]; then
             retirement_args+=(--retired-models "$retired_manifest")
           fi
-          (( ${#model_args[@]} > 0 || ${#retirement_args[@]} > 0 )) || {
-            echo "Candidate contains no model updates or retirements" >&2
+          feature_args=()
+          ml_features_manifest="$CANDIDATE_ROOT/ml-features.json"
+          if [[ -f "$ml_features_manifest" ]]; then
+            feature_args+=(--ml-features "$ml_features_manifest")
+          fi
+          (( ${#model_args[@]} > 0 || ${#retirement_args[@]} > 0 || ${#feature_args[@]} > 0 )) || {
+            echo "Candidate contains no model updates, retirements or ML feature states" >&2
             exit 1
           }
           previous_args=()
@@ -328,6 +333,7 @@ jobs:
             "${retry_args[@]}" \
             "${previous_args[@]}" \
             "${retirement_args[@]}" \
+            "${feature_args[@]}" \
             "${model_args[@]}"
 
           public_key='qXMyoYhp7TbPPXPAyEKDoy+kkl8He7I5RNXWgjNc5Kk='

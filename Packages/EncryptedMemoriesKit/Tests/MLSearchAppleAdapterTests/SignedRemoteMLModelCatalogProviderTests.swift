@@ -163,6 +163,88 @@ private struct TestActivePointerPayload: Codable {
         }
     }
 
+    /// Production apps read the legacy V1 catalog until a V2 pair exists, so both paths carry the gate.
+    @Test(arguments: [false, true])
+    func theSignedMLFeatureGateSurvivesTheCacheAndAWrongTypeNeverRejectsTheCatalog(legacyV1: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("signed-model-features-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let catalogURL = URL(string: "https://catalog.test/catalog-v2.json")!
+        let signatureURL = URL(string: "https://catalog.test/catalog-v2.sig")!
+        let legacyURL = URL(string: "https://catalog.test/catalog-v1.json")!
+        let legacySignatureURL = URL(string: "https://catalog.test/catalog-v1.sig")!
+        let artifactBaseURL = URL(string: "https://catalog.test/models/")!
+        let key = Curve25519.Signing.PrivateKey()
+        func signed(sequence: UInt64, mlFeatures: Any) throws -> [URL: Data] {
+            let document: Data
+            if legacyV1 {
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                document = try encoder.encode(
+                    MLRemoteModelCatalogDocument(models: [
+                        .init(
+                            id: MLModelCatalogEntry.tinyCLIPVit40M.id, revision: "revision-\(sequence)",
+                            artifacts: [
+                                .init(
+                                    path: "TinyCLIP.mlmodelc/weights.bin",
+                                    url: artifactBaseURL.appendingPathComponent("tiny/revision/weights.bin"),
+                                    sha256: String(repeating: "a", count: 64),
+                                    bytes: 123
+                                )
+                            ])
+                    ]))
+            } else {
+                document = try encodedV2(sequence: sequence, artifactBaseURL: artifactBaseURL).data
+            }
+            var object = try #require(JSONSerialization.jsonObject(with: document) as? [String: Any])
+            object["mlFeatures"] = mlFeatures
+            let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            let signature = try key.signature(for: data)
+            return legacyV1
+                ? [legacyURL: data, legacySignatureURL: signature] : [catalogURL: data, signatureURL: signature]
+        }
+        func makeProvider() -> SignedRemoteMLModelCatalogProvider {
+            SignedRemoteMLModelCatalogProvider(
+                trustedCatalog: .builtIn,
+                cacheDirectory: root,
+                version: .v2,
+                session: catalogStubSession(for: StubProtocol.self),
+                catalogURL: catalogURL,
+                signatureURL: signatureURL,
+                legacyCatalogURL: legacyV1 ? legacyURL : nil,
+                legacySignatureURL: legacyV1 ? legacySignatureURL : nil,
+                artifactBaseURL: artifactBaseURL,
+                publicKey: key.publicKey.rawRepresentation
+            )
+        }
+        let provider = makeProvider()
+        let paused = MLFeatureAvailability.paused(notice: "Paused")
+        let tinyCLIP = MLModelCatalogEntry.tinyCLIPVit40M.id
+
+        StubProtocol.configure(
+            responses: try signed(
+                sequence: 10, mlFeatures: ["smartSearch": ["state": "paused", "notice": ["en": "Paused"]]]))
+        let fresh = try await provider.catalog()
+        #expect(fresh.mlFeatures.availability(of: .smartSearch, preferredLanguages: ["en"]) == paused)
+
+        // Unreachable: the last verified copy keeps the pause.
+        StubProtocol.configure(responses: [:])
+        let cached = try await provider.catalog()
+        #expect(cached.mlFeatures.availability(of: .smartSearch, preferredLanguages: ["en"]) == paused)
+
+        // After a restart, the verified copy serves the gate without a request.
+        StubProtocol.configure(responses: [:])
+        let fromDisk = await makeProvider().cachedCatalog()
+        #expect(fromDisk?.mlFeatures.availability(of: .smartSearch, preferredLanguages: ["en"]) == paused)
+        #expect(StubProtocol.recordedRequests.isEmpty)
+
+        // A map of a wrong type is ignored; the new catalog itself is accepted.
+        StubProtocol.configure(responses: try signed(sequence: 11, mlFeatures: [1, 2]))
+        let tolerant = try await provider.catalog()
+        #expect(tolerant.mlFeature(.smartSearch) == .available)
+        #expect(tolerant.entry(for: tinyCLIP)?.downloadPlan?.revision == "revision-11")
+    }
+
     @Test func v2RejectsAnOlderModelReleaseInsideANewerCatalog() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("signed-model-release-floor-\(UUID().uuidString)", isDirectory: true)

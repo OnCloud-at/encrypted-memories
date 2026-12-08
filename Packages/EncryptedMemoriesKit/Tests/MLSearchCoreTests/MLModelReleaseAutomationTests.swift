@@ -229,6 +229,67 @@ import Testing
         #expect(secondDescriptor["version"] as? Int == 2)
     }
 
+    @Test func mlFeatureStatesPublishAloneStayUntilChangedAndNeedAnEnglishNotice() throws {
+        let first = try makeFixture(modelPayload: "compiled-model-v1")
+        let pause = try makeFixture()
+        let next = try makeFixture(descriptorVersion: 2, modelPayload: "compiled-model-v2")
+        let invalid = try makeFixture()
+        let lift = try makeFixture()
+        let migration = try makeFixture()
+        let fixtures = [first, pause, next, invalid, lift, migration]
+        defer { fixtures.forEach { try? FileManager.default.removeItem(at: $0.root) } }
+        for fixture in fixtures.dropFirst() {
+            try Data(contentsOf: first.privateKey).write(to: fixture.privateKey, options: .atomic)
+        }
+        // Apps read the V1 or the V2 catalog, so both must carry the same map.
+        func features(_ output: URL) throws -> [String: Any]? {
+            let v1 = try Self.loadJSON(output.appendingPathComponent("catalog-v1.json"))["mlFeatures"] as? NSDictionary
+            let v2 = try Self.loadJSON(output.appendingPathComponent("catalog-v2.json"))["mlFeatures"] as? NSDictionary
+            #expect(v1 == v2)
+            return v2 as? [String: Any]
+        }
+        func write(_ mlFeatures: [String: Any], to fixture: Fixture) throws {
+            try Self.writeJSON(
+                ["schemaVersion": 1, "mlFeatures": mlFeatures],
+                to: fixture.root.appendingPathComponent("ml-features.json"))
+        }
+        let firstResult = try runRelease(first)
+        #expect(firstResult.status == 0, Comment(rawValue: firstResult.error))
+        #expect(try features(first.output) == nil)
+
+        try write(["smartSearch": ["state": "paused", "notice": ["en": "Paused", "de": "Pausiert"]]], to: pause)
+        let pauseResult = try runRelease(pause, sequence: 2, previousOutput: first.output, includeModel: false)
+        // Production holds only a signed V1 catalog today: a pause alone starts the pair at sequence 1.
+        try write(["smartSearch": ["state": "paused", "notice": ["en": "Paused"]]], to: migration)
+        let migrationResult = try runRelease(
+            migration,
+            previousV1Only: (
+                first.output.appendingPathComponent("catalog-v1.json"),
+                first.output.appendingPathComponent("catalog-v1.sig")
+            ), includeModel: false)
+        #expect(migrationResult.status == 0, Comment(rawValue: migrationResult.error))
+        #expect((try features(migration.output)?["smartSearch"] as? [String: Any])?["state"] as? String == "paused")
+        #expect(pauseResult.status == 0, Comment(rawValue: pauseResult.error))
+        let paused = try #require(try features(pause.output)?["smartSearch"] as? [String: Any])
+        #expect(paused["state"] as? String == "paused")
+
+        // A model release without the file keeps the pause of the previous signed catalog.
+        let nextResult = try runRelease(next, sequence: 3, previousOutput: pause.output)
+        #expect(nextResult.status == 0, Comment(rawValue: nextResult.error))
+        #expect((try features(next.output)?["smartSearch"] as? [String: Any])?["state"] as? String == "paused")
+
+        try write(["smartSearch": ["state": "paused", "notice": ["de": "Pausiert"]]], to: invalid)
+        let invalidResult = try runRelease(invalid, sequence: 4, previousOutput: next.output, includeModel: false)
+        #expect(invalidResult.status != 0)
+        #expect(invalidResult.error.contains("needs an English notice"))
+
+        // An empty map ends every pause.
+        try write([:], to: lift)
+        let liftResult = try runRelease(lift, sequence: 4, previousOutput: next.output, includeModel: false)
+        #expect(liftResult.status == 0, Comment(rawValue: liftResult.error))
+        #expect(try features(lift.output) == nil)
+    }
+
     @Test func retirementOnlyCandidateRejectsRemovingTheFinalV1Model() throws {
         let first = try makeFixture()
         let retirement = try makeFixture()
