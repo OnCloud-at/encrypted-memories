@@ -65,7 +65,7 @@ public final class AppleLibraryRuntimeAdapter {
         installNetworkMonitor()
         installMemoryPressureSource()
         installProcessNotifications()
-        if let quitToken = Self.installDragOutCleanup() { notificationTokens.append(quitToken) }
+        if let quitToken = Self.installDragOutCleanup().quitObserver { notificationTokens.append(quitToken) }
         publishMemoryConditions()
         if runtimeState.snapshot().executionOpportunity == .foregroundActive {
             startStoragePolling()
@@ -216,21 +216,24 @@ public final class AppleLibraryRuntimeAdapter {
     /// A drag out of the grid leaves decrypted copies in the temporary directory until its grace cleanup. The launch
     /// removes the sessions that an earlier run left behind. On the Mac, quitting ends every session of this run,
     /// because no grace cleanup runs after the process ends. iOS suspends an app and ends it without a quit event, so
-    /// there the sweep of the next launch removes them. Returns the token of the quit observer.
+    /// there the sweep of the next launch removes them. Returns the token of the quit observer and the launch sweep.
     nonisolated static func installDragOutCleanup(
         center: NotificationCenter = .default,
         temporaryDirectory: URL = FileManager.default.temporaryDirectory
-    ) -> NSObjectProtocol? {
-        Task.detached(priority: .utility) {
-            DragOutStager.sweepAbandonedSessions(temporaryDirectory: temporaryDirectory)
+    ) -> (quitObserver: NSObjectProtocol?, launchSweep: Task<Void, Never>) {
+        let launchSweep = Task.detached(priority: .utility) {
+            _ = DragOutStager.sweepAbandonedSessions(temporaryDirectory: temporaryDirectory)
         }
         #if os(macOS)
             // No queue: the observer runs on the posting thread before the app terminates.
-            return center.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            let quitObserver = center.addObserver(
+                forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+            ) { _ in
                 DragOutStager.endAllSessions(temporaryDirectory: temporaryDirectory)
             }
+            return (quitObserver, launchSweep)
         #else
-            return nil
+            return (nil, launchSweep)
         #endif
     }
 

@@ -26,27 +26,36 @@ import UniformTypeIdentifiers
         let item = PhotoItem(
             uid: PhotoUID(volumeID: "drag-cleanup", nodeID: "node-1"),
             captureTime: Date(timeIntervalSince1970: 1_700_000_000), mediaType: "image/jpeg")
+        let grace = GraceRecorder()
         var controller: MetalGridDragOutController? = MetalGridDragOutController(
             spacer: NSView(), coordinator: coordinator, fileProvider: BytesFileProvider(),
             itemForUID: { _ in nil }, liftItems: { [$0] }, onFailed: { _ in },
-            teardownGraceNanoseconds: 3_000_000_000, makeStagingDirectory: { staging })
+            sleep: { await grace.wait($0) }, makeStagingDirectory: { staging })
         let stager = try #require(controller?.beginSession(for: [item]).stager)
         let staged = try await stager.awaitStaged(uid: item.uid).get()
+        grace.watchedFile = staged
 
-        controller?.endSession()
+        let cleanup = try #require(controller?.endSession())
         weak var released = controller
         controller = nil
-        // The prefetch task of the session lets the controller go once it resumed on the main actor.
-        for _ in 0..<200 where released != nil { try await Task.sleep(for: .milliseconds(5)) }
         #expect(released == nil, "the grid released the controller during the grace")
-        // Well inside the grace of 3 s: a late delivery still needs the copy.
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(FileManager.default.fileExists(atPath: staged.path), "a late delivery still needs the copy")
+        await cleanup.value
 
-        for _ in 0..<2000 where FileManager.default.fileExists(atPath: staged.path) {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        #expect(grace.waits == [MetalGridDragOutController.teardownGraceNanoseconds])
+        #expect(grace.fileExistedDuringGrace == true, "a late delivery still needs the copy")
         #expect(!FileManager.default.fileExists(atPath: staged.path), "the decrypted copy must not stay")
+    }
+}
+
+/// Stands in for the delivery grace: records each wait and whether the staged copy still existed during it.
+@MainActor private final class GraceRecorder {
+    var watchedFile: URL?
+    private(set) var waits: [UInt64] = []
+    private(set) var fileExistedDuringGrace: Bool?
+
+    func wait(_ nanoseconds: UInt64) {
+        waits.append(nanoseconds)
+        fileExistedDuringGrace = watchedFile.map { FileManager.default.fileExists(atPath: $0.path) }
     }
 }
 

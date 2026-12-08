@@ -44,7 +44,8 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
     /// The session that ended last and its stager, until the grace cleanup runs.
     private var endedSessionID: UUID?
     private var endedStager: DragOutStager?
-    private let teardownGraceNanoseconds: UInt64
+    /// Waits the given nanoseconds of the delivery grace.
+    private let sleep: @Sendable (UInt64) async -> Void
     private let makeStagingDirectory: () -> URL
 
     /// Per-promise session payload attached to every `NSFilePromiseProvider`. Promise callbacks
@@ -64,7 +65,7 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
         itemForUID: @escaping (PhotoUID) -> PhotoItem?,
         liftItems: @escaping (PhotoItem) -> [PhotoItem],
         onFailed: @escaping (DragOutFailureKind) -> Void,
-        teardownGraceNanoseconds: UInt64 = MetalGridDragOutController.defaultTeardownGraceNanoseconds,
+        sleep: @escaping @Sendable (UInt64) async -> Void = { try? await Task.sleep(nanoseconds: $0) },
         makeStagingDirectory: @escaping () -> URL = DragOutStager.makeSessionStagingDirectory
     ) {
         self.spacer = spacer
@@ -73,7 +74,7 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
         self.itemForUID = itemForUID
         self.liftItems = liftItems
         self.onFailed = onFailed
-        self.teardownGraceNanoseconds = teardownGraceNanoseconds
+        self.sleep = sleep
         self.makeStagingDirectory = makeStagingDirectory
         super.init()
         // Selector-based, so the center drops the registration when the controller goes away.
@@ -110,7 +111,7 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
     /// after `draggingSession(endedAt:)`, so an immediate cleanup would cancel in-flight staging
     /// (4K/2 GB videos) and fail late `writePromiseTo` deliveries. Bounded so plaintext staged
     /// files persist at most this long after a session ends.
-    static let defaultTeardownGraceNanoseconds: UInt64 = 60_000_000_000
+    static let teardownGraceNanoseconds: UInt64 = 60_000_000_000
 
     /// Shrinks the ghost slightly below the tile so the drag visually lifts off the grid.
     private static let draggingGhostInset: CGFloat = 3
@@ -253,10 +254,10 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
         // Kick the disk-space preflight + staging now. The system's promise callbacks can arrive
         // before this Task parks the job registry, which `DragOutStager.awaitStaged` tolerates.
         let prefetchedItems = dragged
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             let decision = await stager.beginPrefetch(items: prefetchedItems)
             if !decision.isAllowed {
-                self.reportFailure(.insufficientSpace)
+                self?.reportFailure(.insufficientSpace)
             }
         }
         // Resolve real filenames while the user is still holding the drag; a fast delivery can
@@ -407,8 +408,9 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
     }
 
     /// The task holds the stager itself, so the cleanup runs also when the grid and this controller went away during
-    /// the grace.
-    func endSession() {
+    /// the grace. Returns the task of the grace cleanup.
+    @discardableResult
+    func endSession() -> Task<Void, Never> {
         let stager = stager
         endedStager = stager
         endedSessionID = sessionID
@@ -418,9 +420,9 @@ final class MetalGridDragOutController: NSObject, NSDraggingSource, NSFilePromis
         items.removeAll()
         promiseNames = OutboundFileNames(items: [])
         cachedFilenames.removeAll()
-        let grace = teardownGraceNanoseconds
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: grace)
+        let sleep = sleep
+        return Task { @MainActor [weak self] in
+            await sleep(Self.teardownGraceNanoseconds)
             if let self {
                 if self.stager == nil || self.stager === stager {
                     self.stager = nil

@@ -27,20 +27,21 @@
             let leftover = try leaveSession(in: temporary)
             let center = NotificationCenter()
 
-            let token = AppleLibraryRuntimeAdapter.installDragOutCleanup(center: center, temporaryDirectory: temporary)
-            defer { token.map(center.removeObserver) }
+            let cleanup = AppleLibraryRuntimeAdapter.installDragOutCleanup(
+                center: center, temporaryDirectory: temporary)
+            defer { cleanup.quitObserver.map(center.removeObserver) }
 
-            for _ in 0..<400 where FileManager.default.fileExists(atPath: leftover.path) {
-                try await Task.sleep(for: .milliseconds(5))
-            }
+            await cleanup.launchSweep.value
             XCTAssertFalse(FileManager.default.fileExists(atPath: leftover.path))
         }
 
         func testQuittingTheMacAppEndsTheSessionsOfTheRun() async throws {
             let temporary = try makeTemporaryDirectory()
             let center = NotificationCenter()
-            let token = AppleLibraryRuntimeAdapter.installDragOutCleanup(center: center, temporaryDirectory: temporary)
-            defer { token.map(center.removeObserver) }
+            let cleanup = AppleLibraryRuntimeAdapter.installDragOutCleanup(
+                center: center, temporaryDirectory: temporary)
+            defer { cleanup.quitObserver.map(center.removeObserver) }
+            await cleanup.launchSweep.value
             // A drag of this run, still inside its delivery grace when the person quits: its stager owns the session, so
             // only the end of all sessions removes it, never the sweep of abandoned ones.
             let session = DragOutStager.sharedStagingDirectory(temporaryDirectory: temporary)
