@@ -181,11 +181,13 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 nextAttemptAt: onlyLongWaits ? nil : status.nextAttemptAt)
 
         case .completed:
-            // A photo on this device whose copy at Proton never became final is not backed up, so the headline never
-            // says that everything is (#1733). The info names it; it is no warning, because the person cannot fix it.
-            let incomplete = (status.photoGroups?.incompleteInProton ?? 0) > 0
+            // A photo on this device whose copy at Proton never became final is not backed up (#1733), and neither is
+            // a photo on this device that ended with a final failure: a final row of the "Other" group (#1766). The
+            // headline never says that everything is backed up then. The info names the photo; it is no warning,
+            // because the person cannot fix it.
+            let notAllBackedUp = (status.photoGroups?.incompleteInProton ?? 0) > 0 || status.finalParked > 0
             self.init(
-                headlineKey: incomplete ? "backup.phase_completed_with_omissions" : "backup.phase_completed",
+                headlineKey: notAllBackedUp ? "backup.phase_completed_with_omissions" : "backup.phase_completed",
                 isActive: false, accessory: .success,
                 progressFraction: nil, backedUp: status.backedUp, total: backupTarget)
 

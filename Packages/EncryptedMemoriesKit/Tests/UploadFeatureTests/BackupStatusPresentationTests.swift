@@ -276,6 +276,41 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertNil(p.localizedReviewAction)
     }
 
+    /// #1766: a photo that is still on the device and ended with a final failure - a final row of the "Other"
+    /// group - ends the status as "Backup finished", not "All backed up": no warning, and the one "Other" info
+    /// opens the list. Without such a final row, the same calm rows keep the all-clear.
+    func testAFinalRowOfAnOnDevicePhotoEndsInABackupFinishedWithoutAWarning() {
+        var groups = BackupPhotoGroupCounts()
+        groups.backedUp = 7
+        groups.other = 1
+
+        var raw = progress(total: 10, uploaded: 7, failed: 1)
+        raw.listedParked = 1
+        raw.finalParked = 1
+        var status = BackupStatus(progress: raw, isScanning: false)
+        status.photoGroups = groups
+        XCTAssertEqual(status.phase, .completed)
+
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(display.headlineKey, "backup.phase_completed_with_omissions")
+        XCTAssertEqual(
+            display.localizedHeadline, PhotosCore.L10n.string("backup.phase_completed_with_omissions"))
+        XCTAssertEqual(display.accessory, .success, "no warning triangle")
+        XCTAssertNil(display.localizedReviewAction)
+        XCTAssertEqual(display.localizedSubtitle, PhotosCore.L10n.string("backup.detail_photos \(7)"))
+        XCTAssertEqual(display.infoLines.map(\.group), [.other])
+        XCTAssertEqual(display.infoLines.map(\.opensList), [true], "the final row opens the list with its reason")
+
+        var calm = progress(total: 10, uploaded: 7, failed: 1)
+        calm.listedParked = 1
+        var calmStatus = BackupStatus(progress: calm, isScanning: false)
+        calmStatus.photoGroups = groups
+        let calmDisplay = BackupStatusPresentation(calmStatus)
+        XCTAssertEqual(calmDisplay.headlineKey, "backup.phase_completed", "no final row: the all-clear stays")
+        XCTAssertEqual(calmDisplay.accessory, .success)
+        XCTAssertEqual(calmDisplay.infoLines.map(\.opensList), [false])
+    }
+
     func testAttentionLineAppearsOnlyWhenSomethingNeedsTheUser() {
         let clean = BackupStatusPresentation(
             status(progress(total: 10, checking: 1, alreadyBackedUp: 5, isRunning: true)))
