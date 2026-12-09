@@ -17,7 +17,8 @@ import Foundation
 /// While a headline is held back, numeric progress (count, remaining, speed, fraction) passes through
 /// immediately, except for a shrinking denominator: stale queue rows are removed while their sources are
 /// checked, so that total waits for a short quiet period and then updates once instead of counting down every
-/// second.
+/// second. A knowledge change (`photoTotalIsKnown`) updates those numbers and the bar at once too, but it
+/// never skips the dwell of the headline.
 ///
 /// It is a pure value type driven by an injected clock: the caller feeds each incoming presentation
 /// via `ingest(_:now:)`, renders `Decision.display`, and - when `Decision.wakeAt` is non-nil -
@@ -98,9 +99,6 @@ public struct BackupStatusStabilizer: Sendable {
         // Leaving the paused state applies at once: the pause is the person's own state, so the first
         // status after Resume never waits behind "Paused".
         if current.accessory == .paused {
-            activeRequestedAt = nil
-            backgroundRunStartedAt = nil
-            clearPendingDenominator()
             apply(incoming, at: now)
             return Decision(display: incoming, wakeAt: nil)
         }
@@ -123,8 +121,10 @@ public struct BackupStatusStabilizer: Sendable {
         activeRequestedAt = nil
 
         // Any other structural change - entering active after the entry delay, leaving active, or any non-active
-        // target (completed, paused, waiting, attention, idle) - applies at once.
-        if !incoming.isActive || !current.isActive || incoming.photoTotalIsKnown != current.photoTotalIsKnown {
+        // target (completed, paused, waiting, attention, idle) - applies at once. A knowledge change
+        // (photoTotalIsKnown) alone is not structural: it reaches the numbers and the bar through the paths
+        // below, while the headline still dwells.
+        if !incoming.isActive || !current.isActive {
             clearPendingDenominator()
             apply(incoming, at: now)
             return Decision(display: incoming, wakeAt: nil)
@@ -135,20 +135,21 @@ public struct BackupStatusStabilizer: Sendable {
             return applyActiveNumbers(incoming, over: current, now: now)
         }
 
-        // Both active but the subtitle differs: hold the current coherent presentation until the
-        // dwell elapses, so the visible text switches at most once per `dwell`.
+        // Both active but the subtitle differs: hold the headline until the dwell elapses, so the visible
+        // text switches at most once per `dwell`; the live numbers and the bar follow meanwhile.
         let due = (subtitleAppliedAt ?? now).addingTimeInterval(dwell)
         if now >= due {
             subtitleAppliedAt = now
             return applyActiveNumbers(incoming, over: current, now: now)
         }
-        let numeric = applyActiveNumbers(current, over: current, now: now, latestTotal: incoming.total)
+        let numeric = applyActiveNumbers(
+            Self.heldPresentation(current, incoming), over: current, now: now, latestTotal: incoming.total)
         return Decision(display: numeric.display, wakeAt: Self.earlier(due, numeric.wakeAt))
     }
 
     /// A background step becomes the headline only after its run lasted `backgroundVisibleAfter` without a
-    /// visible state in between. Until then the current headline stays, while the count and the progress
-    /// bar keep moving live from the incoming status.
+    /// visible state in between; once one is visible, the dwell alone governs the next background headline.
+    /// Until then the current headline stays, while the live numbers and the progress bar keep moving.
     private mutating func evaluateBackground(
         _ incoming: BackupStatusPresentation,
         current: BackupStatusPresentation,
@@ -162,11 +163,12 @@ public struct BackupStatusStabilizer: Sendable {
         let runStartedAt = backgroundRunStartedAt ?? now
         backgroundRunStartedAt = runStartedAt
         let visibleDue = runStartedAt.addingTimeInterval(backgroundVisibleAfter)
-        // Inside an already-visible background run, the next background headline still dwells.
         let dwellDue = current.isBackgroundStep ? (subtitleAppliedAt ?? now).addingTimeInterval(dwell) : nil
-
         let dwellElapsed = dwellDue.map { now >= $0 } ?? true
-        if now >= visibleDue && dwellElapsed {
+        // The long delay guards the first background headline; once one is visible, the dwell alone governs.
+        let canShow = current.isBackgroundStep ? dwellElapsed : now >= visibleDue
+
+        if canShow {
             clearPendingDenominator()
             apply(incoming, at: now)
             subtitleAppliedAt = now
@@ -174,19 +176,28 @@ public struct BackupStatusStabilizer: Sendable {
         }
 
         var nextWake: Date?
-        if now < visibleDue { nextWake = visibleDue }
+        if !current.isBackgroundStep && now < visibleDue { nextWake = visibleDue }
         if let dwellDue, now < dwellDue { nextWake = Self.earlier(nextWake, dwellDue) }
 
-        // Hold the whole current presentation - headline, icon, detail fields and total all stay - and
-        // take over only the live numbers and the knowledge gate that shows them.
+        let numeric = applyActiveNumbers(
+            Self.heldPresentation(current, incoming), over: current, now: now, latestTotal: incoming.total)
+        return Decision(display: numeric.display, wakeAt: Self.earlier(nextWake, numeric.wakeAt))
+    }
+
+    /// The held row: the whole current presentation stays - headline, icon, detail fields and total - with
+    /// the live numbers of the incoming status. A resting row keeps its own backed-up count, because that
+    /// count is photos, never queue rows; a queue-count row (an active one) takes the live count.
+    private static func heldPresentation(
+        _ current: BackupStatusPresentation,
+        _ incoming: BackupStatusPresentation
+    ) -> BackupStatusPresentation {
         var held = current
-        held.backedUp = incoming.backedUp
+        if current.isActive { held.backedUp = incoming.backedUp }
         held.remainingCount = incoming.remainingCount
         held.uploadSpeedBytesPerSecond = incoming.uploadSpeedBytesPerSecond
         held.progressFraction = incoming.progressFraction
         held.photoTotalIsKnown = incoming.photoTotalIsKnown
-        let numeric = applyActiveNumbers(held, over: current, now: now, latestTotal: incoming.total)
-        return Decision(display: numeric.display, wakeAt: Self.earlier(nextWake, numeric.wakeAt))
+        return held
     }
 
     /// Applies same-phase numeric progress immediately while coalescing only a shrinking total. The

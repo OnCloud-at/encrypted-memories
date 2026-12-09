@@ -165,10 +165,13 @@ final class BackupStatusStabilizerTests: XCTestCase {
         var s = BackupStatusStabilizer(dwell: 1.2)
         _ = s.ingest(uploading(value: 5, total: 100, fraction: 0.05), now: t(0))
 
-        let held = s.ingest(checking(value: 6, total: 100, fraction: 0.06), now: t(10))
+        var scanTick = checking(value: 6, total: 100, fraction: 0.06)
+        scanTick.uploadSpeedBytesPerSecond = 2048
+        let held = s.ingest(scanTick, now: t(10))
         XCTAssertEqual(held.display.headlineKey, "backup.phase_uploading")
         XCTAssertEqual(held.display.backedUp, 6, "the count stays live while the headline is held")
         XCTAssertEqual(held.display.progressFraction, 0.06, "the progress bar stays live")
+        XCTAssertEqual(held.display.uploadSpeedBytesPerSecond, 2048, "the speed stays live")
         XCTAssertEqual(held.wakeAt, t(12.5))
 
         let longer = s.ingest(checking(value: 7, total: 100, fraction: 0.07), now: t(12))
@@ -248,7 +251,7 @@ final class BackupStatusStabilizerTests: XCTestCase {
             XCTAssertEqual(d.total, rest.total, "subtitle total kept")
             XCTAssertEqual(d.showsLargeBackupHint, rest.showsLargeBackupHint)
             XCTAssertEqual(d.listsFinalRows, rest.listsFinalRows)
-            XCTAssertEqual(d.backedUp, incoming.backedUp, "the backed-up count follows the scan")
+            XCTAssertEqual(d.backedUp, rest.backedUp, "a resting row keeps its photo count")
             XCTAssertEqual(d.remainingCount, incoming.remainingCount, "the remaining count follows the scan")
             XCTAssertEqual(d.progressFraction, incoming.progressFraction, "the progress fraction follows the scan")
             XCTAssertEqual(d.photoTotalIsKnown, incoming.photoTotalIsKnown, "the knowledge gate follows the scan")
@@ -256,10 +259,29 @@ final class BackupStatusStabilizerTests: XCTestCase {
         }
     }
 
-    /// #1769 review: leaving the paused state applies at once - after Resume the first scan shows
-    /// immediately instead of holding "Paused" for the background delay.
-    /// Mutation row: routing the post-pause status through the background gate fails this.
-    func testLeavingThePausedStateAppliesAtOnce() {
+    /// #1769 review: a resting completed row counts photos; a short scan's queue count (much smaller)
+    /// must not replace it while the background step is held.
+    /// Mutation row: taking backedUp from the incoming status again fails this.
+    func testABackgroundHoldKeepsTheRestingPhotoCount() {
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        var rest = completed(value: 500, total: 500)
+        rest.photoTotalIsKnown = true
+        rest.photoGroups = BackupPhotoGroupCounts()
+        rest.photoGroups?.backedUp = 500
+        _ = s.ingest(rest, now: t(0))
+
+        let held = s.ingest(scan(value: 3, fraction: 0.5), now: t(10))
+        XCTAssertEqual(held.display.headlineKey, "backup.phase_completed")
+        XCTAssertEqual(held.display.backedUp, 500, "the photo count stays, not the queue count")
+        XCTAssertEqual(held.display.total, 500)
+        XCTAssertEqual(held.wakeAt, t(12.5))
+    }
+
+    /// #1769 review: leaving the paused state applies at once - after Resume the first scan (photo total
+    /// still unknown, as in production) shows immediately. When the scan ends and uploading arrives with a
+    /// known total, the knowledge change updates the numbers and the bar at once but never skips the dwell
+    /// of the headline. Mutation row: restoring the knowledge-change bypass fails the dwell assertion.
+    func testLeavingThePausedStateAppliesAtOnceAndTheNextHeadlineDwells() {
         var s = BackupStatusStabilizer(dwell: 1.2)
         _ = s.ingest(paused(), now: t(0))
 
@@ -268,9 +290,57 @@ final class BackupStatusStabilizerTests: XCTestCase {
         XCTAssertEqual(resumed.display.accessory, .activity)
         XCTAssertNil(resumed.wakeAt, "leaving paused never waits")
 
-        let uploadingNow = s.ingest(uploading(value: 1), now: t(0.6))
-        XCTAssertEqual(uploadingNow.display.headlineKey, "backup.phase_uploading")
-        XCTAssertNil(uploadingNow.wakeAt)
+        var upload = uploading(value: 1, total: 100, fraction: 0.01)
+        upload.photoTotalIsKnown = true
+        let held = s.ingest(upload, now: t(0.6))
+        XCTAssertEqual(
+            held.display.headlineKey, "backup.phase_scanning", "knowledge change does not skip the dwell")
+        XCTAssertEqual(held.display.photoTotalIsKnown, true, "the knowledge gate for the bar updates at once")
+        XCTAssertEqual(held.display.progressFraction, 0.01, "the bar follows at once")
+        XCTAssertEqual(held.display.backedUp, 1, "the count follows at once")
+        XCTAssertEqual(held.wakeAt, t(1.7), "subtitle applied at 0.5 plus dwell 1.2")
+
+        let shown = s.wake(now: t(1.7))
+        XCTAssertEqual(shown.display.headlineKey, "backup.phase_uploading")
+        XCTAssertNil(shown.wakeAt)
+    }
+
+    /// A shrinking total during a background hold still waits for its quiet period (latestTotal), and the
+    /// quiet deadline does not restart per tick; the headline switch and the new total arrive together.
+    func testAShrinkingTotalDuringABackgroundHoldCoalesces() {
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        _ = s.ingest(uploading(value: 50, total: 100, fraction: 0.5), now: t(0))
+
+        let held = s.ingest(checking(value: 51, total: 80, fraction: 0.6), now: t(10))
+        XCTAssertEqual(held.display.headlineKey, "backup.phase_uploading")
+        XCTAssertEqual(held.display.total, 100, "the shrinking total waits for quiet")
+        XCTAssertEqual(held.display.backedUp, 51, "the count stays live")
+        XCTAssertEqual(held.wakeAt, t(12.5), "background delay and denominator quiet coincide")
+
+        let again = s.ingest(checking(value: 52, total: 80, fraction: 0.65), now: t(11))
+        XCTAssertEqual(again.display.total, 100)
+        XCTAssertEqual(again.wakeAt, t(12.5), "the quiet deadline does not restart")
+
+        let shown = s.wake(now: t(12.5))
+        XCTAssertEqual(shown.display.headlineKey, "backup.phase_checking")
+        XCTAssertEqual(shown.display.total, 80)
+        XCTAssertNil(shown.wakeAt)
+    }
+
+    /// The sameSubtitle early return in evaluateBackground: once a background headline is visible, a tick
+    /// with the same headline and icon passes its numbers through immediately, with no scheduled wake.
+    func testSameBackgroundHeadlinePassesNumbersThroughImmediately() {
+        var s = BackupStatusStabilizer(dwell: 1.0, backgroundVisibleAfter: 2.5)
+        _ = s.ingest(uploading(), now: t(0))
+        _ = s.ingest(checking(), now: t(10))
+        let shown = s.wake(now: t(12.5))
+        XCTAssertEqual(shown.display.headlineKey, "backup.phase_checking")
+
+        let tick = s.ingest(checking(value: 42, total: 100, fraction: 0.4), now: t(12.6))
+        XCTAssertEqual(tick.display.headlineKey, "backup.phase_checking")
+        XCTAssertEqual(tick.display.backedUp, 42)
+        XCTAssertEqual(tick.display.progressFraction, 0.4)
+        XCTAssertNil(tick.wakeAt, "same headline: numbers pass through with no wake")
     }
 
     /// A screen that closes during a background run drops it: the next background step starts a fresh
