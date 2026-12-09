@@ -2,7 +2,9 @@
 # Removes the active catalog pointer, so apps without an accepted pair read the root catalog-v1 again.
 # Usage: deactivate-ml-catalog-pair.sh CATALOG_ROOT_URL BUCKET EXPECTED_ROOT_CATALOG_V1_SHA256
 # It deletes only active-pair.json. The root catalog-v1, the root V2 mirrors and every history object stay.
-# Afterwards it requires HTTP 404 for the pointer and the expected SHA-256 for the root catalog-v1.json.
+# The root catalog-v1.json must already have the expected SHA-256 before the delete: when it does not,
+# the script deletes nothing and fails. Afterwards it requires HTTP 404 for the pointer and the expected
+# SHA-256 for the root catalog-v1.json again.
 set -euo pipefail
 set +x
 
@@ -27,6 +29,16 @@ trap 'rm -rf "$work"' EXIT
 fetch() {
   curl --silent --show-error --location --output "$2" --write-out '%{http_code}' \
     "$catalog_root$1?deactivate=${GITHUB_RUN_ID:-local}-$3"
+}
+
+# The delete must not leave apps without an accepted pair on a changed root catalog, so the root
+# catalog-v1.json proves its SHA-256 before anything is removed.
+root_status=$(fetch catalog-v1.json "$work/catalog-v1-before.json" root-before)
+[[ "$root_status" == 200 ]] || { echo "Root catalog-v1.json returned HTTP $root_status" >&2; exit 1; }
+actual_root_v1=$(shasum -a 256 "$work/catalog-v1-before.json" | awk '{print $1}')
+[[ "$actual_root_v1" == "$expected_root_v1" ]] || {
+  echo "Root catalog-v1.json has SHA-256 $actual_root_v1, expected $expected_root_v1" >&2
+  exit 1
 }
 
 pointer_status=$(fetch active-pair.json "$work/active-pair.json" before)

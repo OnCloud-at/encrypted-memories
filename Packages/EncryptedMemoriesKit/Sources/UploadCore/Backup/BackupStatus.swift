@@ -120,8 +120,9 @@ public struct BackupStatus: Sendable, Equatable {
     public var nextAttemptAt: Date?
     public var outstandingCount = 0
     public var executionOpportunityIssue: BackupExecutionOpportunityIssue?
-    /// The app has no Photos access, so no pass can run. The person grants the access in the system settings; the
-    /// status asks for it until then (#1731). Only a backup that is on shows its status.
+    /// The app has no usable Photos access (denied, restricted, or not determined while the backup is on), so
+    /// no pass can run. The person grants the access in the system settings; the status asks for it until then
+    /// (#1731, #1765). Only a backup that is on shows its status.
     public var isPhotoAccessDenied = false
 
     public init() {}
