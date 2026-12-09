@@ -334,11 +334,11 @@ jobs:
             --repository-revision "$RELEASE_COMMIT" \
             --released-at "$RELEASED_AT" \
             --catalog-sequence "$CATALOG_SEQUENCE" \
-            "${retry_args[@]}" \
-            "${previous_args[@]}" \
-            "${retirement_args[@]}" \
-            "${feature_args[@]}" \
-            "${model_args[@]}"
+            ${retry_args[@]+"${retry_args[@]}"} \
+            ${previous_args[@]+"${previous_args[@]}"} \
+            ${retirement_args[@]+"${retirement_args[@]}"} \
+            ${feature_args[@]+"${feature_args[@]}"} \
+            ${model_args[@]+"${model_args[@]}"}
 
           xcrun swift scripts/verify-ml-catalog-signature.swift --pointer "$RELEASE_ROOT/active-pair.json"
           xcrun swift scripts/verify-ml-catalog-signature.swift "$RELEASE_ROOT/catalog-v1.json" "$RELEASE_ROOT/catalog-v1.sig"
