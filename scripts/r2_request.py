@@ -96,4 +96,14 @@ try:
                 raise
 except urllib.error.HTTPError as error:
     sys.stderr.write(f"R2 {method} {key} returned HTTP {error.code}\n")
+    # The error body names the cause, for example <Code>InvalidArgument</Code>. Show its start without credentials.
+    try:
+        detail = error.read(400).decode("utf-8", "replace")
+    except Exception:
+        detail = ""
+    for value in (access_key, secret_key, signature):
+        detail = detail.replace(value, "[redacted]")
+    detail = "".join(character if character.isprintable() else " " for character in detail).strip()
+    if detail:
+        sys.stderr.write(f"R2 response: {detail}\n")
     raise SystemExit(42 if error.code == 412 and immutable == "1" else 1)
