@@ -216,9 +216,15 @@ final class BackupAttentionSplitTests: XCTestCase {
         XCTAssertEqual(display.infoLines.map(\.opensList), [false, true, false], "no listed final row yet")
         var withFinalRow = status
         withFinalRow.finalParked = 1
+        let finishedDisplay = BackupStatusPresentation(withFinalRow)
         XCTAssertEqual(
-            BackupStatusPresentation(withFinalRow).infoLines.map(\.opensList), [false, true, true],
+            finishedDisplay.infoLines.map(\.opensList), [false, true, true],
             "a final row keeps its visible reason in the list")
+        XCTAssertEqual(
+            finishedDisplay.headlineKey, "backup.phase_completed_with_omissions",
+            "#1766: a final row of a photo on the device ends the backup as finished, not as all backed up")
+        XCTAssertEqual(finishedDisplay.accessory, .success, "no warning")
+        XCTAssertNil(finishedDisplay.localizedReviewAction)
         XCTAssertEqual(
             display.infoLines.map(\.text),
             [
@@ -227,6 +233,77 @@ final class BackupAttentionSplitTests: XCTestCase {
             ])
         XCTAssertEqual(
             BackupSettingsSummary(isAvailable: true, isEnabled: true, isUserPaused: false, display: display), .on)
+    }
+
+    /// #1766: a photo that is still on the device and ended with a final failure ends the status as "Backup
+    /// finished", not "All backed up" - for every kind that ends a row for good, without a warning. The photo
+    /// counts calmly in the "Other" info, which opens the list.
+    func testEachFinalFailureOfAnOnDevicePhotoEndsTheStatusAsBackupFinished() throws {
+        for kind in [BackupIssueKind.remoteDraftStale, .remoteService, .unknown] {
+            let finalStore = try XCTUnwrap(
+                UploadBackupSyncQueueManifestStore(
+                    url: directory.appendingPathComponent("final-\(kind.rawValue).sqlite")))
+            defer { finalStore.close() }
+            let record = kind == .remoteService ? stoppedRefusal : BackupIssueRecord(kind: kind, detail: "ended")
+            XCTAssertTrue(
+                finalStore.upsert(
+                    .init(
+                        source: .init(kind: .photoLibraryAsset, identifier: "final-\(kind.rawValue)"),
+                        revision: .init(rawValue: 1), originalFilename: "final.heic", state: .failedPermanent,
+                        lastError: record.persistedValue, updatedAt: refusalStart)))
+            XCTAssertTrue(
+                finalStore.upsert(
+                    .init(
+                        source: .init(kind: .photoLibraryAsset, identifier: "safe"), revision: .init(rawValue: 1),
+                        originalFilename: "safe.heic", state: .completed, updatedAt: refusalStart)))
+
+            let summary = try XCTUnwrap(finalStore.summary())
+            XCTAssertEqual(summary.finalParked, 1, "\(kind): the final row without a deletion choice")
+            XCTAssertEqual(summary.attention, 0, "\(kind): no warning")
+            var status = BackupStatus(progress: BackupSyncProgress(summary: summary), isScanning: false)
+            status.photoGroups = try XCTUnwrap(finalStore.photoGroupCounts())
+            XCTAssertEqual(status.phase, .completed, "\(kind)")
+            XCTAssertEqual(status.photoGroups?.other, 1, "\(kind)")
+            XCTAssertEqual(status.photoGroups?.backedUp, 1, "\(kind)")
+
+            let display = BackupStatusPresentation(status)
+            XCTAssertEqual(display.headlineKey, "backup.phase_completed_with_omissions", "\(kind)")
+            XCTAssertEqual(
+                display.localizedHeadline, L10n.string("backup.phase_completed_with_omissions"), "\(kind)")
+            XCTAssertEqual(display.accessory, .success, "\(kind): no warning triangle")
+            XCTAssertNil(display.localizedReviewAction, "\(kind)")
+            XCTAssertEqual(display.localizedSubtitle, L10n.string("backup.detail_photos \(1)"), "\(kind)")
+            XCTAssertEqual(display.infoLines.map(\.group), [.other], "\(kind)")
+            XCTAssertEqual(display.infoLines.map(\.opensList), [true], "\(kind): the list shows its reason")
+        }
+    }
+
+    /// #1766: rows that are deleted in Proton, hidden, held or gone keep the all-clear: none of them is a final
+    /// failure of a photo that is still on the device.
+    func testDeletedHiddenHeldAndGoneRowsKeepTheAllClear() throws {
+        seed("deleted", count: 1, state: .failedPermanent, record: .init(kind: .deletedElsewhere, detail: ""))
+        seed("hidden", count: 1, state: .dismissedFailure, record: .init(kind: .remoteService, detail: ""))
+        seed("held", count: 1, state: .paused, record: nil)
+        seed("gone", count: 1, state: .sourceMissing, record: .init(kind: .sourceMissing, detail: ""))
+        seed("safe", count: 1, state: .completed, record: nil)
+
+        let summary = try XCTUnwrap(store.summary())
+        XCTAssertEqual(summary.finalParked, 0, "no final row without a deletion choice")
+        var status = BackupStatus(progress: BackupSyncProgress(summary: summary), isScanning: false)
+        status.photoGroups = try XCTUnwrap(store.photoGroupCounts())
+        XCTAssertEqual(status.phase, .completed)
+        XCTAssertEqual(status.photoGroups?.deletedInProton, 1)
+        XCTAssertEqual(status.photoGroups?.other, 2, "hidden and held")
+        XCTAssertEqual(status.photoGroups?.notAvailable, 1)
+        XCTAssertEqual(status.photoGroups?.backedUp, 1)
+
+        let display = BackupStatusPresentation(status)
+        XCTAssertEqual(display.headlineKey, "backup.phase_completed", "the all-clear stays")
+        XCTAssertEqual(display.localizedHeadline, L10n.string("backup.phase_completed"))
+        XCTAssertEqual(display.accessory, .success)
+        XCTAssertNil(display.localizedReviewAction)
+        XCTAssertEqual(display.infoLines.map(\.group), [.notAvailable, .deletedInProton, .other])
+        XCTAssertEqual(display.infoLines.map(\.opensList), [false, true, false], "no final row opens the list")
     }
 
     /// A failed row that the next launch runs again keeps the backup waiting: never "All backed up" while a retry is due.

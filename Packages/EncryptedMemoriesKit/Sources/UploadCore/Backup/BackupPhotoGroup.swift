@@ -19,7 +19,8 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
     /// again.
     case incompleteInProton
     /// No further automatic attempt: hidden or held by the person, kept deleted, or ended after several tries or a
-    /// refusal.
+    /// refusal. A final failure of a photo that is still on the device is not backed up, so it ends the status as
+    /// "Backup finished" (#1766); hidden, held, kept-deleted and gone photos keep the all-clear.
     case other
 
     /// Causes that only the person can fix. A failure of the app's own state is not one of them: a restart does not
