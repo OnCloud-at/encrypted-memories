@@ -83,6 +83,16 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         }
     }
 
+    /// True for the internal background steps (scanning, checking) that carry no action and no count of their
+    /// own. `BackupStatusStabilizer` shows them only after they ran without a break for a noticeable time, so a
+    /// short step never replaces the visible state (#1769).
+    public var isBackgroundStep: Bool {
+        switch headlineKey {
+        case "backup.phase_scanning", "backup.phase_checking", "backup.phase_checking_photos": return true
+        default: return false
+        }
+    }
+
     public init(
         headlineKey: String,
         isActive: Bool,

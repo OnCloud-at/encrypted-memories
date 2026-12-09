@@ -529,4 +529,26 @@ final class BackupStatusPresentationTests: XCTestCase {
         let s = status(progress(total: 100, checking: 1, alreadyBackedUp: 40, isRunning: true))
         XCTAssertEqual(BackupStatusPresentation(s), BackupStatusPresentation(s))
     }
+
+    /// #1769: exactly the internal steps are background steps; every visible state - uploading, paused,
+    /// waiting, finished, problem, idle - is not. The stabilizer gates its headline on this flag.
+    func testBackgroundStepsAreExactlyScanningAndChecking() {
+        func presentation(_ headlineKey: String) -> BackupStatusPresentation {
+            BackupStatusPresentation(
+                headlineKey: headlineKey, isActive: true, accessory: .activity, progressFraction: nil)
+        }
+        for key in ["backup.phase_scanning", "backup.phase_checking", "backup.phase_checking_photos"] {
+            XCTAssertTrue(presentation(key).isBackgroundStep, "\(key) is a background step")
+        }
+        for key in [
+            "backup.phase_uploading", "backup.phase_paused", "backup.phase_waiting", "backup.phase_waiting_wifi",
+            "backup.phase_waiting_photos", "backup.phase_waiting_network", "backup.phase_waiting_proton",
+            "backup.phase_waiting_storage", "backup.phase_waiting_account_storage", "backup.phase_waiting_draft",
+            "backup.phase_photo_access", "backup.phase_completed", "backup.phase_completed_with_omissions",
+            "backup.phase_first_completed", "backup.phase_attention", "backup.section_action_needed",
+            "backup.phase_idle",
+        ] {
+            XCTAssertFalse(presentation(key).isBackgroundStep, "\(key) is a visible state")
+        }
+    }
 }
