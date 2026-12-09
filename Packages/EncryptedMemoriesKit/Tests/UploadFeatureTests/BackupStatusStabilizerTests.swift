@@ -50,6 +50,53 @@ final class BackupStatusStabilizerTests: XCTestCase {
         return scan
     }
 
+    /// A background scan with its own live numbers, as the runner reports it mid-pass.
+    private func scan(value: Int, fraction: Double, remaining: Int = 0) -> BackupStatusPresentation {
+        var p = scanning()
+        p.backedUp = value
+        p.progressFraction = fraction
+        p.remainingCount = remaining
+        return p
+    }
+
+    /// A resting "needs attention" state with every detail field set, as the card shows it between passes.
+    private func restingAttention() -> BackupStatusPresentation {
+        var p = BackupStatusPresentation(
+            headlineKey: "backup.phase_attention", isActive: false, accessory: .attention,
+            progressFraction: nil, backedUp: 100, total: 200, attentionCount: 3,
+            waitingCount: 2, nextAttemptAt: t(500))
+        p.photoTotalIsKnown = true
+        p.photoGroups = BackupPhotoGroupCounts()
+        p.photoGroups?.backedUp = 100
+        p.photoGroups?.other = 4
+        p.showsLargeBackupHint = true
+        p.remainingCount = 5
+        p.uploadSpeedBytesPerSecond = 999
+        return p
+    }
+
+    /// A resting "waiting" state with its detail fields set.
+    private func restingWaiting() -> BackupStatusPresentation {
+        var p = BackupStatusPresentation(
+            headlineKey: "backup.phase_waiting", isActive: false, accessory: .waiting,
+            progressFraction: nil, backedUp: 100, total: 200, waitingCount: 7,
+            nextAttemptAt: t(600))
+        p.photoTotalIsKnown = true
+        p.photoGroups = BackupPhotoGroupCounts()
+        p.photoGroups?.waiting = 7
+        return p
+    }
+
+    /// A resting "completed" state with its detail fields set.
+    private func restingCompleted() -> BackupStatusPresentation {
+        var p = completed(value: 200, total: 200)
+        p.photoTotalIsKnown = true
+        p.photoGroups = BackupPhotoGroupCounts()
+        p.photoGroups?.backedUp = 200
+        p.listsFinalRows = true
+        return p
+    }
+
     /// A foreground pass without work (#1706) makes the status active for about 0.4 s. The row keeps its resting
     /// state, so the warning icon never changes to the spinning arrow and back: a background step needs 2.5 s.
     func testAShortPassWithoutWorkNeverShowsActivityOverARestingState() {
@@ -178,6 +225,81 @@ final class BackupStatusStabilizerTests: XCTestCase {
         let done = s.ingest(completed(), now: t(1.5))
         XCTAssertEqual(done.display.headlineKey, "backup.phase_completed", "finished never waits")
         XCTAssertNil(done.wakeAt)
+    }
+
+    /// #1769 review: while a background step is held back, the whole resting presentation stays -
+    /// headline, icon, detail fields, total - and only the live numbers and the knowledge gate follow
+    /// the scan. Mutation row: copying the detail fields from the incoming status again fails this.
+    func testAShortScanKeepsEveryDetailFieldOfTheRestingState() {
+        for rest in [restingAttention(), restingWaiting(), restingCompleted()] {
+            var s = BackupStatusStabilizer(dwell: 1.2)
+            _ = s.ingest(rest, now: t(0))
+            let incoming = scan(value: 101, fraction: 0.5, remaining: 9)
+
+            let held = s.ingest(incoming, now: t(10))
+            let d = held.display
+            XCTAssertEqual(d.headlineKey, rest.headlineKey, "\(rest.headlineKey): headline kept")
+            XCTAssertEqual(d.accessory, rest.accessory)
+            XCTAssertEqual(d.isActive, rest.isActive)
+            XCTAssertEqual(d.attentionCount, rest.attentionCount, "review action kept")
+            XCTAssertEqual(d.waitingCount, rest.waitingCount, "waiting detail kept")
+            XCTAssertEqual(d.nextAttemptAt, rest.nextAttemptAt, "retry time kept")
+            XCTAssertEqual(d.photoGroups, rest.photoGroups, "photo counts kept")
+            XCTAssertEqual(d.total, rest.total, "subtitle total kept")
+            XCTAssertEqual(d.showsLargeBackupHint, rest.showsLargeBackupHint)
+            XCTAssertEqual(d.listsFinalRows, rest.listsFinalRows)
+            XCTAssertEqual(d.backedUp, incoming.backedUp, "the backed-up count follows the scan")
+            XCTAssertEqual(d.remainingCount, incoming.remainingCount, "the remaining count follows the scan")
+            XCTAssertEqual(d.progressFraction, incoming.progressFraction, "the progress fraction follows the scan")
+            XCTAssertEqual(d.photoTotalIsKnown, incoming.photoTotalIsKnown, "the knowledge gate follows the scan")
+            XCTAssertEqual(held.wakeAt, t(12.5))
+        }
+    }
+
+    /// #1769 review: leaving the paused state applies at once - after Resume the first scan shows
+    /// immediately instead of holding "Paused" for the background delay.
+    /// Mutation row: routing the post-pause status through the background gate fails this.
+    func testLeavingThePausedStateAppliesAtOnce() {
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        _ = s.ingest(paused(), now: t(0))
+
+        let resumed = s.ingest(scanning(), now: t(0.5))
+        XCTAssertEqual(resumed.display.headlineKey, "backup.phase_scanning")
+        XCTAssertEqual(resumed.display.accessory, .activity)
+        XCTAssertNil(resumed.wakeAt, "leaving paused never waits")
+
+        let uploadingNow = s.ingest(uploading(value: 1), now: t(0.6))
+        XCTAssertEqual(uploadingNow.display.headlineKey, "backup.phase_uploading")
+        XCTAssertNil(uploadingNow.wakeAt)
+    }
+
+    /// A screen that closes during a background run drops it: the next background step starts a fresh
+    /// full delay instead of reusing the old run start.
+    func testACancelledBackgroundRunStartsAFreshDelay() {
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        _ = s.ingest(attention(), now: t(0))
+        _ = s.ingest(scanning(), now: t(10))
+
+        s.cancelPendingEntry()
+        let reopened = s.ingest(scanning(), now: t(20))
+
+        XCTAssertEqual(reopened.display.accessory, .attention)
+        XCTAssertEqual(reopened.wakeAt, t(22.5), "a fresh full background delay after cancel")
+    }
+
+    /// A background step from a resting state shows at the delay itself: with no visible background
+    /// headline before it, the dwell guard is nil and adds no time.
+    func testABackgroundStepFromRestShowsAtTheDelayWithoutDwell() {
+        var s = BackupStatusStabilizer(dwell: 1.0, backgroundVisibleAfter: 2.5)
+        _ = s.ingest(attention(), now: t(0))
+
+        let held = s.ingest(scanning(), now: t(10))
+        XCTAssertEqual(held.display.accessory, .attention)
+        XCTAssertEqual(held.wakeAt, t(12.5))
+
+        let shown = s.wake(now: t(12.5))
+        XCTAssertEqual(shown.display.headlineKey, "backup.phase_scanning", "no extra dwell from a resting state")
+        XCTAssertNil(shown.wakeAt)
     }
 
     func testFirstIngestDisplaysImmediately() {

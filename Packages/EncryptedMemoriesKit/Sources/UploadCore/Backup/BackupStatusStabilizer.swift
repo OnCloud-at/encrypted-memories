@@ -8,10 +8,11 @@ import Foundation
 /// the previous state was uploading with its count. Once a background run is visible, the next background
 /// headline still dwells `dwell`, so the row switches text at most about once a second.
 ///
-/// Every visible state - uploading with its count, paused with its reason, waiting, finished, a problem the
-/// person can fix - applies at once, so nothing important is delayed. Entering active from a resting state
-/// waits for `activeEntryDelay`: a short pass without work never swaps the resting icon for the spinning one
-/// and back.
+/// Pause, waiting, finished and problem states apply at once, so nothing important is delayed, and leaving
+/// the paused state applies at once too: the pause is the person's own state. An active visible state
+/// (uploading) behind an already-visible background headline still waits at most `dwell`. Entering active
+/// from a resting state waits for `activeEntryDelay`: a short pass without work never swaps the resting icon
+/// for the spinning one and back.
 ///
 /// While a headline is held back, numeric progress (count, remaining, speed, fraction) passes through
 /// immediately, except for a shrinking denominator: stale queue rows are removed while their sources are
@@ -94,6 +95,16 @@ public struct BackupStatusStabilizer: Sendable {
             return Decision(display: incoming, wakeAt: nil)
         }
 
+        // Leaving the paused state applies at once: the pause is the person's own state, so the first
+        // status after Resume never waits behind "Paused".
+        if current.accessory == .paused {
+            activeRequestedAt = nil
+            backgroundRunStartedAt = nil
+            clearPendingDenominator()
+            apply(incoming, at: now)
+            return Decision(display: incoming, wakeAt: nil)
+        }
+
         // A background step never replaces the headline on its own: it must run without a break for
         // `backgroundVisibleAfter` first. A visible state ends that run, so a short step never shows.
         if incoming.isBackgroundStep {
@@ -166,11 +177,14 @@ public struct BackupStatusStabilizer: Sendable {
         if now < visibleDue { nextWake = visibleDue }
         if let dwellDue, now < dwellDue { nextWake = Self.earlier(nextWake, dwellDue) }
 
-        // Hold the visible headline; the numbers come from the newest incoming status.
-        var held = incoming
-        held.headlineKey = current.headlineKey
-        held.accessory = current.accessory
-        held.isActive = current.isActive
+        // Hold the whole current presentation - headline, icon, detail fields and total all stay - and
+        // take over only the live numbers and the knowledge gate that shows them.
+        var held = current
+        held.backedUp = incoming.backedUp
+        held.remainingCount = incoming.remainingCount
+        held.uploadSpeedBytesPerSecond = incoming.uploadSpeedBytesPerSecond
+        held.progressFraction = incoming.progressFraction
+        held.photoTotalIsKnown = incoming.photoTotalIsKnown
         let numeric = applyActiveNumbers(held, over: current, now: now, latestTotal: incoming.total)
         return Decision(display: numeric.display, wakeAt: Self.earlier(nextWake, numeric.wakeAt))
     }
