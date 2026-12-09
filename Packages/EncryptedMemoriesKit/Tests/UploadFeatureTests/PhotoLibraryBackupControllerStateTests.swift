@@ -3104,6 +3104,30 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             await controller.shutdown()
         }
 
+        /// The Photos access returned to "not determined" while the backup is on (#1765): the same fixable
+        /// warning shows as for a denied access, and no pass runs. A backup that is off shows no warning.
+        func testANotDeterminedPhotoAccessWhileTheBackupIsOnAsksForIt() async throws {
+            let launch = try makeLaunchResumeFixture(
+                prefix: "backup-photo-access-not-determined", source: .wiFiWithMobileDataOff,
+                accessState: { .notDetermined }, rowState: .completed)
+            defer { launch.cleanup() }
+            let controller = launch.controller
+            launch.releaseResume()
+            _ = await waitUntil { controller.launchResumeEndedForTesting }
+
+            let display = try await projectedDisplay(of: controller)
+            XCTAssertEqual(display.headlineKey, "backup.phase_photo_access")
+            XCTAssertEqual(display.accessory, .attention)
+            XCTAssertTrue(display.asksForPhotoAccess, "the card shows the way to the system settings")
+            XCTAssertNil(display.nextAttemptAt, "no retry comes without the access")
+            XCTAssertEqual(launch.scan.starts.count, 0, "no pass runs without the access")
+
+            controller.disableBackup()
+            let off = await waitUntil { !BackupStatusPresentation(controller.status).asksForPhotoAccess }
+            XCTAssertTrue(off, "a backup that is off keeps its old projection without the warning")
+            await controller.shutdown()
+        }
+
         func testAWaitingBackupWithoutPhotoAccessNamesTheCauseAndNoRetryTime() async throws {
             let launch = try makeLaunchResumeFixture(
                 prefix: "backup-photo-access-denied-waiting", source: .wiFiWithMobileDataOff, accessState: { .denied },

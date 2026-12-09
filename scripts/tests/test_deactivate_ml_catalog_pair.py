@@ -1,4 +1,4 @@
-"""The deactivation removes only the active pointer and then proves the root catalog-v1 is unchanged."""
+"""The deactivation proves the root catalog-v1, removes only the active pointer, and proves the root again."""
 
 from __future__ import annotations
 
@@ -115,6 +115,10 @@ class DeactivateCatalogPairTests(unittest.TestCase):
         changed = self.deactivate(expected_root_v1="0" * 64)
         self.assertNotEqual(changed.returncode, 0)
         self.assertIn("Root catalog-v1.json has SHA-256", changed.stderr)
+        # The root catalog is checked before the delete, so a changed root catalog removes nothing.
+        log = self.log.read_text(encoding="utf-8") if self.log.exists() else ""
+        self.assertNotIn("DELETE", log)
+        self.assertIn("active-pair.json", self.remaining())
 
         (self.remote / "active-pair.json").write_bytes(b"{}")
         stays = self.deactivate(FAKE_R2_KEEPS_OBJECTS="1")

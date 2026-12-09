@@ -62,7 +62,8 @@ jobs:
           echo "mode=rollback" >> "$GITHUB_OUTPUT"
 
       # Apps without an accepted pair read the root catalog-v1 again. The root V2 mirrors and the history stay,
-      # so the next release continues the sequence. The run fails when the root catalog-v1 is not the legacy one.
+      # so the next release continues the sequence. The script proves the legacy SHA-256 of the root catalog-v1
+      # before it removes the pointer: when the root is not the legacy one, the run fails and deletes nothing.
       - name: Remove the active pointer
         if: steps.request.outputs.mode == 'deactivate'
         env:

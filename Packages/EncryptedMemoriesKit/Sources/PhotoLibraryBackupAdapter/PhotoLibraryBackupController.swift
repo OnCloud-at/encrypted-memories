@@ -2829,12 +2829,15 @@ public final class PhotoLibraryBackupController {
         )
     }
 
-    /// The person refused the Photos access, so the status asks for it (#1731).
+    /// The person refused the Photos access, or it returned to "not determined" while the backup is on,
+    /// so the status asks for it in the system settings (#1731, #1765). A backup that is off keeps its
+    /// old projection, so "not determined" only counts while the backup is on.
     private var isPhotoAccessDenied: Bool {
         #if DEBUG
             if accessDenialIsFixtureForTesting { return false }
         #endif
-        return accessState.isDenied
+        if accessState.isDenied { return true }
+        return isEnabled && accessState == .notDetermined
     }
 
     private func applyStatusProjection(_ projection: BackupStatusProjection) {
