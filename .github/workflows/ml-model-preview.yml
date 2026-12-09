@@ -302,10 +302,10 @@ jobs:
             --catalog-sequence "$CATALOG_SEQUENCE" \
             --channel preview \
             --allow-empty-v1 \
-            "${previous_args[@]}" \
-            "${retirement_args[@]}" \
-            "${feature_args[@]}" \
-            "${model_args[@]}"
+            ${previous_args[@]+"${previous_args[@]}"} \
+            ${retirement_args[@]+"${retirement_args[@]}"} \
+            ${feature_args[@]+"${feature_args[@]}"} \
+            ${model_args[@]+"${model_args[@]}"}
 
           xcrun swift scripts/verify-ml-catalog-signature.swift --pointer "$RELEASE_ROOT/active-pair.json"
           xcrun swift scripts/verify-ml-catalog-signature.swift "$RELEASE_ROOT/catalog-v1.json" "$RELEASE_ROOT/catalog-v1.sig"
