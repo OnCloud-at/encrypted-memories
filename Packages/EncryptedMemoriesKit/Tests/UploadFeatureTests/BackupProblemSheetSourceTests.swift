@@ -204,6 +204,18 @@ final class BackupProblemSheetSourceTests: XCTestCase {
             XCTAssertNotNil(display.localizedWaitingDetail, "the waiting line opens the list")
         }
 
+        /// A calm deletion row opens the problem list from the info beside the count (#1706). The fixture marks its
+        /// scan finished, like the pass that a foreground launch runs, so the resting status counts the photo
+        /// groups and the info line opens the list; without a confirmed photo total the info stays hidden (#1770).
+        func testTheDeletedFixtureShowsTheInfoLineThatOpensTheList() async throws {
+            let controller = try makeBackupController()
+            XCTAssertTrue(controller.installDeletedElsewhereFixtureForTesting())
+            try await pollUntilOrFail { controller.status.photoGroups?.deletedInProton == 1 }
+            let display = BackupStatusPresentation(controller.status)
+            XCTAssertEqual(display.infoLines.map(\.group), [.deletedInProton])
+            XCTAssertEqual(display.infoLines.map(\.opensList), [true], "the deleted line opens the problem list")
+        }
+
         func testTheBackupSourceFollowsItsListAndItsKeyChangesWithTheBackupStatus() async throws {
             let controller = try makeBackupController()
             let source = BackupProblemSheetSource.backup(controller)

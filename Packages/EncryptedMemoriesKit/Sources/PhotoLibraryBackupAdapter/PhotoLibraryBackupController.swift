@@ -1982,6 +1982,7 @@ public final class PhotoLibraryBackupController {
             isUserPaused = false
             accessState = .denied
             accessDenialIsFixtureForTesting = true
+            markPhotoScanFinishedForFixture()
             refreshFromQueue()
             return true
         }
@@ -2038,8 +2039,17 @@ public final class PhotoLibraryBackupController {
             isUserPaused = false
             accessState = .denied
             accessDenialIsFixtureForTesting = true
+            markPhotoScanFinishedForFixture()
             refreshFromQueue()
             return true
+        }
+
+        /// A UI-test fixture runs no pass: its controller is not in the shared lifecycle ref, so no foreground
+        /// activation starts one and no scan ever finishes. A real launch runs a pass on activation whose scan
+        /// finishes, so the fixture marks the scan finished; the resting status then counts the photo groups and
+        /// shows the info beside the count, the one way into the problem list for a calm row (#1706, #1770).
+        private func markPhotoScanFinishedForFixture() {
+            photoDisplayContext.scanFinished = true
         }
 
         /// Seeds one photo that waits for its upload while the person paused the backup, without PhotoKit or a
