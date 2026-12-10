@@ -1232,11 +1232,18 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_includes build.fetch("run"), "set -euo pipefail"
     refute_match(/\|\||;\s*true/, command)
     refute build.key?("continue-on-error"), "The Release build must not continue on error"
-    # It runs after a failed Debug run too, so one run reports both results.
     assert_includes build.fetch("if"), "!cancelled()"
-    # It builds after the dependencies are ready and after the Debug tests, and it runs even when those tests fail.
+    # It builds right after the dependencies are ready and before the Debug tests: a compile error of the Release build
+    # ends the job within minutes instead of after a whole test phase, and the tests wait for its success.
     assert_operator steps.index { |step| step["id"] == "prepare" }, :<, steps.index(build)
-    assert_operator steps.index { |step| step["id"] == "tests" }, :<, steps.index(build)
+    assert_operator steps.index(build), :<, steps.index { |step| step["id"] == "tests" }
+    tests_step = steps.find { |step| step["id"] == "tests" }
+    assert_includes tests_step.fetch("if"), "steps.release-test-build.outcome == 'success'"
+    [["success", true], ["failure", false], ["skipped", false]].each do |release, runs|
+      context = {"github.event_name" => "merge_group", "steps.prepare.outcome" => "success", "steps.release-test-build.outcome" => release}
+      assert_equal runs, evaluate(tests_step.fetch("if"), context), "the tests run only after a Release build that succeeded (#{release})"
+    end
+    assert_equal 120, package.fetch("timeout-minutes"), "green runs took up to 71 minutes"
     {"merge_group" => true, "workflow_dispatch" => true, "pull_request" => false}.each do |event, expected|
       [["success", expected], ["failure", false]].each do |prepared, runs|
         context = {"github.event_name" => event, "steps.prepare.outcome" => prepared}
@@ -1406,8 +1413,18 @@ class PullRequestWorkflowTests < Minitest::Test
     tests = steps.find { |step| step["id"] == "tests" }
     assert_equal "#{sampler} bash ./scripts/verify-ios-app-tests.sh", build.fetch("run")
     # The hosted tests also copy their output to a log for the duration report; the sampler stays the inner command.
-    assert_equal "bash .github/scripts/capture_test_log.sh \"$RUNNER_TEMP/ios-hosted-tests.log\" #{sampler} bash ./scripts/verify-ios-app-tests.sh",
+    # The step limit bounds both attempts of the timeout wrapper (60 minutes each): a hang is run once more, a failed test is not.
+    assert_equal "bash .github/scripts/capture_test_log.sh \"$RUNNER_TEMP/ios-hosted-tests.log\" python3 -I .github/scripts/run_with_timeout_retry.py 60 #{sampler} bash ./scripts/verify-ios-app-tests.sh",
                  tests.fetch("run")
+    # The tests took up to 43 minutes in green runs: an attempt keeps 40 % above that, and the step holds both attempts.
+    assert_equal 125, tests.fetch("timeout-minutes")
+    assert_operator tests.fetch("timeout-minutes"), :>, 2 * 60
+    assert_operator 60, :>=, 43 * 1.39
+    # The job holds the steps before the tests (33 minutes at most), both attempts and the closing steps.
+    job = @workflow.fetch("jobs").fetch("ios-verification")
+    assert_equal 180, job.fetch("timeout-minutes")
+    assert_operator job.fetch("timeout-minutes"), :>=, 33 + tests.fetch("timeout-minutes")
+    assert_operator job.fetch("timeout-minutes"), :<, 360
     assert_equal ["test-build", "tests"], steps.select { |step| step["run"].to_s.include?("run_with_runner_samples.sh") }.map { |step| step["id"] }
     # A step with the sampler keeps its own result: no continue-on-error, and the sampler is a plain prefix of the command.
     [build, tests].each { |step| refute step.key?("continue-on-error"), step.fetch("name") }
