@@ -80,6 +80,21 @@ encryptedmemories_pin_generated_project_packages() {
   cp "$project_destination" "$workspace_destination"
 }
 
+# Sets ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS to `-jobs N` when ENCRYPTED_MEMORIES_XCODEBUILD_JOBS holds a positive
+# integer, and to an empty array when it is unset or empty. Without the variable xcodebuild keeps its default (one
+# job per CPU). The GitHub-hosted iOS job sets it, because the default saturates its 3 CPUs. Pass the array to every
+# xcodebuild call that compiles: ${ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS[@]+"${ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS[@]}"}
+encryptedmemories_set_xcodebuild_jobs_args() {
+  ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS=()
+  local jobs="${ENCRYPTED_MEMORIES_XCODEBUILD_JOBS:-}"
+  [[ -n "$jobs" ]] || return 0
+  if [[ ! "$jobs" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ENCRYPTED_MEMORIES_XCODEBUILD_JOBS must be a positive integer, got: $jobs" >&2
+    return 64
+  fi
+  ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS=(-jobs "$jobs")
+}
+
 # Resolves the pinned package graph into the shared caches. The optional second argument is the Xcode project;
 # without it xcodebuild resolves the package in the current directory.
 encryptedmemories_resolve_xcode_packages() {

@@ -358,6 +358,10 @@ jobs:
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !(github.event_name == 'merge_group' && needs.queue-path-policy.result == 'success' && needs.queue-path-policy.outputs.run_macos == 'false') }}
     runs-on: xcode-27
     timeout-minutes: 120
+    # Two compile jobs on the 3 CPUs of this runner. With the default (one job per CPU) the load stayed at 6 to 7 during
+    # the builds, and five of about nine queue runs of 2026-12-06 lost the runner (#1694). Local builds set nothing.
+    env:
+      ENCRYPTED_MEMORIES_XCODEBUILD_JOBS: "2"
     outputs:
       architecture: ${{ steps.architecture.outcome }}
       shell: ${{ steps.shell.outcome }}

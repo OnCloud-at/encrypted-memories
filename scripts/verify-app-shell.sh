@@ -36,8 +36,10 @@ fi
 encryptedmemories_pin_generated_project_packages "$ROOT"
 
 encryptedmemories_resolve_xcode_packages "$scheme" EncryptedMemories.xcodeproj
+encryptedmemories_set_xcodebuild_jobs_args
 
 xcodebuild build \
+  ${ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS[@]+"${ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS[@]}"} \
   -project EncryptedMemories.xcodeproj \
   -scheme "$scheme" \
   -destination "$destination" \

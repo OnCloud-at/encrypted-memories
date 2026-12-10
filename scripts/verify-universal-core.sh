@@ -129,6 +129,7 @@ build_scheme() {
 
   echo "[core-gate] building $label$scheme for $platform_name"
   xcrun xcodebuild \
+    ${ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS[@]+"${ENCRYPTED_MEMORIES_XCODEBUILD_JOBS_ARGS[@]}"} \
     -scheme "$scheme" \
     -destination "$destination" \
     -derivedDataPath "$derived_data" \
@@ -139,6 +140,8 @@ build_scheme() {
     -quiet \
     build
 }
+
+encryptedmemories_set_xcodebuild_jobs_args
 
 pushd "$PACKAGE" >/dev/null
 
