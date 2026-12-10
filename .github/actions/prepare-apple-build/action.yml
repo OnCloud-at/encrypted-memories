@@ -74,7 +74,11 @@ runs:
         SDK_VERSION: ${{ inputs.sdk-version }}
       run: |
         set -euo pipefail
-        bash ./scripts/update-proton-sdk.sh "$SDK_VERSION"
+        source .github/scripts/release_failure.sh
+        # A GitHub outage fails the clone for a moment ("could not read Username"). The restore starts from the same state on
+        # every attempt (it clones only when the checkout is missing), so three attempts with a delay of 10 and 20 seconds are safe.
+        # A failure that repeats, such as a pin that does not match, still fails the step.
+        retry_command 3 10 "Restoring the Proton Drive SDK" -- bash ./scripts/update-proton-sdk.sh "$SDK_VERSION"
 
     - name: Calculate dependency cache key
       id: dependency-cache-key
@@ -138,9 +142,12 @@ runs:
       run: |
         set -euo pipefail
         source scripts/build-paths.sh
+        source .github/scripts/release_failure.sh
         [[ -f Packages/EncryptedMemoriesKit/Package.resolved ]]
         [[ -f BuildSupport/Package.resolved ]]
-        swift package \
+        # "The request timed out" of a package host is a network error; the resolve repeats up to three times with a delay of
+        # 10 and 20 seconds. The pinned versions do not change between attempts, so a failure that repeats still fails the step.
+        retry_command 3 10 "Resolving the SwiftPM graph" -- swift package \
           --package-path Packages/EncryptedMemoriesKit \
           --scratch-path "$ENCRYPTED_MEMORIES_SPM_SCRATCH" \
           --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE" \
@@ -154,6 +161,7 @@ runs:
       run: |
         set -euo pipefail
         source scripts/build-paths.sh
+        source .github/scripts/release_failure.sh
         [[ -f BuildSupport/Package.resolved ]]
         xcodegen generate
         encryptedmemories_pin_generated_project_packages "$GITHUB_WORKSPACE"
@@ -163,7 +171,8 @@ runs:
         cmp \
           EncryptedMemories.xcworkspace/xcshareddata/swiftpm/Package.resolved \
           BuildSupport/Package.resolved
-        encryptedmemories_resolve_xcode_packages EncryptedMemoriesMobile EncryptedMemories.xcodeproj
+        # The same network errors as in the SwiftPM graph above; the resolve takes the versions from the resolved file only.
+        retry_command 3 10 "Resolving the Xcode package graph" -- encryptedmemories_resolve_xcode_packages EncryptedMemoriesMobile EncryptedMemories.xcodeproj
 
     - name: Save resolved SwiftPM dependencies
       if: ${{ inputs.save-cache != 'false' && inputs.build-profile != 'app' && steps.spm-cache.outputs.cache-hit != 'true' }}
