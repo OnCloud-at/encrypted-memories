@@ -36,7 +36,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
     func testPauseStopsTheVideoInItsCard() {
         let card = playCardVideo(in: app)
 
-        app.buttons["onThisDay.pause.1"].tap()
+        app.tapOnScreen(app.buttons["onThisDay.pause.1"])
 
         XCTAssertTrue(waitUntil(timeout: 15) { card.identifier == "onThisDay.card" }, "Pause did not stop the video")
         XCTAssertTrue(app.buttons["onThisDay.play.1"].waitForExistence(timeout: 5), "the card does not offer Play")
@@ -110,7 +110,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
     func testTheContextMenuOfThePlayingCardStopsItsVideo() {
         let card = playCardVideo(in: app)
 
-        card.press(forDuration: 1.2)
+        app.pressOnScreen(card, forDuration: 1.2)
         XCTAssertTrue(app.buttons["Show in Library"].waitForExistence(timeout: 10), "the card's menu did not open")
         XCTAssertTrue(
             waitUntil(timeout: 5) { card.identifier == "onThisDay.card" }, "the card video plays under its own menu")
@@ -122,7 +122,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         // Play is off while the closing menu still covers the library, and comes back once it no longer does.
         let play = app.buttons["onThisDay.play.1"].firstMatch
         XCTAssertTrue(waitUntil { play.isEnabled }, "Play stayed off after the menu closed")
-        play.tap()
+        app.tapOnScreen(play)
         XCTAssertTrue(
             waitUntil(timeout: 15) { card.identifier == "onThisDay.card.playing" },
             "Play did not start the video after the menu closed")
@@ -134,11 +134,11 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         openOnThisDayArea(in: app)
         let card = app.onThisDayCard(yearsAgo: 1)
         let next = app.buttons["onThisDay.next.1"].firstMatch
-        for _ in 0..<2 { next.tap() }
+        for _ in 0..<2 { app.tapOnScreen(next) }
         XCTAssertTrue(waitUntil(timeout: 15) { card.value as? String == "3 of 4" }, "the pager did not move")
 
-        next.tap()
-        app.buttons["onThisDay.play.1"].firstMatch.tap()
+        app.tapOnScreen(next)
+        app.tapOnScreen(app.buttons["onThisDay.play.1"].firstMatch)
         XCTAssertTrue(
             waitUntil(timeout: 15) { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
@@ -209,11 +209,11 @@ extension XCTestCase {
         openOnThisDayArea(in: app)
         let card = app.onThisDayCard(yearsAgo: 1)
         let next = app.buttons["onThisDay.next.1"].firstMatch
-        for _ in 0..<3 { next.tap() }
+        for _ in 0..<3 { app.tapOnScreen(next) }
         XCTAssertTrue(
             waitUntil(timeout: 15) { card.value as? String == "4 of 4" }, "the video card did not come to the front")
 
-        app.buttons["onThisDay.play.1"].firstMatch.tap()
+        app.tapOnScreen(app.buttons["onThisDay.play.1"].firstMatch)
         XCTAssertTrue(
             waitUntil(timeout: 15) { card.identifier == "onThisDay.card.playing" }, "Play did not start the video")
         return card

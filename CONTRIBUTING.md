@@ -169,6 +169,8 @@ CI refuses this switch, and the gate before review runs without it.
 
 `./scripts/verify-ios-app-tests.sh ui` runs the UI tests. They launch the app in the simulator on an offline test
 account and tap through it. They need no Proton account and no network. Add a UI test when you add a user action.
+On the iOS 26.5 runtime XCTest reports elements as not hittable that a touch reaches; tap such an element by coordinate with
+`tapOnScreen` (or press it with `pressOnScreen`) of the UI test target instead of `tap()`.
 The iOS app tests and UI tests need a Mac with Apple silicon: the Proton Drive SDK has no x86_64 iOS Simulator build.
 
 Run the platform shell build when your change affects that app:

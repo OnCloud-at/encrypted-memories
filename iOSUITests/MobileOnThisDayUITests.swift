@@ -25,7 +25,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertEqual(app.buttons["onThisDay.next.1"].firstMatch.label, "Next photo, 1 year ago")
         XCTAssertEqual(app.buttons["onThisDay.previous.1"].firstMatch.label, "Previous photo, 1 year ago")
         let next = app.buttons["onThisDay.next.1"].firstMatch
-        for _ in 0..<3 { next.tap() }
+        for _ in 0..<3 { app.tapOnScreen(next) }
         XCTAssertTrue(waitForValue("4 of 4", of: app.onThisDayCard(yearsAgo: 1)), "the video card did not show")
         XCTAssertEqual(app.buttons["onThisDay.play.1"].firstMatch.label, "Play, 1 year ago")
     }
@@ -60,7 +60,7 @@ final class MobileOnThisDayUITests: XCTestCase {
     func testTappingAMemoryOpensTheViewer() {
         openOnThisDayArea(in: app)
 
-        app.onThisDayCard(yearsAgo: 1).tap()
+        app.tapOnScreen(app.onThisDayCard(yearsAgo: 1))
 
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10), "the viewer did not open")
     }
@@ -72,7 +72,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertTrue(waitForValue("4 of 4", of: stack), "the video card did not come to the front")
         XCTAssertTrue(stack.label.hasPrefix("1 year ago, Video, "), "VoiceOver must say that the card is a video")
 
-        app.buttons["onThisDay.play.1"].firstMatch.tap()
+        app.tapOnScreen(app.buttons["onThisDay.play.1"].firstMatch)
         // The fixture cannot stream the video: the card stays in the area with its position, and Play never opens
         // the viewer.
         XCTAssertFalse(app.buttons["Close"].waitForExistence(timeout: 3), "Play must not open the viewer")
@@ -89,11 +89,11 @@ final class MobileOnThisDayUITests: XCTestCase {
         let previous = app.buttons["onThisDay.previous.1"].firstMatch
         XCTAssertFalse(previous.isEnabled, "the first card has no previous card")
 
-        next.tap()
+        app.tapOnScreen(next)
         XCTAssertTrue(waitForValue("2 of 4", of: stack), "Next did not bring the next card")
-        previous.tap()
+        app.tapOnScreen(previous)
         XCTAssertTrue(waitForValue("1 of 4", of: stack), "Previous did not bring the card back")
-        for _ in 0..<3 { next.tap() }
+        for _ in 0..<3 { app.tapOnScreen(next) }
         XCTAssertTrue(waitForValue("4 of 4", of: stack))
         XCTAssertFalse(next.isEnabled, "the last card has no next card")
     }
@@ -108,7 +108,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         hierarchy.lifetime = .keepAlways
         add(hierarchy)
 
-        app.buttons["onThisDay.next.1"].firstMatch.tap()
+        app.tapOnScreen(app.buttons["onThisDay.next.1"].firstMatch)
         XCTAssertTrue(waitForValue("2 of 4", of: stack), "the Next button of the area did not respond")
         XCTAssertFalse(
             app.otherElements["Loading your library…"].exists, "the faded loading cover is still an element")
@@ -130,7 +130,7 @@ final class MobileOnThisDayUITests: XCTestCase {
     func testShowInLibraryClosesTheAreaAndRevealsThePhoto() {
         openOnThisDayArea(in: app)
 
-        app.buttons["onThisDay.reveal.1"].firstMatch.tap()
+        app.tapOnScreen(app.buttons["onThisDay.reveal.1"].firstMatch)
 
         XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
         let revealed = app.descendants(matching: .any)[gridLabel(forYearsAgo: 1, hour: 9)]
@@ -151,7 +151,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertTrue(waitForValue("1 of 4", of: card), "the stack of one year ago does not hold four photos")
         let hide = app.buttons["Hide Memory"]
 
-        card.press(forDuration: 1.2)
+        app.pressOnScreen(card, forDuration: 1.2)
         XCTAssertTrue(hide.waitForExistence(timeout: 10), "the card's menu has no Hide Memory")
         hide.tap()
         XCTAssertTrue(waitForValue("1 of 3", of: card), "the hidden photo stayed in its stack")
@@ -161,7 +161,7 @@ final class MobileOnThisDayUITests: XCTestCase {
 
         // Hide the first two photos; the card then shows the third.
         for remaining in ["1 of 3", "1 of 2"] {
-            card.press(forDuration: 1.2)
+            app.pressOnScreen(card, forDuration: 1.2)
             XCTAssertTrue(hide.waitForExistence(timeout: 10), "the card's menu has no Hide Memory")
             hide.tap()
             XCTAssertTrue(waitForValue(remaining, of: card), "the hidden photo stayed in its stack")
@@ -328,7 +328,7 @@ final class MobileOnThisDaySwipeUITests: XCTestCase {
                 waitForValue("\(index) of 4", of: stack), "swipe \(attempt + 1) on the card did not change the photo")
         }
 
-        stack.tap()
+        app.tapOnScreen(stack)
         let close = app.buttons["Close"]
         XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer did not open")
         close.tap()

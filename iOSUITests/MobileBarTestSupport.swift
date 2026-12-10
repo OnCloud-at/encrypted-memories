@@ -72,16 +72,28 @@ extension XCUIApplication {
     /// element inside a presentation is covered by that presentation and fails the check. A failed check ends the call
     /// without a tap.
     func tapOnScreen(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        onScreenCentre(of: element, file: file, line: line)?.tap()
+    }
+
+    /// Presses an element at its centre for `duration` seconds, under the same checks as `tapOnScreen`.
+    func pressOnScreen(
+        _ element: XCUIElement, forDuration duration: TimeInterval, file: StaticString = #filePath,
+        line: UInt = #line
+    ) {
+        onScreenCentre(of: element, file: file, line: line)?.press(forDuration: duration)
+    }
+
+    private func onScreenCentre(of element: XCUIElement, file: StaticString, line: UInt) -> XCUICoordinate? {
         guard element.waitForExistence(timeout: 10) else {
             XCTFail("\(element) does not exist", file: file, line: line)
-            return
+            return nil
         }
         let frame = element.frame
         guard liesOnScreenClearOfBars(frame) else {
             XCTFail("\(frame) lies in the window, clear of \(coveringFrames())", file: file, line: line)
-            return
+            return nil
         }
-        element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        return element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
     }
 
     func liesOnScreenClearOfBars(_ frame: CGRect) -> Bool {
