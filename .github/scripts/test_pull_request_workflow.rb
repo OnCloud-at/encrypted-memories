@@ -668,11 +668,13 @@ class PullRequestWorkflowTests < Minitest::Test
     end
   end
 
-  # The iPhone Duo UI tests give advice on pull requests that change UI code; they never block a merge.
-  def test_the_duo_ui_tests_run_only_for_ui_pull_requests_and_never_block
+  # The iPhone Duo UI tests give advice on request: the label ui-duo on a pull request that changes UI code, or a manual
+  # dispatch. They never block a merge. The nightly run covers main on the iPhone Duo every day.
+  def test_the_duo_ui_tests_run_on_request_for_ui_pull_requests_and_never_block
     workflow = YAML.load_file(File.join(WORKFLOWS, "duo-ui-tests.yml"))
     events = workflow["on"] || workflow.fetch(true)
-    assert_equal ["pull_request"], events.keys
+    assert_equal %w[pull_request workflow_dispatch], events.keys
+    assert_equal %w[opened reopened synchronize labeled], events.fetch("pull_request").fetch("types")
     paths = events.fetch("pull_request").fetch("paths")
     %w[iOSApp/** iOSWidget/** iOSUITests/** project.yml scripts/verify-ios-app-tests.sh scripts/build-paths.sh
        .github/scripts/run_ui_tests_with_retry.sh .github/workflows/duo-ui-tests.yml].each do |path|
@@ -681,9 +683,18 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal ["duo-ui"], workflow.fetch("jobs").keys
     job = workflow.fetch("jobs").fetch("duo-ui")
     assert_equal true, job.fetch("continue-on-error")
-    refute job.key?("if"), "the job runs for every matching pull request"
-    # A run takes about 40 to 60 minutes; the limit is 75 minutes.
-    assert_equal 75, job.fetch("timeout-minutes")
+    # Without the label ui-duo the job skips. Another label on the pull request skips it too, in a group of its own, so
+    # that the run never cancels a Duo run in progress.
+    condition = job.fetch("if")
+    assert_includes condition, "github.event_name == 'workflow_dispatch'"
+    assert_includes condition, "contains(github.event.pull_request.labels.*.name, 'ui-duo')"
+    assert_includes condition, "github.event.action != 'labeled' || github.event.label.name == 'ui-duo'"
+    group = workflow.fetch("concurrency").fetch("group")
+    assert_includes group, "github.event.action == 'labeled' && github.event.label.name != 'ui-duo'"
+    assert_includes group, "github.run_id"
+    assert_equal true, workflow.fetch("concurrency").fetch("cancel-in-progress")
+    # The suite needs 98 to 153 minutes on the hosted runner (nightly measurement); the limit leaves room for that.
+    assert_equal 210, job.fetch("timeout-minutes")
     refute_includes REQUIRED_CHECKS, job.fetch("name")
     assert_equal({"contents" => "read"}, workflow.fetch("permissions"))
     assert_equal @workflow.fetch("env").fetch("DEVELOPER_DIR"), workflow.fetch("env").fetch("DEVELOPER_DIR")
