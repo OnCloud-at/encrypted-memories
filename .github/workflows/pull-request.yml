@@ -154,6 +154,7 @@ jobs:
           python3 .github/scripts/test_list_retried_tests.py
           python3 .github/scripts/test_nightly_ui_evidence.py
           python3 .github/scripts/test_release_nightly_gate.py
+          python3 .github/scripts/test_self_hosted_runner.py
           python3 -B .github/scripts/test_create_duo_simulator.py
           python3 .github/scripts/test_ios_test_commands.py
           python3 .github/scripts/test_report_build_storage.py

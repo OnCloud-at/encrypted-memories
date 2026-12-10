@@ -12,9 +12,11 @@ class PullRequestWorkflowTests < Minitest::Test
     "Repository hygiene", "Swift style", "Swift package tests", "iOS app tests",
     "Shared architecture", "macOS app shell", "iOS app shell", "iOS UI tests"
   ].freeze
+  # The labels of the repository's self-hosted macOS runner (#1773).
+  SELF_HOSTED_RUNNER = %w[self-hosted macOS ARM64 em-selfhosted-xl].freeze
 
   def setup
-    @workflow = YAML.load_file(File.join(WORKFLOWS, "pull-request.yml"))
+    @workflow = YAML.load_file(File.join(WORKFLOWS, "pull-request.yml"), aliases: true)
   end
 
   def evaluate(expression, context)
@@ -637,7 +639,7 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal 2, script.scan("--max-time").length
     assert_equal 2, script.scan("--retry 3").length
     refute_match(/latest/i, script)
-    action = YAML.load_file(File.join(WORKFLOWS, "../actions/install-swiftlint/action.yml"))
+    action = YAML.load_file(File.join(WORKFLOWS, "../actions/install-swiftlint/action.yml"), aliases: true)
     assert_equal action.fetch("runs").fetch("steps").first.fetch("env").fetch("SWIFTLINT_VERSION"), env.fetch("SWIFTLINT_VERSION")
     style = linux.fetch("steps").find { |step| step["id"] == "style" }
     assert_equal "${{ runner.temp }}/swift/usr/lib", style.fetch("env").fetch("LINUX_SOURCEKIT_LIB_PATH")
@@ -679,14 +681,14 @@ class PullRequestWorkflowTests < Minitest::Test
   def test_other_workflows_stay_outside_the_queue
     Dir[File.join(WORKFLOWS, "*.yml")].each do |path|
       next if File.basename(path) == "pull-request.yml"
-      refute (YAML.load_file(path)["on"] || YAML.load_file(path).fetch(true)).key?("merge_group"), File.basename(path)
+      refute (YAML.load_file(path, aliases: true)["on"] || YAML.load_file(path, aliases: true).fetch(true)).key?("merge_group"), File.basename(path)
     end
   end
 
   # The iPhone Duo UI tests give advice on request: the label ui-duo on a pull request that changes UI code, or a manual
   # dispatch. They never block a merge. The nightly run covers main on the iPhone Duo every day.
   def test_the_duo_ui_tests_run_on_request_for_ui_pull_requests_and_never_block
-    workflow = YAML.load_file(File.join(WORKFLOWS, "duo-ui-tests.yml"))
+    workflow = YAML.load_file(File.join(WORKFLOWS, "duo-ui-tests.yml"), aliases: true)
     events = workflow["on"] || workflow.fetch(true)
     assert_equal %w[pull_request workflow_dispatch], events.keys
     assert_equal %w[opened reopened synchronize labeled], events.fetch("pull_request").fetch("types")
@@ -718,32 +720,40 @@ class PullRequestWorkflowTests < Minitest::Test
   # The nightly run is the only hosted UI coverage of main, because the merge queue never runs the UI tests
   # (#1134, #1197), and it backs the release gate (#1166); it never touches pull requests or the queue.
   def test_nightly_ui_tests_cover_main_on_both_simulators_and_never_block
-    workflow = YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"))
+    workflow = YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"), aliases: true)
     events = workflow["on"] || workflow.fetch(true)
     assert_equal %w[schedule workflow_dispatch], events.keys
     assert_equal [{"cron" => "30 2 * * *"}], events.fetch("schedule")
     jobs = workflow.fetch("jobs")
-    assert_equal %w[default-simulator iphone-duo], jobs.keys
+    assert_equal %w[select default-simulator-self-hosted default-simulator-watch default-simulator-hosted default-simulator iphone-duo], jobs.keys
     jobs.each_value do |job|
       refute job.key?("continue-on-error"), "a failed nightly UI test must fail the job"
       refute_includes REQUIRED_CHECKS, job.fetch("name")
-      assert_equal "xcode-27", job.fetch("runs-on")
     end
-    assert_equal 240, jobs.fetch("default-simulator").fetch("timeout-minutes")
+    assert_equal SELF_HOSTED_RUNNER, jobs.fetch("default-simulator-self-hosted").fetch("runs-on")
+    assert_equal "xcode-27", jobs.fetch("default-simulator-hosted").fetch("runs-on")
+    assert_equal "xcode-27", jobs.fetch("iphone-duo").fetch("runs-on")
+    %w[select default-simulator-watch default-simulator].each { |id| assert_equal "ubuntu-24.04", jobs.fetch(id).fetch("runs-on") }
+    assert_equal 240, jobs.fetch("default-simulator-self-hosted").fetch("timeout-minutes")
+    assert_equal 240, jobs.fetch("default-simulator-hosted").fetch("timeout-minutes")
     assert_equal 210, jobs.fetch("iphone-duo").fetch("timeout-minutes")
-    assert_equal({"contents" => "read"}, workflow.fetch("permissions"))
+    assert_equal({"contents" => "read", "actions" => "read"}, workflow.fetch("permissions"))
     assert_equal @workflow.fetch("env").fetch("DEVELOPER_DIR"), workflow.fetch("env").fetch("DEVELOPER_DIR")
   end
 
   # A nightly job is green only when UI tests ran (#1134, read by the release gate #1166): the evidence step is the
   # last judge of each job, whatever happened to the steps before it, and the pull-request Duo job stays as it is.
+  CLAIMED = "steps.claim.outputs.proceed != 'false'"
   NIGHTLY_EVIDENCE = {
-    "default-simulator" => {"result" => "ios-ui.xcresult", "artifact" => "nightly-ui-evidence-default-simulator"},
-    "iphone-duo" => {"result" => "ios-ui-duo.xcresult", "artifact" => "nightly-ui-evidence-iphone-duo"}
+    "default-simulator-self-hosted" => {"key" => "default-simulator", "result" => "ios-ui.xcresult",
+                                        "artifact" => "nightly-ui-evidence-default-simulator", "if" => "${{ always() && #{CLAIMED} }}"},
+    "default-simulator-hosted" => {"key" => "default-simulator", "result" => "ios-ui.xcresult",
+                                   "artifact" => "nightly-ui-evidence-default-simulator", "if" => "${{ always() && #{CLAIMED} }}"},
+    "iphone-duo" => {"key" => "iphone-duo", "result" => "ios-ui-duo.xcresult", "artifact" => "nightly-ui-evidence-iphone-duo", "if" => "${{ always() }}"}
   }.freeze
 
   def nightly_job(id)
-    YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml")).fetch("jobs").fetch(id)
+    YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"), aliases: true).fetch("jobs").fetch(id)
   end
 
   def nightly_step(job_id, step_id)
@@ -755,15 +765,15 @@ class PullRequestWorkflowTests < Minitest::Test
       steps = nightly_job(job_id).fetch("steps")
       evidence = nightly_step(job_id, "evidence")
       refute_nil evidence, "#{job_id} needs the evidence step"
-      assert_equal "${{ always() }}", evidence.fetch("if"), "the evidence step runs after every failure, also after a time limit, and never depends on an earlier outcome"
+      assert_equal expected.fetch("if"), evidence.fetch("if"), "the evidence step runs after every failure, also after a time limit, and never depends on an earlier outcome"
       refute evidence.key?("continue-on-error"), "a failed evidence step must fail the job"
-      assert_equal job_id, evidence.fetch("env").fetch("JOB_ID")
+      assert_equal expected.fetch("key"), evidence.fetch("env").fetch("JOB_ID")
       assert_equal "${{ runner.temp }}/#{expected.fetch("result")}", evidence.fetch("env").fetch("RESULT")
       assert_includes evidence.fetch("run"), "nightly_ui_evidence.py"
       assert_operator steps.index(nightly_step(job_id, "ui")), :<, steps.index(evidence)
       upload = steps.find { |step| step["uses"].to_s.start_with?("actions/upload-artifact") && step.dig("with", "name") == expected.fetch("artifact") }
       refute_nil upload, "#{job_id} uploads the evidence under a fixed name"
-      assert_equal "${{ always() }}", upload.fetch("if")
+      assert_equal expected.fetch("if"), upload.fetch("if")
       assert_equal "${{ runner.temp }}/ui-evidence/ui-evidence.json", upload.fetch("with").fetch("path")
       assert_equal "error", upload.fetch("with").fetch("if-no-files-found")
       # A rerun keeps the run id, so the static name exists from the earlier attempt: without `overwrite` the upload
@@ -787,10 +797,10 @@ class PullRequestWorkflowTests < Minitest::Test
 
   # The nightly run is run once more when every failed job names the infrastructure (a lost runner, a time limit). The release gate reads only the latest attempt, so the whole run starts again.
   def test_a_nightly_run_that_failed_for_the_infrastructure_is_run_once_more_by_a_workflow_with_a_separate_write_job
-    workflow = YAML.load_file(File.join(WORKFLOWS, "nightly-retry.yml"))
+    workflow = YAML.load_file(File.join(WORKFLOWS, "nightly-retry.yml"), aliases: true)
     trigger = workflow["on"] || workflow.fetch(true)
     assert_equal ["Nightly iOS UI tests"], trigger.dig("workflow_run", "workflows")
-    assert_equal YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml")).fetch("name"), "Nightly iOS UI tests"
+    assert_equal YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"), aliases: true).fetch("name"), "Nightly iOS UI tests"
     assert_equal ["completed"], trigger.dig("workflow_run", "types")
     assert_equal({}, workflow.fetch("permissions"))
     assert_equal %w[classify rerun], workflow.fetch("jobs").keys
@@ -822,11 +832,13 @@ class PullRequestWorkflowTests < Minitest::Test
 
   # The only steps of the nightly run that may continue after a failure: diagnostics, the simulator preboot and the
   # optional retention of result bundles. Every other step decides the result, so a failure of it fails the job.
+  DEFAULT_SIMULATOR_CONTINUE_ON_ERROR = [
+    "Record the runner state at the start", "Start the simulator",
+    "Retain the result of the first attempt after a retry", "Record the runner state at the end"
+  ].freeze
   NIGHTLY_CONTINUE_ON_ERROR = {
-    "default-simulator" => [
-      "Record the runner state at the start", "Start the simulator",
-      "Retain the result of the first attempt after a retry", "Record the runner state at the end"
-    ],
+    "default-simulator-self-hosted" => DEFAULT_SIMULATOR_CONTINUE_ON_ERROR,
+    "default-simulator-hosted" => DEFAULT_SIMULATOR_CONTINUE_ON_ERROR,
     "iphone-duo" => [
       "Record the runner state at the start", "Report the retried tests and the free disk",
       "Retain the UI test result", "Record the runner state at the end"
@@ -834,9 +846,9 @@ class PullRequestWorkflowTests < Minitest::Test
   }.freeze
 
   def test_the_nightly_run_continues_on_error_only_in_diagnostics_preboot_and_result_retention
-    workflow = YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"))
-    assert_equal NIGHTLY_CONTINUE_ON_ERROR.keys, workflow.fetch("jobs").keys
-    workflow.fetch("jobs").each do |job_id, job|
+    workflow = YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"), aliases: true)
+    assert_equal NIGHTLY_CONTINUE_ON_ERROR.keys.sort, workflow.fetch("jobs").slice(*NIGHTLY_CONTINUE_ON_ERROR.keys).keys.sort
+    workflow.fetch("jobs").slice(*NIGHTLY_CONTINUE_ON_ERROR.keys).each do |job_id, job|
       refute job.key?("continue-on-error"), "#{job_id}: no job may continue on error"
       continuing = job.fetch("steps").select { |step| step.key?("continue-on-error") }
       continuing.each do |step|
@@ -867,7 +879,7 @@ class PullRequestWorkflowTests < Minitest::Test
       FileUtils.mkdir_p(File.join(dir, "result.xcresult")) if result_bundle
       env = {
         "PATH" => "#{dir}:#{ENV.fetch("PATH")}", "STUB_SUMMARY" => File.join(dir, "summary.json"),
-        "JOB_ID" => job_id, "RESULT" => File.join(dir, "result.xcresult"), "EVIDENCE_DIR" => File.join(dir, "ui-evidence"),
+        "JOB_ID" => NIGHTLY_EVIDENCE.fetch(job_id).fetch("key"), "RESULT" => File.join(dir, "result.xcresult"), "EVIDENCE_DIR" => File.join(dir, "ui-evidence"),
         "GITHUB_SHA" => sha || head.strip, "GITHUB_RUN_ID" => "43090077070", "GITHUB_RUN_ATTEMPT" => "2"
       }
       out, status = Open3.capture2e(env, "bash", "-c", step.fetch("run"), chdir: root)
@@ -888,7 +900,7 @@ class PullRequestWorkflowTests < Minitest::Test
     NIGHTLY_EVIDENCE.each_key do |job_id|
       out, status, evidence, head = run_nightly_evidence_step(job_id, summary: summary_json(passed: 12, skipped: 2, expected: 1))
       assert status.success?, out
-      assert_equal({"schema" => 1, "job" => job_id, "run_id" => 43090077070, "run_attempt" => 2, "commit" => head,
+      assert_equal({"schema" => 1, "job" => NIGHTLY_EVIDENCE.fetch(job_id).fetch("key"), "run_id" => 43090077070, "run_attempt" => 2, "commit" => head,
                     "simulator" => {"name" => "Simulator", "os" => "27.1"},
                     "executed" => 15, "passed" => 12, "failed" => 0, "skipped" => 2, "expected_failures" => 1, "ok" => true}, evidence)
       # The red cases: all skipped, only expected failures, a failed test, no result bundle, and a checkout that is not the run commit.
@@ -923,7 +935,7 @@ class PullRequestWorkflowTests < Minitest::Test
       env = {"PATH" => "#{dir}:#{ENV.fetch("PATH")}", "STUB_DIR" => dir,
              "GITHUB_OUTPUT" => File.join(dir, "output"), "GITHUB_STEP_SUMMARY" => File.join(dir, "summary")}
       root = File.expand_path("../..", WORKFLOWS)
-      step = YAML.load_file(File.join(WORKFLOWS, workflow)).fetch("jobs").fetch(job).fetch("steps").find { |candidate| candidate["id"] == "duo" }
+      step = YAML.load_file(File.join(WORKFLOWS, workflow), aliases: true).fetch("jobs").fetch(job).fetch("steps").find { |candidate| candidate["id"] == "duo" }
       out, status = Open3.capture2e(env, "bash", "-c", step.fetch("run"), chdir: root)
       output = File.exist?(env["GITHUB_OUTPUT"]) ? File.read(env["GITHUB_OUTPUT"]) : ""
       [out, status, output]
@@ -969,13 +981,75 @@ class PullRequestWorkflowTests < Minitest::Test
   # with its own tests); neither workflow carries a copy of the lookup.
   def test_both_duo_workflows_create_the_simulator_with_the_shared_script
     [["nightly-ui-tests.yml", "iphone-duo"], ["duo-ui-tests.yml", "duo-ui"]].each do |file, job_id|
-      job = YAML.load_file(File.join(WORKFLOWS, file)).fetch("jobs").fetch(job_id)
+      job = YAML.load_file(File.join(WORKFLOWS, file), aliases: true).fetch("jobs").fetch(job_id)
       step = job.fetch("steps").find { |candidate| candidate["id"] == "duo" }
       assert_includes step.fetch("run"), "create_duo_simulator.py", file
       refute_includes step.fetch("run"), "simctl", "#{file} must not carry its own simctl lookup"
     end
-    duo = YAML.load_file(File.join(WORKFLOWS, "duo-ui-tests.yml"))
+    duo = YAML.load_file(File.join(WORKFLOWS, "duo-ui-tests.yml"), aliases: true)
     assert_includes (duo["on"] || duo.fetch(true)).fetch("pull_request").fetch("paths"), ".github/scripts/create_duo_simulator.py"
+  end
+
+  # The repository is public: a job on the self-hosted runner runs only for events that a person with write access starts
+  # (#1773). Pull requests from forks, issues, pushes and workflow_run never reach it.
+  TRUSTED_EVENTS = %w[merge_group schedule workflow_dispatch release].freeze
+
+  def test_only_trusted_events_reach_the_self_hosted_runner
+    reached = []
+    Dir[File.join(WORKFLOWS, "*.yml")].sort.each do |path|
+      workflow = YAML.load_file(path, aliases: true)
+      events = workflow["on"] || workflow.fetch(true)
+      events = events.is_a?(Hash) ? events.keys : Array(events)
+      workflow.fetch("jobs").each do |id, job|
+        next unless Array(job["runs-on"]).any? { |label| label.to_s.casecmp?("self-hosted") || label.to_s.casecmp?("em-selfhosted-xl") }
+        reached << "#{File.basename(path)}:#{id}"
+        assert_empty events - TRUSTED_EVENTS, "#{File.basename(path)}:#{id} runs on the self-hosted runner for #{events - TRUSTED_EVENTS}"
+        assert_equal SELF_HOSTED_RUNNER, job.fetch("runs-on"), "#{id} names every label of the runner"
+      end
+    end
+    assert_includes reached, "nightly-ui-tests.yml:default-simulator-self-hosted"
+  end
+
+  # Both twins run the same steps. A self-hosted twin works only after its claim; a hosted twin has no claim.
+  def test_both_twins_run_one_step_list_that_follows_the_claim
+    jobs = YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"), aliases: true).fetch("jobs")
+    steps = jobs.fetch("default-simulator-self-hosted").fetch("steps")
+    assert_equal steps, jobs.fetch("default-simulator-hosted").fetch("steps")
+    assert_equal "Check out source", steps[0].fetch("name")
+    claim = steps[1]
+    assert_equal "claim", claim.fetch("id")
+    assert_equal "${{ runner.environment == 'self-hosted' }}", claim.fetch("if")
+    assert_includes claim.fetch("run"), %(claim --watch-job "#{jobs.fetch("default-simulator-watch").fetch("name")}")
+    assert_includes jobs.fetch("default-simulator-watch").fetch("steps").map { |step| step["run"] }.join,
+                    %(watch --job "#{jobs.fetch("default-simulator-self-hosted").fetch("name")}")
+    steps.drop(2).each do |step|
+      assert_match(/steps\.claim\.outputs\.proceed (!= 'false'|== 'true')/, step.fetch("if"), "#{step["name"] || step["uses"]} must follow the claim")
+    end
+  end
+
+  # One decision routes the job: the hosted twin runs unless the self-hosted twin got it, and the job with the name that
+  # the release gate reads is green only when that twin is green.
+  def test_exactly_one_twin_runs_the_default_simulator_job_and_the_gate_job_requires_it
+    jobs = YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"), aliases: true).fetch("jobs")
+    gate = jobs.fetch("default-simulator")
+    assert_equal "Nightly iOS UI tests (default simulator)", gate.fetch("name")
+    require_step = gate.fetch("steps").find { |step| step["name"] == "Require the twin that got the job" }
+    [
+      ["hosted", nil, "hosted"], ["self-hosted", "self-hosted", "self-hosted"],
+      ["self-hosted", "hosted", "hosted"], ["self-hosted", nil, "hosted"], [nil, nil, "hosted"]
+    ].each do |select, watch, twin|
+      context = {"needs.select.outputs.default-simulator" => select, "needs.default-simulator-watch.outputs.decision" => watch}
+      assert_equal twin == "self-hosted", evaluate(jobs.fetch("default-simulator-self-hosted").fetch("if"), context) && watch == "self-hosted",
+                   "self-hosted twin for #{select.inspect}/#{watch.inspect}"
+      assert_equal twin == "hosted", evaluate(jobs.fetch("default-simulator-hosted").fetch("if"), context), "hosted twin for #{select.inspect}/#{watch.inspect}"
+      decision = evaluate(gate.fetch("env").fetch("DECISION"), context)
+      assert_equal twin, decision
+      %w[success failure skipped].product(%w[success failure skipped]).each do |self_result, hosted_result|
+        env = {"DECISION" => decision, "SELF_HOSTED" => self_result, "HOSTED" => hosted_result}
+        _, status = Open3.capture2e(env, "bash", "-c", require_step.fetch("run"))
+        assert_equal((twin == "self-hosted" ? self_result : hosted_result) == "success", status.success?, env.inspect)
+      end
+    end
   end
 
   def hygiene_step(name)
@@ -1160,7 +1234,7 @@ class PullRequestWorkflowTests < Minitest::Test
   end
 
   def test_simulator_build_includes_both_test_bundles
-    project = YAML.load_file(File.join(WORKFLOWS, "../../project.yml"))
+    project = YAML.load_file(File.join(WORKFLOWS, "../../project.yml"), aliases: true)
     scheme = project.fetch("schemes").fetch("EncryptedMemoriesMobileCI")
     assert_equal ["EncryptedMemoriesMobileTests", "EncryptedMemoriesMobileUITests"], scheme.fetch("test").fetch("targets")
   end
@@ -1182,7 +1256,7 @@ class PullRequestWorkflowTests < Minitest::Test
       end
     end
     assert_includes ios.fetch("with").fetch("measure-cache"), "inputs.measure_cache"
-    action = YAML.load_file(File.join(WORKFLOWS, "../actions/prepare-apple-build/action.yml"))
+    action = YAML.load_file(File.join(WORKFLOWS, "../actions/prepare-apple-build/action.yml"), aliases: true)
     ["Save resolved SwiftPM dependencies", "Save resolved Xcode dependencies"].each do |name|
       save = action.fetch("runs").fetch("steps").find { |step| step["name"] == name }
       assert_includes save.fetch("if"), "inputs.save-cache != 'false'", name
@@ -1413,7 +1487,7 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal "${{ !cancelled() }}", python.fetch("if")
     assert_equal "${{ !cancelled() && steps.python.outcome == 'success' }}", probes.fetch("if")
     # The same pinned action and version as the upgrade gate that runs on the same image.
-    upgrade_python = YAML.load_file(File.join(WORKFLOWS, "testflight-internal.yml")).fetch("jobs").fetch("upgrade")
+    upgrade_python = YAML.load_file(File.join(WORKFLOWS, "testflight-internal.yml"), aliases: true).fetch("jobs").fetch("upgrade")
       .fetch("steps").find { |step| step["id"] == "python" }
     assert_match(/\Aactions\/setup-python@[0-9a-f]{40}\z/, python.fetch("uses"))
     assert_equal upgrade_python.fetch("uses"), python.fetch("uses")
@@ -1550,7 +1624,7 @@ class PullRequestWorkflowTests < Minitest::Test
   end
 
   def reviewed_xcode_action
-    YAML.load_file(File.join(WORKFLOWS, "../actions/prepare-apple-build/action.yml"))
+    YAML.load_file(File.join(WORKFLOWS, "../actions/prepare-apple-build/action.yml"), aliases: true)
   end
 
   def run_reviewed_xcode_check(output, exit_code: 0, directory_present: true, stderr_output: "")
@@ -1679,7 +1753,7 @@ class PullRequestWorkflowTests < Minitest::Test
     script = File.read(File.join(WORKFLOWS, "../scripts/verify_xcode_toolchain.sh"))
     refute_includes script, build
     refute_includes script, version
-    upgrade = YAML.load_file(File.join(WORKFLOWS, "testflight-internal.yml")).fetch("jobs").fetch("upgrade").fetch("steps")
+    upgrade = YAML.load_file(File.join(WORKFLOWS, "testflight-internal.yml"), aliases: true).fetch("jobs").fetch("upgrade").fetch("steps")
     toolchain = upgrade.find { |step| step["id"] == "toolchain" }
     refute_includes toolchain.fetch("run"), build
     refute_includes toolchain.fetch("run"), version
@@ -1699,7 +1773,7 @@ class PullRequestWorkflowTests < Minitest::Test
   def test_hosted_workflows_select_the_reviewed_xcode_and_upgrade_checks_before_cache
     developer = "/Applications/Xcode_27.1.app/Contents/Developer"
     %w[pull-request.yml testflight-internal.yml dependency-cache.yml].each do |name|
-      workflow = YAML.load_file(File.join(WORKFLOWS, name))
+      workflow = YAML.load_file(File.join(WORKFLOWS, name), aliases: true)
       assert_equal developer, workflow.fetch("env").fetch("DEVELOPER_DIR"), name
     end
     action = reviewed_xcode_action
@@ -1710,14 +1784,14 @@ class PullRequestWorkflowTests < Minitest::Test
     package = @workflow.fetch("jobs").fetch("package-verification").fetch("steps")
     assert_equal "sudo xcode-select --switch /Applications/Xcode_27.1.app",
       package.find { |step| step.fetch("name", "").start_with?("Select Xcode") }.fetch("run")
-    upgrade = YAML.load_file(File.join(WORKFLOWS, "testflight-internal.yml")).fetch("jobs").fetch("upgrade").fetch("steps")
+    upgrade = YAML.load_file(File.join(WORKFLOWS, "testflight-internal.yml"), aliases: true).fetch("jobs").fetch("upgrade").fetch("steps")
     toolchain = upgrade.find { |step| step["id"] == "toolchain" }
     assert_includes toolchain.fetch("run"), "bash .github/scripts/verify_xcode_toolchain.sh"
     assert_operator upgrade.index(toolchain), :<, upgrade.index { |step| step["id"] == "cache" }
     cache_inputs = action.fetch("runs").fetch("steps").find { |step| step["id"] == "dependency-cache-key" }.fetch("run")
     assert_includes cache_inputs, ".github/scripts/verify_xcode_toolchain.sh"
     assert_includes cache_inputs, '$xcode_version-$xcode_build'
-    warm = YAML.load_file(File.join(WORKFLOWS, "dependency-cache.yml"))
+    warm = YAML.load_file(File.join(WORKFLOWS, "dependency-cache.yml"), aliases: true)
     events = warm["on"] || warm.fetch(true)
     assert_includes events.fetch("push").fetch("paths"), ".github/scripts/verify_xcode_toolchain.sh"
   end

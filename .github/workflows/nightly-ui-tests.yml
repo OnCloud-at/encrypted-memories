@@ -12,29 +12,71 @@ on:
 
 permissions:
   contents: read
+  # The runner selection reads the jobs of the runs (#1773).
+  actions: read
 
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
 
 jobs:
-  default-simulator:
-    name: Nightly iOS UI tests (default simulator)
-    runs-on: xcode-27
-    # The same steps hit the 120-minute limit of the former queue job (runs 43916590168 and 43999299753), so the nightly
-    # run needs more room: nothing waits for it, and a hosted job may run for six hours.
-    timeout-minutes: 240
+  # Picks the runner of each UI job (#1773): the self-hosted runner when it is online and free, a hosted runner otherwise.
+  # Only the first job of the list can get the self-hosted runner, so a run never waits for it.
+  select:
+    name: Select the runners
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      default-simulator: ${{ steps.select.outputs.default-simulator }}
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Select the runners
+        id: select
+        env:
+          RUNNER_SELECT_TOKEN: ${{ secrets.RUNNER_SELECT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/self_hosted_runner.py select --keys default-simulator
+
+  default-simulator-self-hosted:
+    name: Nightly iOS UI tests (default simulator) on the self-hosted runner
+    needs: [select]
+    if: ${{ needs.select.outputs.default-simulator == 'self-hosted' }}
+    runs-on: [self-hosted, macOS, ARM64, em-selfhosted-xl]
+    # The same steps hit the 120-minute limit of the former queue job (runs 43916590168 and 43999299753), so the nightly
+    # run needs more room: nothing waits for it, and a hosted job may run for six hours.
+    timeout-minutes: 240
+    steps: &default-simulator-steps
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      # A self-hosted twin works only when the watch job gave it the job (#1773); otherwise every step below is skipped
+      # and the hosted twin runs the job. A hosted twin has no claim, so its steps run as before.
+      - name: Claim the job for the self-hosted runner
+        id: claim
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/self_hosted_runner.py claim --watch-job "Wait for the self-hosted runner (default simulator)"
+      # The self-hosted runner keeps its build root between jobs and runs one job at a time, so a lock left by a job that
+      # was stopped belongs to no running build.
+      - name: Remove a build lock left by an earlier job
+        if: ${{ runner.environment == 'self-hosted' && steps.claim.outputs.proceed == 'true' }}
+        run: |
+          set -euo pipefail
+          source ./scripts/build-paths.sh
+          rm -rf -- "$ENCRYPTED_MEMORIES_BUILD_ROOT/.active-build"
       - name: Record the runner state at the start
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.claim.outputs.proceed != 'false' }}
         continue-on-error: true
         timeout-minutes: 2
         run: bash .github/scripts/runner_state.sh start
       - uses: ./.github/actions/prepare-apple-build
         id: prepare
+        if: ${{ steps.claim.outputs.proceed != 'false' }}
         with:
           build-profile: app
           save-cache: "false"
@@ -42,6 +84,7 @@ jobs:
       # it started the simulator before prepare, and 2.7 to 3.8 minutes in the job that boots after prepare.
       # The order is the one difference between those measurements.
       - name: Start the simulator
+        if: ${{ steps.claim.outputs.proceed != 'false' }}
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -50,7 +93,7 @@ jobs:
         run: bash ./scripts/verify-ios-app-tests.sh
       - name: Build the app and both simulator test bundles once
         id: test-build
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' && steps.claim.outputs.proceed != 'false' }}
         env:
           IOS_TEST_ACTION: build-for-testing
           IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
@@ -58,7 +101,7 @@ jobs:
         run: bash ./scripts/verify-ios-app-tests.sh
       - name: Run all UI tests without building
         id: ui
-        if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.test-build.outcome == 'success' && steps.claim.outputs.proceed != 'false' }}
         env:
           IOS_TEST_ACTION: test-without-building
           IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
@@ -70,14 +113,14 @@ jobs:
       # at least one passed test and no failed test. A job in which every test was skipped is never green.
       - name: Write the UI test evidence
         id: evidence
-        if: ${{ always() }}
+        if: ${{ always() && steps.claim.outputs.proceed != 'false' }}
         env:
           JOB_ID: default-simulator
           RESULT: ${{ runner.temp }}/ios-ui.xcresult
           EVIDENCE_DIR: ${{ runner.temp }}/ui-evidence
         run: python3 -I .github/scripts/nightly_ui_evidence.py --job "$JOB_ID" --result "$RESULT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --commit "$GITHUB_SHA" --checkout-head "$(git rev-parse HEAD)" --out "$EVIDENCE_DIR/ui-evidence.json"
       - name: Retain the UI test evidence
-        if: ${{ always() }}
+        if: ${{ always() && steps.claim.outputs.proceed != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nightly-ui-evidence-default-simulator
@@ -87,7 +130,7 @@ jobs:
           overwrite: true
           retention-days: 90
       - name: Retain failed UI test results
-        if: failure() || cancelled()
+        if: ${{ (failure() || cancelled()) && steps.claim.outputs.proceed != 'false' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nightly-ios-ui-xcresult-${{ github.run_id }}-${{ github.run_attempt }}
@@ -96,7 +139,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Retain the result of the first attempt after a retry
-        if: ${{ always() && steps.ui.outputs.retried == 'true' }}
+        if: ${{ always() && steps.ui.outputs.retried == 'true' && steps.claim.outputs.proceed != 'false' }}
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -108,12 +151,78 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Record the runner state at the end
-        if: always()
+        if: ${{ always() && steps.claim.outputs.proceed != 'false' }}
         continue-on-error: true
         timeout-minutes: 2
         run: bash .github/scripts/runner_state.sh end
-      - if: always()
+      - if: ${{ always() && steps.claim.outputs.proceed != 'false' }}
         run: bash ./scripts/report-build-storage.sh
+
+
+  # The self-hosted twin must start within two minutes. This job writes the one decision that both twins follow.
+  default-simulator-watch:
+    name: Wait for the self-hosted runner (default simulator)
+    needs: [select]
+    if: ${{ needs.select.outputs.default-simulator == 'self-hosted' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      decision: ${{ steps.watch.outputs.decision }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for the self-hosted twin to start
+        id: watch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/self_hosted_runner.py watch --job "Nightly iOS UI tests (default simulator) on the self-hosted runner"
+      # The claim of the self-hosted twin reads this step: success gives it the job, skipped gives it to the hosted twin.
+      - name: The self-hosted runner took the job
+        if: ${{ steps.watch.outputs.decision == 'self-hosted' }}
+        run: echo "The self-hosted twin runs the job."
+
+  default-simulator-hosted:
+    name: Nightly iOS UI tests (default simulator) on a hosted runner
+    needs: [select, default-simulator-watch]
+    if: ${{ !cancelled() && (needs.select.outputs.default-simulator != 'self-hosted' || needs.default-simulator-watch.outputs.decision != 'self-hosted') }}
+    runs-on: xcode-27
+    timeout-minutes: 240
+    steps: *default-simulator-steps
+
+  # The release gate reads this job (#1166): it is green only when the twin that got the job is green.
+  default-simulator:
+    name: Nightly iOS UI tests (default simulator)
+    needs: [select, default-simulator-watch, default-simulator-self-hosted, default-simulator-hosted]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DECISION: ${{ needs.select.outputs.default-simulator == 'self-hosted' && needs.default-simulator-watch.outputs.decision || 'hosted' }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Name the runner of the job
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/self_hosted_runner.py report --title "Nightly iOS UI tests (default simulator)" --decision "$DECISION" --self-hosted-job "Nightly iOS UI tests (default simulator) on the self-hosted runner" --hosted-job "Nightly iOS UI tests (default simulator) on a hosted runner"
+      - name: Require the twin that got the job
+        env:
+          SELF_HOSTED: ${{ needs.default-simulator-self-hosted.result }}
+          HOSTED: ${{ needs.default-simulator-hosted.result }}
+        run: |
+          set -euo pipefail
+          if [[ "$DECISION" == self-hosted ]]; then
+            test "$SELF_HOSTED" = success
+          else
+            test "$HOSTED" = success
+          fi
 
   iphone-duo:
     name: Nightly iOS UI tests (iPhone Duo)
