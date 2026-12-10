@@ -63,6 +63,9 @@ jobs:
         run: python3 -I .github/scripts/self_hosted_runner.py claim --watch-job "Wait for the self-hosted runner (default simulator)"
       # The self-hosted runner keeps its build root between jobs and runs one job at a time, so a lock left by a job that
       # was stopped belongs to no running build.
+      - name: Mask the identifiers of the Mac
+        if: ${{ runner.environment == 'self-hosted' && steps.claim.outputs.proceed == 'true' }}
+        run: bash .github/scripts/mask_machine_identifiers.sh
       - name: Remove a build lock left by an earlier job
         if: ${{ runner.environment == 'self-hosted' && steps.claim.outputs.proceed == 'true' }}
         run: |

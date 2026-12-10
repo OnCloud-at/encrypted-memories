@@ -160,6 +160,7 @@ jobs:
           python3 .github/scripts/test_report_build_storage.py
           python3 .github/scripts/test_triage_issue.py
           bash .github/scripts/test_run_ui_tests_with_retry.sh
+          bash .github/scripts/test_mask_machine_identifiers.sh
           python3 .github/scripts/test_swift_style_scripts.py
           python3 .github/scripts/test_ci_failure_kind.py
           python3 scripts/tests/test_verify_tests_script.py
