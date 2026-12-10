@@ -728,4 +728,71 @@ final class ProjectHygieneTests: XCTestCase {
         XCTAssertEqual(interpolatedScan.missing, [], "an interpolated key stays out of the scan")
         XCTAssertEqual(interpolatedScan.checked, 1)
     }
+
+    /// The en value of `key` in the string catalog at `catalog` (a path below the repository root).
+    private func catalogValue(_ catalog: String, _ key: String) throws -> String {
+        let data = try Data(contentsOf: repoRoot.appendingPathComponent(catalog))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let strings = try XCTUnwrap(root["strings"] as? [String: Any])
+        let entry = try XCTUnwrap(strings[key] as? [String: Any], "\(catalog) has no key \(key)")
+        let localizations = try XCTUnwrap(entry["localizations"] as? [String: Any])
+        let localization = try XCTUnwrap(localizations["en"] as? [String: Any], "\(key) has no en localization")
+        let unit = try XCTUnwrap(localization["stringUnit"] as? [String: Any], "\(key) en has no string unit")
+        return try XCTUnwrap(unit["value"] as? String, "\(key) en has no value")
+    }
+
+    /// The `static let name = "value"` constants of the upgrade journey's `JourneyStrings` enum, by name.
+    private func journeyStringConstants(in journey: String) throws -> [String: String] {
+        let pattern = try NSRegularExpression(pattern: #"static let (\w+) = "((?:[^"\\]|\\.)*)""#)
+        var constants: [String: String] = [:]
+        for match in pattern.matches(in: journey, range: NSRange(journey.startIndex..., in: journey)) {
+            guard let nameRange = Range(match.range(at: 1), in: journey),
+                let valueRange = Range(match.range(at: 2), in: journey)
+            else { continue }
+            constants[String(journey[nameRange])] = String(journey[valueRange])
+        }
+        return constants
+    }
+
+    /// The installed-upgrade journey drives the shipped app and waits for its strings (#1772). Its `JourneyStrings`
+    /// constants name the catalog key of each expected string; this test pins every constant to the en value of
+    /// that key, so a text change fails a pull request here instead of the release upgrade gate.
+    func testUpgradeJourneyStringsMatchTheShippedCatalog() throws {
+        let journey = try String(
+            contentsOf: repoRoot.appendingPathComponent("scripts/upgrade-test/UITests/UpgradeJourneyUITests.swift"),
+            encoding: .utf8)
+        let constants = try journeyStringConstants(in: journey)
+        XCTAssertGreaterThanOrEqual(constants.count, 14, "the scan must find the journey's string constants")
+
+        let photosCore = "Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Localizable.xcstrings"
+        let productName = try catalogValue(photosCore, "mlsearch.product_name")
+        let expected: [String: String] = [
+            "completedBackupHeadline": try catalogValue(photosCore, "backup.phase_completed"),
+            "enableBackup": try catalogValue(photosCore, "settings.photos_backup_enable"),
+            "turnOffBackup": try catalogValue(photosCore, "settings.photos_backup_disable"),
+            "smartSearchReady": String(format: try catalogValue(photosCore, "mlsearch.status_ready %@"), productName),
+            "smartSearchProductName": productName,
+            "largerThumbnails": try catalogValue("App/Localizable.xcstrings", "toolbar.larger_thumbnails"),
+            "libraryMenu": try catalogValue(photosCore, "library.title"),
+            "backupTab": try catalogValue("App/Localizable.xcstrings", "settings.backup_tab"),
+            "photoLabelPrefix": try catalogValue(photosCore, "a11y.photo") + ", ",
+            "accountSettings": try catalogValue("iOSApp/Localizable.xcstrings", "library.account_settings"),
+            "searchTab": try catalogValue("iOSApp/Localizable.xcstrings", "tab.search"),
+            "settingsTitle": try catalogValue("iOSApp/Localizable.xcstrings", "tab.settings"),
+            "done": try catalogValue(photosCore, "action.done"),
+        ]
+        for (name, shipped) in expected.sorted(by: { $0.key < $1.key }) {
+            XCTAssertEqual(
+                constants[name], shipped,
+                "JourneyStrings.\(name) must equal the shipped en value of its catalog key")
+        }
+
+        // The Smart Search switch identifier is not localized; the package must still declare it.
+        XCTAssertEqual(constants["smartSearchToggle"], "smartsearch.toggle")
+        let declared = sourceFiles(in: repoRoot.appendingPathComponent("Packages/EncryptedMemoriesKit/Sources"))
+            .contains { url in
+                (try? String(contentsOf: url, encoding: .utf8))?.contains("smartsearch.toggle") == true
+            }
+        XCTAssertTrue(declared, "no package source declares the smartsearch.toggle accessibility identifier")
+    }
 }
