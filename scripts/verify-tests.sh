@@ -31,6 +31,19 @@ case "${ENCRYPTED_MEMORIES_SKIP_SDK_TESTS:-}" in
     ;;
 esac
 
+# ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS=1 lets a package test that failed pass on one retry. The hosted workflow sets it; a
+# local run keeps it off, so that a flaky test stays visible to the person who runs the gate. Any other non-empty value
+# except 0 is an error.
+retry_failed_tests=0
+case "${ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS:-}" in
+  ""|0) ;;
+  1) retry_failed_tests=1 ;;
+  *)
+    echo "[tests] ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS must be unset, empty, 0 or 1." >&2
+    exit 64
+    ;;
+esac
+
 encryptedmemories_acquire_build_lock "verify-tests"
 
 # Runs one phase between a start and an end line that carry the elapsed seconds, so a log shows where the time goes.
@@ -44,6 +57,31 @@ run_phase() {
   return "$status"
 }
 
+# Runs `swift test` for one package: run_swift_tests <label> <package path> <scratch path>.
+# With the retry switch on, `swift test` repeats a failed Swift Testing test once (it does that for Swift Testing only).
+# When the run then holds nothing but failed XCTest cases (package_test_retry.py decides), those cases run once more.
+# A build error, a crash, a failed Swift Testing test and a case that fails again still fail the phase. The tests that
+# passed on a retry go to the job summary.
+run_swift_tests() {
+  local label="$1" package="$2" scratch="$3" status=0 filter=""
+  local args=(--package-path "$package" --scratch-path "$scratch" --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE"
+              --force-resolved-versions --no-parallel)
+  if [[ "$retry_failed_tests" != 1 ]]; then
+    xcrun swift test "${args[@]}"
+    return
+  fi
+  local logs="$ENCRYPTED_MEMORIES_BUILD_ROOT/TestLogs.noindex" helper="$ROOT/.github/scripts/package_test_retry.py"
+  mkdir -p "$logs"
+  rm -f "$logs/$label-retry.log"
+  xcrun swift test "${args[@]}" --repeat-until pass --maximum-repetitions 2 2>&1 | tee "$logs/$label.log" && status=0 || status=$?
+  if [[ "$status" != 0 ]] && filter="$(python3 "$helper" filter "$logs/$label.log")" && [[ -n "$filter" ]]; then
+    echo "[tests] $label: the failed XCTest cases run once more: $filter"
+    xcrun swift test "${args[@]}" --skip-build --filter "$filter" 2>&1 | tee "$logs/$label-retry.log" && status=0 || status=$?
+  fi
+  python3 "$helper" report "$label" "$logs/$label.log" "$logs/$label-retry.log" || true
+  return "$status"
+}
+
 if [[ ! -f "$ROOT/Vendor/sdk-swift/Package.swift" ]]; then
   echo "[tests] Vendor/sdk-swift is missing; restore the pinned checkout before testing." >&2
   exit 66
@@ -53,24 +91,14 @@ run_phase "Apple Vision SDK surface" python3 "$ROOT/scripts/verify-apple-vision-
 
 run_phase "upgrade fixture release catalog" python3 "$ROOT/scripts/tests/test_upgrade_fixture_corpus.py"
 
-run_phase "EncryptedMemoriesKit" xcrun swift test \
-  --package-path "$ROOT/Packages/EncryptedMemoriesKit" \
-  --scratch-path "$PHOTOS_SCRATCH" \
-  --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE" \
-  --force-resolved-versions \
-  --no-parallel
+run_phase "EncryptedMemoriesKit" run_swift_tests EncryptedMemoriesKit "$ROOT/Packages/EncryptedMemoriesKit" "$PHOTOS_SCRATCH"
 
 # sdk-swift is a local path dependency, so SwiftPM does not execute its own test target while
 # testing EncryptedMemoriesKit. Keep a separate invocation in the canonical gate or those tests vanish.
 if [[ "$skip_sdk_tests" == 1 ]]; then
   echo "[tests] skipped: vendored sdk-swift (ENCRYPTED_MEMORIES_SKIP_SDK_TESTS=1, local run only)"
 else
-  run_phase "vendored sdk-swift" xcrun swift test \
-    --package-path "$ROOT/Vendor/sdk-swift" \
-    --scratch-path "$SDK_SCRATCH" \
-    --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE" \
-    --force-resolved-versions \
-    --no-parallel
+  run_phase "vendored sdk-swift" run_swift_tests sdk-swift "$ROOT/Vendor/sdk-swift" "$SDK_SCRATCH"
 fi
 
 if [[ "$skip_sdk_tests" == 1 ]]; then

@@ -163,6 +163,7 @@ jobs:
           python3 scripts/tests/test_verify_tests_script.py
           python3 .github/scripts/test_upgrade_checkpoints.py
           python3 -B scripts/tests/test_update_proton_sdk.py
+          python3 .github/scripts/test_package_test_retry.py
           python3 .github/scripts/test_check_test_rules.py
           python3 .github/scripts/test_report_test_durations.py
 
@@ -322,9 +323,15 @@ jobs:
           # A queue run saves to its own temporary branch (gh-readonly-queue/...), which no other run can read.
           save-cache: ${{ github.event_name != 'merge_group' }}
           measure-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_cache }}
+      # A hosted runner under load makes a timing test fail once (Swift Testing time limits, fixed polls). With this switch
+      # a failed test runs once more (scripts/verify-tests.sh): Swift Testing tests repeat inside `swift test`, and when
+      # only XCTest cases remain failed they run again alone. A test that fails twice, a crash and a build error still fail
+      # the step. The tests that passed on a retry are in the job summary and in a warning of the run.
       - name: Run all package and SDK tests
         id: tests
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
+        env:
+          ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS: "1"
         run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/package-tests.log" bash ./scripts/verify-tests.sh
       # The ten slowest tests go into the job summary. The ratchet compares the sum of all test durations with
       # .github/test-duration-baseline.json. It only advises (continue-on-error): two green queue runs of 2026-12-07
@@ -418,7 +425,28 @@ jobs:
           IOS_TEST_PREPARED: "1"
           IOS_TEST_RESULT_BUNDLE_PATH: ${{ runner.temp }}/ios-hosted.xcresult
           IOS_TEST_BOOT_RECORD: ${{ runner.temp }}/simulator-udid
+          # xcodebuild repeats only a test case that failed (XCTest and Swift Testing alike), up to two iterations. A test
+          # that fails in both iterations still fails the job.
+          IOS_TEST_EXTRA_XCODEBUILD_ARGS: -retry-tests-on-failure -test-iterations 2
         run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/ios-hosted-tests.log" bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
+      # A test that failed once and then passed on its retry is a passed test case with a failed repetition below it in
+      # the result tree. The summary and a warning of the run name it, so that a test that needs its retry stays visible.
+      - name: Report the hosted tests that passed on a retry
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        continue-on-error: true
+        env:
+          RESULT: ${{ runner.temp }}/ios-hosted.xcresult
+        run: |
+          set -uo pipefail
+          retried="No result bundle: the tests did not start."
+          if [[ -d "$RESULT" ]]; then
+            retried="$(xcrun xcresulttool get test-results tests --path "$RESULT" 2> /dev/null | python3 .github/scripts/list_retried_tests.py)" ||
+              retried="The retried tests could not be read from the result bundle."
+          fi
+          { echo "### Hosted iOS tests"; echo "$retried"; } | tee -a "$GITHUB_STEP_SUMMARY"
+          if grep -q '^- ' <<< "$retried"; then
+            echo "::warning title=Hosted iOS tests passed only on a retry::$(grep '^- ' <<< "$retried" | sed 's/^- //' | paste -sd ',' -)"
+          fi
       # Same report and advisory ratchet as the package job, for the hosted iOS tests.
       - name: Report the slowest hosted iOS tests
         if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}

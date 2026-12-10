@@ -909,6 +909,23 @@ class PullRequestWorkflowTests < Minitest::Test
     @workflow.fetch("jobs").fetch("repository-hygiene").fetch("steps").find { |step| step["name"] == name }
   end
 
+  # A hosted runner under load fails a timing test once. The package tests and the hosted iOS tests run a failed test once
+  # more; the retry reaches the job summary, and a test that fails twice still fails the job.
+  def test_the_hosted_package_and_ios_tests_retry_a_failed_test_once_and_report_it
+    package = @workflow.fetch("jobs").fetch("package-verification").fetch("steps").find { |step| step["id"] == "tests" }
+    assert_equal({"ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS" => "1"}, package.fetch("env"))
+    ios_steps = @workflow.fetch("jobs").fetch("ios-verification").fetch("steps")
+    ios = ios_steps.find { |step| step["id"] == "tests" }
+    assert_equal "-retry-tests-on-failure -test-iterations 2", ios.dig("env", "IOS_TEST_EXTRA_XCODEBUILD_ARGS")
+    report = ios_steps.find { |step| step["name"] == "Report the hosted tests that passed on a retry" }
+    assert_equal true, report.fetch("continue-on-error"), "the report never changes a result"
+    assert_equal "${{ runner.temp }}/ios-hosted.xcresult", report.dig("env", "RESULT")
+    assert_includes report.fetch("run"), "list_retried_tests.py"
+    assert_includes report.fetch("run"), "::warning title=Hosted iOS tests passed only on a retry::"
+    assert_operator ios_steps.index(ios), :<, ios_steps.index(report)
+    assert_includes hygiene_step("Test GitHub automation").fetch("run"), "python3 .github/scripts/test_package_test_retry.py"
+  end
+
   def test_the_test_rule_tests_run_in_the_hygiene_job
     run = hygiene_step("Test GitHub automation").fetch("run")
     %w[test_check_test_rules.py test_report_test_durations.py].each do |file|

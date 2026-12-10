@@ -167,6 +167,12 @@ it is not a required check, and its result never blocks the merge queue. A red D
 `ENCRYPTED_MEMORIES_SKIP_SDK_TESTS=1 ./scripts/verify-tests.sh` skips the vendored SDK tests for a quick local run.
 CI refuses this switch, and the gate before review runs without it.
 
+The hosted package tests and the hosted iOS tests run a failed test once more, because a loaded runner makes a timing test
+fail once (`ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS=1` for `verify-tests.sh`; `-retry-tests-on-failure -test-iterations 2`
+for `xcodebuild`). The local gates keep the retry off, so a flaky test fails on your Mac. A test that fails twice, a crash,
+and a build error still fail the job. The job summary and a warning of the run name every test that passed only on a retry;
+fix such a test and do not leave it.
+
 `./scripts/verify-ios-app-tests.sh ui` runs the UI tests. They launch the app in the simulator on an offline test
 account and tap through it. They need no Proton account and no network. Add a UI test when you add a user action.
 The iOS app tests and UI tests need a Mac with Apple silicon: the Proton Drive SDK has no x86_64 iOS Simulator build.
