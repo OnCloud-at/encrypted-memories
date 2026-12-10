@@ -70,14 +70,14 @@ jobs:
       # at least one passed test and no failed test. A job in which every test was skipped is never green.
       - name: Write the UI test evidence
         id: evidence
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         env:
           JOB_ID: default-simulator
           RESULT: ${{ runner.temp }}/ios-ui.xcresult
           EVIDENCE_DIR: ${{ runner.temp }}/ui-evidence
         run: python3 -I .github/scripts/nightly_ui_evidence.py --job "$JOB_ID" --result "$RESULT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --commit "$GITHUB_SHA" --checkout-head "$(git rev-parse HEAD)" --out "$EVIDENCE_DIR/ui-evidence.json"
       - name: Retain the UI test evidence
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nightly-ui-evidence-default-simulator
@@ -87,7 +87,7 @@ jobs:
           overwrite: true
           retention-days: 90
       - name: Retain failed UI test results
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nightly-ios-ui-xcresult-${{ github.run_id }}-${{ github.run_attempt }}
@@ -118,9 +118,11 @@ jobs:
   iphone-duo:
     name: Nightly iOS UI tests (iPhone Duo)
     runs-on: xcode-27
-    # The pull-request Duo job, which runs the same suite, was cancelled at its 75-minute limit in 55 of its last 60 runs,
-    # so the nightly run gets twice that.
-    timeout-minutes: 150
+    # The suite needs 98 to 153 minutes on the hosted runner (the nightly runs measure it), and the limit of 150 minutes
+    # cancelled three runs. The steps below have their own limits, so that a hang ends the one step, the evidence of the job
+    # is still written and the next steps still run. Their sum is larger than the limit of the job on purpose: it is the
+    # bound of a hang, not the plan of a run. A run that hits one of these limits is run once more by nightly-retry.yml.
+    timeout-minutes: 210
     steps:
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -163,6 +165,7 @@ jobs:
 
       - uses: ./.github/actions/prepare-apple-build
         id: prepare
+        timeout-minutes: 20
         with:
           build-profile: app
           save-cache: "false"
@@ -170,6 +173,7 @@ jobs:
       - name: Build the app and both simulator test bundles once
         id: test-build
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        timeout-minutes: 40
         env:
           IOS_TEST_ACTION: build-for-testing
           IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
@@ -180,6 +184,8 @@ jobs:
       - name: Run all UI tests without building on the iPhone Duo
         id: ui
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
+        # The longest run so far needed 153 minutes in all, and the tests are the largest part of it.
+        timeout-minutes: 165
         env:
           IOS_TEST_ACTION: test-without-building
           IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
@@ -195,7 +201,7 @@ jobs:
       # at least one passed test and no failed test. A job in which every test was skipped is never green.
       - name: Write the UI test evidence
         id: evidence
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         env:
           JOB_ID: iphone-duo
           RESULT: ${{ runner.temp }}/ios-ui-duo.xcresult
@@ -203,7 +209,7 @@ jobs:
         run: python3 -I .github/scripts/nightly_ui_evidence.py --job "$JOB_ID" --result "$RESULT" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" --commit "$GITHUB_SHA" --checkout-head "$(git rev-parse HEAD)" --out "$EVIDENCE_DIR/ui-evidence.json"
 
       - name: Retain the UI test evidence
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: nightly-ui-evidence-iphone-duo
