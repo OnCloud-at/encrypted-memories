@@ -249,6 +249,13 @@ contain the workflow file, so a commit older than the workflow needs a newer com
 The deliberate override of the release gates (see the upgrade verification below) skips this read and records its
 reason in the job summary. The nightly run itself is not a required check.
 
+The nightly iPhone Duo job needs 98 to 153 minutes on a hosted runner, so it stops after 210 minutes, and its preparation,
+build and test steps have limits of their own. When a nightly job loses its runner or reaches a time limit, the workflow
+`Retry a nightly UI run` starts the nightly run once more with all of its jobs, because the release gate reads only the
+latest attempt. It acts only when the run is at attempt 1 and the check-run annotations of every failed job name the
+infrastructure (`.github/scripts/ci_failure_kind.py`). A failed test, a full runner disk, and a run that a person cancelled
+are never retried. A failure in attempt 2 fails the run.
+
 ## Release upgrade verification
 
 The Apple release workflow finishes both distribution builds before it tests installed upgrades.

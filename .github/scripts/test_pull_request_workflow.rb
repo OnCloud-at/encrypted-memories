@@ -704,7 +704,7 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_equal "xcode-27", job.fetch("runs-on")
     end
     assert_equal 240, jobs.fetch("default-simulator").fetch("timeout-minutes")
-    assert_equal 150, jobs.fetch("iphone-duo").fetch("timeout-minutes")
+    assert_equal 210, jobs.fetch("iphone-duo").fetch("timeout-minutes")
     assert_equal({"contents" => "read"}, workflow.fetch("permissions"))
     assert_equal @workflow.fetch("env").fetch("DEVELOPER_DIR"), workflow.fetch("env").fetch("DEVELOPER_DIR")
   end
@@ -729,7 +729,7 @@ class PullRequestWorkflowTests < Minitest::Test
       steps = nightly_job(job_id).fetch("steps")
       evidence = nightly_step(job_id, "evidence")
       refute_nil evidence, "#{job_id} needs the evidence step"
-      assert_equal "${{ !cancelled() }}", evidence.fetch("if"), "the evidence step runs after every failure and never depends on an earlier outcome"
+      assert_equal "${{ always() }}", evidence.fetch("if"), "the evidence step runs after every failure, also after a time limit, and never depends on an earlier outcome"
       refute evidence.key?("continue-on-error"), "a failed evidence step must fail the job"
       assert_equal job_id, evidence.fetch("env").fetch("JOB_ID")
       assert_equal "${{ runner.temp }}/#{expected.fetch("result")}", evidence.fetch("env").fetch("RESULT")
@@ -737,7 +737,7 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_operator steps.index(nightly_step(job_id, "ui")), :<, steps.index(evidence)
       upload = steps.find { |step| step["uses"].to_s.start_with?("actions/upload-artifact") && step.dig("with", "name") == expected.fetch("artifact") }
       refute_nil upload, "#{job_id} uploads the evidence under a fixed name"
-      assert_equal "${{ !cancelled() }}", upload.fetch("if")
+      assert_equal "${{ always() }}", upload.fetch("if")
       assert_equal "${{ runner.temp }}/ui-evidence/ui-evidence.json", upload.fetch("with").fetch("path")
       assert_equal "error", upload.fetch("with").fetch("if-no-files-found")
       # A rerun keeps the run id, so the static name exists from the earlier attempt: without `overwrite` the upload
@@ -745,6 +745,53 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_equal true, upload.fetch("with")["overwrite"]
       assert_operator steps.index(evidence), :<, steps.index(upload)
     end
+  end
+
+  # A hang ends the step, not the job: the Duo job bounds each long step, so that the evidence is still written and
+  # uploaded inside the limit of the job. The three limits are the bound of a hang; they may add up to more than the job.
+  def test_the_nightly_duo_job_bounds_its_long_steps_and_the_ui_step_outlasts_the_longest_measured_run
+    steps = nightly_job("iphone-duo").fetch("steps")
+    limits = {"prepare" => 20, "test-build" => 40, "ui" => 165}
+    limits.each { |id, minutes| assert_equal minutes, steps.find { |step| step["id"] == id }.fetch("timeout-minutes"), id }
+    assert_operator limits.fetch("ui"), :>, 153, "the longest measured nightly Duo run took 153 minutes"
+    assert_operator limits.fetch("prepare") + limits.fetch("test-build") + limits.fetch("ui"), :>, 210
+    ui_index = steps.index(steps.find { |step| step["id"] == "ui" })
+    steps[(ui_index + 1)..].each { |step| refute step.key?("timeout-minutes") && step["timeout-minutes"] > 5, "a step after the tests stays short: #{step["name"]}" }
+  end
+
+  # The nightly run is run once more when every failed job names the infrastructure (a lost runner, a time limit). The release gate reads only the latest attempt, so the whole run starts again.
+  def test_a_nightly_run_that_failed_for_the_infrastructure_is_run_once_more_by_a_workflow_with_a_separate_write_job
+    workflow = YAML.load_file(File.join(WORKFLOWS, "nightly-retry.yml"))
+    trigger = workflow["on"] || workflow.fetch(true)
+    assert_equal ["Nightly iOS UI tests"], trigger.dig("workflow_run", "workflows")
+    assert_equal YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml")).fetch("name"), "Nightly iOS UI tests"
+    assert_equal ["completed"], trigger.dig("workflow_run", "types")
+    assert_equal({}, workflow.fetch("permissions"))
+    assert_equal %w[classify rerun], workflow.fetch("jobs").keys
+    classify = workflow.dig("jobs", "classify")
+    rerun = workflow.dig("jobs", "rerun")
+    assert_equal({"contents" => "read", "actions" => "read", "checks" => "read"}, classify.fetch("permissions"))
+    assert_equal({"actions" => "write"}, rerun.fetch("permissions"), "the write scope and nothing else")
+    condition = classify.fetch("if")
+    assert_includes condition, "github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'cancelled'"
+    assert_includes condition, "github.event.workflow_run.run_attempt == 1"
+    assert_includes condition, "github.event.workflow_run.head_repository.full_name == github.repository"
+    assert_includes condition, "github.event.workflow_run.path == '.github/workflows/nightly-ui-tests.yml'"
+    assert_equal "classify", rerun.fetch("needs")
+    assert_equal "needs.classify.outputs.retry == 'true'", rerun.fetch("if")
+    assert_equal 1, rerun.fetch("steps").length
+    rerun.fetch("steps").each { |step| refute step.key?("uses"), "the job with the write scope uses no action and checks out nothing" }
+    checkout = classify.fetch("steps").find { |step| step["uses"].to_s.start_with?("actions/checkout") }
+    assert_equal({"persist-credentials" => false}, checkout.fetch("with"))
+    assert_includes classify.fetch("steps").map { |step| step["run"].to_s }.join, "ci_failure_kind.py --classify-jobs"
+    assert_includes hygiene_step("Test GitHub automation").fetch("run"), "python3 .github/scripts/test_ci_failure_kind.py"
+    command = rerun.fetch("steps").first.fetch("run")
+    assert_includes command, 'gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY"'
+    refute_includes command, "--failed", "the release gate refuses a job that stays in an older attempt"
+    assert_includes command, 'if [[ "$attempt" != "1" ]]'
+    scripts = workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps").map { |step| step["run"].to_s } }.join
+    refute_includes scripts, "github.event.workflow_run.head_branch", "no field of the triggering run enters a script"
+    refute_includes scripts, "${{", "no expression enters a script; the data comes through env"
   end
 
   # The only steps of the nightly run that may continue after a failure: diagnostics, the simulator preboot and the

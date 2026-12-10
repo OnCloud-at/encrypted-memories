@@ -1,0 +1,35 @@
+{
+  "_note": "Check-run annotations of nightly jobs, recorded from GitHub: job 144794957942 (iPhone Duo of run 47259437052) ran into its 150 minute limit; job 142938714006 (default simulator of run 46730083421: 16 UI tests failed). Only the level and the message are kept.",
+  "timeout_job_144794957942": [
+    {
+      "annotation_level": "failure",
+      "message": "The job has exceeded the maximum execution time of 2h30m0s"
+    },
+    {
+      "annotation_level": "warning",
+      "message": "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/"
+    },
+    {
+      "annotation_level": "failure",
+      "message": "The operation was canceled."
+    }
+  ],
+  "real_failure_job_142938714006": [
+    {
+      "annotation_level": "warning",
+      "message": "Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/"
+    },
+    {
+      "annotation_level": "failure",
+      "message": "Process completed with exit code 1."
+    },
+    {
+      "annotation_level": "failure",
+      "message": "16 UI tests failed in default-simulator."
+    },
+    {
+      "annotation_level": "failure",
+      "message": "Process completed with exit code 65."
+    }
+  ]
+}
