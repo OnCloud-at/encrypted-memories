@@ -94,7 +94,7 @@ final class MobileVerticalBarsUITests: XCTestCase {
     }
 
     private func waitForPhotos() {
-        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 60), "The library shows no photo")
+        XCTAssertTrue(photos.firstMatch.waitForHostedExistence(), "The library shows no photo")
     }
 
     private func keepGeometryEvidence(named name: String) {

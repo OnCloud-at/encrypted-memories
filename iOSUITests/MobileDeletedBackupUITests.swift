@@ -30,8 +30,8 @@ final class MobileDeletedBackupUITests: XCTestCase {
     }
 
     private func openDecision() {
-        let settings = app.buttons["Proton Account and Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 60))
+        let settings = app.settingsButton
+        XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let backup = app.buttons["backup.settings"]
         XCTAssertTrue(backup.waitForExistence(timeout: 10))
@@ -40,7 +40,7 @@ final class MobileDeletedBackupUITests: XCTestCase {
         XCTAssertFalse(app.buttons["backup.failedItems"].exists, "a deletion decision is no warning")
         XCTAssertTrue(app.openBackupProblemList(timeout: 10))
         let row = decisionRow
-        let rowAppeared = row.waitForExistence(timeout: 90)
+        let rowAppeared = row.waitForHostedExistence()
         if !rowAppeared { attachDiagnostics(named: "Backup list without the decision row") }
         XCTAssertTrue(rowAppeared)
         row.tap()
@@ -49,7 +49,7 @@ final class MobileDeletedBackupUITests: XCTestCase {
     }
 
     func testDialogActionCannotResolveBeforeTheDecisionIsPresented() throws {
-        XCTAssertTrue(app.buttons["Proton Account and Settings"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.settingsButton.waitForHostedExistence())
         XCTAssertThrowsError(try app.hittableDialogButton("backup.backUpAgain.dialog"))
     }
 
@@ -131,7 +131,7 @@ final class MobileDeletedBackupUITests: XCTestCase {
 
     private func assertBackUpAgainResolved() {
         // The empty state replaces the list, so the row is gone as soon as the text shows; one check proves it.
-        XCTAssertTrue(app.staticTexts["Nothing needs attention."].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts["Nothing needs attention."].waitForHostedExistence())
         XCTAssertFalse(decisionRow.exists)
         XCTAssertFalse(app.buttons["backup.keepDeleted.dialog"].firstMatch.exists)
         XCTAssertFalse(app.buttons["backup.backUpAgain.dialog"].firstMatch.exists)

@@ -13,7 +13,7 @@ final class MobileOnThisDayUITests: XCTestCase {
             "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         app.launch()
-        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence(), "the fixture library did not load")
     }
 
     override func tearDown() { app.terminate() }
@@ -167,7 +167,7 @@ final class MobileOnThisDayUITests: XCTestCase {
             XCTAssertTrue(waitForValue(remaining, of: card), "the hidden photo stayed in its stack")
         }
 
-        app.buttons["Proton Account and Settings"].tap()
+        app.settingsButton.tap()
         let row = app.buttons["onThisDay.settings"]
         XCTAssertTrue(row.waitForExistence(timeout: 10), "Settings has no On This Day row")
         row.tap()
@@ -244,7 +244,7 @@ final class MobileOnThisDayPeekUITests: XCTestCase {
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL",
         ]
         app.launch()
-        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence(), "the fixture library did not load")
     }
 
     override func tearDown() { app.terminate() }
@@ -299,7 +299,7 @@ final class MobileOnThisDaySwipeUITests: XCTestCase {
             "-EncryptedMemoriesFixtureToday", "2026-11-28", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         app.launch()
-        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence(), "the fixture library did not load")
     }
 
     override func tearDown() { app.terminate() }
@@ -407,7 +407,7 @@ final class MobileOnThisDayEmptyUITests: XCTestCase {
 
     private func openArea() {
         let button = app.onThisDayButton
-        XCTAssertTrue(button.waitForExistence(timeout: 60), "the library has no On This Day button")
+        XCTAssertTrue(button.waitForHostedExistence(), "the library has no On This Day button")
         XCTAssertTrue(waitUntil { button.isEnabled }, "the On This Day button stays disabled")
         button.tap()
     }

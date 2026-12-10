@@ -66,7 +66,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
     func testSettingsStopTheCardVideo() {
         let card = playCardVideo(in: app)
 
-        app.buttons["Proton Account and Settings"].tap()
+        app.settingsButton.tap()
         let done = app.buttons["Done"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 10), "Settings did not open")
         // Every presentation over the library covers it; the screen reads them again every 100 ms.
@@ -200,7 +200,7 @@ extension XCTestCase {
                 "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
             ] + extraArguments
         app.launch()
-        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence(), "the fixture library did not load")
         return app
     }
 

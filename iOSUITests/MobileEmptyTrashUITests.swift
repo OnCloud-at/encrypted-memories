@@ -16,7 +16,7 @@ final class MobileEmptyTrashUITests: XCTestCase {
     func testEmptyRecentlyDeletedWithoutAnOpenMergeEmptiesTheList() {
         // The iOS 26 and 27 tab bars do not always expose a tab bar element; the tab is a button in both.
         let collections = app.buttons["Collections"].firstMatch
-        XCTAssertTrue(collections.waitForExistence(timeout: 60))
+        XCTAssertTrue(collections.waitForHostedExistence())
         collections.tap()
         app.openRecentlyDeleted()
         XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 20), "Recently Deleted lists the fixture photos")

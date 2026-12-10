@@ -89,7 +89,7 @@ final class MobileAlbumAddPhotosUITests: XCTestCase {
 
     private func openFixtureAlbum(collections: String = "Collections") {
         let tab = app.buttons[collections].firstMatch
-        XCTAssertTrue(tab.waitForExistence(timeout: 60))
+        XCTAssertTrue(tab.waitForHostedExistence())
         tab.tap()
         // The albums follow the library rows below the fold on a phone.
         app.openCollectionsRow(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Fixture Album'")).firstMatch)

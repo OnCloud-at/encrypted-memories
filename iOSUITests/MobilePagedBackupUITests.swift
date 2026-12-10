@@ -12,8 +12,8 @@ final class MobilePagedBackupUITests: XCTestCase {
         ]
         app.launch()
         defer { app.terminate() }
-        let settings = app.buttons["Proton Account and Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 60))
+        let settings = app.settingsButton
+        XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let backup = app.buttons["backup.settings"]
         XCTAssertTrue(backup.waitForExistence(timeout: 10))

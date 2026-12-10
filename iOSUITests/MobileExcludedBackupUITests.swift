@@ -28,8 +28,8 @@ final class MobileExcludedBackupUITests: XCTestCase {
     /// The excluded photos live one level below the Backup settings. After the last one went back into the backup,
     /// the list stays open with its empty state, and the entry stays on the Backup settings.
     func testTheLastPhotoThatGoesBackIntoTheBackupLeavesTheListOpenAndEmpty() {
-        let settings = app.buttons["Proton Account and Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 60))
+        let settings = app.settingsButton
+        XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let backup = app.buttons["backup.settings"]
         XCTAssertTrue(backup.waitForExistence(timeout: 10))

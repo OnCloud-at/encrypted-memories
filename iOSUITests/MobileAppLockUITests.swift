@@ -15,7 +15,7 @@ final class MobileAppLockUITests: XCTestCase {
     func testPrivacySwitchEnablesAppLock() {
         launch(result: "success")
         waitForLibrary()
-        app.buttons["Proton Account and Settings"].tap()
+        app.settingsButton.tap()
         let privacy = app.buttons["Privacy"]
         XCTAssertTrue(privacy.waitForExistence(timeout: 10))
         privacy.tap()
@@ -48,7 +48,7 @@ final class MobileAppLockUITests: XCTestCase {
     func testWidgetsSwitchShowsTheAppLockWarning() {
         launch(result: "success")
         waitForLibrary()
-        app.buttons["Proton Account and Settings"].tap()
+        app.settingsButton.tap()
         let privacy = app.buttons["Privacy"]
         XCTAssertTrue(privacy.waitForExistence(timeout: 10))
         privacy.tap()
@@ -107,7 +107,7 @@ final class MobileAppLockUITests: XCTestCase {
     func testWithoutADevicePasscodeTheSwitchIsDisabled() {
         launch(result: "noDeviceLock")
         waitForLibrary()
-        app.buttons["Proton Account and Settings"].tap()
+        app.settingsButton.tap()
         app.buttons["Privacy"].tap()
         let protection = app.switches["Require Passcode"]
         XCTAssertTrue(protection.waitForExistence(timeout: 5))
@@ -126,7 +126,7 @@ final class MobileAppLockUITests: XCTestCase {
     }
 
     private func waitForLibrary() {
-        XCTAssertTrue(photo.waitForExistence(timeout: 60), "The offline library must be ready")
+        XCTAssertTrue(photo.waitForHostedExistence(), "The offline library must be ready")
     }
 
     private var photo: XCUIElement {
