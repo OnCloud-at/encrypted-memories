@@ -39,6 +39,46 @@ final class UpgradeJourneyUITests: XCTestCase {
     private var point: String { ProcessInfo.processInfo.environment["UPGRADE_POINT"]! }
     private var verifiesUpgrade: Bool { ProcessInfo.processInfo.environment["UPGRADE_PHASE"] == "verify" }
 
+    /// A state that must come now ends its wait when the state holds; this bound only ends a wait whose state
+    /// never comes. A loaded hosted runner (measured load average in the hundreds) then cannot fail a correct
+    /// journey: the wait is a condition, not a fixed sleep.
+    private static let mustAppearTimeout: TimeInterval = 60
+
+    /// The app-visible strings and identifiers this journey expects. This target has no app dependency, so it
+    /// cannot look the strings up in the shipped bundle; each constant names its source key in the comment, and
+    /// `ProjectHygieneTests.testUpgradeJourneyStringsMatchTheShippedCatalog` pins every constant to the value of
+    /// that key in the app's string catalog, so a text change fails a pull request instead of the release gate.
+    private enum JourneyStrings {
+        /// `backup.phase_completed` (en) in Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Localizable.xcstrings.
+        static let completedBackupHeadline = "All backed up"
+        /// `settings.photos_backup_enable` (en), PhotosCore Localizable.xcstrings.
+        static let enableBackup = "Enable Photos backup…"
+        /// `settings.photos_backup_disable` (en), PhotosCore Localizable.xcstrings.
+        static let turnOffBackup = "Turn off Photos backup"
+        /// `mlsearch.status_ready` (en) with `mlsearch.product_name` (en), PhotosCore Localizable.xcstrings.
+        static let smartSearchReady = "Smart Search is ready"
+        /// `mlsearch.product_name` (en), PhotosCore Localizable.xcstrings.
+        static let smartSearchProductName = "Smart Search"
+        /// `toolbar.larger_thumbnails` (en) in App/Localizable.xcstrings.
+        static let largerThumbnails = "Larger thumbnails"
+        /// `library.title` (en), PhotosCore Localizable.xcstrings.
+        static let libraryMenu = "Library"
+        /// `settings.backup_tab` (en) in App/Localizable.xcstrings; `settings.section_backup` (en) in iOSApp.
+        static let backupTab = "Backup"
+        /// `a11y.photo` (en) plus the capture date, PhotosCore Localizable.xcstrings: "Photo, <date>".
+        static let photoLabelPrefix = "Photo, "
+        /// `library.account_settings` (en) in iOSApp/Localizable.xcstrings.
+        static let accountSettings = "Proton Account and Settings"
+        /// `tab.search` (en) in iOSApp/Localizable.xcstrings.
+        static let searchTab = "Search"
+        /// `tab.settings` (en) in iOSApp/Localizable.xcstrings; `sidebar.settings` (en) in App/Localizable.xcstrings.
+        static let settingsTitle = "Settings"
+        /// `action.done` (en), PhotosCore Localizable.xcstrings.
+        static let done = "Done"
+        /// Accessibility identifier of the Smart Search switch in MLSearchFeature, not a localized string.
+        static let smartSearchToggle = "smartsearch.toggle"
+    }
+
     private func hasSyntheticPixels(_ png: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(png as CFData, nil),
             let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
@@ -112,15 +152,15 @@ final class UpgradeJourneyUITests: XCTestCase {
     private func verifyIndexedSearchResults() throws {
         #if os(iOS)
             app.navigationBars.buttons.firstMatch.tap()
-            let done = app.buttons["Done"]
-            XCTAssertTrue(done.waitForExistence(timeout: 10))
+            let done = app.buttons[JourneyStrings.done]
+            XCTAssertTrue(done.waitForExistence(timeout: Self.mustAppearTimeout))
             done.tap()
-            app.tabBars.buttons["Search"].tap()
+            app.tabBars.buttons[JourneyStrings.searchTab].tap()
         #else
             app.typeKey("w", modifierFlags: .command)
         #endif
         let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 10), "The native search field is missing")
+        XCTAssertTrue(search.waitForExistence(timeout: Self.mustAppearTimeout), "The native search field is missing")
         #if os(macOS)
             try clickUncovered(search, name: "search field")
         #else
@@ -128,7 +168,7 @@ final class UpgradeJourneyUITests: XCTestCase {
         #endif
         search.typeText("fixture query\n")
         let results = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
+            .matching(NSPredicate(format: "label BEGINSWITH %@", JourneyStrings.photoLabelPrefix))
         let indexed = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
                 guard results.count == 8, let photo = self.visiblePhoto(in: results) else { return false }
@@ -395,20 +435,20 @@ final class UpgradeJourneyUITests: XCTestCase {
             app.launchArguments = try JSONDecoder().decode([String].self, from: arguments)
             app.launch()
             app.menuBars.menuBarItems["Window"].click()
-            app.menuItems["Library"].click()
-            let larger = app.buttons["Larger thumbnails"]
+            app.menuItems[JourneyStrings.libraryMenu].click()
+            let larger = app.buttons[JourneyStrings.largerThumbnails]
             XCTAssertTrue(larger.waitForExistence(timeout: 60))
-            try clickUncovered(larger, name: "Larger thumbnails")
+            try clickUncovered(larger, name: JourneyStrings.largerThumbnails)
         #else
             app.activate()
         #endif
         let photo = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label BEGINSWITH 'Photo, '")).firstMatch
+            .matching(NSPredicate(format: "label BEGINSWITH %@", JourneyStrings.photoLabelPrefix)).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 60), "The saved account did not open its library")
         if point.hasPrefix("thumbnail.") {
             if verifiesUpgrade {
                 let photos = app.descendants(matching: .any)
-                    .matching(NSPredicate(format: "label BEGINSWITH 'Photo, '"))
+                    .matching(NSPredicate(format: "label BEGINSWITH %@", JourneyStrings.photoLabelPrefix))
                 let visiblePhoto = try XCTUnwrap(
                     self.visiblePhoto(in: photos), "No complete photo tile is visible below the navigation bar")
                 let rendered = XCTNSPredicateExpectation(
@@ -427,30 +467,30 @@ final class UpgradeJourneyUITests: XCTestCase {
             return
         }
         #if os(iOS)
-            app.buttons["Proton Account and Settings"].tap()
-            let title = point.hasPrefix("backup.") ? "Backup" : "Smart Search"
+            app.buttons[JourneyStrings.accountSettings].tap()
+            let title = point.hasPrefix("backup.") ? JourneyStrings.backupTab : JourneyStrings.smartSearchProductName
             let feature = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ",")).firstMatch
-            XCTAssertTrue(feature.waitForExistence(timeout: 10))
+            XCTAssertTrue(feature.waitForExistence(timeout: Self.mustAppearTimeout))
             feature.tap()
         #else
             app.typeKey(",", modifierFlags: .command)
-            let settings = app.windows["Settings"]
-            XCTAssertTrue(settings.waitForExistence(timeout: 10), "The Settings window is missing")
+            let settings = app.windows[JourneyStrings.settingsTitle]
+            XCTAssertTrue(settings.waitForExistence(timeout: Self.mustAppearTimeout), "The Settings window is missing")
             // A foreign window can cover the window center; uncover() requires the tab itself to be hittable.
             let ready = XCTNSPredicateExpectation(
                 predicate: NSPredicate { _, _ in settings.exists && !settings.frame.isEmpty }, object: nil)
             XCTAssertEqual(
                 XCTWaiter.wait(for: [ready], timeout: 10), .completed,
                 "The Settings window did not appear")
-            let title = point.hasPrefix("backup.") ? "Backup" : "Smart Search"
+            let title = point.hasPrefix("backup.") ? JourneyStrings.backupTab : JourneyStrings.smartSearchProductName
             let tab = settings.toolbars.buttons[title]
-            XCTAssertTrue(tab.waitForExistence(timeout: 10))
+            XCTAssertTrue(tab.waitForExistence(timeout: Self.mustAppearTimeout))
             let acknowledged = {
-                if title == "Backup" {
-                    return tab.isSelected || settings.buttons["Enable Photos backup…"].exists
-                        || settings.buttons["Turn off Photos backup"].exists
+                if title == JourneyStrings.backupTab {
+                    return tab.isSelected || settings.buttons[JourneyStrings.enableBackup].exists
+                        || settings.buttons[JourneyStrings.turnOffBackup].exists
                 }
-                return settings.switches["smartsearch.toggle"].exists
+                return settings.switches[JourneyStrings.smartSearchToggle].exists
             }
             app.activate()
             var placementError: Error?
@@ -475,32 +515,35 @@ final class UpgradeJourneyUITests: XCTestCase {
 
         #endif
         if point.hasPrefix("backup.") {
-            let enable = app.buttons["Enable Photos backup…"]
+            let enable = app.buttons[JourneyStrings.enableBackup]
             if verifiesUpgrade {
                 XCTAssertFalse(enable.exists, "The saved backup preference was lost")
-                let settled = app.staticTexts["All files backed up"]
+                let settled = app.staticTexts[JourneyStrings.completedBackupHeadline]
                 XCTAssertTrue(settled.waitForExistence(timeout: 180), "Backup remains unfinished after the upgrade")
             } else {
-                XCTAssertTrue(enable.waitForExistence(timeout: 10))
+                XCTAssertTrue(enable.waitForExistence(timeout: Self.mustAppearTimeout))
                 #if os(macOS)
-                    try uncover(enable, in: app.windows["Settings"], name: "Enable Photos backup")
+                    try uncover(
+                        enable, in: app.windows[JourneyStrings.settingsTitle], name: JourneyStrings.enableBackup)
                     enable.click()
                 #else
                     enable.tap()
                 #endif
             }
         } else {
-            let toggle = app.switches["smartsearch.toggle"]
-            XCTAssertTrue(toggle.waitForExistence(timeout: 10))
+            let toggle = app.switches[JourneyStrings.smartSearchToggle]
+            XCTAssertTrue(toggle.waitForExistence(timeout: Self.mustAppearTimeout))
             if verifiesUpgrade {
                 XCTAssertTrue(Self.switchIsEnabled(toggle.value), "The saved Smart Search preference was lost")
                 XCTAssertTrue(
-                    app.staticTexts["Smart Search is ready"].waitForExistence(timeout: 180),
+                    app.staticTexts[JourneyStrings.smartSearchReady].waitForExistence(timeout: 180),
                     "Smart Search did not resume its download and index")
                 try verifyIndexedSearchResults()
             } else {
                 #if os(macOS)
-                    try uncover(toggle, in: app.windows["Settings"], name: "Smart Search switch")
+                    try uncover(
+                        toggle, in: app.windows[JourneyStrings.settingsTitle],
+                        name: JourneyStrings.smartSearchProductName + " switch")
                     toggle.click()
                 #else
                     toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
