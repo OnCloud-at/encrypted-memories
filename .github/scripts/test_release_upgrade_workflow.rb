@@ -37,6 +37,29 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     refute_includes upload, "xcodebuild archive"
   end
 
+  # An ML model release (ml-model-*) fires the same release event as an app release. Its run must skip every job
+  # instead of failing the tag check, and it must not take the place of a pending app release.
+  def test_a_release_of_an_ml_model_skips_the_whole_run
+    prepare = @jobs.fetch("prepare")
+    assert_equal "github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'ml-model-')", prepare.fetch("if")
+    others = @jobs.reject { |name, _| name == "prepare" }
+    others.each do |name, job|
+      assert_includes reaches_prepare(name, others), "prepare", "#{name} must depend on prepare, directly or through another job"
+      next unless job["if"].to_s.include?("always()")
+
+      assert_includes job["if"], "needs.upgrade.result == 'failure'", "#{name}: always() must still need a failed upgrade job"
+    end
+    group = @workflow.dig("concurrency", "group")
+    assert_includes group, "startsWith(github.event.release.tag_name, 'ml-model-')"
+    assert_includes group, "'apple-distribution'"
+    refute @workflow.dig("concurrency", "cancel-in-progress")
+  end
+
+  def reaches_prepare(name, others)
+    needs = Array(others.fetch(name).fetch("needs", []))
+    needs.flat_map { |need| need == "prepare" ? ["prepare"] : reaches_prepare(need, others) }.uniq
+  end
+
   # The jobs of the upgrade gate come from the one point list of the journey and the selected sources; a new point
   # or source needs no workflow edit. The generator is tested in test_release_upgrade.py; this checks the wiring.
   def test_the_jobs_of_the_upgrade_gate_are_generated_from_the_point_list_and_the_sources

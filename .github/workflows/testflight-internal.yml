@@ -21,8 +21,10 @@ on:
 permissions:
   contents: read
 
+# A release of an ML model is not an app release. Its run skips every job, and its own group keeps it from replacing
+# a pending app release in the apple-distribution group.
 concurrency:
-  group: apple-distribution
+  group: ${{ startsWith(github.event.release.tag_name, 'ml-model-') && format('apple-skipped-{0}', github.run_id) || 'apple-distribution' }}
   cancel-in-progress: false
 
 env:
@@ -31,6 +33,9 @@ env:
 jobs:
   prepare:
     name: Validate GitHub release
+    # The ML model releases (ml-model-*) publish through ml-model-release.yml. Every job of this workflow needs this job,
+    # so skipping it skips the whole run. Every other tag still goes through the tag check of the release contract.
+    if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'ml-model-')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # The nightly UI gate reads the runs, jobs and artifacts of the nightly workflow. This job restates contents: read
