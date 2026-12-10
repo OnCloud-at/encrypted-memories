@@ -18,7 +18,8 @@ import Foundation
 /// immediately, except for a shrinking denominator: stale queue rows are removed while their sources are
 /// checked, so that total waits for a short quiet period and then updates once instead of counting down every
 /// second. A knowledge change (`photoTotalIsKnown`) updates those numbers and the bar at once too, but it
-/// never skips the dwell of the headline.
+/// never skips the dwell of the headline. A held resting row never runs the denominator logic at all, so a
+/// queue total cannot reach a photo-count row, and a held row never shows more backed up than its total.
 ///
 /// It is a pure value type driven by an injected clock: the caller feeds each incoming presentation
 /// via `ingest(_:now:)`, renders `Decision.display`, and - when `Decision.wakeAt` is non-nil -
@@ -82,6 +83,7 @@ public struct BackupStatusStabilizer: Sendable {
     public mutating func cancelPendingEntry() {
         activeRequestedAt = nil
         backgroundRunStartedAt = nil
+        clearPendingDenominator()
     }
 
     /// The presentation currently on screen, if any (nil before the first ingest).
@@ -116,7 +118,10 @@ public struct BackupStatusStabilizer: Sendable {
             let requestedAt = activeRequestedAt ?? now
             activeRequestedAt = requestedAt
             let due = requestedAt.addingTimeInterval(activeEntryDelay)
-            if now < due { return Decision(display: current, wakeAt: due) }
+            if now < due {
+                clearPendingDenominator()
+                return Decision(display: current, wakeAt: due)
+            }
         }
         activeRequestedAt = nil
 
@@ -179,24 +184,37 @@ public struct BackupStatusStabilizer: Sendable {
         if !current.isBackgroundStep && now < visibleDue { nextWake = visibleDue }
         if let dwellDue, now < dwellDue { nextWake = Self.earlier(nextWake, dwellDue) }
 
-        let numeric = applyActiveNumbers(
-            Self.heldPresentation(current, incoming), over: current, now: now, latestTotal: incoming.total)
-        return Decision(display: numeric.display, wakeAt: Self.earlier(nextWake, numeric.wakeAt))
+        if current.isActive {
+            let numeric = applyActiveNumbers(
+                Self.heldPresentation(current, incoming), over: current, now: now, latestTotal: incoming.total)
+            return Decision(display: numeric.display, wakeAt: Self.earlier(nextWake, numeric.wakeAt))
+        }
+        // A resting row never runs the denominator logic: a parked queue total must not reach it.
+        clearPendingDenominator()
+        let held = Self.heldPresentation(current, incoming)
+        displayed = held
+        return Decision(display: held, wakeAt: nextWake)
     }
 
-    /// The held row: the whole current presentation stays - headline, icon, detail fields and total - with
-    /// the live numbers of the incoming status. A resting row keeps its own backed-up count, because that
-    /// count is photos, never queue rows; a queue-count row (an active one) takes the live count.
+    /// The held row: the whole current presentation stays - headline, icon, detail fields - with the live
+    /// numbers of the incoming status. A resting row keeps its own backed-up count and total, because those
+    /// are photo counts, never queue rows; a queue-count row (an active one) takes the live count and a
+    /// growing total at once (only a shrinking total waits for its quiet period in `applyActiveNumbers`).
     private static func heldPresentation(
         _ current: BackupStatusPresentation,
         _ incoming: BackupStatusPresentation
     ) -> BackupStatusPresentation {
         var held = current
-        if current.isActive { held.backedUp = incoming.backedUp }
+        if current.isActive {
+            held.backedUp = incoming.backedUp
+            if incoming.total > current.total { held.total = incoming.total }
+        }
         held.remainingCount = incoming.remainingCount
         held.uploadSpeedBytesPerSecond = incoming.uploadSpeedBytesPerSecond
         held.progressFraction = incoming.progressFraction
         held.photoTotalIsKnown = incoming.photoTotalIsKnown
+        // The one place for the invariant: a held row never shows more backed up than its total.
+        if held.total > 0 { held.backedUp = min(held.backedUp, held.total) }
         return held
     }
 

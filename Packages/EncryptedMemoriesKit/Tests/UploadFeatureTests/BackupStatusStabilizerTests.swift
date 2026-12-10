@@ -327,6 +327,66 @@ final class BackupStatusStabilizerTests: XCTestCase {
         XCTAssertNil(shown.wakeAt)
     }
 
+    /// #1769 review: an active held row takes a growing total at once (98 of 100 -> 250 of 400), while a
+    /// shrinking total still waits for quiet. The invariant backedUp <= total is enforced in one place.
+    /// Mutation row: not taking the growing total fails this ("250 of 100").
+    func testAGrowingTotalDuringABackgroundHoldAppliesAtOnce() {
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        _ = s.ingest(uploading(value: 98, total: 100, fraction: 0.98), now: t(0))
+
+        let held = s.ingest(checking(value: 250, total: 400, fraction: 0.6), now: t(10))
+        XCTAssertEqual(held.display.headlineKey, "backup.phase_uploading")
+        XCTAssertEqual(held.display.total, 400, "a growing total applies at once")
+        XCTAssertEqual(held.display.backedUp, 250)
+        XCTAssertLessThanOrEqual(held.display.backedUp, held.display.total)
+        XCTAssertEqual(held.wakeAt, t(12.5))
+
+        let clamped = s.ingest(checking(value: 450, total: 400, fraction: 0.7), now: t(11))
+        XCTAssertEqual(clamped.display.total, 400)
+        XCTAssertEqual(clamped.display.backedUp, 400, "never more backed up than the total")
+    }
+
+    /// #1769 review: a held resting row never runs the denominator logic, so a parked queue total cannot
+    /// reach a photo-count row (timeline 0 / 0.5 / 0.9 / 2.5 / 3.4 s). Mutation row: running
+    /// applyActiveNumbers for a resting hold fails this at the 2.5 s wake ("500 of 3").
+    func testARestingRowNeverPicksUpAQueueTotal() {
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        var rest = BackupStatusPresentation(
+            headlineKey: "backup.phase_waiting", isActive: false, accessory: .waiting,
+            progressFraction: nil, backedUp: 500, total: 500, waitingCount: 500)
+        rest.photoTotalIsKnown = true
+        rest.photoGroups = BackupPhotoGroupCounts()
+        rest.photoGroups?.waiting = 500
+        _ = s.ingest(rest, now: t(0))
+
+        var scan3 = scan(value: 1, fraction: 0.01)
+        scan3.total = 3
+        let h0 = s.ingest(scan3, now: t(0))
+        XCTAssertEqual(h0.display.headlineKey, "backup.phase_waiting")
+        XCTAssertEqual(h0.display.total, 500)
+        XCTAssertEqual(h0.display.backedUp, 500)
+        XCTAssertEqual(h0.wakeAt, t(2.5))
+
+        let h1 = s.ingest(uploading(value: 50, total: 100), now: t(0.5))
+        XCTAssertEqual(h1.display.total, 500, "the entry-delay hold keeps the resting total")
+        XCTAssertEqual(h1.wakeAt, t(1.5))
+
+        let h2 = s.ingest(scan3, now: t(0.9))
+        XCTAssertEqual(h2.display.total, 500)
+        XCTAssertEqual(h2.display.backedUp, 500)
+        XCTAssertEqual(h2.wakeAt, t(3.4), "the background run restarted at 0.9")
+
+        let w1 = s.wake(now: t(2.5))
+        XCTAssertEqual(w1.display.total, 500, "the parked queue total never reaches the resting row")
+        XCTAssertEqual(w1.display.backedUp, 500)
+        XCTAssertEqual(w1.wakeAt, t(3.4))
+
+        let w2 = s.wake(now: t(3.4))
+        XCTAssertEqual(w2.display.headlineKey, "backup.phase_scanning")
+        XCTAssertEqual(w2.display.total, 3)
+        XCTAssertLessThanOrEqual(w2.display.backedUp, w2.display.total)
+    }
+
     /// The sameSubtitle early return in evaluateBackground: once a background headline is visible, a tick
     /// with the same headline and icon passes its numbers through immediately, with no scheduled wake.
     func testSameBackgroundHeadlinePassesNumbersThroughImmediately() {
