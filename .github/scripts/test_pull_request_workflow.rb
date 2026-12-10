@@ -458,11 +458,11 @@ class PullRequestWorkflowTests < Minitest::Test
       Dir.mkdir(bin)
       File.write(File.join(dir, "script.sh"), script)
       responses.each_with_index do |response, index|
-        jobs = response == :error ? [] : response.map do |name, status, conclusion|
+        jobs = response.is_a?(Symbol) ? [] : response.map do |name, status, conclusion|
           {"name" => name, "status" => status, "conclusion" => conclusion.empty? ? nil : conclusion}
         end
         File.write(File.join(dir, "response.#{index}"), JSON.generate({"jobs" => jobs}))
-        File.write(File.join(dir, "error.#{index}"), response == :error ? "1" : "0")
+        File.write(File.join(dir, "error.#{index}"), response.is_a?(Symbol) ? {error: "1", denied: "2"}.fetch(response) : "0")
       end
       File.write(File.join(bin, "gh"), <<~SH)
         #!/usr/bin/env bash
@@ -475,6 +475,7 @@ class PullRequestWorkflowTests < Minitest::Test
         echo $((n + 1)) > "#{dir}/calls"
         i=$((n < #{responses.length} ? n : #{responses.length} - 1))
         if [[ "$(cat "#{dir}/error.$i")" == 1 ]]; then echo "HTTP 502" >&2; exit 1; fi
+        if [[ "$(cat "#{dir}/error.$i")" == 2 ]]; then echo "HTTP 403: Resource not accessible by integration" >&2; exit 1; fi
         # The real filter of the script runs on the JSON of the API.
         filter=""
         while [[ $# -gt 0 ]]; do if [[ "$1" == "--jq" ]]; then filter="$2"; fi; shift; done
@@ -488,12 +489,14 @@ class PullRequestWorkflowTests < Minitest::Test
       SH
       FileUtils.chmod(0o755, [File.join(bin, "gh"), File.join(bin, "sleep")])
       env = {"PATH" => "#{bin}:#{ENV.fetch('PATH')}", "GH_REPO" => "owner/repo", "GITHUB_RUN_ID" => "4242",
-             "GH_TOKEN" => "unused", "FAKE_CANCEL_EXIT" => cancel_exit.to_s,
+             "GH_TOKEN" => "unused", "FAKE_CANCEL_EXIT" => cancel_exit.to_s, "GITHUB_STEP_SUMMARY" => File.join(dir, "summary"),
              "FAKE_CANCEL_MESSAGE" => cancel_message}
       _out, status = Timeout.timeout(20) { Open3.capture2e(env, "bash", File.join(dir, "script.sh")) }
       cancelled = File.exist?(File.join(dir, "cancelled")) ? File.read(File.join(dir, "cancelled")).split : []
       calls = File.exist?(File.join(dir, "calls")) ? File.read(File.join(dir, "calls")).to_i : 0
       @waits = File.exist?(File.join(dir, "slept")) ? File.read(File.join(dir, "slept")).split : []
+      @summary = File.exist?(File.join(dir, "summary")) ? File.read(File.join(dir, "summary")) : ""
+      @output = _out
       [status.exitstatus, cancelled, calls]
     end
   end
@@ -544,9 +547,21 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal [1, ["4242"]], [status, cancelled]
     status, cancelled, = run_watchdog([failed], cancel_exit: 1, cancel_message: "HTTP 409: Cannot cancel a workflow run that is completed")
     assert_equal [0, ["4242"]], [status, cancelled]
-    # A read that keeps failing ends red after 20 attempts, so that nothing silently watches nothing.
+    # Server errors of GitHub that keep coming (20 reads in a row) end the watcher with a warning, not red: the run goes on
+    # without a watcher, and the answer of GitHub is in the job summary.
     status, cancelled, calls = run_watchdog([:error])
+    assert_equal [0, [], 20], [status, cancelled, calls]
+    assert_includes @output, "::warning title=The queue run is not watched::"
+    assert_includes @summary, "### The queue run is not watched"
+    assert_includes @summary, "HTTP 502"
+    # Any other answer that keeps coming (a missing scope, an unknown run) is a defect of the job and ends red.
+    status, cancelled, calls = run_watchdog([:denied])
     assert_equal [1, [], 20], [status, cancelled, calls]
+    assert_equal "", @summary
+    # A read that works again before the 20th error resets the count: a failed job is still cancelled.
+    status, cancelled, calls = run_watchdog([:error] * 19 + [failed])
+    assert_equal [0, ["4242"], 20], [status, cancelled, calls]
+    assert_equal "", @summary
     # A hygiene job that ended without success (a timeout is a cancelled job) cancels the run too; a manual cancel
     # of the whole run finds an already cancelled run and ends without an error.
     hygiene_timeout = workers(status: "in_progress").tap { |rows| rows[0] = [rows[0][0], "completed", "cancelled"] }
@@ -1417,6 +1432,64 @@ class PullRequestWorkflowTests < Minitest::Test
     end
   end
 
+
+  # A GitHub outage or a package host that times out fails a setup step for a moment. The SDK restore and both package
+  # graph resolves run up to three times with a delay; a failure that repeats still fails the step.
+  def run_setup_step(name, calls_before_success:, command_match:)
+    step = reviewed_xcode_action.fetch("runs").fetch("steps").find { |candidate| candidate["name"] == name }
+    Dir.mktmpdir do |directory|
+      root = File.expand_path("../..", WORKFLOWS)
+      bin = File.join(directory, "bin")
+      FileUtils.mkdir_p(bin)
+      calls = File.join(directory, "calls")
+      stub = "#!/bin/bash\nprintf '%s\\n' \"$(basename \"$0\") $*\" >> \"$CALLS\"\n" \
+             "n=$(grep -c . \"$CALLS\"); [[ $n -ge $CALLS_BEFORE_SUCCESS ]]\n"
+      %w[swift xcodegen xcrun].each { |tool| File.write(File.join(bin, tool), stub) }
+      File.write(File.join(bin, "sleep"), "#!/bin/bash\necho \"$1\" >> \"$SLEEPS\"\n")
+      FileUtils.chmod(0o755, Dir[File.join(bin, "*")])
+      sdk_script = File.join(directory, "update-proton-sdk.sh")
+      File.write(sdk_script, "#!/bin/bash\nprintf 'update %s\\n' \"$1\" >> \"$CALLS\"\nn=$(grep -c . \"$CALLS\"); [[ $n -ge $CALLS_BEFORE_SUCCESS ]]\n")
+      FileUtils.chmod(0o755, sdk_script)
+      run = step.fetch("run").sub("./scripts/update-proton-sdk.sh", sdk_script)
+      env = {"PATH" => "#{bin}:#{ENV.fetch("PATH")}", "CALLS" => calls, "SLEEPS" => File.join(directory, "sleeps"),
+             "CALLS_BEFORE_SUCCESS" => calls_before_success.to_s, "SDK_VERSION" => "1.2.3",
+             "ENCRYPTED_MEMORIES_BUILD_ROOT" => File.join(directory, "build"), "GITHUB_WORKSPACE" => root}
+      out, status = Open3.capture2e(env, "bash", "-c", run, chdir: root)
+      recorded = File.exist?(calls) ? File.read(calls).split("\n").grep(command_match) : []
+      sleeps = File.exist?(File.join(directory, "sleeps")) ? File.read(File.join(directory, "sleeps")).split : []
+      [out, status, recorded, sleeps]
+    end
+  end
+
+  def test_the_sdk_restore_runs_up_to_three_times_with_a_growing_delay_and_still_fails_when_it_keeps_failing
+    name = "Restore reviewed Proton Drive SDK"
+    out, status, recorded, sleeps = run_setup_step(name, calls_before_success: 3, command_match: /^update/)
+    assert status.success?, out
+    assert_equal ["update 1.2.3"] * 3, recorded
+    assert_equal %w[10 20], sleeps
+    _out, status, recorded, sleeps = run_setup_step(name, calls_before_success: 4, command_match: /^update/)
+    refute status.success?, "a failure that repeats three times fails the step"
+    assert_equal 3, recorded.length
+    assert_equal %w[10 20], sleeps
+    out, status, recorded, sleeps = run_setup_step(name, calls_before_success: 1, command_match: /^update/)
+    assert status.success?, out
+    assert_equal [1, []], [recorded.length, sleeps], "a restore that works runs once and waits for nothing"
+  end
+
+  def test_the_swiftpm_graph_resolve_runs_up_to_three_times_and_checks_the_resolved_file_after_it
+    name = "Resolve the pinned SwiftPM graph"
+    step = reviewed_xcode_action.fetch("runs").fetch("steps").find { |candidate| candidate["name"] == name }
+    run = step.fetch("run")
+    assert_match(/retry_command 3 10 "Resolving the SwiftPM graph" -- swift package/, run)
+    assert_operator run.index("retry_command 3 10"), :<, run.index("git diff --exit-code -- Packages/EncryptedMemoriesKit/Package.resolved")
+    out, _status, recorded, sleeps = run_setup_step(name, calls_before_success: 2, command_match: /^swift/)
+    refute_includes out, "retry_command: command not found"
+    assert_equal 2, recorded.length, out
+    assert_equal %w[10], sleeps
+    assert_includes out, "Resolving the SwiftPM graph failed on attempt 1/3"
+    xcode = reviewed_xcode_action.fetch("runs").fetch("steps").find { |candidate| candidate["name"] == "Resolve the pinned Xcode graph" }
+    assert_includes xcode.fetch("run"), 'retry_command 3 10 "Resolving the Xcode package graph" -- encryptedmemories_resolve_xcode_packages EncryptedMemoriesMobile EncryptedMemories.xcodeproj'
+  end
 
   def reviewed_xcode_action
     YAML.load_file(File.join(WORKFLOWS, "../actions/prepare-apple-build/action.yml"))

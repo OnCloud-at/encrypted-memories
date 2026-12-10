@@ -628,8 +628,25 @@ jobs:
               --jq '.jobs[] | [.name, .status, (.conclusion // "")] | @tsv' 2>&1)"; then
               read_errors=$((read_errors + 1))
               echo "The jobs of the run could not be read ($read_errors): $lines"
-              # A read that keeps failing means that nothing is watched: end red, so that it is seen.
-              (( read_errors < 20 )) || exit 1
+              if (( read_errors >= 20 )); then
+                # Server errors of GitHub (HTTP 5xx, a timeout, a dropped connection) are not a defect of the run. The run goes
+                # on without the watcher: it can only use runner time that a failed job would have freed. The answer is in the job
+                # summary and in a warning. Any other answer (a missing scope, an unknown run) is a defect of this job and ends red.
+                if grep -qiE 'HTTP 5[0-9][0-9]|timed out|timeout|connection (reset|refused)|unexpected EOF' <<< "$lines"; then
+                  {
+                    echo "### The queue run is not watched"
+                    echo "The jobs of the run could not be read $read_errors times in a row. The last answer of GitHub:"
+                    echo '```'
+                    printf '%s\n' "$lines" | head -c 2000
+                    echo
+                    echo '```'
+                    echo "The run goes on without this watcher; a failed job does not cancel the other jobs."
+                  } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  echo "::warning title=The queue run is not watched::The jobs of the run could not be read $read_errors times in a row (server errors)."
+                  exit 0
+                fi
+                exit 1
+              fi
               sleep 30
               continue
             fi
