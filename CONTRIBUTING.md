@@ -166,8 +166,10 @@ The hosted safety net is the nightly UI run on `main`, on the default simulator 
 Duo (issue #1134). A release needs a green nightly run for its commit (issue #1166). The nightly run
 is not a required check and never blocks a merge.
 
-A pull request that changes `iOSApp`, `iOSWidget`, `iOSUITests`, `project.yml`, or the UI test scripts also runs the iOS UI tests
-on the iPhone Duo simulator of a hosted runner. The job takes about 40 to 60 minutes and stops after 75 minutes. It is advice, not a gate:
+A pull request that changes `iOSApp`, `iOSWidget`, `iOSUITests`, `project.yml`, or the UI test scripts runs the iOS UI tests
+on the iPhone Duo simulator of a hosted runner when it has the label `ui-duo`. A maintainer sets the label, or starts the workflow
+`iPhone Duo UI tests` by hand on any branch. The suite takes 100 to 150 minutes on a hosted runner, so the job stops after 210 minutes.
+The label is not set on every pull request, because the nightly run covers the iPhone Duo on `main` every day. The job is advice, not a gate:
 it is not a required check, and its result never blocks the merge queue. A red Duo job still shows on the pull request.
 
 `ENCRYPTED_MEMORIES_SKIP_SDK_TESTS=1 ./scripts/verify-tests.sh` skips the vendored SDK tests for a quick local run.

@@ -1,13 +1,17 @@
 name: iPhone Duo UI tests
 
-# Runs the iOS UI tests on the iPhone Duo simulator of a hosted runner for a pull request that changes the iOS app or its widget,
-# its UI tests, the project or the UI test scripts. It is advice, not a gate: the job is not a required check, has no
-# merge_group trigger and gives the merge queue no result. A failed test shows as a red job check on the pull request;
+# Runs the iOS UI tests on the iPhone Duo simulator of a hosted runner. A person starts it on purpose: with the label
+# ui-duo on a pull request that changes the iOS app or its widget, its UI tests, the project or the UI test scripts, or
+# with a manual dispatch on any ref. The suite needs 100 to 150 minutes on the hosted runner, and the nightly run covers
+# main on the iPhone Duo every day, so a run on every pull request would only use up the shared macOS runners.
+# It is advice, not a gate: the job is not a required check, has no merge_group trigger and gives the merge queue no
+# result. A failed test shows as a red job check on the pull request;
 # with continue-on-error the workflow run stays green, and the required checks and the merge queue do not change.
 # The job prints the runtimes, the device types and the free disk first, so that a runner image without the iPhone Duo
 # runtime ends with a summary instead of a failure.
 on:
   pull_request:
+    types: [opened, reopened, synchronize, labeled]
     paths:
       - "iOSApp/**"
       - "iOSWidget/**"
@@ -18,12 +22,15 @@ on:
       - ".github/scripts/run_ui_tests_with_retry.sh"
       - ".github/scripts/create_duo_simulator.py"
       - ".github/workflows/duo-ui-tests.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Another label on the pull request starts a run that skips the job. That run gets its own group, so it never
+# cancels a Duo run that is in progress.
 concurrency:
-  group: duo-ui-tests-${{ github.event.pull_request.number }}
+  group: duo-ui-tests-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'ui-duo' && format('-other-label-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 env:
@@ -33,8 +40,10 @@ jobs:
   duo-ui:
     name: iPhone Duo UI tests
     runs-on: xcode-27
-    # A run takes about 40 to 60 minutes; the limit is 75 minutes.
-    timeout-minutes: 75
+    if: github.event_name == 'workflow_dispatch' || (contains(github.event.pull_request.labels.*.name, 'ui-duo') && (github.event.action != 'labeled' || github.event.label.name == 'ui-duo'))
+    # The suite needs 100 to 150 minutes on the hosted runner (the nightly run measures 98 to 153 minutes); the limit is
+    # 210 minutes, so that a run on request can finish.
+    timeout-minutes: 210
     continue-on-error: true
     steps:
       - name: Check out source
