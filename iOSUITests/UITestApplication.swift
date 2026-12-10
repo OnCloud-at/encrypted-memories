@@ -12,7 +12,24 @@ enum UITestApplication {
     }
 }
 
+/// The failure net of a UI test wait for a state that must come: the app finished its launch, the library grid shows a
+/// photo, a sheet has opened. A wait ends as soon as its state holds, so a free runner never reaches the net; it only ends
+/// a wait whose state never comes. A hosted runner is much slower than a Mac (16 UI tests failed at a fixed wait of 60 s on
+/// the first launch), so a wait that must succeed uses this limit and not a short one. A short window that proves that
+/// something does not appear keeps its own short timeout. The hosted unit tests use the same idea with `hostedWaitLimit`.
+let hostedUIWaitLimit: TimeInterval = 300
+
+extension XCUIElement {
+    /// `waitForExistence(timeout:)` with `hostedUIWaitLimit`. Returns as soon as the element exists.
+    @discardableResult
+    func waitForHostedExistence() -> Bool { waitForExistence(timeout: hostedUIWaitLimit) }
+}
+
 extension XCUIApplication {
+    /// The button of the library bar that opens the account and settings. The query uses the identifier, not the label:
+    /// the label is a localized text that changes with the language and with the copy.
+    var settingsButton: XCUIElement { buttons["library.settings"] }
+
     /// Opens the backup problem list from the Backup screen (#1706): from the action of a warning, from the waiting
     /// line, or from the info beside the count and its line `infoLine`. Returns whether a way in was found.
     @discardableResult

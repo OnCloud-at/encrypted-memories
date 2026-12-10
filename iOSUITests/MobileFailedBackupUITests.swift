@@ -22,8 +22,8 @@ final class MobileFailedBackupUITests: XCTestCase {
         if let mode { app.launchArguments.append(mode) }
         if missingPreview { app.launchArguments.append("-EncryptedMemoriesMissingProblemPreview") }
         app.launch()
-        let settings = app.buttons[language == "de" ? "Proton-Konto und Einstellungen" : "Proton Account and Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 60))
+        let settings = app.settingsButton
+        XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let backup = app.buttons["backup.settings"]
         XCTAssertTrue(backup.waitForExistence(timeout: 10))

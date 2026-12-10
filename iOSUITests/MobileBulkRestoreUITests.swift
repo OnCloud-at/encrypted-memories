@@ -6,7 +6,7 @@ final class MobileBulkRestoreUITests: XCTestCase {
         try assertRestoreAll(
             language: "en",
             texts: .init(
-                settings: "Proton Account and Settings", action: "Restore All (1)", title: "Restore 1 photo?",
+                action: "Restore All (1)", title: "Restore 1 photo?",
                 cancel: "Cancel", result: "0 of 1 photo restored. 1 unchanged.",
                 detail: "Album sync adds restored photos to the album."))
     }
@@ -15,14 +15,14 @@ final class MobileBulkRestoreUITests: XCTestCase {
         try assertRestoreAll(
             language: "de",
             texts: .init(
-                settings: "Proton-Konto und Einstellungen", action: "Alle wiederherstellen (1)",
+                action: "Alle wiederherstellen (1)",
                 title: "1 Foto wiederherstellen?", cancel: "Abbrechen",
                 result: "0 von 1 Foto wiederhergestellt. 1 unverändert.",
                 detail: "Die Album-Synchronisierung fügt wiederhergestellte Fotos zum Album hinzu."))
     }
 
     private struct Texts {
-        let settings, action, title, cancel, result, detail: String
+        let action, title, cancel, result, detail: String
     }
 
     private func assertRestoreAll(language: String, texts: Texts) throws {
@@ -35,8 +35,8 @@ final class MobileBulkRestoreUITests: XCTestCase {
         ]
         app.launch()
         defer { app.terminate() }
-        let settings = app.buttons[texts.settings]
-        XCTAssertTrue(settings.waitForExistence(timeout: 60))
+        let settings = app.settingsButton
+        XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let albumSync = app.buttons["albumsync.settings"]
         XCTAssertTrue(albumSync.waitForExistence(timeout: 10))

@@ -263,6 +263,7 @@ struct MobileTimelineScreen: View {
                 .opacity(launchChromeVisible && !selection.isSelecting ? 1 : 0)
                 .allowsHitTesting(launchChromeVisible && !selection.isSelecting)
                 .accessibilityLabel(String(localized: "library.account_settings"))
+                .accessibilityIdentifier("library.settings")
                 .accessibilityHidden(!launchChromeVisible || selection.isSelecting)
             }
             .sharedBackgroundVisibility(launchChromeVisible && !selection.isSelecting ? .automatic : .hidden)

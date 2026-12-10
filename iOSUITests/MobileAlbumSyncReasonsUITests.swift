@@ -18,8 +18,8 @@ final class MobileAlbumSyncReasonsUITests: XCTestCase {
         ]
         if restoreFixture { app.launchArguments.append("-EncryptedMemoriesAlbumSyncRestoreFixture") }
         app.launch()
-        let settings = app.buttons[language == "de" ? "Proton-Konto und Einstellungen" : "Proton Account and Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 60))
+        let settings = app.settingsButton
+        XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let albumSync = app.buttons["albumsync.settings"]
         XCTAssertTrue(albumSync.waitForExistence(timeout: 10))

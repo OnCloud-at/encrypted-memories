@@ -14,7 +14,10 @@ Usage: check_test_rules.py [--base SHA] [--head SHA] [--labels a,b,c --enforce-b
 BASE_SHA and HEAD_SHA from the environment are the defaults of --base and --head.
 """
 import argparse
+import functools
+import json
 import os
+import pathlib
 import re
 import subprocess
 import sys
@@ -63,6 +66,39 @@ NAME_RULE = ("slow-test-name", "A test named measure, performance or benchmark b
 # synchronize. It stays allowed in a UI test target and is a violation in any other test target.
 ELEMENT_WAIT = re.compile(r"\.waitForExistence\s*\(|\.waitForNonExistence\s*\(")
 ELEMENT_WAIT_RULE = ("wait-with-timeout", "Wait for an injected signal, not for an expectation with a timeout.")
+
+# A UI test finds an element by its accessibility identifier when the app gives one. The visible text is a localized copy
+# that breaks when the copy or the language changes. The app gives the same element an identifier next to the
+# accessibility label that carries the text, and the catalog holds the text in every language.
+UI_TEXT_RULE = ("copied-ui-text", "Find this element by its accessibility identifier (%s), not by its visible text.")
+UI_TEXT_QUERY = re.compile(r'\.(buttons|staticTexts|switches|navigationBars|otherElements|textFields|secureTextFields'
+                           r'|alerts|images|sheets|cells)\["((?:[^"\\]|\\.)*)"\]')
+APP_IDENTIFIER = re.compile(r'\.accessibilityIdentifier\("([A-Za-z0-9_.]+)"\)')
+APP_LABEL_KEY = re.compile(r'\.accessibilityLabel\(\s*String\(localized: "([A-Za-z0-9_.]+)"')
+REPOSITORY = pathlib.Path(__file__).resolve().parents[2]
+UPGRADE_TEST_DIRECTORY = "scripts/upgrade-test/"  # drives published releases, which may lack a newer identifier
+
+
+@functools.lru_cache(maxsize=None)
+def identifiers_by_text(root=REPOSITORY):
+    """{visible text: identifier} of every element whose accessibility label and identifier the app sets together."""
+    catalog = json.loads((root / "iOSApp" / "Localizable.xcstrings").read_text(encoding="utf-8"))["strings"]
+    sources = [*(root / "iOSApp").rglob("*.swift"), *(root / "Packages" / "EncryptedMemoriesKit" / "Sources").rglob("*.swift")]
+    found = {}
+    for source in sources:
+        lines = source.read_text(encoding="utf-8", errors="replace").splitlines()
+        for number, line in enumerate(lines):
+            identifier = APP_IDENTIFIER.search(line)
+            if not identifier:
+                continue
+            for neighbor in lines[max(0, number - 3): number + 4]:
+                for key in APP_LABEL_KEY.findall(neighbor):
+                    for localization in catalog.get(key, {}).get("localizations", {}).values():
+                        text = localization.get("stringUnit", {}).get("value")
+                        if text:
+                            found[text] = identifier.group(1)
+    return found
+
 
 RANGE_BOUND = re.compile(r"\.\.[.<]\s*([0-9][0-9_]*)\b")
 STRIDE_BOUND = re.compile(r"\bstride\s*\([^)]*\b(?:to|through):\s*([0-9][0-9_]*)\b")
@@ -259,6 +295,10 @@ def check_added_lines(path, lines, pool=None):
                 hits.append((rule_id, message))
         if ELEMENT_WAIT.search(code) and not is_ui_test_file(path):
             hits.append(ELEMENT_WAIT_RULE)
+        if is_ui_test_file(path) and not path.startswith(UPGRADE_TEST_DIRECTORY):
+            for _, text in UI_TEXT_QUERY.findall(lines[number]):
+                if text in identifiers_by_text():
+                    hits.append((UI_TEXT_RULE[0], UI_TEXT_RULE[1] % identifiers_by_text()[text]))
         size = loop_size(code)
         if size > LOOP_LIMIT:
             hits.append((LOOP_RULE[0], LOOP_RULE[1] + " (%d)" % size))

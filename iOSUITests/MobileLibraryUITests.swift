@@ -38,7 +38,7 @@ final class MobileLibraryUITests: XCTestCase {
 
     /// Device Hub sets the native pose manually; this test verifies the long library and real dense scrolling.
     func testLargeGridFixtureRetainsSelectionWhileDenseRowScrolls() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 90))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let firstPosition = firstPhoto.value as? String ?? ""
         let positionDigits = firstPosition.filter(\.isNumber)
         XCTAssertTrue(
@@ -83,7 +83,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testLibraryShowsThePhotosOfTheAccount() {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60), "the library grid shows no photo")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence(), "the library grid shows no photo")
         XCTAssertTrue(app.buttons["Select"].exists)
     }
 
@@ -92,7 +92,7 @@ final class MobileLibraryUITests: XCTestCase {
     /// appearances (and the appearances laid out opaque inside the grid), because XCTest queries wait for an idle app
     /// and can run after the short-lived label faded.
     func testBriskSwipeShowsTheMonthBesideTheScrollIndicator() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let label = app.descendants(matching: .any)["timeline.scrollDateLabel"]
         XCTAssertTrue(label.waitForExistence(timeout: 10))
         XCTAssertEqual(label.value as? String, "hidden 0 0", "the date label is not permanent")
@@ -120,7 +120,7 @@ final class MobileLibraryUITests: XCTestCase {
     /// block restores portrait, also after a failed assertion, so later tests never start turned.
     func testBriskSwipeShowsTheMonthBesideTheScrollIndicatorInLandscape() throws {
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let label = app.descendants(matching: .any)["timeline.scrollDateLabel"]
         XCTAssertTrue(label.waitForExistence(timeout: 10))
         XCTAssertEqual(label.value as? String, "hidden 0 0", "the date label is not permanent")
@@ -156,7 +156,7 @@ final class MobileLibraryUITests: XCTestCase {
 
     /// The native indicator owns the gesture; the label only observes it. The probe retains its last placed frame.
     func testNativeIndicatorGestureShowsTheLabelAndLeavesItAtTheUsualEdge() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let label = app.descendants(matching: .any)["timeline.scrollDateLabel"]
         XCTAssertTrue(label.waitForExistence(timeout: 10))
         let window = app.windows.firstMatch
@@ -202,7 +202,7 @@ final class MobileLibraryUITests: XCTestCase {
     /// end, also past the end of its track, keeps the last row at the bottom of the visible grid while the finger
     /// holds the thumb and after it lifts, never near the top above an empty area.
     func testDraggingTheScrollIndicatorToTheEndLeavesTheLastRowAtTheBottom() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 90))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let window = app.windows.firstMatch
         let thumb = app.descendants(matching: .any)["timeline.scrollIndicatorThumb"]
         XCTAssertTrue(thumb.waitForExistence(timeout: 10))
@@ -264,7 +264,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testAPhotoOpensInTheViewerAndClosesAgain() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
 
         let close = app.buttons["Close"]
@@ -275,7 +275,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testViewerKeepsTheVerticalBarBackgroundBlack() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         guard let column = try app.verticalTabColumn() else {
             throw XCTSkip("The window has no vertical tab column")
         }
@@ -306,14 +306,14 @@ final class MobileLibraryUITests: XCTestCase {
 
     #if ISSUE924_EXPECT_VERTICAL
         func testExpectedVerticalTabColumnIsPresent() throws {
-            XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+            XCTAssertTrue(firstPhoto.waitForHostedExistence())
             XCTAssertNotNil(try app.verticalTabColumn(), "The expected vertical tab column must be present")
         }
     #endif
 
     /// Swiping down closes the viewer for a video too, also while its stream cannot play.
     func testSwipingDownOnAVideoClosesTheViewer() {
-        XCTAssertTrue(firstVideo.waitForExistence(timeout: 60), "the library grid shows no video")
+        XCTAssertTrue(firstVideo.waitForHostedExistence(), "the library grid shows no video")
         firstVideo.tap()
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10), "the viewer did not open")
 
@@ -332,7 +332,7 @@ final class MobileLibraryUITests: XCTestCase {
         app.terminate()
         app.launchArguments += ["-EncryptedMemoriesVideoFailureScenario"]
         app.launch()
-        XCTAssertTrue(firstVideo.waitForExistence(timeout: 60), "the library grid shows no video")
+        XCTAssertTrue(firstVideo.waitForHostedExistence(), "the library grid shows no video")
         firstVideo.tap()
 
         let tryAgain = app.buttons["Try again"]
@@ -354,7 +354,7 @@ final class MobileLibraryUITests: XCTestCase {
         app.terminate()
         app.launchArguments += ["-EncryptedMemoriesVideoNetworkScenario"]
         app.launch()
-        XCTAssertTrue(firstVideo.waitForExistence(timeout: 60), "the library grid shows no video")
+        XCTAssertTrue(firstVideo.waitForHostedExistence(), "the library grid shows no video")
         firstVideo.tap()
 
         XCTAssertTrue(
@@ -366,7 +366,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testTheAlbumButtonOfTheViewerAddsTheOpenPhotoToAnAlbum() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
 
         let addToAlbum = app.buttons["Add to Album"].firstMatch
@@ -385,7 +385,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testTheGridContextMenuOpensAndCancelsTheAlbumPicker() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         try app.visiblePhoto(beside: app.verticalTabColumn()).press(forDuration: 1.2)
         let addToAlbum = app.buttons["Add to Album"].firstMatch
         XCTAssertTrue(addToAlbum.waitForExistence(timeout: 10), "the context menu has no album action")
@@ -408,7 +408,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testAlbumPickerShowsItsFirstAlbumWithoutScrolling() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
         let addToAlbum = app.buttons["Add to Album"].firstMatch
         XCTAssertTrue(addToAlbum.waitForExistence(timeout: 10))
@@ -427,7 +427,7 @@ final class MobileLibraryUITests: XCTestCase {
         app.terminate()
         app.launchArguments += ["-EncryptedMemoriesEmptyAlbumFixture"]
         app.launch()
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
         let addToAlbum = app.buttons["Add to Album"].firstMatch
         XCTAssertTrue(addToAlbum.waitForExistence(timeout: 10))
@@ -441,7 +441,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testSelectionToolbarShowsTheFirstAlbumWithoutScrolling() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let column = try app.verticalTabColumn()
         app.barButton(titled: "Select").tap()
         try app.visiblePhoto(beside: column).tap()
@@ -464,7 +464,7 @@ final class MobileLibraryUITests: XCTestCase {
     func testAlbumPickerKeepsCancelAndCreateInTheBarInLandscape() throws {
         // A teardown block also runs after a failed assertion, so later tests never start in landscape.
         addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let column = try app.verticalTabColumn()
         app.barButton(titled: "Select").tap()
         try app.visiblePhoto(beside: column).tap()
@@ -506,7 +506,7 @@ final class MobileLibraryUITests: XCTestCase {
     /// Every fixture photo is an edit with an original. The More menu shows the original, marks it with a badge, and
     /// returns to the edited version.
     func testTheViewerShowsTheOriginalOfAnEditedPhotoAndTheEditAgain() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10), "the viewer did not open")
 
@@ -530,7 +530,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testSelectingPhotosShowsTheirActionsAndDoneEndsTheSelection() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let column = try app.verticalTabColumn()
         app.buttons["Select"].tap()
         let selectedPhoto = try app.visiblePhoto(beside: column)
@@ -573,7 +573,7 @@ final class MobileLibraryUITests: XCTestCase {
             return true
         }
 
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60), "Library grid must load")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence(), "Library grid must load")
         XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 10), "Library must offer Select")
         app.tab(titled: "Search").tap()
 
@@ -634,7 +634,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testTabsSwitchToCollectionsBackToTheLibraryAndToSearch() {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
 
         app.tab(titled: "Collections").tap()
         XCTAssertTrue(
@@ -649,7 +649,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testSearchTabActivatesAndReturnsToLibrary() {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         app.tab(titled: "Search").tap()
         let field = app.searchFields.firstMatch
         let fieldExists = field.waitForExistence(timeout: 10)
@@ -714,7 +714,7 @@ final class MobileLibraryUITests: XCTestCase {
             XCTFail("Unsupported device idiom for search dismissal")
             return
         }
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60), "Library did not return")
+        XCTAssertTrue(firstPhoto.waitForHostedExistence(), "Library did not return")
         XCTAssertTrue(wait(for: app.searchFields.firstMatch, "exists == false", timeout: 10), "Search field remains")
         app.tab(titled: "Search").tap()
         XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 10), "Search must reactivate")
@@ -724,7 +724,7 @@ final class MobileLibraryUITests: XCTestCase {
     /// The end of the search suggestions scrolls clear of the bottom search field, so the Smart Search hint can be read
     /// with the keyboard up and with the keyboard down.
     func testTheSmartSearchHintScrollsAboveTheSearchField() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         app.tab(titled: "Search").tap()
         let searchField = app.searchFields.firstMatch
         XCTAssertTrue(searchField.waitForExistence(timeout: 10), "Search shows no search field")
@@ -780,7 +780,7 @@ final class MobileLibraryUITests: XCTestCase {
         app.terminate()
         app.launchArguments += ["-EncryptedMemories.blurAppPreview", "YES"]
         app.launch()
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10))
 
@@ -793,8 +793,8 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testPrivacyPreviewSwitchPersistsAfterClosingSettings() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
-        app.buttons["Proton Account and Settings"].tap()
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        app.settingsButton.tap()
         app.buttons["Privacy"].tap()
 
         let previewSwitch = app.switches["Blur App Preview"]
@@ -807,7 +807,7 @@ final class MobileLibraryUITests: XCTestCase {
 
         app.backButton(to: "Settings").tap()
         app.buttons["Done"].tap()
-        app.buttons["Proton Account and Settings"].tap()
+        app.settingsButton.tap()
         app.buttons["Privacy"].tap()
         let reopenedSwitch = app.switches["Blur App Preview"]
         XCTAssertEqual(reopenedSwitch.value as? String, changedValue)
@@ -816,7 +816,7 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testPrivacySwitchHidesTheMapTab() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
         let geometry = XCTAttachment(string: app.debugDescription)
         geometry.name = "Map tab role and bar geometry"
         geometry.lifetime = .keepAlways
@@ -825,7 +825,7 @@ final class MobileLibraryUITests: XCTestCase {
         let libraryTab = try app.verifiedTab(titled: "Library")
         XCTAssertTrue(mapTab.exists)
 
-        app.buttons["Proton Account and Settings"].tap()
+        app.settingsButton.tap()
         app.buttons["Privacy"].tap()
         let mapSwitch = app.switches["Map and Places"]
         XCTAssertTrue(mapSwitch.waitForExistence(timeout: 5))
@@ -840,8 +840,8 @@ final class MobileLibraryUITests: XCTestCase {
     }
 
     func testRemoveLocationSwitchPersistsAfterClosingSettings() throws {
-        XCTAssertTrue(firstPhoto.waitForExistence(timeout: 60))
-        app.buttons["Proton Account and Settings"].tap()
+        XCTAssertTrue(firstPhoto.waitForHostedExistence())
+        app.settingsButton.tap()
         app.buttons["Privacy"].tap()
 
         let removeLocationSwitch = app.switches["Remove location when sharing"]
@@ -854,7 +854,7 @@ final class MobileLibraryUITests: XCTestCase {
 
         app.backButton(to: "Settings").tap()
         app.buttons["Done"].tap()
-        app.buttons["Proton Account and Settings"].tap()
+        app.settingsButton.tap()
         app.buttons["Privacy"].tap()
         let reopenedSwitch = app.switches["Remove location when sharing"]
         XCTAssertEqual(reopenedSwitch.value as? String, changedValue)

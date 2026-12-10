@@ -76,12 +76,18 @@ Time in tests:
 - Inject a clock, and advance a test clock in the test. Never wait on a real clock.
 - Do not use `Task.sleep`, `Thread.sleep`, `sleep`, an expectation with a timeout, or a polling loop with a deadline.
 - The element wait of an XCUITest (`waitForExistence`, `waitForNonExistence`) is the one exception. It is allowed in a directory whose name ends in `UITests`, such as `iOSUITests`, because a UI test drives another process and has no clock to inject.
+- A wait that must succeed on a hosted runner (the first launch, the first photo of the library, a sheet that opens) uses
+  `waitForHostedExistence()` of the UI test target, which allows 300 seconds and returns as soon as the element exists. A short
+  timeout stays for a window that proves that something does not appear.
 
 The hygiene job checks these rules on the lines that a pull request adds to Swift test files. It does not check lines that exist already. It does not check a line that the change only moves, re-indents, or renames with its file. The check prints the file, the line, and the rule of each finding:
 
 - `real-clock-sleep`, `wait-with-timeout`, `real-clock-elapsed`, `polling-deadline`: a wait or an elapsed-time check on a real clock.
 - `measure-block`, `slow-test-name`: a `measure` block, or a test whose name starts with `measure`, `performance`, or `benchmark`.
 - `pixel-or-ocr`: a pixel buffer comparison or text recognition.
+- `copied-ui-text`: a UI test in `iOSUITests` that finds an element by its visible text, although the app sets an accessibility
+  identifier next to the accessibility label with that text. Use the identifier, for example `app.settingsButton`. The upgrade
+  journey of old releases is excluded, because a published release may lack a newer identifier.
 - `large-loop`: a loop over more than 1,000 items. The check sees only a number that is written in the loop line, such as `0..<5000`. A reviewer applies the rule to a bound that a constant holds.
 
 A deliberate exception is a comment that the pull request adds, on the same line or alone on the line above: `// test-rule-exception: <reason of at least 20 characters>`. The check prints each exception, and the reviewer judges it. A reason like "needed" does not pass.

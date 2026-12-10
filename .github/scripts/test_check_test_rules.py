@@ -68,6 +68,26 @@ class RuleTests(unittest.TestCase):
                      "XCTAssertTrue(button.waitForExistence(timeout: 3))"):
             self.assertEqual(["wait-with-timeout"], rule_ids(TEST_FILE, [line]), line)
 
+    def test_a_ui_test_that_finds_an_element_by_its_visible_text_is_flagged_when_the_app_gives_it_an_identifier(self):
+        # The settings button of the library carries the identifier library.settings next to its localized label.
+        for line in ('let settings = app.buttons["Proton Account and Settings"]',
+                     'app.buttons["Proton-Konto und Einstellungen"].tap()'):
+            self.assertEqual(["copied-ui-text"], rule_ids(UI_TEST_FILE, [line]), line)
+        code, output = run_check(diff_of(UI_TEST_FILE, ['app.buttons["Proton Account and Settings"].tap()']))
+        self.assertEqual(1, code)
+        self.assertIn("library.settings", output)
+        for line in ('let settings = app.buttons["library.settings"]', 'XCTAssertTrue(app.buttons["Done"].exists)',
+                     '// app.buttons["Proton Account and Settings"] moved to the identifier',
+                     'XCTAssertEqual(label, "Proton Account and Settings")'):
+            self.assertEqual([], rule_ids(UI_TEST_FILE, [line]), line)
+
+    def test_the_visible_text_check_covers_neither_other_test_targets_nor_the_upgrade_journey_of_old_releases(self):
+        line = 'app.buttons["Proton Account and Settings"].tap()'
+        self.assertEqual([], rule_ids(TEST_FILE, [line]))
+        self.assertEqual([], rule_ids("scripts/upgrade-test/UITests/UpgradeJourneyUITests.swift", [line]))
+        marked = ['// test-rule-exception: the release under test has no identifier yet', line]
+        self.assertEqual([], rule_ids(UI_TEST_FILE, marked))
+
     def test_an_element_wait_stays_allowed_in_a_ui_test_target_only(self):
         line = "XCTAssertTrue(app.buttons[\"Done\"].waitForExistence(timeout: 5))"
         self.assertEqual([], rule_ids(UI_TEST_FILE, [line]))

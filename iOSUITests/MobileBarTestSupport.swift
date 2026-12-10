@@ -211,7 +211,7 @@ extension XCUIApplication {
     func visiblePhoto(beside column: CGRect?) throws -> XCUIElement {
         let photos = descendants(matching: .any).matching(
             NSPredicate(format: "label BEGINSWITH 'Photo, ' OR label BEGINSWITH 'Foto, '"))
-        XCTAssertTrue(photos.firstMatch.waitForExistence(timeout: 60), "The library shows no photo")
+        XCTAssertTrue(photos.firstMatch.waitForHostedExistence(), "The library shows no photo")
         let window = windows.firstMatch.frame
         let navigationBottom = navigationBars.allElementsBoundByIndex
             .map(\.frame)

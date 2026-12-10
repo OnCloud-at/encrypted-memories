@@ -23,7 +23,7 @@ final class MobileEmptyLibraryUITests: XCTestCase {
 
     func testCompletelyEmptyLibraryOpensBackupSettings() {
         launch("empty", resetPhotosAccess: true)
-        XCTAssertTrue(app.staticTexts["No photos yet"].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.staticTexts["No photos yet"].waitForHostedExistence())
         let backup = app.buttons["library.empty.backup"]
         XCTAssertTrue(backup.waitForExistence(timeout: 20))
         attachScreen("Empty library")
@@ -38,7 +38,7 @@ final class MobileEmptyLibraryUITests: XCTestCase {
     func testFirstSignInShowsLoadingUntilPhotosArrive() {
         launch("later")
         assertLoadingWithoutEmpty()
-        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60))
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence())
         XCTAssertFalse(app.staticTexts["No photos yet"].exists)
         attachScreen("First sign-in after known photos arrive")
     }
@@ -47,7 +47,7 @@ final class MobileEmptyLibraryUITests: XCTestCase {
         // The shared loading cover exposes its localized label, rather than a container identifier.
         XCTAssertTrue(
             app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Loading your library…'")).firstMatch
-                .waitForExistence(timeout: 60)
+                .waitForHostedExistence()
         )
         XCTAssertFalse(app.staticTexts["No photos yet"].exists)
         XCTAssertFalse(app.buttons["library.empty.backup"].exists)

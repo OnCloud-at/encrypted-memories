@@ -10,7 +10,7 @@ final class MobileAppRouteUITests: XCTestCase {
         app = UITestApplication.make()
         app.launchArguments += ["-EncryptedMemoriesUITestFixture", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         app.launch()
-        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 60), "the fixture library did not load")
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence(), "the fixture library did not load")
     }
 
     override func tearDown() { app.terminate() }
@@ -51,7 +51,7 @@ final class MobileAppRouteUITests: XCTestCase {
     }
 
     func testALinkWaitsWhileSettingsIsOpen() throws {
-        let settings = app.buttons["Proton Account and Settings"]
+        let settings = app.settingsButton
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
         let done = app.buttons["Done"].firstMatch
@@ -86,7 +86,7 @@ final class MobileAppRouteUITests: XCTestCase {
         assertThePrivacySettingsShowTheWidgetsSwitch()
 
         closeSettingsFromThePrivacyPage()
-        let settings = app.buttons["Proton Account and Settings"]
+        let settings = app.settingsButton
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
         XCTAssertTrue(app.buttons["Privacy"].waitForExistence(timeout: 10), "Settings opens on its first page")
@@ -96,7 +96,7 @@ final class MobileAppRouteUITests: XCTestCase {
     /// The link opens the privacy page inside Settings that are open on another page; after Settings close, they do
     /// not come back for the same link.
     func testTheWidgetOffLinkOpensThePrivacyPageInOpenSettings() throws {
-        let settings = app.buttons["Proton Account and Settings"]
+        let settings = app.settingsButton
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.tap()
         let labs = app.buttons["Labs"]
@@ -129,7 +129,7 @@ final class MobileAppRouteUITests: XCTestCase {
     }
 
     private func assertThePrivacySettingsShowTheWidgetsSwitch() {
-        XCTAssertTrue(app.navigationBars["Privacy"].waitForExistence(timeout: 60), "the privacy settings did not open")
+        XCTAssertTrue(app.navigationBars["Privacy"].waitForHostedExistence(), "the privacy settings did not open")
         XCTAssertTrue(app.switches["settings.privacy.widgets"].waitForExistence(timeout: 10), "no Widgets switch")
     }
 

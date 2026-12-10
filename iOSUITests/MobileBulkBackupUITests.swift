@@ -11,7 +11,7 @@ final class MobileBulkBackupUITests: XCTestCase {
         ]
         app.launch()
         defer { app.terminate() }
-        let settings = app.buttons["Proton Account and Settings"]
+        let settings = app.settingsButton
         XCTAssertTrue(settings.waitForExistence(timeout: 30))
         settings.tap()
         app.buttons["backup.settings"].tap()

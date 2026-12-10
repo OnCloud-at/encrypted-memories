@@ -23,7 +23,7 @@ final class MobileContinuedBackupPromptUITests: XCTestCase {
     func testTheQuestionComesOnceAndNotNowKeepsItClosed() {
         launch(language: "en", locale: "en_US")
         let question = app.alerts["Keep backing up in the background?"]
-        XCTAssertTrue(question.waitForExistence(timeout: 60), "a large backup does not ask")
+        XCTAssertTrue(question.waitForHostedExistence(), "a large backup does not ask")
         XCTAssertTrue(
             question.staticTexts[
                 "Many photos are still waiting. The backup can continue while you use other apps."
@@ -38,7 +38,7 @@ final class MobileContinuedBackupPromptUITests: XCTestCase {
     func testContinueClosesTheQuestionWithoutAnError() {
         launch(language: "en", locale: "en_US")
         let question = app.alerts["Keep backing up in the background?"]
-        XCTAssertTrue(question.waitForExistence(timeout: 60))
+        XCTAssertTrue(question.waitForHostedExistence())
 
         question.buttons["Continue"].tap()
 
@@ -49,7 +49,7 @@ final class MobileContinuedBackupPromptUITests: XCTestCase {
     func testTheQuestionSpeaksGerman() {
         launch(language: "de", locale: "de_AT")
         let question = app.alerts["Backup im Hintergrund fortsetzen?"]
-        XCTAssertTrue(question.waitForExistence(timeout: 60))
+        XCTAssertTrue(question.waitForHostedExistence())
         XCTAssertTrue(question.buttons["Fortsetzen"].exists)
         XCTAssertTrue(question.buttons["Nicht jetzt"].exists)
         question.buttons["Nicht jetzt"].tap()
