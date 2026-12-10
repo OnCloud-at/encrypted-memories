@@ -209,12 +209,61 @@ def owned_process(args, log, env=None):
 
 def stop_group(process):
     if process.poll() is None:
-        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return  # The group exited on its own between the poll and the signal; nothing to stop.
         try:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # It exited while waiting; the wait below still returns its status.
             process.wait()
+
+
+def ps_comm(pid):
+    """The comm of a running pid, or None when ps reports that the process is already gone.
+
+    ps exits 1 with no output when no process matches the pid: a normal state for a process that
+    exited between the checkpoint and the kill. A missing ps binary (OSError) or a real ps error
+    (non-zero exit with diagnostics) still raises.
+    """
+    args = ['/bin/ps', '-ww', '-p', str(pid), '-o', 'comm=']
+    result = subprocess.run(args, env=clean_environment(), capture_output=True, text=True)
+    if result.returncode == 0:
+        return result.stdout.strip() or None
+    if result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
+        return None
+    raise subprocess.CalledProcessError(result.returncode, args, output=result.stdout, stderr=result.stderr)
+
+
+def simulator_entry(name):
+    """The device record of a simulator name or UDID, or None when no such device exists anymore."""
+    devices = json.loads(output(['xcrun', 'simctl', 'list', 'devices', '--json']))['devices']
+    return next((d for runtime in devices.values() for d in runtime if d['udid'] == name or d['name'] == name), None)
+
+
+def shutdown_simulator(name):
+    """Shuts a case simulator down; a device that is already shut down or gone needs no shutdown."""
+    try:
+        command(['xcrun', 'simctl', 'shutdown', name])
+    except subprocess.CalledProcessError:
+        entry = simulator_entry(name)
+        if entry is None or entry.get('state') == 'Shutdown':
+            return  # Already shut down or deleted while the case ran: a normal state.
+        raise
+
+
+def delete_simulator(name):
+    """Deletes a case simulator; a device that is already gone needs no deletion and is not an error."""
+    try:
+        command(['xcrun', 'simctl', 'delete', name])
+    except subprocess.CalledProcessError:
+        if simulator_entry(name) is None:
+            return  # Already deleted while the case ran: a normal state.
+        raise
 
 
 def free_gib(path=Path.home()):
@@ -522,15 +571,23 @@ class InstalledApp:
         if self.simulator:
             # simctl launch reports a host PID. Check its exact device-owned executable before SIGKILL.
             bundle = output(['xcrun', 'simctl', 'get_app_container', self.simulator, BUNDLE, 'app'])
-            executable = output(['/bin/ps', '-ww', '-p', str(self.app_pid), '-o', 'comm='])
+            executable = ps_comm(self.app_pid)
+            if executable is None:
+                return  # The app already exited after the checkpoint; there is nothing to kill.
             if not executable.startswith(bundle + '/'):
                 raise JourneyError('Refusing to kill a process outside the owned Simulator app bundle')
-            os.kill(self.app_pid, signal.SIGKILL)
+            try:
+                os.kill(self.app_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # It exited between the ps read and the kill; the checkpoint already proved the point.
         else:
             app_pid = self.macos_app_pid()
             if app_pid is None:
-                raise JourneyError('The old macOS app exited before the selected interruption')
-            os.kill(app_pid, signal.SIGKILL)
+                return  # The old macOS app already exited after the checkpoint; there is nothing to kill.
+            try:
+                os.kill(app_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass  # It exited between the ps scan and the kill; the checkpoint already proved the point.
 
     def close(self):
         if self.app_log:
@@ -538,15 +595,19 @@ class InstalledApp:
             self.app_log_file.close()
             self.app_log = None
         if self.simulator:
+            simulator = self.simulator
+            self.simulator = None
             try:
-                command(['xcrun', 'simctl', 'shutdown', self.simulator])
+                shutdown_simulator(simulator)
             finally:
-                command(['xcrun', 'simctl', 'delete', self.simulator])
-                self.simulator = None
+                delete_simulator(simulator)
         else:
             app_pid = self.macos_app_pid()
             if app_pid is not None:
-                os.kill(app_pid, signal.SIGTERM)
+                try:
+                    os.kill(app_pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass  # The app exited on its own during cleanup; nothing to terminate.
 
 
 def ui_run(runner, destination, point, phase, evidence, app_path=None, launch_arguments=None):

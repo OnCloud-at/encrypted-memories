@@ -762,7 +762,7 @@ final class ProjectHygieneTests: XCTestCase {
             contentsOf: repoRoot.appendingPathComponent("scripts/upgrade-test/UITests/UpgradeJourneyUITests.swift"),
             encoding: .utf8)
         let constants = try journeyStringConstants(in: journey)
-        XCTAssertGreaterThanOrEqual(constants.count, 14, "the scan must find the journey's string constants")
+        XCTAssertGreaterThanOrEqual(constants.count, 15, "the scan must find the journey's string constants")
 
         let photosCore = "Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Localizable.xcstrings"
         let productName = try catalogValue(photosCore, "mlsearch.product_name")
@@ -780,6 +780,7 @@ final class ProjectHygieneTests: XCTestCase {
             "searchTab": try catalogValue("iOSApp/Localizable.xcstrings", "tab.search"),
             "settingsTitle": try catalogValue("iOSApp/Localizable.xcstrings", "tab.settings"),
             "done": try catalogValue(photosCore, "action.done"),
+            "libraryUpdatingTitle": try catalogValue(photosCore, "library.title_activity"),
         ]
         for (name, shipped) in expected.sorted(by: { $0.key < $1.key }) {
             XCTAssertEqual(

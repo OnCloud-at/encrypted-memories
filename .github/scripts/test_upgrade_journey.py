@@ -360,15 +360,26 @@ with SigningIdentity(root) as signer:
             (app.installed / 'Contents').mkdir(parents=True)
             (app.installed / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'Fixture'}))
             binary = str(app.installed / 'Contents/MacOS/Fixture')
-            for processes in ['', '99 /foreign/Fixture', '41 ' + binary + '\n42 ' + binary]:
+            # No process of the owned bundle anymore: the app already exited after the checkpoint,
+            # so there is nothing to kill and no error. A foreign process with a similar name is not
+            # the owned app either; only exact bundle matches are ever killed.
+            for processes in ['', '99 /foreign/Fixture']:
                 with patch.object(run_journey, 'output', return_value=processes), patch.object(run_journey.os, 'kill') as kill:
-                    with self.assertRaises(JourneyError):
-                        app.kill_app()
+                    app.kill_app()
                     kill.assert_not_called()
+            with patch.object(run_journey, 'output', return_value='41 ' + binary + '\n42 ' + binary), \
+                    patch.object(run_journey.os, 'kill') as kill:
+                with self.assertRaises(JourneyError):
+                    app.kill_app()
+                kill.assert_not_called()
             with patch.object(run_journey, 'output', return_value='99 /foreign/Fixture\n42 ' + binary), \
                     patch.object(run_journey.os, 'kill') as kill:
                 app.kill_app()
                 kill.assert_called_once_with(42, signal.SIGKILL)
+            # A pid that vanishes between the scan and the kill is gone, not an error.
+            with patch.object(run_journey, 'output', return_value='42 ' + binary), \
+                    patch.object(run_journey.os, 'kill', side_effect=ProcessLookupError):
+                app.kill_app()
 
     def test_ui_runner_receives_the_owned_application_arguments(self):
         with tempfile.TemporaryDirectory() as root:
@@ -460,13 +471,80 @@ with SigningIdentity(root) as signer:
         app = run_journey.InstalledApp.__new__(run_journey.InstalledApp)
         app.simulator = 'OWN-DEVICE'
         app.app_pid = 42
-        with patch.object(run_journey, 'output', side_effect=[
-            '/devices/OWN-DEVICE/data/Application/own.app',
-            '/devices/FOREIGN-DEVICE/data/Application/foreign.app/App',
-        ]), patch.object(run_journey.os, 'kill') as kill, patch.object(run_journey, 'command'):
+        with patch.object(run_journey, 'output', return_value='/devices/OWN-DEVICE/data/Application/own.app'), \
+                patch.object(run_journey, 'ps_comm',
+                             return_value='/devices/FOREIGN-DEVICE/data/Application/foreign.app/App'), \
+                patch.object(run_journey.os, 'kill') as kill, patch.object(run_journey, 'command'):
             with self.assertRaisesRegex(JourneyError, 'owned Simulator'):
                 app.kill_app()
             kill.assert_not_called()
+
+    def test_simulator_kill_treats_a_gone_process_as_normal(self):
+        app = run_journey.InstalledApp.__new__(run_journey.InstalledApp)
+        app.simulator = 'OWN-DEVICE'
+        app.app_pid = 42
+        with patch.object(run_journey, 'output', return_value='/devices/OWN-DEVICE/data/Application/own.app'), \
+                patch.object(run_journey, 'ps_comm', return_value=None), \
+                patch.object(run_journey.os, 'kill') as kill:
+            app.kill_app()  # ps exit 1 with no output: the app already exited after the checkpoint
+            kill.assert_not_called()
+
+    def test_simulator_kill_ignores_a_process_that_exits_before_the_kill(self):
+        app = run_journey.InstalledApp.__new__(run_journey.InstalledApp)
+        app.simulator = 'OWN-DEVICE'
+        app.app_pid = 42
+        with patch.object(run_journey, 'output', return_value='/devices/OWN-DEVICE/data/Application/own.app'), \
+                patch.object(run_journey, 'ps_comm', return_value='/devices/OWN-DEVICE/data/Application/own.app/App'), \
+                patch.object(run_journey.os, 'kill', side_effect=ProcessLookupError):
+            app.kill_app()  # The pid vanished between the ps read and SIGKILL: nothing left to kill.
+
+    def test_ps_comm_reads_a_running_process_and_treats_only_a_clean_exit_1_as_gone(self):
+        def check(returncode, stdout, stderr, expected):
+            with patch.object(run_journey.subprocess, 'run',
+                              side_effect=lambda args, **kwargs: subprocess.CompletedProcess(
+                                  args, returncode, stdout, stderr)):
+                if expected is None:
+                    self.assertIsNone(run_journey.ps_comm(42))
+                elif isinstance(expected, type) and issubclass(expected, Exception):
+                    with self.assertRaises(expected):
+                        run_journey.ps_comm(42)
+                else:
+                    self.assertEqual(run_journey.ps_comm(42), expected)
+        # A running process reports its comm.
+        check(0, '/devices/OWN/data/Application/own.app/App\n', '', '/devices/OWN/data/Application/own.app/App')
+        # ps exit 1 with no output at all: the process is already gone, a normal state.
+        check(1, '', '', None)
+        # Mutation rows: a real ps error (diagnostics on stderr) or another exit code is never "gone".
+        check(1, '', 'ps: illegal option\n', subprocess.CalledProcessError)
+        check(2, '', '', subprocess.CalledProcessError)
+
+    def test_stop_group_ignores_a_group_that_exited_on_its_own(self):
+        process = subprocess.Popen([sys.executable, '-c', 'pass'])
+        process.wait()
+        class Fake:
+            pid = process.pid
+            def poll(self): return None  # still "running" at the poll, gone at the signal
+            def wait(self, timeout=None): return 0
+        with patch.object(run_journey.os, 'killpg', side_effect=ProcessLookupError):
+            run_journey.stop_group(Fake())  # no raise: the group exited between poll and signal
+        with patch.object(run_journey.os, 'killpg', side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                run_journey.stop_group(Fake())  # a real signal error still fails
+
+    def test_simulator_cleanup_treats_a_gone_or_shutdown_device_as_normal(self):
+        failure = subprocess.CalledProcessError(1, ['xcrun', 'simctl'])
+        with patch.object(run_journey, 'command', side_effect=failure):
+            with patch.object(run_journey, 'simulator_entry', return_value=None):
+                run_journey.delete_simulator('GONE')      # device already gone: not an error
+                run_journey.shutdown_simulator('GONE')
+            with patch.object(run_journey, 'simulator_entry', return_value={'state': 'Shutdown'}):
+                run_journey.shutdown_simulator('SHUTDOWN')  # already shut down: not an error
+            with patch.object(run_journey, 'simulator_entry', return_value={'state': 'Booted'}), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                run_journey.shutdown_simulator('BOOTED')  # mutation row: a live device that refuses shutdown fails
+            with patch.object(run_journey, 'simulator_entry', return_value={'state': 'Booted'}), \
+                    self.assertRaises(subprocess.CalledProcessError):
+                run_journey.delete_simulator('BOOTED')    # mutation row: delete failing on an existing device fails
 
     def simulator_app(self, directory, pid, log_lines):
         app = run_journey.InstalledApp.__new__(run_journey.InstalledApp)
@@ -758,8 +836,6 @@ with SigningIdentity(root) as signer:
                 return run_journey.BUNDLE + ': 42'
             if operation == 'get_app_container':
                 return '/devices/OWN-DEVICE/data/Application/own.app'
-            if operation == 'ps':
-                return '/devices/OWN-DEVICE/data/Application/own.app/App'
             raise AssertionError(args)
         def command(args):
             operations.append(args)
@@ -781,6 +857,8 @@ with SigningIdentity(root) as signer:
 
         with tempfile.TemporaryDirectory() as directory, patch.object(run_journey, 'output', side_effect=output), \
                 patch.object(run_journey, 'command', side_effect=command), patch.object(run_journey.os, 'kill') as kill, \
+                patch.object(run_journey, 'ps_comm',
+                             return_value='/devices/OWN-DEVICE/data/Application/own.app/App'), \
                 patch.object(run_journey, 'owned_process', LogStream), patch.object(run_journey, 'stop_group', stop):
             bundles = {}
             for name in ['old', 'new']:
