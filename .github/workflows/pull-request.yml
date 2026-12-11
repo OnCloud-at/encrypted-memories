@@ -169,6 +169,7 @@ jobs:
           python3 .github/scripts/test_package_test_retry.py
           python3 .github/scripts/test_check_test_rules.py
           python3 .github/scripts/test_report_test_durations.py
+          python3 .github/scripts/test_run_with_timeout_retry.py
 
       # The rules of the Tests section in CONTRIBUTING.md that a script can check. The check reads only the lines that the
       # change adds to Swift test files. A pull request reads its labels now, not from the event: a label that a
@@ -299,7 +300,8 @@ jobs:
     needs: [queue-path-policy]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !(github.event_name == 'merge_group' && needs.queue-path-policy.result == 'success' && needs.queue-path-policy.outputs.run_macos == 'false') }}
     runs-on: xcode-27
-    timeout-minutes: 90
+    # Green queue runs of this job took 42 to 71 minutes (25 runs of 2026-12); the limit leaves room for a slow runner.
+    timeout-minutes: 120
     outputs:
       style: ${{ steps.style.outcome }}
       tests: ${{ steps.tests.outcome == 'success' && steps.release-test-build.outcome == 'success' && 'success' || 'failure' }}
@@ -326,27 +328,11 @@ jobs:
           # A queue run saves to its own temporary branch (gh-readonly-queue/...), which no other run can read.
           save-cache: ${{ github.event_name != 'merge_group' }}
           measure-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_cache }}
-      # A hosted runner under load makes a timing test fail once (Swift Testing time limits, fixed polls). With this switch
-      # a failed test runs once more (scripts/verify-tests.sh): Swift Testing tests repeat inside `swift test`, and when
-      # only XCTest cases remain failed they run again alone. A test that fails twice, a crash and a build error still fail
-      # the step. The tests that passed on a retry are in the job summary and in a warning of the run.
-      - name: Run all package and SDK tests
-        id: tests
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
-        env:
-          ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS: "1"
-        run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/package-tests.log" bash ./scripts/verify-tests.sh
-      # The ten slowest tests go into the job summary. The ratchet compares the sum of all test durations with
-      # .github/test-duration-baseline.json. It only advises (continue-on-error): two green queue runs of 2026-12-07
-      # differed by 16 percent in this sum, more than the 10 percent limit. This step never changes the `tests` output.
-      - name: Report the slowest package tests
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.tests.outcome != 'skipped' }}
-        continue-on-error: true
-        run: python3 .github/scripts/report_test_durations.py "$RUNNER_TEMP/package-tests.log" --label package --baseline .github/test-duration-baseline.json --check
       # The Debug tests do not see a test that uses a Debug-only seam outside `#if DEBUG` (#1101). This step compiles
       # the same tests in Release. `swift test -c release` alone does not build (ModuleNotTestable), so it builds
-      # with -Xswiftc -enable-testing. It uses the scratch and cache of the Debug tests, and it runs after them,
-      # also when they fail, so one run reports both results. The `tests` output below requires both.
+      # with -Xswiftc -enable-testing. It uses the scratch and cache of the Debug tests. It runs before the tests: six
+      # compile errors of this build once cost a whole test phase first, and the tests wait for it now, so that a
+      # compile error ends the job within minutes. The `tests` output below requires both.
       - name: Build the package tests in the Release configuration
         id: release-test-build
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
@@ -359,6 +345,23 @@ jobs:
             --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE" \
             --force-resolved-versions \
             --build-tests -c release -Xswiftc -enable-testing
+      # A hosted runner under load makes a timing test fail once (Swift Testing time limits, fixed polls). With this switch
+      # a failed test runs once more (scripts/verify-tests.sh): Swift Testing tests repeat inside `swift test`, and when
+      # only XCTest cases remain failed they run again alone. A test that fails twice, a crash and a build error still fail
+      # the step. The tests that passed on a retry are in the job summary and in a warning of the run.
+      - name: Run all package and SDK tests
+        id: tests
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' && steps.release-test-build.outcome == 'success' }}
+        env:
+          ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS: "1"
+        run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/package-tests.log" bash ./scripts/verify-tests.sh
+      # The ten slowest tests go into the job summary. The ratchet compares the sum of all test durations with
+      # .github/test-duration-baseline.json. It only advises (continue-on-error): two green queue runs of 2026-12-07
+      # differed by 16 percent in this sum, more than the 10 percent limit. This step never changes the `tests` output.
+      - name: Report the slowest package tests
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.tests.outcome != 'skipped' }}
+        continue-on-error: true
+        run: python3 .github/scripts/report_test_durations.py "$RUNNER_TEMP/package-tests.log" --label package --baseline .github/test-duration-baseline.json --check
       - if: ${{ always() && github.event_name != 'pull_request' }}
         run: bash ./scripts/report-build-storage.sh
 
@@ -367,7 +370,9 @@ jobs:
     needs: [queue-path-policy]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !(github.event_name == 'merge_group' && needs.queue-path-policy.result == 'success' && needs.queue-path-policy.outputs.run_macos == 'false') }}
     runs-on: xcode-27
-    timeout-minutes: 120
+    # The steps before the tests took up to 33 minutes in 40 green queue runs (the whole job 69 minutes). The limit holds
+    # them, both attempts of the tests (125 minutes) and the closing steps, and stays far below the 360 minutes of GitHub.
+    timeout-minutes: 180
     outputs:
       architecture: ${{ steps.architecture.outcome }}
       shell: ${{ steps.shell.outcome }}
@@ -419,9 +424,14 @@ jobs:
           IOS_TEST_ACTION: boot-simulator
           IOS_TEST_BOOT_RECORD: ${{ runner.temp }}/simulator-udid
         run: bash ./scripts/verify-ios-app-tests.sh
+      # The tests took 10 to 43 minutes in 40 green queue runs (2026-12). An attempt that runs longer than 60 minutes (40 %
+      # above that maximum) is ended and runs once more (run_with_timeout_retry.py); a test that fails ends the step as
+      # before and is never run again by it. The step limit holds both attempts. A lost runner cannot be retried from
+      # inside the job.
       - name: Run all hosted tests without building
         id: tests
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
+        timeout-minutes: 125
         env:
           IOS_TEST_ACTION: test-without-building
           IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
@@ -431,7 +441,7 @@ jobs:
           # xcodebuild repeats only a test case that failed (XCTest and Swift Testing alike), up to two iterations. A test
           # that fails in both iterations still fails the job.
           IOS_TEST_EXTRA_XCODEBUILD_ARGS: -retry-tests-on-failure -test-iterations 2
-        run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/ios-hosted-tests.log" bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
+        run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/ios-hosted-tests.log" python3 -I .github/scripts/run_with_timeout_retry.py 60 bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
       # A test that failed once and then passed on its retry is a passed test case with a failed repetition below it in
       # the result tree. The summary and a warning of the run name it, so that a test that needs its retry stays visible.
       - name: Report the hosted tests that passed on a retry
