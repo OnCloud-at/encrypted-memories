@@ -143,6 +143,33 @@ enum SDKPhotoMetadataReader {
             || isUnreadable(Location.self, named: "Location", of: revision)
     }
 
+    /// Every field of every metadata section of `revision`, as "section.field=value" with the value as canonical
+    /// JSON. A section that is no JSON object counts as one entry with its whole value, and a section that is no JSON
+    /// at all with its bytes. Two copies carry the same stored detail only when both have the entry.
+    static func storedDetails(_ revision: FileRevision) -> Set<String> {
+        var details: Set<String> = []
+        for section in revision.claimedAdditionalMetadata ?? [] {
+            let data = section.utf8JsonValue
+            guard let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+                details.insert("\(section.name)=bytes:\(data.base64EncodedString())")
+                continue
+            }
+            guard let fields = value as? [String: Any] else {
+                details.insert("\(section.name)=\(canonicalJSON(value))")
+                continue
+            }
+            for (field, fieldValue) in fields {
+                details.insert("\(section.name).\(field)=\(canonicalJSON(fieldValue))")
+            }
+        }
+        return details
+    }
+
+    private static func canonicalJSON(_ value: Any) -> String {
+        let data = try? JSONSerialization.data(withJSONObject: [value], options: [.sortedKeys, .fragmentsAllowed])
+        return data.flatMap { String(data: $0, encoding: .utf8) } ?? String(describing: value)
+    }
+
     private static func section<T: Decodable>(_ type: T.Type, named name: String, of revision: FileRevision) -> T? {
         guard let data = sectionData(named: name, of: revision) else { return nil }
         return try? JSONDecoder().decode(type, from: data)

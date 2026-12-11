@@ -4052,13 +4052,16 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertNil(confirming.notice, "only the screen that confirmed shows the notice")
 
         // The group with the shared album goes into the first batch; Stop follows that batch.
-        let batch = try [suggestion(sharedAlbum[0])] + movable.map { try suggestion($0[0]) }
+        // A suggestion whose copy to keep the rule does not choose is dropped before the merge; it still counts.
+        let movableFirst = try suggestion(movable[0][0])
+        let dropped = KeepSuggestion(groupID: movableFirst.groupID, members: movableFirst.members, keep: movable[0][1])
+        let batch = try [suggestion(sharedAlbum[0])] + movable.map { try suggestion($0[0]) } + [dropped]
         let stopped = await confirming.confirm(batch, in: .differing, item: item)
 
         XCTAssertEqual(progress?.fraction, 0, "keeping every suggestion shows its progress")
         XCTAssertEqual(canStop, true)
         XCTAssertEqual(
-            stopped.notice, .stopped(merged: ExactDuplicatesModel.mergeBatchSize - 1, total: 26),
+            stopped.notice, .stopped(merged: ExactDuplicatesModel.mergeBatchSize - 1, total: 27),
             "the refused group of the first batch did not merge")
         XCTAssertEqual(stopped.moved.count, ExactDuplicatesModel.mergeBatchSize - 1)
         XCTAssertEqual(state(of: sharedAlbum[1]), .active)
@@ -4070,6 +4073,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let names = [
             "other details", "shared", "shared album", "unreadable", "related file", "left the library",
             "kept unreadable", "fresh tie", "fresh richer copy", "tie broken by the shown Live Photo",
+            "stored field that the kept copy lacks", "tag that the kept copy lacks",
         ]
         let copies = names.map { name in
             let seeded = (0..<3).map { _ in server.seedLink(digest: digest(name)) }
@@ -4098,6 +4102,10 @@ final class ExactDuplicateFinderTests: XCTestCase {
         // The screen read these copies before; the fresh read finds a tie with the kept copy and a richer copy.
         server.setFingerprint(described, of: copies[7].blocking)
         server.setFingerprint(described, of: copies[9].blocking)
+        // The orientation is stored but no part of the fingerprint. The kept copy may hold more stored fields.
+        server.setStoredDetails(["Camera.Orientation=[6]"], of: copies[10].blocking)
+        server.setStoredDetails(["Camera.Orientation=[1]"], of: copies[9].kept)
+        server.setTags([PhotoTag.portraits.rawValue], of: copies[11].blocking)
         server.setFingerprint(
             ExactDuplicateFingerprint(
                 captureTime: Date(timeIntervalSince1970: 1_720_000_000), latitude: 10.5, longitude: -20.25,
@@ -4114,8 +4122,22 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 kept: copy.kept, isKeptChosen: true,
                 details: .keptCarriesEvery(livePhotos: copy == copies[9] ? [copy.kept] : []))
         }
+        // The last two groups are no part of the loops below.
+        let checkedCopies = Array(copies.prefix(10))
+        let extraResults = await finder.merge(Array(requests.suffix(2)))
+        XCTAssertEqual(
+            try extraResults[0].get(),
+            .merged(
+                kept: copies[10].kept, trashed: [],
+                keptDuplicates: [copies[10].blocking: .differentDetails, copies[10].poorer: .keptWithItsGroup]),
+            "a stored field that the kept copy lacks keeps the group")
+        XCTAssertEqual(try extraResults[1].get(), .skipped(.groupChanged), "a tag that the kept copy lacks")
+        for copy in copies.suffix(2) {
+            XCTAssertEqual(state(of: copy.poorer), .active)
+            XCTAssertEqual(state(of: copy.blocking), .active)
+        }
 
-        let results = await finder.merge(requests)
+        let results = await finder.merge(Array(requests.prefix(10)))
 
         let reasons: [Int: ExactDuplicateKeepReason] = [
             1: .shared, 2: .shared, 3: .unreadable, 4: .relatedFileWithoutTwin,
@@ -4137,7 +4159,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             try results[9].get(),
             .merged(kept: copies[9].kept, trashed: [copies[9].poorer, copies[9].blocking], keptDuplicates: [:]),
             "the Live Photo that the list showed still sets the kept copy apart")
-        for (index, copy) in copies.enumerated().dropLast() {
+        for (index, copy) in checkedCopies.enumerated().dropLast() {
             XCTAssertEqual(state(of: copy.poorer), .active, "the poorer copy stays with its group: \(names[index])")
             if index != 5 { XCTAssertEqual(state(of: copy.blocking), .active, names[index]) }
         }

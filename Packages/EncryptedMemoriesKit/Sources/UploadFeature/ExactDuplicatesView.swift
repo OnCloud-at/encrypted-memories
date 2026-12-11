@@ -432,8 +432,6 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
     @State private var confirming: KeepSuggestion?
     /// The confirm-all dialog: the suggestions and the summary as they were when it opened.
     @State private var confirmingAll: (suggestions: [KeepSuggestion], summary: String)?
-    /// The result of a confirmation that did not move every copy: its title and its message.
-    @State private var result: (title: String, message: String)?
 
     /// `item` finds a copy in the library; a copy that it does not find yet cannot open. A host whose library is not
     /// observed passes a `libraryRevision` that changes with the photos it shows. `accent` colors the checkmark and
@@ -521,14 +519,17 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         } message: {
             if let summary = confirmingAll?.summary { Text(summary) }
         }
+        // The model keeps the result until this list shows it, also after the person left the list while the
+        // confirmation ran. No other screen shows it.
         .alert(
-            result?.title ?? "",
-            isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })
+            model.keepResult?.title ?? "",
+            isPresented: Binding(
+                get: { model.keepResult != nil }, set: { [model] in if !$0 { model.dismissKeepResult() } })
         ) {
             Button(L10n.string("action.ok"), role: .cancel) {}
                 .accessibilityIdentifier("\(list.identifier).keepResult.ok")
         } message: {
-            if let message = result?.message, !message.isEmpty { Text(message) }
+            if let message = model.keepResult?.message, !message.isEmpty { Text(message) }
         }
     }
 
@@ -542,17 +543,13 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         #endif
     }
 
+    /// Runs the confirmation. It ends on its own when the person leaves the list: a stop halfway would leave groups
+    /// half confirmed, and Stop stays at hand for keeping every suggestion.
     private func confirm(_ suggestions: [KeepSuggestion]) {
-        Task {
-            let outcome = await model.confirm(suggestions, in: list, item: item)
-            if let message = model.keepFailureMessage(for: outcome) {
-                result = (L10n.string("duplicates.keep_suggested_failed_title"), message)
-            } else if let notice = outcome.notice {
-                // The merge kept copies for a reason, or Stop ended it: the texts of the Duplicates merge say why. Only
-                // this screen shows it, and closing the alert ends it.
-                result = (notice.title, notice.message)
-            }
-        }
+        let model = model
+        let list = list
+        let item = item
+        Task { _ = await model.confirm(suggestions, in: list, item: item) }
     }
 
     @ViewBuilder

@@ -69,6 +69,24 @@ final class PhotoUploadMetadataEncoderTests: XCTestCase {
             SDKPhotoMetadataReader.metadata(name: .success("photo.jpg"), mimeType: "image/jpeg", revision: unreadable)
                 .latitude)
         XCTAssertTrue(SDKPhotoMetadataReader.hasUnreadableDetails(unreadable, nodeErrors: []))
+        // Every stored field counts, also the ones that the fingerprint does not compare.
+        let stored = FileRevision(
+            uid: SDKRevisionUid(volumeID: "test", nodeID: "photo", revisionID: "revision"),
+            state: .active, creationTime: 1, storageSize: 1, claimedSize: 1,
+            claimedDigests: FileContentDigests(sha1: nil, sha1Verified: false),
+            claimedModificationTime: nil, thumbnails: [],
+            claimedAdditionalMetadata: [
+                AdditionalMetadata(name: "Camera", utf8JsonValue: Data(#"{"Orientation":6,"Device":"Phone"}"#.utf8)),
+                AdditionalMetadata(name: "Note", utf8JsonValue: Data(#""plain""#.utf8)),
+                AdditionalMetadata(name: "Raw", utf8JsonValue: Data("not json".utf8)),
+            ],
+            contentAuthor: nil)
+        XCTAssertEqual(
+            SDKPhotoMetadataReader.storedDetails(stored),
+            [
+                "Camera.Orientation=[6]", #"Camera.Device=["Phone"]"#, #"Note=["plain"]"#,
+                "Raw=bytes:\(Data("not json".utf8).base64EncodedString())",
+            ])
     }
 
     func testEqualCoordinatesEmitOnlyADiagnosticAndKeepBothValues() throws {

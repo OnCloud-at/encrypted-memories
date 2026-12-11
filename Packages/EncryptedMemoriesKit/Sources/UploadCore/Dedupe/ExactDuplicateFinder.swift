@@ -58,16 +58,21 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
     /// A metadata section of the node, such as its place, exists but could not be read. The fingerprint then lacks
     /// that detail although the photo has it.
     public let hasUnreadableDetails: Bool
+    /// Every field of every stored metadata section, as "section.field=value", including the fields that the
+    /// fingerprint does not compare, such as the orientation or the iCloud identifier.
+    public let storedDetails: Set<String>
 
     public init(
         isShared: Bool, byteSize: Int64?, albums: [SeriesAlbumReference] = [],
-        fingerprint: ExactDuplicateFingerprint = ExactDuplicateFingerprint(), hasUnreadableDetails: Bool = false
+        fingerprint: ExactDuplicateFingerprint = ExactDuplicateFingerprint(), hasUnreadableDetails: Bool = false,
+        storedDetails: Set<String> = []
     ) {
         self.isShared = isShared
         self.byteSize = byteSize
         self.albums = albums
         self.fingerprint = fingerprint
         self.hasUnreadableDetails = hasUnreadableDetails
+        self.storedDetails = storedDetails
     }
 }
 
@@ -255,24 +260,26 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
         return false
     }
 
-    /// A duplicate with `fingerprint` may move to the trash while `kept` stays.
+    /// A duplicate with `fingerprint` may move to the trash while `kept` stays. Under `.keptCarriesEvery` the whole
+    /// group has passed `suggests(_:among:facts:tags:)`, which already proves that `kept` carries every detail of
+    /// each duplicate, so this rule adds nothing there.
     func admits(_ fingerprint: ExactDuplicateFingerprint, keeping kept: ExactDuplicateFingerprint) -> Bool {
         switch self {
         case .equal: fingerprint == kept
-        case .keptCarriesEvery: kept.carriesEveryDetail(of: fingerprint)
+        case .keptCarriesEvery: true
         }
     }
 
-    /// The fresh metadata in `facts` still make the rule of the review list suggest `kept` among `members`.
+    /// The fresh metadata in `facts` and the fresh `tags` still make the rule of the review list suggest `kept`
+    /// among `members`.
     func suggests(
-        _ kept: PhotoUID, among members: [PhotoUID], facts: [PhotoUID: ExactDuplicateNodeFacts]
+        _ kept: PhotoUID, among members: [PhotoUID], facts: [PhotoUID: ExactDuplicateNodeFacts],
+        tags: [PhotoUID: Set<Int>]
     ) -> Bool {
         guard case .keptCarriesEvery(let livePhotos) = self else { return true }
         let decision = ExactDuplicateKeepSuggestion.decide(in: members) { member in
-            guard let fingerprint = facts[member]?.fingerprint, !fingerprint.matchesOnlyItsNode else { return nil }
-            var details = fingerprint.copyDetails
-            if livePhotos.contains(member) { details.insert(.livePhoto) }
-            return details
+            ExactDuplicateKeepSuggestion.details(
+                of: facts[member]?.fingerprint, isLivePhoto: livePhotos.contains(member), tags: tags[member])
         }
         return decision == .keep(kept)
     }
@@ -977,8 +984,18 @@ public struct ExactDuplicateFinder: Sendable {
         if details.mergesOnlyAsWhole, facts[kept]?.hasUnreadableDetails != false {
             return .skipped(.keptUnreadable)
         }
-        // The rule of the review list decides again on the fresh metadata: a tie or a richer copy writes nothing.
-        guard details.suggests(kept, among: active, facts: facts) else { return .skipped(.groupChanged) }
+        // The rule of the review list decides again on the fresh metadata and tags: a tie or a richer copy writes
+        // nothing. The tags come from the compound reads, which the plan below reuses.
+        var tags: [PhotoUID: Set<Int>] = [kept: keptCompound.tags]
+        if details.mergesOnlyAsWhole {
+            for member in active where member != kept {
+                try Task.checkCancellation()
+                let compound = try await checker.compound(ofMainLink: member.nodeID)
+                compounds[member] = compound
+                if let compound { tags[member] = compound.tags }
+            }
+        }
+        guard details.suggests(kept, among: active, facts: facts, tags: tags) else { return .skipped(.groupChanged) }
         if let shown = group.fingerprint, shown != keptFingerprint { return .skipped(.keptDetailsChanged) }
         // Every device ranks the same server facts, so every device that keeps the preselection keeps the same copy.
         // When another copy ranks first now, the screen reads the group again.
@@ -1075,6 +1092,14 @@ public struct ExactDuplicateFinder: Sendable {
                 // An unreadable section, such as a place, is a detail that the kept photo may lack.
                 if facts[member]?.hasUnreadableDetails != false {
                     plan.keptDuplicates[member] = .unreadable
+                    continue
+                }
+                // A stored field that the fingerprint does not compare, such as the orientation, must be on the kept
+                // photo with the same value.
+                guard let stored = facts[member]?.storedDetails, let keptStored = facts[kept]?.storedDetails,
+                    stored.isSubset(of: keptStored)
+                else {
+                    plan.keptDuplicates[member] = .differentDetails
                     continue
                 }
             }

@@ -450,16 +450,37 @@ public final class ExactDuplicatesModel {
     /// its suggested copy and the metadata of its copies stay as they were.
     private var refusedKeepSuggestions: [RefusedKeep: KeepSuggestionAbsence] = [:]
 
-    /// A refused keep suggestion and the metadata of its copies when it was refused.
+    /// A refused keep suggestion and the state of its copies when it was refused.
     private struct RefusedKeep: Hashable {
         let suggestion: KeepSuggestion
-        let fingerprints: [ExactDuplicateFingerprint?]
+        let copies: [CopyState]
     }
 
-    /// The key of `suggestion` with the metadata of its copies as the list knows them now.
-    private func refusalKey(_ suggestion: KeepSuggestion) -> RefusedKeep {
-        RefusedKeep(suggestion: suggestion, fingerprints: suggestion.members.map { reviewFingerprints[$0] })
+    /// What the list knows of one copy: its metadata, and from the library its Live Photo state, its attached video
+    /// and burst files, and its tags.
+    private struct CopyState: Hashable {
+        let fingerprint: ExactDuplicateFingerprint?
+        let isLivePhoto: Bool?
+        let relatedVideoID: String?
+        let burstMemberIDs: [String]?
+        let tags: Set<PhotoTag>?
     }
+
+    /// The key of `suggestion` with the state of its copies as the list knows it now.
+    private func refusalKey(_ suggestion: KeepSuggestion, item: (PhotoUID) -> PhotoItem?) -> RefusedKeep {
+        RefusedKeep(
+            suggestion: suggestion,
+            copies: suggestion.members.map { member in
+                let found = item(member)
+                return CopyState(
+                    fingerprint: reviewFingerprints[member], isLivePhoto: found?.isLivePhoto,
+                    relatedVideoID: found?.relatedVideoID, burstMemberIDs: found?.burstMemberIDs, tags: found?.tags)
+            })
+    }
+
+    /// The result of the last confirmation of keep suggestions, until the review list that confirmed shows it. Only
+    /// that screen shows it, also when the person left it while the confirmation ran.
+    public private(set) var keepResult: KeepResult?
     /// The last check of possibly identical photos could not read the library; `possibleGroups` are older.
     public private(set) var possibleCheckFailed = false
     /// The rule of `possibleGroups`, so they follow a copy that leaves without a new check.
@@ -896,7 +917,7 @@ public final class ExactDuplicatesModel {
         {
             return .noSuggestion(.detailsUnknown)
         }
-        return group.keepDecision(by: reviewFingerprints, livePhoto: { item($0)?.isLivePhoto })
+        return group.keepDecision(by: reviewFingerprints, item: item)
     }
 
     /// Every group of `list` with its suggested copy to keep, in the order of the list. Groups without a
@@ -907,7 +928,7 @@ public final class ExactDuplicatesModel {
         return reviewGroups(list).compactMap { group in
             guard let keep = keepSuggestion(of: group, in: list, item: item) else { return nil }
             let suggestion = KeepSuggestion(groupID: group.id, members: group.members, keep: keep)
-            return refusedKeepSuggestions[refusalKey(suggestion)] == nil ? suggestion : nil
+            return refusedKeepSuggestions[refusalKey(suggestion, item: item)] == nil ? suggestion : nil
         }
     }
 
@@ -947,32 +968,34 @@ public final class ExactDuplicatesModel {
     public func confirm(
         _ suggestions: [KeepSuggestion], in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
     ) async -> ReviewKeepOutcome {
-        guard canConfirmKeepSuggestions else { return ReviewKeepOutcome(skipped: suggestions.map(\.groupID)) }
+        guard canConfirmKeepSuggestions else {
+            return finish(ReviewKeepOutcome(skipped: suggestions.map(\.groupID)))
+        }
         var confirmed: [KeepSuggestion] = []
         var requests: [ExactDuplicateMergeRequest] = []
-        var skipped: [String] = []
+        var tally = MergeTally()
         for suggestion in suggestions {
             if let request = keepRequest(for: suggestion, in: list, item: item) {
                 confirmed.append(suggestion)
                 requests.append(request)
             } else {
-                skipped.append(suggestion.groupID)
+                tally.count(skipped: nil, group: suggestion.groupID)
             }
         }
-        guard !requests.isEmpty else { return ReviewKeepOutcome(skipped: skipped) }
+        guard !requests.isEmpty else { return finish(ReviewKeepOutcome(skipped: tally.skippedGroups)) }
         let all = requests.count > 1
         isMerging = true
         isMergingAll = all
-        var tally = MergeTally()
         var moved: [PhotoUID] = []
         var stayed: [PhotoUID] = []
         var unsettled: [PhotoUID] = []
-        var staleMembers: [PhotoUID] = []
+        var staleGroups: [ExactDuplicateGroup] = []
         var failed = false
         let run = ExactDuplicateMergeRun(members: requests.flatMap(\.group.members))
         let end = await runMergeBatches(requests, all: all, in: run) { range, results in
             var batchMoved: [PhotoUID] = []
-            for (suggestion, result) in zip(confirmed[range], results) {
+            for (index, result) in zip(range, results) {
+                let suggestion = confirmed[index]
                 let others = suggestion.members.filter { $0 != suggestion.keep }
                 switch result {
                 case .success(.merged(_, let trashed, let keptDuplicates)):
@@ -980,16 +1003,16 @@ public final class ExactDuplicatesModel {
                     batchMoved += trashed
                     stayed += others.filter { !trashed.contains($0) }
                     if !keptDuplicates.isEmpty {
-                        refuse(suggestion, because: Self.firstReason(in: keptDuplicates.values))
+                        refuse(suggestion, because: Self.firstReason(in: keptDuplicates.values), item: item)
                     }
                     // The metadata changed since the list read them, as the merge of Merge All finds it.
-                    if keptDuplicates.values.contains(.differentDetails) { staleMembers += suggestion.members }
+                    if keptDuplicates.values.contains(.differentDetails) { staleGroups.append(requests[index].group) }
                 case .success(.skipped(let reason)):
                     // The merge wrote nothing, or put back every copy that it had moved.
-                    tally.count(skipped: reason)
+                    tally.count(skipped: reason, group: suggestion.groupID)
                     stayed += others
-                    refuse(suggestion, because: nil)
-                    if reason != .keptUnreadable { staleMembers += suggestion.members }
+                    refuse(suggestion, because: nil, item: item)
+                    if reason != .keptUnreadable { staleGroups.append(requests[index].group) }
                 case .failure:
                     // A failed trash can still have moved some copies.
                     failed = true
@@ -1008,36 +1031,102 @@ public final class ExactDuplicatesModel {
         }
         let userStopped = (isStoppingMergeAll || Task.isCancelled) && end.handled < confirmed.count
         endMergeRun()
-        // The notice counts the real outcome of each group. A failure has its own message.
+        // The notice counts the real outcome of each group, of every group that the person confirmed. A failure has
+        // its own message.
         let notice: ExactDuplicateMergeNotice?
         if userStopped {
-            notice = .stopped(merged: tally.groupsWithMoves, total: confirmed.count)
+            notice = .stopped(merged: tally.groupsWithMoves, total: suggestions.count)
         } else if failed {
             notice = nil
         } else {
             notice = Self.notice(kept: tally.kept, keptPhotoUnreadable: tally.keptPhotoUnreadable, failed: false)
         }
-        // As after Merge All: a group whose metadata changed is read again with fresh metadata, and a failed group
-        // is read again so that the list shows its real state. A group that stays for a reason that holds keeps its
-        // place in the list, so the screen that confirmed stays open.
-        if !staleMembers.isEmpty { forgetFingerprints(of: staleMembers) }
-        let reread = await refreshAfterMergeRun(reload: !staleMembers.isEmpty || !unsettled.isEmpty)
+        // A group whose metadata changed reads them again, and the library is read again after it or after a failed
+        // group, so the list shows the real state. The groups keep their known metadata until the fresh ones replace
+        // them, so no group leaves the list on the way, and the screen that confirmed stays open.
+        if !staleGroups.isEmpty, !isRetired { await readFreshFingerprints(of: staleGroups) }
+        let reread: Bool? =
+            (staleGroups.isEmpty && unsettled.isEmpty) || isRetired ? nil : await scan(generation: loadGeneration)
+        await refreshAfterMergeRun(reload: false)
+        let skipped = tally.skippedGroups
         guard !unsettled.isEmpty else {
-            return ReviewKeepOutcome(moved: moved, stayed: stayed, skipped: skipped, failed: failed, notice: notice)
+            return finish(
+                ReviewKeepOutcome(moved: moved, stayed: stayed, skipped: skipped, failed: failed, notice: notice))
         }
         guard reread == true else {
-            return ReviewKeepOutcome(moved: moved, stayed: nil, skipped: skipped, failed: failed, notice: notice)
+            return finish(
+                ReviewKeepOutcome(moved: moved, stayed: nil, skipped: skipped, failed: failed, notice: notice))
         }
         let present = Set(scannedGroups.flatMap(\.members))
-        return ReviewKeepOutcome(
-            moved: moved, stayed: stayed + unsettled.filter(present.contains), skipped: skipped, failed: failed,
-            notice: notice)
+        return finish(
+            ReviewKeepOutcome(
+                moved: moved, stayed: stayed + unsettled.filter(present.contains), skipped: skipped, failed: failed,
+                notice: notice))
+    }
+
+    /// Keeps the result of a confirmation for the review list that confirmed, and returns the outcome.
+    private func finish(_ outcome: ReviewKeepOutcome) -> ReviewKeepOutcome {
+        keepResult = Self.keepResult(for: outcome)
+        return outcome
+    }
+
+    /// The review list shows `keepResult`, and the person closed it.
+    public func dismissKeepResult() {
+        keepResult = nil
+    }
+
+    /// The one text after a confirmation that did not move every copy, by the real state. A failure names the copies
+    /// left. Otherwise the merge's notice says why copies stayed; for a kept copy that could not be read, the review
+    /// list has no other copy to choose, so its sentence names the unread copy. When every group was skipped, the
+    /// title says that nothing was merged. Nil when every copy moved.
+    static func keepResult(for outcome: ReviewKeepOutcome) -> KeepResult? {
+        if outcome.failed {
+            guard let stayed = outcome.stayed else {
+                return KeepResult(
+                    title: L10n.string("duplicates.keep_suggested_failed_title"),
+                    message: L10n.string("duplicates.keep_suggested_failed_unknown"))
+            }
+            if !stayed.isEmpty {
+                return KeepResult(
+                    title: L10n.string("duplicates.keep_suggested_failed_title"),
+                    message: L10n.string("duplicates.keep_suggested_failed_count \(stayed.count)"))
+            }
+        }
+        switch outcome.notice {
+        case .keptPhotoUnreadable:
+            return KeepResult(
+                title: L10n.string("duplicates.not_merged_title"),
+                message: L10n.string("duplicates.keep_none_unreadable"))
+        case let notice?:
+            return KeepResult(title: notice.title, message: notice.message)
+        case nil:
+            guard outcome.moved.isEmpty, !outcome.skipped.isEmpty else { return nil }
+            return KeepResult(
+                title: L10n.string("duplicates.not_merged_title"),
+                message: L10n.string("duplicates.keep_none_refused"))
+        }
+    }
+
+    /// Reads the metadata of the copies of `groups` again and puts them in place of the known ones, without a
+    /// moment in which the groups have none.
+    private func readFreshFingerprints(of groups: [ExactDuplicateGroup]) async {
+        await finder.rankMembers(of: groups) { [weak self] page in
+            await self?.takeFreshFingerprints(page.fingerprints)
+        }
+    }
+
+    private func takeFreshFingerprints(_ byGroup: [String: [PhotoUID: ExactDuplicateFingerprint]]) {
+        guard !isRetired else { return }
+        for fingerprints in byGroup.values { knownFingerprints.merge(fingerprints) { _, fresh in fresh } }
+        showDifferingGroups()
     }
 
     /// Hides `suggestion` until its group changes: the merge left its copies for `reason`, which holds for now, so
     /// the same button would only repeat it.
-    private func refuse(_ suggestion: KeepSuggestion, because reason: ExactDuplicateKeepReason?) {
-        refusedKeepSuggestions[refusalKey(suggestion)] = .refused(reason)
+    private func refuse(
+        _ suggestion: KeepSuggestion, because reason: ExactDuplicateKeepReason?, item: (PhotoUID) -> PhotoItem?
+    ) {
+        refusedKeepSuggestions[refusalKey(suggestion, item: item)] = .refused(reason)
     }
 
     /// Why `group` of `list` has no copy to keep. Nil when it has one, and in every list but `keepSuggestionList`.
@@ -1048,7 +1137,7 @@ public final class ExactDuplicatesModel {
         switch keepDecision(of: group, in: list, item: item) {
         case .keep(let keep):
             return refusedKeepSuggestions[
-                refusalKey(KeepSuggestion(groupID: group.id, members: group.members, keep: keep))]
+                refusalKey(KeepSuggestion(groupID: group.id, members: group.members, keep: keep), item: item)]
         case .noSuggestion(let absence): return absence
         case nil: return nil
         }
@@ -1100,14 +1189,6 @@ public final class ExactDuplicatesModel {
         ]
         if without > 0 { parts.append(L10n.string("duplicates.keep_suggested_all_without \(without)")) }
         return parts.joined(separator: " ")
-    }
-
-    /// The message after a confirmation that failed, by the real state: how many copies are still in the library,
-    /// or that the number is unknown. Nil when nothing failed, and when the new read found every copy moved.
-    public func keepFailureMessage(for outcome: ReviewKeepOutcome) -> String? {
-        guard outcome.failed else { return nil }
-        guard let stayed = outcome.stayed else { return L10n.string("duplicates.keep_suggested_failed_unknown") }
-        return stayed.isEmpty ? nil : L10n.string("duplicates.keep_suggested_failed_count \(stayed.count)")
     }
 
     /// The title and the text of the explanation beside `copyCountText`.
@@ -1947,7 +2028,7 @@ public final class ExactDuplicatesModel {
                             }
                         }
                     case .skipped(let reason):
-                        tally.count(skipped: reason)
+                        tally.count(skipped: reason, group: group.id)
                         // The library changed since the scan; a new scan shows what is left.
                         if reason != .keptUnreadable {
                             forgetFingerprints(of: group)
@@ -2012,6 +2093,8 @@ public final class ExactDuplicatesModel {
         var kept: [PhotoUID: ExactDuplicateKeepReason] = [:]
         /// A group skipped because the server did not return its kept photo.
         var keptPhotoUnreadable = false
+        /// The groups that were skipped before anything was written: by the merge, or before it.
+        var skippedGroups: [String] = []
 
         mutating func count(
             moved: [PhotoUID], keptDuplicates: [PhotoUID: ExactDuplicateKeepReason], copiesStopped: Bool
@@ -2025,7 +2108,8 @@ public final class ExactDuplicatesModel {
             kept.merge(keptDuplicates) { first, _ in first }
         }
 
-        mutating func count(skipped reason: ExactDuplicateSkipReason) {
+        mutating func count(skipped reason: ExactDuplicateSkipReason?, group: String) {
+            skippedGroups.append(group)
             if reason == .keptUnreadable { keptPhotoUnreadable = true }
         }
     }
@@ -2189,15 +2273,9 @@ public final class ExactDuplicatesModel {
     /// the reload stops the ranking. Its publication ends first, so no old metadata come back. The worker keeps running;
     /// its pages no longer publish until the reload stops it, or until it ends on its own.
     private func forgetFingerprints(of group: Group) {
-        forgetFingerprints(of: group.scanGroup.members)
-    }
-
-    /// The metadata of `members` that this session read, after a merge found them changed. The next ranking reads
-    /// them again.
-    private func forgetFingerprints(of members: [PhotoUID]) {
         rankingPublication.revoke(rankingWorkerToken)
         hasInvalidatedGroups = true
-        for member in members { knownFingerprints[member] = nil }
+        for member in group.scanGroup.members { knownFingerprints[member] = nil }
     }
 
     /// Unknown failures and permanent rejections need a new decision, not a blanket retry.

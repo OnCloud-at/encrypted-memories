@@ -21,6 +21,9 @@ public enum CopyDetail: Hashable, Sendable {
     /// The copy is a Live Photo. The fingerprint does not hold it; the review list reads it from the library item,
     /// as in `ExactDuplicateReviewGroup.differences(with:)`.
     case livePhoto
+    /// A category tag of the copy, such as portraits, by the raw value of `PhotoTag`. The favorite tag is no detail:
+    /// the merge carries it over to the kept copy.
+    case tag(Int)
 }
 
 extension ExactDuplicateFingerprint {
@@ -51,6 +54,19 @@ extension ExactDuplicateFingerprint {
 /// The rule that suggests the copy to keep in one group of a review list: the copy that carries every detail that
 /// any other copy carries.
 public enum ExactDuplicateKeepSuggestion {
+    /// The details of one copy: its fingerprint fields, its Live Photo state, and its tags other than the favorite
+    /// tag. Nil when one of them is unknown, or when the fingerprint matches only its node. The review list and the
+    /// merge map each copy through this one function.
+    public static func details(
+        of fingerprint: ExactDuplicateFingerprint?, isLivePhoto: Bool?, tags: Set<Int>?
+    ) -> Set<CopyDetail>? {
+        guard let fingerprint, !fingerprint.matchesOnlyItsNode, let isLivePhoto, let tags else { return nil }
+        var details = fingerprint.copyDetails
+        if isLivePhoto { details.insert(.livePhoto) }
+        for tag in tags where tag != PhotoTag.favorites.rawValue { details.insert(.tag(tag)) }
+        return details
+    }
+
     /// The one definition of "carries every detail": every detail of `other`, with its value, is among `details`.
     /// The suggestion of the review list and the server check of the merge both decide by it.
     public static func carries(_ details: Set<CopyDetail>, everyDetailOf other: Set<CopyDetail>) -> Bool {
@@ -80,14 +96,6 @@ public enum ExactDuplicateKeepSuggestion {
         default: return .noSuggestion(.copiesHaveTheSameDetails)
         }
     }
-
-    /// The member that `decide(in:detailsOf:)` suggests keeping. Nil when it suggests none.
-    public static func mostDetailed(
-        in members: [PhotoUID], detailsOf: (PhotoUID) -> Set<CopyDetail>?
-    ) -> PhotoUID? {
-        if case .keep(let member) = decide(in: members, detailsOf: detailsOf) { return member }
-        return nil
-    }
 }
 
 /// What the rule decides for one group: the copy to keep, or why it suggests none.
@@ -109,30 +117,19 @@ public enum KeepSuggestionAbsence: Equatable, Sendable {
 }
 
 extension ExactDuplicateReviewGroup {
-    /// What `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` decides for this group. The details are the
-    /// fingerprint fields plus Live Photo, the fields that `differences(with:)` compares. `livePhoto` answers nil for a
-    /// copy that the library does not show, so its Live Photo state is unknown. A member whose fingerprint is unknown
-    /// or matches only its own node has unknown details. So every copy, the suggested one included, is in the library
-    /// when a suggestion exists.
+    /// What `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` decides for this group. `item` finds a copy in the
+    /// library; it gives the Live Photo state and the tags. A copy that `item` does not find, or whose fingerprint
+    /// is unknown or matches only its own node, has unknown details. So every copy, the suggested one included, is
+    /// in the library when a suggestion exists.
     public func keepDecision(
-        by fingerprints: [PhotoUID: ExactDuplicateFingerprint], livePhoto: (PhotoUID) -> Bool?
+        by fingerprints: [PhotoUID: ExactDuplicateFingerprint], item: (PhotoUID) -> PhotoItem?
     ) -> KeepSuggestionDecision? {
         ExactDuplicateKeepSuggestion.decide(in: members) { member in
-            guard let fingerprint = fingerprints[member], !fingerprint.matchesOnlyItsNode,
-                let isLivePhoto = livePhoto(member)
-            else { return nil }
-            var details = fingerprint.copyDetails
-            if isLivePhoto { details.insert(.livePhoto) }
-            return details
+            let found = item(member)
+            return ExactDuplicateKeepSuggestion.details(
+                of: fingerprints[member], isLivePhoto: found?.isLivePhoto,
+                tags: found.map { Set($0.tags.map(\.rawValue)) })
         }
-    }
-
-    /// The copy that `keepDecision(by:livePhoto:)` suggests keeping. Nil when it suggests none.
-    public func keepSuggestion(
-        by fingerprints: [PhotoUID: ExactDuplicateFingerprint], livePhoto: (PhotoUID) -> Bool?
-    ) -> PhotoUID? {
-        if case .keep(let member) = keepDecision(by: fingerprints, livePhoto: livePhoto) { return member }
-        return nil
     }
 }
 
@@ -153,6 +150,17 @@ public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     }
 }
 
+/// The title and the message that the review list shows after a confirmation that did not move every copy.
+public struct KeepResult: Equatable, Sendable {
+    public let title: String
+    public let message: String
+
+    public init(title: String, message: String) {
+        self.title = title
+        self.message = message
+    }
+}
+
 /// What a confirmation of keep suggestions did. The merge reads every copy on the server again before it moves
 /// one, so `moved` holds only copies that the trash took.
 public struct ReviewKeepOutcome: Equatable, Sendable {
@@ -162,7 +170,7 @@ public struct ReviewKeepOutcome: Equatable, Sendable {
     /// not be read again, so the number is unknown.
     public let stayed: [PhotoUID]?
     /// The groups whose copies all stayed before any write: a group changed since it was shown, it left the list,
-    /// or a merge ran.
+    /// a merge ran, or the merge skipped it after its fresh read.
     public let skipped: [String]
     /// A read or a write failed. Some copies can have moved.
     public let failed: Bool
