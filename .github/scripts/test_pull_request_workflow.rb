@@ -14,6 +14,10 @@ class PullRequestWorkflowTests < Minitest::Test
   ].freeze
   # The labels of the repository's self-hosted macOS runner (#1773).
   SELF_HOSTED_RUNNER = %w[self-hosted macOS ARM64 em-selfhosted-xl].freeze
+  # The package job runs on one of two twins (#1773). The job "package-verification" passes on the verdicts of the twin
+  # that got the job; the hosted twin holds the steps that the tests below read.
+  PACKAGE_TWIN = "package-verification-hosted"
+  RUNNER_SELECTION_JOBS = %w[select package-verification-self-hosted package-verification-watch package-verification-hosted].freeze
 
   def setup
     @workflow = YAML.load_file(File.join(WORKFLOWS, "pull-request.yml"), aliases: true)
@@ -262,6 +266,8 @@ class PullRequestWorkflowTests < Minitest::Test
       elsif name == SUPERSEDED_WATCHDOG
         assert_equal({"actions" => "write", "contents" => "read"}, scopes,
                      "the superseded-run watchdog writes only actions and reads only contents")
+      elsif (RUNNER_SELECTION_JOBS - [PACKAGE_TWIN] + ["package-verification"]).include?(name)
+        assert_equal({"actions" => "read", "contents" => "read"}, scopes, "#{name} reads the jobs of the runs and nothing else")
       else
         refute scopes.key?("actions"), "#{name} must not request an actions scope"
         assert_empty scopes.values - %w[read], "#{name} stays read-only"
@@ -573,7 +579,7 @@ class PullRequestWorkflowTests < Minitest::Test
   def test_every_result_job_runs_also_when_a_worker_job_is_cancelled
     results = @workflow.fetch("jobs").reject do |id, _|
       WORKER_JOBS.include?(id) || PULL_REQUEST_ONLY_WORKERS.include?(id) || id == POLICY_JOB ||
-        [WATCHDOG, SUPERSEDED_WATCHDOG].include?(id)
+        RUNNER_SELECTION_JOBS.include?(id) || [WATCHDOG, SUPERSEDED_WATCHDOG].include?(id)
     end
     PULL_REQUEST_ONLY_WORKERS.each do |id|
       refute evaluate(@workflow.fetch("jobs").fetch(id).fetch("if"), {"github.event_name" => "merge_group"}), id
@@ -617,7 +623,7 @@ class PullRequestWorkflowTests < Minitest::Test
           assert_equal expected, status.success?, "#{event}: Linux #{linux_verdict.inspect}, macOS #{macos_verdict.inspect}"
         end
       end
-    [linux, macos].each do |job|
+    [linux, jobs.fetch(PACKAGE_TWIN), jobs.fetch("package-verification-self-hosted")].each do |job|
       style = job.fetch("steps").find { |step| step["id"] == "style" }
       assert_equal "bash scripts/verify-swift-style.sh", style.fetch("run")
       assert_equal "${{ steps.style.outcome }}", job.fetch("outputs").fetch("style")
@@ -1000,58 +1006,112 @@ class PullRequestWorkflowTests < Minitest::Test
       workflow = YAML.load_file(path, aliases: true)
       events = workflow["on"] || workflow.fetch(true)
       events = events.is_a?(Hash) ? events.keys : Array(events)
-      workflow.fetch("jobs").each do |id, job|
+      jobs = workflow.fetch("jobs")
+      jobs.each do |id, job|
         next unless Array(job["runs-on"]).any? { |label| label.to_s.casecmp?("self-hosted") || label.to_s.casecmp?("em-selfhosted-xl") }
         reached << "#{File.basename(path)}:#{id}"
-        assert_empty events - TRUSTED_EVENTS, "#{File.basename(path)}:#{id} runs on the self-hosted runner for #{events - TRUSTED_EVENTS}"
         assert_equal SELF_HOSTED_RUNNER, job.fetch("runs-on"), "#{id} names every label of the runner"
+        # A workflow that also starts on another event keeps the job away from it: the job, or a job that it needs,
+        # is skipped for that event. A job without a status function in its condition runs only after its needs succeed.
+        (events - TRUSTED_EVENTS).each do |event|
+          context = {"github.event_name" => event}
+          gates = job["needs"] ? Array(job["needs"]).map { |need| jobs.fetch(need) } : [job]
+          refute gates.all? { |gate| evaluate(gate.fetch("if", "${{ true }}"), context) },
+                 "#{File.basename(path)}:#{id} runs on the self-hosted runner for #{event}"
+          refute_match(/always\(\)|cancelled\(\)|failure\(\)/, job["if"].to_s, "#{id} must not run after a skipped need")
+        end
       end
     end
     assert_includes reached, "nightly-ui-tests.yml:default-simulator-self-hosted"
+    assert_includes reached, "pull-request.yml:package-verification-self-hosted"
+    # The selection token reaches only code of main: a queue entry runs the selection script of its base commit.
+    select = @workflow.fetch("jobs").fetch("select")
+    assert_includes select.fetch("steps").map { |step| step["run"] }.join, "self_hosted_runner.py select"
+    assert_equal "${{ github.event.merge_group.base_sha || github.sha }}", select.fetch("steps").fetch(0).fetch("with").fetch("ref")
+    holders = @workflow.fetch("jobs").select { |_, job| job.to_s.include?("secrets.RUNNER_SELECT_TOKEN") }.keys
+    assert_equal ["select"], holders
   end
+
+  # Each routed job: its twins, the watch job and the job that passes on the verdict of the twin that got the job.
+  ROUTED_JOBS = [
+    {workflow: "nightly-ui-tests.yml", key: "default-simulator", self_hosted: "default-simulator-self-hosted",
+     watch: "default-simulator-watch", hosted: "default-simulator-hosted", result: "default-simulator"},
+    {workflow: "pull-request.yml", key: "package-verification", self_hosted: "package-verification-self-hosted",
+     watch: "package-verification-watch", hosted: "package-verification-hosted", result: "package-verification"}
+  ].freeze
 
   # Both twins run the same steps. A self-hosted twin works only after its claim; a hosted twin has no claim.
   def test_both_twins_run_one_step_list_that_follows_the_claim
-    jobs = YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"), aliases: true).fetch("jobs")
-    steps = jobs.fetch("default-simulator-self-hosted").fetch("steps")
-    assert_equal steps, jobs.fetch("default-simulator-hosted").fetch("steps")
-    assert_equal "Check out source", steps[0].fetch("name")
-    claim = steps[1]
-    assert_equal "claim", claim.fetch("id")
-    assert_equal "${{ runner.environment == 'self-hosted' }}", claim.fetch("if")
-    assert_includes claim.fetch("run"), %(claim --watch-job "#{jobs.fetch("default-simulator-watch").fetch("name")}")
-    assert_includes jobs.fetch("default-simulator-watch").fetch("steps").map { |step| step["run"] }.join,
-                    %(watch --job "#{jobs.fetch("default-simulator-self-hosted").fetch("name")}")
-    steps.drop(2).each do |step|
-      assert_match(/steps\.claim\.outputs\.proceed (!= 'false'|== 'true')/, step.fetch("if"), "#{step["name"] || step["uses"]} must follow the claim")
+    ROUTED_JOBS.each do |routed|
+      jobs = YAML.load_file(File.join(WORKFLOWS, routed[:workflow]), aliases: true).fetch("jobs")
+      steps = jobs.fetch(routed[:self_hosted]).fetch("steps")
+      assert_equal steps, jobs.fetch(routed[:hosted]).fetch("steps")
+      assert jobs.fetch(routed[:self_hosted])["outputs"] == jobs.fetch(routed[:hosted])["outputs"], routed[:key]
+      assert_equal "Check out source", steps[0].fetch("name")
+      claim = steps[1]
+      assert_equal "claim", claim.fetch("id")
+      assert_equal "${{ runner.environment == 'self-hosted' }}", claim.fetch("if")
+      assert_includes claim.fetch("run"), %(claim --watch-job "#{jobs.fetch(routed[:watch]).fetch("name")}")
+      assert_includes jobs.fetch(routed[:watch]).fetch("steps").map { |step| step["run"] }.join,
+                      %(watch --job "#{jobs.fetch(routed[:self_hosted]).fetch("name")}")
+      steps.drop(2).each do |step|
+        # A step for the hosted runner only never runs on the self-hosted twin.
+        next if step.fetch("if") == "${{ runner.environment == 'github-hosted' }}"
+
+        assert_match(/steps\.claim\.outputs\.proceed (!= 'false'|== 'true')/, step.fetch("if"), "#{step["name"] || step["uses"]} must follow the claim")
+      end
     end
   end
 
-  # One decision routes the job: the hosted twin runs unless the self-hosted twin got it, and the job with the name that
-  # the release gate reads is green only when that twin is green.
-  def test_exactly_one_twin_runs_the_default_simulator_job_and_the_gate_job_requires_it
-    jobs = YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"), aliases: true).fetch("jobs")
-    gate = jobs.fetch("default-simulator")
-    assert_equal "Nightly iOS UI tests (default simulator)", gate.fetch("name")
-    require_step = gate.fetch("steps").find { |step| step["name"] == "Require the twin that got the job" }
-    [
-      ["hosted", nil, "hosted"], ["self-hosted", "self-hosted", "self-hosted"],
-      ["self-hosted", "hosted", "hosted"], ["self-hosted", nil, "hosted"], [nil, nil, "hosted"]
-    ].each do |select, watch, twin|
-      context = {"needs.select.outputs.default-simulator" => select, "needs.default-simulator-watch.outputs.decision" => watch}
-      assert_equal twin == "self-hosted", evaluate(jobs.fetch("default-simulator-self-hosted").fetch("if"), context) && watch == "self-hosted",
-                   "self-hosted twin for #{select.inspect}/#{watch.inspect}"
-      assert_equal twin == "hosted", evaluate(jobs.fetch("default-simulator-hosted").fetch("if"), context), "hosted twin for #{select.inspect}/#{watch.inspect}"
-      decision = evaluate(gate.fetch("env").fetch("DECISION"), context)
-      assert_equal twin, decision
-      %w[success failure skipped].product(%w[success failure skipped]).each do |self_result, hosted_result|
-        env = {"DECISION" => decision, "SELF_HOSTED" => self_result, "HOSTED" => hosted_result}
-        output, status = Open3.capture2e(env, "bash", "-c", require_step.fetch("run"))
-        assert_equal((twin == "self-hosted" ? self_result : hosted_result) == "success", status.success?, env.inspect)
-        # ci_failure_kind.py (FOLLOWS_PATTERN) reads this annotation, so the retry judges the twin, not this job.
-        twin_name = jobs.fetch(twin == "self-hosted" ? "default-simulator-self-hosted" : "default-simulator-hosted").fetch("name")
-        assert_equal(status.success? ? "" : "::error::This job reports the failed job '#{twin_name}'.\n", output, env.inspect)
+  # One decision routes each job: the hosted twin runs unless the self-hosted twin got it, and the job with the original
+  # name (the release gate and the queue result jobs read it) is green only when that twin is green.
+  def test_exactly_one_twin_runs_each_routed_job_and_the_result_job_requires_it
+    ROUTED_JOBS.each do |routed|
+      jobs = YAML.load_file(File.join(WORKFLOWS, routed[:workflow]), aliases: true).fetch("jobs")
+      gate = jobs.fetch(routed[:result])
+      self_hosted, hosted = jobs.fetch(routed[:self_hosted]), jobs.fetch(routed[:hosted])
+      selected = "needs.select.outputs.#{routed[:key]}"
+      decided = "needs.#{routed[:watch]}.outputs.decision"
+      require_step = gate.fetch("steps").find { |step| step["name"] == "Require the twin that got the job" }
+      [
+        ["hosted", nil, "hosted"], ["self-hosted", "self-hosted", "self-hosted"],
+        ["self-hosted", "hosted", "hosted"], ["self-hosted", nil, "hosted"], [nil, nil, "hosted"]
+      ].each do |select, watch, twin|
+        # No selection output means a failed selection: the job still runs, on the hosted twin.
+        context = {selected => select, decided => watch, "needs.select.result" => select ? "success" : "failure"}
+        label = "#{routed[:key]} #{select.inspect}/#{watch.inspect}"
+        assert_equal twin == "self-hosted", evaluate(self_hosted.fetch("if"), context) && watch == "self-hosted", "self-hosted twin for #{label}"
+        assert_equal twin == "hosted", evaluate(hosted.fetch("if"), context), "hosted twin for #{label}"
+        decision = evaluate(gate.fetch("env").fetch("DECISION"), context)
+        assert_equal twin, decision, label
+        twin_name = (twin == "self-hosted" ? self_hosted : hosted).fetch("name")
+        %w[success failure skipped].product(%w[success failure skipped]).each do |self_result, hosted_result|
+          Dir.mktmpdir do |directory|
+            outputs = File.join(directory, "outputs")
+            env = {"DECISION" => decision, "SELF_HOSTED" => self_result, "HOSTED" => hosted_result, "GITHUB_OUTPUT" => outputs,
+                   "SELF_HOSTED_STYLE" => "self-style", "SELF_HOSTED_TESTS" => "self-tests",
+                   "HOSTED_STYLE" => "hosted-style", "HOSTED_TESTS" => "hosted-tests"}
+            output, status = Open3.capture2e(env, "bash", "-c", require_step.fetch("run"))
+            assert_equal((twin == "self-hosted" ? self_result : hosted_result) == "success", status.success?, "#{label} #{env.inspect}")
+            # ci_failure_kind.py (FOLLOWS_PATTERN) reads this annotation, so the retry judges the twin, not this job.
+            assert_equal(status.success? ? "" : "::error::This job reports the failed job '#{twin_name}'.\n", output, env.inspect)
+            next unless require_step.fetch("env").key?("HOSTED_STYLE")
+
+            # The verdicts of the twin reach the result jobs also when the twin failed, as they did from the former job.
+            prefix = twin == "self-hosted" ? "self" : "hosted"
+            assert_equal "style=#{prefix}-style\ntests=#{prefix}-tests\n", File.read(outputs), label
+            assert_equal "${{ steps.twin.outputs.style }}", gate.fetch("outputs").fetch("style")
+            assert_equal "${{ steps.twin.outputs.tests }}", gate.fetch("outputs").fetch("tests")
+          end
+        end
       end
+      # A selection that is skipped (a pull request, or a queue entry without macOS jobs) skips both twins.
+      next unless jobs.fetch("select")["if"]
+
+      skipped = {selected => nil, decided => nil, "needs.select.result" => "skipped"}
+      refute evaluate(hosted.fetch("if"), skipped), routed[:key]
+      refute evaluate(self_hosted.fetch("if"), skipped), routed[:key]
+      assert_equal gate.fetch("if"), jobs.fetch("select").fetch("if"), "the selection and the result job run for the same events"
     end
   end
 
@@ -1062,7 +1122,7 @@ class PullRequestWorkflowTests < Minitest::Test
   # A hosted runner under load fails a timing test once. The package tests and the hosted iOS tests run a failed test once
   # more; the retry reaches the job summary, and a test that fails twice still fails the job.
   def test_the_hosted_package_and_ios_tests_retry_a_failed_test_once_and_report_it
-    package = @workflow.fetch("jobs").fetch("package-verification").fetch("steps").find { |step| step["id"] == "tests" }
+    package = @workflow.fetch("jobs").fetch(PACKAGE_TWIN).fetch("steps").find { |step| step["id"] == "tests" }
     assert_equal({"ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS" => "1"}, package.fetch("env"))
     ios_steps = @workflow.fetch("jobs").fetch("ios-verification").fetch("steps")
     ios = ios_steps.find { |step| step["id"] == "tests" }
@@ -1161,7 +1221,7 @@ class PullRequestWorkflowTests < Minitest::Test
   end
 
   def test_the_duration_steps_only_advise_and_never_touch_the_test_results
-    package = @workflow.fetch("jobs").fetch("package-verification").fetch("steps")
+    package = @workflow.fetch("jobs").fetch(PACKAGE_TWIN).fetch("steps")
     ios = @workflow.fetch("jobs").fetch("ios-verification").fetch("steps")
     [[package, "Report the slowest package tests", "package-tests.log", "package"],
      [ios, "Report the slowest hosted iOS tests", "ios-hosted-tests.log", "ios"]].each do |steps, name, log, label|
@@ -1175,15 +1235,18 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_operator steps.index(tests), :<, steps.index(report), name
       refute report.key?("id"), "no later step reads the outcome of #{name}"
     end
-    outputs = @workflow.fetch("jobs").fetch("package-verification").fetch("outputs")
+    outputs = @workflow.fetch("jobs").fetch(PACKAGE_TWIN).fetch("outputs")
     refute_match(/report|duration/, outputs.fetch("tests"))
     assert File.executable?(File.expand_path("capture_test_log.sh", __dir__))
   end
 
   def test_full_verification_uses_four_mac_runners_without_hygiene_waits
     mac_jobs = @workflow.fetch("jobs").select { |_, job| job["runs-on"] == "xcode-27" }
-    assert_equal ["ios-ui-verification", "ios-verification", "macos-verification", "package-verification"], mac_jobs.keys.sort
-    mac_jobs.each_value { |job| assert_equal [POLICY_JOB], job.fetch("needs") }
+    assert_equal ["ios-ui-verification", "ios-verification", "macos-verification", PACKAGE_TWIN], mac_jobs.keys.sort
+    mac_jobs.each do |id, job|
+      assert_equal(id == PACKAGE_TWIN ? %w[select package-verification-watch] : [POLICY_JOB], job.fetch("needs"), id)
+    end
+    assert_equal [POLICY_JOB], @workflow.fetch("jobs").fetch("select").fetch("needs")
   end
 
   def test_queue_guard_runs_only_for_pull_requests
@@ -1209,15 +1272,17 @@ class PullRequestWorkflowTests < Minitest::Test
     # The style of a pull request runs on Linux (swift-style-linux); the macOS job runs it with the tests in the queue.
     package = jobs.fetch("package-verification")
     refute evaluate(package.fetch("if"), {"github.event_name" => "pull_request"})
-    tests = package.fetch("steps").find { |step| step["id"] == "tests" }
+    tests = jobs.fetch(PACKAGE_TWIN).fetch("steps").find { |step| step["id"] == "tests" }
     refute evaluate(tests.fetch("if"), {"github.event_name" => "pull_request"})
+    # No job of the runner selection runs for a pull request.
+    refute evaluate(jobs.fetch("select").fetch("if"), {"github.event_name" => "pull_request"})
   end
 
   # `swift test -c release` alone does not build (ModuleNotTestable), so the release compile of the tests needs
   # `-Xswiftc -enable-testing`. A test that uses a Debug-only seam outside `#if DEBUG` breaks only this build (#1101),
   # and every other gate builds Debug.
   def test_the_package_job_compiles_the_package_tests_in_release_and_its_result_requires_it
-    package = @workflow.fetch("jobs").fetch("package-verification")
+    package = @workflow.fetch("jobs").fetch(PACKAGE_TWIN)
     steps = package.fetch("steps")
     build = steps.find { |step| step["id"] == "release-test-build" }
     refute_nil build, "The package job must build the package tests in the Release configuration"
@@ -1267,7 +1332,7 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal "false", macos.fetch("with").fetch("save-cache")
     refute macos.fetch("with").fetch("measure-cache", false)
     # A queue run saves nothing: its cache would belong to its own temporary branch, which no other run reads.
-    package = @workflow.fetch("jobs").fetch("package-verification").fetch("steps")
+    package = @workflow.fetch("jobs").fetch(PACKAGE_TWIN).fetch("steps")
       .find { |step| step["uses"] == "./.github/actions/prepare-apple-build" }
     [ios, package].each do |step|
       saves = step.fetch("with").fetch("save-cache")
@@ -1801,9 +1866,11 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal "27A9275", action.fetch("inputs").fetch("xcode-build").fetch("default")
     check = action.fetch("runs").fetch("steps").find { |step| step.fetch("name", "").start_with?("Check the pinned Xcode") }
     assert_equal developer, check.fetch("env").fetch("DEVELOPER_DIR")
-    package = @workflow.fetch("jobs").fetch("package-verification").fetch("steps")
-    assert_equal "sudo xcode-select --switch /Applications/Xcode_27.1.app",
-      package.find { |step| step.fetch("name", "").start_with?("Select Xcode") }.fetch("run")
+    package = @workflow.fetch("jobs").fetch(PACKAGE_TWIN).fetch("steps")
+    select_xcode = package.find { |step| step.fetch("name", "").start_with?("Select Xcode") }
+    assert_equal "sudo xcode-select --switch /Applications/Xcode_27.1.app", select_xcode.fetch("run")
+    # The self-hosted runner has no administrator rights; DEVELOPER_DIR selects the same Xcode there.
+    assert_equal "${{ runner.environment == 'github-hosted' }}", select_xcode.fetch("if")
     upgrade = YAML.load_file(File.join(WORKFLOWS, "testflight-internal.yml"), aliases: true).fetch("jobs").fetch("upgrade").fetch("steps")
     toolchain = upgrade.find { |step| step["id"] == "toolchain" }
     assert_includes toolchain.fetch("run"), "bash .github/scripts/verify_xcode_toolchain.sh"
