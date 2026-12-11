@@ -1,80 +1,62 @@
 #!/usr/bin/env python3
-"""Verify the exported Simulator runtime against the accepted build set of the pin.
+"""The Simulator runtime pin of the upgrade journey: an iOS version, never a build.
 
-xcodebuild -downloadPlatform selects an iOS version, never a build. Apple can serve
-more than one build for the same version, even within one release run: shards of
-hosted run 45890080546 received 23F73 and 23F77 for iOS 26.5. The release pins one
-canonical build and any number of accepted alternatives, and every runtime check
-compares against that set. run 45890080546, shards 1 and 4 of the iOS 26 matrix,
-exported 23F73 and failed the single-build comparison.
+xcodebuild -downloadPlatform selects an iOS version, never a build. Apple can serve more than one build for the
+same version, even within one release run (hosted run 45890080546 received 23F73 and 23F77 for iOS 26.5), and it
+replaces a build under a version at any time. A pin by build fails a release for a reason that is no defect. The pin
+therefore names the version (`runtime_version` of release_upgrade_config.json), every build of that version is
+accepted, and the build that a run actually uses goes into its evidence and its job summary.
 """
 import argparse
 import os
 from pathlib import Path
 import plistlib
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
 from release_upgrade import PINS  # noqa: E402
 
-ENVIRONMENT_KEYS = ('UPGRADE_RUNTIME_ID', 'UPGRADE_RUNTIME_VERSION', 'UPGRADE_RUNTIME_BUILD')
+VERSION = re.compile(r'[0-9]+\.[0-9]+')
 
 
-def accepted_builds(build, alternatives):
-    """One canonical build plus the alternatives the same OS version resolves to."""
-    builds = {build, *(alternatives or [])}
-    if '' in builds:
-        raise ValueError('The accepted runtime build set contains an empty build')
-    return sorted(builds)
-
-
-def _configured_alternatives(version, build):
-    for key, pin in sorted(PINS.items()):
-        if key[0] == 'iOS' and pin['runtime_version'] == version and pin['runtime_build'] == build:
-            return pin.get('runtime_build_alternatives', [])
-    return None
+def version_key(version):
+    """(major, minor) of an iOS version such as 27.2 or 27.2.1; None when the text is no version."""
+    match = re.fullmatch(r'([0-9]+)\.([0-9]+)(?:\.[0-9]+)*', str(version))
+    return None if match is None else (int(match.group(1)), int(match.group(2)))
 
 
 def requested_runtime(environ=None):
-    """Read the pin from the environment, or use the local default from the config.
+    """The pinned iOS version, from the environment or, without one, from the newest_runtime configuration.
 
-    The accepted build set always comes from release_upgrade_config.json, the reviewed
-    source of the pin: the environment names the canonical build and version, and an
-    unknown pin falls back to its canonical build alone."""
+    The result names the version and its major version. A supplied version must be a major.minor version."""
     environ = os.environ if environ is None else environ
-    supplied = [environ.get(key) for key in ENVIRONMENT_KEYS]
-    if any(value is not None for value in supplied):
-        if not all(supplied):
-            raise ValueError('The Simulator runtime identifier, version and build must all be supplied')
-        version, build = supplied[1], supplied[2]
-        alternatives = _configured_alternatives(version, build)
-        return {'identifier': supplied[0], 'version': version, 'buildversion': build,
-                'buildversions': accepted_builds(build, [] if alternatives is None else alternatives)}
-    local = next(pin for key, pin in PINS.items() if key[0] == 'iOS' and pin.get('newest_runtime'))
-    return {'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-' + local['runtime_version'].replace('.', '-'),
-            'version': local['runtime_version'], 'buildversion': local['runtime_build'],
-            'buildversions': accepted_builds(local['runtime_build'],
-                                             local.get('runtime_build_alternatives', []))}
+    supplied = environ.get('UPGRADE_RUNTIME_VERSION')
+    if supplied is None:
+        supplied = next(pin['runtime_version'] for key, pin in PINS.items() if key[0] == 'iOS' and pin.get('newest_runtime'))
+    elif not VERSION.fullmatch(supplied):
+        raise ValueError('The Simulator runtime version must be a major.minor version such as 27.2')
+    return {'version': supplied, 'major': supplied.split('.')[0]}
 
 
 def select_image(root, expected):
-    """Return the single runtime image of the export whose metadata matches the pin set."""
+    """Return (runtime image, build) of the single exported runtime of the pinned version.
+
+    Only the version must match: the export is the iOS version that xcodebuild was asked for, and every build of it is
+    accepted. A runtime of another version is a real defect."""
     root = Path(root)
     bundles = list(root.glob('*.exportedBundle'))
     if len(bundles) != 1:
         raise ValueError('Expected exactly one exported Simulator runtime bundle')
     with (bundles[0] / 'ExportedMetadata.plist').open('rb') as stream:
         metadata = plistlib.load(stream)['MobileAssetProperties']
-    builds = sorted(expected['buildversions'])
-    if (metadata.get('SimulatorVersion') != expected['version']
-            or metadata.get('Build') not in expected['buildversions']):
+    if metadata.get('SimulatorVersion') != expected['version']:
         raise ValueError(f"Exported Simulator runtime {metadata.get('SimulatorVersion')} "
-                         f"({metadata.get('Build')}) differs from the accepted builds "
-                         f"{expected['version']} ({', '.join(builds)})")
+                         f"({metadata.get('Build')}) is not the pinned version {expected['version']}")
     images = list((bundles[0] / 'Restore').glob('*.dmg'))
     if len(images) != 1:
         raise ValueError('Expected exactly one Simulator runtime image')
-    return images[0]
+    return images[0], str(metadata.get('Build'))
 
 
 def main():
@@ -82,9 +64,16 @@ def main():
     parser.add_argument('export_root', help='Directory that xcodebuild -downloadPlatform exported to')
     arguments = parser.parse_args()
     try:
-        print(select_image(arguments.export_root, requested_runtime()))
+        expected = requested_runtime()
+        image, build = select_image(arguments.export_root, expected)
     except ValueError as error:
         sys.exit(str(error))
+    message = f"Exported iOS Simulator runtime {expected['version']}, build {build}"
+    print(message, file=sys.stderr)
+    if os.environ.get('GITHUB_STEP_SUMMARY'):
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            summary.write(message + '\n\n')
+    print(image)
 
 
 if __name__ == '__main__':

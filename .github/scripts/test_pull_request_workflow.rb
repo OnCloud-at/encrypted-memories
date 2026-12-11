@@ -1724,14 +1724,27 @@ class PullRequestWorkflowTests < Minitest::Test
     end
   end
 
-  def test_reviewed_xcode_check_rejects_wrong_or_missing_version_and_build
-    ["Xcode 27.0\nBuild version 27A9275\n", "Xcode 27.1\nBuild version 27A9269\n",
-     "Xcode 27.2\nBuild version 27B48\n", "Xcode 27.1\n", "Build version 27A9275\n", ""].each do |output|
+  def test_reviewed_xcode_check_rejects_a_wrong_or_missing_version
+    ["Xcode 27.0\nBuild version 27A9275\n", "Xcode 27.2\nBuild version 27B48\n", "Build version 27A9275\n", ""].each do |output|
       run_reviewed_xcode_check(output) do |_stdout, stderr, status, called, exports, _developer|
         refute status.success?, output.inspect
         assert called
-        assert_includes stderr, "expected '27.1' build '27A9275'"
+        assert_includes stderr, "expected Xcode '27.1'"
         assert_empty exports
+      end
+    end
+  end
+
+  # The hosted image replaces the build of an Xcode version without notice. A different build of the reviewed version is
+  # recorded and warned about, and it never fails a job.
+  def test_reviewed_xcode_check_only_warns_about_another_build_of_the_reviewed_version
+    ["Xcode 27.1\nBuild version 27A9269\n", "Xcode 27.1\nBuild version 27A99999\n", "Xcode 27.1\n"].each do |output|
+      run_reviewed_xcode_check(output) do |stdout, stderr, status, called, exports, developer|
+        assert status.success?, output.inspect + stderr
+        assert called
+        assert_includes stdout, "::warning title=Xcode build differs from the reviewed build::"
+        assert_includes stdout, "the reviewed build is '27A9275'"
+        assert_equal "DEVELOPER_DIR=#{developer}\n", exports
       end
     end
   end
@@ -1793,11 +1806,10 @@ class PullRequestWorkflowTests < Minitest::Test
     end
     # A value of only whitespace is no pin either: it never equals the reported version or build.
     [{ "EXPECTED_XCODE_VERSION" => " ", "EXPECTED_XCODE_BUILD" => build },
-     { "EXPECTED_XCODE_VERSION" => version, "EXPECTED_XCODE_BUILD" => " " },
      { "EXPECTED_XCODE_VERSION" => "\t", "EXPECTED_XCODE_BUILD" => "\n" }].each do |expectation|
       run_with_fake_xcodebuild("bash .github/scripts/verify_xcode_toolchain.sh", output, expectation) do |_out, err, status, _called, _key|
         refute status.success?, expectation.inspect
-        assert_includes err, "expected '"
+        assert_includes err, "expected Xcode '"
       end
     end
     run_with_fake_xcodebuild("bash .github/scripts/verify_xcode_toolchain.sh", output,
@@ -1824,10 +1836,16 @@ class PullRequestWorkflowTests < Minitest::Test
       assert called
       assert_match(/\Akey=\h{64}-\S+\n\z/, key)
     end
-    run_with_fake_xcodebuild(toolchain.fetch("run"), "Xcode #{version}\nBuild version 27A0000\n") do |_out, err, status, _called, key|
+    run_with_fake_xcodebuild(toolchain.fetch("run"), "Xcode 27.0\nBuild version #{build}\n") do |_out, err, status, _called, key|
       refute status.success?
-      assert_includes err, "expected '#{version}' build '#{build}'"
+      assert_includes err, "expected Xcode '#{version}'"
       assert_empty key
+    end
+    # Another build of the reviewed version goes on: the key of the caches changes with it, and the run warns.
+    run_with_fake_xcodebuild(toolchain.fetch("run"), "Xcode #{version}\nBuild version 27A0000\n") do |out, err, status, _called, key|
+      assert status.success?, err
+      assert_includes out, "Xcode build differs from the reviewed build"
+      assert_match(/\Akey=\h{64}-\S+\n\z/, key)
     end
   end
 

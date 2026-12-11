@@ -276,10 +276,12 @@ final class ProjectHygieneTests: XCTestCase {
         XCTAssertTrue(toolchain.contains(#"expected_build="$EXPECTED_XCODE_BUILD""#))
         XCTAssertFalse(toolchain.contains("27.1"))
         XCTAssertFalse(toolchain.contains("27A9275"))
+        // CI stops on another Xcode version. A different build of the reviewed version only warns: the hosted image
+        // replaces the build of an Xcode version without notice, and that is no defect of the code (#1773).
         XCTAssertTrue(
-            toolchain.contains(
-                #"[[ "$xcode_version" == "$expected_version" && "$xcode_build" == "$expected_build" ]] || release_fail toolchain"#
-            ))
+            toolchain.contains(#"[[ "$xcode_version" == "$expected_version" ]] || release_fail toolchain"#))
+        XCTAssertFalse(toolchain.contains(#""$xcode_build" == "$expected_build" ]] || release_fail"#))
+        XCTAssertTrue(toolchain.contains("::warning title=Xcode build differs from the reviewed build::"))
     }
 
     func testProtonAppVersionHeaderInputsReachEveryShippedApp() throws {

@@ -376,7 +376,7 @@ Each iOS configuration runs in at least two jobs (`MIN_IOS_JOBS`), but never mor
 `.github/scripts/release_upgrade_config.json` holds the capacity of each configuration: `provision_minutes`,
 `available_gib`, `peak_gib`, `case_gib`, one basis for each number (`measured`, `measured on another runtime`, or
 `estimated`), and the evidence. Each iOS configuration also states `newest_runtime`; exactly one sets it. That one is the
-local default pin and the only job that must run on the newest runtime of its major version.
+local default pin and follows the newest installed runtime of its major version; its pinned version is the floor.
 A job plans `provision_minutes` extra minutes and `peak_gib + case_gib x sources x points` GiB, and its free disk at
 the start must reach `available_gib`. The prepare job adds jobs until both limits hold. With three sources and twelve
 points the checked-in values plan 8 jobs, 958 estimated runner-minutes and a longest job of 136 minutes. iOS 26 needs
@@ -401,17 +401,20 @@ A prior hosted journey lost 10.9 GiB over 12 cases (about 0.91 GiB per case); th
 addition to the runtime.
 The job does not delete the exported runtime after the import. Run 43908282083 kept its export until its last disk sample,
 so the 8.18 GiB include the export and the import.
-The iOS 26 job exports the pinned build, checks its metadata, imports the one image and checks the registered runtime.
-`xcodebuild -downloadPlatform -buildVersion` takes the OS version (26.5), not a build number. The metadata check compares the
-exported build (23F77) afterwards, so the job fails when Apple serves another 26.5 build.
+The iOS 26 job exports the pinned version, checks that the export is that version, imports the one image and selects the
+registered runtime. `xcodebuild -downloadPlatform -buildVersion` takes the OS version (26.5), not a build number, and Apple
+serves different builds of one version (23F73 and 23F77 for iOS 26.5). Every build of the pinned version is accepted. The job
+summary names the version and the build that each iOS job uses, and a different build never fails a job.
 The job fails when its available disk is below the declared minimum, and the summary of a blocked release names the disk
 and runtime step outcomes.
 The first prerelease that runs this gate is its hosted rehearsal: no iOS 26 case and no iOS 27.2 case has run on a hosted
 runner. A failed rehearsal blocks both uploads. The override from `main` stays the escape.
-The gate pins iPhone on iOS 26.5 (build 23F77, exported and imported by the job) and on iOS 27.2 (build 24B8117), the newest
-iOS 27 release runtime of the hosted image. The image also lists iOS 27.0, iOS 27.1 and a second iOS 27.2 entry with another
-identifier (build 24B91016s). The selection compares the identifier exactly, so that entry is never selected. When a newer iOS 27
-runtime appears on the image, the iOS 27 job fails before it creates a device. Update the pin deliberately in the configuration file.
+The gate pins iPhone on the iOS versions 26.5 (exported and imported by the job) and 27.2, in `runtime_version` of the
+configuration file, and never a build. The image also lists iOS 27.0, iOS 27.1 and a variant of iOS 27.2 under another
+identifier (build 24B91016s). Only the release runtime of a version counts: its identifier is `com.apple.CoreSimulator.SimRuntime.iOS-`
+plus the version with dashes, so a variant is never selected and never blocks the selection. The iOS 27 job follows the newest
+installed iOS 27 runtime, at or above the pinned version, so a newer iOS 27 runtime on the image is no failure. The iOS 26 job
+uses its pinned version when it is installed, and else the newest installed version of iOS 26 above it.
 Each case ends with `simctl delete` of its simulator. macOS moves that device's data into `Deleting-<uuid>` directories
 of TMPDIR, which a system process empties asynchronously (#1008). The journey keeps nothing in TMPDIR and must not remove
 these directories, because the system owns them. A hosted runner under load emptied them too slowly: in run 41098205915
@@ -427,17 +430,17 @@ A historical source keeps only its published app; its build scratch is deleted a
 
 The iOS journey installs the new app with `simctl install` over the existing app.
 It never removes the app or resets its data between the old and new phases.
-The release matrix supplies an exact Simulator runtime identifier, version and build for each iOS configuration.
-Without a supplied pin, a local journey uses `IOS_RUNTIME` in `run_journey.py`, the iOS 27 pin of the configuration file (iOS 27.2, build 24B8117).
-A missing, ambiguous, unavailable, or different runtime fails before a device exists; the message names the expected and the installed build.
-The pin names an accepted build set: the canonical build plus the recorded sibling builds Apple serves for the same OS version.
-With the canonical build installed exactly once, the journey selects it; that selection holds even when accepted sibling
-builds are installed beside it, including duplicate entries of one sibling build. Without a single canonical entry, two
-entries of one sibling build, two entries of the canonical build, or entries of two different accepted sibling builds fail
-as ambiguous before a device exists.
-Any installed runtime entry that shares the pinned identifier but carries a build outside the accepted set fails the journey
-before a device exists. `simctl create` follows the system runtime policy and cannot prove which build a created device boots,
-so a device may never be created while such a sibling is installed.
+The release matrix supplies the pinned iOS version (`runtime_version`, major.minor) for each iOS configuration, and no build.
+Without a supplied pin, a local journey uses `IOS_RUNTIME` in `run_journey.py`, the iOS 27 pin of the configuration file (iOS 27.2).
+Every build of the pinned version is accepted, and so is every newer version of the same major version when the pinned
+version is not installed. The journey fails before a device exists only when no runtime of the major version at or above
+the pinned version is installed, or when none of them is available; the message names the installed runtimes.
+One version can be installed with more than one build. The journey selects the newest build of the selected version and
+passes the bundle path of that runtime to `simctl create`. `simctl create` cannot prove which build a created device boots, so
+the journey reads the version and the build of the booted device with `simctl getenv` and fails when they differ from the
+selected runtime. It also fails when the bundle of the selected runtime states another build than the registry lists. The
+selected version and build go to the journey log (`Owned iOS Simulator runtime:`), to `simulator-runtime.json` of the evidence
+and to the job summary.
 The new phase does not seed a session: loss of the real simulator Keychain entry fails the journey.
 The seed marker records both the loopback server URL and the case-specific account UID.
 A validated case identifier contains exactly 32 ASCII hexadecimal characters (`0-9`, `a-f`, `A-F`); its maximum length is 32.
@@ -550,9 +553,11 @@ An explicit Duo baseline can expose existing failures without changing the defau
 List each failure, its evidence, and its owning issue in the pull request. Keep every existing assertion;
 correct the underlying behavior or test assumption in its owning change.
 
-Hosted CI uses the Xcode installed on its runner image. A Duo run needs Xcode 27.1, the matching
-simulator runtime, and a Duo simulator. A workflow change must select the installed toolchain and
-update the expected Xcode version together. Keep the merge queue and required checks unchanged.
+Hosted CI uses the Xcode installed on its runner image. A Duo run needs Xcode 27.1, an iOS 27 simulator runtime of
+version 27.1 or newer that supports the iPhone Duo, and a Duo simulator. The newest such runtime is used, in its newest
+build. A workflow change must select the installed toolchain and update the expected Xcode version together. The Xcode
+version must equal the reviewed version; a different build of that version only warns, because the runner image replaces
+builds without notice. Keep the merge queue and required checks unchanged.
 
 References: [Preparing your app for iPhone Duo](https://developer.apple.com/documentation/technologyoverviews/preparing-your-app-for-iphone-duo),
 [Device Hub interaction](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub),

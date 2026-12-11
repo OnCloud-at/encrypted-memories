@@ -89,9 +89,8 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     assert_equal "${{ matrix.points }}", run.fetch("env").fetch("UPGRADE_POINTS")
     assert_equal "${{ matrix.os }}", run.fetch("env")["UPGRADE_OS"]
     assert_equal "${{ matrix.device }}", run.fetch("env")["UPGRADE_DEVICE"]
-    assert_equal "${{ matrix.runtime_id }}", run.fetch("env")["UPGRADE_RUNTIME_ID"]
     assert_equal "${{ matrix.runtime_version }}", run.fetch("env")["UPGRADE_RUNTIME_VERSION"]
-    assert_equal "${{ matrix.runtime_build }}", run.fetch("env")["UPGRADE_RUNTIME_BUILD"]
+    %w[UPGRADE_RUNTIME_ID UPGRADE_RUNTIME_BUILD].each { |name| refute run.fetch("env").key?(name), "#{name}: a build is not part of the pin" }
     assert_includes run.fetch("run"), '--points "${points[@]}"'
     artifact = @jobs.fetch("upgrade").fetch("steps").find { |step| step["name"] == "Retain upgrade evidence" }
     assert_includes artifact.dig("with", "name"), "${{ matrix.shard }}"
@@ -104,11 +103,17 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     provision = steps.find { |step| step["id"] == "ios26-runtime" }
     refute_nil provision, "iOS 26 needs an explicit runtime provisioning step"
     assert_equal "needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS' && matrix.os == '26'", provision.fetch("if")
-    assert_equal "${{ matrix.runtime_version }}", provision.fetch("env").fetch("UPGRADE_RUNTIME_VERSION")
-    assert_equal "${{ matrix.runtime_build }}", provision.fetch("env").fetch("UPGRADE_RUNTIME_BUILD")
+    assert_equal({"UPGRADE_RUNTIME_VERSION" => "${{ matrix.runtime_version }}"}, provision.fetch("env"), "the pin is the version and no build")
     assert_includes provision.fetch("run"), '-buildVersion "$UPGRADE_RUNTIME_VERSION"'
-    assert_includes provision.fetch("run"), 'run_journey.py --check-runtime'
-    assert_operator steps.index(provision), :<, steps.index(steps.find { |step| step["id"] == "journey" })
+    selection = steps.find { |step| step["id"] == "ios-runtime" }
+    refute_nil selection, "every iOS job selects and reports its runtime before the journey"
+    assert_equal "needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS'", selection.fetch("if")
+    assert_equal({"UPGRADE_OS" => "${{ matrix.os }}", "UPGRADE_DEVICE" => "${{ matrix.device }}",
+                  "UPGRADE_RUNTIME_VERSION" => "${{ matrix.runtime_version }}"}, selection.fetch("env"))
+    assert_includes selection.fetch("run"), 'run_journey.py --check-runtime'
+    assert_includes selection.fetch("run"), '$GITHUB_STEP_SUMMARY'
+    assert_operator steps.index(provision), :<, steps.index(selection)
+    assert_operator steps.index(selection), :<, steps.index(steps.find { |step| step["id"] == "journey" })
   end
 
   def test_the_optional_provisioning_override_reaches_the_planner_from_the_repository_variable
@@ -400,12 +405,15 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     report = upgrade.find { |step| step["name"] == "Report blocked release" }
     assert_equal "${{ steps.disk.outcome }}", report.fetch("env").fetch("DISK_OUTCOME")
     assert_equal "${{ steps.ios26-runtime.outcome }}", report.fetch("env").fetch("RUNTIME_OUTCOME")
+    assert_equal "${{ steps.ios-runtime.outcome }}", report.fetch("env").fetch("SELECTION_OUTCOME")
+    assert_includes report.fetch("run"), "$SELECTION_OUTCOME"
     assert_includes report.fetch("run"), "$DISK_OUTCOME"
     assert_includes report.fetch("run"), "$RUNTIME_OUTCOME"
   end
 
-  def test_runtime_provisioning_rejects_wrong_export_or_unavailable_runtime
+  def test_runtime_provisioning_accepts_every_build_of_the_pinned_version_and_rejects_another_version_or_a_missing_runtime
     provision = @jobs.fetch("upgrade").fetch("steps").find { |step| step["id"] == "ios26-runtime" }.fetch("run")
+    selection = @jobs.fetch("upgrade").fetch("steps").find { |step| step["id"] == "ios-runtime" }.fetch("run")
     root = File.expand_path("../..", __dir__)
     Dir.mktmpdir do |dir|
       bin = File.join(dir, "bin")
@@ -442,28 +450,41 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
         if [[ -f "$(dirname "$0")/bad-runtime" ]]; then
           echo '{"runtimes": []}'
         else
-          echo '{"runtimes": [{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-26-5","version":"26.5","buildversion":"23F77","isAvailable":true,"bundlePath":"'"$HOME"'/iOS 26.5.simruntime"}]}'
+          build="$(cat "$HOME/stub-build" 2>/dev/null || echo 23F77)"
+          echo '{"runtimes": [{"identifier":"com.apple.CoreSimulator.SimRuntime.iOS-26-5","version":"26.5","buildversion":"'"$build"'","isAvailable":true,"bundlePath":"'"$HOME"'/iOS 26.5 '"$build"'.simruntime"}]}'
         fi
       SH
       File.chmod(0755, File.join(bin, "xcodebuild"))
       File.chmod(0755, File.join(bin, "xcrun"))
       # The journey scrubs the environment before it asks simctl for the installed runtimes, so the
       # fake bundle must live under one of the surviving variables: HOME.
-      bundle = File.join(dir, "iOS 26.5.simruntime", "Contents", "Resources", "RuntimeRoot",
-                          "System", "Library", "CoreServices")
-      FileUtils.mkdir_p(bundle)
-      File.binwrite(File.join(bundle, "SystemVersion.plist"),
-                    '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'\
-                    '<key>ProductBuildVersion</key><string>23F77</string></dict></plist>')
-      env = {"PATH" => "#{bin}:#{ENV.fetch('PATH')}", "RUNNER_TEMP" => dir, "HOME" => dir,
-             "UPGRADE_RUNTIME_ID" => "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
-             "UPGRADE_RUNTIME_VERSION" => "26.5", "UPGRADE_RUNTIME_BUILD" => "23F77"}
-      assert system(env, "bash", "-c", provision, chdir: root, out: File::NULL, err: File::NULL), "matching runtime must pass"
-      %w[DOWNLOAD_FAIL BAD_BUILD BAD_EXPORT EXTRA_IMAGE EXTRA_BUNDLE IMPORT_FAIL BAD_RUNTIME].each do |failure|
-        File.write(File.join(bin, "bad-runtime"), "") if failure == "BAD_RUNTIME"
-        refute system(env.merge(failure => "1"), "bash", "-c", provision, chdir: root, out: File::NULL, err: File::NULL),
-               "#{failure} must block the journey"
+      %w[23F77 23F99].each do |build|
+        bundle = File.join(dir, "iOS 26.5 #{build}.simruntime", "Contents", "Resources", "RuntimeRoot", "System", "Library", "CoreServices")
+        FileUtils.mkdir_p(bundle)
+        File.binwrite(File.join(bundle, "SystemVersion.plist"),
+                      '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'\
+                      "<key>ProductBuildVersion</key><string>#{build}</string></dict></plist>")
       end
+      summary = File.join(dir, "summary.md")
+      env = {"PATH" => "#{bin}:#{ENV.fetch('PATH')}", "RUNNER_TEMP" => dir, "HOME" => dir, "GITHUB_STEP_SUMMARY" => summary,
+             "UPGRADE_RUNTIME_VERSION" => "26.5", "UPGRADE_OS" => "26", "UPGRADE_DEVICE" => "iPhone"}
+      quiet = {chdir: root, out: File::NULL, err: File::NULL}
+      assert system(env, "bash", "-c", provision, **quiet), "matching runtime must pass"
+      # Another build of the pinned version is accepted: the pin names the version only.
+      assert system(env.merge("BAD_BUILD" => "1"), "bash", "-c", provision, **quiet), "another build of the version must pass"
+      %w[DOWNLOAD_FAIL BAD_EXPORT EXTRA_IMAGE EXTRA_BUNDLE IMPORT_FAIL].each do |failure|
+        refute system(env.merge(failure => "1"), "bash", "-c", provision, **quiet), "#{failure} must block the journey"
+      end
+      # The selection step reports the version and the build that the job uses, whatever the build is.
+      %w[23F77 23F99].each do |build|
+        File.write(summary, "")
+        File.write(File.join(dir, "stub-build"), build) # the journey keeps only HOME of the environment
+        assert system(env, "bash", "-c", selection, **quiet), "build #{build} must pass"
+        assert_includes File.read(summary), "### iOS Simulator runtime"
+        assert_includes File.read(summary), "iOS 26.5, build #{build}"
+      end
+      File.write(File.join(bin, "bad-runtime"), "")
+      refute system(env, "bash", "-c", selection, **quiet), "a missing runtime of the major version must fail the job"
     end
   end
 
