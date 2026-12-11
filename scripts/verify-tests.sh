@@ -64,19 +64,20 @@ run_phase() {
 # passed on a retry go to the job summary.
 run_swift_tests() {
   local label="$1" package="$2" scratch="$3" status=0 filter=""
-  local args=(--package-path "$package" --scratch-path "$scratch" --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE"
-              --force-resolved-versions --no-parallel)
+  # Every call below names --force-resolved-versions itself: ProjectHygieneTests pins that every swift test call of this
+  # script uses only the pinned package versions, and it reads the text of the call, not an array.
+  local paths=(--package-path "$package" --scratch-path "$scratch" --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE")
   if [[ "$retry_failed_tests" != 1 ]]; then
-    xcrun swift test "${args[@]}"
+    xcrun swift test "${paths[@]}" --force-resolved-versions --no-parallel
     return
   fi
   local logs="$ENCRYPTED_MEMORIES_BUILD_ROOT/TestLogs.noindex" helper="$ROOT/.github/scripts/package_test_retry.py"
   mkdir -p "$logs"
   rm -f "$logs/$label-retry.log"
-  xcrun swift test "${args[@]}" --repeat-until pass --maximum-repetitions 2 2>&1 | tee "$logs/$label.log" && status=0 || status=$?
+  xcrun swift test "${paths[@]}" --force-resolved-versions --no-parallel --repeat-until pass --maximum-repetitions 2 2>&1 | tee "$logs/$label.log" && status=0 || status=$?
   if [[ "$status" != 0 ]] && filter="$(python3 "$helper" filter "$logs/$label.log")" && [[ -n "$filter" ]]; then
     echo "[tests] $label: the failed XCTest cases run once more: $filter"
-    xcrun swift test "${args[@]}" --skip-build --filter "$filter" 2>&1 | tee "$logs/$label-retry.log" && status=0 || status=$?
+    xcrun swift test "${paths[@]}" --force-resolved-versions --no-parallel --skip-build --filter "$filter" 2>&1 | tee "$logs/$label-retry.log" && status=0 || status=$?
   fi
   python3 "$helper" report "$label" "$logs/$label.log" "$logs/$label-retry.log" || true
   return "$status"
