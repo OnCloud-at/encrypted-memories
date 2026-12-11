@@ -28,11 +28,22 @@ FAILED_CASE = re.compile(r"^Test Case '-\[(?P<module>[^\s.\]]+(?:\.[^\s.\]]+)*)\
 PASSED_CASE = re.compile(r"^Test Case '-\[(?P<name>[^\]]+)\]' passed \(")
 # The failure of an XCTest case: <file>:<line>: error: -[Module.Class method] : <message>
 CASE_ERROR = re.compile(r": error: -\[[^\]]+\] : ")
+# An error that ends a run in any other way: a tool error at the start of a line (`error: Exited with unexpected signal code
+# 11`), a compiler diagnostic (`<file>.<ext>:<line>:<column>: error: `) and a runtime trap (`Fatal error: `). The word
+# `error:` alone is no error: the source line that a compiler warning quotes (`func f(error: any Error)`), the messages of
+# CoreData and the names of tests with an `error` argument contain it, and the log holds them next to a passing run.
+ERROR_DIAGNOSTIC = re.compile(r"^(?:Fatal )?error: |\.\w+:\d+(?::\d+)?: error: |Fatal error: ")
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 # A Swift Testing test, suite or run that failed in its last repetition. "recorded an issue" lines also belong to
 # repetitions that passed later, so only the final verdict lines count.
 SWIFT_TESTING_FAILED = re.compile(r"^✘ (Test|Suite) .* failed after |^✘ Test run .* failed ")
 REPETITION = re.compile(r"^◇ Test (?P<name>.+) started \(repetition 2\)\.?$")
 SWIFT_TESTING_PASSED = "✔ Test {name} passed after "
+
+
+def plain(line):
+    """The line without the colour codes of the compiler."""
+    return COLOUR.sub("", line)
 
 
 def failed_cases(lines):
@@ -56,7 +67,7 @@ def retry_filter(text):
         return None, f"{len(cases)} XCTest cases failed; more than {MAX_CASES} points to a broken runner, not to flaky tests"
     if any(SWIFT_TESTING_FAILED.match(line) for line in lines):
         return None, "a Swift Testing test failed in its last repetition"
-    unexplained = [line for line in lines if "error:" in line and not CASE_ERROR.search(line)]
+    unexplained = [line for line in map(plain, lines) if ERROR_DIAGNOSTIC.search(line) and not CASE_ERROR.search(line)]
     if unexplained:
         return None, f"an error that no failed XCTest case explains: {unexplained[0].strip()[:200]}"
     return "|".join("^" + re.escape(f"{klass}/{method}") + "$" for klass, method in cases), ""
