@@ -15,19 +15,7 @@ final class MobileFailedBackupUITests: XCTestCase {
     private func openSheet(
         mode: String? = nil, language: String = "en", missingPreview: Bool = false, calmOnly: Bool = false
     ) {
-        app.launchArguments = [
-            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesFailedBackupFixture",
-            "-AppleLanguages", "(\(language))", "-AppleLocale", language == "de" ? "de_DE" : "en_US",
-        ]
-        if let mode { app.launchArguments.append(mode) }
-        if missingPreview { app.launchArguments.append("-EncryptedMemoriesMissingProblemPreview") }
-        app.launch()
-        let settings = app.settingsButton
-        XCTAssertTrue(settings.waitForHostedExistence())
-        settings.tap()
-        let backup = app.buttons["backup.settings"]
-        XCTAssertTrue(backup.waitForExistence(timeout: 10))
-        backup.tap()
+        launchBackup(mode: mode, language: language, missingPreview: missingPreview)
         if calmOnly {
             XCTAssertTrue(app.buttons["backup.info"].waitForExistence(timeout: 10), "the info offers the list")
             XCTAssertFalse(app.buttons["backup.failedItems"].exists, "nothing asks the person")
@@ -37,6 +25,88 @@ final class MobileFailedBackupUITests: XCTestCase {
             section("continuesByItself").waitForExistence(timeout: 5)
                 || section("actionNeeded").waitForExistence(timeout: 5)
                 || section("notPossible").waitForExistence(timeout: 5))
+    }
+
+    /// Launches the app on the failed-backup fixture and opens its Backup screen. `contentSize` is a UIKit size category.
+    private func launchBackup(
+        mode: String? = nil, language: String = "en", missingPreview: Bool = false, contentSize: String? = nil
+    ) {
+        app.launchArguments = [
+            "-EncryptedMemoriesUITestFixture", "-EncryptedMemoriesFailedBackupFixture",
+            "-AppleLanguages", "(\(language))", "-AppleLocale", language == "de" ? "de_DE" : "en_US",
+        ]
+        if let mode { app.launchArguments.append(mode) }
+        if missingPreview { app.launchArguments.append("-EncryptedMemoriesMissingProblemPreview") }
+        if let contentSize { app.launchArguments += ["-UIPreferredContentSizeCategoryName", contentSize] }
+        app.launch()
+        openBackupScreen()
+    }
+
+    /// From the library to the Backup screen of the fixture account.
+    private func openBackupScreen() {
+        let settings = app.settingsButton
+        XCTAssertTrue(settings.waitForHostedExistence())
+        settings.tap()
+        let backup = app.buttons["backup.settings"]
+        XCTAssertTrue(backup.waitForExistence(timeout: 10))
+        backup.tap()
+    }
+
+    /// Opens the info of the Backup screen and returns the sheet around `lastLine` after checking that it fits its
+    /// content (#1783). The sheet has no accessibility element of its own, so it is the tallest element around the line
+    /// that is narrower than the window: the layers around it are as wide as the window. The check fails closed. It
+    /// fails when no such element exists, and when the element does not reach the bottom of the window, which holds
+    /// for a sheet and not for a view inside a sheet that fills the window, such as the sheet in a landscape iPhone.
+    /// The sheet adds the padding of 16 points above and below to the content, from its heading to the last line, and
+    /// `slack` allows for the rest. The measured overhead is 28 to 29 points at the default text size, so 40 leaves
+    /// slack. At an accessibility text size it is 63 points, so that test passes 80.
+    @discardableResult
+    private func openInfoAndCheckItFitsItsContent(lastLine: String, slack: CGFloat = 40) throws -> XCUIElement {
+        let info = app.buttons["backup.info"]
+        XCTAssertTrue(info.waitForExistence(timeout: 10), "the info offers the skipped groups")
+        info.tap()
+        let line = app.buttons["backup.info.\(lastLine)"]
+        XCTAssertTrue(line.waitForExistence(timeout: 10), "the sheet lists \(lastLine)")
+        let window = app.windows.firstMatch.frame
+        let around = app.descendants(matching: .other).containing(.button, identifier: "backup.info.\(lastLine)")
+            .allElementsBoundByIndex
+            .filter { $0.frame.width < window.width && $0.frame.contains(line.frame) }
+        let sheet = try XCTUnwrap(
+            around.max { $0.frame.height < $1.frame.height },
+            "no sheet narrower than the window surrounds \(lastLine); the info did not open as a sheet")
+        XCTAssertGreaterThanOrEqual(
+            sheet.frame.maxY, window.maxY - 48,
+            "the element around the line is not the sheet, it does not reach the window bottom: \(sheet.frame)")
+        let headingTop = sheet.staticTexts.allElementsBoundByIndex.map(\.frame.minY).min() ?? line.frame.minY
+        let content = line.frame.maxY - headingTop
+        XCTAssertGreaterThanOrEqual(
+            sheet.frame.height, content, "the sheet is smaller than its content: \(sheet.frame)")
+        XCTAssertLessThanOrEqual(
+            sheet.frame.height, content + slack,
+            "the sheet must fit its content: sheet \(sheet.frame), the content is \(content) high")
+        return sheet
+    }
+
+    /// One skipped group opens a short sheet, not a fixed medium one (#1783). On iPad the info is a popover.
+    func testInfoSheetIsNotTallerThanItsContent() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "On iPad the info is a popover")
+        launchBackup(mode: "-EncryptedMemoriesCalmOnlyBackupFixture")
+        try openInfoAndCheckItFitsItsContent(lastLine: "other")
+    }
+
+    /// At an accessibility text size the sheet opens fitted too, and a drag lifts it to the large detent (#1783).
+    func testInfoSheetAtAccessibilityTextSizeOpensFittedAndGrowsToLarge() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "On iPad the info is a popover")
+        launchBackup(contentSize: "UICTContentSizeCategoryAccessibilityXXXL")
+        let sheet = try openInfoAndCheckItFitsItsContent(lastLine: "other", slack: 80)
+        let first = app.buttons["backup.info.deletedInProton"]
+        XCTAssertTrue(first.exists, "the fixture lists two skipped groups")
+        let window = app.windows.firstMatch.frame
+        let before = first.frame.minY
+        XCTAssertGreaterThan(before, window.midY, "the fitted sheet opens below the middle of the window")
+        sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.03))
+            .press(forDuration: 0.1, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: .zero))
+        XCTAssertLessThan(first.frame.minY, window.midY, "a drag up lifts the sheet to the large detent")
     }
 
     private func section(_ name: String) -> XCUIElement {
