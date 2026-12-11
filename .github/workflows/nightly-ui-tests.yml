@@ -215,6 +215,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -I .github/scripts/self_hosted_runner.py report --title "Nightly iOS UI tests (default simulator)" --decision "$DECISION" --self-hosted-job "Nightly iOS UI tests (default simulator) on the self-hosted runner" --hosted-job "Nightly iOS UI tests (default simulator) on a hosted runner"
+      # The annotation names the twin, so that nightly-retry.yml (ci_failure_kind.py) judges the twin and not this job.
       - name: Require the twin that got the job
         env:
           SELF_HOSTED: ${{ needs.default-simulator-self-hosted.result }}
@@ -222,9 +223,13 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$DECISION" == self-hosted ]]; then
-            test "$SELF_HOSTED" = success
+            twin="Nightly iOS UI tests (default simulator) on the self-hosted runner" result="$SELF_HOSTED"
           else
-            test "$HOSTED" = success
+            twin="Nightly iOS UI tests (default simulator) on a hosted runner" result="$HOSTED"
+          fi
+          if [[ "$result" != success ]]; then
+            echo "::error::This job reports the failed job '$twin'."
+            exit 1
           fi
 
   iphone-duo:

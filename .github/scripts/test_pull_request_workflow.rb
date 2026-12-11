@@ -1046,8 +1046,11 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_equal twin, decision
       %w[success failure skipped].product(%w[success failure skipped]).each do |self_result, hosted_result|
         env = {"DECISION" => decision, "SELF_HOSTED" => self_result, "HOSTED" => hosted_result}
-        _, status = Open3.capture2e(env, "bash", "-c", require_step.fetch("run"))
+        output, status = Open3.capture2e(env, "bash", "-c", require_step.fetch("run"))
         assert_equal((twin == "self-hosted" ? self_result : hosted_result) == "success", status.success?, env.inspect)
+        # ci_failure_kind.py (FOLLOWS_PATTERN) reads this annotation, so the retry judges the twin, not this job.
+        twin_name = jobs.fetch(twin == "self-hosted" ? "default-simulator-self-hosted" : "default-simulator-hosted").fetch("name")
+        assert_equal(status.success? ? "" : "::error::This job reports the failed job '#{twin_name}'.\n", output, env.inspect)
       end
     end
   end
