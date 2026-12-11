@@ -23,11 +23,14 @@
     </nav>
   </header>
   <main class="document">
-    <p class="eyebrow">Effective 23 September 2026</p>
+    <p class="eyebrow">Effective 11 December 2026</p>
     <h1>Privacy policy</h1>
     <p class="lede">Encrypted Memories is an independent, open source Proton Drive client. It has no advertising, custom analytics, or cross-app tracking.</p>
+    <h2>Who is responsible</h2>
+    <p>The controller (Art. 4(7) GDPR) is the project maintainer, a private person in Austria who runs Encrypted Memories as an open source project. The contact details are in the next section (Art. 13(1)(a) GDPR).</p>
     <h2>Privacy contact</h2>
     <p>For privacy questions or requests, email <a href="mailto:privacy@oncloud.at">privacy@oncloud.at</a>.</p>
+    <p>The project maintainer uses your email only to answer you. Your email and the replies are kept only as long as needed to answer, then deleted.</p>
     <h2>How the app handles data</h2>
     <p>Your sign-in and library requests go to Proton Drive. The app processes your session, Proton Drive content and metadata, Apple Photos metadata and media covered by enabled backup features, selected macOS-folder data, and app settings to provide the features you request. Encrypted Memories does not send your Proton password, photos, or search queries to the project maintainer.</p>
     <p>If you enable Apple Photos backup, a full backup pass can enumerate metadata for the whole Photos library. Album and macOS-folder workflows use the selections you make. Media covered by the enabled backup configuration can be uploaded to your Proton Drive account.</p>
@@ -41,9 +44,25 @@
     <p>Release builds do not write file debug logs. Runtime-gated unified logging is disabled unless explicitly enabled for a local investigation. Support reports use a privacy-filtered in-memory diagnostics buffer and are generated locally on request.</p>
     <p>A support report is generated locally. On macOS, the app asks you to save it. On iPhone and iPad, Apple's share sheet lets you choose a recipient. The interface then opens a GitHub issue page. The current report contains app, build, operating-system, runtime, resource, network, and allowlisted diagnostic values. It is designed not to contain filenames, asset identifiers, paths, search text, model input, or photo contents. Review it before sharing. GitHub or another recipient receives it only when you choose to share or submit it.</p>
     <h2>Public issues and automated triage</h2>
-    <p>GitHub receives and publicly displays issues that you submit under <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>. When the issue-triage workflow is configured and the issue includes the required acknowledgement, it sends deterministic redacted excerpts from the new issue and selected existing public issues to the external HTTPS model endpoint configured by the repository owner. Redaction removes common credentials, credential-bearing URLs, email addresses, and high-confidence long token strings before the request. Without the acknowledgement, the workflow skips model triage. The result is advisory and may add labels or comments. It does not close issues automatically. Do not include personal, confidential, or sensitive data in an issue.</p>
+    <p>GitHub receives and publicly displays issues that you submit under <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
+    <p>The issue-triage workflow is switched off. No issue text goes to any model provider.</p>
+    <p>If the project maintainer turns it on, it runs only for issues that include the required acknowledgement. This policy names the model provider before that. Then the workflow sends deterministic redacted excerpts from the new issue and selected existing public issues to the external HTTPS model endpoint that the project maintainer configures. Redaction removes common credentials, credential-bearing URLs, email addresses, and high-confidence long token strings before the request. Without the acknowledgement, the workflow skips model triage. The result is advisory and may add labels or comments. It does not close issues automatically. Do not include personal, confidential, or sensitive data in an issue.</p>
     <h2>Website hosting</h2>
     <p>This policy site is hosted on GitHub Pages. GitHub may log and store visitor IP addresses for security. GitHub's privacy statement applies to that processing. The site contains no first-party analytics or advertising code.</p>
+    <p>The app downloads the signed model catalog and the model files from <code>models.oncloud.at</code> only when the Smart Search settings open or when you turn on Smart Search. The server receives the request and your IP address. It needs them to deliver the file and to protect the service (Art. 6(1)(f) GDPR).</p>
+    <p>Cloudflare delivers <code>models.oncloud.at</code>. <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a> applies to the technical request data that Cloudflare processes. Cloudflare sets its own retention period for that data. The project maintainer keeps no request logs of the project, runs no analytics on the requests, and does not evaluate them.</p>
+    <h2>Legal bases</h2>
+    <p>The project maintainer processes personal data for three purposes. Each has its legal basis under Article 6 GDPR.</p>
+    <p><strong>Model downloads from <code>models.oncloud.at</code>.</strong> Legitimate interests (Art. 6(1)(f) GDPR). The interests are to deliver the files that you request and to protect the service.</p>
+    <p><strong>Email to <a href="mailto:privacy@oncloud.at">privacy@oncloud.at</a>.</strong> Legitimate interests (Art. 6(1)(f) GDPR). The interest is to answer your message.</p>
+    <p><strong>Reading and answering public issues.</strong> Legitimate interests (Art. 6(1)(f) GDPR). The interest is to answer your report.</p>
+    <p><strong>Consent.</strong> No processing by the project maintainer relies on consent (Art. 6(1)(a) GDPR). There is nothing to withdraw. Your photos and your Proton session never reach the project maintainer.</p>
+    <p>Proton and Apple process the data that your device sends to them under their own policies. GitHub processes issues and visits to this site under its own privacy statement.</p>
+    <h2>Recipients and transfers</h2>
+    <p>These recipients can receive personal data:</p>
+    <p><strong>Cloudflare</strong> delivers <code>models.oncloud.at</code> and receives the technical request data. <strong>GitHub</strong> receives the issues that you post and the visits to this site. <strong>Proton</strong> receives your sign-in and your photos. <strong>Apple</strong> receives the map requests described above.</p>
+    <p>Cloudflare and GitHub (a Microsoft company) are US companies. Both are certified under the <a href="https://www.dataprivacyframework.gov/">EU-US Data Privacy Framework</a>. The European Commission recognises this framework as adequate (Art. 45 GDPR).</p>
+    <p>Proton is based in Switzerland. Switzerland has an EU adequacy decision (Art. 45 GDPR). Your photos go only to Proton Drive, under <a href="https://proton.me/legal/privacy">Proton's privacy policy</a>.</p>
     <h2>Your rights</h2>
     <p>Subject to applicable conditions and exceptions, you may request access, rectification, erasure, restriction of processing, and data portability. You may also object where applicable. If processing relies on consent, you may withdraw consent at any time without affecting earlier processing. Contact <a href="mailto:privacy@oncloud.at">privacy@oncloud.at</a> for requests. You may also complain to the Austrian Data Protection Authority through its <a href="https://dsb.gv.at/ueber-die-datenschutzbehoerde/beschwerdeverfahren">complaint procedure</a>.</p>
     <p class="notice">Encrypted Memories is not affiliated with or endorsed by Proton AG.</p>
