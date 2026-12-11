@@ -2437,12 +2437,15 @@ final class BackupSyncRunnerTests: XCTestCase {
         let afterLocal = seedEntry(
             "after-local.jpg",
             lastError: BackupIssueRecord(kind: .remoteService, detail: "local", waitingSince: weekOld).persistedValue)
-        // Enough failures that a retry inside the same pass, while the other photo still runs, still fails.
         let busy = MockUploader(
             workDuration: .milliseconds(1), deliverProgress: false,
             serviceFailures: ["after-network.jpg": 10, "after-local.jpg": 10])
         let began = clock.now
-        _ = await makeRunner(uploader: busy).runUntilDrained(mode: .eligibleOnly)
+        // One photo at a time: a free slot would pick up the failed photo again inside the same pass, because the test
+        // clock makes its wait due at once, and a loaded runner can repeat that until the photo uploads and its wait ends.
+        _ = await makeRunner(uploader: busy, throttle: BackupThrottlePolicy(baseConcurrency: 1))
+            .runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(busy.requests.count, 2, "each photo tries once in this pass")
         for entry in [afterNetwork, afterLocal] {
             let stored = try storedRecord(of: entry)
             XCTAssertEqual(stored.kind, .remoteService, entry.originalFilename)
