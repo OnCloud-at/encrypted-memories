@@ -1,0 +1,47 @@
+name: Summarize a failed run
+
+# A red run does not say whether the code or the hosted runner failed. When a run of the workflows below fails, hits a
+# time limit (a job that reaches its limit ends as cancelled) or is cancelled, this workflow reads the check-run annotations of every failed job (.github/scripts/ci_failure_kind.py)
+# and writes one table to its own job summary: each failed job with its cause (infrastructure or real) and its first
+# failed step. The summary lives in this run, so no required workflow changes, and the workflow starts nothing and
+# changes no result. A run can be summarized only after it has completed. The workflow runs from the default branch,
+# checks out only that branch, and holds read scopes only.
+on:
+  workflow_run:
+    workflows: [Pull request verification, Nightly iOS UI tests, iPhone Duo UI tests, Apple release]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  summarize:
+    name: Summarize the failed jobs
+    if: >-
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'timed_out'
+        || github.event.workflow_run.conclusion == 'cancelled')
+      && github.event.workflow_run.head_repository.full_name == github.repository
+      && contains(fromJSON('[".github/workflows/pull-request.yml", ".github/workflows/nightly-ui-tests.yml", ".github/workflows/duo-ui-tests.yml", ".github/workflows/testflight-internal.yml"]'), github.event.workflow_run.path)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    steps:
+      - name: Check out trusted automation
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Summarize the failed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+            > "$RUNNER_TEMP/run-jobs.json"
+          python3 -I .github/scripts/ci_health_summary.py "$RUNNER_TEMP/run-jobs.json" "$RUN_ATTEMPT"
