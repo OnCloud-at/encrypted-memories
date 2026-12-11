@@ -11,7 +11,7 @@ inputs:
     required: false
     default: "27.1"
   xcode-build:
-    description: Reviewed Xcode build identifier. A runner with another build fails.
+    description: Reviewed Xcode build identifier. A runner with another build of the same Xcode version warns and goes on.
     required: false
     default: "27A9275"
 

@@ -654,127 +654,183 @@ with SigningIdentity(root) as signer:
         error, _, _, _ = self.run_case_on_a_virtual_clock(prepare_startup=1, verify_startup=1, verify_code=1)
         self.assertEqual(str(error), 'v1.0.5 / index.embed: UI verification failed (1)')
 
-    def test_explicit_runtime_selects_the_matching_installed_build(self):
-        selected = {'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                    'version': '26.5', 'buildversion': '23F77', 'isAvailable': True,
-                    'bundlePath': '/runtimes/23F77.simruntime'}
-        replies = [json.dumps({'runtimes': [dict(run_journey.IOS_RUNTIME, isAvailable=True), selected]}),
-                   json.dumps({'devicetypes': [{'name': 'iPhone 17', 'identifier': 'phone'}]}), 'OWN-DEVICE']
-        environment = {'UPGRADE_RUNTIME_ID': selected['identifier'], 'UPGRADE_RUNTIME_VERSION': selected['version'],
-                       'UPGRADE_RUNTIME_BUILD': selected['buildversion']}
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, environment), \
-                patch.object(run_journey, 'output', side_effect=replies) as output, patch.object(run_journey, 'command'):
-            app = run_journey.InstalledApp('iOS', Path(root))
-            app.close()
-            create = next(call.args[0] for call in output.call_args_list if call.args[0][2] == 'create')
-            self.assertEqual(create[-1], '/runtimes/23F77.simruntime')
+    # The pin is an iOS version, never a build (#1773). The release runtime of a version has the identifier iOS-<major>-<minor>;
+    # one version can be installed with several builds, and the hosted image also lists variants under another identifier.
+    @staticmethod
+    def installed(version, build, **extra):
+        runtime = {'isAvailable': True, 'isInternal': False, 'platform': 'iOS', 'version': version, 'buildversion': build,
+                   'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-' + version.replace('.', '-'),
+                   'bundlePath': f'/runtimes/{build}.simruntime'}
+        runtime.update(extra)
+        return runtime
 
-    def test_partial_runtime_pin_fails_before_query_or_creation(self):
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'UPGRADE_RUNTIME_ID': 'runtime'}, clear=True), \
-                patch.object(run_journey, 'output') as output, patch.object(run_journey, 'command') as command:
-            with self.assertRaisesRegex(JourneyError, 'identifier, version and build must all be supplied'):
-                run_journey.InstalledApp('iOS', Path(root))
-            output.assert_not_called()
-            command.assert_not_called()
+    @staticmethod
+    def pin(version):
+        return {'version': version, 'major': version.split('.')[0]}
 
-    def test_ios_os_mismatch_fails_before_query_or_creation(self):
-        environment = {'UPGRADE_OS': '26', 'UPGRADE_RUNTIME_ID': run_journey.IOS_RUNTIME['identifier'],
-                       'UPGRADE_RUNTIME_VERSION': run_journey.IOS_RUNTIME['version'],
-                       'UPGRADE_RUNTIME_BUILD': run_journey.IOS_RUNTIME['buildversion']}
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, environment), \
-                patch.object(run_journey, 'output') as output, patch.object(run_journey, 'command') as command:
-            with self.assertRaisesRegex(JourneyError, 'does not match the requested OS'):
-                run_journey.InstalledApp('iOS', Path(root))
-            output.assert_not_called()
-            command.assert_not_called()
+    def run_app(self, runtimes, environment=None, booted=None, boot_error=None):
+        """Run InstalledApp on a fake simctl. Returns (the create call or None, the simctl calls, the app or the error).
 
-    def test_explicit_runtime_with_wrong_build_fails_before_creation(self):
-        environment = {'UPGRADE_RUNTIME_ID': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                       'UPGRADE_RUNTIME_VERSION': '26.5', 'UPGRADE_RUNTIME_BUILD': '23F77'}
-        runtime = {'identifier': environment['UPGRADE_RUNTIME_ID'], 'version': '26.5',
-                   'buildversion': 'OTHER', 'isAvailable': True}
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, environment), \
-                patch.object(run_journey, 'output', return_value=json.dumps({'runtimes': [runtime]})) as output, \
-                patch.object(run_journey, 'command') as command:
-            with self.assertRaisesRegex(JourneyError, 'differs from the accepted builds'):
-                run_journey.InstalledApp('iOS', Path(root))
-            self.assertEqual(output.call_count, 1)
-            command.assert_not_called()
+        A device boots the runtime that `create` received, unless `booted` names other values for simctl getenv."""
+        calls, created = [], []
 
-    def test_the_created_simulator_binds_the_bundle_of_the_selected_build(self):
-        # One identifier can name two installed builds (23F73 and 23F77 share
-        # com.apple.CoreSimulator.SimRuntime.iOS-26-5). Both builds are accepted, the canonical
-        # build wins, and simctl create receives the bundle of the selected entry, not the shared
-        # identifier.
-        pin = run_journey.PINS[('iOS', '26', 'iPhone')]
-        canonical, alternative = pin['runtime_build'], pin['runtime_build_alternatives'][0]
-        selected = {'isAvailable': True, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                    'version': '26.5', 'buildversion': canonical,
-                    'bundlePath': f'/runtimes/{canonical}.simruntime'}
-        sibling = dict(selected, buildversion=alternative, bundlePath=f'/runtimes/{alternative}.simruntime')
-        replies = [json.dumps({'runtimes': [sibling, selected]}),
-                   json.dumps({'devicetypes': [{'name': 'iPhone 17', 'identifier': 'phone'}]}),
-                   'OWN-DEVICE']
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {
-                'UPGRADE_RUNTIME_ID': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                'UPGRADE_RUNTIME_VERSION': pin['runtime_version'],
-                'UPGRADE_RUNTIME_BUILD': canonical}), \
-                patch.object(run_journey, 'output', side_effect=replies) as output, \
-                patch.object(run_journey, 'command'):
-            run_journey.InstalledApp('iOS', Path(root))
-            create = next(call.args[0] for call in output.call_args_list if call.args[0][2] == 'create')
-            self.assertEqual(create[-1], f'/runtimes/{canonical}.simruntime')
+        def output(args):
+            calls.append(args)
+            if args[2] == 'list' and args[3] == 'runtimes':
+                return json.dumps({'runtimes': runtimes})
+            if args[2] == 'list':
+                return json.dumps({'devicetypes': [{'name': 'iPhone 17', 'identifier': 'phone'}]})
+            if args[2] == 'create':
+                created.append(args)
+                return 'OWN-DEVICE'
+            if args[2] == 'getenv':
+                if booted is not None:
+                    return booted[args[4]]
+                runtime = next(r for r in runtimes if r['bundlePath'] == created[-1][-1])
+                return runtime['buildversion'] if args[4] == 'SIMULATOR_RUNTIME_BUILD_VERSION' else runtime['version']
+            raise AssertionError(args)
 
-    def test_a_second_runtime_of_a_build_outside_the_accepted_set_fails_before_creation(self):
-        # simctl create follows the system's runtime policy; a device created for a runtime
-        # identifier that also has an unaccepted build installed can boot that build. The
-        # selection must stop before any device exists and name the expected and installed builds.
-        selected = dict(run_journey.IOS_RUNTIME, isAvailable=True,
-                        bundlePath='/runtimes/' + run_journey.IOS_RUNTIME['buildversion'] + '.simruntime')
-        stray = dict(selected, buildversion='OTHER', bundlePath='/runtimes/OTHER.simruntime')
-        canonical = re.escape(run_journey.IOS_RUNTIME['buildversion'])
-        with tempfile.TemporaryDirectory() as root, \
-                patch.object(run_journey, 'output', side_effect=[json.dumps({'runtimes': [selected, stray]})]) as output, \
-                patch.object(run_journey, 'command') as command:
-            with self.assertRaisesRegex(JourneyError,
-                                        'build OTHER outside the accepted builds .*' + canonical):
-                run_journey.InstalledApp('iOS', Path(root))
-            self.assertEqual(output.call_count, 1, 'No device query or creation may follow')
-            command.assert_not_called()
+        def command(args):
+            calls.append(args)
+            if boot_error and args[2] == 'boot':
+                raise boot_error
+
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, environment or {}), \
+                patch.object(run_journey, 'output', side_effect=output), patch.object(run_journey, 'command', side_effect=command):
+            try:
+                result = run_journey.InstalledApp('iOS', Path(root))
+            except JourneyError as error:
+                result = error
+        return (created[0] if created else None), calls, result
+
+    def test_every_build_of_the_pinned_version_is_accepted_and_the_newest_build_is_selected(self):
+        # Apple serves other builds under the same version (iOS 27.2 as 24B114 and as 24B8117; iOS 26.5 as 23F73 and 23F77).
+        for builds in (['24B114'], ['24B8117'], ['24B114', '24B8117'], ['24B8117', '24B114'], ['24B5', '24B10']):
+            runtimes = [self.installed('27.2', build) for build in builds]
+            selected = run_journey.select_ios_runtime(runtimes, self.pin('27.2'))
+            self.assertEqual(selected['buildversion'], max(builds, key=run_journey.build_key), builds)
+
+    def test_a_newer_version_of_the_major_version_replaces_a_pinned_version_that_is_not_installed(self):
+        runtimes = [self.installed('27.0', '24A1'), self.installed('27.1', '24A2'), self.installed('27.3', '24C9'),
+                    self.installed('26.5', '23F77')]
+        self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin('27.2'))['version'], '27.3')
+        self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin('27.2'), follow_newest=True)['version'], '27.3')
+
+    def test_the_pinned_version_wins_over_a_newer_one_unless_the_run_follows_the_newest_runtime(self):
+        runtimes = [self.installed('27.2', '24B8117'), self.installed('27.3', '24C9')]
+        self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin('27.2'))['version'], '27.2')
+        self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin('27.2'), follow_newest=True)['version'], '27.3')
+
+    def test_a_missing_runtime_of_the_major_version_or_only_older_ones_fail_with_the_installed_runtimes_named(self):
+        with self.assertRaisesRegex(JourneyError, r'No iOS 27 Simulator runtime is installed: expected 27\.2 or newer, installed .*iOS-26-5 \(26\.5, build 23F77'):
+            run_journey.select_ios_runtime([self.installed('26.5', '23F77')], self.pin('27.2'))
+        with self.assertRaisesRegex(JourneyError, 'No iOS 27 Simulator runtime is installed: .*installed no iOS runtime'):
+            run_journey.select_ios_runtime([], self.pin('27.2'))
+        with self.assertRaisesRegex(JourneyError, r'27\.2 or newer in iOS 27 is installed: installed .*iOS-27-1 \(27\.1, build 24A2'):
+            run_journey.select_ios_runtime([self.installed('27.0', '24A1'), self.installed('27.1', '24A2')], self.pin('27.2'))
+
+    def test_an_unavailable_runtime_fails_unless_an_available_one_of_the_major_version_can_replace_it(self):
+        with self.assertRaisesRegex(JourneyError, 'installed but unavailable: .*build 24B8117, unavailable'):
+            run_journey.select_ios_runtime([self.installed('27.2', '24B8117', isAvailable=False)], self.pin('27.2'))
+        runtimes = [self.installed('27.2', '24B8117', isAvailable=False), self.installed('27.3', '24C9')]
+        self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin('27.2'))['version'], '27.3')
+
+    # `xcrun simctl list runtimes -j` of the hosted xcode-27 image (run 43908282083) lists a variant of iOS 27.2 with its own
+    # identifier and a higher build. Only the fields that the selection reads are kept; the values are the real ones.
+    HOSTED_IMAGE_RUNTIMES = [
+        {'isAvailable': True, 'isInternal': False, 'version': '27.0', 'buildversion': '24A434',
+         'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-0', 'platform': 'iOS', 'name': 'iOS 27.0',
+         'bundlePath': '/runtimes/24A434.simruntime'},
+        {'isAvailable': True, 'isInternal': False, 'version': '27.1', 'buildversion': '24A94425',
+         'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-1', 'platform': 'iOS', 'name': 'iOS 27.1',
+         'bundlePath': '/runtimes/24A94425.simruntime'},
+        {'isAvailable': True, 'isInternal': False, 'version': '27.2', 'buildversion': '24B8117',
+         'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-2', 'platform': 'iOS', 'name': 'iOS 27.2',
+         'bundlePath': '/runtimes/24B8117.simruntime'},
+        {'isAvailable': True, 'isInternal': False, 'version': '27.2', 'buildversion': '24B91016s',
+         'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4', 'platform': 'iOS', 'name': 'iOS 27.2',
+         'bundlePath': '/runtimes/24B91016s.simruntime'},
+    ]
+
+    def test_a_variant_of_a_version_under_another_identifier_is_never_selected_and_blocks_nothing(self):
+        for order in (self.HOSTED_IMAGE_RUNTIMES, list(reversed(self.HOSTED_IMAGE_RUNTIMES))):
+            selected = run_journey.select_ios_runtime(order, self.pin('27.2'))
+            self.assertEqual((selected['identifier'], selected['buildversion']),
+                             ('com.apple.CoreSimulator.SimRuntime.iOS-27-2', '24B8117'))
+        # A variant alone is no runtime of the version.
+        with self.assertRaisesRegex(JourneyError, 'No iOS Simulator runtime of 27.2 or newer'):
+            run_journey.select_ios_runtime(self.HOSTED_IMAGE_RUNTIMES[:2] + self.HOSTED_IMAGE_RUNTIMES[3:], self.pin('27.2'))
+
+    def test_the_pins_pin_versions_and_the_ios_27_job_follows_the_newest_runtime(self):
+        self.assertEqual({(key[1], key[2]) for key in run_journey.CONFIGURATIONS if key[0] == 'iOS'},
+                         {('26', 'iPhone'), ('27', 'iPhone')})
+        for key, pin in run_journey.PINS.items():
+            if key[0] == 'iOS':
+                self.assertRegex(pin['runtime_version'], r'^[0-9]+\.[0-9]+$')
+                self.assertNotIn('runtime_build', pin)
+                self.assertNotIn('runtime_build_alternatives', pin)
+        self.assertTrue(run_journey.follows_newest('27', 'iPhone'))
+        self.assertFalse(run_journey.follows_newest('26', 'iPhone'))
+        self.assertEqual(run_journey.IOS_RUNTIME, self.pin(run_journey.PINS[('iOS', '27', 'iPhone')]['runtime_version']))
+
+    def test_an_explicit_version_selects_the_installed_runtime_and_the_simulator_binds_its_bundle(self):
+        runtimes = [self.installed('26.5', '23F73'), self.installed('26.5', '23F77'), self.installed('27.2', '24B8117')]
+        create, calls, app = self.run_app(runtimes, {'UPGRADE_OS': '26', 'UPGRADE_RUNTIME_VERSION': '26.5'})
+        self.assertEqual(create[-1], '/runtimes/23F77.simruntime', 'the newest build of the version, by its bundle')
+        self.assertEqual([c[2] for c in calls], ['list', 'list', 'create', 'boot', 'bootstatus', 'getenv', 'getenv'])
+        self.assertNotIsInstance(app, JourneyError)
+
+    def test_a_different_build_of_the_pinned_version_does_not_fail_and_is_recorded(self):
+        create, calls, app = self.run_app([self.installed('27.2', '24B114')], {'UPGRADE_OS': '27', 'UPGRADE_RUNTIME_VERSION': '27.2'})
+        self.assertEqual(create[-1], '/runtimes/24B114.simruntime')
+        self.assertNotIsInstance(app, JourneyError)
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'UPGRADE_OS': '27', 'UPGRADE_RUNTIME_VERSION': '27.2'}), \
+                patch.object(run_journey, 'output', side_effect=lambda args: json.dumps({'runtimes': [self.installed('27.2', '24B114')]})), \
+                patch.object(sys, 'argv', ['run_journey.py', '--check-runtime']), patch('builtins.print') as printed:
+            run_journey.main()
+            self.assertIn('iOS 27.2, build 24B114', printed.call_args_list[-1].args[0])
+
+    def test_an_invalid_or_mismatching_pin_fails_before_the_simulator_query_or_creation(self):
+        for environment, message in (
+                ({'UPGRADE_RUNTIME_VERSION': '27'}, 'major.minor version'),
+                ({'UPGRADE_RUNTIME_VERSION': 'latest'}, 'major.minor version'),
+                ({'UPGRADE_OS': '26', 'UPGRADE_RUNTIME_VERSION': '27.2'}, 'does not match the requested OS')):
+            with self.subTest(environment), tempfile.TemporaryDirectory() as root, patch.dict(os.environ, environment, clear=True), \
+                    patch.object(run_journey, 'output') as output, patch.object(run_journey, 'command') as command:
+                with self.assertRaisesRegex(JourneyError, message):
+                    run_journey.InstalledApp('iOS', Path(root))
+                output.assert_not_called()
+                command.assert_not_called()
+
+    def test_a_runtime_failure_ends_before_any_device_exists(self):
+        for runtimes, message in (([self.installed('26.5', '23F77')], 'No iOS 27 Simulator runtime is installed'),
+                                  ([self.installed('27.2', '24B8117', isAvailable=False)], 'installed but unavailable')):
+            create, calls, error = self.run_app(runtimes, {'UPGRADE_OS': '27', 'UPGRADE_RUNTIME_VERSION': '27.2'})
+            self.assertRegex(str(error), message)
+            self.assertIsNone(create)
+            self.assertEqual([c[2] for c in calls], ['list'], 'No device query or creation may follow')
 
     def test_a_selected_runtime_whose_bundle_build_differs_from_its_registered_build_fails(self):
-        # The registered build decides the accepted set; the bundle on disk states what a
-        # created device would actually run. A mismatch means the registry entry is stale or
-        # forged, and must stop before any device exists.
-        forged = dict(run_journey.IOS_RUNTIME, isAvailable=True, bundlePath='/runtimes/forged.simruntime')
-        with patch.object(run_journey, 'bundle_build', return_value='23X99'), \
-                tempfile.TemporaryDirectory() as root, \
-                patch.object(run_journey, 'output', side_effect=[json.dumps({'runtimes': [forged]})]) as output, \
-                patch.object(run_journey, 'command') as command:
-            with self.assertRaisesRegex(JourneyError, r'23X99\) differs from the accepted builds ' + re.escape(run_journey.IOS_RUNTIME['buildversion'])):
-                run_journey.InstalledApp('iOS', Path(root))
-            output.assert_called_once()
-            command.assert_not_called()
+        # The registry entry names the build that the selection works with; the bundle on disk states what a device would
+        # run. A mismatch means the registry entry is stale, and it stops before any device exists.
+        with patch.object(run_journey, 'bundle_build', return_value='23X99'):
+            create, calls, error = self.run_app([self.installed('27.2', '24B8117')], {'UPGRADE_RUNTIME_VERSION': '27.2'})
+        self.assertRegex(str(error), r'states build 23X99, but the registry lists build 24B8117')
+        self.assertIsNone(create)
 
     def test_a_selected_runtime_without_a_bundle_path_fails_before_creation(self):
-        bare = dict(run_journey.IOS_RUNTIME, isAvailable=True)
-        with tempfile.TemporaryDirectory() as root, \
-                patch.object(run_journey, 'output', side_effect=[json.dumps({'runtimes': [bare]})]) as output, \
-                patch.object(run_journey, 'command') as command:
-            with self.assertRaisesRegex(JourneyError, 'does not report a bundle path'):
-                run_journey.InstalledApp('iOS', Path(root))
-            output.assert_called_once()
-            command.assert_not_called()
+        bare = self.installed('27.2', '24B8117')
+        del bare['bundlePath']
+        create, calls, error = self.run_app([bare], {'UPGRADE_RUNTIME_VERSION': '27.2'})
+        self.assertRegex(str(error), 'does not report a bundle path')
+        self.assertIsNone(create)
 
     def test_a_selected_runtime_with_an_unreadable_bundle_fails_before_creation(self):
-        broken = dict(run_journey.IOS_RUNTIME, isAvailable=True, bundlePath='/nonexistent/broken.simruntime')
-        with self.without_bundle_build_stub(), tempfile.TemporaryDirectory() as root, \
-                patch.object(run_journey, 'output', side_effect=[json.dumps({'runtimes': [broken]})]) as output, \
-                patch.object(run_journey, 'command') as command:
-            with self.assertRaisesRegex(JourneyError, 'unreadable bundle'):
-                run_journey.InstalledApp('iOS', Path(root))
-            output.assert_called_once()
-            command.assert_not_called()
+        with self.without_bundle_build_stub():
+            create, calls, error = self.run_app([self.installed('27.2', '24B8117', bundlePath='/nonexistent/broken.simruntime')],
+                                                {'UPGRADE_RUNTIME_VERSION': '27.2'})
+        self.assertRegex(str(error), 'unreadable bundle')
+        self.assertIsNone(create)
 
     def test_bundle_build_reads_the_build_from_the_runtime_bundles_system_version_plist(self):
         with self.without_bundle_build_stub(), tempfile.TemporaryDirectory() as scratch:
@@ -788,24 +844,35 @@ with SigningIdentity(root) as signer:
             with self.assertRaises(ValueError):
                 run_journey.bundle_build(str(Path(scratch) / 'iOS 26.5.simruntime'))
 
+    def test_a_device_that_boots_a_sibling_build_or_another_version_fails_and_is_deleted(self):
+        # Two builds of one version share the identifier, and simctl create cannot prove which one a device boots.
+        runtimes = [self.installed('26.5', '23F73'), self.installed('26.5', '23F77')]
+        environment = {'UPGRADE_OS': '26', 'UPGRADE_RUNTIME_VERSION': '26.5'}
+        for booted, message in (
+                ({'SIMULATOR_RUNTIME_BUILD_VERSION': '23F73', 'SIMULATOR_RUNTIME_VERSION': '26.5'}, r'booted iOS 26\.5 build 23F73, not the selected iOS 26\.5 build 23F77'),
+                ({'SIMULATOR_RUNTIME_BUILD_VERSION': '23F77', 'SIMULATOR_RUNTIME_VERSION': '26.4'}, r'booted iOS 26\.4 build 23F77')):
+            with self.subTest(booted):
+                create, calls, error = self.run_app(runtimes, environment, booted=booted)
+                self.assertRegex(str(error), message)
+                self.assertEqual([call[2] for call in calls[-2:]], ['shutdown', 'delete'])
+                self.assertEqual(calls[-1], ['xcrun', 'simctl', 'delete', 'OWN-DEVICE'])
+
+    def test_a_booted_runtime_that_cannot_be_read_fails_because_the_build_cannot_be_proved(self):
+        with patch.object(run_journey, 'output', side_effect=subprocess.CalledProcessError(1, 'simctl')):
+            with self.assertRaisesRegex(JourneyError, 'cannot be read'):
+                run_journey.verify_booted_runtime('OWN-DEVICE', self.installed('27.2', '24B8117'))
+
     def test_unknown_device_fails_before_simulator_creation(self):
-        runtime = json.dumps({'runtimes': [dict(run_journey.IOS_RUNTIME, isAvailable=True,
-                                                bundlePath='/runtimes/' + run_journey.IOS_RUNTIME['buildversion'] + '.simruntime')]})
-        types = json.dumps({'devicetypes': [{'name': 'iPhone 17', 'identifier': 'phone'}]})
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'UPGRADE_DEVICE': 'unknown'}), \
-                patch.object(run_journey, 'output', side_effect=[runtime, types, 'OWN-DEVICE']) as output, \
-                patch.object(run_journey, 'command'):
-            with self.assertRaises(JourneyError):
-                run_journey.InstalledApp('iOS', Path(root))
-            self.assertFalse(any(call.args[0][2] == 'create' for call in output.call_args_list))
+        create, calls, error = self.run_app([self.installed('27.2', '24B8117')], {'UPGRADE_DEVICE': 'unknown', 'UPGRADE_RUNTIME_VERSION': '27.2'})
+        self.assertIsInstance(error, JourneyError)
+        self.assertIsNone(create)
 
     def test_missing_or_ambiguous_requested_device_fails_before_creation(self):
-        runtime = json.dumps({'runtimes': [dict(run_journey.IOS_RUNTIME, isAvailable=True,
-                                               bundlePath='/runtimes/' + run_journey.IOS_RUNTIME['buildversion'] + '.simruntime')]})
+        runtime = json.dumps({'runtimes': [self.installed('27.2', '24B8117')]})
         for devices in ([], [{'name': 'iPhone 17', 'identifier': 'one'},
                              {'name': 'iPhone 17', 'identifier': 'two'}]):
             with self.subTest(count=len(devices)), tempfile.TemporaryDirectory() as root, \
-                    patch.dict(os.environ, {'UPGRADE_DEVICE': 'iPhone'}), \
+                    patch.dict(os.environ, {'UPGRADE_DEVICE': 'iPhone', 'UPGRADE_RUNTIME_VERSION': '27.2'}), \
                     patch.object(run_journey, 'output', side_effect=[runtime, json.dumps({'devicetypes': devices})]) as output, \
                     patch.object(run_journey, 'command'):
                 with self.assertRaisesRegex(JourneyError, 'Expected one Simulator device type iPhone'):
@@ -815,23 +882,21 @@ with SigningIdentity(root) as signer:
     def test_owned_simulator_journey_preserves_a_foreign_booted_device(self):
         devices = {'FOREIGN-DEVICE': 'Booted'}
         operations = []
+        hosted = self.HOSTED_IMAGE_RUNTIMES
         def output(args):
             operation = args[2] if args[:2] == ['xcrun', 'simctl'] else 'ps'
             if operation == 'list':
                 if args[3] == 'runtimes':
-                    return json.dumps({'runtimes': [
-                        {'isAvailable': True, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-1', 'version': '27.1',
-                         'buildversion': 'NEWER', 'bundlePath': '/runtimes/NEWER.simruntime'},
-                        dict(run_journey.IOS_RUNTIME, isAvailable=True,
-                             bundlePath='/runtimes/' + run_journey.IOS_RUNTIME['buildversion'] + '.simruntime'),
-                    ]})
+                    return json.dumps({'runtimes': hosted})
                 return json.dumps({'devicetypes': [{'name': 'iPhone 17', 'identifier': 'phone'}]})
             if operation == 'create':
                 self.assertRegex(args[3], r'^EncryptedMemoriesUpgrade-[a-f0-9]{32}$')
-                self.assertEqual(args[-1], '/runtimes/' + run_journey.IOS_RUNTIME['buildversion'] + '.simruntime')
+                self.assertEqual(args[-1], '/runtimes/24B8117.simruntime')
                 devices['OWN-DEVICE'] = 'Shutdown'
                 return 'OWN-DEVICE'
             self.assertEqual(args[3], 'OWN-DEVICE') if operation != 'ps' else None
+            if operation == 'getenv':
+                return {'SIMULATOR_RUNTIME_BUILD_VERSION': '24B8117', 'SIMULATOR_RUNTIME_VERSION': '27.2'}[args[4]]
             if operation == 'launch':
                 return run_journey.BUNDLE + ': 42'
             if operation == 'get_app_container':
@@ -867,9 +932,9 @@ with SigningIdentity(root) as signer:
                 (bundles[name] / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'App'}))
             app = run_journey.InstalledApp('iOS', Path(directory))
             runtime = json.loads((Path(directory) / 'simulator-runtime.json').read_text())
-            self.assertEqual(runtime['identifier'], run_journey.IOS_RUNTIME['identifier'])
+            self.assertEqual(runtime['identifier'], 'com.apple.CoreSimulator.SimRuntime.iOS-27-2')
             self.assertEqual((runtime['version'], runtime['buildversion']), ('27.2', '24B8117'),
-                             'The local default is the newest iOS 27 release runtime of the recorded hosted image')
+                             'The local default is the newest installed iOS 27 release runtime, not its variant')
             self.assertEqual(app.destination, 'platform=iOS Simulator,id=OWN-DEVICE')
             app.install(bundles['old'])
             app.launch(type('Server', (), {'url': 'http://127.0.0.1:1234'})(), seed=True)
@@ -886,137 +951,17 @@ with SigningIdentity(root) as signer:
                                     '--predicate', 'process == "App"']])
         self.assertLess(operations.index(['stop-log-stream']), operations.index(next(a for a in operations if a[2:3] == ['shutdown'])))
 
-    def test_older_pinned_runtime_is_rejected_when_newer_available(self):
-        pinned = dict(run_journey.IOS_RUNTIME, isAvailable=True)
-        newer = dict(pinned, identifier='com.apple.CoreSimulator.SimRuntime.iOS-27-3', version='27.3')
-        with self.assertRaisesRegex(JourneyError, 'newest'):
-            run_journey.select_ios_runtime([pinned, newer], require_newest=True)
-
-    # `xcrun simctl list runtimes -j` of the hosted xcode-27 image (Xcode 27.1) lists a second iOS 27.2 entry with its own
-    # identifier and a different build. Only the fields that the selection reads are kept; the values are the real ones.
-    HOSTED_IMAGE_RUNTIMES = [
-        {'isAvailable': True, 'isInternal': False, 'version': '27.0', 'buildversion': '24A434',
-         'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-0', 'platform': 'iOS', 'name': 'iOS 27.0',
-         'bundlePath': '/runtimes/24A434.simruntime'},
-        {'isAvailable': True, 'isInternal': False, 'version': '27.1', 'buildversion': '24A94425',
-         'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-1', 'platform': 'iOS', 'name': 'iOS 27.1',
-         'bundlePath': '/runtimes/24A94425.simruntime'},
-        {'isAvailable': True, 'isInternal': False, 'version': '27.2', 'buildversion': '24B8117',
-         'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-2', 'platform': 'iOS', 'name': 'iOS 27.2',
-         'bundlePath': '/runtimes/24B8117.simruntime'},
-        {'isAvailable': True, 'isInternal': False, 'version': '27.2', 'buildversion': '24B91016s',
-         'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4', 'platform': 'iOS', 'name': 'iOS 27.2',
-         'bundlePath': '/runtimes/24B91016s.simruntime'},
-    ]
-    IOS_26_AFTER_IMPORT = {'isAvailable': True, 'isInternal': False, 'version': '26.5', 'buildversion': '23F77',
-                           'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5', 'platform': 'iOS', 'name': 'iOS 26.5',
-                           'bundlePath': '/runtimes/23F77.simruntime'}
-
-    @staticmethod
-    def pinned_runtime(os_version):
-        pin = run_journey.PINS[('iOS', os_version, 'iPhone')]
-        return {'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-' + pin['runtime_version'].replace('.', '-'),
-                'version': pin['runtime_version'], 'buildversion': pin['runtime_build'],
-                'buildversions': sorted({pin['runtime_build'], *pin.get('runtime_build_alternatives', [])})}
-
-    def test_the_second_ios_27_2_entry_of_the_hosted_image_is_never_selected_and_does_not_block_the_pin(self):
-        expected = self.pinned_runtime('27')
-        runtimes = self.HOSTED_IMAGE_RUNTIMES
-        for order in (runtimes, list(reversed(runtimes))):
-            selected = run_journey.select_ios_runtime(order, expected, require_newest=True)
-            self.assertEqual(selected['identifier'], 'com.apple.CoreSimulator.SimRuntime.iOS-27-2')
-            self.assertEqual(selected['buildversion'], '24B8117')
-        # The variant has the same version, so it is not "newer"; a variant of a higher version would be.
-        variant_3 = dict(runtimes[3], version='27.3', identifier='com.apple.CoreSimulator.SimRuntime.iOS-27-3-iPhone19-4')
-        with self.assertRaisesRegex(JourneyError, 'newest'):
-            run_journey.select_ios_runtime(runtimes + [variant_3], expected, require_newest=True)
-        # A build outside the accepted set fails even under the release runtime's identifier.
-        with self.assertRaisesRegex(JourneyError, 'differs from the accepted builds'):
-            run_journey.select_ios_runtime(runtimes, dict(expected, buildversion='24B91016s',
-                                                          buildversions=['24B91016s']), require_newest=True)
-        # The iOS 27.0 runtime of the image stays selectable without the newest rule, but not with it.
-        old = {'identifier': runtimes[0]['identifier'], 'version': '27.0', 'buildversion': '24A434',
-               'buildversions': ['24A434']}
-        self.assertEqual(run_journey.select_ios_runtime(runtimes, old)['buildversion'], '24A434')
-        with self.assertRaisesRegex(JourneyError, 'newest'):
-            run_journey.select_ios_runtime(runtimes, old, require_newest=True)
-
-    def test_the_pins_match_the_recorded_hosted_image_and_ios_27_is_its_newest_release_runtime(self):
-        # Recorded: `simctl list runtimes -j` of run 43908282083 (Xcode 27.1 image) and the iOS 26.5 export of the same run.
-        recorded = {(r['identifier'], r['version'], r['buildversion']) for r in self.HOSTED_IMAGE_RUNTIMES}
-        pin_27 = self.pinned_runtime('27')
-        self.assertIn((pin_27['identifier'], pin_27['version'], pin_27['buildversion']), recorded)
-        newest = max(tuple(map(int, r['version'].split('.'))) for r in self.HOSTED_IMAGE_RUNTIMES)
-        self.assertEqual(tuple(map(int, pin_27['version'].split('.'))), newest)
-        pin_26 = self.pinned_runtime('26')
-        self.assertEqual((pin_26['identifier'], pin_26['version'], pin_26['buildversion']),
-                         (self.IOS_26_AFTER_IMPORT['identifier'], '26.5', '23F77'))
-        self.assertEqual({(key[1], key[2]) for key in run_journey.CONFIGURATIONS if key[0] == 'iOS'},
-                         {('26', 'iPhone'), ('27', 'iPhone')})
-
-    def test_only_the_ios_27_job_requires_the_newest_runtime(self):
-        pinned = self.pinned_runtime('27')
-        newer = dict(self.HOSTED_IMAGE_RUNTIMES[2], version='27.3', buildversion='24C1',
-                     identifier='com.apple.CoreSimulator.SimRuntime.iOS-27-3', name='iOS 27.3')
-        runtimes = self.HOSTED_IMAGE_RUNTIMES + [newer]
-        def create(os_version):
-            environment = {'UPGRADE_DEVICE': 'iPhone', 'UPGRADE_RUNTIME_ID': pinned['identifier'],
-                           'UPGRADE_RUNTIME_VERSION': pinned['version'], 'UPGRADE_RUNTIME_BUILD': pinned['buildversion']}
-            if os_version:
-                environment['UPGRADE_OS'] = os_version
-            replies = [json.dumps({'runtimes': runtimes}),
-                       json.dumps({'devicetypes': [{'name': 'iPhone 17', 'identifier': 'phone'}]}), 'OWN-DEVICE']
-            with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, environment), \
-                    patch.object(run_journey, 'output', side_effect=replies) as output, patch.object(run_journey, 'command'):
-                os.environ.pop('UPGRADE_OS', None) if not os_version else None
-                try:
-                    run_journey.InstalledApp('iOS', Path(root))
-                finally:
-                    created = [call.args[0] for call in output.call_args_list if call.args[0][2] == 'create']
-            return created
-        # A newer iOS 27.x on the image fails the iOS 27 job before any device exists: the pin is updated deliberately.
-        with self.assertRaisesRegex(JourneyError, 'not the newest'):
-            create('27')
-        # Without the iOS 27 job (local run or the iOS 26 job) the newest rule does not apply.
-        self.assertEqual(len(create(None)), 1)
-
-    def test_the_ios_26_runtime_is_selected_after_the_import_and_a_missing_import_fails_before_a_device_exists(self):
-        expected = self.pinned_runtime('26')
-        selected = run_journey.select_ios_runtime(self.HOSTED_IMAGE_RUNTIMES + [self.IOS_26_AFTER_IMPORT], expected)
-        self.assertEqual((selected['version'], selected['buildversion']), ('26.5', '23F77'))
-        with self.assertRaisesRegex(JourneyError, 'not installed'):
-            run_journey.select_ios_runtime(self.HOSTED_IMAGE_RUNTIMES, expected)
-
-    def test_the_ios_27_job_creates_its_simulator_on_the_release_runtime_of_the_hosted_image(self):
-        expected = self.pinned_runtime('27')
-        environment = {'UPGRADE_OS': '27', 'UPGRADE_DEVICE': 'iPhone', 'UPGRADE_RUNTIME_ID': expected['identifier'],
-                       'UPGRADE_RUNTIME_VERSION': expected['version'], 'UPGRADE_RUNTIME_BUILD': expected['buildversion']}
-        replies = [json.dumps({'runtimes': self.HOSTED_IMAGE_RUNTIMES}),
-                   json.dumps({'devicetypes': [{'name': 'iPhone 17', 'identifier': 'phone'}]}), 'OWN-DEVICE']
-        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, environment), \
-                patch.object(run_journey, 'output', side_effect=replies) as output, patch.object(run_journey, 'command'):
-            run_journey.InstalledApp('iOS', Path(root))
-            create = next(call.args[0] for call in output.call_args_list if call.args[0][2] == 'create')
-            self.assertEqual(create[-1], '/runtimes/24B8117.simruntime')
-
     def test_the_newest_runtime_rule_follows_the_configuration_field_not_a_version_number(self):
-        pinned = self.pinned_runtime('27')
         newer = dict(self.HOSTED_IMAGE_RUNTIMES[2], version='27.3', buildversion='24C1',
-                     identifier='com.apple.CoreSimulator.SimRuntime.iOS-27-3', name='iOS 27.3')
-        environment = {'UPGRADE_OS': '27', 'UPGRADE_DEVICE': 'iPhone', 'UPGRADE_RUNTIME_ID': pinned['identifier'],
-                       'UPGRADE_RUNTIME_VERSION': pinned['version'], 'UPGRADE_RUNTIME_BUILD': pinned['buildversion']}
-        def attempt(newest):
+                     identifier='com.apple.CoreSimulator.SimRuntime.iOS-27-3', name='iOS 27.3', bundlePath='/runtimes/24C1.simruntime')
+        runtimes = self.HOSTED_IMAGE_RUNTIMES + [newer]
+        environment = {'UPGRADE_OS': '27', 'UPGRADE_DEVICE': 'iPhone', 'UPGRADE_RUNTIME_VERSION': '27.2'}
+        for newest, expected in ((True, '/runtimes/24C1.simruntime'), (False, '/runtimes/24B8117.simruntime')):
             pins = {key: dict(value) for key, value in run_journey.PINS.items()}
             pins[('iOS', '27', 'iPhone')]['newest_runtime'] = newest
-            replies = [json.dumps({'runtimes': self.HOSTED_IMAGE_RUNTIMES + [newer]}),
-                       json.dumps({'devicetypes': [{'name': 'iPhone 17', 'identifier': 'phone'}]}), 'OWN-DEVICE']
-            with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, environment), \
-                    patch.object(run_journey, 'PINS', pins), patch.object(run_journey, 'output', side_effect=replies), \
-                    patch.object(run_journey, 'command'):
-                run_journey.InstalledApp('iOS', Path(root))
-        with self.assertRaisesRegex(JourneyError, 'not the newest'):
-            attempt(True)
-        attempt(False)
+            with patch.object(run_journey, 'PINS', pins):
+                create, calls, app = self.run_app(runtimes, environment)
+            self.assertEqual(create[-1], expected, newest)
 
     def test_the_requested_macos_must_be_configured_and_run_on_the_host(self):
         run_journey.verify_macos_host('27', '27.1')
@@ -1024,60 +969,18 @@ with SigningIdentity(root) as signer:
             with self.subTest(expected=expected, actual=actual), self.assertRaisesRegex(JourneyError, 'does not match the requested OS'):
                 run_journey.verify_macos_host(expected, actual)
 
-    def test_ambiguous_selected_runtime_fails_before_creating_a_simulator(self):
-        # Two accepted builds, neither canonical: the pin cannot pick a build and stops before
-        # any device exists.
-        expected = {'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5', 'version': '26.5',
-                    'buildversion': '23F77', 'buildversions': ['23F73', '23F79']}
-        runtimes = [
-            {'isAvailable': True, 'identifier': expected['identifier'], 'version': '26.5',
-             'buildversion': build}
-            for build in ['23F73', '23F79']
-        ]
-        with self.assertRaisesRegex(JourneyError, 'Ambiguous Simulator runtime identifier: ' + re.escape(expected['identifier'])):
-            run_journey.select_ios_runtime(runtimes, expected)
-
-    def test_pinned_runtime_failures_name_the_expected_and_installed_runtime_before_creating_a_simulator(self):
-        pinned = dict(run_journey.IOS_RUNTIME, isAvailable=True)
-        expected = re.escape(run_journey.IOS_RUNTIME['buildversion'])
-        newer = {'isAvailable': True, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-27-1', 'version': '27.1',
-                 'buildversion': 'NEWER'}
-        cases = [
-            ('missing', [newer],
-             'not installed: expected .*build ' + expected + r'\), installed .*iOS-27-1 \(27\.1, build NEWER, available\)'),
-            ('other version', [dict(pinned, version='27.0.1')], r'differs from the accepted builds: .*installed 27\.0\.1, build'),
-            ('other build', [dict(pinned, buildversion='OTHER')],
-             'differs from the accepted builds: expected .*build ' + expected + r'\), installed ' + re.escape(run_journey.IOS_RUNTIME['version']) + ', build OTHER'),
-            ('unavailable', [dict(pinned, isAvailable=False)], 'installed but unavailable'),
-            ('duplicate with the same build', [pinned, dict(pinned)], 'Ambiguous .* 2 times with builds'),
-        ]
-        for name, runtimes, message in cases:
-            with self.subTest(name), tempfile.TemporaryDirectory() as root, \
-                    patch.object(run_journey, 'output', side_effect=[json.dumps({'runtimes': runtimes})]) as output, \
-                    patch.object(run_journey, 'command') as command:
-                with self.assertRaisesRegex(JourneyError, message):
-                    run_journey.InstalledApp('iOS', Path(root))
-                self.assertEqual(output.call_count, 1, 'No device query or creation may follow')
-                command.assert_not_called()
-        self.assertEqual(run_journey.select_ios_runtime([newer, pinned]), pinned,
-                         'A newer extra runtime must not change the selection')
-
     def test_boot_failure_still_deletes_only_the_owned_simulator(self):
-        replies = [json.dumps({'runtimes': [dict(run_journey.IOS_RUNTIME, isAvailable=True,
-                                                 bundlePath='/runtimes/' + run_journey.IOS_RUNTIME['buildversion'] + '.simruntime')]}),
-            json.dumps({'devicetypes': [{'name': 'iPhone 17', 'identifier': 'phone'}]}), 'OWN-DEVICE']
-        with tempfile.TemporaryDirectory() as directory, patch.object(run_journey, 'output', side_effect=replies), \
-                patch.object(run_journey, 'command', side_effect=[JourneyError('boot failed'), None, None]) as command:
-            with self.assertRaisesRegex(JourneyError, 'boot failed'):
-                run_journey.InstalledApp('iOS', Path(directory))
-            self.assertEqual(command.call_args_list[-1].args[0], ['xcrun', 'simctl', 'delete', 'OWN-DEVICE'])
+        create, calls, error = self.run_app([self.installed('27.2', '24B8117')], {'UPGRADE_RUNTIME_VERSION': '27.2'},
+                                            boot_error=JourneyError('boot failed'))
+        self.assertRegex(str(error), 'boot failed')
+        self.assertEqual(calls[-1], ['xcrun', 'simctl', 'delete', 'OWN-DEVICE'])
 
     @unittest.skipUnless(os.environ.get('UPGRADE_NATIVE_TARGET'), 'Native install-over rehearsal is opt-in')
     def test_native_journey_keeps_another_booted_simulator(self):
         sentinel = run_journey.output(['xcrun', 'simctl', 'create',
             'EncryptedMemoriesUpgradeIsolation-' + uuid.uuid4().hex,
             'com.apple.CoreSimulator.SimDeviceType.iPhone-17',
-            run_journey.IOS_RUNTIME['identifier']])
+            'com.apple.CoreSimulator.SimRuntime.iOS-' + run_journey.IOS_RUNTIME['version'].replace('.', '-')])
         try:
             run_journey.command(['xcrun', 'simctl', 'boot', sentinel])
             run_journey.command(['xcrun', 'simctl', 'bootstatus', sentinel, '-b'])

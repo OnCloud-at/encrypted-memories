@@ -11,11 +11,11 @@ Three guards, one per failure class of hosted run 45890080546:
    defines, that another payload file declares, or that a framework supplies. The
    hosted failures of run 45890080546 came from names added after v1.0.5 shipped:
    FailureCancellation, UploadError.internalFailure and SHA256.Digest.lowercaseHexString.
-3. Runtime build set. xcodebuild -downloadPlatform selects an iOS version, never a
+3. Runtime version pin. xcodebuild -downloadPlatform selects an iOS version, never a
    build. Apple can serve more than one build for the same version within one run:
-   shards of 45890080546 received 23F73 and 23F77 for iOS 26.5. The pin therefore
-   names an accepted build set, with one canonical build, and the exported bundle
-   check plus the installed-runtime lookup both compare against that set.
+   shards of 45890080546 received 23F73 and 23F77 for iOS 26.5, and it replaces a
+   build under a version at any time. The pin therefore names the version only, every
+   build of it is accepted, and the build that a run uses goes into its evidence.
 """
 import json
 import os
@@ -689,9 +689,6 @@ class OverlayApplicationTests(unittest.TestCase):
 
 
 class RuntimePinTests(unittest.TestCase):
-    PIN = {'runtime_version': '26.5', 'runtime_build': '23F77',
-           'runtime_build_alternatives': ['23F73']}
-
     @classmethod
     def setUpClass(cls):
         import importlib.util
@@ -701,139 +698,92 @@ class RuntimePinTests(unittest.TestCase):
         spec.loader.exec_module(module)
         cls.runtime_pin = module
 
-    def test_the_accepted_build_set_spans_pin_and_alternatives(self):
-        self.assertEqual(self.runtime_pin.accepted_builds('23F77', ['23F73']),
-                         ['23F73', '23F77'])
-        self.assertEqual(self.runtime_pin.accepted_builds('23F77', []),
-                         ['23F77'])
+    @staticmethod
+    def export(scratch, version='26.5', build='23F77', images=1, bundles=1):
+        directory = Path(scratch) / 'export'
+        for number in range(bundles):
+            bundle = directory / f'runtime{number}.exportedBundle' / 'Restore'
+            bundle.mkdir(parents=True)
+            for index in range(images):
+                (bundle / f'runtime{index}.dmg').write_bytes(b'image-' + build.encode())
+            (bundle.parent / 'ExportedMetadata.plist').write_bytes(plistlib.dumps({'MobileAssetProperties': {
+                'SimulatorVersion': version, 'Build': build}}))
+        return directory
 
-    def test_exported_bundle_check_accepts_any_accepted_build(self):
-        accepted = ['23F73', '23F77']
-        for build in ('23F73', '23F77'):
+    def test_the_exported_runtime_of_the_pinned_version_is_accepted_whatever_its_build(self):
+        for build in ('23F73', '23F77', '23F99', '24B114', 'ANY'):
             with tempfile.TemporaryDirectory() as scratch:
-                directory = Path(scratch) / 'export'
-                bundle = directory / 'runtime.exportedBundle' / 'Restore'
-                bundle.mkdir(parents=True)
-                (bundle / 'runtime.dmg').write_bytes(b'image-' + build.encode())
-                metadata = bundle.parent / 'ExportedMetadata.plist'
-                metadata.write_bytes(plistlib.dumps({'MobileAssetProperties': {
-                    'SimulatorVersion': '26.5', 'Build': build}}))
-                image = self.runtime_pin.select_image(directory, {'version': '26.5', 'buildversions': accepted})
-                self.assertEqual(image.read_bytes(), b'image-' + build.encode())
-                excluding_self = [value for value in accepted if value != build]
-                with self.assertRaisesRegex(ValueError, 'differs from the accepted builds'):
-                    self.runtime_pin.select_image(directory, {'version': '26.5', 'buildversions': excluding_self})
-                with self.assertRaisesRegex(ValueError, 'differs from the accepted builds 27.0'):
-                    self.runtime_pin.select_image(directory, {'version': '27.0', 'buildversions': accepted})
+                image, exported = self.runtime_pin.select_image(self.export(scratch, build=build), {'version': '26.5', 'major': '26'})
+                self.assertEqual((image.read_bytes(), exported), (b'image-' + build.encode(), build))
 
-    def test_the_installed_lookup_accepts_an_alternative_build(self):
-        runtimes = [{'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                     'version': '26.5', 'buildversion': build, 'isAvailable': True}
-                    for build in ('23F73',)]
-        expected = {'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                    'version': '26.5', 'buildversion': '23F77',
-                    'buildversions': ['23F73', '23F77']}
-        selected = run_journey.select_ios_runtime(runtimes, expected)
-        self.assertEqual(selected['buildversion'], '23F73')
+    def test_an_exported_runtime_of_another_version_or_a_broken_export_fails(self):
+        expected = {'version': '26.5', 'major': '26'}
+        for arguments, message in (({'version': '27.0'}, 'is not the pinned version 26.5'),
+                                   ({'version': '26.4'}, 'is not the pinned version 26.5'),
+                                   ({'images': 2}, 'exactly one Simulator runtime image'),
+                                   ({'bundles': 2}, 'exactly one exported Simulator runtime bundle')):
+            with self.subTest(arguments), tempfile.TemporaryDirectory() as scratch:
+                with self.assertRaisesRegex(ValueError, message):
+                    self.runtime_pin.select_image(self.export(scratch, **arguments), expected)
 
-    def test_the_installed_lookup_prefers_the_canonical_build_when_both_are_installed(self):
-        runtimes = [{'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                     'version': '26.5', 'buildversion': build, 'isAvailable': True}
-                    for build in ('23F73', '23F77')]
-        expected = {'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                    'version': '26.5', 'buildversion': '23F77',
-                    'buildversions': ['23F73', '23F77']}
-        selected = run_journey.select_ios_runtime(runtimes, expected)
-        self.assertEqual(selected['buildversion'], '23F77')
+    def test_the_command_reports_the_exported_build_to_the_log_and_the_job_summary(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            summary = Path(scratch) / 'summary'
+            environment = {**os.environ, 'UPGRADE_RUNTIME_VERSION': '26.5', 'GITHUB_STEP_SUMMARY': str(summary)}
+            done = subprocess.run([sys.executable, str(REPO / 'scripts/upgrade-test/runtime_pin.py'),
+                                   str(self.export(scratch, build='23F99'))], capture_output=True, text=True, env=environment)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertTrue(done.stdout.strip().endswith('.dmg'))
+            self.assertIn('Exported iOS Simulator runtime 26.5, build 23F99', done.stderr)
+            self.assertIn('build 23F99', summary.read_text())
+            wrong = subprocess.run([sys.executable, str(REPO / 'scripts/upgrade-test/runtime_pin.py'),
+                                    str(self.export(Path(scratch) / 'other', version='27.0'))], capture_output=True, text=True, env=environment)
+            self.assertNotEqual(wrong.returncode, 0)
 
-    def test_the_installed_lookup_rejects_a_build_outside_the_accepted_set(self):
-        runtimes = [{'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                     'version': '26.5', 'buildversion': '23X99', 'isAvailable': True}]
-        expected = {'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                    'version': '26.5', 'buildversion': '23F77',
-                    'buildversions': ['23F73', '23F77']}
-        with self.assertRaisesRegex(JourneyError, 'differs from the accepted builds'):
-            run_journey.select_ios_runtime(runtimes, expected)
+    def test_the_requested_runtime_is_a_version_from_the_environment_or_the_newest_runtime_configuration(self):
+        self.assertEqual(self.runtime_pin.requested_runtime({'UPGRADE_RUNTIME_VERSION': '26.5'}), {'version': '26.5', 'major': '26'})
+        # A build in the environment has no part in the pin.
+        self.assertEqual(self.runtime_pin.requested_runtime({'UPGRADE_RUNTIME_VERSION': '27.2', 'UPGRADE_RUNTIME_BUILD': 'X'}),
+                         {'version': '27.2', 'major': '27'})
+        newest = release_upgrade.PINS[('iOS', '27', 'iPhone')]['runtime_version']
+        self.assertEqual(self.runtime_pin.requested_runtime({}), {'version': newest, 'major': newest.split('.')[0]})
+        for invalid in ('27', 'latest', '27.2.1', '', '27.x'):
+            with self.subTest(invalid), self.assertRaisesRegex(ValueError, 'major.minor version'):
+                self.runtime_pin.requested_runtime({'UPGRADE_RUNTIME_VERSION': invalid})
 
-    def test_an_environment_pin_takes_its_accepted_set_from_the_config(self):
-        environment = {'UPGRADE_RUNTIME_ID': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
-                        'UPGRADE_RUNTIME_VERSION': '26.5', 'UPGRADE_RUNTIME_BUILD': '23F77'}
-        saved = {key: os.environ.get(key) for key in environment}
-        try:
-            os.environ.update(environment)
-            expected = run_journey.requested_ios_runtime()
-            self.assertEqual(expected['buildversions'], ['23F73', '23F77'])
-        finally:
-            for key, value in saved.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-
-    def test_a_pin_without_alternatives_accepts_only_its_canonical_build(self):
-        environment = {'UPGRADE_RUNTIME_ID': 'com.apple.CoreSimulator.SimRuntime.iOS-27-2',
-                        'UPGRADE_RUNTIME_VERSION': '27.2', 'UPGRADE_RUNTIME_BUILD': '24B8117'}
-        saved = {key: os.environ.get(key) for key in environment}
-        try:
-            os.environ.update(environment)
-            expected = run_journey.requested_ios_runtime()
-            self.assertEqual(expected['buildversions'], ['24B8117'])
-        finally:
-            for key, value in saved.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-
-    def test_a_partial_runtime_environment_is_rejected(self):
-        saved = os.environ.pop('UPGRADE_RUNTIME_BUILD', None)
-        try:
-            os.environ['UPGRADE_RUNTIME_ID'] = 'com.apple.CoreSimulator.SimRuntime.iOS-26-5'
-            with self.assertRaisesRegex(JourneyError, 'must all be supplied'):
-                run_journey.requested_ios_runtime()
-        finally:
-            if saved is None:
-                os.environ.pop('UPGRADE_RUNTIME_ID', None)
-
-    def test_alternative_builds_keep_the_config_shaped_and_evidenced(self):
-        self.assertEqual(release_upgrade.PINS[('iOS', '26', 'iPhone')]['runtime_build_alternatives'],
-                         ['23F73'])
+    def test_the_configuration_pins_a_version_and_never_a_build(self):
+        release_upgrade.validate_pins(release_upgrade.PINS)
+        for key, pin in release_upgrade.PINS.items():
+            if key[0] == 'iOS':
+                self.assertRegex(pin['runtime_version'], r'^[0-9]+\.[0-9]+$')
+                self.assertTrue(pin['runtime_version'].startswith(key[1] + '.'))
         self.assertIn('45890080546', release_upgrade.PINS[('iOS', '26', 'iPhone')]['pin_evidence'])
 
-    def test_invalid_alternatives_fail_the_planner_at_import_time(self):
-        pins = {key: dict(value) for key, value in run_journey.PINS.items()}
-        pins[('iOS', '26', 'iPhone')]['runtime_build_alternatives'] = ['23F73', '23F73']
-        with self.assertRaisesRegex(release_upgrade.UpgradeError, 'distinct non-empty builds'):
-            release_upgrade.validate_pins(pins)
-
-    def test_each_invalid_alternative_shape_fails_the_planner(self):
+    def test_a_pinned_build_or_a_wrong_version_fails_the_planner_at_import_time(self):
         key = ('iOS', '26', 'iPhone')
-        shapes = [
-            # A dict passes the string-element, whitespace, duplicate and canonical-repeat
-            # checks (key iteration yields one clean string that is not the build); only the
-            # list guard rejects it.
-            ('not a list', {'23F73': 1}, 'distinct non-empty builds'),
-            ('element not a string', [23], 'distinct non-empty builds'),
-            ('empty', [''], 'distinct non-empty builds'),
-            ('whitespace', [' 23F73 '], 'distinct non-empty builds'),
-            ('canonical repeat', ['23F77'], 'must not repeat the canonical build'),
-            ('no evidence', None, 'requires pin_evidence'),
-        ]
-        for name, alternatives, message in shapes:
-            with self.subTest(name):
-                pins = {k: dict(v) for k, v in run_journey.PINS.items()}
-                if alternatives is None:
-                    del pins[key]['pin_evidence']
-                else:
-                    pins[key]['runtime_build_alternatives'] = alternatives
+        for field, value, message in (('runtime_build', '23F77', 'runtime_build must not be pinned'),
+                                      ('runtime_build_alternatives', ['23F73'], 'runtime_build_alternatives must not be pinned'),
+                                      ('runtime_version', '27.2', 'runtime_version must be a major.minor version of iOS 26'),
+                                      ('runtime_version', '26', 'runtime_version must be a major.minor version of iOS 26'),
+                                      ('runtime_version', None, 'runtime_version must be a major.minor version of iOS 26')):
+            with self.subTest(field=field, value=value):
+                pins = {k: dict(v) for k, v in release_upgrade.PINS.items()}
+                pins[key][field] = value
                 with self.assertRaisesRegex(release_upgrade.UpgradeError, message):
                     release_upgrade.validate_pins(pins)
 
-    def test_a_pin_without_alternatives_needs_no_evidence(self):
-        pins = {key: dict(value) for key, value in run_journey.PINS.items()}
-        del pins[('iOS', '26', 'iPhone')]['runtime_build_alternatives']
-        del pins[('iOS', '26', 'iPhone')]['pin_evidence']
-        release_upgrade.validate_pins(pins)
+    def test_the_release_matrix_hands_the_version_to_the_jobs_and_no_build(self):
+        matrix = release_upgrade.upgrade_matrix(['v1.0.5'], ['backup.claimed'], self.synthetic_capacity())
+        for job in matrix['include']:
+            self.assertNotIn('runtime_build', job)
+            self.assertNotIn('runtime_id', job)
+            if job['platform'] == 'iOS':
+                self.assertEqual(job['runtime_version'], release_upgrade.PINS[(job['platform'], job['os'], job['device'])]['runtime_version'])
+
+    @staticmethod
+    def synthetic_capacity():
+        import test_release_upgrade
+        return test_release_upgrade.synthetic_capacity()
 
 
 if __name__ == '__main__':

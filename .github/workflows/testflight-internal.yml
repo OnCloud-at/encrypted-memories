@@ -939,7 +939,7 @@ jobs:
     env:
       # The lines that tell each case's result, timing and free disk. GitHub cuts a step log at about 10 MB, so the
       # journey step prints only these lines; the full output stays in the retained release-upgrade.log.
-      JOURNEY_LINES: '^(PASS |\*\*Upgrade check failed|(iOS|macOS) (old|new) bundle: |Free disk |Xcode toolchain: |Owned iOS Simulator: )|: the UI run |: case took | error: |\*\* (BUILD|TEST) (FAILED|INTERRUPTED) \*\*'
+      JOURNEY_LINES: '^(PASS |\*\*Upgrade check failed|(iOS|macOS) (old|new) bundle: |Free disk |Xcode toolchain: |Owned iOS Simulator( runtime)?: )|: the UI run |: case took | error: |\*\* (BUILD|TEST) (FAILED|INTERRUPTED) \*\*'
     steps:
       - name: Report upgrade check scope
         if: always()
@@ -1002,16 +1002,27 @@ jobs:
         id: ios26-runtime
         if: needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS' && matrix.os == '26'
         env:
-          UPGRADE_RUNTIME_ID: ${{ matrix.runtime_id }}
           UPGRADE_RUNTIME_VERSION: ${{ matrix.runtime_version }}
-          UPGRADE_RUNTIME_BUILD: ${{ matrix.runtime_build }}
         run: |
           set -euo pipefail
           runtime_dir="$(mktemp -d "$RUNNER_TEMP/upgrade-runtime.XXXXXX")"
           xcodebuild -downloadPlatform iOS -exportPath "$runtime_dir" -buildVersion "$UPGRADE_RUNTIME_VERSION" -architectureVariant arm64
           image="$(python3 scripts/upgrade-test/runtime_pin.py "$runtime_dir")"
           xcodebuild -importPlatform "$image"
-          python3 scripts/upgrade-test/run_journey.py --check-runtime
+
+      # The pin is an iOS version. Every build of it is accepted, so a different build never fails the job; the version and
+      # the build that this job uses go to the job summary. The job fails here only when no runtime of the major version is
+      # installed at the pinned version or newer, or when none of them is available.
+      - name: Select and report the iOS Simulator runtime
+        id: ios-runtime
+        if: needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS'
+        env:
+          UPGRADE_OS: ${{ matrix.os }}
+          UPGRADE_DEVICE: ${{ matrix.device }}
+          UPGRADE_RUNTIME_VERSION: ${{ matrix.runtime_version }}
+        run: |
+          set -euo pipefail
+          { echo '### iOS Simulator runtime'; python3 scripts/upgrade-test/run_journey.py --check-runtime; echo; } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Restore completed predecessor builds
         id: cache
@@ -1035,9 +1046,7 @@ jobs:
           UPGRADE_POINTS: ${{ matrix.points }}
           UPGRADE_OS: ${{ matrix.os }}
           UPGRADE_DEVICE: ${{ matrix.device }}
-          UPGRADE_RUNTIME_ID: ${{ matrix.runtime_id }}
           UPGRADE_RUNTIME_VERSION: ${{ matrix.runtime_version }}
-          UPGRADE_RUNTIME_BUILD: ${{ matrix.runtime_build }}
         run: |
           set -euo pipefail
           mapfile_path="$RUNNER_TEMP/upgrade-sources.txt"
@@ -1067,12 +1076,13 @@ jobs:
           TOOLCHAIN_OUTCOME: ${{ steps.toolchain.outcome }}
           DISK_OUTCOME: ${{ steps.disk.outcome }}
           RUNTIME_OUTCOME: ${{ steps.ios26-runtime.outcome }}
+          SELECTION_OUTCOME: ${{ steps.ios-runtime.outcome }}
           CACHE_OUTCOME: ${{ steps.cache.outcome }}
           JOURNEY_OUTCOME: ${{ steps.journey.outcome }}
         run: |
           {
             echo 'Both Apple uploads remain blocked. Correct the failed step and re-run, or use the explicit main-branch override.'
-            echo "Checkout: $CHECKOUT_OUTCOME; Python: $PYTHON_OUTCOME; XcodeGen: $XCODEGEN_OUTCOME; toolchain: $TOOLCHAIN_OUTCOME; free disk: $DISK_OUTCOME; iOS 26 runtime: $RUNTIME_OUTCOME; cache: $CACHE_OUTCOME; journey: $JOURNEY_OUTCOME."
+            echo "Checkout: $CHECKOUT_OUTCOME; Python: $PYTHON_OUTCOME; XcodeGen: $XCODEGEN_OUTCOME; toolchain: $TOOLCHAIN_OUTCOME; free disk: $DISK_OUTCOME; iOS 26 runtime: $RUNTIME_OUTCOME; runtime selection: $SELECTION_OUTCOME; cache: $CACHE_OUTCOME; journey: $JOURNEY_OUTCOME."
             echo 'The journey log reports the failing source, task boundary, and cause. Retained evidence contains the UI logs and result bundles.'
           } >> "$GITHUB_STEP_SUMMARY"
 

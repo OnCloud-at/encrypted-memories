@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Create an iPhone Duo simulator for the iOS 27.1 runtime of the pinned Xcode and print its UDID.
+"""Create an iPhone Duo simulator for an iOS 27 runtime of the pinned Xcode and print its UDID.
 
 Usage: create_duo_simulator.py --name <simulator name>
 
-The script prints nothing and exits 0 when the runner has no available iOS 27.1 runtime that supports the iPhone Duo
-device type. The caller decides whether that is a failure: the pull-request Duo job gives advice and skips, the nightly
-job fails. A failed `simctl` call exits non-zero. A newer runtime comes with a new Xcode pin and a new constant here.
+The script uses the newest available iOS 27 runtime of version 27.1 or newer that supports the iPhone Duo device type, in
+its newest build. A newer minor version or another build of a version never changes the result into a failure: the
+hosted image replaces runtimes and builds at any time. The script prints nothing and exits 0 when the runner has no such
+runtime. The caller decides whether that is a failure: the pull-request Duo job gives advice and skips, the nightly job
+fails. A failed `simctl` call exits non-zero. Another major version comes with a new Xcode pin and a new constant here.
 Both Duo workflows call this script, so the runtime choice exists once.
 """
 import argparse
@@ -15,16 +17,24 @@ import subprocess
 import sys
 
 DEVICE_TYPE = "iPhone Duo"
-RUNTIME_VERSION = "27.1"
+RUNTIME_MAJOR = 27
+RUNTIME_FLOOR = (27, 1)
 
 
 def simctl(*args):
     return subprocess.run(["xcrun", "simctl", *args], check=True, capture_output=True, text=True).stdout
 
 
+def version_key(version):
+    """(major, minor) of an iOS version such as 27.2 or 27.1.2, None for any other text."""
+    match = re.fullmatch(r"([0-9]+)\.([0-9]+)(?:\.[0-9]+)*", version)
+    return None if match is None else (int(match.group(1)), int(match.group(2)))
+
+
 def version_matches(version):
-    """27.1 and 27.1.x match; 27.10 does not."""
-    return version == RUNTIME_VERSION or version.startswith(RUNTIME_VERSION + ".")
+    """iOS 27.1 and every newer minor version of iOS 27 (27.1.2, 27.2, 27.10) match; 27.0 and iOS 28 do not."""
+    key = version_key(version)
+    return key is not None and key[0] == RUNTIME_MAJOR and key >= RUNTIME_FLOOR
 
 
 def build_key(build):
@@ -48,7 +58,7 @@ def main(argv):
     ]
     if not types or not runtimes:
         return 0
-    runtime = max(runtimes, key=lambda r: build_key(r["buildversion"]))
+    runtime = max(runtimes, key=lambda r: (version_key(r["version"]), build_key(r["buildversion"])))
     sys.stderr.write("runtime " + runtime["identifier"] + " build " + runtime["buildversion"] + "\n")
     print(simctl("create", arguments.name, types[0]["identifier"], runtime["identifier"]).strip())
     return 0

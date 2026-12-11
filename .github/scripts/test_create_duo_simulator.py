@@ -65,7 +65,9 @@ class CreateDuoSimulatorTests(unittest.TestCase):
             "no Duo device type": ([], [runtime()]),
             "no runtime": ([DUO_TYPE], []),
             "another major version": ([DUO_TYPE], [runtime(version="26.4")]),
-            "27.10 is not 27.1": ([DUO_TYPE], [runtime(version="27.10")]),
+            "a later major version needs its own Xcode pin": ([DUO_TYPE], [runtime(version="28.0")]),
+            "an older minor version than 27.1": ([DUO_TYPE], [runtime(version="27.0")]),
+            "not a version": ([DUO_TYPE], [runtime(version="27")]),
             "runtime not available": ([DUO_TYPE], [runtime(available=False)]),
             "another platform": ([DUO_TYPE], [runtime(platform="watchOS")]),
             "runtime without the Duo type": ([DUO_TYPE], [runtime(types=("iPhone 17",))]),
@@ -80,6 +82,16 @@ class CreateDuoSimulatorTests(unittest.TestCase):
     def test_a_patch_runtime_of_27_1_matches(self):
         result, _ = self.run_script([DUO_TYPE], [runtime(version="27.1.2")])
         self.assertEqual(result.stdout.strip(), UDID)
+
+    def test_a_newer_minor_version_of_ios_27_is_used_and_beats_an_older_one_with_a_higher_build(self):
+        # The hosted image replaces runtimes: iOS 27.2 must not turn the Duo job red, and the version decides before the build.
+        result, created = self.run_script(
+            [DUO_TYPE], [runtime(version="27.1", build="24B99"), runtime(version="27.2", build="24C1"),
+                         runtime(version="27.10", build="24D1"), runtime(version="27.2", build="24C0")])
+        self.assertEqual(result.stdout.strip(), UDID)
+        self.assertIn("iOS-24D1", created)
+        result, created = self.run_script([DUO_TYPE], [runtime(version="27.2", build="24C0"), runtime(version="27.2", build="24C1")])
+        self.assertIn("iOS-24C1", created, "the newest build of the version")
 
     def test_a_failed_simulator_creation_fails_the_script(self):
         result, _ = self.run_script([DUO_TYPE], [runtime()], create_fails=True)

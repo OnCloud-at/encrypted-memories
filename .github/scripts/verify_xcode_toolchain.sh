@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # Verify the reviewed hosted toolchain before dependencies or upgrade caches are used.
+# The Xcode version must equal the reviewed version: another version is a real change of the toolchain. The Xcode build
+# is recorded and compared, but a different build of the same version only warns. The hosted image replaces the build
+# of an Xcode version without notice, and a changed build number is no defect of the code (#1773).
 set -euo pipefail
 source .github/scripts/release_failure.sh
 # The reviewed pins are the defaults of the prepare-apple-build action. The caller passes them; this script has none.
@@ -19,6 +22,13 @@ fi
 printf 'DEVELOPER_DIR=%s\n%s\n' "$DEVELOPER_DIR" "$xcode_output"
 xcode_version="$(awk '/^Xcode / { print $2; exit }' <<< "$xcode_output")"
 xcode_build="$(awk '/^Build version / { print $3; exit }' <<< "$xcode_output")"
-[[ "$xcode_version" == "$expected_version" && "$xcode_build" == "$expected_build" ]] || release_fail toolchain \
-  "The runner uses Xcode '${xcode_version:-unknown}' build '${xcode_build:-unknown}'; expected '$expected_version' build '$expected_build'." \
-  "Select the reviewed version and build, or update both pins in a reviewed change."
+[[ "$xcode_version" == "$expected_version" ]] || release_fail toolchain \
+  "The runner uses Xcode '${xcode_version:-unknown}'; expected Xcode '$expected_version'." \
+  "Select the reviewed version, or update the pin in a reviewed change."
+if [[ "$xcode_build" != "$expected_build" ]]; then
+  message="The runner uses build '${xcode_build:-unknown}' of Xcode $xcode_version; the reviewed build is '$expected_build'. The job goes on."
+  echo "::warning title=Xcode build differs from the reviewed build::$message"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '%s\n\n' "$message" >> "$GITHUB_STEP_SUMMARY"
+  fi
+fi

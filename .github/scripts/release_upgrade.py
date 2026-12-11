@@ -33,25 +33,22 @@ PINS = {(item["platform"], item["os"], item["device"]): item for item in CONFIG[
 
 
 def validate_pins(pins):
-    """Every iOS configuration states `newest_runtime`; exactly one sets it. That one is the local default pin and the
-    only job that must run on the newest runtime of its major version. A new configuration without the field fails
-    when this module loads. `runtime_build_alternatives` names the other builds that Apple serves for the same
-    `runtime_version`; a pin with alternatives records its evidence in `pin_evidence`."""
+    """Every iOS configuration pins an iOS version (`runtime_version`, major.minor, in the major version `os`) and never a
+    build: Apple serves more than one build for a version and replaces builds, so every build of the version is
+    accepted. Every iOS configuration also states `newest_runtime`; exactly one sets it. That one is the local default pin
+    and follows the newest installed runtime of its major version, with the pinned version as the floor. The other
+    configurations use their pinned version when it is installed. A new configuration without the fields, or with a build
+    field, fails when this module loads."""
     ios = [key for key in pins if key[0] == "iOS"]
     for key in ios:
         if not isinstance(pins[key].get("newest_runtime"), bool):
             raise UpgradeError(f"newest_runtime must be true or false for {key} in release_upgrade_config.json")
-        alternatives = pins[key].get("runtime_build_alternatives", [])
-        build = pins[key]["runtime_build"]
-        if (not isinstance(alternatives, list) or
-                any(not isinstance(value, str) or not value.strip() or value != value.strip()
-                    for value in alternatives) or
-                len(set(alternatives)) != len(alternatives)):
-            raise UpgradeError(f"runtime_build_alternatives must list distinct non-empty builds for {key}")
-        if build in alternatives:
-            raise UpgradeError(f"runtime_build_alternatives must not repeat the canonical build for {key}")
-        if alternatives and not str(pins[key].get("pin_evidence", "")).strip():
-            raise UpgradeError(f"runtime_build_alternatives requires pin_evidence for {key}")
+        version = pins[key].get("runtime_version")
+        if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+", version) or version.split(".")[0] != key[1]:
+            raise UpgradeError(f"runtime_version must be a major.minor version of iOS {key[1]} for {key} in release_upgrade_config.json")
+        for field in ("runtime_build", "runtime_build_alternatives"):
+            if field in pins[key]:
+                raise UpgradeError(f"{field} must not be pinned for {key}: every build of the version is accepted")
     if sum(pins[key]["newest_runtime"] for key in ios) != 1:
         raise UpgradeError("Exactly one iOS configuration must set newest_runtime in release_upgrade_config.json")
 
@@ -217,8 +214,7 @@ def upgrade_matrix(sources, points, override=None):
             job = {"platform": platform, "os": os_version, "device": device,
                    "shard": f"{index + 1}-of-{count}", "points": " ".join(points[start:end])}
             pin = PINS[(platform, os_version, device)]
-            job.update({key: pin.get(key, "") for key in ("runner", "runtime_version", "runtime_build")})
-            job["runtime_id"] = ("com.apple.CoreSimulator.SimRuntime.iOS-" + pin["runtime_version"].replace(".", "-")) if platform == "iOS" else ""
+            job.update({key: pin.get(key, "") for key in ("runner", "runtime_version")})
             job["available_gib"] = config["available_gib"]
             cases = max(1, len(sources)) * (end - start)
             job["planned_minutes"] = job_minutes(platform, max(1, len(sources)), end - start) + config["provision_minutes"]

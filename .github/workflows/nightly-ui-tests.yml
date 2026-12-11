@@ -271,9 +271,9 @@ jobs:
           if [[ -z "$udid" ]]; then
             {
               echo "### Nightly iPhone Duo UI tests: no iPhone Duo runtime"
-              echo "This runner image has no iOS 27.1 runtime with the iPhone Duo device type. The runtimes, the device types and the free disk are in the log of the first step. Nothing was tested, so the job fails."
+              echo "This runner image has no iOS 27 runtime of version 27.1 or newer with the iPhone Duo device type. The runtimes, the device types and the free disk are in the log of the first step. Nothing was tested, so the job fails."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::No iOS 27.1 runtime with the iPhone Duo device type on this runner: no UI test ran on the iPhone Duo."
+            echo "::error::No iOS 27 runtime of version 27.1 or newer with the iPhone Duo device type on this runner: no UI test ran on the iPhone Duo."
             exit 1
           fi
           echo "found=true" >> "$GITHUB_OUTPUT"
