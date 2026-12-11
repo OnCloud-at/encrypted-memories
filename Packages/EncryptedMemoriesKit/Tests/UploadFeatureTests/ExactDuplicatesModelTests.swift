@@ -21,7 +21,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
     private func makeModel(_ finder: FakeDuplicateFinder) -> (ExactDuplicatesModel, TrashLog) {
         let log = TrashLog()
-        let model = ExactDuplicatesModel(finder: finder) { log.calls.append($0) }
+        let model = ExactDuplicatesModel(finder: finder, didTrash: { log.calls.append($0) })
         return (model, log)
     }
 
@@ -1709,10 +1709,12 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let finder = FakeDuplicateFinder(scans: [.init(groups: manyGroups(60), coverage: .complete)])
         let lifetime = ExactDuplicatesAccountLifetime()
         var published = 0
-        let model = lifetime.replace(with: finder) { _, token in
-            XCTAssertTrue(lifetime.isCurrent(token))
-            published += 1
-        }!
+        let model = lifetime.replace(
+            with: finder,
+            didTrash: { _, token in
+                XCTAssertTrue(lifetime.isCurrent(token))
+                published += 1
+            })!
         await model.load()
         await model.mergeAll()
         XCTAssertEqual(published, 3)
@@ -2514,6 +2516,167 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(finder.merges, [.init(group: "A", kept: a2)])
         XCTAssertEqual(model.possibleGroups, [], "the merge moved a1 to Recently Deleted")
+    }
+
+    // MARK: - The keep suggestion of the different-details list
+
+    /// A model whose host trash path records each write in `log`, or throws `trashError`. In group A, copy `a2`
+    /// carries every detail that `a1` and `a3` carry, and more.
+    private func makeSuggestionModel(
+        _ finder: FakeDuplicateFinder, log: TrashLog, trashError: Error? = nil
+    ) -> ExactDuplicatesModel {
+        finder.fingerprints[a1] = ExactDuplicateFingerprint()
+        finder.fingerprints[a2] = described
+        finder.fingerprints[a3] = ExactDuplicateFingerprint()
+        return ExactDuplicatesModel(
+            finder: finder,
+            trashReviewCopies: { uids in
+                if let trashError { throw trashError }
+                log.calls.append(uids)
+            })
+    }
+
+    func testConfirmKeepsTheCopyWithEveryDetailAndMovesTheOthersToTheTrash() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let log = TrashLog()
+        let model = makeSuggestionModel(finder, log: log)
+        await model.load(checkAllGroups: true)
+        let suggestions = model.keepSuggestions(in: .differing, item: { _ in nil })
+        XCTAssertEqual(suggestions, [KeepSuggestion(groupID: "A", members: [a1, a2, a3], keep: a2)])
+
+        let outcome = await model.confirm(suggestions[0], in: .differing, item: { _ in nil })
+
+        XCTAssertEqual(outcome, .trashed(kept: a2, moved: [a1, a3]), "the suggested copy never moves")
+        XCTAssertEqual(log.calls, [[a1, a3]], "one write through the host trash path")
+        XCTAssertEqual(model.reviewGroups(.differing), [], "the group leaves the list once one copy remains")
+    }
+
+    func testConfirmMovesNothingWhenTheGroupOrTheSuggestionChangedSinceItWasShown() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let log = TrashLog()
+        let model = makeSuggestionModel(finder, log: log)
+        await model.load(checkAllGroups: true)
+        let shown = try XCTUnwrap(model.keepSuggestions(in: .differing, item: { _ in nil }).first)
+
+        let otherCopy = KeepSuggestion(groupID: "A", members: [a1, a2, a3], keep: a3)
+        let outcomeOfOtherCopy = await model.confirm(otherCopy, in: .differing, item: { _ in nil })
+        XCTAssertEqual(outcomeOfOtherCopy, .skipped, "the rule no longer suggests the copy that was shown")
+
+        model.didTrashElsewhere([a1])
+        let outcomeOfChangedGroup = await model.confirm(shown, in: .differing, item: { _ in nil })
+        XCTAssertEqual(outcomeOfChangedGroup, .skipped, "the group lost a copy since it was shown")
+
+        model.didTrashElsewhere([a3])
+        let outcomeOfLeftGroup = await model.confirm(shown, in: .differing, item: { _ in nil })
+        XCTAssertEqual(outcomeOfLeftGroup, .skipped, "the group left the list")
+        XCTAssertEqual(log.calls, [], "no copy moved")
+    }
+
+    func testAGroupWhereEachCopyLacksADetailOfAnotherHasNoSuggestion() async {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupB], coverage: .complete)])
+        finder.fingerprints = [
+            b1: ExactDuplicateFingerprint(device: "Test Camera"),
+            b2: ExactDuplicateFingerprint(pixelWidth: 4000, pixelHeight: 3000),
+        ]
+        let (model, _) = makeModel(finder)
+        await model.load(checkAllGroups: true)
+
+        XCTAssertEqual(model.reviewGroups(.differing).map(\.id), ["B"])
+        XCTAssertEqual(model.keepSuggestions(in: .differing, item: { _ in nil }), [])
+    }
+
+    func testConfirmAllMovesTheUnchangedGroupsInOneWriteAndKeepsTheChangedOne() async {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+        finder.fingerprints = [b1: ExactDuplicateFingerprint(), b2: described]
+        let log = TrashLog()
+        let model = makeSuggestionModel(finder, log: log)
+        await model.load(checkAllGroups: true)
+        let suggestions = model.keepSuggestions(in: .differing, item: { _ in nil })
+        XCTAssertEqual(suggestions.map(\.keep), [a2, b2])
+        XCTAssertEqual(
+            model.keepAllSummary(of: suggestions, in: .differing),
+            L10n.string("duplicates.keep_suggested_all_stay \(2)") + " "
+                + L10n.string("duplicates.keep_suggested_all_move \(3)"),
+            "two copies stay, three move, and no group is left without a suggestion")
+
+        model.didTrashElsewhere([a1])
+        let outcome = await model.confirmAll(suggestions, in: .differing, item: { _ in nil })
+
+        XCTAssertEqual(outcome, ReviewKeepAllOutcome(trashed: [suggestions[1]], skipped: ["A"]))
+        XCTAssertEqual(log.calls, [[b1]], "one trash write for every unchanged group")
+        XCTAssertEqual(model.reviewGroups(.differing).map(\.members), [[a2, a3]], "the changed group stays")
+    }
+
+    func testAFailedOrMissingTrashPathMovesNothingAndKeepsTheList() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let model = makeSuggestionModel(finder, log: TrashLog(), trashError: URLError(.timedOut))
+        await model.load(checkAllGroups: true)
+        let suggestion = try XCTUnwrap(model.keepSuggestions(in: .differing, item: { _ in nil }).first)
+
+        let failed = await model.confirm(suggestion, in: .differing, item: { _ in nil })
+
+        XCTAssertEqual(failed, .failed)
+        XCTAssertEqual(model.reviewGroups(.differing).map(\.id), ["A"], "a failed write leaves the list unchanged")
+        XCTAssertTrue(model.canConfirmKeepSuggestions)
+
+        let withoutPath = ExactDuplicatesModel(finder: finder)
+        await withoutPath.load(checkAllGroups: true)
+        let unavailable = await withoutPath.confirm(suggestion, in: .differing, item: { _ in nil })
+        XCTAssertEqual(unavailable, .failed, "without a host trash path no copy moves")
+        XCTAssertEqual(withoutPath.reviewGroups(.differing).map(\.id), ["A"])
+    }
+
+    func testNoMergeStartsWhileAConfirmationMovesCopies() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+        finder.fingerprints = [b1: described, b2: described]
+        var model: ExactDuplicatesModel?
+        var canMergeDuringTrash: Bool?
+        finder.fingerprints[a1] = ExactDuplicateFingerprint()
+        finder.fingerprints[a2] = described
+        finder.fingerprints[a3] = ExactDuplicateFingerprint()
+        let confirming = ExactDuplicatesModel(
+            finder: finder,
+            trashReviewCopies: { _ in
+                canMergeDuringTrash = model?.canMerge
+                await model?.merge(groupID: "B")
+            })
+        model = confirming
+        await confirming.load(checkAllGroups: true)
+        let suggestion = try XCTUnwrap(confirming.keepSuggestions(in: .differing, item: { _ in nil }).first)
+
+        _ = await confirming.confirm(suggestion, in: .differing, item: { _ in nil })
+
+        XCTAssertEqual(canMergeDuringTrash, false)
+        XCTAssertEqual(finder.merges, [], "a merge waits until the confirmation moved its copies")
+    }
+
+    func testNoConfirmationMovesCopiesWhileAMergeRuns() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+        finder.fingerprints = [b1: described, b2: described]
+        let log = TrashLog()
+        var model: ExactDuplicatesModel?
+        var suggestion: KeepSuggestion?
+        var outcome: ReviewKeepOutcome?
+        finder.fingerprints[a1] = ExactDuplicateFingerprint()
+        finder.fingerprints[a2] = described
+        finder.fingerprints[a3] = ExactDuplicateFingerprint()
+        let merging = ExactDuplicatesModel(
+            finder: finder,
+            didTrash: { _ in
+                // The merge reports its trash while it still runs.
+                guard let model, let suggestion else { return }
+                outcome = await model.confirm(suggestion, in: .differing, item: { _ in nil })
+            },
+            trashReviewCopies: { log.calls.append($0) })
+        model = merging
+        await merging.load(checkAllGroups: true)
+        suggestion = try XCTUnwrap(merging.keepSuggestions(in: .differing, item: { _ in nil }).first)
+
+        await merging.merge(groupID: "B")
+
+        XCTAssertEqual(finder.merges.map(\.group), ["B"])
+        XCTAssertEqual(outcome, .skipped)
+        XCTAssertEqual(log.calls, [], "no copy of the review list moved during the merge")
     }
 }
 

@@ -7723,6 +7723,150 @@
         "de": { "stringUnit": { "state": "translated", "value": "Bleibt" } }
       }
     },
+    "duplicates.keep_suggested": {
+      "comment": "Draft for issue #1784: button below one group of the different-details review list that offers keeping the suggested copy.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep the suggested copy" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Vorgeschlagene Kopie behalten" } }
+      }
+    },
+    "duplicates.keep_suggested_all": {
+      "comment": "Draft for issue #1784: button above the groups of the different-details review list that offers keeping every suggested copy.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep all suggested copies" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alle vorgeschlagenen Kopien behalten" } }
+      }
+    },
+    "duplicates.keep_suggested_confirm": {
+      "comment": "Draft for issue #1784: destructive confirmation button that moves the other copies of a group to the Trash.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Move to Trash" } },
+        "de": { "stringUnit": { "state": "translated", "value": "In den Papierkorb legen" } }
+      }
+    },
+    "duplicates.keep_suggested_title": {
+      "comment": "Draft for issue #1784: title of the confirmation that keeps the suggested copy of one group.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep this copy?" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Diese Kopie behalten?" } }
+      }
+    },
+    "duplicates.keep_suggested_message %lld": {
+      "comment": "Draft for issue #1784: confirmation message of one group. The number is the copies that move to Recently Deleted; the marked copy stays.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "The marked copy stays in your library. %lld other copy moves to Recently Deleted, where you can restore it." } },
+              "other": { "stringUnit": { "state": "translated", "value": "The marked copy stays in your library. %lld other copies move to Recently Deleted, where you can restore them." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Die markierte Kopie bleibt in deiner Mediathek. %lld andere Kopie kommt in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } },
+              "other": { "stringUnit": { "state": "translated", "value": "Die markierte Kopie bleibt in deiner Mediathek. %lld andere Kopien kommen in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_all_title": {
+      "comment": "Draft for issue #1784: title of the confirmation that keeps every suggested copy of the different-details review list.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep the suggested copies?" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die vorgeschlagenen Kopien behalten?" } }
+      }
+    },
+    "duplicates.keep_suggested_all_stay %lld": {
+      "comment": "Draft for issue #1784: first sentence of the confirm-all summary. The number is the copies that stay, one for each group.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld copy stays in your library." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld copies stay in your library." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie bleibt in deiner Mediathek." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien bleiben in deiner Mediathek." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_all_move %lld": {
+      "comment": "Draft for issue #1784: second sentence of the confirm-all summary. The number is the copies that move to Recently Deleted.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld copy moves to Recently Deleted, where you can restore it." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld copies move to Recently Deleted, where you can restore them." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie kommt in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien kommen in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_all_without %lld": {
+      "comment": "Draft for issue #1784: last sentence of the confirm-all summary, only when a group has no suggestion. The number is those groups.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld group has no suggested copy and stays as it is." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld groups have no suggested copy and stay as they are." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Gruppe hat keine vorgeschlagene Kopie und bleibt, wie sie ist." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Gruppen haben keine vorgeschlagene Kopie und bleiben, wie sie sind." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_failed_title": {
+      "comment": "Draft for issue #1784: title of the notice when the copies of a keep suggestion could not be moved to the Trash.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Nothing was moved" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nichts wurde verschoben" } }
+      }
+    },
+    "duplicates.keep_suggested_failed_message": {
+      "comment": "Draft for issue #1784: notice when the copies of a keep suggestion could not be moved to the Trash.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The copies could not be moved to the Trash." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die Kopien konnten nicht in den Papierkorb gelegt werden." } }
+      }
+    },
+    "duplicates.member_suggested": {
+      "comment": "Draft for issue #1784: spoken after the position of the copy that the rule suggests keeping.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "suggested to keep" } },
+        "de": { "stringUnit": { "state": "translated", "value": "zum Behalten vorgeschlagen" } }
+      }
+    },
     "duplicates.badge_shared": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Shared with others" } },

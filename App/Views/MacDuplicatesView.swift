@@ -57,6 +57,7 @@ struct MacDuplicatesView: View {
             if let list = shownReview {
                 ExactDuplicatesReviewView(
                     model: model, list: list, item: item, libraryRevision: libraryRevision,
+                    accent: .accentColor, cornerRadius: Self.cornerRadius,
                     onOpen: { onOpenReview(list, $0, $1) }, cover: cover)
             }
         }

@@ -443,6 +443,8 @@ public final class ExactDuplicatesModel {
     public private(set) var possibleSizes: [PhotoUID: Int64] = [:]
     /// `possibleGroups` as their review list shows them, with a size that differs among their details.
     private var possibleReviewGroups: [ExactDuplicateReviewGroup] = []
+    /// A keep-suggestion confirmation moves copies to the Trash.
+    public private(set) var isMovingReviewSuggestions = false
     /// The check of possibly identical photos runs.
     public private(set) var isCheckingPossibleDuplicates = false
     /// The last check of possibly identical photos could not read the library; `possibleGroups` are older.
@@ -596,17 +598,24 @@ public final class ExactDuplicatesModel {
     @ObservationIgnored private let finder: any ExactDuplicateMerging
     /// Called with the photos that a merge moved to Recently Deleted, so the library stops showing them.
     @ObservationIgnored private let didTrash: @MainActor ([PhotoUID]) async -> Void
+    /// Moves review-list copies to the Trash through the host's existing Move to Trash path, so they stay
+    /// restorable from Recently Deleted. The default fails closed: without a host path, no copy moves.
+    @ObservationIgnored private let trashReviewCopies: @MainActor ([PhotoUID]) async throws -> Void
 
     /// The rule of the check of possibly identical photos that an open screen runs. Nil: no such check runs.
     @ObservationIgnored private let possibleDuplicatePolicy: PossibleDuplicatePolicy?
 
     public init(
         finder: any ExactDuplicateMerging, possibleDuplicatePolicy: PossibleDuplicatePolicy? = nil,
-        didTrash: @escaping @MainActor ([PhotoUID]) async -> Void = { _ in }
+        didTrash: @escaping @MainActor ([PhotoUID]) async -> Void = { _ in },
+        trashReviewCopies: @escaping @MainActor ([PhotoUID]) async throws -> Void = { _ in
+            throw ExactDuplicateReviewError.trashPathUnavailable
+        }
     ) {
         self.finder = finder
         self.possibleDuplicatePolicy = possibleDuplicatePolicy
         self.didTrash = didTrash
+        self.trashReviewCopies = trashReviewCopies
     }
 
     /// False while the content index misses photos, so more duplicates can appear later.
@@ -799,12 +808,15 @@ public final class ExactDuplicatesModel {
         reviewGroups(list).first { $0.id == id }
     }
 
-    /// The spoken label of a copy of a review list: its position among the copies of its group, and its size.
+    /// The spoken label of a copy of a review list: its position among the copies of its group, its size, and
+    /// whether the rule suggests keeping it.
     public func accessibilityLabel(
-        of member: PhotoUID, in group: ExactDuplicateReviewGroup, of list: ExactDuplicateReviewList
+        of member: PhotoUID, in group: ExactDuplicateReviewGroup, of list: ExactDuplicateReviewList,
+        suggested: Bool = false
     ) -> String {
         var parts = [Self.positionLabel(of: member, in: group.members)]
         if let size = byteSize(of: member, in: list) { parts.append(Self.byteText(size)) }
+        if suggested { parts.append(L10n.string("duplicates.member_suggested")) }
         return Self.spokenLabel(parts)
     }
 
@@ -846,6 +858,107 @@ public final class ExactDuplicatesModel {
         return L10n.string("duplicates.differing_line \(ListFormatter.localizedString(byJoining: words))")
     }
 
+    // MARK: - The keep suggestion of a review list
+
+    /// The metadata of the review-list copies: what an earlier launch saved, and what this session read.
+    private var reviewFingerprints: [PhotoUID: ExactDuplicateFingerprint] {
+        storedFingerprints.merging(knownFingerprints) { _, read in read }
+    }
+
+    /// The copy that the rule suggests keeping in `group`: the unique copy that carries every detail that any other
+    /// copy of the group carries, in the fields that `differenceLine(of:item:)` compares. Nil when no copy is a
+    /// superset of the others, or when two tie.
+    public func keepSuggestion(of group: ExactDuplicateReviewGroup, item: (PhotoUID) -> PhotoItem?) -> PhotoUID? {
+        group.keepSuggestion(by: reviewFingerprints, livePhoto: { item($0)?.isLivePhoto == true })
+    }
+
+    /// Every group of `list` with its suggested copy to keep, in the order of the list. Groups without a
+    /// suggestion are left out.
+    public func keepSuggestions(in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?) -> [KeepSuggestion] {
+        reviewGroups(list).compactMap { group in
+            guard let keep = keepSuggestion(of: group, item: item) else { return nil }
+            return KeepSuggestion(groupID: group.id, members: group.members, keep: keep)
+        }
+    }
+
+    /// A keep suggestion can be confirmed now: no merge and no other confirmation runs.
+    public var canConfirmKeepSuggestions: Bool { !isRetired && !isMerging && !isMovingReviewSuggestions }
+
+    /// The copies that confirming `suggestion` moves to the Trash, read from the group as `list` shows it now. Nil
+    /// when the group changed since the confirmation showed it: it left the list, its copies differ, or the rule
+    /// no longer suggests the shown copy. Then every copy of the group stays.
+    private func copiesToTrash(
+        for suggestion: KeepSuggestion, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
+    ) -> [PhotoUID]? {
+        guard let current = reviewGroup(list, id: suggestion.groupID), current.members == suggestion.members,
+            keepSuggestion(of: current, item: item) == suggestion.keep
+        else { return nil }
+        let moved = current.members.filter { $0 != suggestion.keep }
+        return moved.isEmpty ? nil : moved
+    }
+
+    /// Confirms `suggestion` for `list`: re-reads the group now and moves every other copy to the Trash through the
+    /// host's Move to Trash path, but only while the group still holds the shown copies and the rule still suggests
+    /// the shown copy. A group that changed since the confirmation showed it keeps all its copies.
+    public func confirm(
+        _ suggestion: KeepSuggestion, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
+    ) async -> ReviewKeepOutcome {
+        let outcome = await confirmAll([suggestion], in: list, item: item)
+        if outcome.failed { return .failed }
+        guard let moved = outcome.trashed.first else { return .skipped }
+        return .trashed(kept: moved.keep, moved: moved.members.filter { $0 != moved.keep })
+    }
+
+    /// Confirms every `suggestions` of `list` at once. Each group is re-read first; a group that changed since the
+    /// summary showed it is skipped and keeps its copies. The other copies of the remaining groups move to the
+    /// Trash in one write through the host's Move to Trash path. Nothing moves while a merge runs.
+    public func confirmAll(
+        _ suggestions: [KeepSuggestion], in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
+    ) async -> ReviewKeepAllOutcome {
+        guard canConfirmKeepSuggestions else {
+            return ReviewKeepAllOutcome(skipped: suggestions.map(\.groupID))
+        }
+        var trashed: [KeepSuggestion] = []
+        var skipped: [String] = []
+        var moved: [PhotoUID] = []
+        for suggestion in suggestions {
+            if let copies = copiesToTrash(for: suggestion, in: list, item: item) {
+                moved += copies
+                trashed.append(suggestion)
+            } else {
+                skipped.append(suggestion.groupID)
+            }
+        }
+        guard !moved.isEmpty else { return ReviewKeepAllOutcome(skipped: skipped) }
+        isMovingReviewSuggestions = true
+        defer { isMovingReviewSuggestions = false }
+        do {
+            try await trashReviewCopies(moved)
+        } catch {
+            return ReviewKeepAllOutcome(skipped: suggestions.map(\.groupID), failed: true)
+        }
+        didTrashElsewhere(moved)
+        return ReviewKeepAllOutcome(trashed: trashed, skipped: skipped)
+    }
+
+    /// The message of the confirmation of one group: the shown copy stays, and how many copies move.
+    public func keepConfirmationMessage(for suggestion: KeepSuggestion) -> String {
+        L10n.string("duplicates.keep_suggested_message \(suggestion.members.count - 1)")
+    }
+
+    /// The summary of the confirmation of every suggestion of `list`: how many copies stay, how many move to
+    /// Recently Deleted, and how many groups have no suggestion and stay as they are.
+    public func keepAllSummary(of suggestions: [KeepSuggestion], in list: ExactDuplicateReviewList) -> String {
+        let moved = suggestions.reduce(0) { $0 + $1.members.count - 1 }
+        let without = reviewGroups(list).count - suggestions.count
+        var parts = [
+            L10n.string("duplicates.keep_suggested_all_stay \(suggestions.count)"),
+            L10n.string("duplicates.keep_suggested_all_move \(moved)"),
+        ]
+        if without > 0 { parts.append(L10n.string("duplicates.keep_suggested_all_without \(without)")) }
+        return parts.joined(separator: " ")
+    }
+
     /// The title and the text of the explanation beside `copyCountText`.
     public var infoTitle: String { L10n.string("duplicates.info_title") }
     public var infoMessage: String { L10n.string("duplicates.info_message") }
@@ -863,7 +976,8 @@ public final class ExactDuplicatesModel {
     }
 
     public var canMerge: Bool {
-        !isRetired && !isMerging && !isCheckingGroups && !hasInvalidatedGroups && phase != .loading && !groups.isEmpty
+        !isRetired && !isMerging && !isMovingReviewSuggestions && !isCheckingGroups && !hasInvalidatedGroups
+            && phase != .loading && !groups.isEmpty
     }
 
     public var mergeAllTitle: String {
@@ -1357,8 +1471,7 @@ public final class ExactDuplicatesModel {
     /// Builds the differing copies from the groups of the last scan and every known fingerprint, read in this session
     /// or saved by an earlier launch. A group is listed once the metadata of each of its copies are known.
     private func showDifferingGroups() {
-        let known = storedFingerprints.merging(knownFingerprints) { _, read in read }
-        let differing = scannedGroups.compactMap { $0.differing(by: known) }
+        let differing = scannedGroups.compactMap { $0.differing(by: reviewFingerprints) }
         if differing != differingGroups { differingGroups = differing }
         // Copies with the same bytes have the size of their content hash.
         var sizes: [PhotoUID: Int64] = [:]

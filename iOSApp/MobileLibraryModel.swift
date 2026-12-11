@@ -782,6 +782,13 @@ final class MobileLibraryModel {
         duplicateFinder = finder
         duplicates = duplicatesLifetime.replace(with: finder) { [weak self] trashed, token in
             await self?.removeMergedDuplicates(Set(trashed), account: token)
+        } trashReviewCopies: { [weak self] uids in
+            // The viewer's Move to Trash path. The review list holds photos of the server library only; without a
+            // backend, `trashItems` would return without a write, so nothing may move then.
+            guard let self, backend != nil, !uids.contains(where: \.isLocalPending) else {
+                throw ExactDuplicateReviewError.trashPathUnavailable
+            }
+            try await trashItems(Set(uids))
         }
     }
 

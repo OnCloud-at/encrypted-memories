@@ -385,6 +385,48 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertEqual(message.wait(until: "exists == true", timeout: 4), .timedOut, "the list does not open by itself")
     }
 
+    /// The review list marks the copy with the most details. Cancel on its confirmation moves nothing; the
+    /// confirmation moves the other copies to the Trash, so the list closes like after a trash in the viewer.
+    func testTheKeepSuggestionMovesTheOtherCopiesToTheTrashOnlyAfterTheConfirmation() {
+        openDuplicates(
+            fixture: "-EncryptedMemoriesDuplicatesFixture", extra: ["-EncryptedMemoriesDuplicatesDifferingDetails"])
+        XCTAssertTrue(group(0).waitForHostedExistence(), "the identical copies stay a group")
+        let row = app.buttons["duplicates.differing"]
+        XCTAssertTrue(row.waitForHostedExistence())
+        app.tapOnScreen(row)
+
+        let message = app.staticTexts["duplicates.differing.message"]
+        XCTAssertTrue(message.waitForHostedExistence())
+        // The fixture's second copy carries the dimensions that the first lacks.
+        let suggested = app.buttons["duplicates.differing.member.0.1"]
+        XCTAssertTrue(suggested.waitForHostedExistence())
+        waitUntil(suggested, "isSelected == true", "the copy with the most details is marked")
+        XCTAssertFalse(app.buttons["duplicates.differing.member.0.0"].isSelected)
+        XCTAssertTrue(app.buttons["duplicates.differing.keepSuggestedAll"].exists, "one action keeps every suggestion")
+        keepScreenshot("duplicates-ios-keep-suggested")
+        let keep = app.buttons["duplicates.differing.keepSuggested.0"]
+        XCTAssertTrue(keep.waitForHostedExistence())
+
+        app.tapOnScreen(keep)
+        let cancel = app.alerts.buttons["duplicates.differing.keepSuggested.cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForHostedExistence(), "the confirmation asks first")
+        waitUntil(cancel, "isHittable == true", "the cancel action is ready for a tap")
+        cancel.tap()
+        waitUntilGone(cancel, "Cancel closes the confirmation")
+        XCTAssertTrue(message.exists, "Cancel moves nothing, so the list stays")
+        XCTAssertTrue(suggested.isSelected, "the mark stays")
+
+        app.tapOnScreen(keep)
+        let confirm = app.alerts.buttons["duplicates.differing.keepSuggested.dialog"].firstMatch
+        XCTAssertTrue(confirm.waitForHostedExistence(), "the confirmation asks again")
+        waitUntil(confirm, "isHittable == true", "the confirm action is ready for a tap")
+        confirm.tap()
+
+        waitUntilGone(message, "the list closes once its last group has one copy left")
+        XCTAssertTrue(group(0).waitForExistence(timeout: 10), "the identical copies stay")
+        XCTAssertFalse(row.exists, "no differing copies are left")
+    }
+
     func testPossiblyIdenticalPhotosOpenInTheLibraryViewerAndLeaveAfterTheTrash() {
         openDuplicates(
             fixture: "-EncryptedMemoriesDuplicatesFixture", extra: ["-EncryptedMemoriesDuplicatesPossibleDetails"])
