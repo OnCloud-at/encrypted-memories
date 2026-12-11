@@ -611,12 +611,10 @@ final class AppModel {
 
     func makeDuplicatesModel(
         for facade: ProtonClientFacade,
-        didTrash: @escaping @MainActor ([PhotoUID], ExactDuplicatesAccountLifetime.Token) async -> Void,
-        trashReviewCopies: @escaping @MainActor ([PhotoUID]) async throws -> Void
+        didTrash: @escaping @MainActor ([PhotoUID], ExactDuplicatesAccountLifetime.Token) async -> Void
     ) -> ExactDuplicatesModel? {
         guard self.facade === facade, case .ready = backend else { return nil }
-        return duplicatesLifetime.replace(
-            with: facade.exactDuplicates, didTrash: didTrash, trashReviewCopies: trashReviewCopies)
+        return duplicatesLifetime.replace(with: facade.exactDuplicates, didTrash: didTrash)
     }
 
     func isCurrentDuplicatesAccount(_ token: ExactDuplicatesAccountLifetime.Token) -> Bool {

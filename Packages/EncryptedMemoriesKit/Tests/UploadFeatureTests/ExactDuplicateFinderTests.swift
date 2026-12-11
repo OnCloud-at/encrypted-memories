@@ -3981,6 +3981,92 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(violations, [])
     }
 
+    func testTheKeptCarriesEveryRuleMovesACopyWithFewerDetailsAndCarriesItsFavoriteAndAlbums() async throws {
+        let kept = server.seedLink(digest: digest("a"))
+        let poorer = server.seedLink(digest: digest("a"))
+        server.setFingerprint(described, of: kept)
+        server.setFingerprint(bare, of: poorer)
+        try await server.markFavorite([poorer])
+        server.fileIntoOwnAlbum(poorer)
+        indexServer()
+        let group = try await onlyGroup()
+
+        let equal = try await finder.merge(group, keeping: kept)
+        XCTAssertEqual(
+            equal, .merged(kept: kept, trashed: [], keptDuplicates: [poorer: .differentDetails]),
+            "the Duplicates merge never moves a copy with other metadata")
+        let request = ExactDuplicateMergeRequest(
+            group: ExactDuplicateGroup(
+                contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
+                fingerprint: described),
+            kept: kept, isKeptChosen: true, details: .keptCarriesEvery)
+        let outcome = try await finder.merge([request])[0].get()
+
+        XCTAssertEqual(outcome, .merged(kept: kept, trashed: [poorer], keptDuplicates: [:]))
+        let keptLink = try XCTUnwrap(server.links.first { $0.linkID == kept.nodeID })
+        XCTAssertTrue(keptLink.favorite, "the favorite of the trashed copy moves to the kept copy")
+        XCTAssertTrue(keptLink.albums.contains(.init(volumeID: "vol", albumID: "own-album")))
+        XCTAssertEqual(server.links.first { $0.linkID == poorer.nodeID }?.state, .trashed)
+        XCTAssertEqual(violations, [])
+    }
+
+    func testTheKeptCarriesEveryRuleKeepsTheWholeGroupWhenOneCopyCannotMove() async throws {
+        // Each group holds the kept copy, a poorer copy that could move, and one copy that cannot.
+        let names = [
+            "details", "shared", "shared album", "unreadable", "related file", "left the library", "kept unreadable",
+        ]
+        let copies = names.map { name in
+            let seeded = (0..<3).map { _ in server.seedLink(digest: digest(name)) }
+            return (kept: seeded[0], poorer: seeded[1], blocking: seeded[2])
+        }
+        for copy in copies {
+            server.setFingerprint(described, of: copy.kept)
+            server.setFingerprint(bare, of: copy.poorer)
+            server.setFingerprint(bare, of: copy.blocking)
+        }
+        server.setFingerprint(
+            ExactDuplicateFingerprint(
+                captureTime: Date(timeIntervalSince1970: 1_720_000_000), device: "Other Camera",
+                mimeType: "image/heic"),
+            of: copies[0].blocking)
+        server.share(copies[1].blocking)
+        // An own album and an album that another person shares.
+        server.decorate(copies[2].blocking)
+        server.makeDetailsUnreadable(of: copies[3].blocking)
+        server.makeDetailsUnreadable(of: copies[6].kept)
+        // A Live Photo video that the kept copy lacks; no copy of it is uploaded.
+        _ = server.seedLink(digest: digest("video"), main: copies[4].blocking)
+        indexServer()
+        let groups = try await finder.duplicateGroups().groups
+        server.personTrash(copies[5].blocking)
+        let stepsBefore = server.steps.count
+        let requests = try copies.map { copy in
+            let group = try XCTUnwrap(groups.first { $0.members.contains(copy.kept) })
+            return ExactDuplicateMergeRequest(
+                group: ExactDuplicateGroup(
+                    contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
+                    fingerprint: described),
+                kept: copy.kept, isKeptChosen: true, details: .keptCarriesEvery)
+        }
+
+        let results = await finder.merge(requests)
+
+        let reasons: [ExactDuplicateKeepReason] = [
+            .differentDetails, .shared, .shared, .unreadable, .relatedFileWithoutTwin,
+        ]
+        for (index, reason) in reasons.enumerated() {
+            XCTAssertEqual(
+                try results[index].get(),
+                .merged(kept: copies[index].kept, trashed: [], keptDuplicates: [copies[index].blocking: reason]),
+                names[index])
+        }
+        XCTAssertEqual(try results[5].get(), .skipped(.groupChanged), "a shown copy left the library")
+        XCTAssertEqual(try results[6].get(), .skipped(.keptUnreadable), "the kept copy's details are unknown")
+        XCTAssertEqual(server.steps.count, stepsBefore, "no carry-over, upload, or trash")
+        for copy in copies { XCTAssertEqual(state(of: copy.poorer), .active, "the poorer copy stays with its group") }
+        XCTAssertEqual(violations, [])
+    }
+
     func testAMergeWritesNothingWhenTheKeptPhotoChangedItsMetadata() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let duplicate = server.seedLink(digest: digest("a"))

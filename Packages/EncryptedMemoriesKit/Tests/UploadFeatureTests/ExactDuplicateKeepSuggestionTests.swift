@@ -24,16 +24,11 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         let sets: [PhotoUID: Set<CopyDetail>] = [a: full, b: [.camera("Camera")], c: []]
         XCTAssertEqual(suggest([a, b, c], sets), a, "the copy with every detail of the others wins")
         XCTAssertEqual(suggest([c, b, a], sets), a, "the order of the members changes nothing")
-    }
-
-    func testAMissingDetailLosesAgainstACopyWithIt() {
-        // b lacks the place that a has, so a wins; c lacks the camera that a has.
-        let sets: [PhotoUID: Set<CopyDetail>] = [
-            a: [.place(latitude: 47, longitude: 15), .camera("Camera")],
-            b: [.camera("Camera")],
-            c: [.place(latitude: 47, longitude: 15)],
+        // b lacks the place that a has, and c lacks the camera that a has.
+        let partial: [PhotoUID: Set<CopyDetail>] = [
+            a: full, b: [.camera("Camera")], c: [.place(latitude: 47, longitude: 15)],
         ]
-        XCTAssertEqual(suggest([a, b, c], sets), a)
+        XCTAssertEqual(suggest([a, b, c], partial), a)
     }
 
     func testNoWinnerWhenEachCopyLacksADetailThatAnotherHas() {
@@ -77,20 +72,11 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         XCTAssertNil(suggest([a, b, c], tied), "two of three tie with the full set")
     }
 
-    func testCopiesWithoutAnyDetailsHaveNoSuggestion() {
-        let sets: [PhotoUID: Set<CopyDetail>] = [a: [], b: []]
-        XCTAssertNil(suggest([a, b], sets))
-    }
-
-    func testASingleCopyHasNoSuggestion() {
-        let sets: [PhotoUID: Set<CopyDetail>] = [a: [.date(date)]]
-        XCTAssertNil(suggest([a], sets), "one copy has nothing to move")
-    }
-
-    func testAReadThatFailsForOneCopyGivesNoSuggestion() {
-        let sets: [PhotoUID: Set<CopyDetail>] = [a: [.camera("Camera")], b: [.camera("Camera")]]
+    func testNoSuggestionWithoutDetailsForOneCopyOrWithACopyWhoseDetailsAreUnknown() {
+        XCTAssertNil(suggest([a, b], [a: [], b: []]), "copies without details tie")
+        XCTAssertNil(suggest([a], [a: [.date(date)]]), "one copy has nothing to move")
         let result = ExactDuplicateKeepSuggestion.mostDetailed(in: [a, b]) { member in
-            member == b ? nil : sets[member]
+            member == b ? nil : [.camera("Camera"), .date(date)]
         }
         XCTAssertNil(result, "unknown details fail closed")
     }
@@ -121,16 +107,32 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             "the full place does not carry the other latitude, so neither copy carries every detail")
     }
 
+    func testACopyCarriesEveryDetailOnlyWhenItsDetailsContainTheOtherOnes() {
+        let full = ExactDuplicateFingerprint(captureTime: date, latitude: 47, longitude: 15, device: "Camera")
+        let fewer = ExactDuplicateFingerprint(captureTime: date, device: "Camera")
+        let otherPlace = ExactDuplicateFingerprint(captureTime: date, latitude: 48, longitude: 15)
+        XCTAssertTrue(full.carriesEveryDetail(of: fewer))
+        XCTAssertTrue(full.carriesEveryDetail(of: full), "equal copies carry each other's details")
+        XCTAssertFalse(fewer.carriesEveryDetail(of: full), "the place is missing")
+        XCTAssertFalse(full.carriesEveryDetail(of: otherPlace), "another place is a detail that the copy lacks")
+        XCTAssertFalse(
+            full.carriesEveryDetail(of: .matchingOnly(a)), "a copy without comparable details is never covered")
+        XCTAssertFalse(ExactDuplicateFingerprint.matchingOnly(a).carriesEveryDetail(of: ExactDuplicateFingerprint()))
+    }
+
     // MARK: - The review group
 
-    func testTheGroupSuggestionCountsLivePhotoAsADetail() {
+    func testTheGroupSuggestionCountsLivePhotoAsADetailAndNeedsEveryCopyInTheLibrary() {
         let full = ExactDuplicateFingerprint(captureTime: date, device: "Camera")
         let fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [a: full, b: full]
         let group = ExactDuplicateReviewGroup(id: "g", members: [a, b], differences: [.livePhoto])
-        XCTAssertNil(group.keepSuggestion(by: fingerprints), "equal details tie without Live Photo")
+        XCTAssertNil(group.keepSuggestion(by: fingerprints, livePhoto: { _ in false }), "equal details tie")
         XCTAssertEqual(
             group.keepSuggestion(by: fingerprints, livePhoto: { $0 == a }), a,
             "the Live Photo carries a detail that the other copy lacks")
+        XCTAssertNil(
+            group.keepSuggestion(by: fingerprints, livePhoto: { $0 == a ? true : nil }),
+            "the library does not show b, so its Live Photo state is unknown")
     }
 
     func testTheGroupSuggestionIgnoresACopyThatMatchesOnlyItsNode() {
@@ -139,6 +141,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             b: .matchingOnly(b),
         ]
         let group = ExactDuplicateReviewGroup(id: "g", members: [a, b], differences: [.camera])
-        XCTAssertNil(group.keepSuggestion(by: fingerprints), "a copy without comparable details gives no suggestion")
+        XCTAssertNil(
+            group.keepSuggestion(by: fingerprints, livePhoto: { _ in false }),
+            "a copy without comparable details gives no suggestion")
     }
 }

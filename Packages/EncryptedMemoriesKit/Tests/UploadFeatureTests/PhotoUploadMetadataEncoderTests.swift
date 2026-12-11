@@ -49,7 +49,22 @@ final class PhotoUploadMetadataEncoderTests: XCTestCase {
                 name: .success("photo.jpg"), mimeType: "image/jpeg", revision: revision)
             XCTAssertEqual(decoded.latitude, latitude)
             XCTAssertEqual(decoded.longitude, longitude)
+            XCTAssertFalse(SDKPhotoMetadataReader.hasUnreadableDetails(revision))
         }
+        // A place section that does not decode is unknown, not absent: the photo can have a place.
+        let unreadable = FileRevision(
+            uid: SDKRevisionUid(volumeID: "test", nodeID: "photo", revisionID: "revision"),
+            state: .active, creationTime: 1, storageSize: 1, claimedSize: 1,
+            claimedDigests: FileContentDigests(sha1: nil, sha1Verified: false),
+            claimedModificationTime: nil, thumbnails: [],
+            claimedAdditionalMetadata: [
+                AdditionalMetadata(name: "Location", utf8JsonValue: Data(#"{"Latitude":"north"}"#.utf8))
+            ],
+            contentAuthor: nil)
+        XCTAssertNil(
+            SDKPhotoMetadataReader.metadata(name: .success("photo.jpg"), mimeType: "image/jpeg", revision: unreadable)
+                .latitude)
+        XCTAssertTrue(SDKPhotoMetadataReader.hasUnreadableDetails(unreadable))
     }
 
     func testEqualCoordinatesEmitOnlyADiagnosticAndKeepBothValues() throws {

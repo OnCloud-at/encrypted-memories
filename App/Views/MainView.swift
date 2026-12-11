@@ -1963,8 +1963,6 @@ struct MainView: View {
     private func installDuplicates() async {
         duplicates = model.makeDuplicatesModel(for: facade) { trashed, token in
             await commitDuplicateTrash(trashed, account: token)
-        } trashReviewCopies: { uids in
-            try await trashReviewCopies(uids)
         }
         guard let duplicates else {
             if selection == .duplicates { selection = .all }
@@ -1991,39 +1989,6 @@ struct MainView: View {
         await reloadFavorites(trashed: trashed, isCurrent: { model.isCurrentDuplicatesAccount(account) })
     }
 
-    /// Moves the copies of a review-list keep suggestion to the Trash through the viewer's Move to Trash steps.
-    /// Every copy must be a photo of the server library that the library shows; otherwise nothing moves. Throws when
-    /// another trash runs or the write fails, so the caller keeps every copy.
-    private func trashReviewCopies(_ uids: [PhotoUID]) async throws {
-        let items = timelineModel.allLibraryItems(matching: Set(uids))
-        guard !uids.isEmpty, items.count == Set(uids).count, !uids.contains(where: \.isLocalPending) else {
-            throw ExactDuplicateReviewError.trashPathUnavailable
-        }
-        guard !isTrashMutating else { throw ExactDuplicateReviewError.trashBusy }
-        isTrashMutating = true
-        defer { isTrashMutating = false }
-        try await trashServerPhotos(
-            items, locationOwner: OfflineLibraryManager.shared.captureLocationOwner())
-    }
-
-    /// The server part of Move to Trash: the trash write, then the library, the Duplicates screen, the map, the
-    /// offline locations and the favorites. Throws when the write fails; then nothing else changes.
-    private func trashServerPhotos(_ items: [PhotoItem], locationOwner: LocationCrawlSession.OwnerLease) async throws {
-        let uids = items.map(\.uid)
-        try await backend.trash(uids)
-        await timelineModel.commitTrash(items)
-        // A copy trashed in the viewer of a group, or anywhere else, leaves the Duplicates screen at once.
-        duplicates?.didTrashElsewhere(uids)
-        if mapClusterPresentation != nil { await mapClusterModel.commitTrash(items) }
-        await OfflineLibraryManager.shared.reconcileLocations(
-            items: timelineModel.wholeLibraryItemsForLocations,
-            owner: locationOwner,
-            metadata: backend,
-            recrawlRestoredItems: false
-        )
-        await reloadFavorites(trashed: Set(uids))
-    }
-
     private func trashPhotos(_ items: [PhotoItem], closeViewer: Bool) {
         guard !items.isEmpty, !isTrashMutating else { return }
         let local = items.filter(\.uid.isLocalPending).map(\.uid)
@@ -2047,7 +2012,18 @@ struct MainView: View {
                 }
             }
             do {
-                try await trashServerPhotos(items, locationOwner: locationOwner)
+                try await backend.trash(uids)
+                await timelineModel.commitTrash(items)
+                // A copy trashed in the viewer of a group, or anywhere else, leaves the Duplicates screen at once.
+                duplicates?.didTrashElsewhere(uids)
+                if mapClusterPresentation != nil { await mapClusterModel.commitTrash(items) }
+                await OfflineLibraryManager.shared.reconcileLocations(
+                    items: timelineModel.wholeLibraryItemsForLocations,
+                    owner: locationOwner,
+                    metadata: backend,
+                    recrawlRestoredItems: false
+                )
+                await reloadFavorites(trashed: Set(uids))
                 selectionMode = false
                 selectedUIDs = []
                 if closeViewer { closePhoto() }

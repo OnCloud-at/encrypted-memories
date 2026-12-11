@@ -31,21 +31,15 @@ public final class ExactDuplicatesAccountLifetime {
     /// publishing through `isCurrent(_:)`.
     public func replace(
         with finder: (any ExactDuplicateMerging)?,
-        didTrash: @escaping @MainActor ([PhotoUID], Token) async -> Void = { _, _ in },
-        trashReviewCopies: @escaping @MainActor ([PhotoUID]) async throws -> Void = { _ in
-            throw ExactDuplicateReviewError.trashPathUnavailable
-        }
+        didTrash: @escaping @MainActor ([PhotoUID], Token) async -> Void = { _, _ in }
     ) -> ExactDuplicatesModel? {
         retire()
         guard let finder else { return nil }
         let token = self.token
-        let next = ExactDuplicatesModel(
-            finder: finder, possibleDuplicatePolicy: .standard,
-            didTrash: { [weak self] trashed in
-                guard let self, self.isCurrent(token) else { return }
-                await didTrash(trashed, token)
-            },
-            trashReviewCopies: trashReviewCopies)
+        let next = ExactDuplicatesModel(finder: finder, possibleDuplicatePolicy: .standard) { [weak self] trashed in
+            guard let self, self.isCurrent(token) else { return }
+            await didTrash(trashed, token)
+        }
         model = next
         return next
     }

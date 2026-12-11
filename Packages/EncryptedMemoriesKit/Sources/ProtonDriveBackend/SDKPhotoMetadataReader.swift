@@ -114,14 +114,9 @@ enum SDKPhotoMetadataReader {
         name: Result<String, ProtonDriveSDKDriveError>, mimeType: String, revision: FileRevision
     ) -> PhotoMetadata {
         // Optional sections are independent. One absent or unsupported section must not discard other details.
-        let additional = revision.claimedAdditionalMetadata ?? []
-        func decode<T: Decodable>(_ type: T.Type, name: String) -> T? {
-            guard let data = additional.first(where: { $0.name == name })?.utf8JsonValue else { return nil }
-            return try? JSONDecoder().decode(type, from: data)
-        }
-        let media = decode(Media.self, name: "Media")
-        let camera = decode(Camera.self, name: "Camera")
-        let location = decode(Location.self, name: "Location")
+        let media = section(Media.self, named: "Media", of: revision)
+        let camera = section(Camera.self, named: "Camera", of: revision)
+        let location = section(Location.self, named: "Location", of: revision)
         let modificationTime = revision.claimedModificationTime.flatMap(SDKModificationTime.date(from:))
         return PhotoMetadata(
             filename: try? name.get(),
@@ -135,6 +130,29 @@ enum SDKPhotoMetadataReader {
             latitude: location?.latitude,
             longitude: location?.longitude
         )
+    }
+
+    /// A metadata section of `revision` that the fingerprint compares exists but does not decode. Its detail then is
+    /// unknown, not absent.
+    static func hasUnreadableDetails(_ revision: FileRevision) -> Bool {
+        isUnreadable(Media.self, named: "Media", of: revision)
+            || isUnreadable(Camera.self, named: "Camera", of: revision)
+            || isUnreadable(Location.self, named: "Location", of: revision)
+    }
+
+    private static func section<T: Decodable>(_ type: T.Type, named name: String, of revision: FileRevision) -> T? {
+        guard let data = sectionData(named: name, of: revision) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private static func isUnreadable<T: Decodable>(
+        _ type: T.Type, named name: String, of revision: FileRevision
+    ) -> Bool {
+        sectionData(named: name, of: revision) != nil && section(type, named: name, of: revision) == nil
+    }
+
+    private static func sectionData(named name: String, of revision: FileRevision) -> Data? {
+        (revision.claimedAdditionalMetadata ?? []).first(where: { $0.name == name })?.utf8JsonValue
     }
 
     // The SDK exposes decrypted sections of Proton's extended attributes, not full EXIF.

@@ -416,8 +416,8 @@ private struct ExactDuplicatesReviewRow: View {
 /// can move it to the trash. Nothing here merges a copy.
 ///
 /// In the "Same Photo, Different Details" list the rule also marks, per group, the copy that carries the most
-/// details, and offers to keep it: a button per group and one for every suggestion at once, each with a confirmation
-/// that moves the other copies to the Trash through the host's Move to Trash path.
+/// details, and offers to keep it: a button per group and one for every suggestion at once, each with a confirmation.
+/// The confirmation merges on the path of the Duplicates merge, which moves the other copies to Recently Deleted.
 public struct ExactDuplicatesReviewView<Cover: View>: View {
     private let model: ExactDuplicatesModel
     private let list: ExactDuplicateReviewList
@@ -430,10 +430,10 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
     private let cover: (PhotoUID) -> Cover
     /// The per-group confirmation that the person opened.
     @State private var confirming: KeepSuggestion?
-    /// The confirm-all dialog, with the suggestions that its summary showed.
-    @State private var confirmingAll: [KeepSuggestion]?
-    /// A trash write of a confirmation failed.
-    @State private var moveFailed = false
+    /// The confirm-all dialog: the suggestions and the summary as they were when it opened.
+    @State private var confirmingAll: (suggestions: [KeepSuggestion], summary: String)?
+    /// The result of a confirmation that did not move every copy: its title and its message.
+    @State private var result: (title: String, message: String)?
 
     /// `item` finds a copy in the library; a copy that it does not find yet cannot open. A host whose library is not
     /// observed passes a `libraryRevision` that changes with the photos it shows. `accent` colors the checkmark and
@@ -457,8 +457,8 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
     public var body: some View {
         // Read here, not in the lazy column, so a change of the groups redraws the list.
         let groups = Array(model.reviewGroups(list).enumerated())
-        // The draft offers the keep suggestion in the "Same Photo, Different Details" list only.
-        let suggestions = list == .differing ? model.keepSuggestions(in: list, item: item) : []
+        // The model offers the keep suggestion in the "Same Photo, Different Details" list only.
+        let suggestions = model.keepSuggestions(in: list, item: item)
         let suggestionByGroup = Dictionary(uniqueKeysWithValues: suggestions.map { ($0.groupID, $0) })
         DuplicatesColumn(refreshing: nil) { margin in
             Text(list.message)
@@ -466,13 +466,29 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
                 .accessibilityIdentifier("\(list.identifier).message")
+            if let line = model.mergeAllLine {
+                // Keeping every suggestion runs like Merge All: in batches, with progress and Stop.
+                ExactDuplicatesProgressRow(
+                    line: line, identifier: "\(list.identifier).keepProgress",
+                    stop: { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll
+                )
+                .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
+            }
             if !suggestions.isEmpty {
-                Button(L10n.string("duplicates.keep_suggested_all")) { confirmingAll = suggestions }
-                    .buttonStyle(.bordered)
-                    .disabled(!model.canConfirmKeepSuggestions)
-                    .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("\(list.identifier).keepSuggestedAll")
+                Button {
+                    confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
+                } label: {
+                    // A long label at a large text size wraps instead of being cut.
+                    Text(L10n.string("duplicates.keep_suggested_all"))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(Self.keepControlSize)
+                .disabled(!model.canConfirmKeepSuggestions)
+                .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
+                .padding(.top, 4)
+                .accessibilityIdentifier("\(list.identifier).keepSuggestedAll")
             }
             ForEach(groups, id: \.element.id) { index, group in
                 section(group, at: index, margin: margin, suggestion: suggestionByGroup[group.id])
@@ -484,9 +500,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         ) {
             Button(L10n.string("duplicates.keep_suggested_confirm"), role: .destructive) {
                 guard let suggestion = confirming else { return }
-                Task {
-                    if case .failed = await model.confirm(suggestion, in: list, item: item) { moveFailed = true }
-                }
+                confirm([suggestion])
             }
             .accessibilityIdentifier("\(list.identifier).keepSuggested.dialog")
             Button(L10n.string("action.cancel"), role: .cancel) {}
@@ -499,20 +513,43 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
             isPresented: Binding(get: { confirmingAll != nil }, set: { if !$0 { confirmingAll = nil } })
         ) {
             Button(L10n.string("duplicates.keep_suggested_confirm"), role: .destructive) {
-                guard let suggestions = confirmingAll else { return }
-                Task {
-                    if (await model.confirmAll(suggestions, in: list, item: item)).failed { moveFailed = true }
-                }
+                guard let suggestions = confirmingAll?.suggestions else { return }
+                confirm(suggestions)
             }
             .accessibilityIdentifier("\(list.identifier).keepSuggestedAll.dialog")
             Button(L10n.string("action.cancel"), role: .cancel) {}
         } message: {
-            if let suggestions = confirmingAll { Text(model.keepAllSummary(of: suggestions, in: list)) }
+            if let summary = confirmingAll?.summary { Text(summary) }
         }
-        .alert(L10n.string("duplicates.keep_suggested_failed_title"), isPresented: $moveFailed) {
+        .alert(
+            result?.title ?? "",
+            isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })
+        ) {
             Button(L10n.string("action.ok"), role: .cancel) {}
         } message: {
-            Text(L10n.string("duplicates.keep_suggested_failed_message"))
+            if let message = result?.message, !message.isEmpty { Text(message) }
+        }
+    }
+
+    /// The size of the keep buttons. On iOS and iPadOS a large bordered button keeps a touch target of at least
+    /// 44 points.
+    private static var keepControlSize: ControlSize {
+        #if os(iOS)
+            .large
+        #else
+            .regular
+        #endif
+    }
+
+    private func confirm(_ suggestions: [KeepSuggestion]) {
+        Task {
+            let outcome = await model.confirm(suggestions, in: list, item: item)
+            if let message = model.keepFailureMessage(for: outcome) {
+                result = (L10n.string("duplicates.keep_suggested_failed_title"), message)
+            } else if let notice = model.notice {
+                // The merge kept copies for a reason, or Stop ended it: the texts of the Duplicates merge say why.
+                result = (notice.title, notice.message)
+            }
         }
     }
 
@@ -560,8 +597,9 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
     private func keepButton(_ suggestion: KeepSuggestion, at index: Int) -> some View {
         Button(L10n.string("duplicates.keep_suggested")) { confirming = suggestion }
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(Self.keepControlSize)
             .disabled(!model.canConfirmKeepSuggestions)
+            .accessibilityLabel(model.keepButtonAccessibilityLabel(for: suggestion))
             .accessibilityIdentifier("\(list.identifier).keepSuggested.\(index)")
     }
 }

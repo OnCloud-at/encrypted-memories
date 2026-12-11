@@ -7847,17 +7847,39 @@
       }
     },
     "duplicates.keep_suggested_failed_title": {
-      "comment": "Draft for issue #1784: title of the notice when the copies of a keep suggestion could not be moved to the Trash.",
+      "comment": "Draft for issue #1784: title of the notice when not every copy of a keep suggestion moved to the Trash. Some copies can have moved.",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Nothing was moved" } },
-        "de": { "stringUnit": { "state": "translated", "value": "Nichts wurde verschoben" } }
+        "en": { "stringUnit": { "state": "translated", "value": "Not every copy was moved" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nicht alle Kopien wurden verschoben" } }
       }
     },
-    "duplicates.keep_suggested_failed_message": {
-      "comment": "Draft for issue #1784: notice when the copies of a keep suggestion could not be moved to the Trash.",
+    "duplicates.keep_suggested_failed_count %lld": {
+      "comment": "Draft for issue #1784: notice after a failed keep suggestion. The number is the copies that should have moved and are still in the library, as read again after the failure.",
+      "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "The copies could not be moved to the Trash." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Die Kopien konnten nicht in den Papierkorb gelegt werden." } }
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. %lld copy is still in your library." } },
+              "other": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. %lld copies are still in your library." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. %lld Kopie ist noch in deiner Mediathek." } },
+              "other": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. %lld Kopien sind noch in deiner Mediathek." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_failed_unknown": {
+      "comment": "Draft for issue #1784: notice after a failed keep suggestion when the library could not be read again, so the number of copies left is unknown.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. The list shows what is left after the next check." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. Die Liste zeigt nach der nächsten Prüfung, was übrig ist." } }
       }
     },
     "duplicates.member_suggested": {

@@ -39,31 +39,42 @@ extension ExactDuplicateFingerprint {
         if let mimeType, !mimeType.isEmpty { details.insert(.fileType(mimeType)) }
         return details
     }
+
+    /// This copy carries every detail that `other` carries, so a trash of `other` loses none of them. False when
+    /// either fingerprint matches only its node: its details cannot be compared.
+    public func carriesEveryDetail(of other: ExactDuplicateFingerprint) -> Bool {
+        !matchesOnlyItsNode && !other.matchesOnlyItsNode
+            && ExactDuplicateKeepSuggestion.carries(copyDetails, everyDetailOf: other.copyDetails)
+    }
 }
 
 /// The rule that suggests the copy to keep in one group of a review list: the copy that carries every detail that
 /// any other copy carries.
 public enum ExactDuplicateKeepSuggestion {
+    /// The one definition of "carries every detail": every detail of `other`, with its value, is among `details`.
+    /// The suggestion of the review list and the server check of the merge both decide by it.
+    public static func carries(_ details: Set<CopyDetail>, everyDetailOf other: Set<CopyDetail>) -> Bool {
+        other.isSubset(of: details)
+    }
+
     /// The unique member of `members` whose details are a superset of every other member's details. Nil when no
     /// member is a superset (each member lacks a detail that another has), when two or more members tie with the
     /// full set of details, when fewer than two members are known, or when `detailsOf` returns nil for a member
-    /// whose details cannot be read. A member with a set equal to the union of all sets is a superset of every
-    /// other member, so the winners are exactly the members whose set equals that union.
+    /// whose details cannot be read.
     public static func mostDetailed(
         in members: [PhotoUID], detailsOf: (PhotoUID) -> Set<CopyDetail>?
     ) -> PhotoUID? {
         var unique: [PhotoUID] = []
-        var seen = Set<PhotoUID>()
         var sets: [PhotoUID: Set<CopyDetail>] = [:]
-        var union: Set<CopyDetail> = []
-        for member in members where seen.insert(member).inserted {
+        for member in members where sets[member] == nil {
             guard let details = detailsOf(member) else { return nil }
             unique.append(member)
             sets[member] = details
-            union.formUnion(details)
         }
         guard unique.count > 1 else { return nil }
-        let winners = unique.filter { sets[$0] == union }
+        let winners = unique.filter { member in
+            unique.allSatisfy { carries(sets[member] ?? [], everyDetailOf: sets[$0] ?? []) }
+        }
         return winners.count == 1 ? winners[0] : nil
     }
 }
@@ -71,22 +82,26 @@ public enum ExactDuplicateKeepSuggestion {
 extension ExactDuplicateReviewGroup {
     /// The copy to keep in this group, as `ExactDuplicateKeepSuggestion.mostDetailed(in:detailsOf:)` chooses it:
     /// the unique member whose details are a superset of every other member's. The details are the fingerprint
-    /// fields plus Live Photo, the fields that `differences(with:)` compares. Nil when no member is a superset,
-    /// when two tie, or when a member's fingerprint is unknown or matches only its own node.
+    /// fields plus Live Photo, the fields that `differences(with:)` compares. `livePhoto` answers nil for a copy
+    /// that the library does not show, so its Live Photo state is unknown. Nil when no member is a superset, when
+    /// two tie, or when a member's fingerprint or Live Photo state is unknown, or its fingerprint matches only its
+    /// own node. So every copy, the suggested one included, is in the library when a suggestion exists.
     public func keepSuggestion(
-        by fingerprints: [PhotoUID: ExactDuplicateFingerprint], livePhoto: (PhotoUID) -> Bool = { _ in false }
+        by fingerprints: [PhotoUID: ExactDuplicateFingerprint], livePhoto: (PhotoUID) -> Bool?
     ) -> PhotoUID? {
         ExactDuplicateKeepSuggestion.mostDetailed(in: members) { member in
-            guard let fingerprint = fingerprints[member], !fingerprint.matchesOnlyItsNode else { return nil }
+            guard let fingerprint = fingerprints[member], !fingerprint.matchesOnlyItsNode,
+                let isLivePhoto = livePhoto(member)
+            else { return nil }
             var details = fingerprint.copyDetails
-            if livePhoto(member) { details.insert(.livePhoto) }
+            if isLivePhoto { details.insert(.livePhoto) }
             return details
         }
     }
 }
 
 /// One group's keep suggestion as the screens show and confirm it: the group, its copies, and the copy to keep.
-public struct KeepSuggestion: Equatable, Sendable, Identifiable {
+public struct KeepSuggestion: Hashable, Sendable, Identifiable {
     public let groupID: String
     /// The copies of the group that the confirmation showed.
     public let members: [PhotoUID]
@@ -102,38 +117,24 @@ public struct KeepSuggestion: Equatable, Sendable, Identifiable {
     }
 }
 
-/// What the confirmation of one keep suggestion did.
-public enum ReviewKeepOutcome: Equatable, Sendable {
-    /// The other copies moved to the Trash through the host's Move to Trash path; `kept` stayed in the library.
-    case trashed(kept: PhotoUID, moved: [PhotoUID])
-    /// Nothing moved: the group changed since the confirmation showed it, the rule no longer suggests the shown
-    /// copy, or a merge or another confirmation runs.
-    case skipped
-    /// The trash write failed; no copy moved.
-    case failed
-}
-
-/// What confirming every keep suggestion of a list at once did.
-public struct ReviewKeepAllOutcome: Equatable, Sendable {
-    /// The groups whose other copies moved to the Trash.
-    public let trashed: [KeepSuggestion]
-    /// The groups whose copies all stay: they changed since the summary showed them, a merge or another
-    /// confirmation ran, or the trash write failed.
+/// What a confirmation of keep suggestions did. The merge reads every copy on the server again before it moves
+/// one, so `moved` holds only copies that the trash took.
+public struct ReviewKeepOutcome: Equatable, Sendable {
+    /// The copies that moved to the Trash. Their suggested copies stayed in the library.
+    public let moved: [PhotoUID]
+    /// The copies that should have moved and are still in the library. Nil after a failure when the library could
+    /// not be read again, so the number is unknown.
+    public let stayed: [PhotoUID]?
+    /// The groups whose copies all stayed before any write: a group changed since it was shown, it left the list,
+    /// or a merge ran.
     public let skipped: [String]
-    /// True when the trash write failed; then no group moved.
+    /// A read or a write failed. Some copies can have moved.
     public let failed: Bool
 
-    public init(trashed: [KeepSuggestion] = [], skipped: [String] = [], failed: Bool = false) {
-        self.trashed = trashed
+    public init(moved: [PhotoUID] = [], stayed: [PhotoUID]? = [], skipped: [String] = [], failed: Bool = false) {
+        self.moved = moved
+        self.stayed = stayed
         self.skipped = skipped
         self.failed = failed
     }
-}
-
-/// Why a review-list confirmation could not move copies to the Trash.
-public enum ExactDuplicateReviewError: Error, Sendable {
-    /// No host trash path is installed, so the review list cannot move copies.
-    case trashPathUnavailable
-    /// Another trash write runs, so this one does not start.
-    case trashBusy
 }
