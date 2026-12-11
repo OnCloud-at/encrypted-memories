@@ -1739,7 +1739,7 @@ final class MobileLibraryModel {
     ) -> TimelineViewModel {
         let timeline = TimelineViewModel(
             repository: backend, feed: feed.feedCore, library: backend,
-            admitWholeLibrary: makeWholeLibraryAdmitter())
+            admitWholeLibrary: makeWholeLibraryAdmitter(), supportSources: .shared)
         installTimeline(timeline, feed: feed, loadGeneration: loadGeneration)
         return timeline
     }
@@ -1972,7 +1972,7 @@ final class MobileLibraryModel {
             favoriteState.reset(keepingFavorites: false)
             let timeline = TimelineViewModel(
                 repository: backend, feed: thumbnailFeed.feedCore, library: backend,
-                admitWholeLibrary: makeWholeLibraryAdmitter())
+                admitWholeLibrary: makeWholeLibraryAdmitter(), supportSources: .shared)
             installTimeline(timeline, feed: thumbnailFeed, loadGeneration: loadToken)
             timeline.installIsolatedWholeLibraryForTesting(sections)
         }
@@ -2004,7 +2004,7 @@ final class MobileLibraryModel {
             initialLibraryLoadSettled = false
             let timeline = TimelineViewModel(
                 repository: repository, feed: thumbnailFeed.feedCore, library: backend,
-                admitWholeLibrary: makeWholeLibraryAdmitter())
+                admitWholeLibrary: makeWholeLibraryAdmitter(), supportSources: .shared)
             installTimeline(timeline, feed: thumbnailFeed, loadGeneration: loadToken)
             await loadInitialTimeline(
                 timeline, feed: thumbnailFeed, session: session, store: store, loadGeneration: loadToken)

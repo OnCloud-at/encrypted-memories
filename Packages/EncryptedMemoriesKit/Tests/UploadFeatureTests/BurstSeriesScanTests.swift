@@ -165,6 +165,32 @@ final class BurstSeriesScanTests: XCTestCase {
             .map(\.originalFilename).first
     }
 
+    /// A full scan reports each page that it wrote to the catalog: a photo whose queue row came before its catalog row
+    /// shows during the scan, not only at its end. The library change follows once, at the end.
+    func testAFullScanReportsEachWrittenPage() async throws {
+        let store = try XCTUnwrap(catalog)
+        let pages = CatalogCountReports()
+        let libraryChanges = CatalogCountReports()
+        let sync = PhotoLibraryCatalogSync(
+            store: store, enumerator: FakeBurstLibraryEnumerator(photos: library()), chunkSize: 2)
+        try await sync.runPass(
+            engine: enqueuer, changes: emptyChanges(), onLibraryChange: { libraryChanges.append(store.count() ?? -1) },
+            onCatalogPageWritten: { pages.append(store.count() ?? -1) }, commitChanges: {})
+
+        let counts = pages.values
+        XCTAssertGreaterThan(counts.count, 1, "one report per page")
+        XCTAssertGreaterThan(counts.first ?? 0, 0, "the first report follows the first page's catalog write")
+        XCTAssertEqual(counts, counts.sorted())
+        XCTAssertEqual(libraryChanges.values.count, 1, "the excluded list is read once, at the end of the scan")
+    }
+
+    private final class CatalogCountReports: @unchecked Sendable {
+        private let lock = NSLock()
+        private var counts: [Int] = []
+        var values: [Int] { lock.withLock { counts } }
+        func append(_ count: Int) { lock.withLock { counts.append(count) } }
+    }
+
     // MARK: (a) A series without a representative yields one main row with N burstMember secondaries
 
     func testSeriesWithoutRepresentativeYieldsOneMainRowWithAllMembersAsSecondaries() async throws {

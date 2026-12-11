@@ -210,6 +210,9 @@ public final class PendingGridSession {
         photoBackup?.onLibraryChange = { [weak coordinator] in
             Task { await coordinator?.noteLibraryChanged() }
         }
+        photoBackup?.onCatalogPageWritten = { [weak coordinator] in
+            Task { await coordinator?.noteCatalogPageWritten() }
+        }
         snapshotTask = Task { [weak self] in
             await coordinator.start()
             for await snapshot in coordinator.snapshots {
@@ -328,6 +331,7 @@ public final class PendingGridSession {
         snapshotTask?.cancel()
         snapshotTask = nil
         photoBackup?.onLibraryChange = nil
+        photoBackup?.onCatalogPageWritten = nil
         await coordinator.close()
         presenter.reset()
         pendingSnapshot = .empty

@@ -683,6 +683,8 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
     var refusesSettledRevisionRemoval = false
     /// The bounded row reads of these states answer unknown, as a failed statement does.
     var unknownRowReadStates: Set<UploadBackupSyncQueueState> = []
+    /// True: the rows of a source answer unknown, as a failed statement does.
+    var unknownSourceRows = false
     /// When set, the first keyed read after a refused receipt write answers unknown: the read that tells a removed row
     /// from a failed write.
     var unknownReadAfterRefusedMark = false
@@ -895,7 +897,8 @@ extension SpyQueueStore: UploadBackupSyncQueueObserving {
     func decisionRows(
         kind: UploadSourceIdentity.Kind, identifiers: Set<String>
     ) throws -> [UploadBackupQueueRowState] {
-        try inner.decisionRows(kind: kind, identifiers: identifiers)
+        if unknownSourceRows { throw SQLiteStoreUnknownReadError() }
+        return try inner.decisionRows(kind: kind, identifiers: identifiers)
     }
 }
 
@@ -8250,7 +8253,7 @@ final class BackupSyncRunnerTests: XCTestCase {
 }
 
 /// Records runner events for the pending grid, with the queue state at the moment of each handoff.
-private final class SpyBackupItemEvents: BackupItemEventSink, @unchecked Sendable {
+final class SpyBackupItemEvents: BackupItemEventSink, @unchecked Sendable {
     enum Event: Equatable {
         case evidence(String)
         case handoff(String, PhotoUID, PendingHandoffKind, queueState: UploadBackupSyncQueueState?)
@@ -8293,6 +8296,12 @@ private final class SpyBackupItemEvents: BackupItemEventSink, @unchecked Sendabl
         let state = queueEntryForTesting(in: queue, source: source, revision: revision)?.state
         lock.withLock { recorded.append(.handoff(source.identifier, remote, kind, queueState: state)) }
         return handoffOutcome
+    }
+
+    func recordFoundHandoff(
+        source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID
+    ) -> PendingHandoffOutcome {
+        recordHandoff(source: source, revision: revision, remote: remote, kind: .deduplicated)
     }
 
     func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? {

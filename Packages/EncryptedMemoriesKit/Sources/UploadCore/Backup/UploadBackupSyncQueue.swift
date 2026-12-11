@@ -31,6 +31,12 @@ public enum UploadBackupSyncQueueState: String, Sendable, Codable, CaseIterable 
         self == .alreadyBackedUp || self == .completed || self == .skippedRemoteDeletion
     }
 
+    /// The row settled with a backup: uploaded now or found already backed up. A row that the queue skipped as deleted
+    /// remotely is not backed up.
+    public var isBackedUp: Bool {
+        self == .completed || self == .alreadyBackedUp
+    }
+
     public var isActive: Bool {
         switch self {
         case .checking, .hashing, .duplicateChecking, .uploading, .finalizing:
@@ -335,6 +341,8 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     func decisionEntry(
         for source: UploadSourceIdentity, revision: UploadBackupRevision
     ) throws -> StoreLookup<UploadBackupSyncQueueEntry>
+    /// Every row of the given sources, from a complete read. Throws when the read cannot return a complete result.
+    func decisionRows(kind: UploadSourceIdentity.Kind, identifiers: Set<String>) throws -> [UploadBackupQueueRowState]
     /// Bounded, strict scan of every row carrying durable remote-commit evidence, independent of
     /// queue state. A malformed non-null payload is an error, never ordinary no-receipt work.
     func entriesWithRemoteCommitReconciliation(limit: Int) throws -> [UploadBackupSyncQueueEntry]
@@ -473,6 +481,12 @@ public extension UploadBackupSyncQueueStore {
     /// A store without the sweep reopens nothing; the caller keeps the rows as they are (#1607). Nil would say that
     /// a write failed and would fail every scan.
     func reopenPhotosThatPhotosCountedMissingOnce(at date: Date) -> Int? { 0 }
+
+    /// A store without the read answers unknown, so a wrapper that does not forward it can never look like an empty
+    /// queue. A handoff takeover then takes nothing over.
+    func decisionRows(kind: UploadSourceIdentity.Kind, identifiers: Set<String>) throws -> [UploadBackupQueueRowState] {
+        throw SQLiteStoreUnknownReadError()
+    }
 
     /// A store without the sweep makes nothing due; the caller keeps the rows as they are (#1615). Nil would say
     /// that a write failed and would fail every scan.

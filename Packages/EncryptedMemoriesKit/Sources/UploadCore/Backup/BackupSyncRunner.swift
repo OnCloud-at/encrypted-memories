@@ -1566,12 +1566,8 @@ public actor BackupSyncRunner {
         from state: UploadBackupSyncQueueState
     ) -> Bool {
         guard
-            events?.recordHandoff(
-                source: entry.source,
-                revision: entry.revision,
-                remote: PhotoUID(volumeID: "", nodeID: remoteLinkID),
-                kind: .deduplicated
-            ) == .failed
+            events?.recordDeduplicatedHandoff(
+                source: entry.source, revision: entry.revision, remoteLinkID: remoteLinkID) == .failed
         else { return true }
         // The store refuses the record of a photo whose pending row it cannot read; that photo waits (#982).
         let error: Error =

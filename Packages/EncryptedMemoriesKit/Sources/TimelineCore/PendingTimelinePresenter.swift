@@ -357,6 +357,7 @@ public final class PendingTimelinePresenter {
         let anchored = anchors.count
         let trashed = trashedEarlier.count
         let waiting = waitingForTile.count
+        let counts = pending.counts
         let time = now()
         supportSources.publishPendingGrid { grid in
             grid.merges += 1
@@ -368,6 +369,12 @@ public final class PendingTimelinePresenter {
             grid.anchoredPhotos = anchored
             grid.trashedEarlierPhotosHidden = trashed
             grid.photosWaitingForTheirTile = waiting
+            grid.inaccessibleSources = counts.inaccessibleSources
+            grid.sourcesWithoutMetadata = counts.sourcesWithoutMetadata
+            grid.settledWithoutHandoff = counts.settledWithoutHandoff
+            grid.unacknowledgedHandoffs = counts.unacknowledgedHandoffs
+            grid.tilesHeldByEarlierHandoff = counts.tilesHeldByEarlierHandoff
+            grid.tilesDroppedAtSettle = counts.tilesDroppedAtSettle
         }
     }
 

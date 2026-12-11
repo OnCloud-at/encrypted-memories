@@ -92,11 +92,17 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
     // MARK: - Handoffs
 
     /// Records that a revision has a Proton photo. When the person excluded the source while it uploaded,
-    /// the same transaction schedules that photo for the Proton trash.
-    public func recordHandoff(_ handoff: PendingHandoff) -> PendingHandoffOutcome {
+    /// the same transaction schedules that photo for the Proton trash. With `trashesExcluded` false, an excluded source
+    /// records nothing and the answer is `.failed`, so the record never schedules a trash.
+    public func recordHandoff(_ handoff: PendingHandoff, trashesExcluded: Bool) -> PendingHandoffOutcome {
         connection.withLock {
             var outcome = PendingHandoffOutcome.recorded
             let committed = transaction {
+                if !trashesExcluded {
+                    guard case .readable(let state) = sourceStateLocked(handoff.key), state?.desired != .excluded else {
+                        return false
+                    }
+                }
                 // A handoff of this revision that this build cannot read stays as it is (#982).
                 guard case .readable = handoffReadLocked(handoff.key, revision: handoff.revision) else { return false }
                 guard
@@ -250,6 +256,8 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
         }
     }
 
+    /// The Proton photo of each revision is listed. An earlier handoff of the source that names the same Proton photo is
+    /// done too: a revision that took over that handoff leaves it behind.
     @discardableResult
     public func acknowledgeHandoffs(_ handoffs: [(PendingSourceKey, UploadBackupRevision)]) -> Bool {
         guard !handoffs.isEmpty else { return true }
@@ -257,8 +265,13 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
             transaction {
                 handoffs.allSatisfy { key, revision in
                     execute(
-                        "UPDATE handoff SET acknowledged=1 WHERE source_kind=? AND source_id=? AND revision_us=? "
-                            + "AND kind IN (\(Self.sqlList(PendingHandoffKind.self)));"
+                        """
+                        UPDATE handoff SET acknowledged=1
+                        WHERE source_kind=?1 AND source_id=?2 AND kind IN (\(Self.sqlList(PendingHandoffKind.self)))
+                          AND (revision_us=?3 OR remote_link_id=(
+                            SELECT listed.remote_link_id FROM handoff listed
+                            WHERE listed.source_kind=?1 AND listed.source_id=?2 AND listed.revision_us=?3));
+                        """
                     ) { stmt in
                         try bindKey(stmt, key)
                         sqlite3_bind_int64(stmt, 3, revision.rawValue)
@@ -1719,8 +1732,9 @@ public protocol PendingBackupStore: UploadBackupExclusionFiltering, AnyObject, S
 
     // Handoffs
 
-    /// Records that a revision has a Proton photo, and schedules the Proton trash when the person excluded it.
-    func recordHandoff(_ handoff: PendingHandoff) -> PendingHandoffOutcome
+    /// Records that a revision has a Proton photo, and schedules the Proton trash when the person excluded it. With
+    /// `trashesExcluded` false, an excluded source records nothing and the answer is `.failed`.
+    func recordHandoff(_ handoff: PendingHandoff, trashesExcluded: Bool) -> PendingHandoffOutcome
     /// Display only: handoffs without an acknowledgement. A handoff that cannot be read stays out.
     func unacknowledgedHandoffs() -> [PendingHandoff]
     /// The stored handoff of one revision, or `unreadable` when its query failed or its row did not decode.
@@ -1831,4 +1845,11 @@ public protocol PendingBackupStore: UploadBackupExclusionFiltering, AnyObject, S
     func recordSavedFromApp(localIdentifier: String, remote: PhotoUID, at date: Date) -> Bool
     /// Display only: the identifiers the app itself saved; an unreadable identifier stays out.
     func savedFromAppIdentifiers() -> Set<String>
+}
+
+public extension PendingBackupStore {
+    /// Records that a revision has a Proton photo, and schedules the Proton trash when the person excluded it.
+    func recordHandoff(_ handoff: PendingHandoff) -> PendingHandoffOutcome {
+        recordHandoff(handoff, trashesExcluded: true)
+    }
 }

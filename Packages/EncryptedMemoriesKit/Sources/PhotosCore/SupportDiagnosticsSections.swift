@@ -12,6 +12,12 @@ public struct LibrarySyncSupportSnapshot: Codable, Sendable, Equatable {
         case cancellation, continuityPending, inventoryVisibility, scopeAccessLost, network, sdk, unknown
     }
 
+    /// How the last listing of All Photos' first load ended. `superseded`: a trash, a restore or a newer source
+    /// inventory overtook it, and it showed nothing.
+    public enum ListingOutcome: String, Codable, Sendable {
+        case published, superseded, refused, failed
+    }
+
     public struct Load: Codable, Sendable, Equatable {
         public let timestamp: Date
         public let sourcePath: SourcePath
@@ -30,6 +36,13 @@ public struct LibrarySyncSupportSnapshot: Codable, Sendable, Equatable {
     public var storedPhotoCount: Int?
     public var listedPhotoCount: Int?
     public var photosTrashedHereAwaitingLibrary: Int?
+    /// The last five saves of the library listing, oldest first.
+    public var savedLibraryWrittenAt: [Date]?
+    /// Whether All Photos shows the saved library (`cached`) or a current listing (`authoritative`).
+    public var shownAuthority: SourceInventoryAuthority?
+    public var lastListingOutcome: ListingOutcome?
+    /// The duration of All Photos' first load listing.
+    public var launchListingMs: Int?
 
     public init(
         lastSuccessfulLoad: Load? = nil, lastFailedLoad: Load? = nil,
@@ -121,6 +134,12 @@ public struct PendingGridSupportSnapshot: Codable, Sendable, Equatable {
     public var anchoredPhotos = 0
     public var trashedEarlierPhotosHidden = 0
     public var photosWaitingForTheirTile = 0
+    public var inaccessibleSources = 0
+    public var sourcesWithoutMetadata = 0
+    public var settledWithoutHandoff = 0
+    public var unacknowledgedHandoffs = 0
+    public var tilesHeldByEarlierHandoff = 0
+    public var tilesDroppedAtSettle = 0
 
     public init() {}
 }

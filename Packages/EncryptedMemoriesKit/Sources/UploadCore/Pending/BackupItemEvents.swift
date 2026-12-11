@@ -20,12 +20,46 @@ public protocol BackupItemEventSink: Sendable {
         remote: PhotoUID,
         kind: PendingHandoffKind
     ) -> PendingHandoffOutcome
+    /// The backup found the source's Proton photo before it queued the row. Unlike `recordHandoff`, this record never
+    /// schedules a Proton trash: while the person excludes the source, or when that is unknown, it records nothing and
+    /// answers `.failed`. An empty `remote.volumeID` means the account's photos volume.
+    func recordFoundHandoff(
+        source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID
+    ) -> PendingHandoffOutcome
     /// Whether the person excluded the source, or nil when that is unknown. The runner removes excluded work
     /// before bytes move, lets only an unreadable source wait, and pauses without removing anything when the
     /// answer is unknown.
     func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion?
     /// Progress of an active source in 5 % steps (0...20), or nil when its work ended.
     func reportProgress(source: UploadSourceIdentity, revision: UploadBackupRevision, step: Int?)
+    /// The latest handoff of each source while it is not acknowledged. A source without such a handoff or with an
+    /// unreadable one is missing from the answer.
+    func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) -> [UploadSourceIdentity: PendingHandoff]
+}
+
+public extension BackupItemEventSink {
+    /// A sink without stored handoffs knows none.
+    func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) -> [UploadSourceIdentity: PendingHandoff] {
+        [:]
+    }
+
+    /// A sink that cannot refuse an excluded source in the same write records nothing.
+    func recordFoundHandoff(
+        source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID
+    ) -> PendingHandoffOutcome {
+        .failed
+    }
+
+    /// The duplicate check found the source's Proton photo. A link-only reference resolves to the
+    /// account's photos volume.
+    @discardableResult
+    func recordDeduplicatedHandoff(
+        source: UploadSourceIdentity, revision: UploadBackupRevision, remoteLinkID: String
+    ) -> PendingHandoffOutcome {
+        recordHandoff(
+            source: source, revision: revision, remote: PhotoUID(volumeID: "", nodeID: remoteLinkID),
+            kind: .deduplicated)
+    }
 }
 
 /// What the pending store says about a source right before its bytes move.

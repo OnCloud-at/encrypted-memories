@@ -54,6 +54,27 @@ public struct PendingTile: Sendable, Equatable {
     }
 }
 
+/// Why sources have no tile, for the support report: counts only, no photo or source identifier. The counts travel
+/// with the snapshot, so they refresh when the grid or the progress publishes, not while the backup is idle.
+public struct PendingGridCounts: Sendable, Equatable {
+    /// Hidden sources: the thumbnail lookup found no photo, or a handoff was read while the photo had neither a
+    /// catalog row nor a queue row. The second kind shows again when its queue row comes.
+    public var inaccessibleSources = 0
+    /// Sources with a queue row whose catalog row has not come yet.
+    public var sourcesWithoutMetadata = 0
+    /// Rows in the coordinator's memory that settled as backed up without a handoff, so no tile holds the photo
+    /// until it is listed. A full queue reload drops settled rows from memory, and their count with them.
+    public var settledWithoutHandoff = 0
+    /// Handoffs in the coordinator's memory whose Proton photo was not listed yet: at most one per source.
+    public var unacknowledgedHandoffs = 0
+    /// Tiles that the handoff of an earlier revision holds after a newer revision settled without one.
+    public var tilesHeldByEarlierHandoff = 0
+    /// Tiles that left the grid when their row settled, before their Proton photo was listed. A running count.
+    public var tilesDroppedAtSettle = 0
+
+    public init() {}
+}
+
 /// What the pending coordinator publishes. Membership and progress change at different rates: hosts
 /// rebuild the grid only when `membershipRevision` changes and redraw badges for `progress` otherwise.
 public struct PendingBackupSnapshot: Sendable, Equatable {
@@ -69,6 +90,7 @@ public struct PendingBackupSnapshot: Sendable, Equatable {
     public let excludedTiles: [PendingTile]
     /// Desired favorite states of pending photos, keyed by local UID.
     public let favoriteIntents: [PhotoUID: Bool]
+    public let counts: PendingGridCounts
 
     public init(
         membershipRevision: UInt64 = 0,
@@ -77,7 +99,8 @@ public struct PendingBackupSnapshot: Sendable, Equatable {
         progress: [PhotoUID: Int] = [:],
         trashTiles: [PendingTile] = [],
         excludedTiles: [PendingTile] = [],
-        favoriteIntents: [PhotoUID: Bool] = [:]
+        favoriteIntents: [PhotoUID: Bool] = [:],
+        counts: PendingGridCounts = PendingGridCounts()
     ) {
         self.membershipRevision = membershipRevision
         self.progressRevision = progressRevision
@@ -86,6 +109,7 @@ public struct PendingBackupSnapshot: Sendable, Equatable {
         self.trashTiles = trashTiles
         self.excludedTiles = excludedTiles
         self.favoriteIntents = favoriteIntents
+        self.counts = counts
     }
 
     public static let empty = PendingBackupSnapshot()

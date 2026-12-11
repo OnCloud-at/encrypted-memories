@@ -976,6 +976,22 @@ final class PendingBackupStoreTests: XCTestCase {
         XCTAssertTrue(store.latestHandoffs(for: [key]).isEmpty)
     }
 
+    /// A listed Proton photo acknowledges every handoff of the source that names it. A handoff of the source with another
+    /// Proton photo, for example a newer upload whose event has not arrived, stays open until its own photo is listed.
+    func testAListedPhotoAcknowledgesOnlyTheHandoffsThatNameIt() {
+        let revisions = (1...3).map { UploadBackupRevision(rawValue: $0) }
+        for (revision, link) in zip(revisions, ["listed", "listed", "newer-upload"]) {
+            let handoff = PendingHandoff(
+                key: key, revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: link), kind: .uploaded,
+                createdAt: date)
+            XCTAssertEqual(store.recordHandoff(handoff), .recorded)
+        }
+
+        XCTAssertTrue(store.acknowledgeHandoffs([(key, revisions[1])]))
+
+        XCTAssertEqual(store.unacknowledgedHandoffs().map(\.revision), [revisions[2]])
+    }
+
     func testTheHandoffRecordedLastIsTheCurrentOneWhenUndoReturnsToAnEarlierRevision() {
         let original = UploadBackupRevision(rawValue: 1)
         let edit = UploadBackupRevision(rawValue: 2)

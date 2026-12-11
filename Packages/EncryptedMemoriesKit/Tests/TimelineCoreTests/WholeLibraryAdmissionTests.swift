@@ -30,6 +30,7 @@ import Testing
         #expect(fixture.timeline.wholeLibraryUIDs.isEmpty)
         #expect(fixture.timeline.initialLibraryLoadState.failure == nil)
         #expect(fixture.timeline.initialLibraryChangeToken == "", "An unpublished listing cannot seed the monitor")
+        #expect(await fixture.support.librarySnapshot(now: Date()).lastListingOutcome == .superseded)
         await fixture.close()
     }
 
@@ -40,6 +41,10 @@ import Testing
 
         #expect(fixture.admitter.authorities == [.cached, .authoritative])
         #expect(fixture.timeline.wholeLibraryUIDs == fixture.library.uids)
+        let support = await fixture.support.librarySnapshot(now: Date())
+        #expect(support.lastListingOutcome == .published)
+        #expect(support.shownAuthority == .authoritative)
+        #expect(support.launchListingMs != nil)
         await fixture.close()
     }
 
@@ -404,6 +409,7 @@ enum AdmissionPhase: CaseIterable, Sendable, Equatable { case cached, validated,
     let feed: ThumbnailFeedCore
     let admitter: AdmissionAnswers
     let timeline: TimelineViewModel
+    let support = SupportDiagnosticsSources()
 
     init(
         answers: [TimelineViewModel.WholeLibraryAdmission], photoCount: Int = 4, cached: Bool = false,
@@ -424,7 +430,8 @@ enum AdmissionPhase: CaseIterable, Sendable, Equatable { case cached, validated,
         var admitWholeLibrary: TimelineViewModel.WholeLibraryAdmitter?
         if admits { admitWholeLibrary = { items, authority in await admitter.admit(items, authority) } }
         timeline = TimelineViewModel(
-            repository: library, feed: feed, library: library, admitWholeLibrary: admitWholeLibrary)
+            repository: library, feed: feed, library: library, admitWholeLibrary: admitWholeLibrary,
+            supportSources: support)
     }
 
     func close() async {

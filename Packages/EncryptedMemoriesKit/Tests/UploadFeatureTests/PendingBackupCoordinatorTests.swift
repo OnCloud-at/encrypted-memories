@@ -127,6 +127,18 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         return snapshot
     }
 
+    /// The current snapshot when it matches, else the first published snapshot that matches. The wait ends on the
+    /// publish itself; `predicate` must stay true once it is true.
+    @discardableResult
+    private func awaitSnapshot(
+        _ description: String,
+        _ predicate: @escaping @Sendable (PendingBackupSnapshot) -> Bool
+    ) async throws -> PendingBackupSnapshot {
+        let current = await coordinator.currentSnapshot()
+        if predicate(current) { return current }
+        return try await publishedSnapshot(description, after: {}, where: predicate)
+    }
+
     /// Runs `action` and returns the first published snapshot that matches, so the wait ends on the publish itself
     /// instead of polling a deadline. The listener can start after `action`; the stream keeps the newest snapshot
     /// (`.bufferingNewest(1)`), so this is safe only for a predicate that stays true once it is true. A caller whose
@@ -1499,11 +1511,737 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         await coordinator.start()
         await waitForSnapshot("both show") { $0.tiles.count == 2 }
 
+        // The catalog still lists the photo: no pass ran since the deletion, for example while backup is paused.
         await coordinator.noteSourcesMissing([
             PhotoUID(localPending: .photoLibrary, identifier: "gone"), PhotoUID(volumeID: "vol", nodeID: "remote"),
         ])
         let snapshot = await waitForSnapshot("the deleted photo leaves") { $0.tiles.count == 1 }
         XCTAssertEqual(tileIDs(snapshot), ["kept"])
+        XCTAssertEqual(snapshot.counts.inaccessibleSources, 1)
+    }
+
+    /// An upload whose newer revision was listed and acknowledged never returns after a restart, although its own
+    /// handoff was never acknowledged.
+    func testAnOlderHandoffWhoseNewerRevisionWasListedStaysHiddenAfterARestart() async throws {
+        let older = revision
+        let newer = UploadBackupRevision(rawValue: revision.rawValue + 1)
+        enqueue("p", state: .completed)
+        enqueue("marker", state: .queuedForUpload, captureOffset: 1)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("p"), revision: older, remote: PhotoUID(volumeID: "vol", nodeID: "older"),
+                    kind: .uploaded, createdAt: date)),
+            .recorded)
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("p"), revision: newer, originalFilename: "p.heic", state: .completed,
+                    updatedAt: date)))
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("p"), revision: newer, remote: PhotoUID(volumeID: "vol", nodeID: "newer"),
+                    kind: .uploaded, createdAt: date.addingTimeInterval(1))),
+            .recorded)
+        XCTAssertTrue(store.acknowledgeHandoffs([(key("p"), newer)]))
+
+        await coordinator.start()
+        let snapshot = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(snapshot), ["marker"], "the older upload must not show beside the listed photo")
+    }
+
+    /// A remote proof records its handoff before the queue row, and the catalog row comes last. A handoff read before
+    /// both rows must not hide the photo for good: the tile shows once its rows arrived.
+    func testAProofHandoffReadBeforeItsRowsShowsOnceTheRowsArrive() async throws {
+        await coordinator.start()
+        metadata.set(
+            key("marker"),
+            PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "marker.heic"))
+        recorder.recordHandoff(
+            source: source("proven"), revision: revision, remote: PhotoUID(volumeID: "", nodeID: "proven"),
+            kind: .deduplicated)
+        // The events arrive in order, so the marker's tile shows after the proven photo's handoff was read.
+        recorder.recordHandoff(
+            source: source("marker"), revision: revision, remote: PhotoUID(volumeID: "", nodeID: "marker"),
+            kind: .deduplicated)
+        try await awaitSnapshot("the handoffs were read") {
+            $0.tiles.map(\.key.identifier) == ["marker"]
+        }
+
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("proven"), revision: revision, originalFilename: "proven.heic",
+                    state: .alreadyBackedUp, updatedAt: date)))
+        metadata.set(
+            key("proven"),
+            PendingPresentationMetadata(
+                captureTime: date.addingTimeInterval(1), mediaType: "image/heic", displayName: "proven.heic"))
+        await coordinator.noteLibraryChanged()
+        try await awaitSnapshot("the proven photo shows") {
+            Set($0.tiles.map(\.key.identifier)) == ["marker", "proven"]
+        }
+    }
+
+    /// A change of metadata only (a favorite, an album) gives a new revision that the local check settles at once. It
+    /// takes over the handoff of the earlier upload, so the photo still shows after a relaunch until its Proton photo is
+    /// listed. Several such photos of one queue batch each take over their own handoff. A photo whose Proton photo was
+    /// listed already gets no new handoff and no tile.
+    func testARevisionThatTheLocalCheckSettlesStaysVisibleAfterARestart() async throws {
+        let older = revision
+        let newer = UploadBackupRevision(rawValue: revision.rawValue + 1)
+        let edit = UploadBackupEditRevision.revision(UploadBackupRevision(rawValue: 1))
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        let snapshot = { (id: String, revision: UploadBackupRevision) in
+            UploadBackupAssetSnapshot(
+                source: self.source(id), revision: revision, editRevision: edit, resourceCount: 1,
+                externalIdentity: nil)
+        }
+        for id in ["favorited", "starred", "listed"] {
+            enqueue(id, state: .completed)
+            try await preflight.markBackedUpBatch([snapshot(id, older)])
+            XCTAssertEqual(
+                store.recordHandoff(
+                    PendingHandoff(
+                        key: key(id), revision: older, remote: PhotoUID(volumeID: "vol", nodeID: id), kind: .uploaded,
+                        createdAt: date)),
+                .recorded)
+        }
+        XCTAssertTrue(store.acknowledgeHandoffs([(key("listed"), older)]))
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: queue, events: recorder)
+        let result = try await engine.enqueueBatch(
+            ["favorited", "starred", "listed"].map {
+                UploadBackupAssetCandidate(snapshot: snapshot($0, newer), originalFilename: "\($0).heic", byteCount: 1)
+            })
+        XCTAssertEqual(result.alreadyBackedUp, 3)
+
+        // A relaunch builds a new coordinator over the same stores.
+        await coordinator.close()
+        coordinator = makeCoordinator()
+        await coordinator.start()
+        let shown = await coordinator.currentSnapshot()
+        XCTAssertEqual(Set(tileIDs(shown)), ["favorited", "starred"])
+        for tile in shown.tiles {
+            XCTAssertEqual(tile.handoff, PhotoUID(volumeID: "vol", nodeID: tile.key.identifier))
+            XCTAssertEqual(tile.revision, newer)
+        }
+
+        // Deleting the held tile moves the Proton photo of the taken-over handoff to the trash.
+        await coordinator.exclude([PhotoUID(localPending: .photoLibrary, identifier: "favorited")])
+        XCTAssertEqual(effects.trashed, [[PhotoUID(volumeID: "vol", nodeID: "favorited")]])
+    }
+
+    /// Once the Proton photo of a taken-over handoff is listed, the earlier handoff of that photo is done too. A relaunch
+    /// then counts no open handoff and no settled row without one for a photo that shows correctly.
+    func testAListedTakeoverLeavesNoOpenHandoffAfterARestart() async throws {
+        let older = revision
+        let newer = UploadBackupRevision(rawValue: revision.rawValue + 1)
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        let snapshot = { (revision: UploadBackupRevision) in
+            UploadBackupAssetSnapshot(
+                source: self.source("favorited"), revision: revision,
+                editRevision: .revision(UploadBackupRevision(rawValue: 1)), resourceCount: 1, externalIdentity: nil)
+        }
+        enqueue("favorited", state: .completed)
+        try await preflight.markBackedUpBatch([snapshot(older)])
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("favorited"), revision: older, remote: PhotoUID(volumeID: "vol", nodeID: "favorited"),
+                    kind: .uploaded, createdAt: date)),
+            .recorded)
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: queue, events: recorder)
+        _ = try await engine.enqueueBatch(
+            [UploadBackupAssetCandidate(snapshot: snapshot(newer), originalFilename: "favorited.heic", byteCount: 1)])
+        await coordinator.close()
+        coordinator = makeCoordinator()
+        await coordinator.start()
+        let shown = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(shown), ["favorited"])
+
+        await coordinator.noteRemotePresence([key("favorited")])
+        await coordinator.close()
+        coordinator = makeCoordinator()
+        await coordinator.start()
+
+        let counts = await coordinator.currentSnapshot().counts
+        XCTAssertEqual(counts.unacknowledgedHandoffs, 0)
+        XCTAssertEqual(counts.settledWithoutHandoff, 0)
+    }
+
+    /// The backup checks Proton for a photo before it queues the row. A photo that the person excluded meanwhile gets no
+    /// handoff and no row from that check, so no check moves its Proton photo to the trash. A change of metadata only that
+    /// the local check settles takes no handoff over either.
+    func testAPhotoExcludedWhileTheBackupChecksProtonGetsNoHandoffFromThatCheck() async throws {
+        let older = revision
+        let newer = UploadBackupRevision(rawValue: revision.rawValue + 1)
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        let identity = UploadBackupExternalIdentity(
+            identifier: "cloud-proven", modificationDate: Date(timeIntervalSinceReferenceDate: 50))
+        let proof = UploadRemoteAssetIndexRecord(
+            externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["main-link"], hashKeyEpoch: "epoch")
+        let snapshot = { (id: String, revision: UploadBackupRevision, identity: UploadBackupExternalIdentity?) in
+            UploadBackupAssetSnapshot(
+                source: self.source(id), revision: revision,
+                editRevision: .revision(UploadBackupRevision(rawValue: 1)), resourceCount: 1, externalIdentity: identity
+            )
+        }
+        enqueue("favorited", state: .completed)
+        try await preflight.markBackedUpBatch([snapshot("favorited", older, nil)])
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("favorited"), revision: older, remote: PhotoUID(volumeID: "vol", nodeID: "favorited"),
+                    kind: .uploaded, createdAt: date)),
+            .recorded)
+        // The engine read its exclusions before the person excluded both photos.
+        XCTAssertNotNil(
+            store.exclude(
+                ["proven", "favorited"].map { PendingExclusionRequest(key: key($0), presentation: nil, remote: nil) },
+                at: date))
+        let engine = UploadBackupSyncEngine(
+            preflight: preflight, queue: queue,
+            remoteProofResolver: UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [identity: proof]),
+            events: recorder)
+
+        _ = try await engine.enqueueBatch([
+            UploadBackupAssetCandidate(
+                snapshot: snapshot("proven", revision, identity), originalFilename: "proven.heic", byteCount: 1),
+            UploadBackupAssetCandidate(
+                snapshot: snapshot("favorited", newer, nil), originalFilename: "favorited.heic", byteCount: 1),
+        ])
+
+        XCTAssertNil(store.latestHandoffs(for: [key("proven")])[key("proven")])
+        XCTAssertEqual(store.handoffRead(for: key("favorited"), revision: newer), .readable(nil))
+        let states = store.sourceStatesRead().states.filter { [key("proven"), key("favorited")].contains($0.key) }
+        XCTAssertEqual(states.count, 2)
+        XCTAssertFalse(states.contains(where: \.needsRemoteTrash), "the check never moves a photo to the trash")
+        XCTAssertNil(try queue.entry(for: source("proven"), revision: revision))
+    }
+
+    /// A photo deleted in Apple Photos while its checkmark lingers is no longer counted as hidden once its Proton photo
+    /// retires the tile: nothing of the source is left.
+    func testARetiredPhotoThatWasDeletedMeanwhileIsNoLongerCountedAsHidden() async throws {
+        let linger = OpenGate()
+        await coordinator.close()
+        coordinator = makeCoordinator(sleep: { _ in await linger.wait() })
+        for (id, offset) in [("gone", 0.0), ("kept", 1.0)] {
+            metadata.set(
+                key(id),
+                PendingPresentationMetadata(
+                    captureTime: date.addingTimeInterval(offset), mediaType: "image/heic", displayName: "\(id).heic"))
+            XCTAssertEqual(
+                store.recordHandoff(
+                    PendingHandoff(
+                        key: key(id), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: id),
+                        kind: .uploaded, createdAt: date)),
+                .recorded)
+        }
+        await coordinator.start()
+        try await awaitSnapshot("both handoffs show") { $0.tiles.count == 2 }
+        await coordinator.noteRemotePresence([key("gone"), key("kept")])
+        await coordinator.noteSourcesMissing([PhotoUID(localPending: .photoLibrary, identifier: "gone")])
+        try await awaitSnapshot("the deleted photo is hidden") { $0.counts.inaccessibleSources == 1 }
+
+        linger.open()
+
+        let retired = try await awaitSnapshot("both tiles retired") { $0.tiles.isEmpty }
+        XCTAssertEqual(retired.counts.inaccessibleSources, 0)
+    }
+
+    /// A catalog page or a library change that comes while the coordinator reads the catalog for a new queue row comes
+    /// too early for that row. The row is read once more at once instead of waiting for the next page or library change.
+    func testASignalDuringTheReadOfANewRowShowsItsPhoto() async throws {
+        enqueue("excluded", state: .queuedForUpload, captureOffset: 2)
+        await coordinator.start()
+        let excludedNow = await coordinator.exclude([PhotoUID(localPending: .photoLibrary, identifier: "excluded")])
+        XCTAssertTrue(excludedNow)
+        let coordinator = self.coordinator!
+        let metadata = self.metadata!
+        let excluded = key("excluded")
+        for (index, signal) in ["a catalog page", "a library change"].enumerated() {
+            let late = key("late-\(index)")
+            let marker = key("marker-\(index)")
+            let excludedReads = metadata.reads(of: excluded)
+            let libraryChecked = OpenGate()
+            let row = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "late.heic")
+            metadata.fetchGate = {
+                // The library change reads the excluded list after it took the sources to read again.
+                if metadata.reads(of: excluded) > excludedReads { return libraryChecked.open() }
+                guard metadata.reads(of: late) == 1 else { return }
+                // The sync writes the catalog row and signals while the first read is on its way back.
+                metadata.set(late, row)
+                if index == 0 {
+                    await coordinator.noteCatalogPageWritten()
+                } else {
+                    await coordinator.noteLibraryChanged()
+                    await libraryChecked.wait()
+                }
+            }
+            // The marker has its catalog row already; it shows with the same queue write.
+            metadata.set(
+                marker,
+                PendingPresentationMetadata(
+                    captureTime: date.addingTimeInterval(1), mediaType: "image/heic", displayName: "marker.heic"))
+            XCTAssertTrue(
+                queue.upsertBatch(
+                    [late, marker].map {
+                        UploadBackupSyncQueueEntry(
+                            source: source($0.identifier), revision: revision,
+                            originalFilename: "\($0.identifier).heic", state: .queuedForUpload, updatedAt: date)
+                    }))
+
+            // A row that waits for the next signal counts as a source without metadata; an overtaken read does not wait.
+            let first = try await awaitSnapshot(signal) { $0.tiles.contains { $0.key == marker } }
+            guard first.counts.sourcesWithoutMetadata == 0 else {
+                XCTFail("the row waits for the next signal after \(signal)")
+                continue
+            }
+            let shown = try await awaitSnapshot(signal) { $0.tiles.contains { $0.key == late } }
+            XCTAssertEqual(shown.counts.sourcesWithoutMetadata, 0, signal)
+        }
+    }
+
+    /// A handoff is taken over only when the source has exactly one settled row of another revision, and the handoff
+    /// belongs to that row. An older unacknowledged handoff can outlive a newer acknowledged one and name a photo that
+    /// an edit moved to the Proton trash; with two settled rows the revision values cannot tell which is newer; a
+    /// revision that the check did not settle takes over nothing either, nor does a handoff whose row is not settled.
+    func testAHandoffIsTakenOverOnlyFromTheOneSettledRowOfAnotherRevision() async throws {
+        let first = revision
+        let second = UploadBackupRevision(rawValue: revision.rawValue + 1)
+        let third = UploadBackupRevision(rawValue: revision.rawValue + 2)
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        let snapshot = { (id: String, revision: UploadBackupRevision, edit: Int64) in
+            UploadBackupAssetSnapshot(
+                source: self.source(id), revision: revision,
+                editRevision: .revision(UploadBackupRevision(rawValue: edit)), resourceCount: 1, externalIdentity: nil)
+        }
+        // "trashed": its first upload was replaced by an edit whose acknowledged handoff the store deleted later.
+        enqueue("trashed", state: .completed)
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("trashed"), revision: second, originalFilename: "trashed.heic", state: .completed,
+                    updatedAt: date)))
+        try await preflight.markBackedUpBatch([snapshot("trashed", second, 2)])
+        // "edited": its newest settled revision is the first one, but the new revision changed the content.
+        enqueue("edited", state: .completed)
+        try await preflight.markBackedUpBatch([snapshot("edited", first, 1)])
+        // "burst": two settled rows, and the stale handoff belongs to the one whose hashed value sorts higher.
+        let lowerSecond = UploadBackupRevision(rawValue: revision.rawValue - 1)
+        enqueue("burst", state: .completed)
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("burst"), revision: lowerSecond, originalFilename: "burst.heic", state: .completed,
+                    updatedAt: date)))
+        try await preflight.markBackedUpBatch([snapshot("burst", lowerSecond, 2)])
+        // "rescanned": a full scan meets its settled revision again; that revision keeps its own handoff.
+        enqueue("rescanned", state: .completed)
+        try await preflight.markBackedUpBatch([snapshot("rescanned", first, 1)])
+        // "requeued": the row of its upload went back to the queue, so no settled row holds the handoff.
+        enqueue("requeued", state: .queuedForUpload)
+        try await preflight.markBackedUpBatch([snapshot("requeued", first, 1)])
+        for id in ["trashed", "edited", "burst", "rescanned", "requeued"] {
+            XCTAssertEqual(
+                store.recordHandoff(
+                    PendingHandoff(
+                        key: key(id), revision: first, remote: PhotoUID(volumeID: "vol", nodeID: id), kind: .uploaded,
+                        createdAt: date)),
+                .recorded)
+        }
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: queue, events: recorder)
+        _ = try await engine.enqueueBatch(
+            [("trashed", Int64(2)), ("edited", Int64(3)), ("burst", Int64(2)), ("requeued", Int64(1))].map {
+                UploadBackupAssetCandidate(
+                    snapshot: snapshot($0.0, third, $0.1), originalFilename: "\($0.0).heic", byteCount: 1)
+            } + [
+                UploadBackupAssetCandidate(
+                    snapshot: snapshot("rescanned", first, 1), originalFilename: "rescanned.heic", byteCount: 1)
+            ])
+
+        for id in ["trashed", "edited", "burst", "requeued"] {
+            guard case .readable(nil) = store.handoffRead(for: key(id), revision: third) else {
+                return XCTFail("\(id) must take over no handoff")
+            }
+        }
+        guard case .readable(let rescanned?) = store.handoffRead(for: key("rescanned"), revision: first) else {
+            return XCTFail("the rescanned revision keeps its handoff")
+        }
+        XCTAssertEqual(rescanned.kind, .uploaded, "a rescan does not record the handoff of its own revision again")
+        await coordinator.close()
+        coordinator = makeCoordinator()
+        await coordinator.start()
+        let shown = await coordinator.currentSnapshot()
+        XCTAssertFalse(tileIDs(shown).contains("trashed"), "no tile beside the edited Proton photo")
+    }
+
+    /// Accepted limit: a queue write that fails after a remote proof recorded its handoff leaves that handoff without
+    /// a row. After a relaunch the photo shows again when the next pass writes its row.
+    func testAPhotoWhoseQueueWriteFailedShowsAgainWhenTheNextPassWritesItsRow() async throws {
+        enqueue("p", state: .completed)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("p"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "p"), kind: .uploaded,
+                    createdAt: date)),
+            .recorded)
+        let identity = UploadBackupExternalIdentity(
+            identifier: "cloud-p", modificationDate: Date(timeIntervalSinceReferenceDate: 50))
+        let proof = UploadRemoteAssetIndexRecord(
+            externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["proven-link"], hashKeyEpoch: "epoch")
+        let engine = UploadBackupSyncEngine(
+            preflight: UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false)), queue: queue,
+            remoteProofResolver: UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [identity: proof]),
+            events: recorder)
+        let newer = UploadBackupAssetSnapshot(
+            source: source("p"), revision: UploadBackupRevision(rawValue: revision.rawValue + 1),
+            editRevision: .unavailable, resourceCount: 1, externalIdentity: identity)
+        let connection = try storeConnection(try XCTUnwrap(queue))
+        let denial = connection.withLock {
+            SQLiteAuthorization(onLockedConnection: connection) { action, table, _ in
+                (action == SQLITE_INSERT || action == SQLITE_UPDATE) && table == "backup_sync_queue"
+                    ? SQLITE_DENY : SQLITE_OK
+            }
+        }
+        do {
+            _ = try await engine.enqueueBatch([
+                UploadBackupAssetCandidate(snapshot: newer, originalFilename: "p.heic", byteCount: 1)
+            ])
+            XCTFail("the queue write must fail")
+        } catch {}
+        connection.withLock { SQLiteAuthorization.remove(denial, fromLockedConnection: connection) }
+
+        // A relaunch opens the stores again.
+        await coordinator.close()
+        queue.close()
+        queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(
+                url: directory.appendingPathComponent(UploadBackupSyncQueueManifestStore.databaseFileName)))
+        coordinator = makeCoordinator()
+        await coordinator.start()
+        let hidden = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(hidden), [], "revision values do not tell that the handoff without a row is newer")
+
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("p"), revision: newer.revision, originalFilename: "p.heic", state: .alreadyBackedUp,
+                    updatedAt: date)))
+        let shown = try await awaitSnapshot("the next pass wrote the row") { !$0.tiles.isEmpty }
+        XCTAssertEqual(shown.tiles.first?.handoff, PhotoUID(volumeID: "", nodeID: "proven-link"))
+    }
+
+    /// Revision values do not order the revisions of a photo (a burst main has a hashed revision): after a relaunch an
+    /// older upload never shows beside the newer one, whether the newer revision's value sorts lower or higher.
+    func testAnOlderUploadDoesNotReturnAfterARestartInEitherRevisionOrder() async throws {
+        for (id, step) in [("lower", Int64(-1)), ("higher", Int64(1))] {
+            let newer = UploadBackupRevision(rawValue: revision.rawValue + step)
+            metadata.set(
+                key(id), PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: id))
+            XCTAssertTrue(
+                queue.upsert(
+                    UploadBackupSyncQueueEntry(
+                        source: source(id), revision: newer, originalFilename: "\(id).heic", state: .completed,
+                        updatedAt: date)))
+            for (revision, node, offset) in [(revision, "older", 0.0), (newer, "newer", 1.0)] {
+                XCTAssertEqual(
+                    store.recordHandoff(
+                        PendingHandoff(
+                            key: key(id), revision: revision,
+                            remote: PhotoUID(volumeID: "vol", nodeID: "\(id)-\(node)"), kind: .uploaded,
+                            createdAt: date.addingTimeInterval(offset))),
+                    .recorded)
+            }
+            XCTAssertTrue(store.acknowledgeHandoffs([(key(id), newer)]))
+        }
+        enqueue("marker", state: .queuedForUpload, captureOffset: 1)
+
+        await coordinator.start()
+        let shown = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(shown), ["marker"])
+    }
+
+    /// A takeover needs the source's settled rows: an unknown queue read takes nothing over.
+    func testAnUnknownRowReadTakesNoHandoffOver() async throws {
+        let older = revision
+        let edit = UploadBackupEditRevision.revision(UploadBackupRevision(rawValue: 1))
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        let snapshot = { (revision: UploadBackupRevision) in
+            UploadBackupAssetSnapshot(
+                source: self.source("p"), revision: revision, editRevision: edit, resourceCount: 1,
+                externalIdentity: nil)
+        }
+        enqueue("p", state: .completed)
+        try await preflight.markBackedUpBatch([snapshot(older)])
+        recorder.recordHandoff(
+            source: source("p"), revision: older, remote: PhotoUID(volumeID: "vol", nodeID: "p"), kind: .uploaded)
+        // The spy forwards every queue call except the row read, which answers unknown.
+        let unknownRows = SpyQueueStore(inner: try XCTUnwrap(queue), log: BackupEventLog())
+        unknownRows.unknownSourceRows = true
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: unknownRows, events: recorder)
+        let newer = UploadBackupRevision(rawValue: revision.rawValue + 1)
+
+        let result = try await engine.enqueueBatch([
+            UploadBackupAssetCandidate(snapshot: snapshot(newer), originalFilename: "p.heic", byteCount: 1)
+        ])
+
+        XCTAssertEqual(result.alreadyBackedUp, 1)
+        guard case .readable(nil) = store.handoffRead(for: key("p"), revision: newer) else {
+            return XCTFail("an unknown row read must take no handoff over")
+        }
+    }
+
+    /// A queue row whose catalog row is missing leaves the catalog re-read when it settles without a handoff: it can no
+    /// longer show.
+    func testARowThatSettlesWithoutAHandoffLeavesTheCatalogReread() async throws {
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("late"), revision: revision, originalFilename: "late.heic",
+                    state: .queuedForUpload, updatedAt: date)))
+        enqueue("marker", state: .queuedForUpload, captureOffset: 1)
+        await coordinator.start()
+        let started = await coordinator.currentSnapshot()
+        XCTAssertEqual(started.counts.sourcesWithoutMetadata, 1)
+
+        setState("late", .alreadyBackedUp)
+        // The marker's new badge makes the coordinator publish after the settle.
+        setState("marker", .failedPermanent)
+        try await awaitSnapshot("the settled row leaves the re-read") {
+            $0.counts.sourcesWithoutMetadata == 0
+        }
+    }
+
+    /// A queue row whose catalog row is missing leaves the catalog re-read when the person excludes the photo.
+    func testAnExcludedPhotoLeavesTheCatalogReread() async throws {
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("late"), revision: revision, originalFilename: "late.heic",
+                    state: .queuedForUpload, updatedAt: date)))
+        await coordinator.start()
+        let started = await coordinator.currentSnapshot()
+        XCTAssertEqual(started.counts.sourcesWithoutMetadata, 1)
+
+        let excluded = await coordinator.exclude([PhotoUID(localPending: .photoLibrary, identifier: "late")])
+        XCTAssertTrue(excluded)
+        try await awaitSnapshot("the excluded photo leaves the re-read") {
+            $0.counts.sourcesWithoutMetadata == 0
+        }
+    }
+
+    /// A page of the full scan reads again only the queue rows whose catalog row was missing; the excluded list waits
+    /// for the library change at the end of the pass.
+    func testACatalogPageReadsOnlyTheMissingCatalogRows() async throws {
+        enqueue("excluded", state: .queuedForUpload, captureOffset: 1)
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("late"), revision: revision, originalFilename: "late.heic",
+                    state: .queuedForUpload, updatedAt: date)))
+        await coordinator.start()
+        let excluded = await coordinator.exclude([PhotoUID(localPending: .photoLibrary, identifier: "excluded")])
+        XCTAssertTrue(excluded)
+        let excludedReads = metadata.reads(of: key("excluded"))
+
+        metadata.set(
+            key("late"),
+            PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "late.heic"))
+        await coordinator.noteCatalogPageWritten()
+        try await awaitSnapshot("the late photo shows") { $0.tiles.map(\.key.identifier) == ["late"] }
+        XCTAssertEqual(metadata.reads(of: key("excluded")), excludedReads, "the excluded list is not read per page")
+    }
+
+    /// Only a handoff is left of a photo that the catalog no longer lists: it is not read again at every library
+    /// change. A queue row without its catalog row is.
+    func testAHandoffWithoutARowWhosePhotoLeftTheCatalogIsNotReadAgain() async throws {
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("gone"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "gone"),
+                    kind: .uploaded, createdAt: date)),
+            .recorded)
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("late"), revision: revision, originalFilename: "late.heic",
+                    state: .queuedForUpload, updatedAt: date)))
+        await coordinator.start()
+        let readsBefore = metadata.reads(of: key("gone"))
+        XCTAssertGreaterThan(readsBefore, 0)
+
+        metadata.set(
+            key("late"),
+            PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "late.heic"))
+        await coordinator.noteLibraryChanged()
+        let snapshot = try await awaitSnapshot("the late photo shows") {
+            $0.tiles.map(\.key.identifier) == ["late"]
+        }
+
+        XCTAssertEqual(metadata.reads(of: key("gone")), readsBefore)
+        XCTAssertEqual(snapshot.counts.inaccessibleSources, 1)
+    }
+
+    /// An unchecked row whose catalog row has not come yet is a photo of the running scan: it counts toward the
+    /// admission limit, so a large scan cannot slip past the limit before the catalog lists its photos.
+    func testAnUncheckedRowWithoutACatalogRowCountsTowardTheAdmissionLimit() async throws {
+        await coordinator.close()
+        coordinator = makeCoordinator(uncheckedAdmissionLimit: 1)
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("late"), revision: revision, originalFilename: "late.heic", state: .discovered,
+                    updatedAt: date)))
+        await coordinator.start()
+        let started = await coordinator.currentSnapshot()
+        XCTAssertEqual(started.counts.sourcesWithoutMetadata, 1, "the admitted photo was read and is not listed yet")
+
+        metadata.set(
+            key("listed"),
+            PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "listed.heic"))
+        metadata.set(
+            key("marker"),
+            PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "marker.heic"))
+        XCTAssertTrue(
+            queue.upsertBatch(
+                [("listed", UploadBackupSyncQueueState.discovered), ("marker", .queuedForUpload)].map {
+                    UploadBackupSyncQueueEntry(
+                        source: source($0.0), revision: revision, originalFilename: "\($0.0).heic", state: $0.1,
+                        updatedAt: date)
+                }))
+        let held = try await awaitSnapshot("the queue change arrived") {
+            $0.tiles.map(\.key.identifier) == ["marker"]
+        }
+        XCTAssertEqual(tileIDs(held), ["marker"], "two unchecked photos are above the limit of one")
+
+        setState("late", .queuedForUpload)
+        try await awaitSnapshot("one unchecked photo is within the limit") {
+            Set($0.tiles.map(\.key.identifier)) == ["listed", "marker"]
+        }
+    }
+
+    /// A row without its catalog row leaves the support count when the queue removes the row.
+    func testARemovedRowLeavesTheSourcesWithoutMetadata() async throws {
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("late"), revision: revision, originalFilename: "late.heic",
+                    state: .queuedForUpload, updatedAt: date)))
+        enqueue("marker", state: .queuedForUpload, captureOffset: 1)
+        await coordinator.start()
+        let started = await coordinator.currentSnapshot()
+        XCTAssertEqual(started.counts.sourcesWithoutMetadata, 1)
+
+        XCTAssertEqual(queue.removeSources(kind: .photoLibraryAsset, identifiers: ["late"]), 1)
+        // The marker's new badge makes the coordinator publish after the removal.
+        setState("marker", .failedPermanent)
+        try await awaitSnapshot("the queue change arrived") { $0.counts.sourcesWithoutMetadata == 0 }
+    }
+
+    /// The catalog sync writes the queue row before the catalog row, so the first metadata read can miss a new
+    /// photo. That miss is not final: the photo shows after the next library change.
+    func testANewPhotoWhoseCatalogRowCameLateShowsAfterALibraryChange() async throws {
+        await coordinator.start()
+        metadata.set(
+            key("marker"),
+            PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "marker.heic"))
+        let entries = ["late", "marker"].map {
+            UploadBackupSyncQueueEntry(
+                source: source($0), revision: revision, originalFilename: "\($0).heic", state: .queuedForUpload,
+                updatedAt: date)
+        }
+        XCTAssertTrue(queue.upsertBatch(entries))
+        let early = try await awaitSnapshot("the photo with a catalog row shows") {
+            $0.tiles.map(\.key.identifier) == ["marker"]
+        }
+        XCTAssertEqual(early.counts.sourcesWithoutMetadata, 1)
+
+        // The catalog row arrives without another queue write; only the library change reports it.
+        metadata.set(
+            key("late"),
+            PendingPresentationMetadata(
+                captureTime: date.addingTimeInterval(1), mediaType: "image/heic", displayName: "late.heic"))
+        await coordinator.noteLibraryChanged()
+        let late = try await awaitSnapshot("the late photo shows") {
+            Set($0.tiles.map(\.key.identifier)) == ["late", "marker"]
+        }
+        XCTAssertEqual(late.counts.sourcesWithoutMetadata, 0)
+    }
+
+    /// A row that settles without a handoff drops its tile before the Proton photo is listed; the support report
+    /// counts it.
+    func testARowSettledWithoutAHandoffIsCounted() async throws {
+        enqueue("found", state: .queuedForUpload)
+        // A failed row without evidence stays hidden until the retry below makes it a new photo of the scan.
+        enqueue("retried", state: .failed, captureOffset: 1)
+        await coordinator.start()
+        try await awaitSnapshot("the photo shows") { $0.tiles.count == 1 }
+        setState("found", .alreadyBackedUp)
+        let snapshot = try await awaitSnapshot("the tile leaves") { $0.tiles.isEmpty }
+        XCTAssertEqual(snapshot.counts.settledWithoutHandoff, 1)
+        XCTAssertEqual(snapshot.counts.tilesDroppedAtSettle, 1)
+
+        // A full queue reload drops settled rows from memory, and their count with them. The retry sends only the
+        // reload, so the snapshot that shows the retried photo is the one after the reload.
+        XCTAssertGreaterThan(queue.requeueFailed(updatedAt: date), 0)
+        let reloaded = try await awaitSnapshot("the reload shows the retried photo") {
+            $0.tiles.map(\.key.identifier) == ["retried"]
+        }
+        XCTAssertEqual(reloaded.counts.settledWithoutHandoff, 0)
+    }
+
+    /// A newer revision that settles without a handoff must not hide the photo whose earlier revision was uploaded:
+    /// the tile stays until the Proton photo is listed.
+    func testANewerRevisionSettledWithoutAHandoffKeepsTheTileOfTheEarlierUpload() async throws {
+        enqueue("photo", state: .uploading)
+        await coordinator.start()
+        let remote = PhotoUID(volumeID: "vol", nodeID: "link-photo")
+        recorder.recordHandoff(source: source("photo"), revision: revision, remote: remote, kind: .uploaded)
+        XCTAssertEqual(recorder.recordedHandoffs, 1)
+        setState("photo", .completed)
+        try await awaitSnapshot("the upload settled") { $0.tiles.first?.isSettled == true }
+
+        // While the edit uploads, its own tile shows, not the earlier upload.
+        let edited = UploadBackupRevision(rawValue: revision.rawValue + 1)
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("photo"), revision: edited, originalFilename: "photo.heic", state: .uploading,
+                    updatedAt: date)))
+        try await awaitSnapshot("the edit uploads") {
+            $0.tiles.first?.revision == edited && $0.tiles.first?.isSettled == false
+        }
+
+        metadata.set(
+            key("marker"),
+            PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "marker.heic"))
+        XCTAssertTrue(
+            queue.updateState(
+                source: source("photo"), revision: edited, state: .alreadyBackedUp, attempts: nil, lastError: nil,
+                updatedAt: date))
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: source("marker"), revision: revision, originalFilename: "marker.heic",
+                    state: .queuedForUpload, updatedAt: date)))
+        let snapshot = try await awaitSnapshot("the queue change arrived") {
+            $0.tiles.map(\.key.identifier).contains("marker")
+        }
+        let tile = try XCTUnwrap(snapshot.tiles.first { $0.key == key("photo") }, "the uploaded photo must stay")
+        XCTAssertEqual(tile.handoff, remote)
+        XCTAssertEqual(tile.revision, revision)
+        XCTAssertEqual(snapshot.counts.tilesHeldByEarlierHandoff, 1)
+        XCTAssertEqual(snapshot.counts.unacknowledgedHandoffs, 1)
+        XCTAssertEqual(snapshot.counts.settledWithoutHandoff, 0)
+
+        await coordinator.noteRemotePresence([key("photo")])
+        let retired = try await awaitSnapshot("the tile retires once the Proton photo is listed") {
+            $0.tiles.map(\.key.identifier) == ["marker"]
+        }
+        XCTAssertEqual(retired.counts.tilesHeldByEarlierHandoff, 0)
+        XCTAssertEqual(retired.counts.tilesDroppedAtSettle, 0, "a listed Proton photo is no drop")
     }
 
     func testUnlistedHandoffSurvivesARestart() async throws {

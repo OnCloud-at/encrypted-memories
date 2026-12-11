@@ -7,13 +7,16 @@ import XCTest
 @testable import UploadCore
 
 final class UploadBackupSyncQueueTests: XCTestCase {
-    private struct RemoteProofResolver: UploadIdentityResolving {
+    struct RemoteProofResolver: UploadIdentityResolving {
         let proofs: [UploadBackupExternalIdentity: UploadRemoteAssetIndexRecord]
+        /// Runs while the engine awaits the proofs, before they return.
+        var whileProving: (@Sendable () -> Void)?
 
         func remoteAssetProofs(
             for identities: [UploadBackupExternalIdentity]
         ) async throws -> [UploadBackupExternalIdentity: UploadRemoteAssetIndexRecord] {
-            proofs.filter { identities.contains($0.key) }
+            whileProving?()
+            return proofs.filter { identities.contains($0.key) }
         }
 
         func resolve(_ descriptor: UploadResourceDescriptor) async throws -> UploadPreflightResult {
@@ -2117,6 +2120,55 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         )
         let persistedDecision = try await index.classify(exact.snapshot)
         XCTAssertEqual(persistedDecision, .alreadyBackedUp)
+    }
+
+    /// A remote proof names the Proton photo, so the pending grid keeps the photo until that photo is listed: the
+    /// handoff is saved before the row settles. A handoff that cannot be saved leaves the row to the normal check, but
+    /// only while the photo is still included: with an unknown answer it gets no row, so no later check can move the
+    /// found Proton photo of a deleted photo to the trash.
+    func testRemoteProofRecordsTheHandoffBeforeTheRowSettlesAndAFailedRecordKeepsTheCheck() async throws {
+        let identity = UploadBackupExternalIdentity(
+            identifier: "icloud-asset", modificationDate: Date(timeIntervalSinceReferenceDate: 50))
+        let proof = UploadRemoteAssetIndexRecord(
+            externalIdentity: identity, resourceCount: 2, remoteLinkIDs: ["main-link", "video-link"],
+            hashKeyEpoch: "epoch-1")
+        // A proof without a link cannot name the Proton photo: the photo keeps its check, as for a failed record.
+        let linkless = UploadRemoteAssetIndexRecord(
+            externalIdentity: identity, resourceCount: 2, remoteLinkIDs: [], hashKeyEpoch: "epoch-1")
+        let cases: [(PendingHandoffOutcome, UploadRemoteAssetIndexRecord, exclusionKnown: Bool)] = [
+            (.recorded, proof, true), (.failed, proof, true), (.recorded, linkless, true), (.failed, proof, false),
+        ]
+        for (outcome, proof, exclusionKnown) in cases {
+            let settles = outcome == .recorded && !proof.remoteLinkIDs.isEmpty
+            let queue = try XCTUnwrap(
+                UploadBackupSyncQueueManifestStore(
+                    url: tempDir.appendingPathComponent("remote-proof-handoff-\(UUID().uuidString).sqlite")))
+            let events = SpyBackupItemEvents(queue: queue)
+            events.handoffOutcome = outcome
+            events.exclusionsUnknown = !exclusionKnown
+            let engine = UploadBackupSyncEngine(
+                preflight: UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false)),
+                queue: queue, remoteProofResolver: RemoteProofResolver(proofs: [identity: proof]), events: events)
+            let proven = candidate(id: "proven", revision: 10, externalIdentity: identity, resourceCount: 2)
+
+            let result = try await engine.enqueueBatch([proven])
+
+            let remote = PhotoUID(volumeID: "", nodeID: "main-link")
+            let expected: [SpyBackupItemEvents.Event] =
+                proof.remoteLinkIDs.isEmpty ? [] : [.handoff("proven", remote, .deduplicated, queueState: nil)]
+            XCTAssertEqual(events.events, expected, "\(outcome)")
+            let state = try queue.entry(for: proven.snapshot.source, revision: proven.snapshot.revision)?.state
+            XCTAssertEqual(engine.rowsSettledAtEnqueue, settles ? 1 : 0)
+            if settles {
+                XCTAssertEqual(result.alreadyBackedUp, 1)
+                XCTAssertEqual(state, .alreadyBackedUp)
+            } else {
+                XCTAssertEqual(result.alreadyBackedUp, 0, "a photo without its handoff is not settled by the proof")
+                XCTAssertEqual(
+                    state, exclusionKnown ? .discovered : nil, "\(outcome), exclusion known: \(exclusionKnown)")
+            }
+            queue.close()
+        }
     }
 
     func testRemoteProofRetiresOlderFailuresAndPreservesPendingWork() async throws {
