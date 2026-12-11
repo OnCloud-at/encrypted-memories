@@ -42,13 +42,6 @@ extension ExactDuplicateFingerprint {
         if let mimeType, !mimeType.isEmpty { details.insert(.fileType(mimeType)) }
         return details
     }
-
-    /// This copy carries every detail that `other` carries, so a trash of `other` loses none of them. False when
-    /// either fingerprint matches only its node: its details cannot be compared.
-    public func carriesEveryDetail(of other: ExactDuplicateFingerprint) -> Bool {
-        !matchesOnlyItsNode && !other.matchesOnlyItsNode
-            && ExactDuplicateKeepSuggestion.carries(copyDetails, everyDetailOf: other.copyDetails)
-    }
 }
 
 /// The rule that suggests the copy to keep in one group of a review list: the copy that carries every detail that
@@ -56,7 +49,9 @@ extension ExactDuplicateFingerprint {
 public enum ExactDuplicateKeepSuggestion {
     /// The details of one copy: its fingerprint fields, its Live Photo state, and its tags other than the favorite
     /// tag. Nil when one of them is unknown, or when the fingerprint matches only its node. The review list and the
-    /// merge map each copy through this one function.
+    /// merge map each copy through this one function. The file name and the file's modification time are no details:
+    /// the name names the file, not the photo, the kept copy keeps its own name, and a moved copy keeps its name in
+    /// Recently Deleted until it is emptied.
     public static func details(
         of fingerprint: ExactDuplicateFingerprint?, isLivePhoto: Bool?, tags: Set<Int>?
     ) -> Set<CopyDetail>? {
@@ -161,31 +156,43 @@ public struct KeepResult: Equatable, Sendable {
     }
 }
 
-/// What a confirmation of keep suggestions did. The merge reads every copy on the server again before it moves
-/// one, so `moved` holds only copies that the trash took.
+/// How Stop ended a confirmation of keep suggestions: the groups that moved copies, of every group confirmed.
+public struct KeepStop: Equatable, Sendable {
+    public let merged: Int
+    public let total: Int
+
+    public init(merged: Int, total: Int) {
+        self.merged = merged
+        self.total = total
+    }
+}
+
+/// What a confirmation of keep suggestions did, counted for the whole run. The merge reads every copy on the server
+/// again before it moves one, so `moved` holds only copies that the trash took.
 public struct ReviewKeepOutcome: Equatable, Sendable {
     /// The copies that moved to the Trash. Their suggested copies stayed in the library.
     public let moved: [PhotoUID]
-    /// The copies that should have moved and are still in the library. Nil after a failure when the library could
-    /// not be read again, so the number is unknown.
+    /// Every copy that should have moved and is still in the library: kept for a reason, in a skipped group, after
+    /// Stop, or after a failure as read again. Nil after a failure when the library could not be read again.
     public let stayed: [PhotoUID]?
-    /// The groups whose copies all stayed before any write: a group changed since it was shown, it left the list,
-    /// a merge ran, or the merge skipped it after its fresh read.
+    /// The groups whose copies all stayed before any write: before the merge or by its fresh read.
     public let skipped: [String]
     /// A read or a write failed. Some copies can have moved.
     public let failed: Bool
-    /// Why copies stayed, or that Stop ended the run, with the counts of the real outcome of each group. The screen
-    /// that confirmed shows it; the model keeps no copy of it, so no other screen shows it again.
-    public let notice: ExactDuplicateMergeNotice?
+    /// Set when Stop ended the run before its last group.
+    public let stop: KeepStop?
+    /// Why copies stayed, when any did for a reason or in a skipped group.
+    public let reason: KeepSuggestionAbsence?
 
     public init(
         moved: [PhotoUID] = [], stayed: [PhotoUID]? = [], skipped: [String] = [], failed: Bool = false,
-        notice: ExactDuplicateMergeNotice? = nil
+        stop: KeepStop? = nil, reason: KeepSuggestionAbsence? = nil
     ) {
         self.moved = moved
         self.stayed = stayed
         self.skipped = skipped
         self.failed = failed
-        self.notice = notice
+        self.stop = stop
+        self.reason = reason
     }
 }

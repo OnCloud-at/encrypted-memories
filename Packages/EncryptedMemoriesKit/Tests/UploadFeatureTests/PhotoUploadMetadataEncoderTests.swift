@@ -70,23 +70,38 @@ final class PhotoUploadMetadataEncoderTests: XCTestCase {
                 .latitude)
         XCTAssertTrue(SDKPhotoMetadataReader.hasUnreadableDetails(unreadable, nodeErrors: []))
         // Every stored field counts, also the ones that the fingerprint does not compare.
-        let stored = FileRevision(
-            uid: SDKRevisionUid(volumeID: "test", nodeID: "photo", revisionID: "revision"),
-            state: .active, creationTime: 1, storageSize: 1, claimedSize: 1,
-            claimedDigests: FileContentDigests(sha1: nil, sha1Verified: false),
-            claimedModificationTime: nil, thumbnails: [],
-            claimedAdditionalMetadata: [
-                AdditionalMetadata(name: "Camera", utf8JsonValue: Data(#"{"Orientation":6,"Device":"Phone"}"#.utf8)),
-                AdditionalMetadata(name: "Note", utf8JsonValue: Data(#""plain""#.utf8)),
-                AdditionalMetadata(name: "Raw", utf8JsonValue: Data("not json".utf8)),
-            ],
-            contentAuthor: nil)
+        let revision = { (sections: [(String, String)]) in
+            FileRevision(
+                uid: SDKRevisionUid(volumeID: "test", nodeID: "photo", revisionID: "revision"),
+                state: .active, creationTime: 1, storageSize: 1, claimedSize: 1,
+                claimedDigests: FileContentDigests(sha1: nil, sha1Verified: false),
+                claimedModificationTime: nil, thumbnails: [],
+                claimedAdditionalMetadata: sections.map {
+                    AdditionalMetadata(name: $0.0, utf8JsonValue: Data($0.1.utf8))
+                },
+                contentAuthor: nil)
+        }
+        let stored = { (sections: [(String, String)]) in SDKPhotoMetadataReader.storedDetails(revision(sections)) }
         XCTAssertEqual(
-            SDKPhotoMetadataReader.storedDetails(stored),
+            stored([("Camera", #"{"Orientation":6,"Device":"Phone"}"#), ("Note", #""plain""#), ("Raw", "not json")]),
             [
-                "Camera.Orientation=[6]", #"Camera.Device=["Phone"]"#, #"Note=["plain"]"#,
-                "Raw=bytes:\(Data("not json".utf8).base64EncodedString())",
+                StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8)),
+                StoredDetail(section: "Camera", field: "Device", value: Data(#"["Phone"]"#.utf8)),
+                StoredDetail(section: "Note", field: nil, value: Data(#"["plain"]"#.utf8)),
+                StoredDetail(section: "Raw", field: nil, value: Data("not json".utf8)),
             ])
+        XCTAssertEqual(
+            stored([("Place", #"{"Area":{"b":1,"a":2}}"#)]), stored([("Place", #"{"Area":{"a":2,"b":1}}"#)]),
+            "nested values compare without their key order")
+        XCTAssertEqual(
+            stored([("Camera", #"{"Orientation":1,"Orientation":6}"#)]),
+            [StoredDetail(section: "Camera", field: nil, value: Data(#"{"Orientation":1,"Orientation":6}"#.utf8))],
+            "a repeated field name counts by the bytes of its section")
+        XCTAssertNotEqual(
+            stored([("Note", #"{"Title":"Caf\u00e9"}"#)]), stored([("Note", #"{"Title":"Cafe\u0301"}"#)]),
+            "a precomposed and a decomposed letter are different bytes")
+        XCTAssertNotEqual(
+            stored([("A.B", #"{"C":1}"#)]), stored([("A", #"{"B.C":1}"#)]), "a dot in a section name joins nothing")
     }
 
     func testEqualCoordinatesEmitOnlyADiagnosticAndKeepBothValues() throws {

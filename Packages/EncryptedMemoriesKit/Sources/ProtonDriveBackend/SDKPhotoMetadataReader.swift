@@ -143,31 +143,79 @@ enum SDKPhotoMetadataReader {
             || isUnreadable(Location.self, named: "Location", of: revision)
     }
 
-    /// Every field of every metadata section of `revision`, as "section.field=value" with the value as canonical
-    /// JSON. A section that is no JSON object counts as one entry with its whole value, and a section that is no JSON
-    /// at all with its bytes. Two copies carry the same stored detail only when both have the entry.
-    static func storedDetails(_ revision: FileRevision) -> Set<String> {
-        var details: Set<String> = []
+    /// Every field of every metadata section of `revision`, with its value as canonical JSON. A section that is no
+    /// JSON object counts as one entry with its whole value. A section that is no JSON, or that repeats a field name
+    /// at any depth, counts by its exact bytes, because a parsed object keeps only one of the repeated values. Each
+    /// part keeps its exact bytes, see `StoredDetail`.
+    static func storedDetails(_ revision: FileRevision) -> Set<StoredDetail> {
+        var details: Set<StoredDetail> = []
         for section in revision.claimedAdditionalMetadata ?? [] {
             let data = section.utf8JsonValue
-            guard let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
-                details.insert("\(section.name)=bytes:\(data.base64EncodedString())")
+            guard let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+                objectKeyCount(in: data) == objectKeyCount(of: value)
+            else {
+                details.insert(StoredDetail(section: section.name, field: nil, value: data))
                 continue
             }
-            guard let fields = value as? [String: Any] else {
-                details.insert("\(section.name)=\(canonicalJSON(value))")
+            // NSDictionary keeps keys apart by their code units; a Swift dictionary would join canonically equal keys.
+            guard let fields = value as? NSDictionary else {
+                details.insert(StoredDetail(section: section.name, field: nil, value: canonicalJSON(value)))
                 continue
             }
             for (field, fieldValue) in fields {
-                details.insert("\(section.name).\(field)=\(canonicalJSON(fieldValue))")
+                guard let field = field as? String else { continue }
+                details.insert(StoredDetail(section: section.name, field: field, value: canonicalJSON(fieldValue)))
             }
         }
         return details
     }
 
-    private static func canonicalJSON(_ value: Any) -> String {
-        let data = try? JSONSerialization.data(withJSONObject: [value], options: [.sortedKeys, .fragmentsAllowed])
-        return data.flatMap { String(data: $0, encoding: .utf8) } ?? String(describing: value)
+    private static func canonicalJSON(_ value: Any) -> Data {
+        (try? JSONSerialization.data(withJSONObject: [value], options: [.sortedKeys, .fragmentsAllowed]))
+            ?? Data(String(describing: value).utf8)
+    }
+
+    /// The names of object fields in the JSON `data`, at every depth: each string that a colon follows.
+    private static func objectKeyCount(in data: Data) -> Int {
+        var count = 0
+        var inString = false
+        var escaped = false
+        var stringJustEnded = false
+        for byte in data {
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == UInt8(ascii: "\\") {
+                    escaped = true
+                } else if byte == UInt8(ascii: "\"") {
+                    inString = false
+                    stringJustEnded = true
+                }
+                continue
+            }
+            switch byte {
+            case UInt8(ascii: "\""):
+                inString = true
+                stringJustEnded = false
+            case UInt8(ascii: ":"):
+                if stringJustEnded { count += 1 }
+                stringJustEnded = false
+            case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"):
+                break
+            default:
+                stringJustEnded = false
+            }
+        }
+        return count
+    }
+
+    /// The fields of the objects in a parsed JSON value, at every depth.
+    private static func objectKeyCount(of value: Any) -> Int {
+        if let object = value as? NSDictionary {
+            return object.count + object.allValues.reduce(0) { $0 + objectKeyCount(of: $1) }
+        }
+        if let array = value as? NSArray { return array.reduce(0) { $0 + objectKeyCount(of: $1) } }
+        return 0
     }
 
     private static func section<T: Decodable>(_ type: T.Type, named name: String, of revision: FileRevision) -> T? {

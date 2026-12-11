@@ -90,7 +90,7 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
     /// Links with a metadata section that the node read cannot decode.
     private var unreadableDetailLinks: Set<String> = []
     /// The stored metadata fields of each link that the fingerprint does not compare.
-    private var storedDetailsByLink: [String: Set<String>] = [:]
+    private var storedDetailsByLink: [String: Set<StoredDetail>] = [:]
     private var nodeSizes: [String: Int64] = [:]
     private var nodeFingerprints: [String: ExactDuplicateFingerprint] = [:]
     /// The photos of the device's stored timeline.
@@ -1099,8 +1099,8 @@ extension EditScenarioServer: ExactDuplicateRemote {
     /// The person shares the photo with other people or by a link.
     func share(_ uid: PhotoUID) { lock.withLock { _ = sharedLinks.insert(uid.nodeID) } }
 
-    /// The stored metadata fields of the node of `uid`, as "section.field=value".
-    func setStoredDetails(_ details: Set<String>, of uid: PhotoUID) {
+    /// The stored metadata fields of the node of `uid`.
+    func setStoredDetails(_ details: Set<StoredDetail>, of uid: PhotoUID) {
         lock.withLock { storedDetailsByLink[uid.nodeID] = details }
     }
 

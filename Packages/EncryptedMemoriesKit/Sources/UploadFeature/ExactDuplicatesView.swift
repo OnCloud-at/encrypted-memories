@@ -464,8 +464,8 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
                 .accessibilityIdentifier("\(list.identifier).message")
-            if let line = model.mergeAllLine {
-                // Keeping every suggestion runs like Merge All: in batches, with progress and Stop.
+            if model.keepRunList == list, let line = model.mergeAllLine {
+                // Keeping every suggestion runs like Merge All: in batches, with progress and Stop, in its own list.
                 ExactDuplicatesProgressRow(
                     line: line, identifier: "\(list.identifier).keepProgress",
                     stop: { [model] in model.stopMergeAll() }, canStop: model.canStopMergeAll
@@ -522,14 +522,14 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         // The model keeps the result until this list shows it, also after the person left the list while the
         // confirmation ran. No other screen shows it.
         .alert(
-            model.keepResult?.title ?? "",
+            model.keepResult(for: list)?.title ?? "",
             isPresented: Binding(
-                get: { model.keepResult != nil }, set: { [model] in if !$0 { model.dismissKeepResult() } })
+                get: { model.keepResult(for: list) != nil }, set: { [model] in if !$0 { model.dismissKeepResult() } })
         ) {
             Button(L10n.string("action.ok"), role: .cancel) {}
                 .accessibilityIdentifier("\(list.identifier).keepResult.ok")
         } message: {
-            if let message = model.keepResult?.message, !message.isEmpty { Text(message) }
+            if let message = model.keepResult(for: list)?.message, !message.isEmpty { Text(message) }
         }
     }
 

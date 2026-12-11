@@ -87,6 +87,12 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         XCTAssertNil(ExactDuplicateKeepSuggestion.details(of: known, isLivePhoto: nil, tags: []), "Live state unknown")
         XCTAssertNil(ExactDuplicateKeepSuggestion.details(of: known, isLivePhoto: false, tags: nil), "tags unknown")
         XCTAssertNil(ExactDuplicateKeepSuggestion.details(of: nil, isLivePhoto: false, tags: []), "metadata unknown")
+        XCTAssertNil(
+            ExactDuplicateKeepSuggestion.details(of: .matchingOnly(a), isLivePhoto: false, tags: []),
+            "a copy whose metadata match only its node has no details to compare")
+        XCTAssertEqual(
+            ExactDuplicateKeepSuggestion.details(of: known, isLivePhoto: true, tags: [PhotoTag.favorites.rawValue]),
+            [.date(date), .livePhoto], "the favorite tag is no detail")
         XCTAssertEqual(
             ExactDuplicateKeepSuggestion.decide(in: [a, b]) { $0 == b ? nil : [] }, .noSuggestion(.detailsUnknown))
     }
@@ -115,19 +121,6 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         XCTAssertNil(
             suggest([a, b], [a: half, b: full.copyDetails]),
             "the full place does not carry the other latitude, so neither copy carries every detail")
-    }
-
-    func testACopyCarriesEveryDetailOnlyWhenItsDetailsContainTheOtherOnes() {
-        let full = ExactDuplicateFingerprint(captureTime: date, latitude: 47, longitude: 15, device: "Camera")
-        let fewer = ExactDuplicateFingerprint(captureTime: date, device: "Camera")
-        let otherPlace = ExactDuplicateFingerprint(captureTime: date, latitude: 48, longitude: 15)
-        XCTAssertTrue(full.carriesEveryDetail(of: fewer))
-        XCTAssertTrue(full.carriesEveryDetail(of: full), "equal copies carry each other's details")
-        XCTAssertFalse(fewer.carriesEveryDetail(of: full), "the place is missing")
-        XCTAssertFalse(full.carriesEveryDetail(of: otherPlace), "another place is a detail that the copy lacks")
-        XCTAssertFalse(
-            full.carriesEveryDetail(of: .matchingOnly(a)), "a copy without comparable details is never covered")
-        XCTAssertFalse(ExactDuplicateFingerprint.matchingOnly(a).carriesEveryDetail(of: ExactDuplicateFingerprint()))
     }
 
     // MARK: - The review group

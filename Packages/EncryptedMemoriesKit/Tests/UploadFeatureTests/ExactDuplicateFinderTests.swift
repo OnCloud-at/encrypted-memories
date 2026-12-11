@@ -3981,11 +3981,18 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(violations, [])
     }
 
-    func testTheKeptCarriesEveryRuleMovesACopyWithFewerDetailsAndCarriesItsFavoriteAndAlbums() async throws {
+    func testTheKeptCarriesEveryRuleMovesACopyWithFewerDetailsWhateverItsNameAndCarriesItsFavoriteAndAlbums()
+        async throws
+    {
         let kept = server.seedLink(digest: digest("a"))
         let poorer = server.seedLink(digest: digest("a"))
         server.setFingerprint(described, of: kept)
         server.setFingerprint(bare, of: poorer)
+        // The file name and the file's modification time are no details: the copies differ in both.
+        server.setModificationDate(date(1), of: kept)
+        server.setModificationDate(date(2), of: poorer)
+        let poorerName = try XCTUnwrap(server.links.first { $0.linkID == poorer.nodeID }?.nameHash)
+        XCTAssertNotEqual(server.links.first { $0.linkID == kept.nodeID }?.nameHash, poorerName)
         try await server.markFavorite([poorer])
         server.fileIntoOwnAlbum(poorer)
         indexServer()
@@ -3999,10 +4006,15 @@ final class ExactDuplicateFinderTests: XCTestCase {
             group: ExactDuplicateGroup(
                 contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
                 fingerprint: described),
-            kept: kept, isKeptChosen: true, details: .keptCarriesEvery(livePhotos: []))
+            suggestedKept: kept, livePhotos: [])
+        XCTAssertTrue(request.isKeptChosen, "a kept copy that the person confirmed is never swapped")
+        XCTAssertEqual(request.details, .keptCarriesEvery(livePhotos: []))
         let outcome = try await finder.merge([request])[0].get()
 
         XCTAssertEqual(outcome, .merged(kept: kept, trashed: [poorer], keptDuplicates: [:]))
+        XCTAssertEqual(
+            server.links.first { $0.linkID == poorer.nodeID }?.nameHash, poorerName,
+            "the moved copy keeps its name in Recently Deleted")
         let keptLink = try XCTUnwrap(server.links.first { $0.linkID == kept.nodeID })
         XCTAssertTrue(keptLink.favorite, "the favorite of the trashed copy moves to the kept copy")
         XCTAssertTrue(keptLink.albums.contains(.init(volumeID: "vol", albumID: "own-album")))
@@ -4023,15 +4035,23 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
         server.share(shared[2])
         server.decorate(sharedAlbum[2])
+        // Two more groups for a mixed run: one merges, the kept copy of the other changes before the merge.
+        let merges = (0..<2).map { _ in server.seedLink(digest: digest("mixed merges")) }
+        let changes = (0..<2).map { _ in server.seedLink(digest: digest("mixed changes")) }
+        for copies in [merges, changes] {
+            server.setFingerprint(described, of: copies[0])
+            server.setFingerprint(bare, of: copies[1])
+        }
         indexServer()
         var model: ExactDuplicatesModel?
         var progress: ExactDuplicatesModel.ProgressLine?
         var canStop: Bool?
+        var stopsAfterTheFirstBatch = false
         let confirming = ExactDuplicatesModel(
             finder: finder,
             didTrash: { _ in
                 // The first batch moved its copies; the app pauses in the background and the person stops.
-                guard let model, progress == nil else { return }
+                guard stopsAfterTheFirstBatch, let model, progress == nil else { return }
                 progress = model.mergeAllLine
                 canStop = model.canStopMergeAll
                 model.pauseMerging()
@@ -4042,16 +4062,37 @@ final class ExactDuplicateFinderTests: XCTestCase {
         await confirming.load(checkAllGroups: true)
         let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(), mediaType: "image/heic") }
         let suggestions = confirming.keepSuggestions(in: .differing, item: item)
-        XCTAssertEqual(suggestions.count, 27)
+        XCTAssertEqual(suggestions.count, 29)
         let suggestion = { (copy: PhotoUID) in try XCTUnwrap(suggestions.first { $0.members.contains(copy) }) }
 
         let alone = await confirming.confirm([try suggestion(shared[0])], in: .differing, item: item)
 
-        XCTAssertEqual(alone.notice, .keptDuplicates(count: 2, reason: .shared), "both copies that stayed count")
+        XCTAssertEqual(alone.reason, .refused(.shared))
+        XCTAssertEqual(
+            confirming.keepResult(for: .differing),
+            KeepResult(
+                title: L10n.string("duplicates.kept_title \(2)"), message: L10n.string("duplicates.keep_none_shared")),
+            "both copies that stayed count")
         XCTAssertEqual(Set(alone.stayed ?? []), [shared[1], shared[2]])
         XCTAssertNil(confirming.notice, "only the screen that confirmed shows the notice")
 
+        // A mixed run: the shared group (refused before, so hidden now and shown again here), a merge, a change.
+        server.setFingerprint(bare, of: changes[0])
+        let mixed = await confirming.confirm(
+            [try suggestion(merges[0]), try suggestion(changes[0])], in: .differing, item: item)
+        XCTAssertEqual(mixed.moved, [merges[1]])
+        XCTAssertEqual(mixed.stayed, [changes[1]])
+        XCTAssertEqual(
+            confirming.keepResult(for: .differing),
+            KeepResult(
+                title: L10n.string("duplicates.kept_title \(1)"), message: L10n.string("duplicates.keep_none_refused")),
+            "the run counts the merged group and the changed group")
+        confirming.dismissKeepResult()
+        // The new read after the changed group checks the groups again; a confirmation waits for that check.
+        await confirming.load(checkAllGroups: true)
+
         // The group with the shared album goes into the first batch; Stop follows that batch.
+        stopsAfterTheFirstBatch = true
         // A suggestion whose copy to keep the rule does not choose is dropped before the merge; it still counts.
         let movableFirst = try suggestion(movable[0][0])
         let dropped = KeepSuggestion(groupID: movableFirst.groupID, members: movableFirst.members, keep: movable[0][1])
@@ -4061,9 +4102,10 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(progress?.fraction, 0, "keeping every suggestion shows its progress")
         XCTAssertEqual(canStop, true)
         XCTAssertEqual(
-            stopped.notice, .stopped(merged: ExactDuplicatesModel.mergeBatchSize - 1, total: 27),
+            stopped.stop, KeepStop(merged: ExactDuplicatesModel.mergeBatchSize - 1, total: 27),
             "the refused group of the first batch did not merge")
         XCTAssertEqual(stopped.moved.count, ExactDuplicatesModel.mergeBatchSize - 1)
+        XCTAssertEqual(stopped.stayed?.contains(movable[24][1]), true, "the group after Stop counts as stayed")
         XCTAssertEqual(state(of: sharedAlbum[1]), .active)
         XCTAssertEqual(violations, [])
     }
@@ -4103,8 +4145,10 @@ final class ExactDuplicateFinderTests: XCTestCase {
         server.setFingerprint(described, of: copies[7].blocking)
         server.setFingerprint(described, of: copies[9].blocking)
         // The orientation is stored but no part of the fingerprint. The kept copy may hold more stored fields.
-        server.setStoredDetails(["Camera.Orientation=[6]"], of: copies[10].blocking)
-        server.setStoredDetails(["Camera.Orientation=[1]"], of: copies[9].kept)
+        server.setStoredDetails(
+            [StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))], of: copies[10].blocking)
+        server.setStoredDetails(
+            [StoredDetail(section: "Camera", field: "Orientation", value: Data("[1]".utf8))], of: copies[9].kept)
         server.setTags([PhotoTag.portraits.rawValue], of: copies[11].blocking)
         server.setFingerprint(
             ExactDuplicateFingerprint(
@@ -4119,8 +4163,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 group: ExactDuplicateGroup(
                     contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
                     fingerprint: described),
-                kept: copy.kept, isKeptChosen: true,
-                details: .keptCarriesEvery(livePhotos: copy == copies[9] ? [copy.kept] : []))
+                suggestedKept: copy.kept, livePhotos: copy == copies[9] ? [copy.kept] : [])
         }
         // The last two groups are no part of the loops below.
         let checkedCopies = Array(copies.prefix(10))

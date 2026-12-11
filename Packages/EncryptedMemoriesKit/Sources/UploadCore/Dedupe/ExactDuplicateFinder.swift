@@ -58,14 +58,14 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
     /// A metadata section of the node, such as its place, exists but could not be read. The fingerprint then lacks
     /// that detail although the photo has it.
     public let hasUnreadableDetails: Bool
-    /// Every field of every stored metadata section, as "section.field=value", including the fields that the
-    /// fingerprint does not compare, such as the orientation or the iCloud identifier.
-    public let storedDetails: Set<String>
+    /// Every field of every stored metadata section, including the fields that the fingerprint does not compare,
+    /// such as the orientation or the iCloud identifier.
+    public let storedDetails: Set<StoredDetail>
 
     public init(
         isShared: Bool, byteSize: Int64?, albums: [SeriesAlbumReference] = [],
         fingerprint: ExactDuplicateFingerprint = ExactDuplicateFingerprint(), hasUnreadableDetails: Bool = false,
-        storedDetails: Set<String> = []
+        storedDetails: Set<StoredDetail> = []
     ) {
         self.isShared = isShared
         self.byteSize = byteSize
@@ -73,6 +73,24 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
         self.fingerprint = fingerprint
         self.hasUnreadableDetails = hasUnreadableDetails
         self.storedDetails = storedDetails
+    }
+}
+
+/// One field of a stored metadata section with its value. Each part holds its exact UTF-8 bytes, so two names that
+/// look alike but differ in their bytes, such as a precomposed and a decomposed "é", are different, and a dot in a
+/// section name cannot make two fields look the same.
+public struct StoredDetail: Hashable, Sendable {
+    /// The name of the section.
+    public let section: Data
+    /// The name of the field. Nil for a section that is no JSON object; then `value` is the whole section.
+    public let field: Data?
+    /// The value as canonical JSON, or the raw bytes of a section that is no JSON or whose fields repeat a name.
+    public let value: Data
+
+    public init(section: String, field: String?, value: Data) {
+        self.section = Data(section.utf8)
+        self.field = field.map { Data($0.utf8) }
+        self.value = value
     }
 }
 
@@ -231,13 +249,21 @@ public struct ExactDuplicateMergeRequest: Sendable {
     /// only as a whole: when one copy cannot move, no copy moves.
     public let details: ExactDuplicateDetailRule
 
-    public init(
-        group: ExactDuplicateGroup, kept: PhotoUID, isKeptChosen: Bool, details: ExactDuplicateDetailRule = .equal
-    ) {
+    /// A merge of copies with equal metadata.
+    public init(group: ExactDuplicateGroup, kept: PhotoUID, isKeptChosen: Bool) {
         self.group = group
         self.kept = kept
         self.isKeptChosen = isKeptChosen
-        self.details = details
+        details = .equal
+    }
+
+    /// The merge that keeps the suggested copy of a review list: the person chose `kept`, so no ranking can swap it
+    /// for another copy after the checks. `livePhotos` are the Live Photos that the list showed.
+    public init(group: ExactDuplicateGroup, suggestedKept kept: PhotoUID, livePhotos: Set<PhotoUID>) {
+        self.group = group
+        self.kept = kept
+        isKeptChosen = true
+        details = .keptCarriesEvery(livePhotos: livePhotos)
     }
 }
 
@@ -246,7 +272,7 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     /// The duplicate has the same metadata as the kept photo.
     case equal
     /// The kept photo carries every detail that the duplicate carries, as
-    /// `ExactDuplicateFingerprint.carriesEveryDetail(of:)` decides. The review list of copies whose details differ
+    /// `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` decides for the whole group. The review list of copies whose details differ
     /// keeps its suggested copy by this rule. The group merges only as a whole, and no related file is copied: a copy
     /// that is shared or in a shared album, whose metadata cannot all be read, or whose related file, such as a Live
     /// Photo video, has no twin under the kept photo keeps every copy of its group. The merge runs
