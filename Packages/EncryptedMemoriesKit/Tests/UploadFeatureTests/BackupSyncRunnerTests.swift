@@ -2455,6 +2455,26 @@ final class BackupSyncRunnerTests: XCTestCase {
         }
     }
 
+    /// A photo that fails while another photo still uploads is claimed again in the same pass, because a free slot
+    /// takes the next due row. Its wait record then continues the first failure: the same start, the next ordinal.
+    func testAFailedPhotoThatIsClaimedAgainWhileAnotherUploadsKeepsTheStartOfItsWait() async throws {
+        let failing = seedEntry("failing.jpg", ageSeconds: 600)
+        let other = seedEntry("other.jpg")
+        let uploads = FailingNextToAHeldUpload(failing: "failing.jpg")
+        let began = clock.now
+        let progress = await makeRunner(uploader: uploads).runUntilDrained(mode: .eligibleOnly)
+
+        let attempts = uploads.failures
+        XCTAssertGreaterThanOrEqual(attempts, 2, "the failed photo is claimed again while the other photo is held")
+        XCTAssertEqual(progress.uploaded, 1)
+        XCTAssertEqual(state(of: other), .completed)
+        XCTAssertEqual(state(of: failing), .discovered, "a temporary Proton failure keeps the photo in the queue")
+        let stored = try storedRecord(of: failing)
+        XCTAssertEqual(stored.kind, .remoteService)
+        XCTAssertEqual(stored.waitingSince, began, "the second failure continues the wait of the first one")
+        XCTAssertEqual(stored.automaticRetryAttempt, attempts, "each failure of the pass counts as one wait")
+    }
+
     func testALostConnectionStoresNoWaitStartAfterAProtonWait() async throws {
         let earlier = BackupIssueRecord(
             kind: .remoteService, detail: "busy", automaticRetryAttempt: 2, waitingSince: weekOld)
@@ -8445,6 +8465,40 @@ final class HeldTransferUploader: PhotoUploading, @unchecked Sendable {
         lock.withLock { _cancellations += 1 }
         await inner.cancel(token: token)
     }
+}
+
+/// Two photos upload at once. The photo `failing` fails every attempt with a temporary Proton error, but only after
+/// the other photo has started, and the other photo waits until `failing` has failed twice. A free slot therefore
+/// claims `failing` again while the other photo still runs. The other photo waits at most for the poll limit, so a
+/// runner that never claims `failing` again fails the test instead of holding it.
+final class FailingNextToAHeldUpload: PhotoUploading, @unchecked Sendable {
+    let capabilities = UploadBackendCapabilities.sdkUploader
+    private let failing: String
+    private let inner = MockUploader(workDuration: .zero, deliverProgress: false)
+    private let bothStarted = UploadTestBarrier(participantCount: 2)
+    private let lock = NSLock()
+    private var arrived: Set<String> = []
+    private var _failures = 0
+
+    init(failing: String) { self.failing = failing }
+
+    /// How often the failing photo failed.
+    var failures: Int { lock.withLock { _failures } }
+
+    func upload(
+        _ request: PhotoUploadRequest,
+        onProgress: @Sendable @escaping (UploadProgress) -> Void
+    ) async throws -> PhotoUID {
+        if lock.withLock({ arrived.insert(request.name).inserted }) { await bothStarted.arriveAndWait() }
+        guard request.name == failing else {
+            _ = await pollUntil { failures >= 2 }
+            return try await inner.upload(request, onProgress: onProgress)
+        }
+        lock.withLock { _failures += 1 }
+        throw UploadError.retryableBackend(code: 503, message: "service unavailable")
+    }
+
+    func cancel(token: UUID) async { await inner.cancel(token: token) }
 }
 
 /// Forwards to the real pipeline, but holds the manifest record of an upload of the named files until `releaseAll()`.
