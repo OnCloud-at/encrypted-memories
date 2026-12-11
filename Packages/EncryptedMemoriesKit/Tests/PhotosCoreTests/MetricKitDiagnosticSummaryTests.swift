@@ -15,24 +15,41 @@ final class MetricKitDiagnosticSummaryTests: XCTestCase {
             "every key of a summary is on the one support allowlist", file: file, line: line)
     }
 
-    func testCrashSummaryCarriesTheExceptionAndTheEightInnermostFramesOfTheFaultingThread() {
-        let faulting = Fixtures.chain(names("f", 12))
-        let other = Fixtures.chain(["otherThreadRoot", "otherThreadLeaf"])
+    /// The shape of a crash in Swift async code: two runtime frames that release an object, four synchronous app
+    /// frames, six resumed async frames and the task's root frame. A crash tree roots at the frame that faulted.
+    private let crashShape = [
+        "runtimeRelease", "runtimeRefCount", "appSync0", "appSync1", "appSync2", "appSync3",
+        "appAsync0", "appAsync1", "appAsync2", "appAsync3", "appAsync4", "appAsync5", "taskRoot",
+    ]
+
+    func testCrashSummaryCarriesTheExceptionAndTheInnermostFramesOfTheFaultingThread() {
+        let faulting = Fixtures.chain(crashShape)
+        let other = Fixtures.chain(["otherThreadTop", "otherThreadCaller"])
         let tree = Fixtures.tree([(roots: [other], attributed: false), (roots: [faulting], attributed: true)])
         var input = Fixtures.input(callStackTreeJSON: tree)
         input.rangeStart = Fixtures.start.addingTimeInterval(30)
 
         let fields = MetricKitDiagnosticSummary.fields(for: input)
 
+        var expected = [
+            "kind": "crash", "rangeStart": "2027-01-15T08:00:00Z", "rangeEnd": "2027-01-15T09:00:00Z",
+            "appVersion": "1.2.0", "appBuild": "345", "osBuild": "24B91", "exceptionType": "1", "signal": "11",
+            "terminationNamespace": "SIGNAL", "terminationCode": "11",
+        ]
+        for (index, name) in crashShape.enumerated() { expected["frame\(index)"] = "\(name)+\(1000 + index)" }
+        XCTAssertEqual(fields, expected, "the crash frame comes first and every frame of the thread is kept")
+        assertAllowlisted(fields)
+    }
+
+    func testADeeperCrashKeepsItsSixteenInnermostFramesAndDropsTheOutermost() {
+        let stack = names("inner", 7) + crashShape
+        let tree = Fixtures.tree([(roots: [Fixtures.chain(stack)], attributed: true)])
+
+        let fields = MetricKitDiagnosticSummary.fields(for: Fixtures.input(callStackTreeJSON: tree))
+
         XCTAssertEqual(
-            fields,
-            [
-                "kind": "crash", "rangeStart": "2027-01-15T08:00:00Z", "rangeEnd": "2027-01-15T09:00:00Z",
-                "appVersion": "1.2.0", "appBuild": "345", "osBuild": "24B91", "exceptionType": "1", "signal": "11",
-                "terminationNamespace": "SIGNAL", "terminationCode": "11",
-                "frame0": "f11+1011", "frame1": "f10+1010", "frame2": "f9+1009", "frame3": "f8+1008",
-                "frame4": "f7+1007", "frame5": "f6+1006", "frame6": "f5+1005", "frame7": "f4+1004",
-            ])
+            (0..<20).compactMap { fields["frame\($0)"] },
+            stack.prefix(16).enumerated().map { "\($1)+\(1000 + $0)" })
         assertAllowlisted(fields)
     }
 
@@ -168,19 +185,19 @@ final class MetricKitDiagnosticSummaryTests: XCTestCase {
     }
 
     func testARejectedFrameKeepsItsPlaceAndNoOuterFrameMovesUp() {
-        let tree = Fixtures.tree([(roots: [Fixtures.chain(["outer", "bad name", "inner"])], attributed: true)])
+        let tree = Fixtures.tree([(roots: [Fixtures.chain(["inner", "bad name", "outer"])], attributed: true)])
 
         let fields = MetricKitDiagnosticSummary.fields(for: Fixtures.input(callStackTreeJSON: tree))
 
-        XCTAssertEqual(fields["frame0"], "inner+1002")
+        XCTAssertEqual(fields["frame0"], "inner+1000")
         XCTAssertEqual(fields["frame1"], "?+1001")
-        XCTAssertEqual(fields["frame2"], "outer+1000")
+        XCTAssertEqual(fields["frame2"], "outer+1002")
         XCTAssertNil(fields["frame3"])
     }
 
     func testOnlyTheAppsOwnExecutableNameMayHoldASpace() {
         let tree = Fixtures.tree([
-            (roots: [Fixtures.chain(["Encrypted Memories", "Evil Name", "VectorKit"])], attributed: true)
+            (roots: [Fixtures.chain(["VectorKit", "Evil Name", "Encrypted Memories"])], attributed: true)
         ])
         var input = Fixtures.input(callStackTreeJSON: tree)
         input.appExecutableName = "Encrypted Memories"
@@ -191,11 +208,11 @@ final class MetricKitDiagnosticSummaryTests: XCTestCase {
         input.appExecutableName = "Another App"
         let otherName = MetricKitDiagnosticSummary.fields(for: input)
 
-        XCTAssertEqual(mac["frame0"], "VectorKit+1002")
+        XCTAssertEqual(mac["frame0"], "VectorKit+1000")
         XCTAssertEqual(mac["frame1"], "?+1001", "a spaced name that is not the app's own stays rejected")
-        XCTAssertEqual(mac["frame2"], "Encrypted Memories+1000")
-        XCTAssertEqual(withoutName["frame2"], "?+1000")
-        XCTAssertEqual(otherName["frame2"], "?+1000")
+        XCTAssertEqual(mac["frame2"], "Encrypted Memories+1002")
+        XCTAssertEqual(withoutName["frame2"], "?+1002")
+        XCTAssertEqual(otherName["frame2"], "?+1002")
     }
 
     // MARK: - Numbers and tokens
@@ -280,8 +297,11 @@ final class MetricKitDiagnosticSummaryTests: XCTestCase {
         XCTAssertNil(fields["appVersion"], "a version with free text is dropped")
         XCTAssertNil(fields["osBuild"], "an OS version without a build is dropped")
         XCTAssertEqual(
-            (0..<8).compactMap { fields["frame\($0)"] },
-            ["a+8", "Encrypted-Memories+x+7", "VectorKit+6", "libsystem_kernel.dylib+5", "?+4", "?+3", "?+2", "?+1"],
+            (0..<16).compactMap { fields["frame\($0)"] },
+            [
+                "root+99", "?+0", "?+1", "?+2", "?+3", "?+4", "libsystem_kernel.dylib+5", "VectorKit+6",
+                "Encrypted-Memories+x+7", "a+8",
+            ],
             "frames with a path, a space, an address, a long or an empty name show `?` and keep their place")
         for value in fields.values {
             XCTAssertFalse(value.contains("alice"))

@@ -23,8 +23,9 @@ enum MetricKitDiagnosticFixtures {
         }
     }
 
-    /// One chain from the outermost caller (first name) to the innermost frame (last name). A frame's offset is
-    /// `1000 + its index`.
+    /// One chain from the root frame (first name) to the deepest subframe (last name). A frame's offset is
+    /// `1000 + its index`. A crash tree roots at the frame that faulted, and each subframe is its caller; every other
+    /// tree roots at the outermost caller.
     static func chain(_ names: [String]) -> Frame {
         var frame: Frame?
         for (index, name) in names.enumerated().reversed() {

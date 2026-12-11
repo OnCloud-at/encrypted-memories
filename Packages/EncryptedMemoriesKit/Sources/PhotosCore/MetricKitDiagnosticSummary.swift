@@ -62,10 +62,12 @@ public struct MetricKitDiagnosticInput: Sendable, Equatable {
 /// support allowlist of `PhotoDiagnostics`. The checks prove the alphabet and the length of a value, not its meaning:
 /// the values themselves come from the OS and are taken as they are.
 public enum MetricKitDiagnosticSummary {
-    /// The innermost frames of the faulting thread that a summary keeps.
+    /// The innermost frames of the faulting thread that a summary keeps. A crash keeps more: below the frames of the
+    /// task that ran the faulting code lie the frames that released or touched the object.
     static let frameLimit = 8
+    static let crashFrameLimit = 16
     /// The keys of those frames: `frame0` is the innermost one.
-    static let frameKeys = (0..<frameLimit).map { "frame\($0)" }
+    static let frameKeys = (0..<crashFrameLimit).map { "frame\($0)" }
     private static let binaryNameLimit = 48
 
     /// The support-file fields of one diagnostic.
@@ -91,7 +93,8 @@ public enum MetricKitDiagnosticSummary {
         set("launchSeconds", number(input.launchSeconds))
         set("writtenMB", number(input.writtenMegabytes))
         if let tree = input.callStackTreeJSON {
-            for (key, frame) in zip(frameKeys, frames(in: tree, executableName: input.appExecutableName)) {
+            let frames = frames(in: tree, of: input.kind, executableName: input.appExecutableName)
+            for (key, frame) in zip(frameKeys, frames) {
                 fields[key] = frame
             }
         }
@@ -146,9 +149,15 @@ public enum MetricKitDiagnosticSummary {
     /// keeps its place when a part is invalid: the binary name or the offset is then `?`, so a rejected frame stays
     /// visible and no outer frame moves up. `MXCallStackTree.jsonRepresentation()` has no documented schema; the keys read here are those of the public
     /// MetricKit samples. Any other shape yields no frames. The faulting thread is the stack marked `threadAttributed`,
-    /// else the first. Below each frame the path follows the child with the most samples, the first one on a tie. A
-    /// crash tree is one chain, so this path is the faulting stack.
-    private static func frames(in tree: Data, executableName: String?) -> [String] {
+    /// else the first. Below each frame the path follows the child with the most samples, the first one on a tie.
+    ///
+    /// The direction of the path depends on the kind. A crash tree is one chain per thread that roots at the frame
+    /// that faulted; each child is its caller. A device crash report of the same crash lists the same frames from the
+    /// faulting frame outward. Every other tree is read as before: it roots at the outermost caller, and the innermost
+    /// frame ends its path.
+    private static func frames(
+        in tree: Data, of kind: MetricKitDiagnosticInput.Kind, executableName: String?
+    ) -> [String] {
         guard let object = (try? JSONSerialization.jsonObject(with: tree)) as? [String: Any],
             let stacks = object["callStacks"] as? [[String: Any]]
         else { return [] }
@@ -159,7 +168,12 @@ public enum MetricKitDiagnosticSummary {
             path.append(next)
             frame = next
         }
-        return Array(path.map { render($0, executableName: executableName) }.suffix(frameLimit).reversed())
+        let rendered = path.map { render($0, executableName: executableName) }
+        switch kind {
+        case .crash: return Array(rendered.prefix(crashFrameLimit))
+        case .hang, .cpuException, .diskWriteException, .appLaunch:
+            return Array(rendered.suffix(frameLimit).reversed())
+        }
     }
 
     private static func heaviest(_ frames: Any?) -> [String: Any]? {
