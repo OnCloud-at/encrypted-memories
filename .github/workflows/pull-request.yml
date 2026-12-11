@@ -292,35 +292,91 @@ jobs:
           LD_LIBRARY_PATH: ${{ runner.temp }}/swift/usr/lib/swift/linux:${{ runner.temp }}/swift/usr/lib
         run: bash scripts/verify-swift-style.sh
 
-  # The style check of a pull request runs on Linux (swift-style-linux), so it does not wait for a macOS runner. The
-  # queue runs the same check with the Xcode toolchain when the macOS jobs are required.
-  package-verification:
-    name: Package verification and style
+  # Picks the runner of the package job (#1773): the self-hosted runner when it is online and free, a hosted runner
+  # otherwise. It runs only when the package job runs, so a pull request never reaches the self-hosted runner.
+  select:
+    name: Select the runners
     needs: [queue-path-policy]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !(github.event_name == 'merge_group' && needs.queue-path-policy.result == 'success' && needs.queue-path-policy.outputs.run_macos == 'false') }}
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # The runner selection reads the jobs of the runs.
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      package-verification: ${{ steps.select.outputs.package-verification }}
+    steps:
+      # The token of the selection never reaches the code of a queue entry: the script comes from the base commit of the
+      # merge group, which is the tip of main or the head of the entry ahead.
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.merge_group.base_sha || github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Select the runners
+        id: select
+        env:
+          RUNNER_SELECT_TOKEN: ${{ secrets.RUNNER_SELECT_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/self_hosted_runner.py select --keys package-verification
+
+  # The style check of a pull request runs on Linux (swift-style-linux), so it does not wait for a macOS runner. The
+  # queue runs the same check with the Xcode toolchain when the macOS jobs are required.
+  package-verification-self-hosted:
+    name: Package verification and style on the self-hosted runner
+    needs: [select]
+    if: ${{ needs.select.outputs.package-verification == 'self-hosted' }}
+    runs-on: [self-hosted, macOS, ARM64, em-selfhosted-xl]
     timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
     outputs:
       style: ${{ steps.style.outcome }}
       tests: ${{ steps.tests.outcome == 'success' && steps.release-test-build.outcome == 'success' && 'success' || 'failure' }}
-    steps:
+    steps: &package-verification-steps
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
+      # A self-hosted twin works only when the watch job gave it the job; otherwise every step below is skipped and the
+      # hosted twin runs the job. A hosted twin has no claim, so its steps run as before.
+      - name: Claim the job for the self-hosted runner
+        id: claim
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/self_hosted_runner.py claim --watch-job "Wait for the self-hosted runner (package verification)"
+      - name: Mask the identifiers of the Mac
+        if: ${{ runner.environment == 'self-hosted' && steps.claim.outputs.proceed == 'true' }}
+        run: bash .github/scripts/mask_machine_identifiers.sh
+      # The self-hosted runner keeps its build root between jobs and runs one job at a time, so a lock left by a job that
+      # was stopped belongs to no running build.
+      - name: Remove a build lock left by an earlier job
+        if: ${{ runner.environment == 'self-hosted' && steps.claim.outputs.proceed == 'true' }}
+        run: |
+          set -euo pipefail
+          source ./scripts/build-paths.sh
+          rm -rf -- "$ENCRYPTED_MEMORIES_BUILD_ROOT/.active-build"
       - uses: ./.github/actions/install-swiftlint
+        if: ${{ steps.claim.outputs.proceed != 'false' }}
+      # The self-hosted runner has no administrator rights. DEVELOPER_DIR of this workflow selects the same Xcode there.
       - name: Select Xcode 27.1
+        if: ${{ runner.environment == 'github-hosted' }}
         run: sudo xcode-select --switch /Applications/Xcode_27.1.app
       - name: Verify Swift style
         id: style
+        if: ${{ steps.claim.outputs.proceed != 'false' }}
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
         run: bash scripts/verify-swift-style.sh
       - uses: ./.github/actions/prepare-apple-build
         id: prepare
-        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.claim.outputs.proceed != 'false' }}
         with:
           build-profile: package
           # A queue run saves to its own temporary branch (gh-readonly-queue/...), which no other run can read.
@@ -332,7 +388,7 @@ jobs:
       # the step. The tests that passed on a retry are in the job summary and in a warning of the run.
       - name: Run all package and SDK tests
         id: tests
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' && steps.claim.outputs.proceed != 'false' }}
         env:
           ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS: "1"
         run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/package-tests.log" bash ./scripts/verify-tests.sh
@@ -340,7 +396,7 @@ jobs:
       # .github/test-duration-baseline.json. It only advises (continue-on-error): two green queue runs of 2026-12-07
       # differed by 16 percent in this sum, more than the 10 percent limit. This step never changes the `tests` output.
       - name: Report the slowest package tests
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.tests.outcome != 'skipped' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.tests.outcome != 'skipped' && steps.claim.outputs.proceed != 'false' }}
         continue-on-error: true
         run: python3 .github/scripts/report_test_durations.py "$RUNNER_TEMP/package-tests.log" --label package --baseline .github/test-duration-baseline.json --check
       # The Debug tests do not see a test that uses a Debug-only seam outside `#if DEBUG` (#1101). This step compiles
@@ -349,7 +405,7 @@ jobs:
       # also when they fail, so one run reports both results. The `tests` output below requires both.
       - name: Build the package tests in the Release configuration
         id: release-test-build
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' && steps.claim.outputs.proceed != 'false' }}
         run: |
           set -euo pipefail
           source ./scripts/build-paths.sh
@@ -359,8 +415,98 @@ jobs:
             --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE" \
             --force-resolved-versions \
             --build-tests -c release -Xswiftc -enable-testing
-      - if: ${{ always() && github.event_name != 'pull_request' }}
+      - if: ${{ always() && github.event_name != 'pull_request' && steps.claim.outputs.proceed != 'false' }}
         run: bash ./scripts/report-build-storage.sh
+
+  # The self-hosted twin must start within two minutes. This job writes the one decision that both twins follow.
+  package-verification-watch:
+    name: Wait for the self-hosted runner (package verification)
+    needs: [select]
+    if: ${{ needs.select.outputs.package-verification == 'self-hosted' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      decision: ${{ steps.watch.outputs.decision }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Wait for the self-hosted twin to start
+        id: watch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/self_hosted_runner.py watch --job "Package verification and style on the self-hosted runner"
+      # The claim of the self-hosted twin reads this step: success gives it the job, skipped gives it to the hosted twin.
+      - name: The self-hosted runner took the job
+        if: ${{ steps.watch.outputs.decision == 'self-hosted' }}
+        run: echo "The self-hosted twin runs the job."
+
+  # A failed or missing selection never loses the job: the hosted twin runs unless the self-hosted twin got it.
+  package-verification-hosted:
+    name: Package verification and style on a hosted runner
+    needs: [select, package-verification-watch]
+    if: ${{ !cancelled() && needs.select.result != 'skipped' && (needs.select.outputs.package-verification != 'self-hosted' || needs.package-verification-watch.outputs.decision != 'self-hosted') }}
+    runs-on: xcode-27
+    timeout-minutes: 90
+    outputs:
+      style: ${{ steps.style.outcome }}
+      tests: ${{ steps.tests.outcome == 'success' && steps.release-test-build.outcome == 'success' && 'success' || 'failure' }}
+    steps: *package-verification-steps
+
+  # The result jobs and the queue watchdogs read this job. It passes on the verdicts of the twin that got the job and is
+  # green only when that twin is green.
+  package-verification:
+    name: Package verification and style
+    needs: [queue-path-policy, select, package-verification-watch, package-verification-self-hosted, package-verification-hosted]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !(github.event_name == 'merge_group' && needs.queue-path-policy.result == 'success' && needs.queue-path-policy.outputs.run_macos == 'false') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    env:
+      DECISION: ${{ needs.select.outputs.package-verification == 'self-hosted' && needs.package-verification-watch.outputs.decision || 'hosted' }}
+    outputs:
+      style: ${{ steps.twin.outputs.style }}
+      tests: ${{ steps.twin.outputs.tests }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Name the runner of the job
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/self_hosted_runner.py report --title "Package verification and style" --decision "$DECISION" --self-hosted-job "Package verification and style on the self-hosted runner" --hosted-job "Package verification and style on a hosted runner"
+      - name: Require the twin that got the job
+        id: twin
+        env:
+          SELF_HOSTED: ${{ needs.package-verification-self-hosted.result }}
+          SELF_HOSTED_STYLE: ${{ needs.package-verification-self-hosted.outputs.style }}
+          SELF_HOSTED_TESTS: ${{ needs.package-verification-self-hosted.outputs.tests }}
+          HOSTED: ${{ needs.package-verification-hosted.result }}
+          HOSTED_STYLE: ${{ needs.package-verification-hosted.outputs.style }}
+          HOSTED_TESTS: ${{ needs.package-verification-hosted.outputs.tests }}
+        run: |
+          set -euo pipefail
+          if [[ "$DECISION" == self-hosted ]]; then
+            twin="Package verification and style on the self-hosted runner" result="$SELF_HOSTED" style="$SELF_HOSTED_STYLE" tests="$SELF_HOSTED_TESTS"
+          else
+            twin="Package verification and style on a hosted runner" result="$HOSTED" style="$HOSTED_STYLE" tests="$HOSTED_TESTS"
+          fi
+          echo "style=$style" >> "$GITHUB_OUTPUT"
+          echo "tests=$tests" >> "$GITHUB_OUTPUT"
+          if [[ "$result" != success ]]; then
+            echo "::error::This job reports the failed job '$twin'."
+            exit 1
+          fi
 
   ios-verification:
     name: iOS verification
