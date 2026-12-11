@@ -111,6 +111,37 @@ import Testing
         }
     }
 
+    /// Holds each download until the test releases it. A cancelled download stops waiting at once, because the
+    /// iteration of an `AsyncStream` ends when its task is cancelled.
+    private final class HeldTransport: MLModelArtifactTransport, @unchecked Sendable {
+        private let payloads: [URL: Data]
+        let started: AsyncStream<Void>
+        private let startedContinuation: AsyncStream<Void>.Continuation
+        private let released: AsyncStream<Void>
+        private let releasedContinuation: AsyncStream<Void>.Continuation
+
+        init(payloads: [URL: Data]) {
+            self.payloads = payloads
+            (started, startedContinuation) = AsyncStream.makeStream()
+            (released, releasedContinuation) = AsyncStream.makeStream()
+        }
+
+        func release() { releasedContinuation.finish() }
+
+        func download(
+            from url: URL,
+            to destination: URL,
+            expectedByteCount: Int64,
+            progress: @escaping @Sendable (Int64, Int64?) async -> Void
+        ) async throws {
+            startedContinuation.yield()
+            for await _ in released {}
+            try Task.checkCancellation()
+            guard let payload = payloads[url] else { throw URLError(.fileDoesNotExist) }
+            try payload.write(to: destination)
+        }
+    }
+
     private func makeRoot() throws -> URL {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ml-installer-tests-\(UUID().uuidString)", isDirectory: true)
@@ -702,6 +733,26 @@ import Testing
         async let second = installer.install(testEntry) { _ in }
         _ = try await (first, second)
         #expect(transport.downloadCount(url) == 1)
+    }
+
+    @Test func cancellingTheInstallOfOneModelKeepsTheInstallOfAnotherModel() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let layout = MLModelInstallLayout(rootDirectory: root)
+        let payload = Data("kept-model".utf8)
+        let url = URL(string: "https://example.test/kept.bin")!
+        let kept = entry(id: "model-kept", plan: plan(files: [("weights.bin", payload, url)]))
+        let otherID = MLModelID("model-cancelled")
+        let transport = HeldTransport(payloads: [url: payload])
+        let installer = MLModelInstaller(layout: layout, transport: transport)
+
+        let install = Task { try await installer.install(kept) { _ in } }
+        for await _ in transport.started { break }
+        await installer.cancelInstall(of: otherID)
+        transport.release()
+
+        let record = try await install.value
+        #expect(installer.installedRecord(for: kept, revision: "rev1") == record)
     }
 
     #if DEBUG

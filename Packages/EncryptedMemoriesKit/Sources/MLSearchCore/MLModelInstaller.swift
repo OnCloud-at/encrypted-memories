@@ -406,15 +406,19 @@ public actor MLModelInstaller {
         await cancelRegisteredInstalls(for: id)
     }
 
+    /// Cancels and awaits the registered installs of `id`, or of every model. Each entry is removed by its key, and
+    /// only while it still holds the cancelled install's token, so the registry itself is never copied or rebuilt
+    /// across the await.
     private func cancelRegisteredInstalls(for id: MLModelID? = nil) async {
-        let installs = inFlight.filter { key, _ in
-            guard let id else { return true }
-            return key.modelID == id
+        var cancelled: [(key: InstallDestinationKey, token: UUID, task: Task<MLModelInstallRecord, Error>)] = []
+        for (key, install) in inFlight where id == nil || key.modelID == id {
+            cancelled.append((key, install.token, install.task))
         }
-        for install in installs.values { install.task.cancel() }
-        for install in installs.values { _ = try? await install.task.value }
-        let cancelledTokens = Set(installs.values.map(\.token))
-        inFlight = inFlight.filter { !cancelledTokens.contains($0.value.token) }
+        for install in cancelled { install.task.cancel() }
+        for install in cancelled { _ = try? await install.task.value }
+        for install in cancelled where inFlight[install.key]?.token == install.token {
+            inFlight[install.key] = nil
+        }
     }
 
     /// Cancel and await every in-flight install (session shutdown / purge).
