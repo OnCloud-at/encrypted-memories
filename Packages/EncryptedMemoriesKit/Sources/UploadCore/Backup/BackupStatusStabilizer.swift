@@ -8,11 +8,14 @@ import Foundation
 /// the previous state was uploading with its count. Once a background run is visible, the next background
 /// headline still dwells `dwell`, so the row switches text at most about once a second.
 ///
-/// Pause, waiting, finished and problem states apply at once, so nothing important is delayed, and leaving
-/// the paused state applies at once too: the pause is the person's own state. An active visible state
-/// (uploading) behind an already-visible background headline still waits at most `dwell`. Entering active
-/// from a resting state waits for `activeEntryDelay`: a short pass without work never swaps the resting icon
-/// for the spinning one and back.
+/// Pause, waiting, finished and problem states apply at once, so nothing important is delayed. Leaving the
+/// person's own pause applies at once too; a pause that the system causes (no network, a throttle limit of zero)
+/// keeps the waits, because it can end and return within seconds. An active visible state (uploading) behind an
+/// already-visible background headline still waits at most `dwell`. Entering active from a resting state waits
+/// for `activeEntryDelay`: a short pass without work never swaps the resting icon for the spinning one and back.
+/// A checking step with work left follows the same entry wait, so a resting row such as "all backed up" never
+/// stays longer than `activeEntryDelay` once such work waits; a scan, or a step without work, waits for
+/// `backgroundVisibleAfter` and never longer.
 ///
 /// While a headline is held back, numeric progress (count, remaining, speed, fraction) passes through
 /// immediately, except for a shrinking denominator: stale queue rows are removed while their sources are
@@ -98,16 +101,19 @@ public struct BackupStatusStabilizer: Sendable {
             return Decision(display: incoming, wakeAt: nil)
         }
 
-        // Leaving the paused state applies at once: the pause is the person's own state, so the first
-        // status after Resume never waits behind "Paused".
-        if current.accessory == .paused {
+        // Leaving the person's own pause applies at once, so the first status after Resume never waits behind
+        // "Paused". A pause that the system causes (the network is away, a throttle limit of zero) can end and
+        // return within seconds: it keeps every wait below, so "Paused" never flaps to a running state and back.
+        if current.isUserPaused {
             apply(incoming, at: now)
             return Decision(display: incoming, wakeAt: nil)
         }
 
         // A background step never replaces the headline on its own: it must run without a break for
-        // `backgroundVisibleAfter` first. A visible state ends that run, so a short step never shows.
-        if incoming.isBackgroundStep {
+        // `backgroundVisibleAfter` first. A visible state ends that run, so a short step never shows. The one
+        // exception is a checking step with work left that follows a resting row: it takes the entry wait below,
+        // so a resting row never claims "all backed up" for longer than `activeEntryDelay` while work waits.
+        if incoming.isBackgroundStep && !(incoming.hasWorkLeft && !current.isActive) {
             return evaluateBackground(incoming, current: current, now: now)
         }
         backgroundRunStartedAt = nil
@@ -119,7 +125,6 @@ public struct BackupStatusStabilizer: Sendable {
             activeRequestedAt = requestedAt
             let due = requestedAt.addingTimeInterval(activeEntryDelay)
             if now < due {
-                clearPendingDenominator()
                 return Decision(display: current, wakeAt: due)
             }
         }
@@ -165,6 +170,8 @@ public struct BackupStatusStabilizer: Sendable {
             return applyActiveNumbers(incoming, over: current, now: now)
         }
 
+        // A visible active state that follows this step must not wait its entry delay again after the step.
+        if !current.isActive { activeRequestedAt = activeRequestedAt ?? now }
         let runStartedAt = backgroundRunStartedAt ?? now
         backgroundRunStartedAt = runStartedAt
         let visibleDue = runStartedAt.addingTimeInterval(backgroundVisibleAfter)
@@ -174,7 +181,6 @@ public struct BackupStatusStabilizer: Sendable {
         let canShow = current.isBackgroundStep ? dwellElapsed : now >= visibleDue
 
         if canShow {
-            clearPendingDenominator()
             apply(incoming, at: now)
             subtitleAppliedAt = now
             return Decision(display: incoming, wakeAt: nil)
@@ -190,7 +196,6 @@ public struct BackupStatusStabilizer: Sendable {
             return Decision(display: numeric.display, wakeAt: Self.earlier(nextWake, numeric.wakeAt))
         }
         // A resting row never runs the denominator logic: a parked queue total must not reach it.
-        clearPendingDenominator()
         let held = Self.heldPresentation(current, incoming)
         displayed = held
         return Decision(display: held, wakeAt: nextWake)
@@ -210,7 +215,8 @@ public struct BackupStatusStabilizer: Sendable {
             if incoming.total > current.total { held.total = incoming.total }
         }
         held.remainingCount = incoming.remainingCount
-        held.uploadSpeedBytesPerSecond = incoming.uploadSpeedBytesPerSecond
+        // A scan reports no speed, though a drain can still upload beside it: the row keeps its last speed.
+        if !incoming.isScanning { held.uploadSpeedBytesPerSecond = incoming.uploadSpeedBytesPerSecond }
         held.progressFraction = incoming.progressFraction
         held.photoTotalIsKnown = incoming.photoTotalIsKnown
         // The one place for the invariant: a held row never shows more backed up than its total.

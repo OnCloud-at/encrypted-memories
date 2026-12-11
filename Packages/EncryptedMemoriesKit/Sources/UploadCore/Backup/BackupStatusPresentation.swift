@@ -46,8 +46,11 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     /// Known active or paused photo progress uses the durable-item watermark. Other known phases
     /// retain the raw phase mapping; unknown photo totals hide this fraction.
     public var progressFraction: Double?
-    /// Nil for unmanaged consumers. A knowledge transition must bypass active-phase dwell.
+    /// Nil for unmanaged consumers. The stabilizer lets this change reach the numbers and the bar at once; the
+    /// headline still waits for its dwell.
     public var photoTotalIsKnown: Bool?
+    /// The person paused the backup. A pause that the system causes (accessory `.paused` too) leaves this false.
+    public var isUserPaused = false
 
     // Subtitle inputs kept raw so the localized strings are compiler-checked, not built from a
     // dynamic key. `backedUp`/`total` render "<n> of <m>"; `attentionCount` drives the review action.
@@ -83,15 +86,23 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         }
     }
 
-    /// True for the internal background steps (scanning, checking) that carry no action and no count of their
-    /// own. `BackupStatusStabilizer` shows them only after they ran without a break for a noticeable time, so a
-    /// short step never replaces the visible state (#1769).
+    /// True for the internal background steps (scanning, checking) that carry no action. A checking step has a
+    /// count, but it is a queue count, not the photo count of a resting row. `BackupStatusStabilizer` shows them
+    /// only after they ran without a break for a noticeable time, so a short step never replaces the visible
+    /// state (#1769).
     public var isBackgroundStep: Bool {
         switch headlineKey {
         case "backup.phase_scanning", "backup.phase_checking", "backup.phase_checking_photos": return true
         default: return false
         }
     }
+
+    /// The scan of the library. It reports no upload speed, although a drain can still upload beside it.
+    var isScanning: Bool { headlineKey == "backup.phase_scanning" }
+
+    /// A checking step that still has rows to work on. A resting row gives way to it after the entry wait, not
+    /// after the long delay of a step without work.
+    var hasWorkLeft: Bool { headlineKey == "backup.phase_checking" && remainingCount > 0 }
 
     public init(
         headlineKey: String,
@@ -223,6 +234,7 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 progressFraction: nil)
         }
         executionOpportunityIssue = status.executionOpportunityIssue
+        isUserPaused = status.isUserPaused
         asksForPhotoAccess = status.isPhotoAccessDenied
         remainingCount = status.remainingCount
         // A speed belongs to a sending phase only; a stale value never shows while paused or waiting.

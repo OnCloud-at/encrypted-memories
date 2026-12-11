@@ -70,6 +70,9 @@ public struct BackupStatus: Sendable, Equatable {
     }
 
     public var phase: Phase = .idle
+    /// The person paused the backup. A pause that the system causes (no network, a zero throttle limit, thermal or
+    /// power policy) shares the phase `.paused` but leaves this false, because it can come and go within seconds.
+    public var isUserPaused = false
     /// Nil preserves unmanaged folder/manual presentation. The photo projector alone advances its fraction.
     public var photoDisplayProgress: BackupPhotoDisplayProgress?
     /// Items considered so far. `nil` while scanning - any total would be a lie mid-enumeration.
@@ -282,6 +285,7 @@ public struct BackupStatus: Sendable, Equatable {
         }
         // An explicit user pause wins over everything: show "Pausiert", not "checking"/"waiting".
         if isUserPaused {
+            self.isUserPaused = true
             phase = .paused
             totalConsidered = progress.total
             fractionCompleted = progress.total > 0 ? progress.fraction : nil

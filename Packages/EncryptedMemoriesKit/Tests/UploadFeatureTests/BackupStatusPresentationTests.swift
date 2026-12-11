@@ -429,6 +429,12 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(p.accessory, .paused)
         XCTAssertFalse(p.isActive)
         XCTAssertEqual(p.detailLayout, .progress, "pausing must retain the known progress geometry")
+        XCTAssertFalse(p.isUserPaused, "a pause that the system causes is not the person's pause")
+
+        let running = progress(total: 10, checking: 1, uploaded: 3, isRunning: true)
+        let byPerson = BackupStatusPresentation(BackupStatus(progress: running, isScanning: false, isUserPaused: true))
+        XCTAssertEqual(byPerson.accessory, .paused)
+        XCTAssertTrue(byPerson.isUserPaused, "the person's own pause carries through to the row")
     }
 
     func testWaitingDraftNamesTheBlockerAndShowsExactRetry() {
