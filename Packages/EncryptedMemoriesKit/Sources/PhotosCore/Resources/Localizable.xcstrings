@@ -7882,6 +7882,41 @@
         "de": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. Die Liste zeigt nach der nächsten Prüfung, was übrig ist." } }
       }
     },
+    "duplicates.keep_none_missing_details": {
+      "comment": "Draft for issue #1784: one short sentence below a group of the different-details review list has no suggested copy because each copy lacks a detail that another copy has.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No copy has every detail of the others." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Keine Kopie hat alle Angaben der anderen." } }
+      }
+    },
+    "duplicates.keep_none_same_details": {
+      "comment": "Draft for issue #1784: one short sentence below a group of the different-details review list has no suggested copy because two or more copies have every detail, so they have the same details.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "At least two copies have the same details." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Mindestens zwei Kopien haben dieselben Angaben." } }
+      }
+    },
+    "duplicates.keep_none_unknown_details": {
+      "comment": "Draft for issue #1784: one short sentence below a group of the different-details review list has no suggested copy because the details of a copy cannot be read, or the library does not show a copy yet.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not every detail of these copies is known." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nicht alle Angaben dieser Kopien sind bekannt." } }
+      }
+    },
+    "duplicates.keep_none_shared": {
+      "comment": "Draft for issue #1784: one short sentence below a group of the different-details review list has no suggested copy because a confirmation found a copy that is shared or in a shared album.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy is shared or in a shared album." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie ist geteilt oder in einem geteilten Album." } }
+      }
+    },
+    "duplicates.keep_none_refused": {
+      "comment": "Draft for issue #1784: one short sentence below a group of the different-details review list has no suggested copy because a confirmation could not carry it out, without a more specific reason.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This suggestion could not be carried out." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dieser Vorschlag konnte nicht ausgeführt werden." } }
+      }
+    },
     "duplicates.member_suggested": {
       "comment": "Draft for issue #1784: spoken after the position of the copy that the rule suggests keeping.",
       "localizations": {

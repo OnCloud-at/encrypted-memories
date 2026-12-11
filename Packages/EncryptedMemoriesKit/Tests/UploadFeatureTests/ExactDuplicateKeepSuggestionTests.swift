@@ -37,6 +37,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             b: [.camera("Camera")],
         ]
         XCTAssertNil(suggest([a, b], sets), "each copy lacks a detail that the other has")
+        XCTAssertEqual(
+            ExactDuplicateKeepSuggestion.decide(in: [a, b]) { sets[$0] }, .noSuggestion(.noCopyHasEveryDetail))
         // Different values of one field count as details that the other copy lacks.
         let differentPlaces: [PhotoUID: Set<CopyDetail>] = [
             a: [.place(latitude: 47, longitude: 15)],
@@ -49,6 +51,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         let full: Set<CopyDetail> = [.date(date), .camera("Camera")]
         let sets: [PhotoUID: Set<CopyDetail>] = [a: full, b: full, c: [.date(date)]]
         XCTAssertNil(suggest([a, b, c], sets), "two copies tie with every detail")
+        XCTAssertEqual(
+            ExactDuplicateKeepSuggestion.decide(in: [a, b, c]) { sets[$0] }, .noSuggestion(.copiesHaveTheSameDetails))
     }
 
     func testOneDetailOnlyDecidesWhenOnlyOneCopyHasIt() {
@@ -79,6 +83,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             member == b ? nil : [.camera("Camera"), .date(date)]
         }
         XCTAssertNil(result, "unknown details fail closed")
+        XCTAssertEqual(
+            ExactDuplicateKeepSuggestion.decide(in: [a, b]) { $0 == b ? nil : [] }, .noSuggestion(.detailsUnknown))
     }
 
     // MARK: - The fingerprint mapping

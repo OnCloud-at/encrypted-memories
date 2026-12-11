@@ -579,7 +579,11 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                     .padding(.horizontal, margin)
                     .padding(.vertical, 15)
                     .duplicatesCard()
-                if let suggestion { keepButton(suggestion, at: index).padding(.horizontal, margin) }
+                if let suggestion {
+                    keepButton(suggestion, at: index).padding(.horizontal, margin)
+                } else if let reason = absenceLine(of: group, at: index) {
+                    reason.padding(.horizontal, margin)
+                }
             }
             .padding(.top, 16)
         } else {
@@ -587,9 +591,25 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 Divider()
                 if let line { line.padding(.top, 8) }
                 members
-                if let suggestion { keepButton(suggestion, at: index) }
+                if let suggestion {
+                    keepButton(suggestion, at: index)
+                } else if let reason = absenceLine(of: group, at: index) {
+                    reason
+                }
             }
             .padding(.bottom, 14)
+        }
+    }
+
+    /// The one short sentence below a group that has no suggested copy, which says why. It follows the copies of its
+    /// group, so VoiceOver reads it with the group.
+    private func absenceLine(of group: ExactDuplicateReviewGroup, at index: Int) -> (some View)? {
+        model.keepAbsenceLine(of: group, in: list, item: item).map {
+            Text($0)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("\(list.identifier).noSuggestion.\(index)")
         }
     }
 

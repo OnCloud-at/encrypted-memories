@@ -2582,6 +2582,26 @@ final class ExactDuplicatesModelTests: XCTestCase {
             model.keepSuggestions(in: .differing, item: libraryItem(live: [a1])), [],
             "a2 lacks the Live Photo of a1, and a1 lacks the place of a2")
         XCTAssertEqual(model.keepSuggestions(in: .differing, item: libraryItem(live: [a2])).map(\.keep), [a2])
+
+        // Every group without a suggestion says why in one sentence, from the reason of the core rule.
+        let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
+        XCTAssertEqual(
+            model.keepAbsenceLine(of: group, in: .differing, item: withoutA1),
+            L10n.string("duplicates.keep_none_unknown_details"))
+        XCTAssertEqual(
+            model.keepAbsenceLine(of: group, in: .differing, item: libraryItem(live: [a1])),
+            L10n.string("duplicates.keep_none_missing_details"))
+        XCTAssertNil(model.keepAbsenceLine(of: group, in: .differing, item: libraryItem()), "it has a suggestion")
+        XCTAssertNil(model.keepAbsenceLine(of: group, in: .possible, item: withoutA1), "only the differing list")
+        // a1 and a2 both have every detail.
+        let tieFinder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        tieFinder.fingerprints = [a1: described, a2: described, a3: ExactDuplicateFingerprint()]
+        let (tied, _) = makeModel(tieFinder)
+        await tied.load(checkAllGroups: true)
+        let tiedGroup = try XCTUnwrap(tied.reviewGroup(.differing, id: "A"))
+        XCTAssertEqual(
+            tied.keepAbsenceLine(of: tiedGroup, in: .differing, item: libraryItem()),
+            L10n.string("duplicates.keep_none_same_details"))
     }
 
     func testAKeepThatTheMergeRefusesTellsWhyAndHidesTheSuggestionUntilTheGroupChanges() async throws {
@@ -2607,6 +2627,18 @@ final class ExactDuplicatesModelTests: XCTestCase {
             XCTAssertNil(model.keepFailureMessage(for: outcome), "no failure text for a refusal")
             XCTAssertEqual(
                 model.keepSuggestions(in: .differing, item: libraryItem()), [], "the same button does not come back")
+            let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
+            let sentence: String
+            switch refusal {
+            case .merged(_, _, let kept) where kept.values.first == .shared:
+                sentence = L10n.string("duplicates.keep_none_shared")
+            case .merged(_, _, let kept):
+                sentence = try ExactDuplicateMergeNotice.keptDuplicates(count: 1, reason: XCTUnwrap(kept.values.first))
+                    .message
+            case .skipped: sentence = L10n.string("duplicates.keep_none_refused")
+            }
+            XCTAssertEqual(
+                model.keepAbsenceLine(of: group, in: .differing, item: libraryItem()), sentence, "it says why")
             model.didTrashElsewhere([a3])
             XCTAssertEqual(
                 model.keepSuggestions(in: .differing, item: libraryItem()).map(\.members), [[a1, a2]],

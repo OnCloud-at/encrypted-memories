@@ -57,17 +57,16 @@ public enum ExactDuplicateKeepSuggestion {
         other.isSubset(of: details)
     }
 
-    /// The unique member of `members` whose details are a superset of every other member's details. Nil when no
-    /// member is a superset (each member lacks a detail that another has), when two or more members tie with the
-    /// full set of details, when fewer than two members are known, or when `detailsOf` returns nil for a member
-    /// whose details cannot be read.
-    public static func mostDetailed(
+    /// The unique member of `members` whose details are a superset of every other member's details, or why there is
+    /// none. `detailsOf` returns nil for a member whose details cannot be read. Fewer than two known members give
+    /// `.detailsUnknown` for an unreadable member and nil otherwise, because one copy has nothing to suggest.
+    public static func decide(
         in members: [PhotoUID], detailsOf: (PhotoUID) -> Set<CopyDetail>?
-    ) -> PhotoUID? {
+    ) -> KeepSuggestionDecision? {
         var unique: [PhotoUID] = []
         var sets: [PhotoUID: Set<CopyDetail>] = [:]
         for member in members where sets[member] == nil {
-            guard let details = detailsOf(member) else { return nil }
+            guard let details = detailsOf(member) else { return .noSuggestion(.detailsUnknown) }
             unique.append(member)
             sets[member] = details
         }
@@ -75,21 +74,50 @@ public enum ExactDuplicateKeepSuggestion {
         let winners = unique.filter { member in
             unique.allSatisfy { carries(sets[member] ?? [], everyDetailOf: sets[$0] ?? []) }
         }
-        return winners.count == 1 ? winners[0] : nil
+        switch winners.count {
+        case 1: return .keep(winners[0])
+        case 0: return .noSuggestion(.noCopyHasEveryDetail)
+        default: return .noSuggestion(.copiesHaveTheSameDetails)
+        }
+    }
+
+    /// The member that `decide(in:detailsOf:)` suggests keeping. Nil when it suggests none.
+    public static func mostDetailed(
+        in members: [PhotoUID], detailsOf: (PhotoUID) -> Set<CopyDetail>?
+    ) -> PhotoUID? {
+        if case .keep(let member) = decide(in: members, detailsOf: detailsOf) { return member }
+        return nil
     }
 }
 
+/// What the rule decides for one group: the copy to keep, or why it suggests none.
+public enum KeepSuggestionDecision: Equatable, Sendable {
+    case keep(PhotoUID)
+    case noSuggestion(KeepSuggestionAbsence)
+}
+
+/// Why a group of the review list has no copy to keep. The core decides it; the screens only show its sentence.
+public enum KeepSuggestionAbsence: Equatable, Sendable {
+    /// Each copy lacks a detail that another copy has.
+    case noCopyHasEveryDetail
+    /// Two or more copies have every detail, and so the same details.
+    case copiesHaveTheSameDetails
+    /// The details of a copy are unknown: they cannot be read, or the library does not show the copy yet.
+    case detailsUnknown
+    /// A confirmation could not carry the suggestion out. The reason of the merge, when it named one.
+    case refused(ExactDuplicateKeepReason?)
+}
+
 extension ExactDuplicateReviewGroup {
-    /// The copy to keep in this group, as `ExactDuplicateKeepSuggestion.mostDetailed(in:detailsOf:)` chooses it:
-    /// the unique member whose details are a superset of every other member's. The details are the fingerprint
-    /// fields plus Live Photo, the fields that `differences(with:)` compares. `livePhoto` answers nil for a copy
-    /// that the library does not show, so its Live Photo state is unknown. Nil when no member is a superset, when
-    /// two tie, or when a member's fingerprint or Live Photo state is unknown, or its fingerprint matches only its
-    /// own node. So every copy, the suggested one included, is in the library when a suggestion exists.
-    public func keepSuggestion(
+    /// What `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` decides for this group. The details are the
+    /// fingerprint fields plus Live Photo, the fields that `differences(with:)` compares. `livePhoto` answers nil for a
+    /// copy that the library does not show, so its Live Photo state is unknown. A member whose fingerprint is unknown
+    /// or matches only its own node has unknown details. So every copy, the suggested one included, is in the library
+    /// when a suggestion exists.
+    public func keepDecision(
         by fingerprints: [PhotoUID: ExactDuplicateFingerprint], livePhoto: (PhotoUID) -> Bool?
-    ) -> PhotoUID? {
-        ExactDuplicateKeepSuggestion.mostDetailed(in: members) { member in
+    ) -> KeepSuggestionDecision? {
+        ExactDuplicateKeepSuggestion.decide(in: members) { member in
             guard let fingerprint = fingerprints[member], !fingerprint.matchesOnlyItsNode,
                 let isLivePhoto = livePhoto(member)
             else { return nil }
@@ -97,6 +125,14 @@ extension ExactDuplicateReviewGroup {
             if isLivePhoto { details.insert(.livePhoto) }
             return details
         }
+    }
+
+    /// The copy that `keepDecision(by:livePhoto:)` suggests keeping. Nil when it suggests none.
+    public func keepSuggestion(
+        by fingerprints: [PhotoUID: ExactDuplicateFingerprint], livePhoto: (PhotoUID) -> Bool?
+    ) -> PhotoUID? {
+        if case .keep(let member) = keepDecision(by: fingerprints, livePhoto: livePhoto) { return member }
+        return nil
     }
 }
 

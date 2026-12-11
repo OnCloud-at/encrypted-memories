@@ -445,8 +445,9 @@ public final class ExactDuplicatesModel {
     private var possibleReviewGroups: [ExactDuplicateReviewGroup] = []
     /// The check of possibly identical photos runs.
     public private(set) var isCheckingPossibleDuplicates = false
-    /// Keep suggestions that a confirmation could not carry out. Each stays hidden while its group is unchanged.
-    private var refusedKeepSuggestions: Set<KeepSuggestion> = []
+    /// Keep suggestions that a confirmation could not carry out, with the reason. Each stays hidden while its group
+    /// is unchanged.
+    private var refusedKeepSuggestions: [KeepSuggestion: KeepSuggestionAbsence] = [:]
     /// The last check of possibly identical photos could not read the library; `possibleGroups` are older.
     public private(set) var possibleCheckFailed = false
     /// The rule of `possibleGroups`, so they follow a copy that leaves without a new check.
@@ -877,7 +878,7 @@ public final class ExactDuplicatesModel {
         return reviewGroups(list).compactMap { group in
             guard let keep = keepSuggestion(of: group, item: item) else { return nil }
             let suggestion = KeepSuggestion(groupID: group.id, members: group.members, keep: keep)
-            return refusedKeepSuggestions.contains(suggestion) ? nil : suggestion
+            return refusedKeepSuggestions[suggestion] == nil ? suggestion : nil
         }
     }
 
@@ -949,12 +950,14 @@ public final class ExactDuplicatesModel {
                     batchMoved += trashed
                     stayed += others.filter { !trashed.contains($0) }
                     kept.merge(keptDuplicates) { first, _ in first }
-                    if !keptDuplicates.isEmpty { refuse(suggestion) }
+                    if !keptDuplicates.isEmpty {
+                        refuse(suggestion, because: Self.firstReason(in: keptDuplicates.values))
+                    }
                 case .success(.skipped(let reason)):
                     // The merge wrote nothing, or put back every copy that it had moved.
                     stayed += others
                     if reason == .keptUnreadable { keptPhotoUnreadable = true }
-                    refuse(suggestion)
+                    refuse(suggestion, because: nil)
                 case .failure:
                     // A failed trash can still have moved some copies.
                     failed = true
@@ -992,10 +995,40 @@ public final class ExactDuplicatesModel {
             moved: moved, stayed: stayed + unsettled.filter(present.contains), skipped: skipped, failed: failed)
     }
 
-    /// Hides `suggestion` until its group changes: the merge left its copies for a reason that holds for now, so the
-    /// same button would only repeat it.
-    private func refuse(_ suggestion: KeepSuggestion) {
-        refusedKeepSuggestions.insert(suggestion)
+    /// Hides `suggestion` until its group changes: the merge left its copies for `reason`, which holds for now, so
+    /// the same button would only repeat it.
+    private func refuse(_ suggestion: KeepSuggestion, because reason: ExactDuplicateKeepReason?) {
+        refusedKeepSuggestions[suggestion] = .refused(reason)
+    }
+
+    /// Why `group` of `list` has no copy to keep. Nil when it has one, and in every list but `keepSuggestionList`.
+    public func keepAbsence(
+        of group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
+    ) -> KeepSuggestionAbsence? {
+        guard list == Self.keepSuggestionList else { return nil }
+        switch group.keepDecision(by: reviewFingerprints, livePhoto: { item($0)?.isLivePhoto }) {
+        case .keep(let keep):
+            return refusedKeepSuggestions[KeepSuggestion(groupID: group.id, members: group.members, keep: keep)]
+        case .noSuggestion(let absence): return absence
+        case nil: return nil
+        }
+    }
+
+    /// The one short sentence below a group of `list` that has no copy to keep, which says why. Nil when the group
+    /// has a suggestion.
+    public func keepAbsenceLine(
+        of group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
+    ) -> String? {
+        switch keepAbsence(of: group, in: list, item: item) {
+        case nil: nil
+        case .noCopyHasEveryDetail: L10n.string("duplicates.keep_none_missing_details")
+        case .copiesHaveTheSameDetails: L10n.string("duplicates.keep_none_same_details")
+        case .detailsUnknown: L10n.string("duplicates.keep_none_unknown_details")
+        case .refused(.shared): L10n.string("duplicates.keep_none_shared")
+        // The other reasons of the merge already have their sentence.
+        case .refused(let reason?): ExactDuplicateMergeNotice.keptDuplicates(count: 1, reason: reason).message
+        case .refused(nil): L10n.string("duplicates.keep_none_refused")
+        }
     }
 
     /// The spoken label of the button that keeps the suggested copy of `suggestion`: its action and the position
