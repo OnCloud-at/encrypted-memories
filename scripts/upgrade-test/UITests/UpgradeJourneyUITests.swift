@@ -44,6 +44,11 @@ final class UpgradeJourneyUITests: XCTestCase {
     /// journey: the wait is a condition, not a fixed sleep.
     private static let mustAppearTimeout: TimeInterval = 60
 
+    /// The bound for every FIRST-LAUNCH wait of the journey (library window, toolbar, first photo, account
+    /// settings button). The wait ends as soon as the condition holds, so a long bound costs nothing on a good
+    /// run; on a loaded hosted runner a first launch can take minutes. Waits inside a settled UI stay short.
+    private static let firstLaunchTimeout: TimeInterval = 180
+
     /// The app-visible strings and identifiers this journey expects. This target has no app dependency, so it
     /// cannot look the strings up in the shipped bundle; each constant names its source key in the comment, and
     /// `ProjectHygieneTests.testUpgradeJourneyStringsMatchTheShippedCatalog` pins every constant to the value of
@@ -77,6 +82,73 @@ final class UpgradeJourneyUITests: XCTestCase {
         static let done = "Done"
         /// Accessibility identifier of the Smart Search switch in MLSearchFeature, not a localized string.
         static let smartSearchToggle = "smartsearch.toggle"
+        /// `library.title_activity` (en), PhotosCore Localizable.xcstrings; the library title while it updates.
+        static let libraryUpdatingTitle = "Library is updating"
+    }
+
+    /// Waits until `condition` holds. The wait ends when the condition holds; `timeout` only ends a condition
+    /// that never comes. Never a fixed sleep.
+    private static func waitUntil(_ condition: @escaping () -> Bool, timeout: TimeInterval) -> Bool {
+        // NSPredicate's block is non-escaping, so the closure travels in a reference box.
+        final class ConditionBox {
+            var condition: () -> Bool = { false }
+        }
+        let box = ConditionBox()
+        box.condition = condition
+        let expectation = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in box.condition() }, object: nil)
+        // test-rule-exception: A UI test drives a separate process with no clock to inject, so this predicate expectation is the only wait for a compound element condition that waitForExistence cannot express.
+        return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    /// False while the library shows its updating title; a nav-bar button can stay unhittable until then, and a
+    /// tap issued then computes hit point {-1,-1} and lands nowhere.
+    private func librarySettled() -> Bool {
+        app.staticTexts
+            .matching(NSPredicate(format: "label CONTAINS %@", JourneyStrings.libraryUpdatingTitle)).count == 0
+    }
+
+    /// Waits until `button` can receive a tap: it exists, is hittable and has a non-empty frame. The wait
+    /// ends when that holds or after `timeout`; never after a fixed sleep. On the first attempt the full
+    /// condition is required; later attempts accept a present control with a frame, because a loaded
+    /// runner's accessibility snapshot can lag behind a tap that still lands (XCTest recomputes the hit
+    /// point inside tap()).
+    private func waitForTappable(
+        _ button: XCUIElement, firstAttemptRequiresHittable: Bool = true,
+        timeout: TimeInterval = UpgradeJourneyUITests.mustAppearTimeout
+    ) -> Bool {
+        Self.waitUntil(
+            {
+                button.exists && !button.frame.isEmpty
+                    && (!firstAttemptRequiresHittable || button.isHittable)
+            }, timeout: timeout)
+    }
+
+    /// Taps `button` once it can receive the tap, retrying at most `attempts` times with the condition
+    /// re-checked before every attempt: a tap issued while the button is not hittable can compute hit
+    /// point {-1,-1} and land nowhere, so the retry taps again after the condition holds. Fails naming
+    /// what was missing when the bound ends every wait.
+    private func tapWhenHittable(
+        _ button: XCUIElement, name: String, timeout: TimeInterval = UpgradeJourneyUITests.mustAppearTimeout,
+        attempts: Int = 3
+    ) {
+        var missing = ""
+        for attempt in 1...attempts {
+            // The first attempt waits for a fully tappable control with the short settled-UI bound; a retry
+            // accepts a present control with a frame and the remaining (first-launch) bound, because a loaded
+            // runner's accessibility snapshot can lag behind a tap that still lands.
+            let attemptTimeout = attempt == 1 ? min(timeout, Self.mustAppearTimeout) : timeout
+            if waitForTappable(button, firstAttemptRequiresHittable: attempt == 1, timeout: attemptTimeout) {
+                button.tap()
+                return
+            }
+            missing =
+                "exists=\(button.exists), isHittable=\(button.isHittable), "
+                + "frame empty=\(button.frame.isEmpty), library settled=\(librarySettled())"
+        }
+        XCTFail(
+            "\(name) never became tappable within \(Int(timeout))s on any of the "
+                + "\(attempts) attempts (last attempt saw: \(missing))")
     }
 
     private func hasSyntheticPixels(_ png: Data) -> Bool {
@@ -151,11 +223,11 @@ final class UpgradeJourneyUITests: XCTestCase {
     /// Query the native search surface to prove that all eight saved index entries are usable.
     private func verifyIndexedSearchResults() throws {
         #if os(iOS)
-            app.navigationBars.buttons.firstMatch.tap()
+            tapWhenHittable(app.navigationBars.buttons.firstMatch, name: "navigation back button")
             let done = app.buttons[JourneyStrings.done]
             XCTAssertTrue(done.waitForExistence(timeout: Self.mustAppearTimeout))
-            done.tap()
-            app.tabBars.buttons[JourneyStrings.searchTab].tap()
+            tapWhenHittable(done, name: JourneyStrings.done)
+            tapWhenHittable(app.tabBars.buttons[JourneyStrings.searchTab], name: JourneyStrings.searchTab + " tab")
         #else
             app.typeKey("w", modifierFlags: .command)
         #endif
@@ -164,7 +236,7 @@ final class UpgradeJourneyUITests: XCTestCase {
         #if os(macOS)
             try clickUncovered(search, name: "search field")
         #else
-            search.tap()
+            tapWhenHittable(search, name: "search field")
         #endif
         search.typeText("fixture query\n")
         let results = app.descendants(matching: .any)
@@ -436,15 +508,33 @@ final class UpgradeJourneyUITests: XCTestCase {
             app.launch()
             app.menuBars.menuBarItems["Window"].click()
             app.menuItems[JourneyStrings.libraryMenu].click()
+            let libraryWindow = app.windows.firstMatch
             let larger = app.buttons[JourneyStrings.largerThumbnails]
-            XCTAssertTrue(larger.waitForExistence(timeout: 60))
+            let windowAppeared = Self.waitUntil(
+                { libraryWindow.exists && !libraryWindow.frame.isEmpty }, timeout: Self.firstLaunchTimeout)
+            XCTAssertTrue(
+                windowAppeared && larger.waitForExistence(timeout: Self.firstLaunchTimeout),
+                "The Library window or its toolbar never appeared after the Window menu click within "
+                    + "\(Int(Self.firstLaunchTimeout))s: window exists=\(libraryWindow.exists), "
+                    + "window frame empty=\(libraryWindow.frame.isEmpty), "
+                    + "toolbar button exists=\(larger.exists)")
+            // First in-window tap after launch: wait until the button can receive the tap, then keep the
+            // placement check of clickUncovered.
+            XCTAssertTrue(
+                waitForTappable(larger, timeout: Self.firstLaunchTimeout),
+                "The \(JourneyStrings.largerThumbnails) button never became tappable: exists=\(larger.exists), "
+                    + "isHittable=\(larger.isHittable), frame empty=\(larger.frame.isEmpty), "
+                    + "library settled=\(librarySettled())")
             try clickUncovered(larger, name: JourneyStrings.largerThumbnails)
         #else
             app.activate()
         #endif
         let photo = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", JourneyStrings.photoLabelPrefix)).firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: 60), "The saved account did not open its library")
+        XCTAssertTrue(
+            photo.waitForExistence(timeout: Self.firstLaunchTimeout),
+            "The saved account did not open its library within \(Int(Self.firstLaunchTimeout))s: "
+                + "photo exists=\(photo.exists), frame empty=\(photo.frame.isEmpty)")
         if point.hasPrefix("thumbnail.") {
             if verifiesUpgrade {
                 let photos = app.descendants(matching: .any)
@@ -467,24 +557,30 @@ final class UpgradeJourneyUITests: XCTestCase {
             return
         }
         #if os(iOS)
-            app.buttons[JourneyStrings.accountSettings].tap()
+            // First tap after launch: the nav-bar button stays unhittable while the library still updates.
+            tapWhenHittable(
+                app.buttons[JourneyStrings.accountSettings], name: JourneyStrings.accountSettings,
+                timeout: Self.firstLaunchTimeout)
             let title = point.hasPrefix("backup.") ? JourneyStrings.backupTab : JourneyStrings.smartSearchProductName
             let feature = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ",")).firstMatch
             XCTAssertTrue(feature.waitForExistence(timeout: Self.mustAppearTimeout))
-            feature.tap()
+            tapWhenHittable(feature, name: title + " settings row")
         #else
             app.typeKey(",", modifierFlags: .command)
             let settings = app.windows[JourneyStrings.settingsTitle]
             XCTAssertTrue(settings.waitForExistence(timeout: Self.mustAppearTimeout), "The Settings window is missing")
             // A foreign window can cover the window center; uncover() requires the tab itself to be hittable.
-            let ready = XCTNSPredicateExpectation(
-                predicate: NSPredicate { _, _ in settings.exists && !settings.frame.isEmpty }, object: nil)
-            XCTAssertEqual(
-                XCTWaiter.wait(for: [ready], timeout: 10), .completed,
-                "The Settings window did not appear")
+            XCTAssertTrue(
+                Self.waitUntil({ settings.exists && !settings.frame.isEmpty }, timeout: Self.mustAppearTimeout),
+                "The Settings window did not appear with a non-empty frame: exists=\(settings.exists), "
+                    + "frame empty=\(settings.frame.isEmpty)")
             let title = point.hasPrefix("backup.") ? JourneyStrings.backupTab : JourneyStrings.smartSearchProductName
             let tab = settings.toolbars.buttons[title]
             XCTAssertTrue(tab.waitForExistence(timeout: Self.mustAppearTimeout))
+            XCTAssertTrue(
+                Self.waitUntil({ tab.exists && tab.isHittable && !tab.frame.isEmpty }, timeout: Self.mustAppearTimeout),
+                "The \(title) tab never became hittable: exists=\(tab.exists), isHittable=\(tab.isHittable), "
+                    + "frame empty=\(tab.frame.isEmpty)")
             let acknowledged = {
                 if title == JourneyStrings.backupTab {
                     return tab.isSelected || settings.buttons[JourneyStrings.enableBackup].exists
