@@ -92,7 +92,7 @@ final class SupportDiagnosticsExporterTests: XCTestCase {
         let fileURL = directory.appendingPathComponent("metrickit-diagnostics-v1.json")
         let log = MetricKitDiagnosticLog(fileURL: fileURL, isPurgePending: { false })
         let tree = MetricKitDiagnosticFixtures.tree([
-            (roots: [MetricKitDiagnosticFixtures.chain(["start", "VectorKit"])], attributed: true)
+            (roots: [MetricKitDiagnosticFixtures.chain(["VectorKit", "start"])], attributed: true)
         ])
 
         func report(_ log: MetricKitDiagnosticLog) async throws -> [String: Any] {
@@ -120,8 +120,8 @@ final class SupportDiagnosticsExporterTests: XCTestCase {
         let entry = try XCTUnwrap(entries.first)
         XCTAssertEqual(entry["kind"], "crash")
         XCTAssertEqual(entry["signal"], "11")
-        XCTAssertEqual(entry["frame0"], "VectorKit+1001")
-        XCTAssertEqual(entry["frame1"], "start+1000")
+        XCTAssertEqual(entry["frame0"], "VectorKit+1000")
+        XCTAssertEqual(entry["frame1"], "start+1001")
         XCTAssertEqual(section["dropped"] as? Int, 0)
     }
 
