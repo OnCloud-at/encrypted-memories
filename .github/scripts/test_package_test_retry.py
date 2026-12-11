@@ -65,6 +65,30 @@ class FilterTests(unittest.TestCase):
             self.assertIsNone(expression, extra)
             self.assertIn("no failed XCTest case explains", reason)
 
+    def test_text_that_only_contains_the_word_error_does_not_block_the_retry(self):
+        # Shapes of the queue run 48759665312 that the hosted log holds next to the failed case: the source line that a
+        # compiler warning quotes (with colour codes), a CoreData message of the test host, and test names with an error argument.
+        harmless = (
+            "/work/Sources/Bridge.swift:165:56: \x1b[1;33mwarning: \x1b[1;39mconverting non-Sendable function value\x1b[0;0m\n"
+            " \x1b[0;36m167 |\x1b[0;0m         func cancellationCleanupFailed(filename: String, error: any Error) {\n"
+            "CoreData: error: addPersistentStoreWithType:configuration:URL:options:error: returned error NSCocoaErrorDomain\n"
+            "CoreData: error: \tNSUnderlyingError : Error Domain=NSCocoaErrorDomain Code=4097\n"
+            "◇ Test case passing 1 argument error → .notDownloadable to aFailure(error:) started.\n"
+        )
+        expression, reason = retry.retry_filter(XCTEST_FAILS + harmless)
+        self.assertEqual("", reason)
+        self.assertIsNotNone(expression)
+
+    def test_a_coloured_compiler_error_or_a_crash_line_still_blocks_the_retry(self):
+        for extra in ("/work/Sources/Model.swift:4:7: \x1b[1;31merror: \x1b[1;39mcannot find 'x' in scope\x1b[0;0m\n",
+                      "/work/Sources/Model.swift:4: Fatal error: Index out of range\n",
+                      "[ResourcePermit] x/work/Tests/A.swift:9: Fatal error: boom\n",
+                      "error: Exited with unexpected signal code 6\n",
+                      "Test Case '-[Kit.A testB]' started.\nerror: Exited with unexpected signal code 11\n"):
+            expression, reason = retry.retry_filter(XCTEST_FAILS + extra)
+            self.assertIsNone(expression, extra)
+            self.assertIn("no failed XCTest case explains", reason)
+
     def test_more_failed_cases_than_the_limit_point_to_a_broken_runner(self):
         many = "".join(f"Test Case '-[Kit.A test{n}]' failed (0.1 seconds).\n" for n in range(retry.MAX_CASES + 1))
         expression, reason = retry.retry_filter(many)
