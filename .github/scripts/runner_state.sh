@@ -17,6 +17,12 @@ crash_names() {
   sed -E 's#.*/##; s/-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}(-[0-9]+)?[.]ips$//' | sort | uniq -c | sort -rn | head -5
 }
 
+# Other accounts run on the self-hosted runner's Mac (#1773): its log lists only the processes of the runner account.
+ps_scope=(-A)
+if [[ "${RUNNER_ENVIRONMENT:-}" == self-hosted ]]; then
+  ps_scope=(-U "$(id -u)")
+fi
+
 # simctl can hang on a runner in a bad state; each call is limited, like the boot wait of the test script.
 simctl_seconds="${RUNNER_STATE_SIMCTL_SECONDS:-20}"
 booted_simulators() {
@@ -49,7 +55,7 @@ report() {
   section "crash reports in the simulators: $(printf '%s' "$simulator_reports" | grep -c .)"
   printf '%s\n' "$simulator_reports" | grep . | crash_names
   section "busiest processes (cpu percent, name):"
-  run ps -Ao pcpu=,comm= | sort -rn | head -5 |
+  run ps "${ps_scope[@]}" -o pcpu=,comm= | sort -rn | head -5 |
     awk '{p = $1; $1 = ""; sub(/^ +/, ""); n = split($0, a, "/"); print p, a[n]}'
 }
 
@@ -68,7 +74,7 @@ sample() {
   pressure="$(limited memory_pressure -Q | awk '/free percentage/ {gsub("%", "", $NF); print $NF}')"
   swap="$(limited sysctl -n vm.swapusage | awk '{print $6}')"
   disk="$(limited df -k / | awk 'NR == 2 {printf "%.1fGiB", $4 / 1048576}')"
-  top="$(limited ps -Ao rss=,comm= | sort -rn | head -5 | awk '{r = $1; $1 = ""; sub(/^ +/, ""); n = split($0, a, "/"); printf "%s%s:%dMiB", (NR > 1 ? "," : ""), a[n], r / 1024}')"
+  top="$(limited ps "${ps_scope[@]}" -o rss=,comm= | sort -rn | head -5 | awk '{r = $1; $1 = ""; sub(/^ +/, ""); n = split($0, a, "/"); printf "%s%s:%dMiB", (NR > 1 ? "," : ""), a[n], r / 1024}')"
   printf '[runner-sample] load=%s %s mem_free_pct=%s swap_used=%s disk_free=%s top_rss=%s\n' \
     "$load" "$memory" "$pressure" "$swap" "$disk" "$top"
 }

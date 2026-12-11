@@ -4,3 +4,5 @@
 self-hosted-runner:
   labels:
     - xcode-27
+    # The label of the repository's self-hosted macOS runner (#1773).
+    - em-selfhosted-xl

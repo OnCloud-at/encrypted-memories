@@ -77,6 +77,19 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual([("red", "real"), ("timed out", "job-timeout")], listed)
 
 
+    def test_a_job_that_reports_a_failed_job_follows_it_and_is_real_without_it(self):
+        twin = "Nightly iOS UI tests (default simulator) on a hosted runner"
+        follows = [{"annotation_level": "failure", "message": f"This job reports the failed job '{twin}'."}]
+        jobs = [job(1, twin, "failure"), job(2, "Nightly iOS UI tests (default simulator)", "failure")]
+        listed = kinds.classify_failed_jobs(jobs, reader({1: [LOST], 2: follows}))
+        self.assertEqual([(twin, "lost-runner"), ("Nightly iOS UI tests (default simulator)", "follows")], listed)
+        self.assertTrue(kinds.retry_decision(listed, 1)[0])
+        alone = kinds.classify_failed_jobs(jobs[1:], reader({2: follows}))
+        self.assertEqual([("Nightly iOS UI tests (default simulator)", "real")], alone)
+        self.assertFalse(kinds.retry_decision(alone, 1)[0])
+        self.assertFalse(kinds.retry_decision([("a", "follows")], 1)[0])
+
+
 class RetryDecisionTests(unittest.TestCase):
     def test_every_infrastructure_kind_but_the_full_disk_is_retried_once(self):
         for kind in kinds.RETRIED:

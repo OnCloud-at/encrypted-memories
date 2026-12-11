@@ -12,6 +12,9 @@ A failure is an infrastructure failure only when the annotations of the job say 
   job-timeout   the job ran into its `timeout-minutes`
   step-timeout  a step ran into its `timeout-minutes`
   disk-full     the runner disk was full or nearly full (a capacity problem; never retried)
+A job that only reports the result of another job (the nightly default-simulator job, #1773) names that job in a
+failure annotation (FOLLOWS_PATTERN). It `follows` the named job when that job failed too, and it never decides the
+retry; when the named job did not fail, it is `real`.
 Every other failed job is `real` (a step failed without such an annotation), `cancelled` (nobody timed it out) or
 `unknown` (the annotations cannot be read). A re-run is safe only when every failed job is one of the first three kinds
 and the run is at attempt 1: a failure that repeats in attempt 2 is never classified again, so it fails the run.
@@ -29,6 +32,8 @@ import release_upgrade as upgrade  # noqa: E402  (the annotation texts and the a
 
 JOB_TIMEOUT_TEXT = "has exceeded the maximum execution time"
 STEP_TIMEOUT_PATTERN = re.compile(r"The action '.*' has timed out after \d+ minutes?")
+FOLLOWS_PATTERN = re.compile(r"This job reports the failed job '(.+)'\.")
+FOLLOWS = "follows"
 RETRIED = ("lost-runner", "job-timeout", "step-timeout")
 FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out")
 DESCRIPTION = {
@@ -54,6 +59,9 @@ def annotation_kind(annotations):
         return "job-timeout"
     if any(STEP_TIMEOUT_PATTERN.search(message) for message in failures):
         return "step-timeout"
+    followed = [found.group(1) for found in map(FOLLOWS_PATTERN.search, failures) if found]
+    if len(followed) == 1:
+        return f"{FOLLOWS}:{followed[0]}"
     return "none"
 
 
@@ -72,18 +80,23 @@ def classify_job(job, annotations_of):
 
 
 def classify_failed_jobs(jobs, annotations_of):
-    """(name, kind) of every finished job that did not succeed. A job that still runs is not a failure."""
-    return [(job.get("name"), classify_job(job, annotations_of)) for job in jobs
-            if job.get("status") == "completed" and job.get("conclusion") in FAILED_CONCLUSIONS]
+    """(name, kind) of every finished job that did not succeed. A job that still runs is not a failure.
+
+    A job that reports another job's result is `follows` when that job is in the list, and `real` otherwise."""
+    failed = [(job.get("name"), classify_job(job, annotations_of)) for job in jobs
+              if job.get("status") == "completed" and job.get("conclusion") in FAILED_CONCLUSIONS]
+    names = {name for name, kind in failed if not kind.startswith(FOLLOWS + ":")}
+    return [(name, (FOLLOWS if kind.split(":", 1)[1] in names else "real") if kind.startswith(FOLLOWS + ":") else kind)
+            for name, kind in failed]
 
 
 def retry_decision(failed, run_attempt):
     """Whether a re-run is safe, and the reason. `failed` is the list that `classify_failed_jobs` returns."""
     if run_attempt != 1:
         return False, f"The run is at attempt {run_attempt}; an infrastructure failure is retried once only."
-    if not failed:
+    if not [kind for _, kind in failed if kind != FOLLOWS]:
         return False, "There is no failed job in this attempt."
-    blocking = [f"{name}: {kind}" for name, kind in failed if kind not in RETRIED]
+    blocking = [f"{name}: {kind}" for name, kind in failed if kind not in RETRIED and kind != FOLLOWS]
     if blocking:
         return False, "Not retried: " + "; ".join(blocking) + "."
     return True, "Every failed job is an infrastructure failure that a re-run can clear."
@@ -101,6 +114,8 @@ def report_classification(jobs, run_attempt, annotations_of):
     for name, kind in failed:
         if kind in DESCRIPTION:
             report(f"Infrastructure: {name}: {DESCRIPTION[kind]}.")
+        elif kind == FOLLOWS:
+            report(f"Follows: {name} reports the result of a failed job above.")
         elif kind == "cancelled":
             report(f"Cancelled: {name} was cancelled, and no time limit was reached.")
         elif kind == "real":
