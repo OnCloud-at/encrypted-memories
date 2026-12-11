@@ -11,7 +11,11 @@ for it. Each routed job has two twins, one for each kind of runner, and a hosted
   the one decision: SELF_HOSTED when the twin started, HOSTED otherwise. The hosted twin runs on HOSTED.
 - claim (first step of the self-hosted twin): waits for the watch to finish and reads its decision from the marker
   step of the watch job. The twin works only on SELF_HOSTED; on HOSTED it ends at once. So the job runs once.
-- report (Linux, the job with the original name): names the twin that worked and its runner in the job summary.
+- report (Linux, the job with the original name): names the twin that worked and its runner in the job summary. In a
+  re-run it also names the UI tests that failed on the self-hosted runner in the attempt before.
+
+The self-hosted runner shares a Mac with other work, so its result never decides alone: a re-run (attempt 2 or later)
+routes every job to hosted, and the retry workflow re-runs a run whose self-hosted job failed (ci_failure_kind.py).
 
 The runner list needs repository administration; the job token cannot read it. RUNNER_SELECT_TOKEN is a fine-grained
 token with Administration read for this repository only. Without it the select step routes every job to hosted.
@@ -20,6 +24,7 @@ token with Administration read for this repository only. Without it the select s
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -37,6 +42,9 @@ MARKER_STEP = "The self-hosted runner took the job"
 ACTIVE_JOB_STATES = ("queued", "in_progress", "waiting", "pending", "requested")
 ATTEMPTS = 4
 CALL_SECONDS = 30
+# nightly_ui_evidence.py writes this annotation for a job with failed UI tests.
+FAILED_TESTS_PATTERN = re.compile(r"Failed UI tests in [\w-]+: (.+)")
+FAILED_CONCLUSIONS = ("failure", "timed_out", "cancelled")
 
 
 class ReadError(Exception):
@@ -160,10 +168,13 @@ def write(path, text):
 def command_select(args, env):
     keys = [key for key in args.keys.split(",") if key]
     token = env.get("RUNNER_SELECT_TOKEN", "")
+    attempt = env.get("GITHUB_RUN_ATTEMPT", "1")
     reason = ""
     runner_name = None
     in_use = False
-    if not token:
+    if attempt != "1":
+        reason = f"attempt {attempt} is a re-run, and a re-run uses hosted runners"
+    elif not token:
         reason = "no runner token"
     else:
         try:
@@ -235,10 +246,36 @@ def command_claim(args, env, clock=time.monotonic, sleep=time.sleep):
     return 0
 
 
+def earlier_self_hosted_failure(github, env, job_name):
+    """A line about the self-hosted job of the attempt before this one when that job failed, else None."""
+    attempt = int(env["GITHUB_RUN_ATTEMPT"])
+    if attempt < 2:
+        return None
+    job = find_job(run_jobs(github, env["GITHUB_RUN_ID"], attempt - 1), job_name)
+    if job is None or job.get("conclusion") not in FAILED_CONCLUSIONS:
+        return None
+    notes = github.get(f"check-runs/{job['id']}/annotations?per_page=100")
+    if not isinstance(notes, list):
+        raise ReadError("the annotations answer is no list")
+    tests = [found.group(1) for note in notes if isinstance(note, dict)
+             for found in [FAILED_TESTS_PATTERN.search(str(note.get("message", "")))] if found]
+    failed = "; ".join(tests) if tests else "no failed UI test was recorded"
+    return (f"Attempt {attempt - 1} ran on the self-hosted runner and ended with {job.get('conclusion')}. Failed UI tests: "
+            f"{failed}. This attempt ran on a hosted runner and decides the result.")
+
+
 def command_report(args, env):
     """Names the twin that worked and its runner. Diagnostics only: it never fails."""
+    github = GitHub(env.get("GITHUB_REPOSITORY", ""), env.get("GITHUB_TOKEN", ""))
     try:
-        jobs = run_jobs(GitHub(env["GITHUB_REPOSITORY"], env["GITHUB_TOKEN"]), env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"])
+        earlier = earlier_self_hosted_failure(github, env, args.self_hosted_job)
+    except (ReadError, KeyError, TypeError, ValueError) as error:
+        earlier = f"The self-hosted job of the attempt before could not be read ({error})."
+    if earlier:
+        write(env.get("GITHUB_STEP_SUMMARY"), f"- {args.title}: {earlier}\n")
+        print(f"::warning title=The self-hosted attempt failed::{earlier}")
+    try:
+        jobs = run_jobs(github, env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"])
     except (ReadError, KeyError) as error:
         write(env.get("GITHUB_STEP_SUMMARY"), f"- {args.title}: the runner could not be read ({error})\n")
         return 0

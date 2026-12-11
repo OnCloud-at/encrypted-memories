@@ -117,6 +117,55 @@ class SelectTests(Harness):
         self.run_main(["select", "--keys", KEYS])
         self.assertEqual({"default-simulator": "hosted", "iphone-duo": "hosted"}, self.outputs())
 
+    def test_a_re_run_runs_every_job_hosted_although_the_runner_is_free(self):
+        self.admin([runner()])
+        self.other_runs([])
+        self.env["GITHUB_RUN_ATTEMPT"] = "2"
+        self.run_main(["select", "--keys", KEYS])
+        self.assertEqual({"default-simulator": "hosted", "iphone-duo": "hosted"}, self.outputs())
+        with open(self.summary, encoding="utf-8") as handle:
+            self.assertIn("attempt 2 is a re-run, and a re-run uses hosted runners", handle.read())
+
+
+class ReportTests(Harness):
+    HOSTED_JOB = "Nightly iOS UI tests (default simulator) on a hosted runner"
+
+    def report(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = script.main(["report", "--title", "Nightly iOS UI tests (default simulator)", "--decision", "hosted",
+                                "--self-hosted-job", SELF_JOB, "--hosted-job", self.HOSTED_JOB], self.env)
+        self.assertEqual(0, code, "the report never fails")
+        with open(self.summary, encoding="utf-8") as handle:
+            return out.getvalue(), handle.read()
+
+    def test_a_re_run_names_the_tests_that_failed_on_the_self_hosted_runner_before(self):
+        self.env["GITHUB_RUN_ATTEMPT"] = "2"
+        FakeGitHub.answers[("job", "actions/runs/7/attempts/2/jobs")] = {"jobs": [{"name": self.HOSTED_JOB, "runner_name": "GitHub Actions 5"}]}
+        FakeGitHub.answers[("job", "actions/runs/7/attempts/1/jobs")] = {"jobs": [{"id": 41, "name": SELF_JOB, "conclusion": "failure"}]}
+        FakeGitHub.answers[("job", "check-runs/41/annotations")] = [
+            {"annotation_level": "failure", "message": "7 UI tests failed in default-simulator."},
+            {"annotation_level": "failure", "message": "Failed UI tests in default-simulator: A/testOne(); B/testTwo()"}]
+        printed, summary = self.report()
+        line = ("Attempt 1 ran on the self-hosted runner and ended with failure. Failed UI tests: A/testOne(); B/testTwo(). "
+                "This attempt ran on a hosted runner and decides the result.")
+        self.assertIn(f"::warning title=The self-hosted attempt failed::{line}", printed)
+        self.assertIn(line, summary)
+        self.assertIn("hosted runner GitHub Actions 5", summary)
+
+    def test_a_first_attempt_or_a_green_self_hosted_attempt_adds_no_warning_and_a_failed_read_says_so(self):
+        FakeGitHub.answers[("job", "actions/runs/7/attempts/1/jobs")] = {"jobs": [{"id": 41, "name": SELF_JOB, "conclusion": "failure"}]}
+        printed, _ = self.report()
+        self.assertNotIn("::warning", printed)
+        self.env["GITHUB_RUN_ATTEMPT"] = "2"
+        FakeGitHub.answers[("job", "actions/runs/7/attempts/2/jobs")] = {"jobs": []}
+        FakeGitHub.answers[("job", "actions/runs/7/attempts/1/jobs")] = {"jobs": [{"id": 41, "name": SELF_JOB, "conclusion": "skipped"}]}
+        printed, _ = self.report()
+        self.assertNotIn("::warning", printed)
+        FakeGitHub.answers[("job", "actions/runs/7/attempts/1/jobs")] = {"jobs": [{"id": 41, "name": SELF_JOB, "conclusion": "failure"}]}
+        printed, _ = self.report()
+        self.assertIn("The self-hosted job of the attempt before could not be read", printed)
+
 
 class WatchAndClaimTests(Harness):
     def jobs(self, *jobs):

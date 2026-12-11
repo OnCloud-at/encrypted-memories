@@ -20,6 +20,7 @@ import ci_failure_kind as kinds  # noqa: E402
 CAUSE = {
     **{kind: f"Infrastructure: {text}" for kind, text in kinds.DESCRIPTION.items()},
     kinds.FOLLOWS: "Reports the result of a failed job in this list",
+    kinds.SELF_HOSTED: "Self-hosted runner: the Mac also runs other work; a nightly re-run uses hosted runners",
     "cancelled": "Cancelled, and no time limit was reached",
     "real": "Real failure: a step failed, and no annotation names the infrastructure",
     "unknown": "Unknown: the annotations of the job cannot be read",
@@ -51,7 +52,7 @@ def verdict(failed):
     own = [kind for _, kind in failed if kind != kinds.FOLLOWS]
     if own and all(kind in kinds.DESCRIPTION for kind in own):
         return "Infrastructure only: no test or build failed. The hosted runner or a time limit ended the job."
-    return "No real failure found. Cancelled jobs and jobs with unreadable annotations are listed below."
+    return "No real failure found. Cancelled jobs, jobs of the self-hosted runner and jobs with unreadable annotations are listed below."
 
 
 def summary(jobs, attempt, annotations_of, environ):

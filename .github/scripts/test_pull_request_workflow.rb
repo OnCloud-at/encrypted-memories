@@ -1057,6 +1057,10 @@ class PullRequestWorkflowTests < Minitest::Test
     jobs = YAML.load_file(File.join(WORKFLOWS, "nightly-ui-tests.yml"), aliases: true).fetch("jobs")
     gate = jobs.fetch("default-simulator")
     assert_equal "Nightly iOS UI tests (default simulator)", gate.fetch("name")
+    # A re-run names the UI tests that failed on the self-hosted runner before (the annotations need checks: read).
+    assert_equal({"actions" => "read", "checks" => "read", "contents" => "read"}, gate.fetch("permissions"))
+    name_step = gate.fetch("steps").find { |step| step["name"] == "Name the runner of the job" }
+    assert_includes name_step.fetch("run"), %(--self-hosted-job "#{jobs.fetch("default-simulator-self-hosted").fetch("name")}")
     require_step = gate.fetch("steps").find { |step| step["name"] == "Require the twin that got the job" }
     [
       ["hosted", nil, "hosted"], ["self-hosted", "self-hosted", "self-hosted"],

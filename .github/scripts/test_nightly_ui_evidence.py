@@ -165,6 +165,22 @@ class NightlyUiEvidenceTests(unittest.TestCase):
         self.assertEqual(result.evidence["failed"], 1)
         self.assertIs(result.evidence["ok"], False)
 
+    def test_the_failed_tests_are_named_once_each_in_one_annotation(self):
+        # The names come from the summary of the self-hosted run 48761731051; a re-run quotes this annotation.
+        payload = summary(passed=9, failed=2)
+        name = "MobileLibraryUITests/testDraggingTheScrollIndicatorToTheEndLeavesTheLastRowAtTheBottom()"
+        payload["testFailures"] = [{"testIdentifierString": name, "failureText": "first"},
+                                   {"testIdentifierString": name, "failureText": "second"},
+                                   {"testIdentifierString": "MobilePagedBackupUITests/testLastPage()"}, {"testName": "no identifier"}]
+        result = run_script(payload)
+        self.assertIn(f"::error::Failed UI tests in default-simulator: {name}; MobilePagedBackupUITests/testLastPage()\n",
+                      result.stderr)
+        self.assertEqual(1, result.stderr.count("Failed UI tests in"))
+        self.assertNotIn("testFailures", result.evidence, "the evidence schema stays unchanged")
+        payload["testFailures"] = [{"testIdentifierString": f"Suite/test{index}()"} for index in range(32)]
+        self.assertIn("; Suite/test29(); and 2 more\n", run_script(payload).stderr)
+        self.assertNotIn("Failed UI tests in", run_script(summary(passed=10)).stderr)
+
     def test_a_checkout_that_differs_from_the_run_commit_fails_without_evidence(self):
         result = run_script(summary(), head=OTHER_COMMIT)
         self.assertNotEqual(result.returncode, 0)
