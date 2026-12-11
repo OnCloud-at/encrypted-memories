@@ -526,6 +526,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
             isPresented: Binding(get: { result != nil }, set: { if !$0 { result = nil } })
         ) {
             Button(L10n.string("action.ok"), role: .cancel) {}
+                .accessibilityIdentifier("\(list.identifier).keepResult.ok")
         } message: {
             if let message = result?.message, !message.isEmpty { Text(message) }
         }
@@ -546,8 +547,9 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
             let outcome = await model.confirm(suggestions, in: list, item: item)
             if let message = model.keepFailureMessage(for: outcome) {
                 result = (L10n.string("duplicates.keep_suggested_failed_title"), message)
-            } else if let notice = model.notice {
-                // The merge kept copies for a reason, or Stop ended it: the texts of the Duplicates merge say why.
+            } else if let notice = outcome.notice {
+                // The merge kept copies for a reason, or Stop ended it: the texts of the Duplicates merge say why. Only
+                // this screen shows it, and closing the alert ends it.
                 result = (notice.title, notice.message)
             }
         }

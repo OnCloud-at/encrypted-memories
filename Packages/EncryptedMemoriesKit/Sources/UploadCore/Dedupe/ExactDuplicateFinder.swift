@@ -188,6 +188,8 @@ public enum ExactDuplicateKeepReason: String, Sendable, Equatable {
     case shared
     /// The metadata of the photo, such as its date or place, differ from the kept photo, so it is no duplicate.
     case differentDetails
+    /// The group merges only as a whole, and another of its duplicates stays for its own reason.
+    case keptWithItsGroup
 }
 
 public enum ExactDuplicateSkipReason: String, Sendable, Equatable {
@@ -242,8 +244,16 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     /// `ExactDuplicateFingerprint.carriesEveryDetail(of:)` decides. The review list of copies whose details differ
     /// keeps its suggested copy by this rule. The group merges only as a whole, and no related file is copied: a copy
     /// that is shared or in a shared album, whose metadata cannot all be read, or whose related file, such as a Live
-    /// Photo video, has no twin under the kept photo keeps every copy of its group.
-    case keptCarriesEvery
+    /// Photo video, has no twin under the kept photo keeps every copy of its group. The merge runs
+    /// `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` again on the fresh metadata, with `livePhotos` as the
+    /// Live Photos that the screen showed, and writes nothing unless it still suggests the kept photo.
+    case keptCarriesEvery(livePhotos: Set<PhotoUID>)
+
+    /// The group merges only as a whole.
+    var mergesOnlyAsWhole: Bool {
+        if case .keptCarriesEvery = self { return true }
+        return false
+    }
 
     /// A duplicate with `fingerprint` may move to the trash while `kept` stays.
     func admits(_ fingerprint: ExactDuplicateFingerprint, keeping kept: ExactDuplicateFingerprint) -> Bool {
@@ -251,6 +261,20 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
         case .equal: fingerprint == kept
         case .keptCarriesEvery: kept.carriesEveryDetail(of: fingerprint)
         }
+    }
+
+    /// The fresh metadata in `facts` still make the rule of the review list suggest `kept` among `members`.
+    func suggests(
+        _ kept: PhotoUID, among members: [PhotoUID], facts: [PhotoUID: ExactDuplicateNodeFacts]
+    ) -> Bool {
+        guard case .keptCarriesEvery(let livePhotos) = self else { return true }
+        let decision = ExactDuplicateKeepSuggestion.decide(in: members) { member in
+            guard let fingerprint = facts[member]?.fingerprint, !fingerprint.matchesOnlyItsNode else { return nil }
+            var details = fingerprint.copyDetails
+            if livePhotos.contains(member) { details.insert(.livePhoto) }
+            return details
+        }
+        return decision == .keep(kept)
     }
 }
 
@@ -837,7 +861,11 @@ public struct ExactDuplicateFinder: Sendable {
                         withRemoteLinkIDs: Set(plans[position].plan.candidates.flatMap(\.links)))
                 decide(&plans[position].plan, owners: currentOwners)
                 if plans[position].plan.mergesOnlyAsWhole, !plans[position].plan.keptDuplicates.isEmpty {
-                    // One duplicate stays, so every duplicate of the group stays.
+                    // One duplicate stays, so every duplicate of the group stays, and the outcome names each of them.
+                    for candidate in plans[position].plan.candidates
+                    where plans[position].plan.keptDuplicates[candidate.member] == nil {
+                        plans[position].plan.keptDuplicates[candidate.member] = .keptWithItsGroup
+                    }
                     plans[position].plan.trashable = []
                     plans[position].plan.moves = []
                     plans[position].plan.members = []
@@ -930,7 +958,7 @@ public struct ExactDuplicateFinder: Sendable {
         let active = group.members.filter { visibility[$0.nodeID]?.isActiveMain == true }
         guard active.contains(kept) else { return .skipped(.keptLeftLibrary) }
         // A group that merges only as a whole moves nothing when a copy that the screen showed left the library.
-        if details == .keptCarriesEvery, active.count < group.members.count { return .skipped(.groupChanged) }
+        if details.mergesOnlyAsWhole, active.count < group.members.count { return .skipped(.groupChanged) }
         guard active.count > 1 else { return .skipped(.noDuplicateLeft) }
         let volumeID = try await remote.ownPhotosVolumeID()
         guard var keptCompound = try await checker.compound(ofMainLink: kept.nodeID),
@@ -946,9 +974,11 @@ public struct ExactDuplicateFinder: Sendable {
         // screen reads the group again.
         guard let keptFingerprint = facts[kept]?.fingerprint else { return .skipped(.keptUnreadable) }
         // The details of a photo with an unreadable metadata section are unknown, so they prove no superset.
-        if details == .keptCarriesEvery, facts[kept]?.hasUnreadableDetails != false {
+        if details.mergesOnlyAsWhole, facts[kept]?.hasUnreadableDetails != false {
             return .skipped(.keptUnreadable)
         }
+        // The rule of the review list decides again on the fresh metadata: a tie or a richer copy writes nothing.
+        guard details.suggests(kept, among: active, facts: facts) else { return .skipped(.groupChanged) }
         if let shown = group.fingerprint, shown != keptFingerprint { return .skipped(.keptDetailsChanged) }
         // Every device ranks the same server facts, so every device that keeps the preselection keeps the same copy.
         // When another copy ranks first now, the screen reads the group again.
@@ -1021,7 +1051,7 @@ public struct ExactDuplicateFinder: Sendable {
             }
         }
         if keptCompound.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(kept) }
-        plan.mergesOnlyAsWhole = details == .keptCarriesEvery
+        plan.mergesOnlyAsWhole = details.mergesOnlyAsWhole
         // A trash ends the sharing of a photo, so a shared duplicate stays.
         let shared = Set(facts.filter(\.value.isShared).keys)
         // The group's link states are read at the first unreadable member. A complete answer stands for the later
@@ -1035,7 +1065,7 @@ public struct ExactDuplicateFinder: Sendable {
                 plan.keptDuplicates[member] = .differentDetails
                 continue
             }
-            if details == .keptCarriesEvery {
+            if details.mergesOnlyAsWhole {
                 // The carry-over adds the kept photo to the own albums only, so a trash would end the membership of a
                 // copy in a shared album.
                 if facts[member]?.albums.contains(where: { $0.volumeID != volumeID }) == true {

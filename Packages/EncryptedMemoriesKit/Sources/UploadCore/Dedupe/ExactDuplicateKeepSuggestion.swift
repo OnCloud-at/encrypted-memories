@@ -166,11 +166,18 @@ public struct ReviewKeepOutcome: Equatable, Sendable {
     public let skipped: [String]
     /// A read or a write failed. Some copies can have moved.
     public let failed: Bool
+    /// Why copies stayed, or that Stop ended the run, with the counts of the real outcome of each group. The screen
+    /// that confirmed shows it; the model keeps no copy of it, so no other screen shows it again.
+    public let notice: ExactDuplicateMergeNotice?
 
-    public init(moved: [PhotoUID] = [], stayed: [PhotoUID]? = [], skipped: [String] = [], failed: Bool = false) {
+    public init(
+        moved: [PhotoUID] = [], stayed: [PhotoUID]? = [], skipped: [String] = [], failed: Bool = false,
+        notice: ExactDuplicateMergeNotice? = nil
+    ) {
         self.moved = moved
         self.stayed = stayed
         self.skipped = skipped
         self.failed = failed
+        self.notice = notice
     }
 }

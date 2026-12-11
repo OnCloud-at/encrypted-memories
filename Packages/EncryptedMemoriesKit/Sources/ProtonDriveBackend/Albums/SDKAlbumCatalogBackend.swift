@@ -552,7 +552,8 @@ struct SDKAlbumCatalogBackend: AlbumCatalogBackend {
                             fingerprint: SDKPhotoMetadataReader.fingerprint(
                                 captureTime: photo.captureTime, name: photo.name, mimeType: photo.mediaType,
                                 revision: photo.activeRevision),
-                            hasUnreadableDetails: SDKPhotoMetadataReader.hasUnreadableDetails(photo.activeRevision))
+                            hasUnreadableDetails: SDKPhotoMetadataReader.hasUnreadableDetails(
+                                photo.activeRevision, nodeErrors: photo.errors))
                     case .file(let file):
                         // A plain file has no capture time, so two files cannot prove the same metadata.
                         fact = .init(

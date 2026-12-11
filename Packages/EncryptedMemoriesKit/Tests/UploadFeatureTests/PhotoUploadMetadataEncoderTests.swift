@@ -49,7 +49,11 @@ final class PhotoUploadMetadataEncoderTests: XCTestCase {
                 name: .success("photo.jpg"), mimeType: "image/jpeg", revision: revision)
             XCTAssertEqual(decoded.latitude, latitude)
             XCTAssertEqual(decoded.longitude, longitude)
-            XCTAssertFalse(SDKPhotoMetadataReader.hasUnreadableDetails(revision))
+            XCTAssertFalse(SDKPhotoMetadataReader.hasUnreadableDetails(revision, nodeErrors: []))
+            XCTAssertTrue(
+                SDKPhotoMetadataReader.hasUnreadableDetails(
+                    revision, nodeErrors: [ProtonDriveSDKDriveError(message: "extended attributes")]),
+                "a node error names no field, so the details are unknown")
         }
         // A place section that does not decode is unknown, not absent: the photo can have a place.
         let unreadable = FileRevision(
@@ -64,7 +68,7 @@ final class PhotoUploadMetadataEncoderTests: XCTestCase {
         XCTAssertNil(
             SDKPhotoMetadataReader.metadata(name: .success("photo.jpg"), mimeType: "image/jpeg", revision: unreadable)
                 .latitude)
-        XCTAssertTrue(SDKPhotoMetadataReader.hasUnreadableDetails(unreadable))
+        XCTAssertTrue(SDKPhotoMetadataReader.hasUnreadableDetails(unreadable, nodeErrors: []))
     }
 
     func testEqualCoordinatesEmitOnlyADiagnosticAndKeepBothValues() throws {

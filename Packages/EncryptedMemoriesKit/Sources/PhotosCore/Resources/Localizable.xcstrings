@@ -7917,6 +7917,41 @@
         "de": { "stringUnit": { "state": "translated", "value": "Dieser Vorschlag konnte nicht ausgeführt werden." } }
       }
     },
+    "duplicates.kept_reason_with_group": {
+      "comment": "Draft for issue #1784: notice message when copies stayed only because their group merges as a whole and another copy of it stays.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "It stays because another copy of its group stays." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sie bleibt, weil eine andere Kopie ihrer Gruppe bleibt." } }
+      }
+    },
+    "duplicates.keep_none_other_details": {
+      "comment": "Draft for issue #1784: one short sentence below a group of the different-details review list after a confirmation found a copy with details that the suggested copy lacks.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy has details that the suggested copy lacks." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie hat Angaben, die der vorgeschlagenen Kopie fehlen." } }
+      }
+    },
+    "duplicates.keep_none_related_file": {
+      "comment": "Draft for issue #1784: one short sentence below a group of the different-details review list after a confirmation found a copy with an attached file that the suggested copy lacks.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy has an attached file, such as a Live Photo video, that the suggested copy lacks." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie hat eine angehängte Datei, etwa ein Live-Foto-Video, die der vorgeschlagenen Kopie fehlt." } }
+      }
+    },
+    "duplicates.keep_none_unreadable": {
+      "comment": "Draft for issue #1784: one short sentence below a group of the different-details review list after a confirmation could not read a copy.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy could not be read." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie konnte nicht gelesen werden." } }
+      }
+    },
+    "duplicates.keep_none_needed_here": {
+      "comment": "Draft for issue #1784: one short sentence below a group of the different-details review list after a confirmation found a copy that the backup of this device still needs.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The backup of this device still needs a copy." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die Sicherung dieses Geräts braucht noch eine Kopie." } }
+      }
+    },
     "duplicates.member_suggested": {
       "comment": "Draft for issue #1784: spoken after the position of the copy that the rule suggests keeping.",
       "localizations": {

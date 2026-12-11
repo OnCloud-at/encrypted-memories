@@ -427,6 +427,41 @@ final class MobileDuplicatesUITests: XCTestCase {
         XCTAssertFalse(row.exists, "no differing copies are left")
     }
 
+    /// A keep that the server refuses tells why once, on the review list only, and the group then says why it has
+    /// no suggestion.
+    func testARefusedKeepTellsWhyOnceAndTheGroupKeepsItsReason() {
+        openDuplicates(
+            fixture: "-EncryptedMemoriesDuplicatesFixture",
+            extra: ["-EncryptedMemoriesDuplicatesDifferingDetails", "-EncryptedMemoriesDuplicatesKeepRefused"])
+        let row = app.buttons["duplicates.differing"]
+        XCTAssertTrue(row.waitForHostedExistence())
+        app.tapOnScreen(row)
+        let keep = app.buttons["duplicates.differing.keepSuggested.0"]
+        XCTAssertTrue(keep.waitForHostedExistence())
+
+        app.tapOnScreen(keep)
+        let confirm = app.alerts.buttons["duplicates.differing.keepSuggested.dialog"].firstMatch
+        XCTAssertTrue(confirm.waitForHostedExistence())
+        waitUntil(confirm, "isHittable == true", "the confirm action is ready for a tap")
+        confirm.tap()
+
+        let ok = app.alerts.buttons["duplicates.differing.keepResult.ok"].firstMatch
+        XCTAssertTrue(ok.waitForHostedExistence(), "the review list says why the copies stayed")
+        keepScreenshot("duplicates-ios-keep-refused")
+        waitUntil(ok, "isHittable == true", "the OK action is ready for a tap")
+        ok.tap()
+        waitUntilGone(ok, "OK closes the notice")
+        XCTAssertTrue(
+            app.staticTexts["duplicates.differing.noSuggestion.0"].waitForHostedExistence(),
+            "the group says why it has no suggestion")
+        XCTAssertFalse(keep.exists, "the refused suggestion does not come back")
+
+        app.backButton(to: "Duplicates").tap()
+        XCTAssertEqual(
+            app.alerts.firstMatch.wait(until: "exists == true", timeout: 4), .timedOut,
+            "the Duplicates screen does not show the notice again")
+    }
+
     func testPossiblyIdenticalPhotosOpenInTheLibraryViewerAndLeaveAfterTheTrash() {
         openDuplicates(
             fixture: "-EncryptedMemoriesDuplicatesFixture", extra: ["-EncryptedMemoriesDuplicatesPossibleDetails"])

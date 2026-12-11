@@ -29,6 +29,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             a: full, b: [.camera("Camera")], c: [.place(latitude: 47, longitude: 15)],
         ]
         XCTAssertEqual(suggest([a, b, c], partial), a)
+        let oneDetail: [PhotoUID: Set<CopyDetail>] = [a: [.date(date)], b: [], c: []]
+        XCTAssertEqual(suggest([a, b, c], oneDetail), a, "one detail only still wins when the others have none")
     }
 
     func testNoWinnerWhenEachCopyLacksADetailThatAnotherHas() {
@@ -53,11 +55,6 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         XCTAssertNil(suggest([a, b, c], sets), "two copies tie with every detail")
         XCTAssertEqual(
             ExactDuplicateKeepSuggestion.decide(in: [a, b, c]) { sets[$0] }, .noSuggestion(.copiesHaveTheSameDetails))
-    }
-
-    func testOneDetailOnlyDecidesWhenOnlyOneCopyHasIt() {
-        let sets: [PhotoUID: Set<CopyDetail>] = [a: [.date(date)], b: [], c: []]
-        XCTAssertEqual(suggest([a, b, c], sets), a, "one detail only still wins when the others have none")
     }
 
     func testThreeOrMoreCopiesNeedOneUniqueSuperset() {

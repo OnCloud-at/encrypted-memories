@@ -213,6 +213,8 @@ import os
                             ? .userAuthenticationRequired
                             : ProcessInfo.processInfo.arguments.contains(
                                 "-EncryptedMemoriesDuplicatesMergeFailure") ? .timedOut : nil,
+                        refusesKeep: ProcessInfo.processInfo.arguments.contains(
+                            "-EncryptedMemoriesDuplicatesKeepRefused"),
                         fingerprints: Dictionary(
                             uniqueKeysWithValues: differing.map { ($0[1], ExactDuplicateFingerprint(pixelWidth: 1)) }),
                         possible: ProcessInfo.processInfo.arguments.contains(
@@ -572,6 +574,9 @@ import os
         private var indexComplete = false
         /// One failed group on the first merge, so the real alert can retry it.
         private var mergeFailure: URLError.Code?
+        /// A keep suggestion of the review list stays as the server leaves it: one copy is shared, so every copy of
+        /// its group stays, and the outcome names each of them.
+        private let refusesKeep: Bool
         /// The details of copies that differ from the others. Every other copy has a fingerprint without values.
         private let fingerprints: [PhotoUID: ExactDuplicateFingerprint]
         /// The result of the check of possibly identical photos. Nil reads as a library that cannot be read.
@@ -583,7 +588,7 @@ import os
             mergeDelay: Duration? = nil,
             confirmsNoPendingMerges: Bool = true, onConfirmNoPendingMerges: (@Sendable () -> Void)? = nil,
             beforeMerge: (@Sendable () async -> Void)? = nil, invalidatingMergeReloadFails: Bool = false,
-            buildInterruptions: Int = 0, mergeFailure: URLError.Code? = nil,
+            buildInterruptions: Int = 0, mergeFailure: URLError.Code? = nil, refusesKeep: Bool = false,
             fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [:], possible: PossibleDuplicateScan? = nil
         ) {
             groups = members.enumerated().map { index, members in
@@ -601,6 +606,7 @@ import os
             self.invalidatingMergeReloadFails = invalidatingMergeReloadFails
             self.buildInterruptions = buildInterruptions
             self.mergeFailure = mergeFailure
+            self.refusesKeep = refusesKeep
             self.fingerprints = fingerprints
             self.possible = possible
         }
@@ -721,16 +727,27 @@ import os
                 lock.withLock { reloadMustFail = true }
                 return requests.map { _ in .success(.skipped(.preselectionChanged)) }
             }
+            let refuses = { [refusesKeep] (request: ExactDuplicateMergeRequest) -> Bool in
+                guard refusesKeep, case .keptCarriesEvery = request.details else { return false }
+                return true
+            }
             let failure = lock.withLock {
                 let failure = mergeFailure
                 mergeFailure = nil
                 let failedID = failure == nil ? nil : requests.first?.group.id
                 groups.removeAll { group in
-                    group.id != failedID && requests.contains { $0.group.id == group.id }
+                    group.id != failedID && requests.contains { $0.group.id == group.id && !refuses($0) }
                 }
                 return failure
             }
             return requests.map { request in
+                if refuses(request) {
+                    let others = request.group.members.filter { $0 != request.kept }
+                    var kept = Dictionary(
+                        uniqueKeysWithValues: others.map { ($0, ExactDuplicateKeepReason.keptWithItsGroup) })
+                    if let shared = others.first { kept[shared] = .shared }
+                    return .success(.merged(kept: request.kept, trashed: [], keptDuplicates: kept))
+                }
                 if let failure, request.group.id == requests.first?.group.id {
                     return .failure(URLError(failure))
                 }

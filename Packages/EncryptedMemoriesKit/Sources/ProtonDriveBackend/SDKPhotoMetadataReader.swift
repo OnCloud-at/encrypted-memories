@@ -132,10 +132,13 @@ enum SDKPhotoMetadataReader {
         )
     }
 
-    /// A metadata section of `revision` that the fingerprint compares exists but does not decode. Its detail then is
-    /// unknown, not absent.
-    static func hasUnreadableDetails(_ revision: FileRevision) -> Bool {
-        isUnreadable(Media.self, named: "Media", of: revision)
+    /// The details of a photo node are unknown, not absent: the SDK reports an error on the node, or a metadata
+    /// section of `revision` that the fingerprint compares exists but does not decode. A node error names no field;
+    /// a failed decryption of the extended attributes, which hold every section, is one of them, so any node error
+    /// counts.
+    static func hasUnreadableDetails(_ revision: FileRevision, nodeErrors: [ProtonDriveSDKDriveError]) -> Bool {
+        !nodeErrors.isEmpty
+            || isUnreadable(Media.self, named: "Media", of: revision)
             || isUnreadable(Camera.self, named: "Camera", of: revision)
             || isUnreadable(Location.self, named: "Location", of: revision)
     }

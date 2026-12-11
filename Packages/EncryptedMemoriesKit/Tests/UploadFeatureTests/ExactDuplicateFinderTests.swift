@@ -3999,7 +3999,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             group: ExactDuplicateGroup(
                 contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
                 fingerprint: described),
-            kept: kept, isKeptChosen: true, details: .keptCarriesEvery)
+            kept: kept, isKeptChosen: true, details: .keptCarriesEvery(livePhotos: []))
         let outcome = try await finder.merge([request])[0].get()
 
         XCTAssertEqual(outcome, .merged(kept: kept, trashed: [poorer], keptDuplicates: [:]))
@@ -4010,10 +4010,66 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(violations, [])
     }
 
+    @MainActor
+    func testKeepSuggestionsThroughTheFinderCountEachGroupByItsRealOutcome() async throws {
+        // A group whose shared copy keeps the poorer copy, too; a group whose copy in a shared album does the same;
+        // and 25 groups that can merge.
+        let shared = (0..<3).map { _ in server.seedLink(digest: digest("shared")) }
+        let sharedAlbum = (0..<3).map { _ in server.seedLink(digest: digest("shared album")) }
+        let movable = (0..<25).map { index in (0..<2).map { _ in server.seedLink(digest: digest("movable \(index)")) } }
+        for copies in [shared, sharedAlbum] + movable {
+            server.setFingerprint(described, of: copies[0])
+            for poorer in copies.dropFirst() { server.setFingerprint(bare, of: poorer) }
+        }
+        server.share(shared[2])
+        server.decorate(sharedAlbum[2])
+        indexServer()
+        var model: ExactDuplicatesModel?
+        var progress: ExactDuplicatesModel.ProgressLine?
+        var canStop: Bool?
+        let confirming = ExactDuplicatesModel(
+            finder: finder,
+            didTrash: { _ in
+                // The first batch moved its copies; the app pauses in the background and the person stops.
+                guard let model, progress == nil else { return }
+                progress = model.mergeAllLine
+                canStop = model.canStopMergeAll
+                model.pauseMerging()
+                model.resumeMerging()
+                model.stopMergeAll()
+            })
+        model = confirming
+        await confirming.load(checkAllGroups: true)
+        let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(), mediaType: "image/heic") }
+        let suggestions = confirming.keepSuggestions(in: .differing, item: item)
+        XCTAssertEqual(suggestions.count, 27)
+        let suggestion = { (copy: PhotoUID) in try XCTUnwrap(suggestions.first { $0.members.contains(copy) }) }
+
+        let alone = await confirming.confirm([try suggestion(shared[0])], in: .differing, item: item)
+
+        XCTAssertEqual(alone.notice, .keptDuplicates(count: 2, reason: .shared), "both copies that stayed count")
+        XCTAssertEqual(Set(alone.stayed ?? []), [shared[1], shared[2]])
+        XCTAssertNil(confirming.notice, "only the screen that confirmed shows the notice")
+
+        // The group with the shared album goes into the first batch; Stop follows that batch.
+        let batch = try [suggestion(sharedAlbum[0])] + movable.map { try suggestion($0[0]) }
+        let stopped = await confirming.confirm(batch, in: .differing, item: item)
+
+        XCTAssertEqual(progress?.fraction, 0, "keeping every suggestion shows its progress")
+        XCTAssertEqual(canStop, true)
+        XCTAssertEqual(
+            stopped.notice, .stopped(merged: ExactDuplicatesModel.mergeBatchSize - 1, total: 26),
+            "the refused group of the first batch did not merge")
+        XCTAssertEqual(stopped.moved.count, ExactDuplicatesModel.mergeBatchSize - 1)
+        XCTAssertEqual(state(of: sharedAlbum[1]), .active)
+        XCTAssertEqual(violations, [])
+    }
+
     func testTheKeptCarriesEveryRuleKeepsTheWholeGroupWhenOneCopyCannotMove() async throws {
         // Each group holds the kept copy, a poorer copy that could move, and one copy that cannot.
         let names = [
-            "details", "shared", "shared album", "unreadable", "related file", "left the library", "kept unreadable",
+            "other details", "shared", "shared album", "unreadable", "related file", "left the library",
+            "kept unreadable", "fresh tie", "fresh richer copy", "tie broken by the shown Live Photo",
         ]
         let copies = names.map { name in
             let seeded = (0..<3).map { _ in server.seedLink(digest: digest(name)) }
@@ -4039,6 +4095,15 @@ final class ExactDuplicateFinderTests: XCTestCase {
         indexServer()
         let groups = try await finder.duplicateGroups().groups
         server.personTrash(copies[5].blocking)
+        // The screen read these copies before; the fresh read finds a tie with the kept copy and a richer copy.
+        server.setFingerprint(described, of: copies[7].blocking)
+        server.setFingerprint(described, of: copies[9].blocking)
+        server.setFingerprint(
+            ExactDuplicateFingerprint(
+                captureTime: Date(timeIntervalSince1970: 1_720_000_000), latitude: 10.5, longitude: -20.25,
+                device: "Test Camera", pixelWidth: 4000, pixelHeight: 3000, durationSeconds: 2,
+                mimeType: "image/heic"),
+            of: copies[8].blocking)
         let stepsBefore = server.steps.count
         let requests = try copies.map { copy in
             let group = try XCTUnwrap(groups.first { $0.members.contains(copy.kept) })
@@ -4046,24 +4111,38 @@ final class ExactDuplicateFinderTests: XCTestCase {
                 group: ExactDuplicateGroup(
                     contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
                     fingerprint: described),
-                kept: copy.kept, isKeptChosen: true, details: .keptCarriesEvery)
+                kept: copy.kept, isKeptChosen: true,
+                details: .keptCarriesEvery(livePhotos: copy == copies[9] ? [copy.kept] : []))
         }
 
         let results = await finder.merge(requests)
 
-        let reasons: [ExactDuplicateKeepReason] = [
-            .differentDetails, .shared, .shared, .unreadable, .relatedFileWithoutTwin,
+        let reasons: [Int: ExactDuplicateKeepReason] = [
+            1: .shared, 2: .shared, 3: .unreadable, 4: .relatedFileWithoutTwin,
         ]
-        for (index, reason) in reasons.enumerated() {
+        for (index, reason) in reasons {
             XCTAssertEqual(
                 try results[index].get(),
-                .merged(kept: copies[index].kept, trashed: [], keptDuplicates: [copies[index].blocking: reason]),
-                names[index])
+                .merged(
+                    kept: copies[index].kept, trashed: [],
+                    keptDuplicates: [copies[index].blocking: reason, copies[index].poorer: .keptWithItsGroup]),
+                "\(names[index]): every copy that stays is named")
         }
-        XCTAssertEqual(try results[5].get(), .skipped(.groupChanged), "a shown copy left the library")
+        for index in [0, 5, 7, 8] {
+            XCTAssertEqual(
+                try results[index].get(), .skipped(.groupChanged), "the rule no longer suggests: \(names[index])")
+        }
         XCTAssertEqual(try results[6].get(), .skipped(.keptUnreadable), "the kept copy's details are unknown")
-        XCTAssertEqual(server.steps.count, stepsBefore, "no carry-over, upload, or trash")
-        for copy in copies { XCTAssertEqual(state(of: copy.poorer), .active, "the poorer copy stays with its group") }
+        XCTAssertEqual(
+            try results[9].get(),
+            .merged(kept: copies[9].kept, trashed: [copies[9].poorer, copies[9].blocking], keptDuplicates: [:]),
+            "the Live Photo that the list showed still sets the kept copy apart")
+        for (index, copy) in copies.enumerated().dropLast() {
+            XCTAssertEqual(state(of: copy.poorer), .active, "the poorer copy stays with its group: \(names[index])")
+            if index != 5 { XCTAssertEqual(state(of: copy.blocking), .active, names[index]) }
+        }
+        let uploads = server.steps.dropFirst(stepsBefore).filter { $0.action.contains("upload") }
+        XCTAssertEqual(uploads.count, 0, "no related file is uploaded")
         XCTAssertEqual(violations, [])
     }
 
