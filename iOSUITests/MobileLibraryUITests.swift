@@ -216,8 +216,14 @@ final class MobileLibraryUITests: XCTestCase {
         let start = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         let middle = window.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: thumbX - windowFrame.minX, dy: windowFrame.height / 2))
-        let windowEdge = window.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: thumbX - windowFrame.minX, dy: windowFrame.height - 2))
+        let horizontalBars = app.tabBars.allElementsBoundByIndex.filter(\.exists).map(\.frame)
+            .filter { barCoversContent($0, in: windowFrame) && $0.width > $0.height }
+        let visibleBottom = horizontalBars.map(\.minY).min().map { min($0, windowFrame.maxY) } ?? windowFrame.maxY
+        // The finger ends past the end of the track, which ends above the bottom safe area, but outside the system
+        // gesture region at the bottom edge. Without a horizontal tab bar, as on the outer display of iPhone Duo, the
+        // track ends close to the window edge, and a touch at the very edge can stop before it reaches the track end.
+        let pastTheTrackEnd = window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: thumbX - windowFrame.minX, dy: visibleBottom - windowFrame.minY - 24))
         func pressTheThumb(dragTo target: XCUICoordinate, hold: TimeInterval) {
             // A slow scroll away from the end shows the native indicator; a shorter movement is a tap. No query sits
             // between it and the press, because the indicator fades soon after a scroll. The press resolves the thumb
@@ -229,12 +235,17 @@ final class MobileLibraryUITests: XCTestCase {
                 forDuration: 0.6, thenDragTo: target, withVelocity: XCUIGestureVelocity(400), thenHoldForDuration: hold)
         }
         // A synthesized press can reach the thumb after the indicator faded, and then it scrolls the photos instead.
-        // Each attempt checks that the first scrub left the end and that the second one held the thumb.
+        // The first scrub must leave the end. Each later press grabs the thumb where the previous one left it, so a
+        // press that stopped short of the end continues from there instead of starting again in the middle.
         var held = ""
+        var leftTheEnd = false
         for _ in 0..<3 {
-            pressTheThumb(dragTo: middle, hold: 0.2)
-            guard !lastElement.exists else { continue }
-            pressTheThumb(dragTo: windowEdge, hold: 0.3)
+            if !leftTheEnd {
+                pressTheThumb(dragTo: middle, hold: 0.2)
+                leftTheEnd = !lastElement.exists
+                guard leftTheEnd else { continue }
+            }
+            pressTheThumb(dragTo: pastTheTrackEnd, hold: 0.3)
             held = thumb.value as? String ?? ""
             if held.hasPrefix("overscroll "), lastElement.exists { break }
         }
@@ -247,9 +258,6 @@ final class MobileLibraryUITests: XCTestCase {
             Int(held.dropFirst("overscroll ".count)) ?? .max, 1,
             "a held thumb stops at the end of the library, got '\(held)'")
 
-        let horizontalBars = app.tabBars.allElementsBoundByIndex.filter(\.exists).map(\.frame)
-            .filter { barCoversContent($0, in: windowFrame) && $0.width > $0.height }
-        let visibleBottom = horizontalBars.map(\.minY).min().map { min($0, windowFrame.maxY) } ?? windowFrame.maxY
         // This wait checks the final rest position after the release; the probe assertion above checks the hold.
         // The elastic bounce returns within a second; a wrong resting offset never does. The bottom inset is the
         // safe area of the bar, which can differ from the reported bar frame by a few points, never by a row.
