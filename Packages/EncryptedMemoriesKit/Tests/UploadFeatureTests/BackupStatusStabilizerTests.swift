@@ -247,9 +247,11 @@ final class BackupStatusStabilizerTests: XCTestCase {
     /// the scan. Mutation row: copying the detail fields from the incoming status again fails this.
     func testAShortScanKeepsEveryDetailFieldOfTheRestingState() {
         for rest in [restingAttention(), restingWaiting(), restingCompleted()] {
+            var rest = rest
+            rest.remainingCount = 5
             var s = BackupStatusStabilizer(dwell: 1.2)
             _ = s.ingest(rest, now: t(0))
-            let incoming = scan(value: 101, fraction: 0.5, remaining: 9)
+            let incoming = scan(value: 101, fraction: 0.5, remaining: 0)
 
             let held = s.ingest(incoming, now: t(10))
             let d = held.display
@@ -349,16 +351,18 @@ final class BackupStatusStabilizerTests: XCTestCase {
     /// Mutation row: using the long delay for work that waits keeps the resting row up to 2.5 s.
     func testARestingRowGivesWayToCheckingWithWorkAfterAtMostOneSecond() {
         for rest in [restingCompleted(), restingAttention(), restingWaiting()] {
-            var s = BackupStatusStabilizer(dwell: 1.2)
-            _ = s.ingest(rest, now: t(0))
+            for step in [checking(remaining: 3), scan(value: 0, fraction: 0, remaining: 3)] {
+                var s = BackupStatusStabilizer(dwell: 1.2)
+                _ = s.ingest(rest, now: t(0))
 
-            let held = s.ingest(checking(remaining: 3), now: t(5))
-            XCTAssertEqual(held.display.headlineKey, rest.headlineKey, "\(rest.headlineKey): held for the delay")
-            XCTAssertEqual(held.wakeAt, t(6), "\(rest.headlineKey): at most 1.0 s")
+                let held = s.ingest(step, now: t(5))
+                XCTAssertEqual(held.display.headlineKey, rest.headlineKey, "\(rest.headlineKey): held for the delay")
+                XCTAssertEqual(held.wakeAt, t(6), "\(rest.headlineKey) -> \(step.headlineKey): at most 1.0 s")
 
-            let shown = s.wake(now: t(6))
-            XCTAssertEqual(shown.display.headlineKey, "backup.phase_checking")
-            XCTAssertNil(shown.wakeAt)
+                let shown = s.wake(now: t(6))
+                XCTAssertEqual(shown.display.headlineKey, step.headlineKey)
+                XCTAssertNil(shown.wakeAt)
+            }
         }
     }
 
@@ -372,13 +376,13 @@ final class BackupStatusStabilizerTests: XCTestCase {
         XCTAssertEqual(held.wakeAt, t(7.5))
     }
 
-    /// #1769 review: an active state that follows a held scan keeps the start of the entry wait, so a resting row
-    /// waits at most 1.0 s once work arrives, never the time of the held scan plus 1.0 s.
-    /// Mutation row: not starting the wait with the background step makes the uploading status wait until 6.6 s.
-    func testUploadingAfterAHeldScanSharesTheEntryDelay() {
+    /// #1769 review: an active state that follows a held scan with known work keeps the start of the entry wait, so
+    /// a resting row waits at most 1.0 s once work is known, never the time of the held scan plus 1.0 s.
+    /// Mutation row: a scan with work that takes the long background path makes uploading wait until 6.6 s.
+    func testUploadingAfterAHeldScanWithWorkSharesTheEntryDelay() {
         var s = BackupStatusStabilizer(dwell: 1.2)
         _ = s.ingest(restingCompleted(), now: t(0))
-        _ = s.ingest(scanning(), now: t(5))
+        _ = s.ingest(scan(value: 0, fraction: 0, remaining: 3), now: t(5))
 
         let upload = s.ingest(uploading(value: 1, total: 100), now: t(5.6))
         XCTAssertEqual(upload.display.headlineKey, "backup.phase_completed")
@@ -386,6 +390,58 @@ final class BackupStatusStabilizerTests: XCTestCase {
 
         let shown = s.wake(now: t(6))
         XCTAssertEqual(shown.display.headlineKey, "backup.phase_uploading")
+    }
+
+    /// #1769 review: a step without known work does not start the entry wait. A tiny upload that arrives at 0.95 s
+    /// and ends at 1.1 s must never show "Uploading": it waits its own full second.
+    /// Mutation row: starting the wait with the no-work step makes the upload due at 1.0 s, 0.05 s after it came.
+    func testATinyUploadAfterAStepWithoutWorkNeverShows() {
+        for step in [checking(remaining: 0), scanning()] {
+            var s = BackupStatusStabilizer(dwell: 1.2)
+            _ = s.ingest(restingCompleted(), now: t(0))
+            _ = s.ingest(step, now: t(0))
+
+            let blip = s.ingest(uploading(value: 1, total: 100), now: t(0.95))
+            XCTAssertEqual(blip.display.headlineKey, "backup.phase_completed")
+            XCTAssertEqual(blip.wakeAt, t(1.95), "the upload waits its own full entry delay")
+
+            let over = s.ingest(restingCompleted(), now: t(1.1))
+            XCTAssertEqual(over.display.headlineKey, "backup.phase_completed", "\(step.headlineKey): no blip")
+            XCTAssertNil(over.wakeAt)
+        }
+    }
+
+    /// A pause that the system causes can turn into the person's own pause: the user pause is not active, applies at
+    /// once and carries its flag, so the next status after Resume leaves it at once.
+    func testASystemPauseThatEndsInTheUsersPauseApplies() {
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        _ = s.ingest(policyPaused(), now: t(0))
+
+        let byPerson = s.ingest(paused(), now: t(0.3))
+        XCTAssertTrue(byPerson.display.isUserPaused)
+        XCTAssertNil(byPerson.wakeAt)
+
+        let resumed = s.ingest(checking(remaining: 3), now: t(0.4))
+        XCTAssertEqual(resumed.display.headlineKey, "backup.phase_checking", "the person's Resume never waits")
+    }
+
+    /// A parked shrinking total must not survive a headline swap (#1769): totals 100, 80, 120 at the swap, then 80
+    /// again must wait their own quiet period. Mutation row: without the clear at the swap the old deadline has
+    /// passed, so the 80 shows at once.
+    func testAParkedTotalNeverSurvivesAHeadlineSwap() {
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        _ = s.ingest(uploading(value: 50, total: 100), now: t(0))
+        let parked = s.ingest(checking(value: 50, total: 80), now: t(1))
+        XCTAssertEqual(parked.display.total, 100)
+        XCTAssertEqual(parked.wakeAt, t(3.5))
+
+        let swapped = s.ingest(checking(value: 50, total: 120), now: t(3.5))
+        XCTAssertEqual(swapped.display.headlineKey, "backup.phase_checking")
+        XCTAssertEqual(swapped.display.total, 120)
+
+        let again = s.ingest(checking(value: 50, total: 80), now: t(3.6))
+        XCTAssertEqual(again.display.total, 120, "the 80 waits its own quiet period")
+        XCTAssertEqual(again.wakeAt, t(6.1))
     }
 
     /// #1769 review: a scan can start while a drain uploads. The scan has no speed, so the held uploading row
@@ -505,7 +561,7 @@ final class BackupStatusStabilizerTests: XCTestCase {
 
         let h1 = s.ingest(uploading(value: 50, total: 100), now: t(0.5))
         XCTAssertEqual(h1.display.total, 500, "the entry-delay hold keeps the resting total")
-        XCTAssertEqual(h1.wakeAt, t(1.0), "the entry wait started with the scan at 0")
+        XCTAssertEqual(h1.wakeAt, t(1.5), "a scan without known work starts no entry wait")
 
         let h2 = s.ingest(scan3, now: t(0.9))
         XCTAssertEqual(h2.display.total, 500)

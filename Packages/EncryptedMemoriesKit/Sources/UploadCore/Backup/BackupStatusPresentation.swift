@@ -100,9 +100,10 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     /// The scan of the library. It reports no upload speed, although a drain can still upload beside it.
     var isScanning: Bool { headlineKey == "backup.phase_scanning" }
 
-    /// A checking step that still has rows to work on. A resting row gives way to it after the entry wait, not
-    /// after the long delay of a step without work.
-    var hasWorkLeft: Bool { headlineKey == "backup.phase_checking" && remainingCount > 0 }
+    /// A scan or checking step that still has rows to work on: the queue rows are known although the step runs. A
+    /// resting row gives way to it after the entry wait, not after the long delay of a step without work. A quiet
+    /// re-check of photos is no known work.
+    var hasWorkLeft: Bool { (headlineKey == "backup.phase_checking" || isScanning) && remainingCount > 0 }
 
     public init(
         headlineKey: String,

@@ -13,9 +13,10 @@ import Foundation
 /// keeps the waits, because it can end and return within seconds. An active visible state (uploading) behind an
 /// already-visible background headline still waits at most `dwell`. Entering active from a resting state waits
 /// for `activeEntryDelay`: a short pass without work never swaps the resting icon for the spinning one and back.
-/// A checking step with work left follows the same entry wait, so a resting row such as "all backed up" never
-/// stays longer than `activeEntryDelay` once such work waits; a scan, or a step without work, waits for
-/// `backgroundVisibleAfter` and never longer.
+/// A scan or checking step with known work (rows left) follows the same entry wait, so a resting row such as
+/// "all backed up" never stays longer than `activeEntryDelay` once such work is known. A step without known work
+/// waits for `backgroundVisibleAfter` as long as it runs without a break; a visible state in between ends that run,
+/// and the next step starts it again.
 ///
 /// While a headline is held back, numeric progress (count, remaining, speed, fraction) passes through
 /// immediately, except for a shrinking denominator: stale queue rows are removed while their sources are
@@ -111,8 +112,9 @@ public struct BackupStatusStabilizer: Sendable {
 
         // A background step never replaces the headline on its own: it must run without a break for
         // `backgroundVisibleAfter` first. A visible state ends that run, so a short step never shows. The one
-        // exception is a checking step with work left that follows a resting row: it takes the entry wait below,
-        // so a resting row never claims "all backed up" for longer than `activeEntryDelay` while work waits.
+        // exception is a scan or checking step with known work (`hasWorkLeft`) that follows a resting row: it takes
+        // the entry wait below, so a resting row never claims "all backed up" for longer than `activeEntryDelay`
+        // once work is known. A step without known work never starts that wait.
         if incoming.isBackgroundStep && !(incoming.hasWorkLeft && !current.isActive) {
             return evaluateBackground(incoming, current: current, now: now)
         }
@@ -170,8 +172,6 @@ public struct BackupStatusStabilizer: Sendable {
             return applyActiveNumbers(incoming, over: current, now: now)
         }
 
-        // A visible active state that follows this step must not wait its entry delay again after the step.
-        if !current.isActive { activeRequestedAt = activeRequestedAt ?? now }
         let runStartedAt = backgroundRunStartedAt ?? now
         backgroundRunStartedAt = runStartedAt
         let visibleDue = runStartedAt.addingTimeInterval(backgroundVisibleAfter)
@@ -181,6 +181,8 @@ public struct BackupStatusStabilizer: Sendable {
         let canShow = current.isBackgroundStep ? dwellElapsed : now >= visibleDue
 
         if canShow {
+            // The swap shows the incoming total; a total that waited for its quiet period must not outlive it.
+            clearPendingDenominator()
             apply(incoming, at: now)
             subtitleAppliedAt = now
             return Decision(display: incoming, wakeAt: nil)
