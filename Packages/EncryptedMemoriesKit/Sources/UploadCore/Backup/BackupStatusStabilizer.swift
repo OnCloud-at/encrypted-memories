@@ -13,8 +13,10 @@ import Foundation
 /// keeps the waits, because it can end and return within seconds. An active visible state (uploading) behind an
 /// already-visible background headline still waits at most `dwell`. Entering active from a resting state waits
 /// for `activeEntryDelay`: a short pass without work never swaps the resting icon for the spinning one and back.
-/// A scan or checking step with known work (rows left) follows the same entry wait, so a resting row such as
-/// "all backed up" never stays longer than `activeEntryDelay` once such work is known. A step without known work
+/// A checking step with rows left, or a scan that reports more rows than the resting row knew, follows the same
+/// entry wait, so a resting row such as "all backed up" never stays longer than `activeEntryDelay` once such work
+/// is known. Rows that already wait (retry, network) are no new work: a re-scan of an unchanged library over a
+/// waiting row takes the long delay. A step without known work
 /// waits for `backgroundVisibleAfter` as long as it runs without a break; a visible state in between ends that run,
 /// and the next step starts it again.
 ///
@@ -112,10 +114,11 @@ public struct BackupStatusStabilizer: Sendable {
 
         // A background step never replaces the headline on its own: it must run without a break for
         // `backgroundVisibleAfter` first. A visible state ends that run, so a short step never shows. The one
-        // exception is a scan or checking step with known work (`hasWorkLeft`) that follows a resting row: it takes
-        // the entry wait below, so a resting row never claims "all backed up" for longer than `activeEntryDelay`
-        // once work is known. A step without known work never starts that wait.
-        if incoming.isBackgroundStep && !(incoming.hasWorkLeft && !current.isActive) {
+        // exception is a step with known work (`hasKnownWork`) that follows a resting row: it takes the entry wait
+        // below, so a resting row never claims "all backed up" for longer than `activeEntryDelay` once work is
+        // known. A step without known work never starts that wait. A wait that already runs (an active status came
+        // before, no resting status since) keeps its start across such a step: continuous activity is not a blip.
+        if incoming.isBackgroundStep && !(incoming.hasKnownWork(over: current) && !current.isActive) {
             return evaluateBackground(incoming, current: current, now: now)
         }
         backgroundRunStartedAt = nil

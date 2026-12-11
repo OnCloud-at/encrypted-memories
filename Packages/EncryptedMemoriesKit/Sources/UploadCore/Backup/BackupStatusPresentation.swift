@@ -100,10 +100,15 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     /// The scan of the library. It reports no upload speed, although a drain can still upload beside it.
     var isScanning: Bool { headlineKey == "backup.phase_scanning" }
 
-    /// A scan or checking step that still has rows to work on: the queue rows are known although the step runs. A
-    /// resting row gives way to it after the entry wait, not after the long delay of a step without work. A quiet
-    /// re-check of photos is no known work.
-    var hasWorkLeft: Bool { (headlineKey == "backup.phase_checking" || isScanning) && remainingCount > 0 }
+    /// A step that brings work the resting row does not show yet: a checking step with rows left, or a scan that
+    /// reports more rows than `current` already knew. Rows that wait for a retry or for the network are in the
+    /// remaining count of a resting waiting row and of a re-scan of an unchanged library, so they are no new work.
+    /// A resting row gives way to such a step after the entry wait, not after the long delay of a step without
+    /// work. A quiet re-check of photos is never known work.
+    func hasKnownWork(over current: BackupStatusPresentation) -> Bool {
+        if headlineKey == "backup.phase_checking" { return remainingCount > 0 }
+        return isScanning && remainingCount > current.remainingCount
+    }
 
     public init(
         headlineKey: String,

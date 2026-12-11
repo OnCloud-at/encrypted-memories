@@ -351,12 +351,14 @@ final class BackupStatusStabilizerTests: XCTestCase {
     /// Mutation row: using the long delay for work that waits keeps the resting row up to 2.5 s.
     func testARestingRowGivesWayToCheckingWithWorkAfterAtMostOneSecond() {
         for rest in [restingCompleted(), restingAttention(), restingWaiting()] {
-            for step in [checking(remaining: 3), scan(value: 0, fraction: 0, remaining: 3)] {
+            let newRows = rest.remainingCount + 3
+            for step in [checking(remaining: newRows), scan(value: 0, fraction: 0, remaining: newRows)] {
                 var s = BackupStatusStabilizer(dwell: 1.2)
                 _ = s.ingest(rest, now: t(0))
 
                 let held = s.ingest(step, now: t(5))
                 XCTAssertEqual(held.display.headlineKey, rest.headlineKey, "\(rest.headlineKey): held for the delay")
+                XCTAssertEqual(held.display, rest, "the row shows the whole resting state while the step waits")
                 XCTAssertEqual(held.wakeAt, t(6), "\(rest.headlineKey) -> \(step.headlineKey): at most 1.0 s")
 
                 let shown = s.wake(now: t(6))
@@ -364,6 +366,44 @@ final class BackupStatusStabilizerTests: XCTestCase {
                 XCTAssertNil(shown.wakeAt)
             }
         }
+    }
+
+    /// #1769 review: rows that already wait (for the network, for a retry) are no new work. A re-scan of an unchanged
+    /// library reports them in its remaining count; it keeps the resting row for the long delay, so a short re-scan
+    /// never shows "Scanning" and reverts. A scan with more rows than the resting row knew shows after 1.0 s.
+    /// Mutation row: counting every scan with rows as known work shows "Scanning" at 1.0 s over the waiting row.
+    func testAShortRescanOverWaitingRowsNeverShowsScanning() {
+        var rest = restingWaiting()
+        rest.remainingCount = 5
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        _ = s.ingest(rest, now: t(0))
+
+        let held = s.ingest(scan(value: 0, fraction: 0, remaining: 5), now: t(5))
+        XCTAssertEqual(held.display.headlineKey, "backup.phase_waiting")
+        XCTAssertEqual(held.wakeAt, t(7.5), "the same rows are no new work: the long delay")
+
+        let over = s.ingest(rest, now: t(6.2))
+        XCTAssertEqual(over.display.headlineKey, "backup.phase_waiting", "the scan ended before it showed")
+        XCTAssertNil(over.wakeAt)
+
+        var s2 = BackupStatusStabilizer(dwell: 1.2)
+        _ = s2.ingest(rest, now: t(0))
+        let more = s2.ingest(scan(value: 0, fraction: 0, remaining: 6), now: t(5))
+        XCTAssertEqual(more.wakeAt, t(6), "one new row is known work")
+    }
+
+    /// While uploading keeps arriving without a resting status in between, the entry wait keeps its start, also
+    /// across a held step without known work: two seconds of continuous activity show the upload at once. A resting
+    /// status ends the wait. Mutation row: clearing the wait at a no-work step delays the upload to 3.0 s.
+    func testContinuousActivityKeepsTheEntryWaitAcrossAHeldNoWorkStep() {
+        var s = BackupStatusStabilizer(dwell: 1.2)
+        _ = s.ingest(restingCompleted(), now: t(0))
+        XCTAssertEqual(s.ingest(uploading(), now: t(0)).wakeAt, t(1))
+        XCTAssertEqual(s.ingest(scanning(), now: t(0.3)).display.headlineKey, "backup.phase_completed")
+
+        let again = s.ingest(uploading(value: 2), now: t(2))
+        XCTAssertEqual(again.display.headlineKey, "backup.phase_uploading", "the wait from 0 s is long over")
+        XCTAssertNil(again.wakeAt)
     }
 
     /// A checking step with no work left (the app only looks) keeps the resting row up to 2.5 s.
