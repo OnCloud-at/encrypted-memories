@@ -16,6 +16,8 @@ EOF
 cat > "$work/bin/scutil" <<'EOF'
 #!/usr/bin/env bash
 [[ "$*" == "--get ComputerName" ]] && echo "Zz Owner Mac"
+[[ "$*" == "--get LocalHostName" ]] && echo "Zz-Owner-Net"
+exit 0
 EOF
 cat > "$work/bin/dscl" <<EOF
 #!/usr/bin/env bash
@@ -25,7 +27,7 @@ chmod +x "$work/bin/"*
 
 out="$(PATH="$work/bin:$PATH" bash "$here/mask_machine_identifiers.sh")"; status=$?
 [[ "$status" == 0 ]] || fail "exit $status"
-for value in ZZSERIAL01 0A1B2C3D-0000-0000-0000-000000000001 00006000-000A000000000001 "Zz Owner Mac" zz-owner; do
+for value in ZZSERIAL01 0A1B2C3D-0000-0000-0000-000000000001 00006000-000A000000000001 "Zz Owner Mac" Zz-Owner-Net zz-owner; do
   grep -q -x -F -- "::add-mask::$value" <<< "$out" || fail "not masked: $value"
 done
 for value in "$(id -un)" root _spotlight "Apple M2 Max"; do
@@ -34,7 +36,7 @@ done
 [[ "$(grep -c -v '^::add-mask::' <<< "$out")" == 0 ]] || fail "printed more than mask commands"
 
 # Without the tools the script prints nothing and still succeeds.
-rm "$work/bin/"*
+rm -f -- "${work:?}/bin/"*
 for tool in system_profiler scutil dscl; do printf '#!/usr/bin/env bash\nexit 1\n' > "$work/bin/$tool"; chmod +x "$work/bin/$tool"; done
 out="$(PATH="$work/bin:$PATH" bash "$here/mask_machine_identifiers.sh")"; status=$?
 [[ "$status" == 0 && -z "$out" ]] || fail "failing tools: exit $status, output [$out]"
