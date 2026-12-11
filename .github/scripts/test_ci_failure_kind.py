@@ -89,6 +89,28 @@ class ClassifyTests(unittest.TestCase):
         self.assertFalse(kinds.retry_decision(alone, 1)[0])
         self.assertFalse(kinds.retry_decision([("a", "follows")], 1)[0])
 
+    def test_a_failed_job_of_the_self_hosted_runner_is_retried_hosted_unless_a_person_cancelled_it(self):
+        twin = "Nightly iOS UI tests (default simulator) on the self-hosted runner"
+        follows = [{"annotation_level": "failure", "message": f"This job reports the failed job '{twin}'."}]
+        self_hosted = {**job(1, twin, "failure"), "labels": ["self-hosted", "macOS", "ARM64", "em-selfhosted-xl"]}
+        gate = job(2, "Nightly iOS UI tests (default simulator)", "failure")
+        # Failed tests on the shared Mac never decide alone; the reporting job follows the twin.
+        listed = kinds.classify_failed_jobs([self_hosted, gate], reader({1: RECORDED["real_failure_job_142938714006"], 2: follows}))
+        self.assertEqual([(twin, "self-hosted"), (gate["name"], "follows")], listed)
+        retry, reason = kinds.retry_decision(listed, 1)
+        self.assertTrue(retry)
+        self.assertIn("the re-run uses hosted runners", reason)
+        # Unreadable annotations do not hide where the job ran.
+        self.assertEqual([(twin, "self-hosted")], kinds.classify_failed_jobs([self_hosted], reader({})))
+        # A person who cancelled the job decided; a real failure of a hosted job still blocks the retry.
+        cancelled = {**self_hosted, "conclusion": "cancelled"}
+        self.assertEqual([(twin, "cancelled")], kinds.classify_failed_jobs([cancelled], reader({1: []})))
+        duo = job(3, "Nightly iOS UI tests (iPhone Duo)", "failure")
+        both = kinds.classify_failed_jobs([self_hosted, duo], reader({1: [], 3: RECORDED["real_failure_job_142938714006"]}))
+        self.assertFalse(kinds.retry_decision(both, 1)[0])
+        # The repeat runs hosted: a failure in attempt 2 fails the run.
+        self.assertFalse(kinds.retry_decision(listed, 2)[0])
+
 
 class RetryDecisionTests(unittest.TestCase):
     def test_every_infrastructure_kind_but_the_full_disk_is_retried_once(self):

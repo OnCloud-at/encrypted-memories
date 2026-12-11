@@ -76,6 +76,13 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("Infrastructure only", text)
         self.assertIn("| Nightly (default) | Reports the result of a failed job in this list | - |", text)
 
+    def test_a_failed_job_of_the_self_hosted_runner_is_listed_as_such_and_is_no_real_failure(self):
+        twin = {**job(1, "Nightly (default) on the self-hosted runner"), "labels": ["self-hosted", "em-selfhosted-xl"]}
+        text = health.summary([twin], 1, reader({1: RECORDED["real_failure_job_142938714006"]}), RUN)
+        self.assertIn("No real failure found.", text)
+        self.assertIn("| Nightly (default) on the self-hosted runner | Self-hosted runner: the Mac also runs other work; "
+                      "a nightly re-run uses hosted runners | - |", text)
+
     def test_a_run_without_failed_job_gets_a_sentence_and_no_table(self):
         text = health.summary([job(1, "fine", "success")], 2, reader({}), RUN)
         self.assertIn("No job of this attempt failed.", text)

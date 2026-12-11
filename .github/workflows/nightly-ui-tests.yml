@@ -202,6 +202,11 @@ jobs:
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # In a re-run the report reads the annotations of the self-hosted job of the attempt before.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     env:
       DECISION: ${{ needs.select.outputs.default-simulator == 'self-hosted' && needs.default-simulator-watch.outputs.decision || 'hosted' }}
     steps:
@@ -210,6 +215,8 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/scripts
+      # A re-run never uses the self-hosted runner. This step also names the UI tests that failed there in the attempt
+      # before, in the summary and in a warning, so that a hosted re-run never hides them.
       - name: Name the runner of the job
         continue-on-error: true
         env:

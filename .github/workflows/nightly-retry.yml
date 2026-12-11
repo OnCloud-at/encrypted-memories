@@ -2,8 +2,9 @@ name: Retry a nightly UI run
 
 # A hosted runner can lose a nightly UI job or hang until a time limit. Neither says anything about the code, but the release gate (#1166) needs both UI jobs green in the latest attempt of the
 # run. When the nightly run has failed or timed out, this workflow reads the check-run annotations of every failed job
-# (.github/scripts/ci_failure_kind.py). Only when every failed job names the infrastructure, and the run is at attempt 1,
-# it re-runs the nightly run once. The release gate accepts a job only in the latest attempt of the run, so the re-run
+# (.github/scripts/ci_failure_kind.py). Only when every failed job names the infrastructure or ran on the self-hosted
+# runner, and the run is at attempt 1, it re-runs the nightly run once. The self-hosted runner shares a Mac with other
+# work, so its result never decides alone: the re-run uses hosted runners (self_hosted_runner.py). The release gate accepts a job only in the latest attempt of the run, so the re-run
 # starts all jobs, not only the failed ones. A failure that repeats in attempt 2 is not looked at again and fails the run.
 # A run can be re-run only after it has completed, so a job inside the nightly run cannot do this. The workflow runs from
 # the default branch and checks out only that branch. The job that classifies has read scopes only. The job that re-runs
@@ -70,4 +71,4 @@ jobs:
             exit 0
           fi
           gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY"
-          echo "Every failed job of run $RUN_ID named the infrastructure. The run was re-run once, with all jobs, because the release gate reads only the latest attempt." >> "$GITHUB_STEP_SUMMARY"
+          echo "Every failed job of run $RUN_ID named the infrastructure or ran on the self-hosted runner. The run was re-run once, with all jobs on hosted runners, because the release gate reads only the latest attempt." >> "$GITHUB_STEP_SUMMARY"

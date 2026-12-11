@@ -271,6 +271,10 @@ build and test steps have limits of their own. When a nightly job loses its runn
 latest attempt. It acts only when the run is at attempt 1 and the check-run annotations of every failed job name the
 infrastructure (`.github/scripts/ci_failure_kind.py`). A failed test, a full runner disk, and a run that a person cancelled
 are never retried. A failure in attempt 2 fails the run.
+The default-simulator job prefers the repository's self-hosted Mac runner (#1773). That Mac also runs other work, so a
+failed job on it never decides alone, also when a test failed: the retry workflow re-runs the run, and the re-run uses
+hosted runners only. The job `Nightly iOS UI tests (default simulator)` of the re-run names the UI tests that failed on the
+self-hosted runner, in its summary and in a warning. A failure on the hosted runners of attempt 2 fails the run.
 
 A run of `Pull request verification`, `Nightly iOS UI tests`, `iPhone Duo UI tests` or `Apple release` that fails, hits a time
 limit or is cancelled gets a summary in the separate workflow `Summarize a failed run`

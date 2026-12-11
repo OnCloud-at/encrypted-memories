@@ -39,6 +39,8 @@ JOBS = ("default-simulator", "iphone-duo")
 COUNTS = ("totalTestCount", "passedTests", "failedTests", "skippedTests", "expectedFailures")
 SHA = re.compile(r"[0-9a-f]{40}")
 NUMBER = re.compile(r"[1-9][0-9]*")
+# The annotation with the names of the failed tests stays short enough for the check-run annotation limit.
+MAX_FAILED_NAMES = 30
 
 
 class EvidenceError(Exception):
@@ -114,6 +116,18 @@ def build(arguments, summary):
     }
 
 
+def failed_test_names(summary, limit=MAX_FAILED_NAMES):
+    """The names of the failed tests in the summary, at most `limit` of them; an unreadable entry is left out."""
+    names = []
+    for failure in summary.get("testFailures") or []:
+        name = failure.get("testIdentifierString") if isinstance(failure, dict) else None
+        if isinstance(name, str) and name and name not in names:
+            names.append(name.replace("\n", " "))
+    if len(names) > limit:
+        names = names[:limit] + [f"and {len(names) - limit} more"]
+    return names
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--job", required=True, choices=JOBS)
@@ -126,7 +140,8 @@ def main():
     arguments = parser.parse_args()
     arguments.out.unlink(missing_ok=True)
     try:
-        evidence = build(arguments, read_summary(arguments.result))
+        summary = read_summary(arguments.result)
+        evidence = build(arguments, summary)
     except EvidenceError as error:
         print(f"::error::{error} The nightly run has no evidence for {arguments.job}.", file=sys.stderr)
         return 1
@@ -148,6 +163,10 @@ def main():
     if evidence["failed"]:
         noun = "UI test" if evidence["failed"] == 1 else "UI tests"
         print(f"::error::{evidence['failed']} {noun} failed in {evidence['job']}.", file=sys.stderr)
+        names = failed_test_names(summary)
+        if names:
+            # self_hosted_runner.py reads this annotation in a re-run (FAILED_TESTS_PATTERN).
+            print(f"::error::Failed UI tests in {evidence['job']}: {'; '.join(names)}", file=sys.stderr)
     return 0 if evidence["ok"] else 1
 
 
