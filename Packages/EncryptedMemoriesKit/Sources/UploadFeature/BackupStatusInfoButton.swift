@@ -11,7 +11,13 @@ public struct BackupStatusInfoButton: View {
     @State private var isPresented = false
     /// A tapped list line opens the list once the info has closed, so the two never present at the same time.
     @State private var opensListAfterClose = false
+    /// The height of the panel content. The sheet on iOS takes its height from it, so a short list gives a short sheet.
+    /// The first value only holds until the panel has measured itself; the recorded open animation shows no resize.
+    @State private var contentHeight: CGFloat = 160
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #if os(iOS)
+        @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    #endif
 
     public init(lines: [BackupStatusPresentation.InfoLine], openList: @escaping () -> Void) {
         self.lines = lines
@@ -33,7 +39,10 @@ public struct BackupStatusInfoButton: View {
             .buttonStyle(.plain)
             .accessibilityLabel(BackupStatusPresentation.localizedInfoTitle)
             .accessibilityIdentifier("backup.info")
-            .modifier(Presentation(isPresented: $isPresented, asSheet: presentsAsSheet) { content })
+            .modifier(
+                Presentation(isPresented: $isPresented, asSheet: presentsAsSheet, contentHeight: contentHeight) {
+                    content
+                })
         }
     }
 
@@ -45,8 +54,19 @@ public struct BackupStatusInfoButton: View {
         #endif
     }
 
+    /// Whether the info shows as a sheet that takes its height from the content: on iPhone, where the popover becomes a
+    /// sheet in a compact width, and at accessibility text sizes. A real popover, on macOS and on iPad, sizes itself.
+    private var fitsSheetToContent: Bool {
+        #if os(iOS)
+            presentsAsSheet || horizontalSizeClass == .compact
+        #else
+            false
+        #endif
+    }
+
     private var content: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let measures = fitsSheetToContent
+        return VStack(alignment: .leading, spacing: 12) {
             Text(BackupStatusPresentation.localizedInfoTitle)
                 .font(.headline)
             ForEach(lines) { line in
@@ -75,6 +95,12 @@ public struct BackupStatusInfoButton: View {
         .fixedSize(horizontal: false, vertical: true)
         .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
         .padding()
+        // Without a sheet the height stays 0: the state never changes, so the view takes no second layout pass.
+        .onGeometryChange(for: CGFloat.self) {
+            measures ? $0.size.height : 0
+        } action: {
+            if $0 > 0 { contentHeight = $0 }
+        }
         .onDisappear {
             guard opensListAfterClose else { return }
             opensListAfterClose = false
@@ -85,14 +111,16 @@ public struct BackupStatusInfoButton: View {
     private struct Presentation<Panel: View>: ViewModifier {
         @Binding var isPresented: Bool
         let asSheet: Bool
+        let contentHeight: CGFloat
         @ViewBuilder let panel: () -> Panel
 
         func body(content: Content) -> some View {
             if asSheet {
                 content.sheet(isPresented: $isPresented) {
                     #if os(iOS)
+                        // The sheet opens as tall as its content. A long list can still grow to the large detent and scroll.
                         ScrollView { panel() }
-                            .presentationDetents([.medium, .large])
+                            .presentationDetents([.height(contentHeight), .large])
                             .presentationDragIndicator(.visible)
                     #else
                         panel()
@@ -101,8 +129,8 @@ public struct BackupStatusInfoButton: View {
             } else {
                 content.popover(isPresented: $isPresented) {
                     #if os(iOS)
-                        // On iPhone the popover becomes a sheet: a short one for at most three lines.
-                        panel().presentationDetents([.medium])
+                        // On iPhone the popover becomes a sheet that is as tall as its content.
+                        panel().presentationDetents([.height(contentHeight)])
                     #else
                         panel()
                     #endif
