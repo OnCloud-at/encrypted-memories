@@ -97,6 +97,7 @@ final class UpgradeJourneyUITests: XCTestCase {
         box.condition = condition
         let expectation = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in box.condition() }, object: nil)
+        // test-rule-exception: A UI test drives a separate process with no clock to inject, so this predicate expectation is the only wait for a compound element condition that waitForExistence cannot express.
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
     }
 
