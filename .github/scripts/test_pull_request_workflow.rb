@@ -830,6 +830,30 @@ class PullRequestWorkflowTests < Minitest::Test
     refute_includes scripts, "${{", "no expression enters a script; the data comes through env"
   end
 
+  # The summary of a failed run lives in its own run, reads only, starts nothing and runs no code of the summarized run.
+  def test_a_failed_run_gets_its_summary_from_a_workflow_with_read_scopes_only
+    workflow = YAML.load_file(File.join(WORKFLOWS, "failure-summary.yml"), aliases: true)
+    trigger = workflow["on"] || workflow.fetch(true)
+    files = %w[pull-request.yml nightly-ui-tests.yml duo-ui-tests.yml testflight-internal.yml]
+    assert_equal files.map { |file| YAML.load_file(File.join(WORKFLOWS, file), aliases: true).fetch("name") }, trigger.dig("workflow_run", "workflows")
+    assert_equal ["completed"], trigger.dig("workflow_run", "types")
+    assert_equal({}, workflow.fetch("permissions"))
+    assert_equal %w[summarize], workflow.fetch("jobs").keys
+    job = workflow.dig("jobs", "summarize")
+    assert_equal({"contents" => "read", "actions" => "read", "checks" => "read"}, job.fetch("permissions"), "read scopes only")
+    condition = job.fetch("if")
+    %w[failure timed_out cancelled].each { |conclusion| assert_includes condition, "github.event.workflow_run.conclusion == '#{conclusion}'" }
+    assert_includes condition, "github.event.workflow_run.head_repository.full_name == github.repository"
+    files.each { |file| assert_includes condition, ".github/workflows/#{file}" }
+    checkout = job.fetch("steps").find { |step| step["uses"].to_s.start_with?("actions/checkout") }
+    assert_equal({"persist-credentials" => false}, checkout.fetch("with"))
+    scripts = job.fetch("steps").map { |step| step["run"].to_s }.join
+    assert_includes scripts, "ci_health_summary.py"
+    refute_includes scripts, "${{", "no expression enters a script; the data comes through env"
+    refute_match(/gh (run|workflow) |--method|-X /, scripts, "the summary starts nothing and changes nothing")
+    assert_includes hygiene_step("Test GitHub automation").fetch("run"), "python3 .github/scripts/test_ci_health_summary.py"
+  end
+
   # The only steps of the nightly run that may continue after a failure: diagnostics, the simulator preboot and the
   # optional retention of result bundles. Every other step decides the result, so a failure of it fails the job.
   DEFAULT_SIMULATOR_CONTINUE_ON_ERROR = [

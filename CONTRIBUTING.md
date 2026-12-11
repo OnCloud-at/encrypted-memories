@@ -272,6 +272,12 @@ latest attempt. It acts only when the run is at attempt 1 and the check-run anno
 infrastructure (`.github/scripts/ci_failure_kind.py`). A failed test, a full runner disk, and a run that a person cancelled
 are never retried. A failure in attempt 2 fails the run.
 
+A run of `Pull request verification`, `Nightly iOS UI tests`, `iPhone Duo UI tests` or `Apple release` that fails, hits a time
+limit or is cancelled gets a summary in the separate workflow `Summarize a failed run`
+(`.github/scripts/ci_health_summary.py`). The summary lists each failed job with its cause (infrastructure or real, read from the
+check-run annotations like the nightly retry) and its first failed step. It is not a required check, starts nothing and changes
+no result. Read it first when a run is red: a real failure needs a fix, an infrastructure failure needs a re-run.
+
 ## Release upgrade verification
 
 The Apple release workflow finishes both distribution builds before it tests installed upgrades.
