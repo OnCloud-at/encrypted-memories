@@ -7723,6 +7723,242 @@
         "de": { "stringUnit": { "state": "translated", "value": "Bleibt" } }
       }
     },
+    "duplicates.keep_suggested": {
+      "comment": "Button below one group of the different-details review list that offers keeping the suggested copy.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep the suggested copy" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Vorgeschlagene Kopie behalten" } }
+      }
+    },
+    "duplicates.keep_suggested_all": {
+      "comment": "Button above the groups of the different-details review list that offers keeping every suggested copy.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep all suggested copies" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Alle vorgeschlagenen Kopien behalten" } }
+      }
+    },
+    "duplicates.keep_suggested_confirm": {
+      "comment": "Destructive confirmation button that moves the other copies of a group to Recently Deleted.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Move to Recently Deleted" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nach „Zuletzt gelöscht“ verschieben" } }
+      }
+    },
+    "duplicates.keep_suggested_title": {
+      "comment": "Title of the confirmation that keeps the suggested copy of one group.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep this copy?" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Diese Kopie behalten?" } }
+      }
+    },
+    "duplicates.keep_suggested_message %lld": {
+      "comment": "Confirmation message of one group. The number is the copies that move to Recently Deleted; the marked copy stays.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "The marked copy stays in your library. %lld other copy moves to Recently Deleted, where you can restore it." } },
+              "other": { "stringUnit": { "state": "translated", "value": "The marked copy stays in your library. %lld other copies move to Recently Deleted, where you can restore them." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Die markierte Kopie bleibt in deiner Mediathek. %lld andere Kopie kommt in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } },
+              "other": { "stringUnit": { "state": "translated", "value": "Die markierte Kopie bleibt in deiner Mediathek. %lld andere Kopien kommen in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_all_title": {
+      "comment": "Title of the confirmation that keeps every suggested copy of the different-details review list.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Keep the suggested copies?" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die vorgeschlagenen Kopien behalten?" } }
+      }
+    },
+    "duplicates.keep_suggested_all_stay %lld": {
+      "comment": "First sentence of the confirm-all summary. The number is the copies that stay, one for each group.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld copy stays in your library." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld copies stay in your library." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie bleibt in deiner Mediathek." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien bleiben in deiner Mediathek." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_all_move %lld": {
+      "comment": "Second sentence of the confirm-all summary. The number is the copies that move to Recently Deleted.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld copy moves to Recently Deleted, where you can restore it." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld copies move to Recently Deleted, where you can restore them." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Kopie kommt in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Kopien kommen in „Zuletzt gelöscht“, wo du sie wiederherstellen kannst." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_all_without %lld": {
+      "comment": "Last sentence of the confirm-all summary, only when a group has no suggestion. The number is those groups.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld group has no suggested copy and stays as it is." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld groups have no suggested copy and stay as they are." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "%lld Gruppe hat keine vorgeschlagene Kopie und bleibt, wie sie ist." } },
+              "other": { "stringUnit": { "state": "translated", "value": "%lld Gruppen haben keine vorgeschlagene Kopie und bleiben, wie sie sind." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_failed_title": {
+      "comment": "Title of the notice when not every copy of a keep suggestion moved to the Trash. Some copies can have moved.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not every copy was moved" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nicht alle Kopien wurden verschoben" } }
+      }
+    },
+    "duplicates.keep_suggested_failed_count %lld": {
+      "comment": "Notice after a failed keep suggestion. The number is the copies that should have moved and are still in the library, as read again after the failure.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. %lld copy is still in your library." } },
+              "other": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. %lld copies are still in your library." } }
+            }
+          }
+        },
+        "de": {
+          "variations": {
+            "plural": {
+              "one": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. %lld Kopie ist noch in deiner Mediathek." } },
+              "other": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. %lld Kopien sind noch in deiner Mediathek." } }
+            }
+          }
+        }
+      }
+    },
+    "duplicates.keep_suggested_failed_unknown": {
+      "comment": "Notice after a failed keep suggestion when the library could not be read again, so the number of copies left is unknown.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Some copies could not be moved to the Trash. The list shows what is left after the next check." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einige Kopien konnten nicht in den Papierkorb gelegt werden. Die Liste zeigt nach der nächsten Prüfung, was übrig ist." } }
+      }
+    },
+    "duplicates.keep_none_missing_details": {
+      "comment": "One short sentence below a group of the different-details review list has no suggested copy because each copy lacks a detail that another copy has.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "No copy has every detail of the others." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Keine Kopie hat alle Angaben der anderen." } }
+      }
+    },
+    "duplicates.keep_none_same_details": {
+      "comment": "One short sentence below a group of the different-details review list has no suggested copy because two or more copies have every detail, so they have the same details.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "At least two copies have the same details." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Mindestens zwei Kopien haben dieselben Angaben." } }
+      }
+    },
+    "duplicates.keep_none_unknown_details": {
+      "comment": "One short sentence below a group of the different-details review list has no suggested copy because the details of a copy cannot be read, or the library does not show a copy yet.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Not every detail of these copies is known." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Nicht alle Angaben dieser Kopien sind bekannt." } }
+      }
+    },
+    "duplicates.keep_none_shared": {
+      "comment": "One short sentence below a group of the different-details review list has no suggested copy because a confirmation found a copy that is shared or in a shared album.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy is shared or in a shared album." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie ist geteilt oder in einem geteilten Album." } }
+      }
+    },
+    "duplicates.keep_none_refused": {
+      "comment": "One short sentence below a group of the different-details review list has no suggested copy because a confirmation could not carry it out, without a more specific reason.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "This suggestion could not be carried out." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Dieser Vorschlag konnte nicht ausgeführt werden." } }
+      }
+    },
+    "duplicates.kept_reason_with_group": {
+      "comment": "Notice message when copies stayed only because their group merges as a whole and another copy of it stays.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "It stays because another copy of its group stays." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Sie bleibt, weil eine andere Kopie ihrer Gruppe bleibt." } }
+      }
+    },
+    "duplicates.keep_none_other_details": {
+      "comment": "One short sentence below a group of the different-details review list after a confirmation found a copy with details that the suggested copy lacks.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy has details that the suggested copy lacks." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie hat Angaben, die der vorgeschlagenen Kopie fehlen." } }
+      }
+    },
+    "duplicates.keep_none_related_file": {
+      "comment": "One short sentence below a group of the different-details review list after a confirmation found a copy with an attached file that the suggested copy lacks.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy has an attached file, such as a Live Photo video, that the suggested copy lacks." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie hat eine angehängte Datei, etwa ein Live-Foto-Video, die der vorgeschlagenen Kopie fehlt." } }
+      }
+    },
+    "duplicates.keep_none_unreadable": {
+      "comment": "One short sentence below a group of the different-details review list after a confirmation could not read a copy.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "A copy could not be read." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie konnte nicht gelesen werden." } }
+      }
+    },
+    "duplicates.keep_none_needed_here": {
+      "comment": "One short sentence below a group of the different-details review list after a confirmation found a copy that the backup of this device still needs.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "The backup of this device still needs a copy." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Die Sicherung dieses Geräts braucht noch eine Kopie." } }
+      }
+    },
+    "duplicates.member_suggested": {
+      "comment": "Spoken after the position of the copy that the rule suggests keeping.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "suggested to keep" } },
+        "de": { "stringUnit": { "state": "translated", "value": "zum Behalten vorgeschlagen" } }
+      }
+    },
     "duplicates.badge_shared": {
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Shared with others" } },

@@ -49,7 +49,71 @@ final class PhotoUploadMetadataEncoderTests: XCTestCase {
                 name: .success("photo.jpg"), mimeType: "image/jpeg", revision: revision)
             XCTAssertEqual(decoded.latitude, latitude)
             XCTAssertEqual(decoded.longitude, longitude)
+            XCTAssertFalse(SDKPhotoMetadataReader.hasUnreadableDetails(revision, nodeErrors: []))
+            XCTAssertTrue(
+                SDKPhotoMetadataReader.hasUnreadableDetails(
+                    revision, nodeErrors: [ProtonDriveSDKDriveError(message: "extended attributes")]),
+                "a node error names no field, so the details are unknown")
         }
+        // A place section that does not decode is unknown, not absent: the photo can have a place.
+        let unreadable = FileRevision(
+            uid: SDKRevisionUid(volumeID: "test", nodeID: "photo", revisionID: "revision"),
+            state: .active, creationTime: 1, storageSize: 1, claimedSize: 1,
+            claimedDigests: FileContentDigests(sha1: nil, sha1Verified: false),
+            claimedModificationTime: nil, thumbnails: [],
+            claimedAdditionalMetadata: [
+                AdditionalMetadata(name: "Location", utf8JsonValue: Data(#"{"Latitude":"north"}"#.utf8))
+            ],
+            contentAuthor: nil)
+        XCTAssertNil(
+            SDKPhotoMetadataReader.metadata(name: .success("photo.jpg"), mimeType: "image/jpeg", revision: unreadable)
+                .latitude)
+        XCTAssertTrue(SDKPhotoMetadataReader.hasUnreadableDetails(unreadable, nodeErrors: []))
+        // Every stored field counts, also the ones that the fingerprint does not compare.
+        let revision = { (sections: [(String, String)]) in
+            FileRevision(
+                uid: SDKRevisionUid(volumeID: "test", nodeID: "photo", revisionID: "revision"),
+                state: .active, creationTime: 1, storageSize: 1, claimedSize: 1,
+                claimedDigests: FileContentDigests(sha1: nil, sha1Verified: false),
+                claimedModificationTime: nil, thumbnails: [],
+                claimedAdditionalMetadata: sections.map {
+                    AdditionalMetadata(name: $0.0, utf8JsonValue: Data($0.1.utf8))
+                },
+                contentAuthor: nil)
+        }
+        let stored = { (sections: [(String, String)]) in SDKPhotoMetadataReader.storedDetails(revision(sections)) }
+        XCTAssertEqual(
+            stored([("Camera", #"{"Orientation":6,"Device":"Phone"}"#), ("Note", #""plain""#), ("Raw", "not json")]),
+            [
+                StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8)),
+                StoredDetail(section: "Camera", field: "Device", value: Data(#"["Phone"]"#.utf8)),
+                StoredDetail(section: "Note", field: nil, value: Data(#"["plain"]"#.utf8)),
+                StoredDetail(section: "Raw", field: nil, value: Data("not json".utf8)),
+            ])
+        XCTAssertEqual(
+            stored([("Place", #"{"Area":{"b":1,"a":2}}"#)]), stored([("Place", #"{"Area":{"a":2,"b":1}}"#)]),
+            "nested values compare without their key order")
+        XCTAssertEqual(
+            stored([("Camera", #"{"Orientation":1,"Orientation":6}"#)]),
+            [StoredDetail(section: "Camera", field: nil, value: Data(#"{"Orientation":1,"Orientation":6}"#.utf8))],
+            "a repeated field name counts by the bytes of its section")
+        XCTAssertNotEqual(
+            stored([("Note", #"{"Title":"Caf\u00e9"}"#)]), stored([("Note", #"{"Title":"Cafe\u0301"}"#)]),
+            "a precomposed and a decomposed letter are different bytes")
+        XCTAssertNotEqual(
+            stored([("A.B", #"{"C":1}"#)]), stored([("A", #"{"B.C":1}"#)]), "a dot in a section name joins nothing")
+        XCTAssertEqual(
+            stored([("Note", #"{"Caf\u00e9":1,"Cafe\u0301":2}"#)]).count, 2,
+            "two field names that differ only in their bytes stay two fields")
+        for nested in [#"{"Area":{"a":1,"a":2}}"#, #"{"Items":[{"a":1,"a":2}]}"#] {
+            XCTAssertEqual(
+                stored([("Place", nested)]), [StoredDetail(section: "Place", field: nil, value: Data(nested.utf8))],
+                "a repeated field name in a nested object or an array counts by the bytes of its section")
+        }
+        XCTAssertEqual(
+            stored([("Place", #"{"Items":[{"a":1},{"b":2}]}"#)]),
+            [StoredDetail(section: "Place", field: "Items", value: Data(#"[[{"a":1},{"b":2}]]"#.utf8))],
+            "objects in an array without a repeated name still count by their fields")
     }
 
     func testEqualCoordinatesEmitOnlyADiagnosticAndKeepBothValues() throws {

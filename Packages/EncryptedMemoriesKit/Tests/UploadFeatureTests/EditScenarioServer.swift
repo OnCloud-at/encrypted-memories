@@ -87,6 +87,10 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
     private var failRelatedLookupForTrashedMain = false
     private var healthOverride: UploadRemoteContentIndexHealth?
     private var sharedLinks: Set<String> = []
+    /// Links with a metadata section that the node read cannot decode.
+    private var unreadableDetailLinks: Set<String> = []
+    /// The stored metadata fields of each link that the fingerprint does not compare.
+    private var storedDetailsByLink: [String: Set<StoredDetail>] = [:]
     private var nodeSizes: [String: Int64] = [:]
     private var nodeFingerprints: [String: ExactDuplicateFingerprint] = [:]
     /// The photos of the device's stored timeline.
@@ -755,6 +759,14 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         }
     }
 
+    /// The person files the photo into an own album only.
+    func fileIntoOwnAlbum(_ uid: PhotoUID) {
+        lock.withLock {
+            table[uid.nodeID]?.albums = [.init(volumeID: "vol", albumID: "own-album")]
+            record("person files \(uid.nodeID)")
+        }
+    }
+
     func decorate(_ uid: PhotoUID) {
         lock.withLock {
             table[uid.nodeID]?.favorite = true
@@ -1063,7 +1075,9 @@ extension EditScenarioServer: ExactDuplicateRemote {
                             isShared: sharedLinks.contains($0.nodeID), byteSize: nodeSizes[$0.nodeID],
                             albums: (table[$0.nodeID]?.albums ?? []).sorted {
                                 ($0.volumeID, $0.albumID) < ($1.volumeID, $1.albumID)
-                            }, fingerprint: nodeFingerprints[$0.nodeID] ?? ExactDuplicateFingerprint())
+                            }, fingerprint: nodeFingerprints[$0.nodeID] ?? ExactDuplicateFingerprint(),
+                            hasUnreadableDetails: unreadableDetailLinks.contains($0.nodeID),
+                            storedDetails: storedDetailsByLink[$0.nodeID] ?? [])
                     )
                 })
         }
@@ -1084,6 +1098,14 @@ extension EditScenarioServer: ExactDuplicateRemote {
 
     /// The person shares the photo with other people or by a link.
     func share(_ uid: PhotoUID) { lock.withLock { _ = sharedLinks.insert(uid.nodeID) } }
+
+    /// The stored metadata fields of the node of `uid`.
+    func setStoredDetails(_ details: Set<StoredDetail>, of uid: PhotoUID) {
+        lock.withLock { storedDetailsByLink[uid.nodeID] = details }
+    }
+
+    /// A metadata section of the node of `uid`, such as its place, does not decode.
+    func makeDetailsUnreadable(of uid: PhotoUID) { lock.withLock { _ = unreadableDetailLinks.insert(uid.nodeID) } }
 
     /// Every node read of the photo fails, as for a node that the SDK cannot return.
     func loseNode(_ uid: PhotoUID) { lock.withLock { _ = missingNodes.insert(uid.nodeID) } }

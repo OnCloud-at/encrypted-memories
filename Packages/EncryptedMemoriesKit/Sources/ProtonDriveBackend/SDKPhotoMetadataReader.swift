@@ -114,14 +114,9 @@ enum SDKPhotoMetadataReader {
         name: Result<String, ProtonDriveSDKDriveError>, mimeType: String, revision: FileRevision
     ) -> PhotoMetadata {
         // Optional sections are independent. One absent or unsupported section must not discard other details.
-        let additional = revision.claimedAdditionalMetadata ?? []
-        func decode<T: Decodable>(_ type: T.Type, name: String) -> T? {
-            guard let data = additional.first(where: { $0.name == name })?.utf8JsonValue else { return nil }
-            return try? JSONDecoder().decode(type, from: data)
-        }
-        let media = decode(Media.self, name: "Media")
-        let camera = decode(Camera.self, name: "Camera")
-        let location = decode(Location.self, name: "Location")
+        let media = section(Media.self, named: "Media", of: revision)
+        let camera = section(Camera.self, named: "Camera", of: revision)
+        let location = section(Location.self, named: "Location", of: revision)
         let modificationTime = revision.claimedModificationTime.flatMap(SDKModificationTime.date(from:))
         return PhotoMetadata(
             filename: try? name.get(),
@@ -135,6 +130,107 @@ enum SDKPhotoMetadataReader {
             latitude: location?.latitude,
             longitude: location?.longitude
         )
+    }
+
+    /// The details of a photo node are unknown, not absent: the SDK reports an error on the node, or a metadata
+    /// section of `revision` that the fingerprint compares exists but does not decode. A node error names no field;
+    /// a failed decryption of the extended attributes, which hold every section, is one of them, so any node error
+    /// counts.
+    static func hasUnreadableDetails(_ revision: FileRevision, nodeErrors: [ProtonDriveSDKDriveError]) -> Bool {
+        !nodeErrors.isEmpty
+            || isUnreadable(Media.self, named: "Media", of: revision)
+            || isUnreadable(Camera.self, named: "Camera", of: revision)
+            || isUnreadable(Location.self, named: "Location", of: revision)
+    }
+
+    /// Every field of every metadata section of `revision`, with its value as canonical JSON. A section that is no
+    /// JSON object counts as one entry with its whole value. A section that is no JSON, or that repeats a field name
+    /// at any depth, counts by its exact bytes, because a parsed object keeps only one of the repeated values. Each
+    /// part keeps its exact bytes, see `StoredDetail`.
+    static func storedDetails(_ revision: FileRevision) -> Set<StoredDetail> {
+        var details: Set<StoredDetail> = []
+        for section in revision.claimedAdditionalMetadata ?? [] {
+            let data = section.utf8JsonValue
+            guard let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
+                objectKeyCount(in: data) == objectKeyCount(of: value)
+            else {
+                details.insert(StoredDetail(section: section.name, field: nil, value: data))
+                continue
+            }
+            // NSDictionary keeps keys apart by their code units; a Swift dictionary would join canonically equal keys.
+            guard let fields = value as? NSDictionary else {
+                details.insert(StoredDetail(section: section.name, field: nil, value: canonicalJSON(value)))
+                continue
+            }
+            for (field, fieldValue) in fields {
+                guard let field = field as? String else { continue }
+                details.insert(StoredDetail(section: section.name, field: field, value: canonicalJSON(fieldValue)))
+            }
+        }
+        return details
+    }
+
+    private static func canonicalJSON(_ value: Any) -> Data {
+        (try? JSONSerialization.data(withJSONObject: [value], options: [.sortedKeys, .fragmentsAllowed]))
+            ?? Data(String(describing: value).utf8)
+    }
+
+    /// The names of object fields in the JSON `data`, at every depth: each string that a colon follows.
+    private static func objectKeyCount(in data: Data) -> Int {
+        var count = 0
+        var inString = false
+        var escaped = false
+        var stringJustEnded = false
+        for byte in data {
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if byte == UInt8(ascii: "\\") {
+                    escaped = true
+                } else if byte == UInt8(ascii: "\"") {
+                    inString = false
+                    stringJustEnded = true
+                }
+                continue
+            }
+            switch byte {
+            case UInt8(ascii: "\""):
+                inString = true
+                stringJustEnded = false
+            case UInt8(ascii: ":"):
+                if stringJustEnded { count += 1 }
+                stringJustEnded = false
+            case UInt8(ascii: " "), UInt8(ascii: "\t"), UInt8(ascii: "\n"), UInt8(ascii: "\r"):
+                break
+            default:
+                stringJustEnded = false
+            }
+        }
+        return count
+    }
+
+    /// The fields of the objects in a parsed JSON value, at every depth.
+    private static func objectKeyCount(of value: Any) -> Int {
+        if let object = value as? NSDictionary {
+            return object.count + object.allValues.reduce(0) { $0 + objectKeyCount(of: $1) }
+        }
+        if let array = value as? NSArray { return array.reduce(0) { $0 + objectKeyCount(of: $1) } }
+        return 0
+    }
+
+    private static func section<T: Decodable>(_ type: T.Type, named name: String, of revision: FileRevision) -> T? {
+        guard let data = sectionData(named: name, of: revision) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private static func isUnreadable<T: Decodable>(
+        _ type: T.Type, named name: String, of revision: FileRevision
+    ) -> Bool {
+        sectionData(named: name, of: revision) != nil && section(type, named: name, of: revision) == nil
+    }
+
+    private static func sectionData(named name: String, of revision: FileRevision) -> Data? {
+        (revision.claimedAdditionalMetadata ?? []).first(where: { $0.name == name })?.utf8JsonValue
     }
 
     // The SDK exposes decrypted sections of Proton's extended attributes, not full EXIF.

@@ -3981,6 +3981,236 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(violations, [])
     }
 
+    func testTheKeptCarriesEveryRuleMovesACopyWithFewerDetailsWhateverItsNameAndCarriesItsFavoriteAndAlbums()
+        async throws
+    {
+        let kept = server.seedLink(digest: digest("a"))
+        let poorer = server.seedLink(digest: digest("a"))
+        server.setFingerprint(described, of: kept)
+        server.setFingerprint(bare, of: poorer)
+        // The file name and the file's modification time are no details: the copies differ in both.
+        server.setModificationDate(date(1), of: kept)
+        server.setModificationDate(date(2), of: poorer)
+        let poorerName = try XCTUnwrap(server.links.first { $0.linkID == poorer.nodeID }?.nameHash)
+        XCTAssertNotEqual(server.links.first { $0.linkID == kept.nodeID }?.nameHash, poorerName)
+        try await server.markFavorite([poorer])
+        server.fileIntoOwnAlbum(poorer)
+        indexServer()
+        let group = try await onlyGroup()
+
+        let equal = try await finder.merge(group, keeping: kept)
+        XCTAssertEqual(
+            equal, .merged(kept: kept, trashed: [], keptDuplicates: [poorer: .differentDetails]),
+            "the Duplicates merge never moves a copy with other metadata")
+        let request = ExactDuplicateMergeRequest(
+            group: ExactDuplicateGroup(
+                contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
+                fingerprint: described),
+            suggestedKept: kept, livePhotos: [])
+        XCTAssertTrue(request.isKeptChosen, "a kept copy that the person confirmed is never swapped")
+        XCTAssertEqual(request.details, .keptCarriesEvery(livePhotos: []))
+        let outcome = try await finder.merge([request])[0].get()
+
+        XCTAssertEqual(outcome, .merged(kept: kept, trashed: [poorer], keptDuplicates: [:]))
+        XCTAssertEqual(
+            server.links.first { $0.linkID == poorer.nodeID }?.nameHash, poorerName,
+            "the moved copy keeps its name in Recently Deleted")
+        let keptLink = try XCTUnwrap(server.links.first { $0.linkID == kept.nodeID })
+        XCTAssertTrue(keptLink.favorite, "the favorite of the trashed copy moves to the kept copy")
+        XCTAssertTrue(keptLink.albums.contains(.init(volumeID: "vol", albumID: "own-album")))
+        XCTAssertEqual(server.links.first { $0.linkID == poorer.nodeID }?.state, .trashed)
+        XCTAssertEqual(violations, [])
+    }
+
+    @MainActor
+    func testKeepSuggestionsThroughTheFinderCountEachGroupByItsRealOutcome() async throws {
+        // A group whose shared copy keeps the poorer copy, too; a group whose copy in a shared album does the same;
+        // and 25 groups that can merge.
+        let shared = (0..<3).map { _ in server.seedLink(digest: digest("shared")) }
+        let sharedAlbum = (0..<3).map { _ in server.seedLink(digest: digest("shared album")) }
+        let movable = (0..<25).map { index in (0..<2).map { _ in server.seedLink(digest: digest("movable \(index)")) } }
+        for copies in [shared, sharedAlbum] + movable {
+            server.setFingerprint(described, of: copies[0])
+            for poorer in copies.dropFirst() { server.setFingerprint(bare, of: poorer) }
+        }
+        server.share(shared[2])
+        server.decorate(sharedAlbum[2])
+        // Two more groups for a mixed run: one merges, the kept copy of the other changes before the merge.
+        let merges = (0..<2).map { _ in server.seedLink(digest: digest("mixed merges")) }
+        let changes = (0..<2).map { _ in server.seedLink(digest: digest("mixed changes")) }
+        for copies in [merges, changes] {
+            server.setFingerprint(described, of: copies[0])
+            server.setFingerprint(bare, of: copies[1])
+        }
+        indexServer()
+        var model: ExactDuplicatesModel?
+        var progress: ExactDuplicatesModel.ProgressLine?
+        var canStop: Bool?
+        var stopsAfterTheFirstBatch = false
+        let confirming = ExactDuplicatesModel(
+            finder: finder,
+            didTrash: { _ in
+                // The first batch moved its copies; the app pauses in the background and the person stops.
+                guard stopsAfterTheFirstBatch, let model, progress == nil else { return }
+                progress = model.mergeAllLine
+                canStop = model.canStopMergeAll
+                model.pauseMerging()
+                model.resumeMerging()
+                model.stopMergeAll()
+            })
+        model = confirming
+        await confirming.load(checkAllGroups: true)
+        let item = { (uid: PhotoUID) in PhotoItem(uid: uid, captureTime: Date(), mediaType: "image/heic") }
+        let suggestions = confirming.keepSuggestions(in: .differing, item: item)
+        XCTAssertEqual(suggestions.count, 29)
+        let suggestion = { (copy: PhotoUID) in try XCTUnwrap(suggestions.first { $0.members.contains(copy) }) }
+
+        let alone = await confirming.confirm([try suggestion(shared[0])], in: .differing, item: item)
+
+        XCTAssertEqual(alone.reason, .refused(.shared))
+        XCTAssertEqual(
+            confirming.keepResult(for: .differing),
+            KeepResult(
+                title: L10n.string("duplicates.kept_title \(2)"), message: L10n.string("duplicates.keep_none_shared")),
+            "both copies that stayed count")
+        XCTAssertEqual(Set(alone.stayed ?? []), [shared[1], shared[2]])
+        XCTAssertNil(confirming.notice, "only the screen that confirmed shows the notice")
+
+        // A mixed run of two groups: one merges, and the kept copy of the other changed since the list read it.
+        server.setFingerprint(bare, of: changes[0])
+        let mixed = await confirming.confirm(
+            [try suggestion(merges[0]), try suggestion(changes[0])], in: .differing, item: item)
+        XCTAssertEqual(mixed.moved, [merges[1]])
+        XCTAssertEqual(mixed.stayed, [changes[1]])
+        XCTAssertEqual(
+            confirming.keepResult(for: .differing),
+            KeepResult(
+                title: L10n.string("duplicates.kept_title \(1)"), message: L10n.string("duplicates.keep_none_refused")),
+            "the run counts the merged group and the changed group")
+        confirming.dismissKeepResult()
+        // The new read after the changed group checks the groups again; a confirmation waits for that check.
+        await confirming.load(checkAllGroups: true)
+
+        // The group with the shared album goes into the first batch; Stop follows that batch.
+        stopsAfterTheFirstBatch = true
+        // A suggestion whose copy to keep the rule does not choose is dropped before the merge; it still counts.
+        let movableFirst = try suggestion(movable[0][0])
+        let dropped = KeepSuggestion(groupID: movableFirst.groupID, members: movableFirst.members, keep: movable[0][1])
+        let batch = try [suggestion(sharedAlbum[0])] + movable.map { try suggestion($0[0]) } + [dropped]
+        let stopped = await confirming.confirm(batch, in: .differing, item: item)
+
+        XCTAssertEqual(progress?.fraction, 0, "keeping every suggestion shows its progress")
+        XCTAssertEqual(canStop, true)
+        XCTAssertEqual(
+            stopped.stop, KeepStop(merged: ExactDuplicatesModel.mergeBatchSize - 1, total: 27),
+            "the refused group of the first batch did not merge")
+        XCTAssertEqual(stopped.moved.count, ExactDuplicatesModel.mergeBatchSize - 1)
+        XCTAssertEqual(stopped.stayed?.contains(movable[24][1]), true, "the group after Stop counts as stayed")
+        XCTAssertEqual(state(of: sharedAlbum[1]), .active)
+        XCTAssertEqual(violations, [])
+    }
+
+    func testTheKeptCarriesEveryRuleKeepsTheWholeGroupWhenOneCopyCannotMove() async throws {
+        // Each group holds the kept copy, a poorer copy that could move, and one copy that cannot.
+        let names = [
+            "other details", "shared", "shared album", "unreadable", "related file", "left the library",
+            "kept unreadable", "fresh tie", "fresh richer copy", "tie broken by the shown Live Photo",
+            "stored field that the kept copy lacks", "tag that the kept copy lacks",
+        ]
+        let copies = names.map { name in
+            let seeded = (0..<3).map { _ in server.seedLink(digest: digest(name)) }
+            return (kept: seeded[0], poorer: seeded[1], blocking: seeded[2])
+        }
+        for copy in copies {
+            server.setFingerprint(described, of: copy.kept)
+            server.setFingerprint(bare, of: copy.poorer)
+            server.setFingerprint(bare, of: copy.blocking)
+        }
+        server.setFingerprint(
+            ExactDuplicateFingerprint(
+                captureTime: Date(timeIntervalSince1970: 1_720_000_000), device: "Other Camera",
+                mimeType: "image/heic"),
+            of: copies[0].blocking)
+        server.share(copies[1].blocking)
+        // An own album and an album that another person shares.
+        server.decorate(copies[2].blocking)
+        server.makeDetailsUnreadable(of: copies[3].blocking)
+        server.makeDetailsUnreadable(of: copies[6].kept)
+        // A Live Photo video that the kept copy lacks; no copy of it is uploaded.
+        _ = server.seedLink(digest: digest("video"), main: copies[4].blocking)
+        indexServer()
+        let groups = try await finder.duplicateGroups().groups
+        server.personTrash(copies[5].blocking)
+        // The screen read these copies before; the fresh read finds a tie with the kept copy and a richer copy.
+        server.setFingerprint(described, of: copies[7].blocking)
+        server.setFingerprint(described, of: copies[9].blocking)
+        // The orientation is stored but no part of the fingerprint. The kept copy may hold more stored fields.
+        server.setStoredDetails(
+            [StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))], of: copies[10].blocking)
+        server.setStoredDetails(
+            [StoredDetail(section: "Camera", field: "Orientation", value: Data("[1]".utf8))], of: copies[9].kept)
+        server.setTags([PhotoTag.portraits.rawValue], of: copies[11].blocking)
+        server.setFingerprint(
+            ExactDuplicateFingerprint(
+                captureTime: Date(timeIntervalSince1970: 1_720_000_000), latitude: 10.5, longitude: -20.25,
+                device: "Test Camera", pixelWidth: 4000, pixelHeight: 3000, durationSeconds: 2,
+                mimeType: "image/heic"),
+            of: copies[8].blocking)
+        let stepsBefore = server.steps.count
+        let requests = try copies.map { copy in
+            let group = try XCTUnwrap(groups.first { $0.members.contains(copy.kept) })
+            return ExactDuplicateMergeRequest(
+                group: ExactDuplicateGroup(
+                    contentHash: group.contentHash, hashKeyEpoch: group.hashKeyEpoch, members: group.members,
+                    fingerprint: described),
+                suggestedKept: copy.kept, livePhotos: copy == copies[9] ? [copy.kept] : [])
+        }
+        // The last two groups are no part of the loops below.
+        let checkedCopies = Array(copies.prefix(10))
+        let extraResults = await finder.merge(Array(requests.suffix(2)))
+        XCTAssertEqual(
+            try extraResults[0].get(),
+            .merged(
+                kept: copies[10].kept, trashed: [],
+                keptDuplicates: [copies[10].blocking: .differentDetails, copies[10].poorer: .keptWithItsGroup]),
+            "a stored field that the kept copy lacks keeps the group")
+        XCTAssertEqual(try extraResults[1].get(), .skipped(.groupChanged), "a tag that the kept copy lacks")
+        for copy in copies.suffix(2) {
+            XCTAssertEqual(state(of: copy.poorer), .active)
+            XCTAssertEqual(state(of: copy.blocking), .active)
+        }
+
+        let results = await finder.merge(Array(requests.prefix(10)))
+
+        let reasons: [Int: ExactDuplicateKeepReason] = [
+            1: .shared, 2: .shared, 3: .unreadable, 4: .relatedFileWithoutTwin,
+        ]
+        for (index, reason) in reasons {
+            XCTAssertEqual(
+                try results[index].get(),
+                .merged(
+                    kept: copies[index].kept, trashed: [],
+                    keptDuplicates: [copies[index].blocking: reason, copies[index].poorer: .keptWithItsGroup]),
+                "\(names[index]): every copy that stays is named")
+        }
+        for index in [0, 5, 7, 8] {
+            XCTAssertEqual(
+                try results[index].get(), .skipped(.groupChanged), "the rule no longer suggests: \(names[index])")
+        }
+        XCTAssertEqual(try results[6].get(), .skipped(.keptUnreadable), "the kept copy's details are unknown")
+        XCTAssertEqual(
+            try results[9].get(),
+            .merged(kept: copies[9].kept, trashed: [copies[9].poorer, copies[9].blocking], keptDuplicates: [:]),
+            "the Live Photo that the list showed still sets the kept copy apart")
+        for (index, copy) in checkedCopies.enumerated().dropLast() {
+            XCTAssertEqual(state(of: copy.poorer), .active, "the poorer copy stays with its group: \(names[index])")
+            if index != 5 { XCTAssertEqual(state(of: copy.blocking), .active, names[index]) }
+        }
+        let uploads = server.steps.dropFirst(stepsBefore).filter { $0.action.contains("upload") }
+        XCTAssertEqual(uploads.count, 0, "no related file is uploaded")
+        XCTAssertEqual(violations, [])
+    }
+
     func testAMergeWritesNothingWhenTheKeptPhotoChangedItsMetadata() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let duplicate = server.seedLink(digest: digest("a"))
