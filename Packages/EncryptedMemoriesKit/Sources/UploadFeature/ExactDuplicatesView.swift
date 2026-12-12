@@ -464,7 +464,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
                 .accessibilityIdentifier("\(list.identifier).message")
-            if model.keepRunList == list, let line = model.mergeAllLine {
+            if let line = model.mergeProgressLine(in: list) {
                 // Keeping every suggestion runs like Merge All: in batches, with progress and Stop, in its own list.
                 ExactDuplicatesProgressRow(
                     line: line, identifier: "\(list.identifier).keepProgress",
@@ -732,15 +732,16 @@ private struct ExactDuplicatesStatusRows: View {
         }
     }
 
-    /// Stops Merge All after its running batch. Nil outside Merge All.
+    /// Stops Merge All after its running batch. Nil outside Merge All, also while a review list keeps its suggestions:
+    /// that list shows its own Stop.
     private var stop: (() -> Void)? {
-        guard model.isMergingAll else { return nil }
+        guard model.isMergingAll, model.keepRunList == nil else { return nil }
         let model = model
         return { model.stopMergeAll() }
     }
 
     @ViewBuilder private var rows: some View {
-        if let line = model.mergeAllLine {
+        if let line = model.mergeProgressLine(in: nil) {
             ExactDuplicatesProgressRow(
                 line: line, identifier: "duplicates.mergeProgress", stop: stop,
                 canStop: model.canStopMergeAll)

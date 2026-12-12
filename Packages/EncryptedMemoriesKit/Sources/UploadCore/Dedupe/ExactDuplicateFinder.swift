@@ -272,11 +272,11 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     /// The duplicate has the same metadata as the kept photo.
     case equal
     /// The kept photo carries every detail that the duplicate carries, as
-    /// `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` decides for the whole group. The review list of copies whose details differ
-    /// keeps its suggested copy by this rule. The group merges only as a whole, and no related file is copied: a copy
-    /// that is shared or in a shared album, whose metadata cannot all be read, or whose related file, such as a Live
-    /// Photo video, has no twin under the kept photo keeps every copy of its group. The merge runs
-    /// `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` again on the fresh metadata, with `livePhotos` as the
+    /// `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` decides for the whole group. The review list of copies
+    /// whose details differ keeps its suggested copy by this rule. The group merges only as a whole, and no related
+    /// file is copied: a copy that is shared or in a shared album, whose metadata cannot all be read, or whose related
+    /// file, such as a Live Photo video, has no twin under the kept photo keeps every copy of its group. The merge
+    /// runs `ExactDuplicateKeepSuggestion.decide(in:detailsOf:)` again on the fresh metadata, with `livePhotos` as the
     /// Live Photos that the screen showed, and writes nothing unless it still suggests the kept photo.
     case keptCarriesEvery(livePhotos: Set<PhotoUID>)
 

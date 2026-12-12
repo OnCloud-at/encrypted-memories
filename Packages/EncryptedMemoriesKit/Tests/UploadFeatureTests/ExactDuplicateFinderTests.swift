@@ -4076,7 +4076,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(Set(alone.stayed ?? []), [shared[1], shared[2]])
         XCTAssertNil(confirming.notice, "only the screen that confirmed shows the notice")
 
-        // A mixed run: the shared group (refused before, so hidden now and shown again here), a merge, a change.
+        // A mixed run of two groups: one merges, and the kept copy of the other changed since the list read it.
         server.setFingerprint(bare, of: changes[0])
         let mixed = await confirming.confirm(
             [try suggestion(merges[0]), try suggestion(changes[0])], in: .differing, item: item)

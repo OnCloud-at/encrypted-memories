@@ -751,6 +751,12 @@ public final class ExactDuplicatesModel {
             "duplicates.groups_checked \(groups.filter(\.isRanked).count.formatted()) \(groups.count.formatted())")
     }
 
+    /// The line of a merge run with its Stop in `list`, or on the Duplicates screen for a nil `list`: Merge All shows
+    /// it on the Duplicates screen, and keeping the suggestions of a review list shows it in that list only.
+    public func mergeProgressLine(in list: ExactDuplicateReviewList?) -> ProgressLine? {
+        keepRunList == list ? mergeAllLine : nil
+    }
+
     /// The line of Merge All, for example "320 of 1,404 groups". Nil outside Merge All and while it still ranks.
     public var mergeAllLine: ProgressLine? {
         guard let mergeAllProgress, mergeAllProgress.total > 0 else { return nil }
@@ -966,13 +972,13 @@ public final class ExactDuplicatesModel {
             livePhotos: Set(current.members.filter { item($0)?.isLivePhoto == true }))
     }
 
-    /// Confirms `suggestions` of `list`. Each group is read again first; a group that changed since the person saw
-    /// it is skipped and keeps its copies. The others merge through the runner of Merge All, in batches, with progress
-    /// and Stop when there are several: the merge reads every copy on the server again, keeps the suggested copy,
-    /// gives it the favorite tag and the own albums of the others, and moves the other copies to Recently Deleted only
-    /// when all of them can move. A group that the merge leaves as it was keeps its reason in `notice`, and its
-    /// suggestion stays hidden until the group changes. After a group that did not merge completely, the library is
-    /// read again, so the list shows the real state and `stayed` counts the copies left.
+    /// Confirms `suggestions` of `list`. Each group is read again first; a group that changed since the person saw it
+    /// is skipped and keeps its copies. The others merge through the runner of Merge All, in batches, with progress and
+    /// Stop when there are several: the merge reads every copy on the server again, keeps the suggested copy, gives it
+    /// the favorite tag and the own albums of the others, and moves the other copies to Recently Deleted only when all
+    /// of them can move. A group that the merge leaves as it was gives its reason to the result that this list shows,
+    /// and its suggestion stays hidden until the group changes. After a group that did not merge completely, the
+    /// library is read again, so the list shows the real state and `stayed` counts the copies left.
     public func confirm(
         _ suggestions: [KeepSuggestion], in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
     ) async -> ReviewKeepOutcome {
@@ -1063,9 +1069,10 @@ public final class ExactDuplicatesModel {
             of: list)
     }
 
-    /// Keeps the result of a confirmation for `list`, which confirmed, and returns the outcome.
+    /// Keeps the result of a confirmation for `list`, which confirmed, and returns the outcome. A list without a
+    /// group left has closed, so no screen could show the result; it is not kept.
     private func finish(_ outcome: ReviewKeepOutcome, of list: ExactDuplicateReviewList) -> ReviewKeepOutcome {
-        keepResultOfList = Self.keepResult(for: outcome).map { (list, $0) }
+        keepResultOfList = reviewGroups(list).isEmpty ? nil : Self.keepResult(for: outcome).map { (list, $0) }
         return outcome
     }
 

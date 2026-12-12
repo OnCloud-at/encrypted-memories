@@ -2790,19 +2790,25 @@ final class ExactDuplicatesModelTests: XCTestCase {
     }
 
     /// Confirms the suggestions that `shown` picks for groups A and B, after `configure` set their outcomes. b2
-    /// carries every detail of b1. Returns the model, the outcome, and the list whose progress the run showed.
+    /// carries every detail of b1. Returns the model, the outcome, and where the run showed its progress: in the
+    /// confirming list and on the Duplicates screen.
     private func confirmMixed(
         configure: (FakeDuplicateFinder) -> Void, shown: (ExactDuplicatesModel) -> [KeepSuggestion]
-    ) async -> (ExactDuplicatesModel, ReviewKeepOutcome, ExactDuplicateReviewList?) {
+    ) async -> (ExactDuplicatesModel, ReviewKeepOutcome, (inList: Bool, onDuplicatesScreen: Bool)?) {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
         finder.fingerprints = [b1: ExactDuplicateFingerprint(), b2: described]
         let model = makeSuggestionModel(finder)
         await model.load(checkAllGroups: true)
         configure(finder)
-        var listDuringRun: ExactDuplicateReviewList?
-        finder.beforeMerge = { [weak model] in listDuringRun = model?.keepRunList }
+        var progress: (inList: Bool, onDuplicatesScreen: Bool)?
+        finder.beforeMerge = { [weak model] in
+            guard let model else { return }
+            progress = (
+                model.mergeProgressLine(in: .differing) != nil, model.mergeProgressLine(in: nil) != nil
+            )
+        }
         let outcome = await model.confirm(shown(model), in: .differing, item: libraryItem())
-        return (model, outcome, listDuringRun)
+        return (model, outcome, progress)
     }
 
     func testAMixedConfirmationCountsEveryGroupByItsOutcome() async throws {
@@ -2823,12 +2829,13 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(refusedAndSkipped.keepResult(for: .differing), kept(3, "duplicates.keep_none_shared"))
 
         // (b) A merges, B is skipped: the run still says what stayed, in its own list only.
-        let (mergedAndSkipped, outcome, listDuringRun) = await confirmMixed(
+        let (mergedAndSkipped, outcome, progress) = await confirmMixed(
             configure: { $0.outcomes["B"] = .skipped(.groupChanged) }, shown: suggested)
         XCTAssertEqual(outcome.moved, [a1, a3])
         XCTAssertEqual(mergedAndSkipped.keepResult(for: .differing), kept(1, "duplicates.keep_none_refused"))
         XCTAssertNil(mergedAndSkipped.keepResult(for: .possible), "the other list shows no result")
-        XCTAssertEqual(listDuringRun, .differing, "only the confirming list shows the progress")
+        XCTAssertEqual(progress?.inList, true, "the confirming list shows the progress and Stop")
+        XCTAssertEqual(progress?.onDuplicatesScreen, false, "the Duplicates screen shows no progress of a keep run")
         XCTAssertNil(mergedAndSkipped.keepRunList)
         // The fake rescan brings the merged copies back, so they leave as well.
         mergedAndSkipped.didTrashElsewhere([a1, a3, b1])
@@ -2848,6 +2855,19 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let (mergedAndUnread, _, _) = await confirmMixed(
             configure: { $0.outcomes["B"] = .skipped(.keptUnreadable) }, shown: suggested)
         XCTAssertEqual(mergedAndUnread.keepResult(for: .differing), kept(1, "duplicates.keep_none_unreadable"))
+
+        // (e) Another device removed the other copy of the only group before the merge: the read after the skip
+        // leaves no group, the list closes, and no result waits for a later list.
+        let closing = FakeDuplicateFinder(
+            scans: [.init(groups: [groupB], coverage: .complete), .init(groups: [], coverage: .complete)])
+        closing.fingerprints = [b1: ExactDuplicateFingerprint(), b2: described]
+        let (closingModel, _) = makeModel(closing)
+        await closingModel.load(checkAllGroups: true)
+        let only = try XCTUnwrap(closingModel.keepSuggestions(in: .differing, item: libraryItem()).first)
+        closing.outcomes["B"] = .skipped(.groupChanged)
+        _ = await closingModel.confirm([only], in: .differing, item: libraryItem())
+        XCTAssertEqual(closingModel.reviewGroups(.differing), [])
+        XCTAssertNil(closingModel.keepResult(for: .differing), "a closed list keeps no result")
     }
 
     func testAFailedTrashWhoseLibraryCannotBeReadAgainSaysTheNumberIsUnknown() async throws {

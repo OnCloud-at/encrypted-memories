@@ -102,6 +102,18 @@ final class PhotoUploadMetadataEncoderTests: XCTestCase {
             "a precomposed and a decomposed letter are different bytes")
         XCTAssertNotEqual(
             stored([("A.B", #"{"C":1}"#)]), stored([("A", #"{"B.C":1}"#)]), "a dot in a section name joins nothing")
+        XCTAssertEqual(
+            stored([("Note", #"{"Caf\u00e9":1,"Cafe\u0301":2}"#)]).count, 2,
+            "two field names that differ only in their bytes stay two fields")
+        for nested in [#"{"Area":{"a":1,"a":2}}"#, #"{"Items":[{"a":1,"a":2}]}"#] {
+            XCTAssertEqual(
+                stored([("Place", nested)]), [StoredDetail(section: "Place", field: nil, value: Data(nested.utf8))],
+                "a repeated field name in a nested object or an array counts by the bytes of its section")
+        }
+        XCTAssertEqual(
+            stored([("Place", #"{"Items":[{"a":1},{"b":2}]}"#)]),
+            [StoredDetail(section: "Place", field: "Items", value: Data(#"[[{"a":1},{"b":2}]]"#.utf8))],
+            "objects in an array without a repeated name still count by their fields")
     }
 
     func testEqualCoordinatesEmitOnlyADiagnosticAndKeepBothValues() throws {
