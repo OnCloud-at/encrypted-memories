@@ -53,6 +53,20 @@ final class MetricKitDiagnosticSummaryTests: XCTestCase {
         assertAllowlisted(fields)
     }
 
+    func testADiskWriteAndAnAppLaunchTreeKeepTheirEightInnermostFramesDeepestFirst() {
+        let stack = names("path", 12)
+        let tree = Fixtures.tree([(roots: [Fixtures.chain(stack)], attributed: true)])
+
+        for kind in [MetricKitDiagnosticInput.Kind.diskWriteException, .appLaunch] {
+            let fields = MetricKitDiagnosticSummary.fields(for: Fixtures.input(kind, callStackTreeJSON: tree))
+
+            XCTAssertEqual(
+                (0..<16).compactMap { fields["frame\($0)"] },
+                stack.enumerated().reversed().prefix(8).map { "\($1)+\(1000 + $0)" },
+                "\(kind) keeps the deepest eight frames, the deepest first, and drops the outermost four")
+        }
+    }
+
     func testHangSummaryCarriesTheDurationAndTheFrames() {
         let tree = Fixtures.tree([(roots: [Fixtures.chain(["a", "b"])], attributed: true)])
         var input = Fixtures.input(.hang, callStackTreeJSON: tree)
