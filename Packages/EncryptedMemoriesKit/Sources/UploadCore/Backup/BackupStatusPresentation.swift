@@ -46,8 +46,11 @@ public struct BackupStatusPresentation: Sendable, Equatable {
     /// Known active or paused photo progress uses the durable-item watermark. Other known phases
     /// retain the raw phase mapping; unknown photo totals hide this fraction.
     public var progressFraction: Double?
-    /// Nil for unmanaged consumers. A knowledge transition must bypass active-phase dwell.
+    /// Nil for unmanaged consumers. The stabilizer lets this change reach the numbers and the bar at once; the
+    /// headline still waits for its dwell.
     public var photoTotalIsKnown: Bool?
+    /// The person paused the backup. A pause that the system causes (accessory `.paused` too) leaves this false.
+    public var isUserPaused = false
 
     // Subtitle inputs kept raw so the localized strings are compiler-checked, not built from a
     // dynamic key. `backedUp`/`total` render "<n> of <m>"; `attentionCount` drives the review action.
@@ -81,6 +84,30 @@ public struct BackupStatusPresentation: Sendable, Equatable {
         default:
             return .compact
         }
+    }
+
+    /// True for the internal background steps (scanning, checking) that carry no action. A checking step has a
+    /// count, but it is a queue count, not the photo count of a resting row. `BackupStatusStabilizer` shows them
+    /// only after they ran without a break for a noticeable time, so a short step never replaces the visible
+    /// state (#1769).
+    public var isBackgroundStep: Bool {
+        switch headlineKey {
+        case "backup.phase_scanning", "backup.phase_checking", "backup.phase_checking_photos": return true
+        default: return false
+        }
+    }
+
+    /// The scan of the library. It reports no upload speed, although a drain can still upload beside it.
+    var isScanning: Bool { headlineKey == "backup.phase_scanning" }
+
+    /// A step that brings work the resting row does not show yet: a checking step with rows left, or a scan that
+    /// reports more rows than `current` already knew. Rows that wait for a retry or for the network are in the
+    /// remaining count of a resting waiting row and of a re-scan of an unchanged library, so they are no new work.
+    /// A resting row gives way to such a step after the entry wait, not after the long delay of a step without
+    /// work. A quiet re-check of photos is never known work.
+    func hasKnownWork(over current: BackupStatusPresentation) -> Bool {
+        if headlineKey == "backup.phase_checking" { return remainingCount > 0 }
+        return isScanning && remainingCount > current.remainingCount
     }
 
     public init(
@@ -213,6 +240,7 @@ public struct BackupStatusPresentation: Sendable, Equatable {
                 progressFraction: nil)
         }
         executionOpportunityIssue = status.executionOpportunityIssue
+        isUserPaused = status.isUserPaused
         asksForPhotoAccess = status.isPhotoAccessDenied
         remainingCount = status.remainingCount
         // A speed belongs to a sending phase only; a stale value never shows while paused or waiting.
