@@ -947,6 +947,23 @@ import Testing
         #expect(grid.lastMergeAt != nil)
     }
 
+    /// The support report carries the parked photos of the pending grid: counts only.
+    @Test func theSupportReportCarriesTheParkedPhotoCounts() async {
+        let sources = SupportDiagnosticsSources(trail: SupportEventTrail())
+        let presenter = PendingTimelinePresenter(now: { Date() }, supportSources: sources)
+        var counts = PendingGridCounts()
+        counts.parkedSources = 3
+        counts.parkedAdmitted = true
+        counts.earlierRevisionsUnknown = 2
+        presenter.setPending(PendingBackupSnapshot(membershipRevision: 1, counts: counts), enabled: true)
+        _ = await settle(presenter)
+
+        let grid = sources.pendingGridSnapshot()
+        #expect(grid.parkedSources == 3)
+        #expect(grid.parkedAdmitted)
+        #expect(grid.earlierRevisionsUnknown == 2)
+    }
+
     @Test func aTrashedEarlierPhotoStaysHiddenUntilTheListingDropsIt() async {
         let presenter = PendingTimelinePresenter()
         let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier")

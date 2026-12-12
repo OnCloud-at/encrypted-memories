@@ -375,6 +375,9 @@ public final class PendingTimelinePresenter {
             grid.unacknowledgedHandoffs = counts.unacknowledgedHandoffs
             grid.tilesHeldByEarlierHandoff = counts.tilesHeldByEarlierHandoff
             grid.tilesDroppedAtSettle = counts.tilesDroppedAtSettle
+            grid.parkedSources = counts.parkedSources
+            grid.parkedAdmitted = counts.parkedAdmitted
+            grid.earlierRevisionsUnknown = counts.earlierRevisionsUnknown
         }
     }
 

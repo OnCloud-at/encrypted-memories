@@ -140,6 +140,9 @@ public struct PendingGridSupportSnapshot: Codable, Sendable, Equatable {
     public var unacknowledgedHandoffs = 0
     public var tilesHeldByEarlierHandoff = 0
     public var tilesDroppedAtSettle = 0
+    public var parkedSources = 0
+    public var parkedAdmitted = false
+    public var earlierRevisionsUnknown = 0
 
     public init() {}
 }

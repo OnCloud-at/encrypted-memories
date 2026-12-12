@@ -71,6 +71,12 @@ public struct PendingGridCounts: Sendable, Equatable {
     public var tilesHeldByEarlierHandoff = 0
     /// Tiles that left the grid when their row settled, before their Proton photo was listed. A running count.
     public var tilesDroppedAtSettle = 0
+    /// Rows that failed, were paused or were blocked before their check decided, without upload evidence.
+    public var parkedSources = 0
+    /// Whether parked photos may show now: they fit the admission limit beside the unchecked ones.
+    public var parkedAdmitted = false
+    /// Unchecked or parked sources whose earlier revisions could not be read; they wait out of the grid.
+    public var earlierRevisionsUnknown = 0
 
     public init() {}
 }
