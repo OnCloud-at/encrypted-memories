@@ -540,6 +540,111 @@ public final class PhotoLibraryBackupController {
         return queueStore?.holdsNoRows(kind: .photoLibraryAsset, identifiers: identifiers) == true
     }
 
+    /// Puts settled photos back for the duplicate check, because a complete listing no longer showed the Proton photo
+    /// that settled them. The listing can lag behind the server, so the server must confirm first that the photo is
+    /// no longer an active main photo: trashed, deleted, or now a related file of another photo. Then the manifest
+    /// forgets that photo for the source, or the check would settle the photo again from its record without asking the
+    /// server, and the settled row of the photo's current catalog revision reopens (`reopenSettledRow`). When the row
+    /// does not reopen, the manifest gets its record back, so the source still counts that photo as its backup. A pass
+    /// starts when backup is on. A running pass, a failed read and a failed write leave the photo for the next listing.
+    public func recheckBackup(
+        _ requests: [PendingBackupRecheck]
+    ) async -> [PendingSourceKey: PendingBackupRecheckOutcome] {
+        var outcomes = Dictionary(requests.map { ($0.key, PendingBackupRecheckOutcome.notDone) }) { _, last in last }
+        guard !requests.isEmpty, recheckMayRun, let engine, let identities = pendingIdentities,
+            let relations = pendingRelations, let catalogStore, catalogStore.isOperational(),
+            let entries = catalogStore.presentEntries(for: requests.map(\.key.identifier))
+        else { return outcomes }
+        var answers: [RecheckAnswer: Int] = [:]
+        defer { logRecheck(answers, outcomes: outcomes) }
+        // Fails closed: an incomplete or failed answer proves nothing.
+        guard let states = try? await relations.linkVisibility(of: Set(requests.map(\.remote.nodeID)).sorted())
+        else {
+            answers[.readFailed] = requests.count
+            return outcomes
+        }
+        var reopened = false
+        for request in requests {
+            guard recheckMayRun else { break }
+            let answer = RecheckAnswer(states, link: request.remote.nodeID)
+            answers[answer, default: 0] += 1
+            switch answer {
+            case .active:
+                outcomes[request.key] = .stillInProton
+                continue
+            case .unclear, .readFailed: continue
+            case .trashed, .absent, .related: break
+            }
+            // A photo that left the library needs nothing; a newer revision has its own check.
+            guard let entry = entries[request.key.identifier],
+                let candidate = PhotoBackupAssetPlanner.candidate(for: PhotoLibraryCatalogMapper.info(for: entry)),
+                candidate.snapshot.revision == request.row.revision
+            else {
+                outcomes[request.key] = .unchanged
+                continue
+            }
+            let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: request.key.identifier)
+            let record = identities.record(for: candidate.snapshot.source)
+            guard identities.forgetRemoteLinks([request.remote.nodeID], of: source) else { continue }
+            guard (try? await engine.reopenSettledRow(candidate)) == true else {
+                // Best effort: the source keeps counting the photo as its backup until the next listing asks again.
+                if let record, record.remoteLinkID == request.remote.nodeID { identities.upsert(record) }
+                continue
+            }
+            outcomes[request.key] = .reopened
+            reopened = true
+        }
+        guard reopened, !isShuttingDown else { return outcomes }
+        refreshFromQueue()
+        if isEnabled, !isUserPaused { syncNow() }
+        return outcomes
+    }
+
+    /// What the server said about the Proton photo of one recheck.
+    private enum RecheckAnswer: Hashable, CaseIterable {
+        case active, trashed, absent, related, unclear, readFailed
+
+        /// A link that the server no longer knows is absent from a complete answer: the photo was deleted.
+        init(_ states: [String: RemoteLinkVisibility], link: String) {
+            guard let state = states[link] else {
+                self = .absent
+                return
+            }
+            if !state.hasExplicitPhotoState {
+                self = .unclear
+            } else if state.isActiveMain {
+                self = .active
+            } else if state.isActive {
+                self = .related
+            } else {
+                self = .trashed
+            }
+        }
+
+        var logKey: BackgroundWorkLog.Key {
+            switch self {
+            case .active: BackgroundWorkLog.Key("active")
+            case .trashed: BackgroundWorkLog.Key("trashed")
+            case .absent: BackgroundWorkLog.Key("absent")
+            case .related: BackgroundWorkLog.Key("related")
+            case .unclear: BackgroundWorkLog.Key("unclear")
+            case .readFailed: BackgroundWorkLog.Key("readFailed")
+            }
+        }
+    }
+
+    /// One line per recheck: counts only, no photo or link.
+    private func logRecheck(
+        _ answers: [RecheckAnswer: Int], outcomes: [PendingSourceKey: PendingBackupRecheckOutcome]
+    ) {
+        var fields = RecheckAnswer.allCases.map { ($0.logKey, BackgroundWorkLog.Value.count(answers[$0] ?? 0)) }
+        fields.append((.init("reopened"), .count(outcomes.values.filter { $0 == .reopened }.count)))
+        backgroundLog.notice(.photoBackup, "recheck.answered", fields)
+    }
+
+    /// A recheck changes the queue only while no pass runs and no instant work retires, like a restore recheck.
+    private var recheckMayRun: Bool { !isShuttingDown && !isSyncing && !isRetiringInstantWork }
+
     /// Enqueues restored photos again from the catalog, without PhotoKit, and starts a pass when backup
     /// is on. Photos no longer in the library need nothing and count as done.
     public func returnToBackup(identifiers: [String]) async -> Bool {

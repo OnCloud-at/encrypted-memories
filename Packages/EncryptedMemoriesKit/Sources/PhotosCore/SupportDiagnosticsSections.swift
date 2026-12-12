@@ -143,6 +143,13 @@ public struct PendingGridSupportSnapshot: Codable, Sendable, Equatable {
     public var parkedSources = 0
     public var parkedAdmitted = false
     public var earlierRevisionsUnknown = 0
+    public var rechecksReopened = 0
+    public var rechecksStillInProton = 0
+    public var rechecksNotDone = 0
+    public var recheckEndedBackedUp = 0
+    public var recheckEndedUploaded = 0
+    public var recheckEndedSkippedDeletion = 0
+    public var oldestOpenHandoffAgeSeconds: Int?
 
     public init() {}
 }

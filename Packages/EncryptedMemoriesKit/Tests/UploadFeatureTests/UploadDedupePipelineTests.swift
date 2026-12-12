@@ -1449,6 +1449,48 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertEqual(checker.contentFindCallCount, contentCallsBefore)
     }
 
+    /// A recheck forgets the manifest link of an uploaded photo that Proton no longer shows. Without it the manifest
+    /// would settle the photo again without a server question. After it the check asks the server: a photo in the
+    /// Proton trash is skipped as deleted, a missing one uploads, and a photo still in Proton is found again.
+    func testAForgottenManifestLinkMakesTheNextCheckAskTheServer() async throws {
+        let cases: [(name: String, state: RemotePhotoDuplicate.LinkState?)] = [
+            ("TRASHED", .trashed), ("GONE", nil), ("ACTIVE", .active),
+        ]
+        var identities: [String: UploadIdentity] = [:]
+        for (name, _) in cases {
+            let d = descriptor(path: "/photos/IMG_\(name).HEIC")
+            let first = try await pipeline.resolve(d)
+            identities[name] = first.identity
+            try await pipeline.recordUploaded(d, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: name)
+        }
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        let known = try await pipeline.resolve(descriptor(path: "/photos/IMG_GONE.HEIC"))
+        XCTAssertEqual(known.decision, .skip(.knownFromManifest, remoteLinkID: "GONE"), "the shortcut before a recheck")
+
+        for (name, state) in cases {
+            let d = descriptor(path: "/photos/IMG_\(name).HEIC")
+            XCTAssertTrue(store.forgetRemoteLinks([name], of: d.source))
+            // The server's state of each case: the upload is gone from the content index of active photos.
+            let identity = try XCTUnwrap(identities[name])
+            checker.remoteItemsByContentHash[identity.contentHash] = nil
+            if let state {
+                checker.remoteItemsByNameHash["nh(IMG_\(name).HEIC)"] = [
+                    RemotePhotoDuplicate(
+                        nameHash: "nh(IMG_\(name).HEIC)", contentHash: identity.contentHash, linkState: state,
+                        linkID: "\(name)-remote")
+                ]
+            }
+        }
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker)
+        let trashed = try await pipeline.resolve(descriptor(path: "/photos/IMG_TRASHED.HEIC"))
+        let gone = try await pipeline.resolve(descriptor(path: "/photos/IMG_GONE.HEIC"))
+        let active = try await pipeline.resolve(descriptor(path: "/photos/IMG_ACTIVE.HEIC"))
+
+        XCTAssertEqual(trashed.decision, .skip(.trashedDuplicate, remoteLinkID: "TRASHED-remote"))
+        XCTAssertEqual(gone.decision, .upload)
+        XCTAssertEqual(active.decision, .skip(.activeDuplicate, remoteLinkID: "ACTIVE-remote"))
+    }
+
     func testKnownUploadedResourceRevalidationKeepsIncompleteAbsenceUnknown() async throws {
         let d = descriptor()
         let first = try await pipeline.resolve(d)

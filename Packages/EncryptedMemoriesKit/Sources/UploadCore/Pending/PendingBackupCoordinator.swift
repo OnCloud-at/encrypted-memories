@@ -188,6 +188,25 @@ public actor PendingBackupCoordinator {
     private var settledWithoutHandoff = Set<PendingSourceKey>()
     private var heldByEarlierHandoff = Set<PendingSourceKey>()
     private var tilesDroppedAtSettle = 0
+    /// The last recheck of each source in this session: the Proton photo that a listing lacked, that listing, and
+    /// whether the recheck took effect or found nothing to do.
+    private var rechecks: [PendingSourceKey: Recheck] = [:]
+    private struct Recheck {
+        let remote: PhotoUID
+        let listedSince: Date
+        var answered: Bool
+    }
+    /// Sources whose recheck runs now. A second listing skips them: two rechecks of one photo could run into each other,
+    /// and the one that loses could give the manifest back the link that the other one made it forget.
+    private var rechecksRunning = Set<PendingSourceKey>()
+    /// Reopened sources and their revision, until the duplicate check settles the row again. Support counts only.
+    private var reopenedRechecks: [PendingSourceKey: UploadBackupRevision] = [:]
+    private var rechecksReopened = 0
+    private var rechecksStillInProton = 0
+    private var rechecksNotDone = 0
+    private var recheckEndedBackedUp = 0
+    private var recheckEndedUploaded = 0
+    private var recheckEndedSkippedDeletion = 0
     /// Sources with a new revision whose metadata is read again. The tile keeps its current metadata until
     /// then, so it never leaves the grid for a moment (the camera finishing a photo creates a revision).
     private var staleMetadata = Set<PendingSourceKey>()
@@ -782,6 +801,54 @@ public actor PendingBackupCoordinator {
             }
         }
         await runDueActions()
+    }
+
+    /// Called by the host after a merge with a complete Proton listing that started at `listedSince`, with the settled
+    /// sources whose Proton photo that listing lacks. A tile retires only when its Proton photo is listed, and hiding
+    /// it would hide a photo that may not be backed up. So a source whose handoff is older than the listing goes back
+    /// to the duplicate check: the photo uploads again when Proton lacks it, and keeps its tile meanwhile. A photo that
+    /// Proton moved to its trash stays out of the backup, as the duplicate check decides for every photo.
+    ///
+    /// Watched folders are not checked again: their files have no catalog revision to reopen.
+    public func noteRemoteAbsence(_ absent: [PendingSourceKey: UploadBackupRevision], listedSince: Date) async {
+        guard !absent.isEmpty, !closed else { return }
+        var requests: [PendingBackupRecheck] = []
+        for (key, revision) in absent where key.kind == .photoLibraryAsset && !rechecksRunning.contains(key) {
+            // Only the handoff that shows the tile counts, and only when the listing started after it was recorded.
+            guard tilesByKey[key] != nil, let handoff = handoffs[key], handoff.revision == revision,
+                handoff.createdAt < listedSince, let row = rows[key], row.state.isBackedUp
+            else { continue }
+            // Once per Proton photo in a session when the recheck answered, so a photo that the listing never shows is
+            // not checked after every listing. A recheck that could not run tries again with the next listing.
+            if let earlier = rechecks[key], earlier.remote == handoff.remote,
+                earlier.answered || earlier.listedSince == listedSince
+            {
+                continue
+            }
+            rechecks[key] = Recheck(remote: handoff.remote, listedSince: listedSince, answered: false)
+            requests.append(PendingBackupRecheck(key: key, row: row, remote: handoff.remote))
+        }
+        guard !requests.isEmpty else { return }
+        let keys = Set(requests.map(\.key))
+        rechecksRunning.formUnion(keys)
+        let outcomes = await effects.recheckBackup(requests)
+        rechecksRunning.subtract(keys)
+        for request in requests {
+            let outcome = outcomes[request.key] ?? .notDone
+            switch outcome {
+            case .reopened:
+                rechecksReopened += 1
+                reopenedRechecks[request.key] = request.row.revision
+            case .stillInProton: rechecksStillInProton += 1
+            case .unchanged: break
+            case .notDone: rechecksNotDone += 1
+            }
+            if outcome != .notDone, rechecks[request.key]?.remote == request.remote {
+                rechecks[request.key]?.answered = true
+            }
+        }
+        // The support counts changed; the tiles change with the queue write of a reopened row.
+        publishMembership(force: true)
     }
 
     /// The platform found these local photos gone (deleted in Apple Photos before their upload). Their tiles
@@ -1565,6 +1632,19 @@ public actor PendingBackupCoordinator {
             heldByEarlierHandoff.remove(key)
         }
         if let old, !old.isSettled, new == nil, settledRow != nil { tilesDroppedAtSettle += 1 }
+        noteRecheckEnd(key)
+    }
+
+    /// Counts how a reopened row ended once its duplicate check settled it again.
+    private func noteRecheckEnd(_ key: PendingSourceKey) {
+        guard let revision = reopenedRechecks[key], let row = rows[key], row.revision == revision else { return }
+        switch row.state {
+        case .alreadyBackedUp: recheckEndedBackedUp += 1
+        case .completed: recheckEndedUploaded += 1
+        case .skippedRemoteDeletion: recheckEndedSkippedDeletion += 1
+        default: return
+        }
+        reopenedRechecks[key] = nil
     }
 
     private func insertionIndex(for item: PhotoItem) -> Int {
@@ -1670,6 +1750,15 @@ public actor PendingBackupCoordinator {
         counts.parkedSources = parkedSources.count
         counts.parkedAdmitted = admitsParked
         counts.earlierRevisionsUnknown = earlierRevisionsUnknown.count
+        counts.rechecksReopened = rechecksReopened
+        counts.rechecksStillInProton = rechecksStillInProton
+        counts.rechecksNotDone = rechecksNotDone
+        counts.recheckEndedBackedUp = recheckEndedBackedUp
+        counts.recheckEndedUploaded = recheckEndedUploaded
+        counts.recheckEndedSkippedDeletion = recheckEndedSkippedDeletion
+        counts.oldestOpenHandoffAgeSeconds = handoffs.values.lazy.map(\.createdAt).min().map {
+            max(0, Int(now().timeIntervalSince($0).rounded(.down)))
+        }
         return counts
     }
 

@@ -1542,6 +1542,167 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertTrue(store.unacknowledgedHandoffs().isEmpty)
     }
 
+    /// A photo settled by a proof of its Proton copy shows until the listing shows that copy. When a complete listing
+    /// that started after the proof lacks it, Proton no longer has the photo: the row goes back to the duplicate check,
+    /// once per photo in a session, and the photo keeps its tile while it waits.
+    func testASettledPhotoThatALaterCompleteListingLacksGoesBackToItsCheck() async throws {
+        enqueue("proven", state: .alreadyBackedUp)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("proven"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "proven"),
+                    kind: .deduplicated, createdAt: date)),
+            .recorded)
+        await coordinator.start()
+        await waitForSnapshot("the proven photo shows") { $0.tiles.first?.isSettled == true }
+
+        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date.addingTimeInterval(1))
+        XCTAssertEqual(effects.rechecked.map(\.key), [key("proven")])
+        XCTAssertEqual(effects.rechecked.first?.row.revision, revision)
+        XCTAssertEqual(effects.rechecked.first?.remote, PhotoUID(volumeID: "vol", nodeID: "proven"))
+        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date.addingTimeInterval(2))
+        XCTAssertEqual(effects.rechecked.count, 1, "a recheck that took effect runs once per session")
+        await waitForSnapshot("the support report counts the reopen") { $0.counts.rechecksReopened == 1 }
+
+        // The reopened row waits for its check, and the photo keeps its tile meanwhile.
+        XCTAssertEqual(
+            queue.reopenRestoredCompound(
+                UploadBackupSyncQueueEntry(
+                    source: source("proven"), revision: revision, originalFilename: "proven.heic",
+                    state: .alreadyBackedUp, updatedAt: date),
+                at: date),
+            true)
+        let waiting = await waitForSnapshot("the photo waits for its check") { $0.tiles.first?.isSettled == false }
+        XCTAssertEqual(tileIDs(waiting), ["proven"])
+        XCTAssertEqual(waiting.tiles.first?.badge, .waiting)
+
+        // The check finds the photo in the Proton trash: the deletion rule keeps it out of the backup.
+        setState("proven", .skippedRemoteDeletion)
+        let skipped = await waitForSnapshot("the skipped photo leaves") { $0.tiles.isEmpty }
+        XCTAssertEqual(skipped.counts.recheckEndedSkippedDeletion, 1)
+        XCTAssertEqual(skipped.counts.recheckEndedBackedUp + skipped.counts.recheckEndedUploaded, 0)
+    }
+
+    /// Only a complete listing that started after the handoff proves that Proton lacks the photo. An older listing,
+    /// another revision, an unsettled row and a photo without a tile put nothing back.
+    func testAnAbsenceProvesNothingWithoutALaterListingOfASettledTile() async throws {
+        enqueue("proven", state: .alreadyBackedUp)
+        enqueue("uploading", state: .uploading, captureOffset: 1)
+        enqueue("gone", state: .completed, captureOffset: 2)
+        metadata.remove(key("gone"))
+        for id in ["proven", "uploading", "gone"] {
+            XCTAssertEqual(
+                store.recordHandoff(
+                    PendingHandoff(
+                        key: key(id), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: id),
+                        kind: .uploaded, createdAt: id == "gone" ? date.addingTimeInterval(-90) : date)),
+                .recorded)
+        }
+        await coordinator.start()
+        let started = await waitForSnapshot("the photos with metadata show") { $0.tiles.count == 2 }
+        XCTAssertEqual(started.counts.oldestOpenHandoffAgeSeconds, 90)
+
+        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date)
+        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date.addingTimeInterval(-1))
+        let other = UploadBackupRevision(rawValue: revision.rawValue + 1)
+        await coordinator.noteRemoteAbsence([key("proven"): other], listedSince: date.addingTimeInterval(1))
+        await coordinator.noteRemoteAbsence([key("uploading"): revision], listedSince: date.addingTimeInterval(1))
+        await coordinator.noteRemoteAbsence([key("gone"): revision], listedSince: date.addingTimeInterval(1))
+        XCTAssertTrue(effects.rechecked.isEmpty, "\(effects.rechecked.map(\.key.identifier))")
+        let unchanged = await coordinator.currentSnapshot()
+        XCTAssertEqual(unchanged.counts.rechecksReopened + unchanged.counts.rechecksNotDone, 0)
+
+        await coordinator.close()
+        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date.addingTimeInterval(1))
+        XCTAssertTrue(effects.rechecked.isEmpty, "a closed coordinator asks for nothing")
+    }
+
+    /// A recheck that could not run asks again with the next complete listing, not with the same one. A recheck that
+    /// found the photo still in Proton is not asked again in the session.
+    func testARecheckThatCouldNotRunAsksAgainWithTheNextListing() async throws {
+        enqueue("proven", state: .alreadyBackedUp)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("proven"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "proven"),
+                    kind: .deduplicated, createdAt: date)),
+            .recorded)
+        await coordinator.start()
+        await waitForSnapshot("the proven photo shows") { $0.tiles.first?.isSettled == true }
+        let absent = [key("proven"): revision]
+
+        effects.recheckOutcome = .notDone
+        await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(1))
+        await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(1))
+        XCTAssertEqual(effects.rechecked.count, 1, "the same listing does not ask again")
+
+        effects.recheckOutcome = .stillInProton
+        await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(2))
+        XCTAssertEqual(effects.rechecked.count, 2, "the next listing asks again")
+        await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(3))
+        XCTAssertEqual(effects.rechecked.count, 2, "an answered recheck runs once per session")
+        let counted = await waitForSnapshot("the support report counts the answers") {
+            $0.counts.rechecksStillInProton == 1
+        }
+        XCTAssertEqual(counted.counts.rechecksNotDone, 1)
+        XCTAssertEqual(counted.counts.rechecksReopened, 0)
+    }
+
+    /// A second complete listing does not start a second recheck of a photo while the first one runs: the two could run
+    /// into each other, and the one that loses could give the manifest back the link that the other one forgot.
+    func testASecondListingDoesNotRecheckAPhotoWhoseRecheckRuns() async throws {
+        enqueue("proven", state: .alreadyBackedUp)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("proven"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "proven"),
+                    kind: .deduplicated, createdAt: date)),
+            .recorded)
+        await coordinator.start()
+        await waitForSnapshot("the proven photo shows") { $0.tiles.first?.isSettled == true }
+        let absent = [key("proven"): revision]
+        let gate = LookupGate()
+        effects.recheckGate = gate
+        effects.recheckOutcome = .notDone
+
+        let running: PendingBackupCoordinator = coordinator
+        let firstListing = date.addingTimeInterval(1)
+        let first = Task { await running.noteRemoteAbsence(absent, listedSince: firstListing) }
+        await gate.entered()
+        await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(2))
+        XCTAssertEqual(effects.rechecked.count, 1, "the running recheck owns the photo")
+        gate.open()
+        await first.value
+
+        await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(2))
+        XCTAssertEqual(effects.rechecked.count, 2, "once the recheck ended, the next listing asks again")
+    }
+
+    /// Watched folders are not checked again: their files have no catalog revision to reopen.
+    func testAWatchedFolderFileIsNotCheckedAgain() async throws {
+        await coordinator.close()
+        coordinator = makeCoordinator(sourceKind: .fileURL)
+        let file = UploadSourceIdentity(kind: .fileURL, identifier: "watched", resource: .primary)
+        let fileKey = PendingSourceKey(file)
+        metadata.set(
+            fileKey, PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "w.heic"))
+        XCTAssertTrue(
+            queue.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: file, revision: revision, originalFilename: "w.heic", state: .completed, updatedAt: date)))
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: fileKey, revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "watched"),
+                    kind: .uploaded, createdAt: date)),
+            .recorded)
+        await coordinator.start()
+        await waitForSnapshot("the watched file shows") { $0.tiles.first?.isSettled == true }
+
+        await coordinator.noteRemoteAbsence([fileKey: revision], listedSince: date.addingTimeInterval(1))
+        XCTAssertTrue(effects.rechecked.isEmpty)
+    }
+
     func testSettledRowKeepsItsTileBeforeTheHandoffEventArrives() async throws {
         enqueue("done", state: .uploading)
         await coordinator.start()
@@ -5574,6 +5735,31 @@ private final class FakePendingEffects: PendingBackupEffects, @unchecked Sendabl
         set { lock.withLock { _onVolumeLookup = newValue } }
     }
     private var _onVolumeLookup: (@Sendable () -> Void)?
+
+    private var _rechecked: [PendingBackupRecheck] = []
+    private var _recheckOutcome = PendingBackupRecheckOutcome.reopened
+    var rechecked: [PendingBackupRecheck] { lock.withLock { _rechecked } }
+    /// The answer of every later recheck.
+    var recheckOutcome: PendingBackupRecheckOutcome {
+        get { lock.withLock { _recheckOutcome } }
+        set { lock.withLock { _recheckOutcome = newValue } }
+    }
+
+    /// Holds the next recheck until the gate opens.
+    var recheckGate: LookupGate? {
+        get { lock.withLock { _recheckGate } }
+        set { lock.withLock { _recheckGate = newValue } }
+    }
+    private var _recheckGate: LookupGate?
+
+    func recheckBackup(_ requests: [PendingBackupRecheck]) async -> [PendingSourceKey: PendingBackupRecheckOutcome] {
+        let outcomes = lock.withLock {
+            _rechecked += requests
+            return Dictionary(uniqueKeysWithValues: requests.map { ($0.key, _recheckOutcome) })
+        }
+        await recheckGate?.pass()
+        return outcomes
+    }
 
     func photosVolumeID() async -> String? {
         let hook = lock.withLock {

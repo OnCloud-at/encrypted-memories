@@ -562,7 +562,7 @@ final class MobileLibraryModel {
                     self?.pendingPresentation = presentation
                 }
                 if let feed { session.attachFeed(feed.feedCore, imageRequest: PhotoKitPlatformImages.request) }
-                session.setRemote(snapshot)
+                session.setRemote(snapshot, listedSince: shownTimeline?.wholeLibraryListingStartedAt)
             }
         )
     }
@@ -1796,6 +1796,8 @@ final class MobileLibraryModel {
     private func observePublications(of timeline: TimelineViewModel, loadGeneration: Int) {
         withObservationTracking {
             _ = timeline.wholeLibraryContentRevision
+            // A complete listing with unchanged content still proves which photos Proton lacks.
+            _ = timeline.wholeLibraryListingStartedAt
         } onChange: { [weak self, weak timeline] in
             Task { @MainActor [weak self, weak timeline] in
                 guard let self, let timeline, self.timeline === timeline, loadGeneration == self.loadToken else {
@@ -1810,7 +1812,7 @@ final class MobileLibraryModel {
     /// Hands a whole-library publication to the pending grid, the location crawl and the crawl progress.
     private func timelineDidPublish(_ timeline: TimelineViewModel, feed: UIKitThumbnailFeed?) {
         let snapshot = timeline.wholeLibraryTimeline
-        pendingGrid?.setRemote(snapshot)
+        pendingGrid?.setRemote(snapshot, listedSince: timeline.wholeLibraryListingStartedAt)
         if timeline.wholeLibraryUIDs != locationInventoryUIDs {
             locationInventoryUIDs = timeline.wholeLibraryUIDs
             locationCrawl.updateInventory(snapshot.items)

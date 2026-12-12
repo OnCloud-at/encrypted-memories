@@ -48,6 +48,32 @@ import Testing
         await fixture.close()
     }
 
+    /// The whole library names the start of the complete listing that it shows; the pending grid needs it to prove that
+    /// Proton lacks a photo. A listing that the sources do not admit names nothing, and a publication without a listing
+    /// names no start.
+    @Test(.timeLimit(.minutes(1)))
+    func theWholeLibraryNamesTheStartOfTheCompleteListingThatItShows() async throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let superseded = try await AdmissionFixture(answers: [.superseded])
+        await superseded.library.setListingStart(start)
+        await superseded.timeline.load()
+        #expect(superseded.timeline.wholeLibraryListingStartedAt == nil)
+        await superseded.close()
+
+        let fixture = try await AdmissionFixture(answers: [.accepted, .accepted])
+        await fixture.library.setListingStart(start)
+        await fixture.timeline.load()
+        #expect(fixture.timeline.wholeLibraryListingStartedAt == start)
+
+        // A rebuild from the local store lists nothing.
+        await fixture.library.setListingStart(nil)
+        await fixture.library.add(admissionItem("refresh-arriving"))
+        let result = await fixture.timeline.refreshLibrary()
+        #expect(result.failureReason == nil)
+        #expect(fixture.timeline.wholeLibraryListingStartedAt == nil)
+        await fixture.close()
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [TimelineViewModel.WholeLibraryAdmission.rejected, .superseded])
     func aRefreshThatTheSourcesDoNotAdmitShowsNothingAndStaysSilent(
         answer: TimelineViewModel.WholeLibraryAdmission
@@ -465,6 +491,9 @@ private actor AdmissionLibrary: PhotosRepository, PhotoLibraryProvider, LibraryC
 
     func add(_ item: PhotoItem) { items.append(item) }
 
+    private var listingStart: Date?
+    func setListingStart(_ start: Date?) { listingStart = start }
+
     func loadTimeline() async throws -> [TimelineSection] { admissionSections(items) }
 
     func loadTimelineSnapshot() async throws -> TimelineLoadSnapshot {
@@ -477,7 +506,8 @@ private actor AdmissionLibrary: PhotosRepository, PhotoLibraryProvider, LibraryC
             isHeld = true
             await withCheckedContinuation { held = $0 }
         }
-        return TimelineLoadSnapshot(sections: admissionSections(items), validationToken: "token-\(items.count)")
+        return TimelineLoadSnapshot(
+            sections: admissionSections(items), validationToken: "token-\(items.count)", listingStartedAt: listingStart)
     }
 
     func cachedTimelineSnapshot() async -> CachedTimelineSnapshot? {

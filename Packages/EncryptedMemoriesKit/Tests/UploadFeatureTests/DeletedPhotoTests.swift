@@ -1497,6 +1497,131 @@ final class DeletedPhotoTests: XCTestCase {
         await controller.shutdown()
     }
 
+    /// A photo whose Proton copy a complete listing no longer shows goes back to the duplicate check only when the
+    /// server confirms that the copy is no longer an active main photo. Then the manifest forgets that copy, so the
+    /// check asks the server, and the settled row waits again. A copy that the server still shows, an unclear answer, a
+    /// newer revision and a photo that left the library change nothing. A row that does not reopen gives the manifest
+    /// its record back. The background log counts the answers.
+    @MainActor
+    func testRecheckingASettledPhotoAsksTheServerAndForgetsTheManifestLink() async throws {
+        let suite = "recheck-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let catalog = try XCTUnwrap(
+            PhotoLibraryCatalogManifestStore(
+                url: directory.appendingPathComponent(PhotoLibraryCatalogManifestStore.databaseFileName)))
+        func candidate(_ id: String, cataloged: Bool = true) throws -> UploadBackupAssetCandidate {
+            let info = PhotoBackupAssetInfo(
+                localIdentifier: id, creationDate: date, modificationDate: date.addingTimeInterval(60),
+                pixelWidth: 4032, pixelHeight: 3024, durationSeconds: 0, isLivePhoto: false, isVideo: false,
+                resources: [.init(role: .originalPhoto, originalFilename: "\(id).heic", mimeType: "image/heic")])
+            let entry = PhotoLibraryCatalogMapper.entry(for: info, observedAt: date)
+            if cataloged { XCTAssertTrue(catalog.upsertBatch([entry])) }
+            return try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: PhotoLibraryCatalogMapper.info(for: entry)))
+        }
+        let ids = ["trashed", "deleted", "listed-late", "unclear", "edited", "left-library", "overtaken", "related"]
+        var candidates: [String: UploadBackupAssetCandidate] = [:]
+        for id in ids { candidates[id] = try candidate(id, cataloged: id != "left-library") }
+        catalog.close()
+        let checker = FakeChecker()
+        checker.linkVisibilityByID["link-trashed"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: nil, trashTime: 1_720_000_000)
+        checker.linkVisibilityByID["link-deleted"] = .some(nil)
+        checker.linkVisibilityByID["link-listed-late"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["link-unclear"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitPhotoState: false)
+        checker.linkVisibilityByID["link-edited"] = .some(nil)
+        checker.linkVisibilityByID["link-left-library"] = .some(nil)
+        checker.linkVisibilityByID["link-overtaken"] = .some(nil)
+        // Now a related file of another photo, such as an earlier photo that a merge folded into another one.
+        checker.linkVisibilityByID["link-related"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: "other-main")
+        let identities = FakeIdentityStore()
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(
+                url: directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
+        defer { queue.close() }
+        var requests: [PendingBackupRecheck] = []
+        for id in ids {
+            let photo = try XCTUnwrap(candidates[id])
+            let revision =
+                id == "edited"
+                ? UploadBackupRevision(rawValue: photo.snapshot.revision.rawValue - 1) : photo.snapshot.revision
+            let row = UploadBackupSyncQueueEntry(
+                source: photo.snapshot.source, revision: revision, originalFilename: "\(id).heic",
+                state: .alreadyBackedUp, updatedAt: date)
+            XCTAssertTrue(queue.upsert(row))
+            if id == "overtaken" {
+                // A newer row of the photo refuses the reopen of the settled one.
+                XCTAssertTrue(
+                    queue.upsert(
+                        UploadBackupSyncQueueEntry(
+                            source: photo.snapshot.source,
+                            revision: UploadBackupRevision(rawValue: photo.snapshot.revision.rawValue + 1),
+                            originalFilename: "\(id).heic", state: .discovered, updatedAt: date)))
+            }
+            XCTAssertTrue(
+                identities.upsert(
+                    UploadIdentityRecord(
+                        source: photo.snapshot.source, filename: "\(id).heic", correctedName: "\(id).heic",
+                        fileSize: 20, modificationDate: date, sha1Hex: "sha-\(id)", nameHash: "nh-\(id)",
+                        contentHash: "ch-\(id)", hashKeyEpoch: "epoch", remoteVolumeID: "vol",
+                        remoteLinkID: "link-\(id)", outcome: UploadIdentityManifestStore.Outcome.uploaded.rawValue,
+                        updatedAt: date)))
+            requests.append(
+                PendingBackupRecheck(
+                    key: PendingSourceKey(kind: .photoLibraryAsset, identifier: id),
+                    row: UploadBackupQueueRowState(
+                        source: row.source, revision: row.revision, state: row.state,
+                        originalFilename: row.originalFilename, updatedAt: row.updatedAt),
+                    remote: PhotoUID(volumeID: "vol", nodeID: "link-\(id)")))
+        }
+        let lines = RecordedLogLines()
+        var configuration = PhotoLibraryBackupController.Configuration(
+            accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults)
+        configuration.backgroundLog = BackgroundWorkLog { lines.append($1) }
+        let controller = PhotoLibraryBackupController(
+            configuration: configuration, identityResolver: FakeIdentityResolver(), uploader: MockUploader(),
+            editReplacement: EditedPhotoReplacement(
+                remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+                identities: identities, journal: journal))
+
+        // A failed server read proves nothing: every photo waits for the next listing and nothing changes.
+        checker.linkVisibilityError = URLError(.notConnectedToInternet)
+        let failed = await controller.recheckBackup(requests)
+        XCTAssertEqual(failed.count, ids.count)
+        XCTAssertTrue(failed.values.allSatisfy { $0 == .notDone })
+        let deleted = try XCTUnwrap(candidates["deleted"])
+        XCTAssertEqual(identities.record(for: deleted.snapshot.source)?.remoteLinkID, "link-deleted")
+        checker.linkVisibilityError = nil
+
+        let outcomes = await controller.recheckBackup(requests)
+
+        let expected: [String: PendingBackupRecheckOutcome] = [
+            "trashed": .reopened, "deleted": .reopened, "listed-late": .stillInProton, "unclear": .notDone,
+            "edited": .unchanged, "left-library": .unchanged, "overtaken": .notDone,
+            "related": .reopened,
+        ]
+        XCTAssertEqual(
+            Dictionary(uniqueKeysWithValues: outcomes.map { ($0.key.identifier, $0.value) }), expected)
+        for id in ids {
+            let photo = try XCTUnwrap(candidates[id])
+            let reopened = expected[id] == .reopened
+            let revision = try XCTUnwrap(requests.first { $0.key.identifier == id }?.row.revision)
+            XCTAssertEqual(
+                try queue.entry(for: photo.snapshot.source, revision: revision)?.state,
+                reopened ? .discovered : .alreadyBackedUp, id)
+            XCTAssertEqual(
+                identities.record(for: photo.snapshot.source)?.remoteLinkID, reopened ? nil : "link-\(id)", id)
+        }
+        XCTAssertEqual(
+            lines.values.filter { $0.hasPrefix("recheck.answered") },
+            [
+                "recheck.answered active=0 trashed=0 absent=0 related=0 unclear=0 readFailed=8 reopened=0",
+                "recheck.answered active=1 trashed=1 absent=4 related=1 unclear=1 readFailed=0 reopened=3",
+            ])
+        await controller.shutdown()
+    }
+
     /// The restore of a photo is the person's newer answer. A deletion choice that is still recorded for the photo,
     /// because its queue write and its take-back both failed, is dropped with it and never applied afterwards.
     #if DEBUG

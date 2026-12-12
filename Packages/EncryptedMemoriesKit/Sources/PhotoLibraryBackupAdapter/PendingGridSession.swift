@@ -104,6 +104,9 @@ public final class PendingGridSession {
         presenter.onRemotePresence = { [coordinator] keys in
             Task { await coordinator.noteRemotePresence(keys) }
         }
+        presenter.onRemoteAbsence = { [coordinator] absent, listedSince in
+            Task { await coordinator.noteRemoteAbsence(absent, listedSince: listedSince) }
+        }
         presenter.onFeedUpdate = { [weak self] localUIDs, adoptions, revised in
             guard let self else { return }
             if !adoptions.isEmpty || !revised.isEmpty || localUIDs.count != self.gridLocalUIDs.count {
@@ -231,10 +234,11 @@ public final class PendingGridSession {
         }
     }
 
-    /// The canonical whole-library Proton timeline.
-    public func setRemote(_ snapshot: TimelineSnapshot) {
+    /// The canonical whole-library Proton timeline. `listedSince` is the start of the complete listing behind it, nil
+    /// when it comes from anything else (`TimelineViewModel.wholeLibraryListingStartedAt`).
+    public func setRemote(_ snapshot: TimelineSnapshot, listedSince: Date? = nil) {
         if let volumeID = snapshot.items.first?.uid.volumeID { volume.set(volumeID) }
-        presenter.setRemote(snapshot)
+        presenter.setRemote(snapshot, listedSince: listedSince)
     }
 
     /// Pending photos show only while backup is on and able to run.
@@ -467,6 +471,11 @@ private struct SessionEffects: PendingBackupEffects {
                 ? .completed : .waiting(until: Date().addingTimeInterval(30))
         }
         return outcomes
+    }
+
+    /// The coordinator asks only for photo-library photos.
+    func recheckBackup(_ requests: [PendingBackupRecheck]) async -> [PendingSourceKey: PendingBackupRecheckOutcome] {
+        await photoBackup.recheckBackup(requests)
     }
 
     func photosVolumeID() async -> String? { volume.get() }
