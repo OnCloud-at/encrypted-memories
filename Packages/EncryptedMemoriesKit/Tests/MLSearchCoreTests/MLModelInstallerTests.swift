@@ -111,22 +111,37 @@ import Testing
         }
     }
 
-    /// Holds each download until the test releases it. A cancelled download stops waiting at once, because the
-    /// iteration of an `AsyncStream` ends when its task is cancelled.
+    /// Holds the first two downloads until the test releases them. Later downloads run at once, so an extra download
+    /// fails an assertion and never hangs the run. Each held download waits on a hold of its own, so a cancelled
+    /// download stops waiting at once and the next download is held again.
     private final class HeldTransport: MLModelArtifactTransport, @unchecked Sendable {
+        private static let heldDownloads = 2
         private let payloads: [URL: Data]
-        let started: AsyncStream<Void>
+        private let lock = NSLock()
+        private var downloads = 0
+        private var isReleased = false
+        private var holds: [AsyncStream<Void>.Continuation] = []
         private let startedContinuation: AsyncStream<Void>.Continuation
-        private let released: AsyncStream<Void>
-        private let releasedContinuation: AsyncStream<Void>.Continuation
+        private var starts: AsyncStream<Void>.Iterator
 
         init(payloads: [URL: Data]) {
             self.payloads = payloads
-            (started, startedContinuation) = AsyncStream.makeStream()
-            (released, releasedContinuation) = AsyncStream.makeStream()
+            let (started, continuation) = AsyncStream<Void>.makeStream()
+            startedContinuation = continuation
+            starts = started.makeAsyncIterator()
         }
 
-        func release() { releasedContinuation.finish() }
+        /// Waits until the next download starts. Returns false when the waiting task is cancelled.
+        func waitForNextStart() async -> Bool { await starts.next() != nil }
+
+        func release() {
+            let pending = lock.withLock { () -> [AsyncStream<Void>.Continuation] in
+                isReleased = true
+                defer { holds = [] }
+                return holds
+            }
+            for hold in pending { hold.finish() }
+        }
 
         func download(
             from url: URL,
@@ -134,11 +149,46 @@ import Testing
             expectedByteCount: Int64,
             progress: @escaping @Sendable (Int64, Int64?) async -> Void
         ) async throws {
+            let (hold, holdContinuation) = AsyncStream<Void>.makeStream()
+            let isHeld = lock.withLock {
+                downloads += 1
+                guard !isReleased, downloads <= Self.heldDownloads else { return false }
+                holds.append(holdContinuation)
+                return true
+            }
             startedContinuation.yield()
-            for await _ in released {}
+            if isHeld { for await _ in hold {} }
             try Task.checkCancellation()
             guard let payload = payloads[url] else { throw URLError(.fileDoesNotExist) }
             try payload.write(to: destination)
+        }
+    }
+
+    /// Starts the install of `entry` on a task. `ended` finishes when that task ends, so a wait for the download can
+    /// stop when the install fails before its download starts.
+    private func startInstall(
+        _ installer: MLModelInstaller, _ entry: MLModelCatalogEntry
+    ) -> (task: Task<MLModelInstallRecord, Error>, ended: AsyncStream<Void>) {
+        let (ended, endedContinuation) = AsyncStream<Void>.makeStream()
+        let task = Task {
+            defer { endedContinuation.finish() }
+            return try await installer.install(entry) { _ in }
+        }
+        return (task, ended)
+    }
+
+    /// Waits until the transport starts a download. Returns false when the install ends first, so an install that
+    /// fails early fails the test and never hangs it.
+    private func downloadStarted(_ transport: HeldTransport, installEnded ended: AsyncStream<Void>) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await transport.waitForNextStart() }
+            group.addTask {
+                for await _ in ended {}
+                return false
+            }
+            let started = await group.next() ?? false
+            group.cancelAll()
+            return started
         }
     }
 
@@ -744,15 +794,44 @@ import Testing
         let kept = entry(id: "model-kept", plan: plan(files: [("weights.bin", payload, url)]))
         let otherID = MLModelID("model-cancelled")
         let transport = HeldTransport(payloads: [url: payload])
-        let installer = MLModelInstaller(layout: layout, transport: transport)
+        defer { transport.release() }
+        let installer = MLModelInstaller(layout: layout, transport: transport, availableCapacity: { _ in .max })
 
-        let install = Task { try await installer.install(kept) { _ in } }
-        for await _ in transport.started { break }
+        let (install, ended) = startInstall(installer, kept)
+        try #require(await downloadStarted(transport, installEnded: ended))
         await installer.cancelInstall(of: otherID)
         transport.release()
 
         let record = try await install.value
         #expect(installer.installedRecord(for: kept, revision: "rev1") == record)
+    }
+
+    @Test func aCancelledInstallLeavesNoEntryAndTheNextInstallOfTheSameModelRunsAlone() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let layout = MLModelInstallLayout(rootDirectory: root)
+        let payload = Data("cancelled-then-installed".utf8)
+        let url = URL(string: "https://example.test/cancelled-then-installed.bin")!
+        let testEntry = entry(id: "model-recancel", plan: plan(files: [("weights.bin", payload, url)]))
+        let transport = HeldTransport(payloads: [url: payload])
+        defer { transport.release() }
+        let installer = MLModelInstaller(layout: layout, transport: transport, availableCapacity: { _ in .max })
+
+        let (first, firstEnded) = startInstall(installer, testEntry)
+        try #require(await downloadStarted(transport, installEnded: firstEnded))
+        await installer.cancelInstall(of: testEntry.id)
+        await #expect(throws: MLModelInstallError.cancelled) { _ = try await first.value }
+
+        // The install after the cancel registers its own entry, so a second cancel finds it and stops it.
+        let (second, secondEnded) = startInstall(installer, testEntry)
+        try #require(await downloadStarted(transport, installEnded: secondEnded))
+        await installer.cancelInstall(of: testEntry.id)
+        transport.release()
+        await #expect(throws: MLModelInstallError.cancelled) { _ = try await second.value }
+
+        // Both entries are gone: a third install runs its own download and completes.
+        let record = try await installer.install(testEntry) { _ in }
+        #expect(installer.installedRecord(for: testEntry, revision: "rev1") == record)
     }
 
     #if DEBUG
