@@ -204,7 +204,8 @@ struct MainView: View {
             originalsCache: OfflineLibraryManager.shared.originalsCache
         )
         _timelineModel = State(
-            initialValue: TimelineViewModel(repository: backend, feed: feed.feedCore, library: backend))
+            initialValue: TimelineViewModel(
+                repository: backend, feed: feed.feedCore, library: backend, supportSources: .shared))
         _mapClusterModel = State(
             initialValue: TimelineViewModel(repository: backend, feed: feed.feedCore, library: backend))
         let sidebarVisible = SidebarPersistence.resolvedVisible()
@@ -428,7 +429,7 @@ struct MainView: View {
                 guard let completed = uploadCoordinator.latestCompletedUpload else { return }
                 scheduleUploadRefresh(completed)
             }
-            .onChange(of: model.photoBackupController?.uploadedLibraryMutationRevision) { _, _ in
+            .onChange(of: model.photoBackupController?.backedUpLibraryMutationRevision) { _, _ in
                 scheduleLibraryRefreshAfterBackupUpload()
             }
             .onChange(of: model.photoBackupController?.isSyncing ?? false) { wasRunning, isRunning in

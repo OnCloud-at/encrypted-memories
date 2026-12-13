@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import Synchronization
 
 /// A runner event after the recorder captured its durable facts and cosmetic replacement state.
 public enum PendingRuntimeEvent: Sendable, Equatable {
@@ -17,6 +18,10 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
     public let replacementLedger: PendingReplacementLedger
     private let replacementJournal: (any EditReplacementJournaling)?
     private let now: @Sendable () -> Date
+    private let handoffCount = Mutex(0)
+
+    /// Handoffs saved since launch. The backup pass logs the ones that it recorded.
+    public var recordedHandoffs: Int { handoffCount.withLock { $0 } }
 
     public init(
         store: any PendingBackupStore,
@@ -64,6 +69,19 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
         remote: PhotoUID,
         kind: PendingHandoffKind
     ) -> PendingHandoffOutcome {
+        record(source: source, revision: revision, remote: remote, kind: kind, trashesExcluded: true)
+    }
+
+    public func recordFoundHandoff(
+        source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID
+    ) -> PendingHandoffOutcome {
+        record(source: source, revision: revision, remote: remote, kind: .deduplicated, trashesExcluded: false)
+    }
+
+    private func record(
+        source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID, kind: PendingHandoffKind,
+        trashesExcluded: Bool
+    ) -> PendingHandoffOutcome {
         var handoff = PendingHandoff(
             key: PendingSourceKey(source),
             revision: revision,
@@ -71,7 +89,7 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
             kind: kind,
             createdAt: now()
         )
-        let outcome = store.recordHandoff(handoff)
+        let outcome = store.recordHandoff(handoff, trashesExcluded: trashesExcluded)
         guard outcome != .failed else { return outcome }
         // The store keeps the first time of a repeated upload record, and the coordinator orders by that time.
         guard case .readable(let stored?) = store.handoffRead(for: handoff.key, revision: revision) else {
@@ -88,8 +106,22 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
                 return replacementJournal.entry(for: source).allSuperseded
             }
         }
+        handoffCount.withLock { $0 += 1 }
         continuation.yield(.handoff(handoff, outcome))
         return outcome
+    }
+
+    public func latestUnacknowledgedHandoffs(
+        of sources: [UploadSourceIdentity]
+    ) -> [UploadSourceIdentity: PendingHandoff] {
+        guard !sources.isEmpty else { return [:] }
+        let latest = store.latestHandoffs(for: sources.map(PendingSourceKey.init))
+        var handoffs: [UploadSourceIdentity: PendingHandoff] = [:]
+        for source in sources {
+            guard let handoff = latest[PendingSourceKey(source)], !handoff.acknowledged else { continue }
+            handoffs[source] = handoff
+        }
+        return handoffs
     }
 
     public func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? {

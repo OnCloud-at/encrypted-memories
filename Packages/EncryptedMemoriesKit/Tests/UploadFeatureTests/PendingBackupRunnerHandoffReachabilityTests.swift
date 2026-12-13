@@ -133,6 +133,70 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
             remaining.states.filter { $0.key == key && $0.needsRemoteTrash }.compactMap { $0.remote?.nodeID },
             ["runner-B"], "the runner-generated B handoff must remain due after A and C complete")
     }
+
+    /// A photo that the person deletes while the backup checks Proton for it before queueing gets no row from that
+    /// check. The duplicate check of the next pass therefore never finds it and never moves its Proton photo to the
+    /// trash: the Proton photo can belong to another device.
+    func testAPhotoExcludedWhileItsProofIsReadGetsNoRowForTheDuplicateCheck() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("proof-exclusion-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let clock = ChainClock(Date(timeIntervalSince1970: 1_750_000_000))
+        let pending = try XCTUnwrap(
+            PendingBackupManifestStore(
+                url: directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName)))
+        defer { pending.close() }
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(
+                url: directory.appendingPathComponent(UploadBackupSyncQueueManifestStore.databaseFileName)))
+        defer { queue.close() }
+        let state = try XCTUnwrap(
+            UploadBackupStateManifestStore(
+                url: directory.appendingPathComponent(UploadBackupStateManifestStore.databaseFileName)))
+        defer { state.close() }
+        let identities = try XCTUnwrap(
+            UploadIdentityManifestStore(
+                url: directory.appendingPathComponent(UploadIdentityManifestStore.databaseFileName)))
+        defer { identities.close() }
+
+        let source = UploadSourceIdentity.file(directory.appendingPathComponent("chain.jpg"))
+        let key = PendingSourceKey(source)
+        let identity = UploadBackupExternalIdentity(
+            identifier: "cloud-chain", modificationDate: Date(timeIntervalSinceReferenceDate: 50))
+        let proof = UploadRemoteAssetIndexRecord(
+            externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["runner-B"], hashKeyEpoch: "chain-epoch")
+        let preflight = UploadBackupPreflightIndex(store: state, now: { clock.now })
+        let recorder = PendingBackupEventRecorder(store: pending, now: { clock.now })
+        defer { recorder.finish() }
+        let proofResolver = UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [identity: proof]) {
+            // The person deletes the waiting photo while the proof is read.
+            _ = pending.exclude([PendingExclusionRequest(key: key, presentation: nil, remote: nil)], at: clock.now)
+        }
+        let engine = UploadBackupSyncEngine(
+            preflight: preflight, queue: queue, remoteProofResolver: proofResolver, exclusions: pending,
+            events: recorder, now: { clock.now })
+        let runner = BackupSyncRunner(
+            queue: queue, preflight: preflight, resolver: ChainResolver(),
+            identityResolver: UploadDedupePipeline(store: identities, checker: ChainDuplicates(), now: { clock.now }),
+            uploader: ChainUploader(),
+            configuration: .init(throttle: BackupThrottlePolicy(baseConcurrency: 2)),
+            events: recorder, now: { clock.now })
+        let revision = UploadBackupRevision(rawValue: 2)
+
+        _ = try await engine.enqueueBatch([
+            UploadBackupAssetCandidate(
+                snapshot: UploadBackupAssetSnapshot(
+                    source: source, revision: revision, resourceCount: 1, externalIdentity: identity),
+                originalFilename: "chain.jpg", byteCount: 1)
+        ])
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertNil(try queue.entry(for: source, revision: revision))
+        XCTAssertNil(pending.latestHandoffs(for: [key])[key])
+        let excluded = try XCTUnwrap(pending.sourceStateRead(for: key).state)
+        XCTAssertEqual(excluded.desired, .excluded)
+        XCTAssertFalse(excluded.needsRemoteTrash, "no check moves the Proton photo of the deleted photo to the trash")
+    }
 }
 
 private final class ChainStateBoundary: UploadBackupStateStore, @unchecked Sendable {

@@ -742,6 +742,69 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
     }
 
     #if DEBUG
+        /// A photo that the check finds already in Proton shows as the Proton photo only after the library is read
+        /// again, so it asks for that read like an upload does.
+        func testAPhotoFoundAlreadyInProtonAsksTheLibraryToRefresh() async throws {
+            let fixture = try makeControllerFixture(prefix: "backed-up-refresh")
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            let queue = try XCTUnwrap(controller.queueStoreForTesting)
+            let row = { (id: String, state: UploadBackupSyncQueueState) in
+                UploadBackupSyncQueueEntry(
+                    source: .init(kind: .photoLibraryAsset, identifier: id), revision: .init(rawValue: 1),
+                    originalFilename: "\(id).heic", state: state, updatedAt: Date())
+            }
+            XCTAssertTrue(queue.upsert(row("uploaded", .completed)))
+            await controller.refreshStatusFromQueueForTesting()
+            XCTAssertEqual(controller.status.uploaded, 1)
+            let before = controller.backedUpLibraryMutationRevision
+
+            XCTAssertTrue(queue.upsert(row("found", .alreadyBackedUp)))
+            await controller.refreshStatusFromQueueForTesting()
+            XCTAssertEqual(controller.status.alreadyBackedUp, 1)
+
+            XCTAssertEqual(controller.status.uploaded, 1, "no upload happened")
+            XCTAssertNotEqual(controller.backedUpLibraryMutationRevision, before, "the library is read again")
+            await controller.shutdown()
+        }
+
+        /// A remote proof saves its handoff through the controller's own pending recorder, so the grid keeps the
+        /// photo until its Proton photo is listed.
+        func testARemoteProofRecordsItsHandoffThroughTheControllersRecorder() async throws {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("proof-handoff-\(UUID().uuidString)", isDirectory: true)
+            addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+            let suite = "proof-handoff-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            addTeardownBlock { UserDefaults().removePersistentDomain(forName: suite) }
+            let pendingStore = try XCTUnwrap(
+                PendingBackupManifestStore(
+                    url: directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName)))
+            let identity = UploadBackupExternalIdentity(
+                identifier: "cloud-proven", modificationDate: Date(timeIntervalSinceReferenceDate: 50))
+            let proof = UploadRemoteAssetIndexRecord(
+                externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["main-link"], hashKeyEpoch: "epoch")
+            let controller = PhotoLibraryBackupController(
+                configuration: .init(
+                    accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
+                identityResolver: UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [identity: proof]),
+                uploader: MockUploader(), pendingStore: pendingStore)
+            let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "proven", resource: .primary)
+            let candidate = UploadBackupAssetCandidate(
+                snapshot: UploadBackupAssetSnapshot(
+                    source: source, revision: .init(rawValue: 1), editRevision: .unavailable, resourceCount: 1,
+                    externalIdentity: identity),
+                originalFilename: "proven.heic", byteCount: 1)
+
+            try await controller.enqueueForTesting([candidate])
+
+            let handoff = pendingStore.latestHandoffs(for: [PendingSourceKey(source)]).values.first
+            XCTAssertEqual(handoff?.remote, PhotoUID(volumeID: "", nodeID: "main-link"))
+            XCTAssertEqual(handoff?.kind, .deduplicated)
+            await controller.shutdown()
+            pendingStore.close()
+        }
+
         func testUserResolvableRetryStartsAManualPassWithoutClearingTheSystemIssue() async throws {
             let fixture = try makeControllerFixture(
                 prefix: "backup-manual-retry", enabled: true, identityResolver: FakeIdentityResolver(),
@@ -2199,6 +2262,8 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             controller.stopSync()
             let decided = await waitUntil { lines.values.contains { $0.hasPrefix("pass.next") } }
             XCTAssertTrue(decided, "the pass ended")
+            let ended = try XCTUnwrap(lines.values.first { $0.hasPrefix("pass.ended") })
+            XCTAssertTrue(ended.contains("settledAtEnqueueRows=0"), "also without a status baseline: \(ended)")
             if inBackground {
                 XCTAssertFalse(controller.isSyncing, "no pass restarts after the stop")
                 XCTAssertFalse(controller.isAutoResumeScheduledForTesting, "and no timer plans the next pass")

@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import Synchronization
 
 public struct UploadBackupAssetCandidate: Sendable, Equatable {
     public let snapshot: UploadBackupAssetSnapshot
@@ -120,19 +121,27 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
     private let queue: any UploadBackupSyncQueueStore
     private let remoteProofResolver: (any UploadIdentityResolving)?
     private let exclusions: (any UploadBackupExclusionFiltering)?
+    /// Saves the handoff of a photo that a remote proof settles, like the runner does for its duplicate check.
+    private let events: (any BackupItemEventSink)?
     private let now: @Sendable () -> Date
+    private nonisolated let settledCount = Mutex(0)
+
+    /// Rows that settled as backed up when they were queued, since launch. The backup pass logs its share.
+    public nonisolated var rowsSettledAtEnqueue: Int { settledCount.withLock { $0 } }
 
     public init(
         preflight: UploadBackupPreflightIndex,
         queue: any UploadBackupSyncQueueStore,
         remoteProofResolver: (any UploadIdentityResolving)? = nil,
         exclusions: (any UploadBackupExclusionFiltering)? = nil,
+        events: (any BackupItemEventSink)? = nil,
         now: @Sendable @escaping () -> Date = { Date() }
     ) {
         self.preflight = preflight
         self.queue = queue
         self.remoteProofResolver = remoteProofResolver
         self.exclusions = exclusions
+        self.events = events
         self.now = now
     }
 
@@ -225,6 +234,8 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         // A trusted external identity can prove an existing active remote compound before any
         // original bytes are requested. This is optional: a missing, stale, or unavailable remote
         // proof falls through to the normal SHA-1 + Proton duplicate path.
+        var settledByProof = Set<Int>()
+        var refusedProofs: [Int] = []
         if let remoteProofResolver {
             let identities: [UploadBackupExternalIdentity] = candidates.indices.compactMap {
                 index -> UploadBackupExternalIdentity? in
@@ -253,7 +264,24 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                         else {
                             continue
                         }
+                        // The proof names the Proton photo (main link first). With a pending grid its handoff is
+                        // saved before the row settles, so the grid keeps the photo until it is listed. A proof
+                        // without a link and a handoff that cannot be saved leave the photo to the runner's checks.
+                        // Without an event sink (album sync has no pending grid) the proof settles alone.
+                        let snapshot = candidates[index].snapshot
+                        if let events {
+                            guard let link = proof.remoteLinkIDs.first else { continue }
+                            let remote = PhotoUID(volumeID: "", nodeID: link)
+                            guard
+                                events.recordFoundHandoff(
+                                    source: snapshot.source, revision: snapshot.revision, remote: remote) != .failed
+                            else {
+                                refusedProofs.append(index)
+                                continue
+                            }
+                        }
                         decisions[index] = .alreadyBackedUp
+                        settledByProof.insert(index)
                         provenSnapshots.append(candidates[index].snapshot)
                     }
                     try await preflight.markBackedUpBatch(provenSnapshots)
@@ -261,9 +289,17 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 }
             }
         }
+        recordHandoffsOfLocalSettles(candidates, decisions: decisions, except: settledByProof)
+        // A proven photo whose handoff was refused gets a row only while the person still includes it, read after the
+        // last await. A photo deleted meanwhile, or whose answer is unknown, gets no row, as if it was excluded before
+        // the scan: the runner's duplicate check would move the Proton photo that the proof found to the trash. The
+        // proof shows that Proton has the photo, so no backup is lost.
+        let droppedProofs = Set(
+            refusedProofs.filter { events?.exclusion(of: candidates[$0].snapshot.source) != .included })
         var entries: [UploadBackupSyncQueueEntry] = []
         entries.reserveCapacity(candidates.count)
-        for (candidate, decision) in zip(candidates, decisions) {
+        for (index, (candidate, decision)) in zip(candidates, decisions).enumerated()
+        where !droppedProofs.contains(index) {
             let prepared = prepare(candidate, decision: decision)
             result.merge(prepared.delta)
             entries.append(prepared.entry)
@@ -272,8 +308,51 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         guard queue.upsertBatch(entries) else {
             throw Self.localStateError("Backup queue could not persist an asset batch")
         }
-        try removeUnsavedEarlierRevisions(of: entries.filter { $0.state == .alreadyBackedUp })
+        let settled = entries.filter { $0.state == .alreadyBackedUp }
+        settledCount.withLock { $0 += settled.count }
+        try removeUnsavedEarlierRevisions(of: settled)
         return result
+    }
+
+    /// A revision that the local check settles without moving bytes (a favorite, an album, other metadata) holds the
+    /// content of the source's settled revision. While that revision's Proton photo is not listed yet, the new
+    /// revision takes over its handoff, so the photo stays in the grid also after a relaunch. Only the handoff of the
+    /// source's one settled queue row qualifies: an older handoff can outlive a newer acknowledged one, which the
+    /// store deletes after seven days, and name a photo that an edit moved to the Proton trash. Revision values do not
+    /// order a burst main (its revision is hashed), so with several settled rows nothing is taken over. Best effort: a
+    /// failed read or record leaves the row as the local check decided. A source that the person excluded meanwhile
+    /// takes nothing over, so this record never schedules a trash.
+    private func recordHandoffsOfLocalSettles(
+        _ candidates: [UploadBackupAssetCandidate], decisions: [UploadBackupCheckDecision], except proven: Set<Int>
+    ) {
+        guard let events else { return }
+        let settled = candidates.indices.filter { index in
+            guard !proven.contains(index), case .alreadyBackedUp = decisions[index] else { return false }
+            return true
+        }
+        guard !settled.isEmpty else { return }
+        let handoffs = events.latestUnacknowledgedHandoffs(of: settled.map { candidates[$0].snapshot.source })
+        let withHandoff = settled.filter { handoffs[candidates[$0].snapshot.source] != nil }
+        guard !withHandoff.isEmpty else { return }
+        var rows: [UploadBackupQueueRowState] = []
+        for (kind, indices) in Dictionary(grouping: withHandoff, by: { candidates[$0].snapshot.source.kind }) {
+            let identifiers = Set(indices.map { candidates[$0].snapshot.source.identifier })
+            // An unknown read takes nothing over; the rows settle as the local check decided.
+            if case .found(let kindRows) = StoreLookup(catchingRows: {
+                try queue.decisionRows(kind: kind, identifiers: identifiers)
+            }) {
+                rows += kindRows
+            }
+        }
+        for index in withHandoff {
+            let snapshot = candidates[index].snapshot
+            guard let handoff = handoffs[snapshot.source] else { continue }
+            let settledRevisions = rows.filter {
+                $0.source == snapshot.source && $0.revision != snapshot.revision && $0.state.isBackedUp
+            }.map(\.revision)
+            guard settledRevisions == [handoff.revision] else { continue }
+            _ = events.recordFoundHandoff(source: snapshot.source, revision: snapshot.revision, remote: handoff.remote)
+        }
     }
 
     public func missingSourceDiscardGeneration() async throws -> Int64 {

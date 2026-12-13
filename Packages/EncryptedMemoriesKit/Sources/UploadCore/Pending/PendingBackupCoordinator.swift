@@ -176,6 +176,18 @@ public actor PendingBackupCoordinator {
     /// The revision each cached metadata entry belongs to; a new revision can change the capture time.
     private var metadataRevision: [PendingSourceKey: UploadBackupRevision] = [:]
     private var inaccessible = Set<PendingSourceKey>()
+    /// Sources with a queue row that the catalog did not list yet. The catalog sync writes the queue row before the
+    /// catalog row, so one absent answer is not final: the next catalog page or library change reads the source again.
+    private var catalogRecheck = Set<PendingSourceKey>()
+    /// Counts catalog pages and library changes. A read that one of them overtook reads its new rows once more.
+    private var catalogSignals: UInt64 = 0
+    /// Sources that had neither a catalog row nor a queue row when their handoff was read: the photo looks deleted.
+    /// A remote proof records its handoff before the queue row, so a queue row that appears later clears the mark.
+    private var absentWithoutRow = Set<PendingSourceKey>()
+    /// Support counts, kept per dirty source like the tiles.
+    private var settledWithoutHandoff = Set<PendingSourceKey>()
+    private var heldByEarlierHandoff = Set<PendingSourceKey>()
+    private var tilesDroppedAtSettle = 0
     /// Sources with a new revision whose metadata is read again. The tile keeps its current metadata until
     /// then, so it never leaves the grid for a moment (the camera finishing a photo creates a revision).
     private var staleMetadata = Set<PendingSourceKey>()
@@ -202,8 +214,9 @@ public actor PendingBackupCoordinator {
     private var admitsUnchecked = false
     /// The sources that count against `Configuration.uncheckedAdmissionLimit`, kept current from the dirty keys.
     private var uncheckedSources = Set<PendingSourceKey>()
-    /// Sources whose tile showed. They keep it through a retry, a pause, or a new revision whose check has not
-    /// finished, also when a large scan starts meanwhile.
+    /// Sources that the grid admitted in this session: a tile shows for them once their metadata is known. They keep
+    /// that place through a retry, a pause, or a new revision whose check has not finished, also when a large scan
+    /// starts meanwhile.
     private var shownSources = Set<PendingSourceKey>()
     /// Settled revisions whose checkmark showed and ended.
     private var checkmarkShown: [PendingSourceKey: UploadBackupRevision] = [:]
@@ -807,11 +820,25 @@ public actor PendingBackupCoordinator {
         }
     }
 
+    /// The catalog sync wrote a page of the full scan. Queue rows whose catalog row was missing are read again; the
+    /// excluded list waits for the library change at the end of the pass.
+    public func noteCatalogPageWritten() async {
+        guard started, !closed else { return }
+        catalogSignals &+= 1
+        guard !catalogRecheck.isEmpty else { return }
+        dirty.formUnion(catalogRecheck)
+        await refreshMetadata()
+        scheduleMembershipPublish()
+    }
+
     private func checkExcludedAfterLibraryChange() async {
         guard !Task.isCancelled, !closed else { return }
         excludedCheckReading = true
         excludedCheckAgain = false
-        if retryOwedReads() { await refreshMetadata() }
+        catalogSignals &+= 1
+        let recheck = !catalogRecheck.isEmpty
+        dirty.formUnion(catalogRecheck)
+        if retryOwedReads() || recheck { await refreshMetadata() }
         await refreshExcludedAccessibility()
         excludedCheckReading = false
         excludedCheckTask = nil
@@ -875,7 +902,7 @@ public actor PendingBackupCoordinator {
         // keeps the tile. Rows that had settled before only drop their state; there can be many of them.
         let wasActive = gone.filter { key in
             guard let state = previousRows[key]?.state else { return false }
-            return !Self.isBackedUp(state)
+            return !state.isBackedUp
         }
         for key in gone.subtracting(wasActive) where handoffs[key] == nil { dropSourceState(key) }
         let reload = Set(handoffs.keys.filter { $0.kind == kind }).subtracting(current).union(wasActive)
@@ -997,15 +1024,9 @@ public actor PendingBackupCoordinator {
         }
     }
 
-    /// The queue settled the row with a backup: uploaded now or found already backed up. A row that the queue skipped
-    /// as deleted remotely is not backed up.
-    private static func isBackedUp(_ state: UploadBackupSyncQueueState) -> Bool {
-        state == .completed || state == .alreadyBackedUp
-    }
-
     /// Notes each source that `fetched` shows backed up at an earlier revision than its current row.
     private func noteBackedUpBefore(_ fetched: [UploadBackupQueueRowState]) {
-        for row in fetched where Self.isBackedUp(row.state) {
+        for row in fetched where row.state.isBackedUp {
             let key = PendingSourceKey(row.source)
             if let newest = rows[key]?.revision, row.revision < newest { backedUpBefore.insert(key) }
         }
@@ -1016,6 +1037,8 @@ public actor PendingBackupCoordinator {
         // A compound has one row per source; with several revisions, the newest owns the tile.
         if let existing = rows[key], existing.revision > row.revision { return }
         rows[key] = row
+        // The photo exists after all: its queue row came after a handoff that was read before it.
+        if absentWithoutRow.remove(key) != nil { inaccessible.remove(key) }
         if let cached = metadataRevision[key], cached != row.revision {
             // An edit can change the capture time and the media type: read them again, and show the current
             // ones meanwhile.
@@ -1111,7 +1134,7 @@ public actor PendingBackupCoordinator {
     private func rememberDurableHandoffs(for keys: [PendingSourceKey]) {
         let settled = keys.filter { key in
             guard let row = rows[key] else { return handoffs[key] == nil }
-            guard Self.isBackedUp(row.state) else { return false }
+            guard row.state.isBackedUp else { return false }
             return handoffs[key]?.revision != row.revision
         }
         guard !settled.isEmpty else { return }
@@ -1188,6 +1211,8 @@ public actor PendingBackupCoordinator {
             if checkmarkEnded[key] == revision { checkmarkEnded[key] = nil }
             shownSources.remove(key)
             dirty.insert(key)
+            // A source without a row and without a handoff is gone, as after a row reload.
+            if rows[key] == nil, handoffs[key] == nil { dropSourceState(key) }
         }
         _ = store.removeEvidence(items)
         scheduleMembershipPublish()
@@ -1260,7 +1285,7 @@ public actor PendingBackupCoordinator {
         // A recovered commit can remove its queue row before the Proton photo is listed; the durable
         // handoff alone keeps the tile until then.
         guard let row = rows[key] else { return handoffs[key] != nil }
-        let handoff = handoffs[key].flatMap { $0.revision == row.revision ? $0 : nil }
+        let handoff = handoffs[key].flatMap { $0.revision == row.revision ? $0 : nil } ?? heldHandoff(key)
         if key.kind == .photoLibraryAsset, row.state == .queuedForUpload, backedUpBefore.contains(key),
             handoff == nil, evidence[key]?.contains(row.revision) != true
         {
@@ -1289,10 +1314,25 @@ public actor PendingBackupCoordinator {
         }
     }
 
+    /// The handoff that shows a source whose row cannot: a recovered commit without its row, or a revision that
+    /// settled without a handoff of its own. For a settled revision the source's newest unacknowledged handoff keeps
+    /// the tile until its Proton photo is listed, but only when the tile showed in this session. Revision values do
+    /// not tell which handoff is newer (a burst main has a hashed revision), so after a relaunch a handoff of another
+    /// revision never holds: an earlier upload whose Proton photo an edit moved to the trash must not show beside the
+    /// newer photo.
+    ///
+    /// Accepted limits after a relaunch: a photo whose queue write failed after its handoff was saved shows when the
+    /// next pass writes its row. A burst whose metadata changed shows only when the listing shows its Proton photo:
+    /// `absorb` keeps the row with the greatest revision value, which need not be the revision that holds the handoff.
+    private func heldHandoff(_ key: PendingSourceKey) -> PendingHandoff? {
+        guard let handoff = handoffs[key] else { return nil }
+        guard let row = rows[key] else { return handoff }
+        return row.state.isBackedUp && handoff.revision != row.revision && shownSources.contains(key) ? handoff : nil
+    }
+
     private func tile(for key: PendingSourceKey) -> PendingTile? {
         guard isCandidate(key), let metadata = metadata[key] else { return nil }
-        guard let row = rows[key] else {
-            guard let handoff = handoffs[key] else { return nil }
+        if let handoff = heldHandoff(key) {
             return PendingTile(
                 key: key,
                 item: Self.item(for: key, metadata: metadata),
@@ -1304,8 +1344,9 @@ public actor PendingBackupCoordinator {
                 replaces: currentReplacements(for: key, revision: handoff.revision) ?? []
             )
         }
+        guard let row = rows[key] else { return nil }
         let handoff = handoffs[key].flatMap { $0.revision == row.revision ? $0.remote : nil }
-        let settled = Self.isBackedUp(row.state)
+        let settled = row.state.isBackedUp
         let replaces = currentReplacements(for: key, revision: row.revision) ?? (settled ? [] : earlierUploads(of: key))
         let badge: PendingUploadBadge =
             switch row.state {
@@ -1380,9 +1421,11 @@ public actor PendingBackupCoordinator {
         }
         guard !missing.isEmpty else { return }
         let requested = Dictionary(uniqueKeysWithValues: missing.map { ($0, currentRevision($0)) })
+        let signals = catalogSignals
         let answer = await metadataProvider.metadataAnswer(for: Array(missing))
         let fetched = answer.metadata
         guard !closed else { return }
+        var overtaken = false
         for key in missing {
             // The source may have left or changed revision while the fetch ran; its next event refetches.
             guard metadata[key] == nil || staleMetadata.contains(key), isCandidate(key),
@@ -1392,6 +1435,7 @@ public actor PendingBackupCoordinator {
                 metadata[key] = value
                 metadataRevision[key] = requested[key] ?? nil
                 staleMetadata.remove(key)
+                catalogRecheck.remove(key)
             } else if answer.unknown.contains(key) {
                 // A failed read proves nothing: the source keeps its current metadata and its next event reads again.
                 continue
@@ -1399,12 +1443,24 @@ public actor PendingBackupCoordinator {
                 // The catalog does not know the new revision yet; the current metadata stays until the next
                 // revision. A deleted photo leaves through `noteSourcesMissing`.
                 metadataRevision[key] = requested[key] ?? nil
+            } else if catalogSignals != signals, rows[key] != nil {
+                // A catalog page or a library change during the read came too early for this row: read it again now.
+                overtaken = true
+            } else if rows[key] != nil {
+                // The catalog row can still come after the queue row: read it again at the next catalog page or library
+                // change. Without metadata the source has no tile meanwhile, and an unchecked row still counts toward
+                // the admission limit, because it is a photo of the running scan.
+                catalogRecheck.insert(key)
             } else {
+                // Only a handoff without a catalog row: the photo left the library, or its queue row and catalog
+                // row have not come yet. It is not read again; a queue row that comes clears the mark in `absorb`.
                 inaccessible.insert(key)
+                absentWithoutRow.insert(key)
             }
         }
         // A publication during the fetch may have consumed these keys before their metadata existed.
         dirty.formUnion(missing)
+        if overtaken { await refreshMetadata() }
     }
 
     private func currentRevision(_ key: PendingSourceKey) -> UploadBackupRevision? {
@@ -1440,6 +1496,7 @@ public actor PendingBackupCoordinator {
         for key in dirty {
             let old = tilesByKey[key]
             let new = tile(for: key)
+            noteSupportCounts(key, old: old, new: new)
             guard old != new else { continue }
             changed = true
             if let old, let index = position(of: old) { orderedTiles.remove(at: index) }
@@ -1448,6 +1505,27 @@ public actor PendingBackupCoordinator {
         }
         dirty.removeAll(keepingCapacity: true)
         return changed
+    }
+
+    private func noteSupportCounts(_ key: PendingSourceKey, old: PendingTile?, new: PendingTile?) {
+        // A source leaves the catalog re-read when its row left, it was hidden, or it can no longer show (excluded,
+        // settled without a handoff, skipped). Each of these changes marks the source dirty.
+        if catalogRecheck.contains(key), rows[key] == nil || inaccessible.contains(key) || !isCandidate(key) {
+            catalogRecheck.remove(key)
+        }
+        let settledRow = rows[key].flatMap { $0.state.isBackedUp ? $0 : nil }
+        let held = heldHandoff(key)
+        if let settledRow, handoffs[key]?.revision != settledRow.revision, held == nil {
+            settledWithoutHandoff.insert(key)
+        } else {
+            settledWithoutHandoff.remove(key)
+        }
+        if settledRow != nil, held != nil, new != nil {
+            heldByEarlierHandoff.insert(key)
+        } else {
+            heldByEarlierHandoff.remove(key)
+        }
+        if let old, !old.isSettled, new == nil, settledRow != nil { tilesDroppedAtSettle += 1 }
     }
 
     private func insertionIndex(for item: PhotoItem) -> Int {
@@ -1536,9 +1614,21 @@ public actor PendingBackupCoordinator {
             progress: progress,
             trashTiles: lists.trash,
             excludedTiles: lists.excluded,
-            favoriteIntents: favorites
+            favoriteIntents: favorites,
+            counts: supportCounts()
         )
         snapshotContinuation.yield(snapshot)
+    }
+
+    private func supportCounts() -> PendingGridCounts {
+        var counts = PendingGridCounts()
+        counts.inaccessibleSources = inaccessible.count
+        counts.sourcesWithoutMetadata = catalogRecheck.count
+        counts.settledWithoutHandoff = settledWithoutHandoff.count
+        counts.unacknowledgedHandoffs = handoffs.count
+        counts.tilesHeldByEarlierHandoff = heldByEarlierHandoff.count
+        counts.tilesDroppedAtSettle = tilesDroppedAtSettle
+        return counts
     }
 
     private func excludedLists() -> (trash: [PendingTile], excluded: [PendingTile]) {

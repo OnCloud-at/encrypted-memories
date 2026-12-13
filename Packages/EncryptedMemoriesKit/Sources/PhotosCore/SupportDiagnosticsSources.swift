@@ -21,6 +21,7 @@ public final class SupportDiagnosticsSources: @unchecked Sendable {
     private final class ThumbnailRegistration {}
     private var thumbnailRegistration: ThumbnailRegistration?
     private var pendingGrid = PendingGridSupportSnapshot()
+    private var libraryListing = LibrarySyncSupportSnapshot()
     private let trail: SupportEventTrail
 
     public init(trail: SupportEventTrail = .shared) {
@@ -145,9 +146,19 @@ public final class SupportDiagnosticsSources: @unchecked Sendable {
         lock.withLock { pendingGrid }
     }
 
+    /// All Photos reports what its grid shows and how its first load listing ended.
+    public func publishLibraryListing(_ update: (inout LibrarySyncSupportSnapshot) -> Void) {
+        lock.withLock { update(&libraryListing) }
+    }
+
     public func librarySnapshot(now: Date) async -> LibrarySyncSupportSnapshot {
         let source = lock.withLock { library }
-        return await source?.librarySyncSupportSnapshot(now: now) ?? LibrarySyncSupportSnapshot()
+        var snapshot = await source?.librarySyncSupportSnapshot(now: now) ?? LibrarySyncSupportSnapshot()
+        let listing = lock.withLock { libraryListing }
+        snapshot.shownAuthority = listing.shownAuthority
+        snapshot.lastListingOutcome = listing.lastListingOutcome
+        snapshot.launchListingMs = listing.launchListingMs
+        return snapshot
     }
 
     public func queueSnapshots() -> [BackupQueueSupportSnapshot] {

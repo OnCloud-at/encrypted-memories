@@ -100,7 +100,8 @@ final class FolderBackupController {
                 preflight: preflight,
                 queue: queueStore,
                 remoteProofResolver: identityResolver,
-                exclusions: pendingStore
+                exclusions: pendingStore,
+                events: pendingRecorder
             )
             runner = BackupSyncRunner(
                 queue: queueStore,

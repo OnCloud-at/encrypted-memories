@@ -167,9 +167,10 @@ public final class PhotoLibraryBackupController {
     /// Latest catalog scan tally for diagnostics. It is not upload progress and is not shown in the backup
     /// status row.
     public private(set) var lastCatalogProgress: PhotoLibraryCatalogProgress?
-    /// Bumps only when durable queue truth records newly uploaded media bytes. UI hosts observe this
-    /// to refresh their library immediately; duplicate matches do not cause needless timeline loads.
-    public private(set) var uploadedLibraryMutationRevision: UInt64 = 0
+    /// Bumps when durable queue truth records a newly uploaded photo or a photo found already in Proton. UI hosts
+    /// observe this to refresh their library, so the Proton photo replaces the local tile; the hosts' refresh
+    /// interval bounds the reads while a pass runs.
+    public private(set) var backedUpLibraryMutationRevision: UInt64 = 0
 
     /// False when the dedupe manifest, backup stores, or execution lock could not open - backup
     /// then refuses to run rather than risking duplicate uploads or multiple drainers.
@@ -261,6 +262,8 @@ public final class PhotoLibraryBackupController {
     /// Tells the pending grid that the catalog took in changes of the photo library, or that the app became active,
     /// so the excluded list shows only photos that still exist. Set by `PendingGridSession`.
     @ObservationIgnored var onLibraryChange: (@MainActor () -> Void)?
+    /// A page of the full scan reached the catalog: pending photos whose catalog row came late can show.
+    @ObservationIgnored var onCatalogPageWritten: (@MainActor () -> Void)?
     /// The runner ended the current pass waiting for Wi-Fi. Reset when a pass starts.
     private var passWaitedForWiFi = false
     private var passPausedByPolicy = false
@@ -289,6 +292,9 @@ public final class PhotoLibraryBackupController {
     private var runStartedAt = ContinuousClock.now
     /// The counts at the start of the active run; nil before the first status projection, which gives no baseline.
     private var progressAtRunStart: BackupSyncProgress?
+    /// Running totals at the start of the pass, for its share in `pass.ended`.
+    private var handoffsAtRunStart: Int?
+    private var settledAtEnqueueAtRunStart: Int?
     private var hasStatusProjection = false
     private var runnerStopRequestedAt: ContinuousClock.Instant?
     private var lastProgressLogAt: ContinuousClock.Instant?
@@ -306,7 +312,7 @@ public final class PhotoLibraryBackupController {
     private var firstNetworkPathWaitEnded = false
     private var consecutiveNoProgressRuns = 0
     private var backedUpAtRunStart = 0
-    private var lastObservedUploadedCount: Int?
+    private var lastObservedBackedUpCounts: (uploaded: Int, alreadyBackedUp: Int)?
     private var activeRunID: String?
     /// The owner that started the active run. A background window may take over only an automatic foreground pass.
     private var activeRunOwner: BackupExecutionOwner?
@@ -438,7 +444,8 @@ public final class PhotoLibraryBackupController {
                 preflight: preflight,
                 queue: queueStore,
                 remoteProofResolver: identityResolver,
-                exclusions: pendingStore
+                exclusions: pendingStore,
+                events: pendingRecorder
             )
             runner = BackupSyncRunner(
                 queue: queueStore,
@@ -1827,6 +1834,7 @@ public final class PhotoLibraryBackupController {
             engine: engine,
             changes: changes,
             onLibraryChange: { [weak self] in await self?.noteLibraryChange() },
+            onCatalogPageWritten: { [weak self] in await self?.noteCatalogPageWritten() },
             commitChanges: commitChanges
         )
     }
@@ -2124,6 +2132,17 @@ public final class PhotoLibraryBackupController {
             isEnabled = true
         }
 
+        /// Projects the queue into the status, as every queue write of a pass does, and returns once the status shows it.
+        internal func refreshStatusFromQueueForTesting() async {
+            await statusSetupTask?.value
+            await refreshFromQueue()?.value
+        }
+
+        /// Queues candidates through the controller's own engine, as the catalog sync of a pass does.
+        internal func enqueueForTesting(_ candidates: [UploadBackupAssetCandidate]) async throws {
+            _ = try await engine?.enqueueBatch(candidates)
+        }
+
         /// A library change, as the change monitor reports it.
         internal func noteLibraryChangeForTesting() {
             scheduleChangeDrivenSync()
@@ -2390,6 +2409,10 @@ public final class PhotoLibraryBackupController {
         onLibraryChange?()
     }
 
+    private func noteCatalogPageWritten() {
+        onCatalogPageWritten?()
+    }
+
     private func startObservingChanges() {
         guard changeSubscription == nil else { return }
         changeSubscription = monitor.subscribe { [weak self] in
@@ -2578,6 +2601,8 @@ public final class PhotoLibraryBackupController {
         let pausedByPolicy: Bool
         let startedAt: ContinuousClock.Instant
         let progressAtStart: BackupSyncProgress?
+        let handoffsAtStart: Int?
+        let settledAtEnqueueAtStart: Int?
         let stopRequestedAt: ContinuousClock.Instant?
     }
 
@@ -2585,6 +2610,8 @@ public final class PhotoLibraryBackupController {
     private func logPassStart(owner: BackupExecutionOwner, scanOnly: Bool) {
         runStartedAt = .now
         progressAtRunStart = hasStatusProjection ? lastProjectedProgress : nil
+        handoffsAtRunStart = pendingRecorder?.recordedHandoffs
+        settledAtEnqueueAtRunStart = engine?.rowsSettledAtEnqueue
         runnerStopRequestedAt = nil
         lastProgressLogAt = .now
         backgroundLog.notice(
@@ -2634,6 +2661,15 @@ public final class PhotoLibraryBackupController {
         // The status shows no line for photos that the duplicate check could not read; support reads their count here.
         if progress.remoteContentIndexHealth.shouldWarn {
             fields.append((.init("dedupeUnresolved"), .count(progress.remoteContentIndexHealth.unresolvedCount)))
+        }
+        // Rows settled when they were queued keep their tile only with a handoff; both counts also log without a
+        // status baseline. `handoffsRecorded` counts every handoff of the account's recorder: on the Mac the
+        // watched-folder backup shares it.
+        if let start = ended.settledAtEnqueueAtStart, let engine {
+            fields.append((.init("settledAtEnqueueRows"), .count(engine.rowsSettledAtEnqueue - start)))
+        }
+        if let start = ended.handoffsAtStart, let pendingRecorder {
+            fields.append((.init("handoffsRecorded"), .count(pendingRecorder.recordedHandoffs - start)))
         }
         // Before the first status projection the pass has no counts to compare with.
         guard let start = ended.progressAtStart else {
@@ -2862,7 +2898,7 @@ public final class PhotoLibraryBackupController {
         logProgressIfDue(projection.progress)
         guard projection.status != status else { return }
         status = projection.status
-        noteUploadedLibraryMutation(projection.progress.uploaded)
+        noteUploadedLibraryMutation(projection.progress)
     }
 
     private func beginScanPhase() {
@@ -3003,6 +3039,7 @@ public final class PhotoLibraryBackupController {
         let ended = EndedPass(
             owner: activeRunOwner ?? .foreground, stopped: stopTask != nil, waitedForWiFi: passWaitedForWiFi,
             pausedByPolicy: passPausedByPolicy, startedAt: runStartedAt, progressAtStart: progressAtRunStart,
+            handoffsAtStart: handoffsAtRunStart, settledAtEnqueueAtStart: settledAtEnqueueAtRunStart,
             stopRequestedAt: runnerStopRequestedAt)
         if !isShuttingDown,
             let lock = lockStore?.currentLock(), lock.runID == runID,
@@ -3187,11 +3224,12 @@ public final class PhotoLibraryBackupController {
         return "\(bridged.domain) \(bridged.code)"
     }
 
-    private func refreshFromQueue() {
-        guard let statusProjector else { return }
+    @discardableResult
+    private func refreshFromQueue() -> Task<Void, Never>? {
+        guard let statusProjector else { return nil }
         let request = nextStatusProjectionRequest()
         let generation = statusProjectionGeneration
-        Task {
+        return Task {
             _ = await statusProjector.projectNow(
                 context: request.context,
                 generation: generation,
@@ -3208,15 +3246,14 @@ public final class PhotoLibraryBackupController {
         return (projectionContext, statusProjectionRevision)
     }
 
-    private func noteUploadedLibraryMutation(_ uploadedCount: Int) {
-        guard let previous = lastObservedUploadedCount else {
-            lastObservedUploadedCount = uploadedCount
-            return
+    private func noteUploadedLibraryMutation(_ progress: BackupSyncProgress) {
+        let counts = (uploaded: progress.uploaded, alreadyBackedUp: progress.alreadyBackedUp)
+        if let previous = lastObservedBackedUpCounts,
+            counts.uploaded > previous.uploaded || counts.alreadyBackedUp > previous.alreadyBackedUp
+        {
+            backedUpLibraryMutationRevision &+= 1
         }
-        if uploadedCount > previous {
-            uploadedLibraryMutationRevision &+= 1
-        }
-        lastObservedUploadedCount = uploadedCount
+        lastObservedBackedUpCounts = counts
     }
 
     /// Keeps the display awake while a backup pass is actively running (iOS host implements

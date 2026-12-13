@@ -284,15 +284,19 @@ public final class TimelineViewModel {
         @MainActor (_ items: [PhotoItem], _ authority: SourceInventoryAuthority) async -> WholeLibraryAdmission
 
     private let admitWholeLibrary: WholeLibraryAdmitter?
+    /// Receives what All Photos shows and how its first listing ended. Only the main timeline of a host passes it, so
+    /// the grid of a picker or a map cannot replace its values.
+    private let supportSources: SupportDiagnosticsSources?
 
     public init(
         repository: PhotosRepository, feed: ThumbnailFeedCore, library: PhotoLibraryProvider? = nil,
-        admitWholeLibrary: WholeLibraryAdmitter? = nil
+        admitWholeLibrary: WholeLibraryAdmitter? = nil, supportSources: SupportDiagnosticsSources? = nil
     ) {
         self.repository = repository
         self.library = library
         self.feed = feed
         self.admitWholeLibrary = admitWholeLibrary
+        self.supportSources = supportSources
     }
 
     /// Drains additions discovered while an authoritative startup load replaced a persisted inventory.
@@ -425,6 +429,7 @@ public final class TimelineViewModel {
         wholeLibraryInventoryAuthority = authority
         wholeLibraryInventoryAuthorityRevision &+= 1
         wholeLibraryWriteCount &+= 1
+        supportSources?.publishLibraryListing { $0.shownAuthority = authority }
         updateLaunchRefreshActivity()
     }
 
@@ -1074,13 +1079,26 @@ public final class TimelineViewModel {
         provisionalGeneration &+= 1
         let progressGeneration = provisionalGeneration
         let access = hadInventoryBaseline ? nil : await feed.beginProvisionalThumbnailAccess()
+        let listingStart = ContinuousClock.now
         await countingWholeLibraryListing {
             await loadInitialInventorySnapshot(
                 hadInventoryBaseline: hadInventoryBaseline, progressGeneration: progressGeneration,
                 publishedBeforeLoad: publishedBeforeLoad, thumbnailAccess: access)
         }
+        let milliseconds = Int(((ContinuousClock.now - listingStart) / .milliseconds(1)).rounded())
+        supportSources?.publishLibraryListing { $0.launchListingMs = milliseconds }
         clearProvisionalTimeline(generation: progressGeneration)
         if let access { await feed.endProvisionalThumbnailAccess(access) }
+    }
+
+    /// A listing that a newer publication or a newer source inventory overtook shows nothing; the support report counts
+    /// it unless its task was cancelled.
+    private func noteListingSuperseded() {
+        if !Task.isCancelled { noteListingOutcome(.superseded) }
+    }
+
+    private func noteListingOutcome(_ outcome: LibrarySyncSupportSnapshot.ListingOutcome) {
+        supportSources?.publishLibraryListing { $0.lastListingOutcome = outcome }
     }
 
     private func loadInitialInventorySnapshot(
@@ -1101,12 +1119,17 @@ public final class TimelineViewModel {
             let projection = await normalizeOffMain(refreshed.sections, for: .all)
             // A cancellation or a newer publication of the whole library during the read supersedes this older listing.
             // Another route's grid does not: it leaves the whole library unchanged.
-            guard !Task.isCancelled, publishedBeforeLoad == wholeLibraryPublication else { return }
+            guard !Task.isCancelled, publishedBeforeLoad == wholeLibraryPublication else {
+                noteListingSuperseded()
+                return
+            }
             let admission = await admit(projection, as: .authoritative)
             guard !Task.isCancelled, publishedBeforeLoad == wholeLibraryPublication, admission != .superseded else {
+                noteListingSuperseded()
                 return
             }
             guard admission == .accepted else {
+                noteListingOutcome(.refused)
                 if filter == .all {
                     lastWholeLibraryListingFailure = ""
                     reportInitialContentFailure()
@@ -1116,6 +1139,7 @@ public final class TimelineViewModel {
             guard filter == .all else {
                 // A route switch during the read: the listing is the whole library, but the grid keeps its route.
                 settleWholeLibrary(projection)
+                noteListingOutcome(.published)
                 return
             }
             initialAuthoritativeAddedUIDs =
@@ -1133,9 +1157,11 @@ public final class TimelineViewModel {
             // user's scroll position) untouched.
             await applyAllContent(projection)
             initialLibraryChangeToken = refreshed.monitorBaseline(afterPublishing: true)
+            noteListingOutcome(.published)
         } catch {
             // A cancelled owner cannot publish. A backend cancellation of an active read is a load failure.
             guard !Task.isCancelled, filter == .all else { return }
+            noteListingOutcome(.failed)
             initialLoadFailureReason = TimelineRefreshFailurePolicy.reason(for: error)
             lastWholeLibraryListingFailure = LibraryLoadFailureMessage.message(for: error)
             applyInitialLoad(.failed(message: LibraryLoadFailureMessage.message(for: error), retryable: true))

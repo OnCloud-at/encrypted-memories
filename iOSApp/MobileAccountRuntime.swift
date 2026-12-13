@@ -86,7 +86,7 @@ final class MobileAccountRuntime {
             }
         wasSigningOut = libraryModel.isSigningOut
         uploadSignals = UploadRefreshSignalTracker(
-            backupRevision: libraryModel.photoBackup?.uploadedLibraryMutationRevision,
+            backupRevision: libraryModel.photoBackup?.backedUpLibraryMutationRevision,
             manualRevision: libraryModel.facade?.uploadCoordinator.completedUploadRevision,
             passIsRunning: libraryModel.photoBackup?.isSyncing ?? false)
         observeLibrarySignals()
@@ -229,7 +229,7 @@ final class MobileAccountRuntime {
         withObservationTracking {
             _ = libraryModel.isSigningOut
             _ = libraryModel.timeline
-            _ = libraryModel.photoBackup?.uploadedLibraryMutationRevision
+            _ = libraryModel.photoBackup?.backedUpLibraryMutationRevision
             _ = libraryModel.photoBackup?.isSyncing
             _ = libraryModel.facade?.uploadCoordinator.completedUploadRevision
         } onChange: { [weak self] in
@@ -250,7 +250,7 @@ final class MobileAccountRuntime {
         followWidgetLibrary()
 
         let outcome = uploadSignals.observe(
-            backupRevision: libraryModel.photoBackup?.uploadedLibraryMutationRevision,
+            backupRevision: libraryModel.photoBackup?.backedUpLibraryMutationRevision,
             manualRevision: libraryModel.facade?.uploadCoordinator.completedUploadRevision,
             passIsRunning: libraryModel.photoBackup?.isSyncing ?? false)
         switch outcome.refresh {

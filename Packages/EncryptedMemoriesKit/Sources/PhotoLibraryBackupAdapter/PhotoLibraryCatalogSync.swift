@@ -151,6 +151,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
         engine: any UploadBackupCandidateEnqueueing,
         changes: PhotoLibraryChangeMonitor.ChangeSet,
         onLibraryChange: @Sendable () async -> Void = {},
+        onCatalogPageWritten: @Sendable () async -> Void = {},
         commitChanges: @Sendable () -> Void
     ) async throws {
         guard store.isOperational() else {
@@ -215,7 +216,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
                 throw PhotoLibraryCatalogSyncError.scanStateNotReset
             }
         }
-        _ = try await runFullScan(engine: engine, onSnapshotReady: commitChanges)
+        _ = try await runFullScan(engine: engine, onSnapshotReady: commitChanges, onPageWritten: onCatalogPageWritten)
         await onLibraryChange()
     }
 
@@ -291,9 +292,12 @@ public struct PhotoLibraryCatalogSync: Sendable {
     /// The full library scan. `onSnapshotReady` runs once the identifier snapshot of the scan is saved and synchronized
     /// to disk, before the first metadata read of this pass. When the synchronization fails, it runs after the scan
     /// completes and a second synchronization succeeds; otherwise it does not run.
+    /// `onPageWritten` follows the catalog write of each page: a photo whose queue row came before its catalog row
+    /// shows then, not only after the whole scan.
     private func runFullScan(
         engine: any UploadBackupCandidateEnqueueing,
-        onSnapshotReady: @Sendable () -> Void
+        onSnapshotReady: @Sendable () -> Void,
+        onPageWritten: @Sendable () async -> Void = {}
     ) async throws -> PhotoLibraryCatalogProgress {
         let observedAt = now()
         var progress = PhotoLibraryCatalogProgress()
@@ -393,6 +397,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
             }
             progress.executionCompletedUnitCount = Int64(metadataWorkBase + cursor)
             onProgress?(progress)
+            await onPageWritten()
         }
 
         // The enumeration reached the end, so the epoch is complete.

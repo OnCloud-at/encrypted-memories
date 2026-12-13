@@ -1533,6 +1533,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             DebugLog.log("timeline: Live Photo motion mark not saved; the next load reads the types again")
         }
         if result.succeeded, result.sweptRows > 0 { timelineLostPhotos = true }
+        if result.succeeded, !result.skippedUnchanged {
+            let written = (librarySupport.savedLibraryWrittenAt ?? []) + [Date()]
+            librarySupport.savedLibraryWrittenAt = Array(written.suffix(5))
+        }
         if !result.succeeded {
             DebugLog.log("timeline: cache save failed - validation token not published")
         } else if result.skippedUnchanged {
