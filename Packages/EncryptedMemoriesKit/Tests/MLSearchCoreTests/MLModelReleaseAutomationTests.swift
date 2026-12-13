@@ -688,6 +688,687 @@ import Testing
         #expect(verification.status == 0, Comment(rawValue: verification.error))
     }
 
+    // MARK: Modular catalog
+
+    @Test func modularCatalogComesFromTheSameRunAndLeavesTheCurrentPairUntouched() throws {
+        let plain = try makeFixture()
+        let modular = try makeFixture()
+        defer { [plain, modular].forEach { try? FileManager.default.removeItem(at: $0.root) } }
+        try Data(contentsOf: plain.signingSeed).write(to: modular.signingSeed, options: .atomic)
+        let parts = [
+            try makePart(modular, role: "text", withTokenizer: true),
+            try makePart(modular, role: "image", withTokenizer: false),
+        ]
+
+        let withoutParts = try runRelease(plain)
+        let withParts = try runRelease(modular, modularCatalog: true, parts: parts)
+
+        #expect(withoutParts.status == 0, Comment(rawValue: withoutParts.error))
+        #expect(withParts.status == 0, Comment(rawValue: withParts.error))
+        // The current documents are the same bytes whether or not a modular catalog is generated.
+        for name in ["catalog-v1.json", "catalog-v2.json"] {
+            #expect(
+                try Data(contentsOf: plain.output.appendingPathComponent(name))
+                    == Data(contentsOf: modular.output.appendingPathComponent(name)), "\(name) changed")
+        }
+        let pointer = try Self.loadJSON(modular.output.appendingPathComponent("active-pair.json"))
+        let payload = try #require(pointer["payload"] as? [String: Any])
+        #expect(payload["schemaVersion"] as? Int == 1)
+        #expect((payload["objects"] as? [[String: Any]])?.count == 5)
+        #expect(!FileManager.default.fileExists(atPath: plain.output.appendingPathComponent("active-v3.json").path))
+
+        let current = try Self.loadJSON(modular.output.appendingPathComponent("catalog-v2.json"))
+        let catalog = try Self.loadJSON(modular.output.appendingPathComponent("catalog-v3.json"))
+        #expect(catalog["schemaVersion"] as? Int == 3)
+        #expect(catalog["catalogSequence"] as? Int == current["catalogSequence"] as? Int)
+        let model = try #require((catalog["models"] as? [[String: Any]])?.first)
+        let currentModel = try #require((current["models"] as? [[String: Any]])?.first)
+        let modelParts = try #require(model["parts"] as? [[String: Any]])
+        #expect(modelParts.compactMap { $0["role"] as? String } == ["full", "image", "text"])
+        let full = try #require(modelParts.first { $0["role"] as? String == "full" })
+        #expect((full["artifacts"] as? NSArray) == (currentModel["artifacts"] as? NSArray))
+        #expect(full["revision"] as? String == currentModel["revision"] as? String)
+        let text = try #require(modelParts.first { $0["role"] as? String == "text" })
+        #expect((text["revision"] as? String)?.hasPrefix("t1-") == true)
+
+        let modularPointer = try Self.loadJSON(modular.output.appendingPathComponent("active-v3.json"))
+        let modularPayload = try #require(modularPointer["payload"] as? [String: Any])
+        #expect(modularPayload["schemaVersion"] as? Int == 3)
+        #expect(modularPayload["pairID"] as? String == payload["pairID"] as? String)
+        #expect(
+            (modularPayload["objects"] as? [[String: Any]])?.compactMap { $0["name"] as? String }.sorted()
+                == ["catalog-v3.json", "catalog-v3.sig"])
+
+        // Publication order: immutable objects, then active-pair.json, then active-v3.json.
+        let publisher = try String(
+            contentsOf: modular.output.appendingPathComponent("publish-r2.sh"), encoding: .utf8)
+        let pairID = try #require(payload["pairID"] as? String)
+        for name in ["catalog-v3.json", "catalog-v3.sig"] {
+            #expect(publisher.contains("catalog-history/\(pairID)/\(name)"), "\(name) is not uploaded as history")
+        }
+        // The provenance lists the parts of a modular run, and does not change for a run without the flag.
+        let provenance = try Self.loadJSON(modular.output.appendingPathComponent("provenance-v1.json"))
+        let provenanceParts = try #require(
+            (provenance["models"] as? [[String: Any]])?.first?["parts"] as? [[String: Any]])
+        #expect(provenanceParts.compactMap { $0["role"] as? String } == ["image", "text"])
+        let plainProvenance = try Self.loadJSON(plain.output.appendingPathComponent("provenance-v1.json"))
+        #expect((plainProvenance["models"] as? [[String: Any]])?.first?["parts"] == nil)
+        // The evidence of the parts is part of the release metadata.
+        #expect(publisher.contains("model-releases/\(pairID)/part-evidence-v1.json"))
+        let evidence = try Self.loadJSON(modular.output.appendingPathComponent("part-evidence-v1.json"))
+        let evidenceParts = try #require(evidence["parts"] as? [[String: Any]])
+        #expect(evidenceParts.compactMap { $0["role"] as? String } == ["image", "text"])
+        #expect(evidenceParts.compactMap { $0["revision"] as? String }.contains(text["revision"] as? String ?? ""))
+        #expect((evidenceParts.first?["parity"] as? [String: Any])?["top1Agreement"] as? Double == 0.972)
+        #expect((evidence["carried"] as? [Any])?.isEmpty == true)
+        let partUpload = try #require(publisher.range(of: "/\((text["revision"] as? String) ?? "")/"))
+        let currentActivation = try #require(publisher.range(of: "publish_pointer '"))
+        let modularActivation = try #require(publisher.range(of: "publish_modular_pointer '"))
+        #expect(partUpload.lowerBound < currentActivation.lowerBound)
+        #expect(currentActivation.lowerBound < modularActivation.lowerBound)
+        let plainPublisher = try String(
+            contentsOf: plain.output.appendingPathComponent("publish-r2.sh"), encoding: .utf8)
+        #expect(!plainPublisher.contains("active-v3.json"))
+
+        // The checks of the release workflow accept the pair and its modular catalog, and refuse a changed copy.
+        let verifier = Self.repositoryRoot.appendingPathComponent("scripts/verify-ml-release-pair.py")
+        let accepted = try Self.run(
+            executable: URL(fileURLWithPath: "/usr/bin/env"),
+            arguments: ["python3", verifier.path, modular.output.path])
+        #expect(accepted.status == 0, Comment(rawValue: accepted.error))
+        let tampered = modular.root.appendingPathComponent("tampered", isDirectory: true)
+        try FileManager.default.copyItem(at: modular.output, to: tampered)
+        var changed = try Self.loadJSON(tampered.appendingPathComponent("catalog-v3.json"))
+        var changedModels = try #require(changed["models"] as? [[String: Any]])
+        changedModels[0]["revision"] = "r1-0000000000000000"
+        changed["models"] = changedModels
+        try Self.writeJSON(changed, to: tampered.appendingPathComponent("catalog-v3.json"))
+        let rejected = try Self.run(
+            executable: URL(fileURLWithPath: "/usr/bin/env"), arguments: ["python3", verifier.path, tampered.path])
+        #expect(rejected.status != 0)
+
+        // The same signing key signs the modular catalog and its pointer.
+        let keys = try trustedKeys(modular).path
+        let signatureVerifier = Self.repositoryRoot.appendingPathComponent("scripts/verify-ml-catalog-signature.swift")
+        let pointerCheck = try Self.run(
+            executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+            arguments: [
+                "swift", signatureVerifier.path, "--keys", keys, "--pointer",
+                modular.output.appendingPathComponent("active-v3.json").path,
+            ])
+        #expect(pointerCheck.status == 0, Comment(rawValue: pointerCheck.error))
+        let catalogCheck = try Self.run(
+            executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
+            arguments: [
+                "swift", signatureVerifier.path, "--keys", keys,
+                modular.output.appendingPathComponent("catalog-v3.json").path,
+                modular.output.appendingPathComponent("catalog-v3.sig").path,
+            ])
+        #expect(catalogCheck.status == 0, Comment(rawValue: catalogCheck.error))
+    }
+
+    @Test func aPartNeedsVectorParityEvidenceAndTheLayoutOfItsRole() throws {
+        for (mutation, expected) in [
+            (PartMutation.fewQueries, "vector parity evidence failed"),
+            (.fewLanguageGroups, "vector parity evidence failed"),
+            (.lowCosine, "vector parity evidence failed"),
+            (.lowTop1, "vector parity evidence failed"),
+            (.lowOverlap, "vector parity evidence failed"),
+            (.lowWorstGroup, "vector parity evidence failed"),
+            // The measured per-channel int8 numbers of the large text model: refused.
+            (.perChannelInt8, "vector parity evidence failed"),
+            (.unnamedClass, "vector parity evidence failed"),
+            (.valuesAboveOne, "vector parity evidence failed"),
+            (.worstAboveMean, "vector parity evidence failed"),
+            (.conversionSourceMutableCommit, "vector parity evidence failed"),
+            (.conversionSourceOtherCommit, "vector parity evidence failed"),
+            (.conversionSourceMalformed, "vector parity evidence failed"),
+            (.conversionSourceOtherArtifactRevision, "Artifact manifest revision mismatch"),
+            // The recipe names the class of the model; a manifest of another class is refused.
+            (.classMismatchSmall, "vector parity evidence failed"),
+            (.otherSource, "vector parity evidence failed"),
+            (.otherRole, "vector parity evidence failed"),
+            (.otherModel, "vector parity evidence failed"),
+            (.otherManifestRevision, "Artifact manifest revision mismatch"),
+            (.mutableCorpus, "vector parity evidence failed"),
+            (.imageWithTokenizer, "Runtime artifact layout failed"),
+            (.textWithoutTokenizer, "Runtime artifact layout failed"),
+            (.changedFile, "Artifact manifest hash/size mismatch"),
+        ] {
+            let fixture = try makeFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            let role = mutation == .imageWithTokenizer ? "image" : "text"
+            let part = try makePart(
+                fixture, role: role, withTokenizer: role == "text" || mutation == .imageWithTokenizer,
+                mutation: mutation)
+
+            let result = try runRelease(fixture, modularCatalog: true, parts: [part])
+
+            #expect(result.status != 0, "\(mutation) was accepted")
+            #expect(result.error.contains(expected), "\(mutation): \(result.error)")
+            #expect(
+                !FileManager.default.fileExists(atPath: fixture.output.appendingPathComponent("active-v3.json").path))
+        }
+    }
+
+    /// A compatibility file whose recipes all name the given model class.
+    private func compatibilityFile(in fixture: Fixture, modelClass: String) throws -> URL {
+        var file = try Self.loadJSON(
+            Self.repositoryRoot.appendingPathComponent("Tools/MLModels/catalog-compatibility.json"))
+        var recipes = try #require(file["recipes"] as? [[String: Any]])
+        for index in recipes.indices { recipes[index]["modelClass"] = modelClass }
+        file["recipes"] = recipes
+        let url = fixture.root.appendingPathComponent("catalog-compatibility-\(modelClass).json")
+        try Self.writeJSON(file, to: url)
+        return url
+    }
+
+    @Test func aPartMayNameItsOwnConversionSourceAndModelClass() throws {
+        // The measured block-64 numbers of the large text model are the default of the fixture and are accepted by
+        // the run of the first test above. These variants are accepted, too, and each of them gives another revision
+        // than the default: the revision names the files, the source and every measured number.
+        let small: Set<PartMutation> = [.smallModelClass, .smallClassSameNumbers]
+        var revisions: [PartMutation: String] = [:]
+        for mutation in [
+            PartMutation.none, .none, .conversionSource, .conversionSourceOtherRepository, .smallModelClass,
+            .smallClassSameNumbers, .otherParityEvidence, .otherCorpus, .otherLanguageGroups, .otherCosine, .otherTop1,
+            .otherOverlap, .otherWorstGroup,
+        ] {
+            let fixture = try makeFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            // A recipe of the small class takes a manifest of the small class.
+            let compatibility = small.contains(mutation) ? try compatibilityFile(in: fixture, modelClass: "small") : nil
+            let part = try makePart(fixture, role: "text", withTokenizer: true, mutation: mutation)
+
+            let result = try runRelease(fixture, compatibility: compatibility, modularCatalog: true, parts: [part])
+
+            #expect(result.status == 0, "\(mutation): \(result.error)")
+            let evidence = try Self.loadJSON(fixture.output.appendingPathComponent("part-evidence-v1.json"))
+            let recorded = try #require((evidence["parts"] as? [[String: Any]])?.first)
+            #expect(
+                (recorded["conversionSource"] as? String != nil)
+                    == [PartMutation.conversionSource, .conversionSourceOtherRepository].contains(mutation))
+            #expect(
+                (recorded["parity"] as? [String: Any])?["modelClass"] as? String
+                    == (small.contains(mutation) ? "small" : "large"))
+            let revision = try #require(recorded["revision"] as? String)
+            if let earlier = revisions[mutation] {
+                #expect(earlier == revision, "the revision of the same part changed")
+            }
+            revisions[mutation] = revision
+        }
+        let first = try #require(revisions[.none])
+        for (mutation, revision) in revisions where mutation != .none {
+            #expect(revision != first, "\(mutation) gave the revision of the default part")
+        }
+        // The same commit from another repository is another conversion.
+        #expect(revisions[.conversionSourceOtherRepository] != revisions[.conversionSource])
+    }
+
+    @Test func aPartNeedsACapabilityOfItsRecipe() throws {
+        for (capabilities, role) in [(["imageEmbedding"], "text"), (["textEmbedding"], "image")] {
+            let fixture = try makeFixture(capabilities: capabilities)
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            var file = try Self.loadJSON(
+                Self.repositoryRoot.appendingPathComponent("Tools/MLModels/catalog-compatibility.json"))
+            var recipes = try #require(file["recipes"] as? [[String: Any]])
+            for index in recipes.indices { recipes[index]["capabilities"] = capabilities }
+            file["recipes"] = recipes
+            let compatibility = fixture.root.appendingPathComponent("catalog-compatibility.json")
+            try Self.writeJSON(file, to: compatibility)
+            let part = try makePart(fixture, role: role, withTokenizer: role == "text")
+
+            let result = try runRelease(fixture, compatibility: compatibility, modularCatalog: true, parts: [part])
+
+            #expect(result.status != 0, "\(role) part was accepted")
+            #expect(result.error.contains("needs a capability that the recipe lacks"), Comment(rawValue: result.error))
+        }
+    }
+
+    @Test func theModelClassComesFromTheRecipe() throws {
+        // A recipe that names a class that the tool does not know refuses every release.
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        var file = try Self.loadJSON(
+            Self.repositoryRoot.appendingPathComponent("Tools/MLModels/catalog-compatibility.json"))
+        var recipes = try #require(file["recipes"] as? [[String: Any]])
+        for index in recipes.indices { recipes[index]["modelClass"] = "medium" }
+        file["recipes"] = recipes
+        let compatibility = fixture.root.appendingPathComponent("catalog-compatibility.json")
+        try Self.writeJSON(file, to: compatibility)
+
+        let result = try runRelease(fixture, compatibility: compatibility)
+
+        #expect(result.status != 0)
+        #expect(result.error.contains("contains an invalid recipe"), Comment(rawValue: result.error))
+
+        // A manifest of the small class with numbers that pass the large thresholds, against a large recipe.
+        let large = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: large.root) }
+        let wrongSmall = try makePart(large, role: "text", withTokenizer: true, mutation: .classMismatchSmall)
+        let refusedSmall = try runRelease(large, modularCatalog: true, parts: [wrongSmall])
+        #expect(refusedSmall.status != 0)
+        #expect(refusedSmall.error.contains("vector parity evidence failed"), Comment(rawValue: refusedSmall.error))
+
+        // A manifest of the large class, against a small recipe: its numbers pass the small thresholds, too.
+        let small = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: small.root) }
+        let wrongLarge = try makePart(small, role: "text", withTokenizer: true)
+        let refusedLarge = try runRelease(
+            small, compatibility: try compatibilityFile(in: small, modelClass: "small"), modularCatalog: true,
+            parts: [wrongLarge])
+        #expect(refusedLarge.status != 0)
+        #expect(refusedLarge.error.contains("vector parity evidence failed"), Comment(rawValue: refusedLarge.error))
+    }
+
+    @Test func aPartOptionNeedsTheModularFlag() throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let part = try makePart(fixture, role: "text", withTokenizer: true)
+
+        let result = try runRelease(fixture, parts: [part])
+
+        #expect(result.status != 0)
+        #expect(result.error.contains("--part needs --modular-catalog"))
+
+        let twice = try runRelease(fixture, modularCatalog: true, parts: [part, part])
+        #expect(twice.status != 0)
+        #expect(twice.error.contains("must be unique"), Comment(rawValue: twice.error))
+
+        let elsewhere = try runRelease(fixture, includeModel: false, modularCatalog: true, parts: [part])
+        #expect(elsewhere.status != 0)
+        #expect(elsewhere.error.contains("belong to a --model of this run"), Comment(rawValue: elsewhere.error))
+    }
+
+    @Test func theNextModularReleaseKeepsThePartsOfAnUnchangedModelAndDropsThemWhenItChanges() throws {
+        let first = try makeFixture(modelPayload: "compiled-model-v1")
+        let unchanged = try makeFixture(modelPayload: "compiled-model-v1")
+        let changed = try makeFixture(descriptorVersion: 2, modelPayload: "compiled-model-v2")
+        defer { [first, unchanged, changed].forEach { try? FileManager.default.removeItem(at: $0.root) } }
+        for fixture in [unchanged, changed] {
+            try Data(contentsOf: first.signingSeed).write(to: fixture.signingSeed, options: .atomic)
+        }
+        let parts = [
+            try makePart(first, role: "text", withTokenizer: true),
+            try makePart(first, role: "image", withTokenizer: false),
+        ]
+        let release = try runRelease(first, modularCatalog: true, parts: parts)
+        #expect(release.status == 0, Comment(rawValue: release.error))
+
+        let same = try runRelease(
+            unchanged, sequence: 2, previousOutput: first.output, allowUnchangedCandidate: true, modularCatalog: true,
+            previousModular: true)
+        let update = try runRelease(
+            changed, sequence: 2, previousOutput: first.output, modularCatalog: true, previousModular: true)
+
+        #expect(same.status == 0, Comment(rawValue: same.error))
+        #expect(update.status == 0, Comment(rawValue: update.error))
+        func pairID(_ fixture: Fixture) throws -> String {
+            let pointer = try Self.loadJSON(fixture.output.appendingPathComponent("active-pair.json"))
+            return try #require((pointer["payload"] as? [String: Any])?["pairID"] as? String)
+        }
+        func roles(_ fixture: Fixture) throws -> [String] {
+            let catalog = try Self.loadJSON(fixture.output.appendingPathComponent("catalog-v3.json"))
+            let model = try #require((catalog["models"] as? [[String: Any]])?.first)
+            return ((model["parts"] as? [[String: Any]]) ?? []).compactMap { $0["role"] as? String }
+        }
+        #expect(try roles(first) == ["full", "image", "text"])
+        // A carried part must still be in the bucket before anything mutable is written.
+        func publisher(_ fixture: Fixture) throws -> String {
+            try String(contentsOf: fixture.output.appendingPathComponent("publish-r2.sh"), encoding: .utf8)
+        }
+        let firstCatalog = try Self.loadJSON(first.output.appendingPathComponent("catalog-v3.json"))
+        let firstParts = try #require(
+            ((firstCatalog["models"] as? [[String: Any]])?.first?["parts"] as? [[String: Any]]))
+        let textRevision = try #require(firstParts.first { $0["role"] as? String == "text" }?["revision"] as? String)
+        #expect(!(try publisher(first)).contains("verify_carried_object '"))
+        let carriedCheck = try #require(
+            try publisher(unchanged).range(of: "verify_carried_object 'models/\(unchanged.modelID)/\(textRevision)/"))
+        let firstMutableWrite = try #require(try publisher(unchanged).range(of: "publish_catalog_mirror '"))
+        #expect(carriedCheck.lowerBound < firstMutableWrite.lowerBound)
+        let evidenceFileData = try Data(
+            contentsOf: first.output.appendingPathComponent("part-evidence-v1.json"))
+        func evidenceCheck(_ fixture: Fixture) throws -> [String] {
+            try publisher(fixture).split(separator: "\n").map(String.init).filter {
+                $0.hasPrefix("verify_carried_object 'model-releases/")
+            }
+        }
+        // The evidence file of the release that holds the evidence must be in the bucket, too.
+        let expectedEvidenceCheck =
+            "verify_carried_object 'model-releases/\(try pairID(first))/part-evidence-v1.json' "
+            + "'\(Self.sha256(evidenceFileData))' \(evidenceFileData.count)"
+        #expect(try evidenceCheck(unchanged) == [expectedEvidenceCheck])
+        let carriedEvidence = try Self.loadJSON(unchanged.output.appendingPathComponent("part-evidence-v1.json"))
+        #expect(carriedEvidence["previousRelease"] as? String == (try pairID(first)))
+        #expect((carriedEvidence["parts"] as? [Any])?.isEmpty == true)
+        #expect(
+            (carriedEvidence["carried"] as? [[String: Any]])?.compactMap { $0["revision"] as? String }.contains(
+                textRevision)
+                == true)
+        // A carried part names the release whose evidence file holds its evidence, also after two releases.
+        let firstEvidence = try Self.loadJSON(first.output.appendingPathComponent("part-evidence-v1.json"))
+        #expect(firstEvidence["release"] as? String == (try pairID(first)))
+        #expect(
+            (carriedEvidence["carried"] as? [[String: Any]])?.first?["evidenceRelease"] as? String
+                == (try pairID(first)))
+        let third = try makeFixture(modelPayload: "compiled-model-v1")
+        defer { try? FileManager.default.removeItem(at: third.root) }
+        try Data(contentsOf: first.signingSeed).write(to: third.signingSeed, options: .atomic)
+        let thirdRelease = try runRelease(
+            third, sequence: 3, previousOutput: unchanged.output, allowUnchangedCandidate: true, modularCatalog: true,
+            previousModular: true)
+        #expect(thirdRelease.status == 0, Comment(rawValue: thirdRelease.error))
+        let thirdEvidence = try Self.loadJSON(third.output.appendingPathComponent("part-evidence-v1.json"))
+        #expect(
+            (thirdEvidence["carried"] as? [[String: Any]])?.first?["evidenceRelease"] as? String
+                == (try pairID(first)))
+        #expect(thirdEvidence["previousRelease"] as? String == (try pairID(unchanged)))
+        // The chain keeps the hash of the first evidence file, and the script checks that file once.
+        #expect(try evidenceCheck(third) == [expectedEvidenceCheck])
+        // Without the evidence of the previous release a carried part is refused.
+        let noEvidence = try makeFixture(modelPayload: "compiled-model-v1")
+        defer { try? FileManager.default.removeItem(at: noEvidence.root) }
+        try Data(contentsOf: first.signingSeed).write(to: noEvidence.signingSeed, options: .atomic)
+        let refused = try runRelease(
+            noEvidence, sequence: 2, previousOutput: first.output, allowUnchangedCandidate: true,
+            modularCatalog: true, previousModular: true, previousEvidence: false)
+        #expect(refused.status != 0)
+        #expect(refused.error.contains("no recorded evidence"), Comment(rawValue: refused.error))
+        // A refusal comes before anything modular is signed or written.
+        for name in ["catalog-v3.json", "catalog-v3.sig", "active-v3.json", "part-evidence-v1.json"] {
+            #expect(
+                !FileManager.default.fileExists(atPath: noEvidence.output.appendingPathComponent(name).path),
+                "\(name) was written by a refused run")
+        }
+        // The evidence file and the pointer must belong to the previous catalog.
+        let otherEvidenceFixture = try makeFixture(modelPayload: "compiled-model-v1")
+        defer { try? FileManager.default.removeItem(at: otherEvidenceFixture.root) }
+        try Data(contentsOf: first.signingSeed).write(to: otherEvidenceFixture.signingSeed, options: .atomic)
+        let otherEvidence = try runRelease(
+            otherEvidenceFixture, sequence: 2, previousOutput: first.output, allowUnchangedCandidate: true,
+            modularCatalog: true, previousModular: true,
+            evidenceFile: unchanged.output.appendingPathComponent("part-evidence-v1.json"))
+        #expect(otherEvidence.status != 0)
+        #expect(
+            otherEvidence.error.contains("evidence belongs to another release"),
+            Comment(rawValue: otherEvidence.error))
+        let otherPointerFixture = try makeFixture(modelPayload: "compiled-model-v1")
+        defer { try? FileManager.default.removeItem(at: otherPointerFixture.root) }
+        try Data(contentsOf: first.signingSeed).write(to: otherPointerFixture.signingSeed, options: .atomic)
+        let otherPointer = try runRelease(
+            otherPointerFixture, sequence: 2, previousOutput: first.output, allowUnchangedCandidate: true,
+            modularCatalog: true, previousModular: true,
+            pointerFile: unchanged.output.appendingPathComponent("active-v3.json"))
+        #expect(otherPointer.status != 0)
+        #expect(
+            otherPointer.error.contains("pointer does not match the previous modular catalog"),
+            Comment(rawValue: otherPointer.error))
+        #expect(try roles(unchanged) == ["full", "image", "text"])
+        #expect(try roles(changed) == ["full"])
+
+        // A part that this run supplies replaces the carried part of its role.
+        let refreshed = try makeFixture(modelPayload: "compiled-model-v1")
+        defer { try? FileManager.default.removeItem(at: refreshed.root) }
+        try Data(contentsOf: first.signingSeed).write(to: refreshed.signingSeed, options: .atomic)
+        let again = try runRelease(
+            refreshed, sequence: 2, previousOutput: first.output, allowUnchangedCandidate: true,
+            modularCatalog: true, parts: [try makePart(refreshed, role: "text", withTokenizer: true)],
+            previousModular: true)
+        #expect(again.status == 0, Comment(rawValue: again.error))
+        // The supplied text part replaces the carried one; the carried image part is still checked.
+        #expect(
+            !(try publisher(refreshed)).contains("verify_carried_object 'models/\(refreshed.modelID)/\(textRevision)/"))
+        #expect((try publisher(refreshed)).contains("verify_carried_object 'models/\(refreshed.modelID)/i1-"))
+
+        let bare = try makeFixture(modelPayload: "compiled-model-v1")
+        defer { try? FileManager.default.removeItem(at: bare.root) }
+        try Data(contentsOf: first.signingSeed).write(to: bare.signingSeed, options: .atomic)
+        let withoutFlag = try runRelease(
+            bare, sequence: 2, previousOutput: first.output, allowUnchangedCandidate: true, previousModular: true)
+        #expect(withoutFlag.status != 0)
+        #expect(
+            withoutFlag.error.contains("--previous-catalog-v3 needs --modular-catalog"),
+            Comment(rawValue: withoutFlag.error))
+        let evidenceAlone = try runRelease(
+            bare, sequence: 2, previousOutput: first.output, allowUnchangedCandidate: true, modularCatalog: true,
+            extraArguments: [
+                "--previous-part-evidence", first.output.appendingPathComponent("part-evidence-v1.json").path,
+            ])
+        #expect(evidenceAlone.status != 0)
+        #expect(
+            evidenceAlone.error.contains("--previous-part-evidence needs --previous-catalog-v3"),
+            Comment(rawValue: evidenceAlone.error))
+        // The previous catalog and its pointer belong together.
+        for arguments in [
+            [
+                "--previous-catalog-v3", first.output.appendingPathComponent("catalog-v3.json").path,
+                "--previous-signature-v3", first.output.appendingPathComponent("catalog-v3.sig").path,
+            ],
+            ["--previous-pointer-v3", first.output.appendingPathComponent("active-v3.json").path],
+        ] {
+            let unpaired = try runRelease(
+                bare, sequence: 2, previousOutput: first.output, allowUnchangedCandidate: true,
+                modularCatalog: true, extraArguments: arguments)
+            #expect(unpaired.status != 0)
+            #expect(unpaired.error.contains("belong together"), Comment(rawValue: unpaired.error))
+        }
+        let withoutCurrent = try runRelease(
+            bare, sequence: 2, previousOutput: first.output,
+            previousV1Only: (
+                first.output.appendingPathComponent("catalog-v1.json"),
+                first.output.appendingPathComponent("catalog-v1.sig")
+            ), modularCatalog: true, previousModular: true)
+        #expect(withoutCurrent.status != 0)
+        #expect(
+            withoutCurrent.error.contains("needs the previous V2 catalog"), Comment(rawValue: withoutCurrent.error))
+        #expect(try roles(refreshed) == ["full", "image", "text"])
+        let refreshedCatalog = try Self.loadJSON(refreshed.output.appendingPathComponent("catalog-v3.json"))
+        #expect(refreshedCatalog["catalogSequence"] as? Int == 2)
+    }
+
+    @Test func aPartThatAPreviousModularCatalogCarriesIsCheckedAgain() throws {
+        let first = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: first.root) }
+        let part = try makePart(first, role: "text", withTokenizer: true)
+        let release = try runRelease(first, modularCatalog: true, parts: [part])
+        #expect(release.status == 0, Comment(rawValue: release.error))
+        let key = try MLDSA87.PrivateKey(seedRepresentation: Data(contentsOf: first.signingSeed), publicKey: nil)
+
+        // Each previous catalog is signed by the same key, so only the checks of the tool can refuse it.
+        func editParts(_ change: @escaping (inout [[String: Any]]) -> Void) -> (inout [String: Any]) -> Void {
+            { catalog in
+                var models = catalog["models"] as? [[String: Any]] ?? []
+                var parts = models[0]["parts"] as? [[String: Any]] ?? []
+                change(&parts)
+                models[0]["parts"] = parts
+                catalog["models"] = models
+            }
+        }
+        let forgeries: [(name: String, expected: String, change: (inout [String: Any]) -> Void)] = [
+            (
+                "other host", "artifact metadata is invalid",
+                editParts { parts in
+                    var artifacts = parts[1]["artifacts"] as? [[String: Any]] ?? []
+                    artifacts[0]["url"] = "https://example.test/models/x"
+                    parts[1]["artifacts"] = artifacts
+                }
+            ),
+            ("unknown role", "roles are invalid", editParts { parts in parts[1]["role"] = "futurePart" }),
+            ("repeated role", "roles are invalid", editParts { parts in parts.append(parts[1]) }),
+            (
+                "repeated revision", "revisions repeat",
+                editParts { parts in
+                    var image = parts[1]
+                    image["role"] = "image"
+                    parts.append(image)
+                }
+            ),
+            (
+                "part of the model revision", "revision is invalid",
+                editParts { parts in parts[1]["revision"] = parts[0]["revision"] }
+            ),
+            ("catalog of another release", "not the one of the previous release", { $0["catalogSequence"] = 7 }),
+            (
+                "pointer with a wrong signature", "pointer does not match the previous modular catalog", { _ in }
+            ),
+            (
+                "pointer of the current schema", "pointer does not match the previous modular catalog",
+                { _ in }
+            ),
+            (
+                "duplicate model", "duplicate model IDs",
+                { catalog in
+                    let models = catalog["models"] as? [[String: Any]] ?? []
+                    catalog["models"] = models + models
+                }
+            ),
+        ]
+        for forgery in forgeries {
+            let next = try makeFixture()
+            defer { try? FileManager.default.removeItem(at: next.root) }
+            try Data(contentsOf: first.signingSeed).write(to: next.signingSeed, options: .atomic)
+            let forged = first.root.appendingPathComponent(
+                "forged-\(forgery.name.replacingOccurrences(of: " ", with: "-"))")
+            try FileManager.default.copyItem(at: first.output, to: forged)
+            var catalog = try Self.loadJSON(forged.appendingPathComponent("catalog-v3.json"))
+            forgery.change(&catalog)
+            let catalogURL = forged.appendingPathComponent("catalog-v3.json")
+            try Self.writeJSON(catalog, to: catalogURL)
+            try Self.writeJSON(
+                [
+                    "algorithm": "ml-dsa-87",
+                    "signature": try key.signature(for: Data(contentsOf: catalogURL)).base64EncodedString(),
+                ],
+                to: forged.appendingPathComponent("catalog-v3.sig"))
+
+            // The previous pointer is signed for the forged catalog, so that only the checks of the tool can refuse it.
+            var pointer = try Self.loadJSON(forged.appendingPathComponent("active-v3.json"))
+            var payload = try #require(pointer["payload"] as? [String: Any])
+            var objects = try #require(payload["objects"] as? [[String: Any]])
+            for index in objects.indices {
+                let name = try #require(objects[index]["name"] as? String)
+                let data = try Data(contentsOf: forged.appendingPathComponent(name))
+                objects[index]["sha256"] = Self.sha256(data)
+                objects[index]["bytes"] = data.count
+            }
+            payload["objects"] = objects
+            if forgery.name == "pointer of the current schema" { payload["schemaVersion"] = 1 }
+            pointer["payload"] = payload
+            let signedPayload = try JSONSerialization.data(
+                withJSONObject: payload, options: [.sortedKeys, .withoutEscapingSlashes])
+            pointer["signature"] = try key.signature(for: signedPayload).base64EncodedString()
+            if forgery.name == "pointer with a wrong signature" {
+                pointer["signature"] = Data(repeating: 0, count: 4627).base64EncodedString()
+            }
+            try Self.writeJSON(pointer, to: forged.appendingPathComponent("active-v3.json"))
+
+            let result = try runRelease(
+                next, sequence: 2, previousOutput: forged, allowUnchangedCandidate: true, modularCatalog: true,
+                previousModular: true, previousEvidence: false)
+
+            #expect(result.status != 0, "\(forgery.name) was accepted")
+            #expect(result.error.contains(forgery.expected), "\(forgery.name): \(result.error)")
+        }
+    }
+
+    private enum PartMutation {
+        case none, fewQueries, fewLanguageGroups, lowCosine, lowTop1, lowOverlap, lowWorstGroup, perChannelInt8
+        case otherSource, otherRole, otherModel, unnamedClass, smallModelClass
+        case imageWithTokenizer, textWithoutTokenizer, changedFile, otherManifestRevision, mutableCorpus
+        case conversionSource, conversionSourceOtherCommit, conversionSourceMalformed
+        case conversionSourceOtherArtifactRevision, conversionSourceMutableCommit, valuesAboveOne, worstAboveMean
+        case otherParityEvidence, conversionSourceOtherRepository, classMismatchSmall
+        case otherCorpus, otherLanguageGroups, otherCosine, otherTop1, otherOverlap, otherWorstGroup
+        case smallClassSameNumbers
+    }
+
+    /// A part directory: the converted files, the artifact manifest of the converter and the part manifest with its
+    /// measured agreement of vectors. Its source is the pinned revision that the model fixture uses.
+    private func makePart(
+        _ fixture: Fixture, role: String, withTokenizer: Bool, mutation: PartMutation = .none
+    ) throws -> (role: String, directory: URL) {
+        let directory = fixture.root.appendingPathComponent("part-\(role)", isDirectory: true)
+        let root = directory.appendingPathComponent(
+            role == "text" ? "Text.mlmodelc" : "Image.mlmodelc", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let weights = Data("\(role)-weights".utf8)
+        try weights.write(to: root.appendingPathComponent("weights.bin"))
+        let releaseSource = "3f9f96cb90da5dbc758b01813f2f6f1aee24c1ab"
+        let ownCommit = String(repeating: "d", count: 40)
+        let ownSource = [
+            PartMutation.conversionSource, .conversionSourceOtherArtifactRevision, .conversionSourceOtherRepository,
+        ]
+        .contains(mutation)
+        // A conversion source with a mutable name ("main") must fail on its own, not behind another check.
+        let sourceRevision =
+            ownSource ? ownCommit : (mutation == .conversionSourceMutableCommit ? "main" : releaseSource)
+        var rows = [(root.lastPathComponent + "/weights.bin", Self.sha256(weights), weights.count)]
+        if withTokenizer && mutation != .textWithoutTokenizer {
+            let tokenizer = Data("tokenizer".utf8)
+            try tokenizer.write(to: directory.appendingPathComponent("tokenizer.json"))
+            rows.append(("tokenizer.json", Self.sha256(tokenizer), tokenizer.count))
+        }
+        if mutation == .changedFile { rows[0].1 = String(repeating: "0", count: 64) }
+        let artifactRevision =
+            mutation == .otherManifestRevision || mutation == .conversionSourceOtherArtifactRevision
+            ? String(repeating: "f", count: 40) : sourceRevision
+        try Self.writeJSON(
+            [
+                "schema_version": 1,
+                "revision": artifactRevision,
+                "tools": ["coremltools": "9.0"],
+                "files": rows.map { ["path": $0.0, "sha256": $0.1, "bytes": $0.2] },
+            ] as [String: Any], to: directory.appendingPathComponent("artifact-manifest.json"))
+        // The default numbers are the measured ones of the large text model with int8 per block of 64.
+        var parity: [String: Any] = [
+            "queryCorpusRevision": mutation == .mutableCorpus
+                ? "main" : String(repeating: mutation == .otherCorpus ? "a" : "e", count: 40),
+            "modelClass": mutation == .unnamedClass
+                ? "medium"
+                : ([.smallModelClass, .classMismatchSmall, .smallClassSameNumbers].contains(mutation)
+                    ? "small" : "large"),
+            "queryCount": mutation == .fewQueries
+                ? 149 : (mutation == .smallModelClass ? 50 : (mutation == .otherParityEvidence ? 546 : 545)),
+            "languageGroups": mutation == .fewLanguageGroups
+                ? 11 : (mutation == .smallModelClass ? 1 : (mutation == .otherLanguageGroups ? 18 : 17)),
+            "minimumCosine": mutation == .lowCosine ? 0.98 : (mutation == .otherCosine ? 0.9995 : 0.999),
+            "top1Agreement": mutation == .lowTop1 ? 0.94 : (mutation == .otherTop1 ? 0.973 : 0.972),
+            "meanTop10Overlap": mutation == .lowOverlap ? 0.96 : (mutation == .otherOverlap ? 0.976 : 0.975),
+            "worstGroupTop10Overlap": mutation == .lowWorstGroup
+                ? 0.92 : (mutation == .otherWorstGroup ? 0.958 : 0.957),
+        ]
+        if mutation == .valuesAboveOne { parity["minimumCosine"] = 1.3 }
+        if mutation == .worstAboveMean { parity["worstGroupTop10Overlap"] = 0.99 }
+        if mutation == .perChannelInt8 {
+            parity["minimumCosine"] = 0.9948
+            parity["top1Agreement"] = 0.949
+            parity["meanTop10Overlap"] = 0.957
+            parity["worstGroupTop10Overlap"] = 0.920
+        }
+        var manifest: [String: Any] = [
+            "schemaVersion": 1, "modelID": mutation == .otherModel ? "another-model" : fixture.modelID,
+            "role": mutation == .otherRole ? (role == "text" ? "image" : "text") : role,
+            "sourceRevision": mutation == .otherSource ? String(repeating: "9", count: 40) : sourceRevision,
+            "parity": parity,
+        ]
+        switch mutation {
+        case .conversionSource, .conversionSourceOtherArtifactRevision:
+            manifest["conversionSource"] = "example-org/example-model@\(ownCommit)"
+        case .conversionSourceOtherRepository:
+            manifest["conversionSource"] = "example-org/other-model@\(ownCommit)"
+        case .conversionSourceOtherCommit:
+            // The source revision stays the one of the release manifest.
+            manifest["conversionSource"] = "example-org/example-model@\(ownCommit)"
+        case .conversionSourceMalformed:
+            manifest["conversionSource"] = "not a source"
+        case .conversionSourceMutableCommit:
+            manifest["conversionSource"] = "example-org/example-model@main"
+        default: break
+        }
+        try Self.writeJSON(manifest, to: directory.appendingPathComponent("part-manifest.json"))
+        return (role, directory)
+    }
+
     private struct Fixture {
         let root: URL
         let model: URL
@@ -707,7 +1388,8 @@ import Testing
         modelPackageExtension: String = "mlmodelc",
         modelPayload: String = "compiled-model",
         modelID: String = "siglip2-base-patch16-256",
-        compatibilityKey: String = "siglip-dual-encoder-v1"
+        compatibilityKey: String = "siglip-dual-encoder-v1",
+        capabilities: [String] = ["imageEmbedding", "textEmbedding"]
     ) throws -> Fixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("ml-release-tests-\(UUID().uuidString)", isDirectory: true)
@@ -743,7 +1425,7 @@ import Testing
                 "descriptorVersion:\(descriptorVersion)",
                 "embeddingDimension:768",
                 "role:dualEncoder",
-                "capabilities:imageEmbedding,textEmbedding",
+                "capabilities:\(capabilities.sorted().joined(separator: ","))",
                 "licenseIdentifier:Apache-2.0",
             ] + rows.map { "\($0.0):\($0.1):\($0.2)" }).joined(separator: "\n")
         let artifactRevision =
@@ -770,7 +1452,7 @@ import Testing
             "descriptorVersion": descriptorVersion,
             "embeddingDimension": 768,
             "role": "dualEncoder",
-            "capabilities": ["imageEmbedding", "textEmbedding"],
+            "capabilities": capabilities,
             "licenseIdentifier": "Apache-2.0",
         ]
         try Self.writeJSON(releaseManifest, to: model.appendingPathComponent("release-manifest.json"))
@@ -860,7 +1542,14 @@ import Testing
         compatibility: URL? = nil,
         legacyKeys: [[String: Any]] = [],
         signingKeyListed: Bool = true,
-        interpreted: Bool = false
+        interpreted: Bool = false,
+        modularCatalog: Bool = false,
+        parts: [(role: String, directory: URL)] = [],
+        previousModular: Bool = false,
+        previousEvidence: Bool = true,
+        evidenceFile: URL? = nil,
+        pointerFile: URL? = nil,
+        extraArguments: [String] = []
     ) throws -> (status: Int32, output: String, error: String) {
         var arguments = [
             "--signing-seed", fixture.signingSeed.path,
@@ -904,6 +1593,28 @@ import Testing
                 "--previous-signature-v2", previousOutput.appendingPathComponent("catalog-v2.sig").path,
             ]
         }
+        if modularCatalog {
+            arguments.append("--modular-catalog")
+        }
+        for part in parts {
+            arguments += ["--part", "\(fixture.modelID):\(part.role)=\(part.directory.path)"]
+        }
+        if previousModular, let previousOutput {
+            arguments += [
+                "--previous-catalog-v3", previousOutput.appendingPathComponent("catalog-v3.json").path,
+                "--previous-signature-v3", previousOutput.appendingPathComponent("catalog-v3.sig").path,
+            ]
+            arguments += [
+                "--previous-pointer-v3", (pointerFile ?? previousOutput.appendingPathComponent("active-v3.json")).path,
+            ]
+            if previousEvidence {
+                arguments += [
+                    "--previous-part-evidence",
+                    (evidenceFile ?? previousOutput.appendingPathComponent("part-evidence-v1.json")).path,
+                ]
+            }
+        }
+        arguments += extraArguments
         if allowUnchangedCandidate {
             arguments.append("--allow-unchanged-candidate")
         }

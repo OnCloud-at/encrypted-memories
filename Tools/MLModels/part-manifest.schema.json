@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://models.oncloud.at/schemas/part-manifest-v1.json",
+  "title": "Encrypted Memories model part manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "modelID",
+    "role",
+    "sourceRevision",
+    "parity"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "modelID": {
+      "type": "string",
+      "pattern": "^(?:[a-z0-9]|[a-z0-9](?:[a-z0-9]|-(?!-)){0,126}[a-z0-9])$"
+    },
+    "role": {
+      "enum": [
+        "text",
+        "image"
+      ]
+    },
+    "sourceRevision": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "parity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "queryCorpusRevision",
+        "modelClass",
+        "queryCount",
+        "languageGroups",
+        "minimumCosine",
+        "top1Agreement",
+        "meanTop10Overlap",
+        "worstGroupTop10Overlap"
+      ],
+      "properties": {
+        "queryCorpusRevision": {
+          "type": "string",
+          "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+        },
+        "modelClass": {
+          "enum": [
+            "large",
+            "small"
+          ]
+        },
+        "queryCount": {
+          "type": "integer",
+          "minimum": 50
+        },
+        "languageGroups": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "minimumCosine": {
+          "type": "number",
+          "minimum": 0.99,
+          "maximum": 1
+        },
+        "top1Agreement": {
+          "type": "number",
+          "minimum": 0.95,
+          "maximum": 1
+        },
+        "meanTop10Overlap": {
+          "type": "number",
+          "minimum": 0.97,
+          "maximum": 1
+        },
+        "worstGroupTop10Overlap": {
+          "type": "number",
+          "minimum": 0.93,
+          "maximum": 1
+        }
+      }
+    },
+    "conversionSource": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    }
+  }
+}

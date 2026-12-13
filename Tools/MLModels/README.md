@@ -88,6 +88,102 @@ Ed25519 key, and nobody can sign with that key. Shipped apps reject a pointer th
 and keep using the root catalog-v1 or their last verified copy. They get no model update. The
 publisher refreshes the no-cache V2 mirrors and activates `active-pair.json` last.
 
+## Modular catalog
+
+A model package holds a text side and an image side. The modular catalog (`catalog-v3.json`) lists
+the parts of each model, so that a device can install only the parts that it needs. It has its own
+signed pointer, `active-v3.json`, with the same ML-DSA-87 key list
+(the pointer payload has `schemaVersion` 3). A reader keeps its own rollback watermark for it. The
+current pointer `active-pair.json` and the current catalog document stay as they are: the pointer keeps exactly five objects and the catalog keeps
+`schemaVersion` 2. Shipped apps never read the modular files.
+
+Roles of a part:
+
+- `full`: the complete package. It is always the artifact set of catalog-v2, byte for byte, and
+  every model keeps its `full` part: a reader that wants the complete package always finds it.
+  A complete install serves both roles below.
+- `text`: the text model and its tokenizer.
+- `image`: the image model. It carries no tokenizer.
+
+The tool writes the modular catalog only with `--modular-catalog`. Without the flag the output is
+the same as before. Both documents come from one run with one sequence number:
+
+```bash
+xcrun swift scripts/prepare-ml-model-release.swift ... \
+  --modular-catalog \
+  --part example-model:text=/qualified-candidate/parts/example-model/text \
+  --part example-model:image=/qualified-candidate/parts/example-model/image
+```
+
+`--previous-catalog-v3`, `--previous-signature-v3` and `--previous-pointer-v3` pass the last modular catalog, its signature and its signed pointer. A model that
+this run does not change keeps its parts. A model that this run changes keeps only its `full` part,
+because a part is a conversion of one model revision.
+
+A part directory holds the converted files, the converter's `artifact-manifest.json` (every file
+with its byte count and SHA-256) and a `part-manifest.json` (`part-manifest.schema.json`). The part
+manifest names the model, the role and the source revision, and the measured agreement of the part's
+vectors with the full package. The tool refuses a part below any of these thresholds:
+
+- minimum cosine at least 0.99, top-1 agreement at least 0.95, mean top-10 overlap at least 0.97, and
+  the overlap of the worst language group at least 0.93;
+- model class `large` (a multilingual model): at least 150 queries in at least 12 language groups;
+- model class `small` (a model for one language): at least 50 queries. Each recipe in
+  `catalog-compatibility.json` names its class (`modelClass`; every run of the tool, with or without
+  `--modular-catalog`, refuses a recipe file without a known class, and no output byte changes), and the manifest must name the same
+  class; the tool refuses a manifest of another class or without one.
+
+A part needs a capability that its recipe offers: a text part needs `textEmbedding` and an image part
+needs `imageEmbedding`. The tool and the verifier refuse every other part, as the reader does.
+
+Example of a `part-manifest.json` of a text part of a large model:
+
+```json
+{
+  "schemaVersion": 1,
+  "modelID": "example-model",
+  "role": "text",
+  "sourceRevision": "0123456789012345678901234567890123456789",
+  "parity": {
+    "queryCorpusRevision": "89abcdef0123456789abcdef0123456789abcdef",
+    "modelClass": "large",
+    "queryCount": 545,
+    "languageGroups": 17,
+    "minimumCosine": 0.999,
+    "top1Agreement": 0.972,
+    "meanTop10Overlap": 0.975,
+    "worstGroupTop10Overlap": 0.957
+  }
+}
+```
+
+`sourceRevision` of a part is the source revision of the release manifest. When the conversion has
+another source, the part manifest adds `conversionSource` (`<repository>@<commit>`, for example
+`example-org/example-model@0123456789012345678901234567890123456789`); `sourceRevision` and the
+`revision` of the artifact manifest are then that commit. A part gets its own immutable revision
+(`t1-…` for text, `i1-…` for image). The revision is a hash of the model, the role, the source, the
+conversion source, the measured parity and the file hashes, so the same inputs always give the same
+revision and other evidence gives another one. The files live at
+`models/<model-id>/<part-revision>/`. The run writes `part-evidence-v1.json` beside the other release
+metadata: the evidence of the parts that it supplied, the pair ID of the release (`release`), and the
+parts that it carried over, each with the release that holds its evidence (`evidenceRelease`). A run
+that carries parts needs the previous file (`--previous-part-evidence`); the tool checks that the file
+belongs to the release that the previous pointer names, and refuses the run before it signs or writes
+any modular file. A carried part keeps the hash of the evidence file that it points to, and the
+publication script checks those files in the bucket, too. `provenance-v1.json` lists
+the text and image parts of each model; the SBOM lists models only, because a part is a conversion of
+its model and not a separate package. The publication script checks that each carried part is still in
+the bucket before it writes any mutable object.
+
+Publication order: immutable objects (model files, part files, catalog history), then
+`active-pair.json`, then `active-v3.json`. `scripts/verify-ml-release-pair.py <dir>` checks that the
+modular catalog says the same as the current catalog (models, fields, sequence, `full` artifacts),
+that every part file URL is below the origin of the full artifacts, and that the modular pointer
+names the same pair. `--modular-pointer <file>` checks a downloaded pointer.
+
+Not covered yet: the release workflow, the rollback and the deactivation scripts handle only the
+current pointer; a rollback or a deactivation leaves `active-v3.json` as it is. Do not publish a
+modular catalog before they handle `active-v3.json` too.
+
 ## Catalog signing keys
 
 `Packages/EncryptedMemoriesKit/Sources/MLSearchAppleAdapter/Resources/ml-catalog-keys.json` is the
