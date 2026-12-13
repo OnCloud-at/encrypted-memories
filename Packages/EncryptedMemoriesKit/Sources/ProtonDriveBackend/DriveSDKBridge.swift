@@ -1672,7 +1672,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         priority: ThumbnailPriority,
         onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
     ) async -> ThumbnailBatchLoadResult {
-        let sdkUids = uids.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) }
         let failures = BatchFailureBox()
         let isInteractive = priority == .visibleNow
         let priorityScope = await requestGovernor.beginPriorityScope(
@@ -1682,27 +1681,12 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         )
         do {
             try await ProtonRequestContext.$priority.withValue(priority.requestPriority) {
-                try await photosClient.downloadThumbnails(
-                    photoUids: sdkUids,
-                    type: .thumbnail,
-                    cancellationToken: UUID(),
-                    onThumbnailDownloaded: { result in
-                        switch result {
-                        case .success(let item?):
-                            let uid = PhotoUID(volumeID: item.fileUid.volumeID, nodeID: item.fileUid.nodeID)
-                            switch item.result {
-                            case .success(let data):
-                                onLoaded(uid, data)
-                            case .failure(let error):
-                                failures.recordItem(uid, reason: error.localizedDescription)
-                            }
-                        case .success(nil):
-                            break
-                        case .failure(let error):
-                            failures.recordStream(error.localizedDescription)
-                        }
+                try await SDKThumbnailReader.read(uids, type: .thumbnail, client: photosClient) { uid, answer in
+                    switch answer {
+                    case .data(let data): onLoaded(uid, data)
+                    case .unavailable(let reason): failures.recordItem(uid, reason: reason)
                     }
-                )
+                }
             }
         } catch {
             failures.recordStream((error as? LocalizedError)?.errorDescription ?? "\(error)")
@@ -1872,20 +1856,12 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     private func singleThumbnail(_ uid: PhotoUID, type: ThumbnailData.ThumbnailType) async throws -> Data {
-        let sdkUid = SDKNodeUid(volumeID: uid.volumeID, nodeID: uid.nodeID)
         let box = DataBox()
         try await withViewerPriorityScope {
             try await ProtonRequestContext.$priority.withValue(.immediate) {
-                try await photosClient.downloadThumbnails(
-                    photoUids: [sdkUid],
-                    type: type,
-                    cancellationToken: UUID(),
-                    onThumbnailDownloaded: { result in
-                        if case .success(let item?) = result, case .success(let data) = item.result {
-                            box.set(data)
-                        }
-                    }
-                )
+                try await SDKThumbnailReader.read([uid], type: type, client: photosClient) { _, answer in
+                    if case .data(let data) = answer { box.set(data) }
+                }
             }
         }
         guard let data = box.value else { throw CocoaError(.fileReadUnknown) }

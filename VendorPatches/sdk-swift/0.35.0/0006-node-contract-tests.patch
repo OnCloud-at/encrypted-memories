@@ -34,7 +34,7 @@ index 0000000..cc7eebe
 +}
 diff --git a/Tests/NodeContractTests.swift b/Tests/NodeContractTests.swift
 new file mode 100644
-index 0000000..6863761
+index 0000000..f8d7385
 --- /dev/null
 +++ b/Tests/NodeContractTests.swift
 @@ -0,0 +1,70 @@
@@ -71,11 +71,11 @@ index 0000000..6863761
 +        protoError.type = "System.IO.IOException"
 +        protoError.message = "block missing"
 +        protoError.domain = .unknownIo
-+        var thumbnail = Proton_Drive_Sdk_FileThumbnail()
-+        thumbnail.fileUid = "volume~node"
++        var thumbnail = Proton_Drive_Sdk_RevisionThumbnail()
++        thumbnail.revisionUid = "volume~node~revision"
 +        thumbnail.error = protoError
 +
-+        let delivered = try #require(ThumbnailDataWithId(fileThumbnail: thumbnail))
++        let delivered = try #require(ThumbnailDataWithId(revisionThumbnail: thumbnail))
 +
 +        guard case .failure(let error) = delivered.result else {
 +            Issue.record("expected a thumbnail error")

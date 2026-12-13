@@ -19,9 +19,15 @@ enum ProtonPhotoHMAC {
 
 // MARK: - Duplicate service
 
-/// The SDK's exact duplicate query, the only SDK call of the duplicate service.
+/// The SDK's batch duplicate query, the only SDK call of the duplicate service.
 protocol SDKPhotoDuplicatesClient: Sendable {
-    func findPhotoDuplicates(name: String, sha1: Data, cancellationToken: UUID) async throws -> [SDKNodeUid]
+    func findPhotoDuplicates(
+        queries: [PhotoDuplicateQuery],
+        matchTypes: Set<PhotoDuplicateMatchType>,
+        sha1Provider: @escaping PhotoDuplicateSha1Provider,
+        cancellationToken: UUID,
+        onResult: @escaping PhotoDuplicateResultCallback
+    ) async throws
     func cancelFindPhotoDuplicates(cancellationToken: UUID) async throws
 }
 
@@ -32,10 +38,13 @@ enum ProtonUploadDedupeError: LocalizedError {
     /// Proton-compatible identity can be computed, so dedupe (and upload preflight) must fail
     /// rather than guess.
     case missingRootHashKey
+    /// The SDK finished the exact lookup without an answer for the one query. Nothing proves that no copy exists.
+    case missingExactAnswer
 
     var errorDescription: String? {
         switch self {
         case .missingRootHashKey: "The photo library's hash key is unavailable."
+        case .missingExactAnswer: "The duplicate lookup returned no answer."
         }
     }
 }
@@ -178,17 +187,9 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
 
     func findExactActiveDuplicates(correctedName: String, sha1Digest: Data) async throws -> [PhotoUID] {
         do {
-            let matches = try await SDKCancellableOperation.run { [photosClient] cancellationToken in
-                try await photosClient.findPhotoDuplicates(
-                    name: correctedName,
-                    sha1: sha1Digest,
-                    cancellationToken: cancellationToken
-                )
-            } cancel: { [photosClient] cancellationToken in
-                try? await photosClient.cancelFindPhotoDuplicates(cancellationToken: cancellationToken)
-            }
+            let matches = try await exactTimelineMatches(correctedName: correctedName, sha1Digest: sha1Digest)
             DebugLog.log("[Dedupe] SDK exact query matches=\(matches.count)")
-            return matches.map { PhotoUID(volumeID: $0.volumeID, nodeID: $0.nodeID) }
+            return matches
         } catch {
             if UploadError.isCancellation(error) { throw error }
             if ProtonFailureClassifier.containsSDKCancellation(error) { throw CancellationError() }
@@ -196,6 +197,47 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             // fresh wrapper/native route fails.
             DebugLog.log("[Dedupe] SDK exact query unavailable; using detailed fallback - \(error)")
             return []
+        }
+    }
+
+    /// The query ID of the one photo that the exact lookup asks for.
+    private static let exactQueryID = "exact"
+
+    /// Asks the SDK for the copies of one photo in the timeline: an active photo with the same name and content.
+    /// Every other answer is no copy, and a failed query throws:
+    /// - An unfinished upload matches by name alone and may be a copy that another device has not finished.
+    /// - The SDK kind `removed` stands for a trashed or deleted photo, and for a row without a link state.
+    ///   The app reads a missing state first (#1609), so it never adopts this kind and does not ask for it.
+    /// - A query error and a missing answer prove nothing, so they throw and the caller keeps its fail-closed path.
+    func exactTimelineMatches(correctedName: String, sha1Digest: Data) async throws -> [PhotoUID] {
+        let results = SDKEnumerationCollector<PhotoDuplicateResult>()
+        let query = PhotoDuplicateQuery(queryId: Self.exactQueryID, name: correctedName)
+        try await SDKCancellableOperation.run { [photosClient] cancellationToken in
+            try await photosClient.findPhotoDuplicates(
+                queries: [query],
+                matchTypes: [.timeline],
+                sha1Provider: { _ in sha1Digest },
+                cancellationToken: cancellationToken,
+                onResult: { results.receive(.success($0)) }
+            )
+        } cancel: { [photosClient] cancellationToken in
+            try? await photosClient.cancelFindPhotoDuplicates(cancellationToken: cancellationToken)
+        }
+        guard let answer = try results.collected().first(where: { $0.queryId == Self.exactQueryID }) else {
+            throw ProtonUploadDedupeError.missingExactAnswer
+        }
+        switch answer.status {
+        case .error(let error):
+            throw error
+        case .notDuplicate:
+            return []
+        case .duplicate(let matches):
+            return matches.compactMap { match in
+                guard case .timeline(let nodeUid, let isUnfinishedUpload, _) = match, !isUnfinishedUpload else {
+                    return nil
+                }
+                return PhotoUID(volumeID: nodeUid.volumeID, nodeID: nodeUid.nodeID)
+            }
         }
     }
 
