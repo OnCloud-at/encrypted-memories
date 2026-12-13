@@ -24,8 +24,9 @@ extension EncryptedMemoriesClient: SDKThumbnailClient {}
 /// What the SDK answered for one photo.
 enum SDKThumbnailAnswer: Equatable, Sendable {
     case data(Data)
-    /// The photo has no thumbnail for good: the SDK has none, cannot decrypt it, or cannot read the photo. The caller
-    /// stops asking for it. The reason is short, and it can name a node.
+    /// The photo has no thumbnail for good: the SDK has none, cannot decrypt it, or cannot read the photo itself (for
+    /// example a missing key). The caller stops asking for it until the next reload, so a failure of the connection is
+    /// never this answer. The reason is short, and it can name a node.
     case unavailable(String)
 }
 
@@ -34,10 +35,13 @@ enum SDKThumbnailAnswer: Equatable, Sendable {
 /// The SDK downloads a thumbnail by revision. The reader asks for the active revision of every photo with one node
 /// read for the batch, and then starts one download for the revisions that it found:
 /// - A photo that the node read does not deliver is gone. It gets the answer "not found" and no download.
-/// - The native node read ends at the first photo whose own read fails (for example a missing key). The reader then
-///   reads the photos one by one, so that photo gets its own refusal and its neighbours keep their thumbnails. When
-///   every one of these reads fails, nothing points at one photo, and the read fails with the error of the batch.
-///   Cancellation ends the read at once.
+/// - The native node read ends at the first photo whose own read fails (for example a missing key). When that
+///   failure is no cancellation and no failure of the connection, the reader reads the photos one by one, so that
+///   photo gets its own refusal and its neighbours keep their thumbnails. When every photo fails its own read, each
+///   one gets its own refusal, as the native thumbnail call of SDK 0.34.0 gave it.
+/// - A failure of the connection or a temporary answer of Proton (`ProtonFailureClassifier.isTransientFailure`) in
+///   any read ends the read with that error and refuses no photo: the feed asks again after its backoff. The
+///   reader skips the single reads when the read of the batch fails that way. Cancellation ends the read at once.
 /// - A node or an answer for a revision that the reader did not ask for is dropped.
 /// - A failure that the SDK reports for the whole download stream ends the read with that error, after the answers
 ///   that arrived before it.
@@ -104,24 +108,33 @@ enum SDKThumbnailReader {
         do {
             return Nodes(revisions: try await readNodes(uids, client: client))
         } catch {
-            if SDKNodeRead.isCancellation(error) || uids.count < 2 { throw error }
-            return try await readNodesOneByOne(uids, client: client, batchError: error)
+            if endsTheRead(error) { throw error }
+            // One photo: this failure is the failure of that photo.
+            if uids.count == 1, let only = uids.first {
+                return Nodes(failures: [only: error.localizedDescription])
+            }
+            return try await readNodesOneByOne(uids, client: client)
         }
     }
 
+    /// Cancellation, and a failure of the connection or a temporary answer, end the read. Neither says anything about
+    /// one photo.
+    private static func endsTheRead(_ error: any Error) -> Bool {
+        SDKNodeRead.isCancellation(error) || ProtonFailureClassifier.isTransientFailure(error)
+    }
+
     private static func readNodesOneByOne(
-        _ uids: [PhotoUID], client: any SDKThumbnailClient, batchError: any Error
+        _ uids: [PhotoUID], client: any SDKThumbnailClient
     ) async throws -> Nodes {
         let outcomes = try await BoundedConcurrency.throwingMap(uids, limit: isolatedReadLimit) {
             uid -> (PhotoUID, [PhotoUID: SDKRevisionUid]?, String) in
             do {
                 return (uid, try await readNodes([uid], client: client), "")
             } catch {
-                if SDKNodeRead.isCancellation(error) { throw error }
+                if endsTheRead(error) { throw error }
                 return (uid, nil, error.localizedDescription)
             }
         }
-        guard outcomes.contains(where: { $0.1 != nil }) else { throw batchError }
         var nodes = Nodes()
         for (uid, revisions, reason) in outcomes {
             if let revisions {

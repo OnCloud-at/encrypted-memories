@@ -8,11 +8,13 @@ import Testing
 /// The thumbnail download of the SDK names the revision of a photo, so the reader reads the active revision of each
 /// photo first. One batch is one node read and one download, as before. The native node read ends at the first photo
 /// whose own read fails, so the reader reads the photos one by one then, and a bad photo stays a problem of that photo.
+/// A failure of the connection is never a problem of a photo: it ends the read, and the feed asks again later.
 @Suite struct SDKThumbnailReaderTests {
     private let first = PhotoUID(volumeID: "volume", nodeID: "first")
     private let second = PhotoUID(volumeID: "volume", nodeID: "second")
     private let bad = PhotoUID(volumeID: "volume", nodeID: "bad")
     private let otherBad = PhotoUID(volumeID: "volume", nodeID: "other-bad")
+    private let offline = PhotoUID(volumeID: "volume", nodeID: "offline")
 
     private func revision(_ uid: PhotoUID, _ id: String) -> SDKRevisionUid {
         SDKRevisionUid(volumeID: uid.volumeID, nodeID: uid.nodeID, revisionID: id)
@@ -102,16 +104,51 @@ import Testing
         #expect(downloads == [["volume~first~r1", "volume~second~r2"]])
     }
 
-    /// When no photo of the batch can be read, nothing tells that the problem is one photo. The batch fails.
-    @Test func aBatchWhoseEveryNodeReadFailsFailsAsABatch() async throws {
-        let client = FakeSDKThumbnailClient(
-            nodes: [:], thumbnails: [:], failingNodes: [bad, otherBad])
-        await #expect(throws: (any Error).self) { _ = try await read([bad, otherBad], client: client) }
+    /// Every photo of the batch fails its own read with an error of that photo. Each photo gets its own refusal, as
+    /// the native thumbnail call of SDK 0.34.0 gave it, so that the feed stops asking for these photos. A batch of
+    /// one photo is one refusal, and its read is not repeated.
+    @Test func aBatchWhoseEveryPhotoFailsItsOwnReadRefusesEachPhoto() async throws {
+        let client = FakeSDKThumbnailClient(nodes: [:], thumbnails: [:], failingNodes: [bad, otherBad])
+        let answers = try await read([bad, otherBad], client: client)
+
+        #expect(reason(answers[bad]) != nil && reason(answers[bad]) != "not found")
+        #expect(reason(answers[otherBad]) != nil && reason(answers[otherBad]) != "not found")
         #expect(await client.downloads.isEmpty)
 
         let single = FakeSDKThumbnailClient(nodes: [:], thumbnails: [:], failingNodes: [bad])
-        await #expect(throws: (any Error).self) { _ = try await read([bad], client: single) }
+        let one = try await read([bad], client: single)
+        #expect(reason(one[bad]) != nil && one.count == 1)
         #expect(await single.nodeReads.count == 1)
+    }
+
+    /// A failure of the connection says nothing about a photo. The batch fails with that error and the reader does
+    /// not read the photos one by one: this costs one read, not one read for each photo.
+    @Test func aBatchWhoseNodeReadFailsOnTheNetworkFailsWithoutReadingPhotosOneByOne() async throws {
+        let client = FakeSDKThumbnailClient(
+            nodes: [first: node(first, revision: "r1")], thumbnails: thumbnails((first, "r1", Data([1]))),
+            offlineNodes: [offline])
+        await #expect(throws: URLError.self) { _ = try await read([first, offline], client: client) }
+        #expect(await client.nodeReads.count == 1)
+        #expect(await client.downloads.isEmpty)
+    }
+
+    /// The batch fails for the error of one photo, and then the read of another photo fails on the network. That
+    /// photo gets no refusal that would last until the next reload: the batch fails with the network error, and the
+    /// feed asks again.
+    @Test func aNetworkFailureOfOnePhotoFailsTheBatchAndRefusesNoPhoto() async throws {
+        let client = FakeSDKThumbnailClient(
+            nodes: [first: node(first, revision: "r1")], thumbnails: thumbnails((first, "r1", Data([1]))),
+            failingNodes: [bad], offlineNodes: [offline], offlineOnlyAlone: true)
+        let answers = ThumbnailAnswerBox()
+        await #expect(throws: URLError.self) {
+            try await SDKThumbnailReader.read([first, bad, offline], type: .thumbnail, client: client) {
+                answers.set($0, $1)
+            }
+        }
+        #expect(answers.all.isEmpty)
+        #expect(await client.downloads.isEmpty)
+        // The batch read failed for the error of the bad photo, so the reader did read the photos one by one.
+        #expect(await client.nodeReads.count > 1)
     }
 
     @Test func cancelingTheNodeReadEndsTheBatchWithoutReadingPhotosOneByOne() async throws {
@@ -201,8 +238,14 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
     private let thumbnails: [String: Scripted]
     /// A node read that asks for one of these photos fails, as the native read does for a photo that it cannot read.
     private let failingNodes: Set<PhotoUID>
-    /// The read of such a photo alone is cancelled. A read of it together with other photos fails.
+    /// The read of such a photo alone is cancelled. A read of it together with other photos fails with the error of a
+    /// photo.
     private let cancellingNodes: Set<PhotoUID>
+    /// A read that asks for one of these photos fails on the network.
+    private let offlineNodes: Set<PhotoUID>
+    /// The network failure comes only with a read of one photo. A read of several photos fails for the other bad photos
+    /// first, as the native read ends at the first failing photo.
+    private let offlineOnlyAlone: Bool
     /// Nodes that every node read delivers in addition to the requested ones.
     private let alsoDeliversNodes: [PhotoUID]
     /// Answers that the download gives in addition to the requested revisions.
@@ -220,16 +263,27 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
 
     init(
         nodes: [PhotoUID: DriveNode], thumbnails: [String: Scripted], failingNodes: Set<PhotoUID> = [],
-        cancellingNodes: Set<PhotoUID> = [], alsoDeliversNodes: [PhotoUID] = [],
+        cancellingNodes: Set<PhotoUID> = [], offlineNodes: Set<PhotoUID> = [], offlineOnlyAlone: Bool = false,
+        alsoDeliversNodes: [PhotoUID] = [],
         alsoAnswers: [(SDKRevisionUid, Scripted)] = []
     ) {
         self.nodes = nodes
         self.thumbnails = thumbnails
         self.failingNodes = failingNodes
         self.cancellingNodes = cancellingNodes
+        self.offlineNodes = offlineNodes
+        self.offlineOnlyAlone = offlineOnlyAlone
         self.alsoDeliversNodes = alsoDeliversNodes
         self.alsoAnswers = alsoAnswers
     }
+
+    /// The error of one node: its key cannot be read. It says nothing about the connection.
+    private static let nodeError = ProtonDriveSDKError(
+        protoError: Proton_Drive_Sdk_Error.with {
+            $0.type = "fixture-node"
+            $0.domain = .cryptography
+            $0.message = "No album node passphrase decryption key found"
+        })
 
     func cancelNodeRead() { nodeReadIsCancelled = true }
     func failStream() { streamFails = true }
@@ -246,10 +300,16 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
         nodeReads.append(nodeUids.map(\.sdkCompatibleIdentifier))
         if nodeReadIsCancelled { throw CancellationError() }
         let requested = nodeUids.map { PhotoUID(volumeID: $0.volumeID, nodeID: $0.nodeID) }
-        if requested.contains(where: failingNodes.contains) { throw URLError(.notConnectedToInternet) }
-        if requested.contains(where: cancellingNodes.contains) {
-            if requested.count == 1 { throw CancellationError() }
-            throw URLError(.notConnectedToInternet)
+        // The native read ends at the first failing photo in the order of the request.
+        for uid in requested {
+            if failingNodes.contains(uid) { throw Self.nodeError }
+            if cancellingNodes.contains(uid) {
+                if requested.count == 1 { throw CancellationError() }
+                throw Self.nodeError
+            }
+            if offlineNodes.contains(uid), requested.count == 1 || !offlineOnlyAlone {
+                throw URLError(.notConnectedToInternet)
+            }
         }
         for uid in requested + alsoDeliversNodes {
             if let node = nodes[uid] { onNodeEnumerated(.success(node)) }

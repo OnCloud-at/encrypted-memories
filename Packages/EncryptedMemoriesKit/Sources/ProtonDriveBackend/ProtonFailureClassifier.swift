@@ -50,6 +50,19 @@ enum ProtonFailureClassifier {
         } ?? false
     }
 
+    /// A failure of the connection, or a temporary answer of Proton: the same request can get another answer later, and
+    /// the failure says nothing about the one node or photo that the request named. It holds for a URL error with a
+    /// transient code (`BackupSyncRunner.isTransientNetwork`), for an SDK error of the network domain with a URL error
+    /// code, for an SDK socket or HTTP transport failure, and for an HTTP status that `httpStatus` calls temporary.
+    /// Cancellation is no transient failure.
+    static func isTransientFailure(_ error: any Error) -> Bool {
+        if BackupSyncRunner.isTransientNetwork(error) { return true }
+        if relatedTransferSignal(error) is URLError { return true }
+        let mapped = uploadError(from: error, filename: "")
+        if case UploadCore.UploadError.retryableBackend = mapped { return true }
+        return BackupSyncRunner.isTransientNetwork(mapped)
+    }
+
     /// Every 4xx answer that is not temporary (408, 423, 425, 429) is final for batch writes and pending remote effects.
     static func isFinal(_ error: any Error) -> Bool {
         guard case .apiError(let code, _)? = error as? ProtonAuthError else { return false }
