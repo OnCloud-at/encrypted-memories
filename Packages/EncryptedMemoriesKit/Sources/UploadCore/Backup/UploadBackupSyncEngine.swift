@@ -379,17 +379,56 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
             try await preflight.markPending(candidate.snapshot)
             return isCurrent()
         }
+        return try await reopenTerminalRow(row, of: candidate, isCurrent: isCurrent, restoresRecord: false)
+    }
+
+    /// Reopens the settled row of exactly this revision for a new duplicate check, because Proton no longer shows the
+    /// photo that settled it. A row that is not settled, holds an upload receipt or has a newer revision stays, and
+    /// then the backup record of the revision stays as it was too: a pending record, for example one that a restore
+    /// check left, stays pending.
+    public func reopenSettledRow(_ candidate: UploadBackupAssetCandidate) async throws -> Bool {
+        try Task.checkCancellation()
+        guard let row = try keyedRow(candidate.snapshot), row.state.isBackedUp, row.remoteCommitReconciliation == nil
+        else {
+            guard queue.isOperational() else { throw Self.localStateError("Backup queue could not be read") }
+            return false
+        }
+        let wasBackedUp = try await preflight.classify(candidate.snapshot) == .alreadyBackedUp
+        return try await reopenTerminalRow(row, of: candidate, isCurrent: { true }, restoresRecord: wasBackedUp)
+    }
+
+    /// Marks the revision pending, then reopens exactly `row`: the runner can claim the reopened row at once and must
+    /// not settle it from the backup record. With `restoresRecord`, a reopen that does not take effect marks the
+    /// revision backed up again while its row is still settled, so nothing changes. The actor can run another call
+    /// during an await, and that call may have reopened the row meanwhile: then the record stays pending.
+    private func reopenTerminalRow(
+        _ row: UploadBackupSyncQueueEntry, of candidate: UploadBackupAssetCandidate,
+        isCurrent: @Sendable () -> Bool, restoresRecord: Bool
+    ) async throws -> Bool {
         guard let reopen = queue.restoredCompoundReopener else {
             throw Self.localStateError("Backup queue does not support a restored compound recheck")
         }
         try await preflight.markPending(candidate.snapshot)
-        try Task.checkCancellation()
-        guard isCurrent() else { return false }
-        guard let reopened = reopen(row, now()) else {
-            throw Self.localStateError("Backup queue could not recheck a restored compound")
+        var reopened: Bool? = false
+        do {
+            try Task.checkCancellation()
+            if isCurrent() { reopened = reopen(row, now()) }
+        } catch {
+            if restoresRecord, isStillSettled(candidate) { try await preflight.markBackedUpBatch([candidate.snapshot]) }
+            throw error
         }
-        guard reopened else { return false }
-        return true
+        if restoresRecord, reopened != true, isStillSettled(candidate) {
+            try await preflight.markBackedUpBatch([candidate.snapshot])
+        }
+        guard let reopened else { throw Self.localStateError("Backup queue could not recheck a restored compound") }
+        return reopened
+    }
+
+    /// The row of this revision is settled as backed up. An unreadable row counts as not settled, so its record stays
+    /// pending and the next pass checks the photo once more.
+    private func isStillSettled(_ candidate: UploadBackupAssetCandidate) -> Bool {
+        guard let row = try? keyedRow(candidate.snapshot) else { return false }
+        return row.state.isBackedUp && row.remoteCommitReconciliation == nil
     }
 
     public func enqueueChangedMissingSources(_ candidates: [UploadBackupAssetCandidate]) async throws {

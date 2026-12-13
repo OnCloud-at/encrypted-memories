@@ -66,6 +66,58 @@ import Testing
         #expect(shown.uploadBadges.handovers.isEmpty, "No Proton photo took over yet")
     }
 
+    /// A complete listing that lacks the Proton photo of a settled tile reports that tile with the start of the
+    /// listing. A listing of unknown completeness, an unsettled tile and a listed photo report nothing.
+    @Test func aCompleteListingReportsTheSettledTilesWhosePhotoItLacks() async {
+        let presenter = PendingTimelinePresenter()
+        var reports: [([PendingSourceKey: UploadBackupRevision], Date)] = []
+        presenter.onRemoteAbsence = { reports.append(($0, $1)) }
+        let listed = remote("listed", second: 10)
+        presenter.setPending(
+            pending(
+                [
+                    tile("listed", second: 10, handoff: listed.uid, settled: true, badge: .done),
+                    tile("missing", second: 20, handoff: PhotoUID(volumeID: "vol", nodeID: "missing"), settled: true),
+                    tile("uploading", second: 30, handoff: PhotoUID(volumeID: "vol", nodeID: "uploading")),
+                ], membership: 1),
+            enabled: true)
+        presenter.setRemote(TimelineSnapshot(orderedItems: [listed]))
+        _ = await settle(presenter)
+        #expect(reports.isEmpty, "a listing of unknown completeness proves nothing")
+
+        let start = base.addingTimeInterval(100)
+        presenter.setRemote(TimelineSnapshot(orderedItems: [listed]), listedSince: start)
+        _ = await settle(presenter)
+        let missing = PendingSourceKey(kind: .photoLibraryAsset, identifier: "missing")
+        #expect(reports.map(\.0) == [[missing: UploadBackupRevision(rawValue: 1)]])
+        #expect(reports.map(\.1) == [start])
+    }
+
+    /// The support report carries the rechecks of photos that a complete listing lacked: counts only.
+    @Test func theSupportReportCarriesTheRecheckCounts() async {
+        let sources = SupportDiagnosticsSources(trail: SupportEventTrail())
+        let presenter = PendingTimelinePresenter(now: { Date() }, supportSources: sources)
+        var counts = PendingGridCounts()
+        counts.rechecksReopened = 4
+        counts.rechecksStillInProton = 3
+        counts.rechecksNotDone = 2
+        counts.recheckEndedBackedUp = 1
+        counts.recheckEndedUploaded = 5
+        counts.recheckEndedSkippedDeletion = 6
+        counts.oldestOpenHandoffAgeSeconds = 90
+        presenter.setPending(PendingBackupSnapshot(membershipRevision: 1, counts: counts), enabled: true)
+        _ = await settle(presenter)
+
+        let grid = sources.pendingGridSnapshot()
+        #expect(grid.rechecksReopened == 4)
+        #expect(grid.rechecksStillInProton == 3)
+        #expect(grid.rechecksNotDone == 2)
+        #expect(grid.recheckEndedBackedUp == 1)
+        #expect(grid.recheckEndedUploaded == 5)
+        #expect(grid.recheckEndedSkippedDeletion == 6)
+        #expect(grid.oldestOpenHandoffAgeSeconds == 90)
+    }
+
     @Test(arguments: [false, true])
     func remoteEditBeforePendingMetadataNeverShowsBothPhotos(stalePending: Bool) async throws {
         let harness = try EditPendingHarness(date: base)

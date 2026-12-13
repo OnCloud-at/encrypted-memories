@@ -679,10 +679,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             // Only while photos trashed here or removed by an event may still appear in a listing.
             var listingRead: LibraryListingRead?
             let listingReadAt = Date()
+            // Only a complete listing proves that a photo is not in Proton; it started after this moment.
+            var listingStartedAt: Date?
 
             switch source {
             case .authoritativePhotosList:
                 supportSource = continuityRecoveryRequired ? .continuity : .authoritative
+                listingStartedAt = listingReadAt
                 measurement?.setTimelineSource(.authoritative)
                 let remoteChanges: TimelineRemoteEventChanges?
                 if continuityRecoveryRequired {
@@ -1025,7 +1028,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 .libraryLoadSucceeded, sourcePath: supportSource,
                 count: source == .localStore ? nil : librarySupport.listedPhotoCount)
             measurementOutcome = enrichmentComplete ? .success : .partial
-            return TimelineLoadSnapshot(sections: sections, validationToken: validationToken)
+            return TimelineLoadSnapshot(
+                sections: sections, validationToken: validationToken, listingStartedAt: listingStartedAt)
         } catch is TimelineContinuityRecoveryPendingError {
             librarySupport.lastFailedLoad = .init(
                 timestamp: Date(), sourcePath: supportSource, errorKind: .continuityPending)

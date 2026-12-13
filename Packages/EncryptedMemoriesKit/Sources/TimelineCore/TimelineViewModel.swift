@@ -362,14 +362,18 @@ public final class TimelineViewModel {
     }
 
     /// `change` compares `projection` with the current whole-library snapshot. Without it, the comparison runs here.
+    /// `listedSince` is the start of the complete listing behind `projection`; every other write passes nil.
     private func updateAllRouteSnapshot(
         _ projection: TimelineContentProjection,
-        change: TimelineProjectionChange? = nil
+        change: TimelineProjectionChange? = nil,
+        listedSince: Date? = nil
     ) {
         let contentChanged = change?.contentChanged ?? (wholeLibrarySnapshot != projection.snapshot)
         wholeLibraryWriteCount &+= 1
         allRouteSnapshot = projection.sections
         wholeLibrarySnapshot = projection.snapshot
+        // After the snapshot, so an observer of the start reads the snapshot that the listing produced.
+        if wholeLibraryListingStartedAt != listedSince { wholeLibraryListingStartedAt = listedSince }
         if contentChanged { wholeLibraryContentRevision &+= 1 }
         // A cached snapshot shows the grid, but only a successful whole-library load makes the library known for
         // location work: a stale or empty cache must not prune saved pins.
@@ -423,6 +427,11 @@ public final class TimelineViewModel {
             )
         }.value
     }
+
+    /// When the complete Proton listing that the whole library shows started, at the latest. Nil while the whole
+    /// library shows anything else: a saved library, a rebuild without a listing, a provisional page or a trash
+    /// projection.
+    public private(set) var wholeLibraryListingStartedAt: Date?
 
     private func updateWholeLibraryAuthority(_ authority: SourceInventoryAuthority) {
         guard wholeLibraryInventoryAuthority != authority else { return }
@@ -792,7 +801,7 @@ public final class TimelineViewModel {
             guard publishedBeforeLoad == wholeLibraryPublication, admission != .superseded else { return nil }
             // The screen's title already says that the library did not load; the app has no sentence of its own here.
             guard admission == .accepted else { return "" }
-            settleWholeLibrary(projection)
+            settleWholeLibrary(projection, listedSince: listing.listingStartedAt)
             return nil
         } catch {
             return LibraryLoadFailureMessage.message(for: error)
@@ -1138,7 +1147,7 @@ public final class TimelineViewModel {
             }
             guard filter == .all else {
                 // A route switch during the read: the listing is the whole library, but the grid keeps its route.
-                settleWholeLibrary(projection)
+                settleWholeLibrary(projection, listedSince: refreshed.listingStartedAt)
                 noteListingOutcome(.published)
                 return
             }
@@ -1155,7 +1164,7 @@ public final class TimelineViewModel {
                 ))
             // Only swap the grid if the library actually changed - otherwise keep the shown view (and the
             // user's scroll position) untouched.
-            await applyAllContent(projection)
+            await applyAllContent(projection, listedSince: refreshed.listingStartedAt)
             initialLibraryChangeToken = refreshed.monitorBaseline(afterPublishing: true)
             noteListingOutcome(.published)
         } catch {
@@ -1231,16 +1240,16 @@ public final class TimelineViewModel {
 
     /// Show `.all` content when the flattened item sequence differs from the displayed sequence, and start the
     /// whole-library crawl when none is current. The `.loaded`/`.empty` guard lets the first empty load leave `.loading`.
-    private func applyAllContent(_ projection: TimelineContentProjection) async {
-        updateAllRouteSnapshot(projection)
+    private func applyAllContent(_ projection: TimelineContentProjection, listedSince: Date? = nil) async {
+        updateAllRouteSnapshot(projection, listedSince: listedSince)
         await displayAllContent(projection.sections)
     }
 
     /// Makes a current whole-library result the whole library for location work, the viewer and the Map while another
     /// route is shown. The grid keeps that route; returning to All Photos shows the snapshot.
-    private func settleWholeLibrary(_ projection: TimelineContentProjection) {
+    private func settleWholeLibrary(_ projection: TimelineContentProjection, listedSince: Date? = nil) {
         updateWholeLibraryAuthority(.authoritative)
-        updateAllRouteSnapshot(projection)
+        updateAllRouteSnapshot(projection, listedSince: listedSince)
     }
 
     /// Re-publishes already retained `.all` sections without rebuilding their canonical snapshot/index.
@@ -1335,7 +1344,8 @@ public final class TimelineViewModel {
             if comparison?.unchanged ?? Self.timelineContentUnchanged(sections, vs: allItems) {
                 if f == .all {
                     updateWholeLibraryAuthority(.authoritative)
-                    updateAllRouteSnapshot(projection, change: comparison?.wholeLibraryChange)
+                    updateAllRouteSnapshot(
+                        projection, change: comparison?.wholeLibraryChange, listedSince: loaded.listingStartedAt)
                     // A content failure can cover unchanged empty or non-empty rows; restore the authoritative grid.
                     switch state {
                     case .loaded, .empty: break
@@ -1372,7 +1382,7 @@ public final class TimelineViewModel {
             state = items.isEmpty ? .empty : .loaded(sections)
             if f == .all {
                 updateWholeLibraryAuthority(.authoritative)
-                updateAllRouteSnapshot(projection, change: wholeLibraryChange)
+                updateAllRouteSnapshot(projection, change: wholeLibraryChange, listedSince: loaded.listingStartedAt)
                 settleFirstLoadAfterRefresh(count: projection.snapshot.count, requiresNewFrame: identitiesChanged)
             } else {
                 storeRoute(sections, for: f)

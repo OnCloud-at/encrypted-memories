@@ -151,10 +151,14 @@ public struct CachedTimelineSnapshot: Sendable {
 public struct TimelineLoadSnapshot: Sendable {
     public let sections: [TimelineSection]
     public let validationToken: String?
+    /// When the complete Proton listing behind these sections started, at the latest. Nil when no complete listing ran,
+    /// for example a rebuild from the local store: then the sections prove no absence.
+    public let listingStartedAt: Date?
 
-    public init(sections: [TimelineSection], validationToken: String?) {
+    public init(sections: [TimelineSection], validationToken: String?, listingStartedAt: Date? = nil) {
         self.sections = sections
         self.validationToken = validationToken
+        self.listingStartedAt = listingStartedAt
     }
 
     /// An unaccepted or unpaired projection leaves the next successful monitor probe pending.

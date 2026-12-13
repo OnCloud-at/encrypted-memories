@@ -200,6 +200,7 @@ extension DriveSessionStubSuite {
 
                 #expect(result.sections.flatMap(\.items).map(\.uid.nodeID) == ["listed-0"])
                 #expect(StubURLProtocol.requests().dropFirst(before).allSatisfy { !$0.path.contains("/photos?") })
+                #expect(result.listingStartedAt == nil, "A local rebuild lists nothing, so it proves no absence")
                 #expect(try store.load().map(\.uid.nodeID) == ["listed-0"])
             }
         }
@@ -210,10 +211,13 @@ extension DriveSessionStubSuite {
                 StubURLProtocol.route(
                     "GET /drive/volumes/\(volume)/photos",
                     json: StubbedLibrary.listingBody(["listed-0", "n"]))
+                let startedBefore = Date()
 
                 let result = try await bridge.loadTimelineSnapshot()
 
                 #expect(Set(result.sections.flatMap(\.items).map(\.uid.nodeID)) == ["listed-0", "n"])
+                let started = try #require(result.listingStartedAt, "A complete listing names its start")
+                #expect(started >= startedBefore && started <= Date())
                 #expect(StubURLProtocol.requests().dropFirst(before).contains { $0.path.contains("/photos?") })
                 #expect(Set(try store.load().map(\.uid.nodeID)) == ["listed-0", "n"])
             }

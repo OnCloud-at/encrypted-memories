@@ -364,8 +364,13 @@ struct MainView: View {
             .onChange(of: model.pendingTrash.localUIDs) { _, _ in
                 timelineModel.setPendingTrash(model.pendingTrash)
             }
+            .onChange(of: timelineModel.wholeLibraryListingStartedAt) { _, listedSince in
+                // A complete listing with unchanged content still proves which photos Proton lacks.
+                model.pendingGrid?.setRemote(timelineModel.wholeLibraryTimeline, listedSince: listedSince)
+            }
             .onChange(of: timelineModel.wholeLibraryContentRevision) { _, _ in
-                model.pendingGrid?.setRemote(timelineModel.wholeLibraryTimeline)
+                model.pendingGrid?.setRemote(
+                    timelineModel.wholeLibraryTimeline, listedSince: timelineModel.wholeLibraryListingStartedAt)
                 let items = timelineModel.wholeLibraryItemsForViewer
                 // New/removed assets flow into the Smart Search index on its next background pass.
                 model.updateSmartSearchAssets(
@@ -1277,7 +1282,8 @@ struct MainView: View {
         }
         timelineModel.setPendingPresentation(session.presenter.current)
         timelineModel.setPendingTrash(model.pendingTrash)
-        session.setRemote(timelineModel.wholeLibraryTimeline)
+        session.setRemote(
+            timelineModel.wholeLibraryTimeline, listedSince: timelineModel.wholeLibraryListingStartedAt)
     }
 
     /// Favorites as the app shows them: Proton favorites plus the intents of pending photos.

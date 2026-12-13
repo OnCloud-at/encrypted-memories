@@ -77,6 +77,18 @@ public struct PendingGridCounts: Sendable, Equatable {
     public var parkedAdmitted = false
     /// Unchecked or parked sources whose earlier revisions could not be read; they wait out of the grid.
     public var earlierRevisionsUnknown = 0
+    /// Settled photos that a complete listing lacked and that went back to the duplicate check. A running count.
+    public var rechecksReopened = 0
+    /// Settled photos that a complete listing lacked although the server still showed them. A running count.
+    public var rechecksStillInProton = 0
+    /// Rechecks that could not run, for example during a backup pass or after a failed server read. A running count.
+    public var rechecksNotDone = 0
+    /// How the reopened photos ended: found in Proton again, uploaded, or skipped as deleted in Proton.
+    public var recheckEndedBackedUp = 0
+    public var recheckEndedUploaded = 0
+    public var recheckEndedSkippedDeletion = 0
+    /// Whole seconds since the oldest handoff in memory was recorded; nil without one.
+    public var oldestOpenHandoffAgeSeconds: Int?
 
     public init() {}
 }
@@ -204,11 +216,44 @@ public protocol PendingBackupEffects: Sendable {
     func restoreRemote(_ uids: [PhotoUID]) async -> PendingBatchEffectResult
     func setFavorite(_ uid: PhotoUID, favorite: Bool) async -> PendingEffectResult
     func addToAlbum(_ uid: PhotoUID, albumID: String) async -> PendingEffectResult
+    /// Puts these settled photos back for the duplicate check: a complete listing no longer showed the Proton photo
+    /// that settled them. Answers per photo; a photo without an answer counts as `notDone`.
+    func recheckBackup(_ requests: [PendingBackupRecheck]) async -> [PendingSourceKey: PendingBackupRecheckOutcome]
+}
+
+/// A settled photo whose Proton photo a complete listing did not show.
+public struct PendingBackupRecheck: Sendable, Equatable {
+    public let key: PendingSourceKey
+    /// The settled queue row that goes back to the duplicate check.
+    public let row: UploadBackupQueueRowState
+    /// The Proton photo that the listing did not show.
+    public let remote: PhotoUID
+
+    public init(key: PendingSourceKey, row: UploadBackupQueueRowState, remote: PhotoUID) {
+        self.key = key
+        self.row = row
+        self.remote = remote
+    }
+}
+
+public enum PendingBackupRecheckOutcome: Sendable, Equatable {
+    /// The row waits for its duplicate check again.
+    case reopened
+    /// The server still shows the photo as an active photo of the library: the listing lagged.
+    case stillInProton
+    /// Nothing to do: the photo left the library, or a newer revision has its own check.
+    case unchanged
+    /// The recheck could not run now; the next complete listing asks again.
+    case notDone
 }
 
 public extension PendingBackupEffects {
     func returnToBackup(_ states: [PendingSourceState]) async -> [PendingSourceKey: PendingBackupReturnOutcome] {
         Dictionary(uniqueKeysWithValues: states.map { ($0.key, .unreadable) })
+    }
+
+    func recheckBackup(_ requests: [PendingBackupRecheck]) async -> [PendingSourceKey: PendingBackupRecheckOutcome] {
+        [:]
     }
 }
 

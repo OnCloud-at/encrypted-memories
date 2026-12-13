@@ -2771,6 +2771,93 @@ extension UploadBackupSyncQueueTests {
         XCTAssertTrue(inner.isOperational(), "Unsupported is not a SQLite failure")
     }
 
+    /// A settled row that Proton no longer backs reopens, and its revision turns pending. A row that does not reopen
+    /// keeps its backup record as it was: a newer revision of the photo, a row that still waits (with a backed-up or a
+    /// pending record), and a settled row whose record a restore check left pending.
+    func testReopeningASettledRowMarksItsRevisionPendingOnlyWhenTheRowReopens() async throws {
+        let inner = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("settled-reopen.sqlite")))
+        defer { inner.close() }
+        let settled = candidate(id: "settled", revision: 42)
+        let overtaken = candidate(id: "edited", revision: 42)
+        let waiting = candidate(id: "waiting", revision: 42)
+        let waitingPending = candidate(id: "waiting-pending", revision: 42)
+        let restoring = candidate(id: "restoring", revision: 42)
+        let rows = [
+            (settled, settled.snapshot.revision, UploadBackupSyncQueueState.alreadyBackedUp),
+            (overtaken, overtaken.snapshot.revision, .alreadyBackedUp),
+            (overtaken, revision(43), .discovered),
+            (waiting, waiting.snapshot.revision, .queuedForUpload),
+            (waitingPending, waitingPending.snapshot.revision, .queuedForUpload),
+            (restoring, restoring.snapshot.revision, .alreadyBackedUp),
+            (restoring, revision(43), .discovered),
+        ]
+        for (photo, revision, state) in rows {
+            XCTAssertTrue(
+                inner.upsert(
+                    UploadBackupSyncQueueEntry(
+                        source: photo.snapshot.source, revision: revision, originalFilename: photo.originalFilename,
+                        state: state, updatedAt: Date(timeIntervalSince1970: 1_000))))
+        }
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        try await preflight.markBackedUpBatch([settled.snapshot, overtaken.snapshot, waiting.snapshot])
+        try await preflight.markPending(waitingPending.snapshot)
+        try await preflight.markPending(restoring.snapshot)
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: inner)
+
+        let reopened = try await engine.reopenSettledRow(settled)
+        let refused = try await engine.reopenSettledRow(overtaken)
+        let unsettled = try await engine.reopenSettledRow(waiting)
+        let unsettledPending = try await engine.reopenSettledRow(waitingPending)
+        let restoreRefused = try await engine.reopenSettledRow(restoring)
+
+        XCTAssertTrue(reopened)
+        XCTAssertEqual(
+            try inner.entry(for: settled.snapshot.source, revision: settled.snapshot.revision)?.state, .discovered)
+        let pending = try await preflight.classify(settled.snapshot)
+        XCTAssertNotEqual(pending, .alreadyBackedUp)
+        XCTAssertEqual([refused, unsettled, unsettledPending, restoreRefused], [false, false, false, false])
+        for photo in [overtaken, waiting] {
+            let kept = try await preflight.classify(photo.snapshot)
+            XCTAssertEqual(kept, .alreadyBackedUp, "\(photo.snapshot.source.identifier) keeps its record")
+        }
+        for photo in [waitingPending, restoring] {
+            let kept = try await preflight.classify(photo.snapshot)
+            XCTAssertNotEqual(kept, .alreadyBackedUp, "\(photo.snapshot.source.identifier) stays pending")
+        }
+        XCTAssertEqual(
+            try inner.entry(for: overtaken.snapshot.source, revision: overtaken.snapshot.revision)?.state,
+            .alreadyBackedUp)
+    }
+
+    /// Two rechecks of one photo can run into each other on the engine actor. One reopens the row; the other must not
+    /// mark the revision backed up again while the row waits for its check.
+    func testTwoReopensOfOneSettledRowLeaveItsRevisionPending() async throws {
+        let inner = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("settled-reopen-race.sqlite")))
+        defer { inner.close() }
+        let photo = candidate(id: "settled", revision: 42)
+        XCTAssertTrue(
+            inner.upsert(
+                UploadBackupSyncQueueEntry(
+                    source: photo.snapshot.source, revision: photo.snapshot.revision,
+                    originalFilename: photo.originalFilename, state: .alreadyBackedUp,
+                    updatedAt: Date(timeIntervalSince1970: 1_000))))
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        try await preflight.markBackedUpBatch([photo.snapshot])
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: inner)
+
+        async let first = engine.reopenSettledRow(photo)
+        async let second = engine.reopenSettledRow(photo)
+        let answers = try await [first, second]
+
+        XCTAssertEqual(answers.filter { $0 }.count, 1, "exactly one call reopens the row")
+        XCTAssertEqual(
+            try inner.entry(for: photo.snapshot.source, revision: photo.snapshot.revision)?.state, .discovered)
+        let record = try await preflight.classify(photo.snapshot)
+        XCTAssertNotEqual(record, .alreadyBackedUp, "the reopened row waits for its check with a pending record")
+    }
+
     func testDefaultRestoreCapabilityKeepsMissingAndNonterminalAdmission() async throws {
         let existingStates: [UploadBackupSyncQueueState?] = [nil, .discovered]
         for existingState in existingStates {
