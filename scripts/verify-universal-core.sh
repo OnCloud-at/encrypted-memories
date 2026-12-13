@@ -60,6 +60,7 @@ CORE_TARGETS=(
   PhotoViewerCore
   MLSearchCore
   DeviceRootCore
+  DerivedSegmentsCore
 )
 
 SHARED_UI_TARGETS=(

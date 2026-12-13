@@ -60,6 +60,7 @@ let package = Package(
         .library(name: "AlbumSyncCore", targets: ["AlbumSyncCore"]),
         .library(name: "AccountStateCore", targets: ["AccountStateCore"]),
         .library(name: "DeviceRootCore", targets: ["DeviceRootCore"]),
+        .library(name: "DerivedSegmentsCore", targets: ["DerivedSegmentsCore"]),
         .library(name: "DeviceRootAppleAdapter", targets: ["DeviceRootAppleAdapter"]),
         .library(name: "UploadCore", targets: ["UploadCore"]),
         .library(name: "UploadFeature", targets: ["UploadFeature"]),
@@ -348,6 +349,9 @@ let package = Package(
         .testTarget(name: "AccountStateCoreTests", dependencies: ["AccountStateCore", "PhotosCore"]),
         .target(name: "DeviceRootCore"),
         .testTarget(name: "DeviceRootCoreTests", dependencies: ["DeviceRootCore"]),
+        // Versioned encrypted container for derived per-photo data. Pure Core: CryptoKit and Foundation only.
+        .target(name: "DerivedSegmentsCore"),
+        .testTarget(name: "DerivedSegmentsCoreTests", dependencies: ["DerivedSegmentsCore"]),
         // PhotosCore: the journal writes and syncs its file through the durable file seam.
         .target(name: "DeviceRootAppleAdapter", dependencies: ["DeviceRootCore", "PhotosCore"]),
         .testTarget(

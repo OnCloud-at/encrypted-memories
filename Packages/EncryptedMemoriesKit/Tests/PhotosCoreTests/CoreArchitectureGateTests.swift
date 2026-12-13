@@ -131,6 +131,13 @@ final class CoreArchitectureGateTests: XCTestCase {
             extraForbiddenTokens: []
         ),
         CoreTargetRule(
+            name: "DerivedSegmentsCore",
+            // CryptoKit: AES-GCM, HMAC, HKDF and SHA-256 of the container; no platform API.
+            allowedImports: ["CryptoKit", "Foundation"],
+            expectedDependencies: [],
+            extraForbiddenTokens: []
+        ),
+        CoreTargetRule(
             name: "TimelineCore",
             // UploadCore: photos that the backup has not uploaded yet are part of the timeline (pending grid).
             // Observation: the shared `@Observable` library model (`TimelineViewModel`) for macOS and iOS.
