@@ -212,8 +212,13 @@ public actor PendingBackupCoordinator {
     private var excludedListsCache: (trash: [PendingTile], excluded: [PendingTile], builtAt: Date, validUntil: Date)?
     /// Whether unchecked photos may show now; see `Configuration.uncheckedAdmissionLimit`.
     private var admitsUnchecked = false
+    /// Whether parked photos may show now: they fit the limit together with the unchecked ones.
+    private var admitsParked = false
     /// The sources that count against `Configuration.uncheckedAdmissionLimit`, kept current from the dirty keys.
     private var uncheckedSources = Set<PendingSourceKey>()
+    /// Sources that failed, were paused or were blocked before their check decided, kept current from the dirty keys.
+    /// Nothing durable says that their tile showed before a relaunch, so they show again by the same limit.
+    private var parkedSources = Set<PendingSourceKey>()
     /// Sources that the grid admitted in this session: a tile shows for them once their metadata is known. They keep
     /// that place through a retry, a pause, or a new revision whose check has not finished, also when a large scan
     /// starts meanwhile.
@@ -1103,15 +1108,19 @@ public actor PendingBackupCoordinator {
     /// The unsettled read has no earlier revisions. Unchecked rows can show before their check only while few of
     /// them wait, so reading the earlier revisions of those few stays cheap.
     private func learnEarlierRevisions(of candidates: Set<PendingSourceKey>? = nil) {
-        let unchecked = (candidates.map { Array($0) } ?? Array(rows.keys)).filter { key in
-            rows[key].map { Self.isUnchecked($0.state) } == true && !backedUpBefore.contains(key)
-        }
-        // A source that is no longer unchecked, or is known to be backed up before, needs no earlier read. This only
-        // bounds the set: a stale key is never read, because the candidates are filtered to unchecked rows first.
+        let pool = (candidates.map { Array($0) } ?? Array(rows.keys)).filter { !backedUpBefore.contains($0) }
+        let unchecked = pool.filter { key in rows[key].map { Self.isUnchecked($0.state) } == true }
+        let parked = pool.filter(countsAsParked)
+        // A source that is no longer unchecked or parked, or is known to be backed up before, needs no earlier read.
+        // This only bounds the set: a stale key is never read, because the candidates are filtered first.
         // Mutation row M24 (#1004) survives by design: removing this line has no output or I/O effect.
-        earlierRevisionsUnknown.subtract((candidates ?? earlierRevisionsUnknown).subtracting(unchecked))
-        guard !unchecked.isEmpty, unchecked.count <= configuration.uncheckedAdmissionLimit else { return }
-        for (kind, keys) in Dictionary(grouping: unchecked, by: \.kind) {
+        earlierRevisionsUnknown.subtract(
+            (candidates ?? earlierRevisionsUnknown).subtracting(unchecked).subtracting(parked))
+        // Each group is read only while it fits the limit; a group above it cannot show before its check.
+        let limit = configuration.uncheckedAdmissionLimit
+        let read = [unchecked, parked].filter { $0.count <= limit }.flatMap { $0 }
+        guard !read.isEmpty else { return }
+        for (kind, keys) in Dictionary(grouping: read, by: \.kind) {
             guard let queue = queues[kind] else { continue }
             let fetched: [UploadBackupQueueRowState]
             switch queue.decisionRowSet(kind: kind, identifiers: Set(keys.map(\.identifier))) {
@@ -1240,9 +1249,15 @@ public actor PendingBackupCoordinator {
         }
     }
 
+    /// The row waits for a retry or the person; without upload evidence its check has not decided.
+    private static func isParked(_ state: UploadBackupSyncQueueState) -> Bool {
+        needsEvidence(state) && !isUnchecked(state)
+    }
+
     /// A few new photos (a normal day's shots) show at once with an empty ring; a large scan waits for checks.
     /// Counts every unchecked photo, shown ones included, so a scan that arrives in many small steps cannot
-    /// slip past the limit.
+    /// slip past the limit. Parked photos show while they fit the limit beside the unchecked ones; they never keep an
+    /// unchecked photo out, so many permanent failures cannot hide the new photos of a day.
     ///
     /// Every change to a row, its evidence, its accessibility, or the person's choice marks the source dirty, so
     /// one event costs O(dirty sources), not O(queue).
@@ -1253,22 +1268,45 @@ public actor PendingBackupCoordinator {
             } else {
                 uncheckedSources.remove(key)
             }
+            if countsAsParked(key) {
+                parkedSources.insert(key)
+            } else {
+                parkedSources.remove(key)
+            }
         }
         assert(uncheckedSources == Set(rows.keys.filter(countsAsUnchecked)), "a changed source was not marked dirty")
+        assert(parkedSources == Set(rows.keys.filter(countsAsParked)), "a changed source was not marked dirty")
         // An unknown inventory may hold many more unchecked photos than the known rows (#1004).
-        let admits = inventoryOwed.isEmpty && uncheckedSources.count <= configuration.uncheckedAdmissionLimit
-        guard admits != admitsUnchecked else { return }
-        admitsUnchecked = admits
-        guard admits else { return }
+        let limit = configuration.uncheckedAdmissionLimit
+        let admits = inventoryOwed.isEmpty && uncheckedSources.count <= limit
+        let admitsParkedNow = inventoryOwed.isEmpty && uncheckedSources.count + parkedSources.count <= limit
+        var admitted = Set<PendingSourceKey>()
+        if admits != admitsUnchecked {
+            admitsUnchecked = admits
+            if admits { admitted.formUnion(uncheckedSources) }
+        }
+        if admitsParkedNow != admitsParked {
+            admitsParked = admitsParkedNow
+            if admitsParkedNow { admitted.formUnion(parkedSources) }
+        }
+        admitted.subtract(shownSources)
+        guard !admitted.isEmpty else { return }
         // Above the limit the earlier revisions were not read, so an edit could otherwise show beside its photo.
-        let admitted = uncheckedSources.subtracting(shownSources)
         learnEarlierRevisions(of: admitted)
         dirty.formUnion(admitted)
     }
 
     private func countsAsUnchecked(_ key: PendingSourceKey) -> Bool {
+        countsTowardAdmission(key, state: Self.isUnchecked)
+    }
+
+    private func countsAsParked(_ key: PendingSourceKey) -> Bool {
+        countsTowardAdmission(key, state: Self.isParked)
+    }
+
+    private func countsTowardAdmission(_ key: PendingSourceKey, state: (UploadBackupSyncQueueState) -> Bool) -> Bool {
         guard let row = rows[key] else { return false }
-        return Self.isUnchecked(row.state) && evidence[key]?.contains(row.revision) != true
+        return state(row.state) && evidence[key]?.contains(row.revision) != true
             && !inaccessible.contains(key) && !isHiddenByChoice(key)
     }
 
@@ -1305,9 +1343,10 @@ public actor PendingBackupCoordinator {
                 // The earlier Proton photo shows until the check decides on an upload: a tile beside it would
                 // show the photo twice, and most rechecks upload nothing.
                 guard !backedUpBefore.contains(key), earlierUploads(of: key).isEmpty else { return false }
-                guard admitsUnchecked, Self.isUnchecked(row.state), !earlierRevisionsUnknown.contains(key) else {
-                    return false
-                }
+                // A parked photo shows by the limit as well: after a relaunch nothing tells whether it showed before.
+                guard Self.isUnchecked(row.state) ? admitsUnchecked : admitsParked,
+                    !earlierRevisionsUnknown.contains(key)
+                else { return false }
             }
             shownSources.insert(key)
             return true
@@ -1628,6 +1667,9 @@ public actor PendingBackupCoordinator {
         counts.unacknowledgedHandoffs = handoffs.count
         counts.tilesHeldByEarlierHandoff = heldByEarlierHandoff.count
         counts.tilesDroppedAtSettle = tilesDroppedAtSettle
+        counts.parkedSources = parkedSources.count
+        counts.parkedAdmitted = admitsParked
+        counts.earlierRevisionsUnknown = earlierRevisionsUnknown.count
         return counts
     }
 

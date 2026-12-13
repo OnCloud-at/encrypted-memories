@@ -1426,6 +1426,60 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(tileIDs(snapshot), ["queued"])
     }
 
+    /// A row that failed, was paused or was blocked before its duplicate check has no upload evidence. A coordinator
+    /// that starts over such rows is a relaunch: the photos still show, each with the mark of its state.
+    func testAPhotoParkedBeforeItsCheckShowsAfterARestart() async {
+        enqueue("failed", state: .failed)
+        enqueue("paused", state: .paused, captureOffset: 1)
+        enqueue("draft", state: .blockedByDraft, captureOffset: 2)
+        enqueue("permanent", state: .failedPermanent, captureOffset: 3)
+        await coordinator.start()
+        let snapshot = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(snapshot), ["failed", "paused", "draft", "permanent"])
+        XCTAssertEqual(snapshot.tiles.map(\.badge), [.waiting, .waiting, .waiting, .attention])
+    }
+
+    /// Parked photos count toward the admission limit together with the unchecked ones, but they never keep an
+    /// unchecked photo out: many permanent failures must not hide the new photos of a normal day.
+    func testParkedPhotosShowOnlyWhileTheyFitTheAdmissionLimitBesideTheUncheckedOnes() async {
+        await coordinator.close()
+        coordinator = makeCoordinator(uncheckedAdmissionLimit: 1)
+        enqueue("new", state: .discovered)
+        enqueue("stuck", state: .failed, captureOffset: 1)
+        enqueue("refused", state: .failedPermanent, captureOffset: 2)
+        await coordinator.start()
+        let started = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(started), ["new"], "two parked photos do not fit beside the unchecked one")
+        XCTAssertEqual(started.counts.parkedSources, 2)
+        XCTAssertFalse(started.counts.parkedAdmitted)
+
+        // The queue reports the marker after the dismissal, so its tile shows after the coordinator handled it.
+        setState("refused", .dismissedFailure)
+        enqueue("marker", state: .queuedForUpload, captureOffset: 3)
+        let dismissed = await waitForSnapshot("the dismissal arrived") {
+            $0.tiles.contains { $0.key.identifier == "marker" }
+        }
+        XCTAssertEqual(tileIDs(dismissed), ["new", "marker"], "one parked photo does not fit beside the unchecked one")
+
+        setState("new", .queuedForUpload)
+        let fitting = await waitForSnapshot("the parked photo fits once the check passed") {
+            $0.tiles.map(\.key.identifier) == ["new", "stuck", "marker"]
+        }
+        XCTAssertEqual(fitting.counts.parkedSources, 1)
+        XCTAssertTrue(fitting.counts.parkedAdmitted)
+    }
+
+    /// A parked edit of a backed-up photo does not show beside its Proton photo after a restart: its earlier revision is
+    /// read like the one of an unchecked edit.
+    func testAParkedEditOfABackedUpPhotoStaysHiddenAfterARestart() async {
+        enqueue("photo", state: .completed)
+        enqueueEdit("photo", state: .failed)
+        enqueue("marker", state: .failed, captureOffset: 1)
+        await coordinator.start()
+        let snapshot = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(snapshot), ["marker"], "the earlier Proton photo represents the edit")
+    }
+
     func testPhotoSavedByTheAppNeverShows() async {
         enqueue("saved", state: .queuedForUpload)
         await coordinator.start()
@@ -2174,20 +2228,21 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     /// counts it.
     func testARowSettledWithoutAHandoffIsCounted() async throws {
         enqueue("found", state: .queuedForUpload)
-        // A failed row without evidence stays hidden until the retry below makes it a new photo of the scan.
+        // The retry of this failed row below sends a full queue reload.
         enqueue("retried", state: .failed, captureOffset: 1)
         await coordinator.start()
-        try await awaitSnapshot("the photo shows") { $0.tiles.count == 1 }
+        try await awaitSnapshot("both photos show") { $0.tiles.count == 2 }
         setState("found", .alreadyBackedUp)
-        let snapshot = try await awaitSnapshot("the tile leaves") { $0.tiles.isEmpty }
+        let snapshot = try await awaitSnapshot("the tile leaves") { $0.tiles.map(\.key.identifier) == ["retried"] }
         XCTAssertEqual(snapshot.counts.settledWithoutHandoff, 1)
         XCTAssertEqual(snapshot.counts.tilesDroppedAtSettle, 1)
 
-        // A full queue reload drops settled rows from memory, and their count with them. The retry sends only the
-        // reload, so the snapshot that shows the retried photo is the one after the reload.
+        // A full queue reload drops settled rows from memory, and their count with them. The queue reports the
+        // marker after the reload, so the snapshot that shows the marker is one after the reload.
         XCTAssertGreaterThan(queue.requeueFailed(updatedAt: date), 0)
-        let reloaded = try await awaitSnapshot("the reload shows the retried photo") {
-            $0.tiles.map(\.key.identifier) == ["retried"]
+        enqueue("marker", state: .queuedForUpload, captureOffset: 2)
+        let reloaded = try await awaitSnapshot("the reload ran") {
+            $0.tiles.map(\.key.identifier) == ["retried", "marker"]
         }
         XCTAssertEqual(reloaded.counts.settledWithoutHandoff, 0)
     }

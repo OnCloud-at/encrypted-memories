@@ -307,6 +307,49 @@ final class PendingInventoryFailClosedTests: XCTestCase {
             "a certified read shows the earlier backup, so the edit waits for its check")
     }
 
+    /// A parked edit, for example one whose check failed, waits like an unchecked one while its earlier revisions
+    /// cannot be read, also through later queue events, and stays hidden once a read shows the earlier backup.
+    func testAnUnknownEarlierRevisionHidesAParkedEditUntilRead() async throws {
+        enqueue("edit", .completed, revision: 1)
+        enqueue("edit", .failed, revision: 2)
+        let fault = install(
+            try SQLiteStatementFaults(in: queue!) { $0.contains(Self.rowRead) && $0.contains("'edit'") })
+        let coordinator = makeCoordinator()
+        await coordinator.start()
+        XCTAssertGreaterThan(fault.firedCount, 0, "the earlier-revision read failed")
+        enqueue("first-marker", .queuedForUpload)
+        let unknown = await waitForTile("first-marker")
+        XCTAssertFalse(
+            unknown.tiles.contains { $0.key.identifier == "edit" },
+            "the edit may belong to a backed-up photo: \(unknown.tiles.map(\.key.identifier))")
+        XCTAssertEqual(unknown.counts.earlierRevisionsUnknown, 1)
+
+        fault.stop()
+        enqueue("second-marker", .queuedForUpload)
+        let snapshot = await waitForTile("second-marker")
+        XCTAssertFalse(
+            snapshot.tiles.contains { $0.key.identifier == "edit" },
+            "a certified read shows the earlier backup, so the edit waits for its check")
+    }
+
+    /// A parked photo without an earlier backup whose earlier revisions could not be read waits, and shows once the
+    /// read answers at the next queue event of another photo.
+    func testAParkedPhotoWhoseEarlierRevisionsCouldNotBeReadShowsOnceAReadAnswers() async throws {
+        enqueue("stuck", .failed)
+        let fault = install(
+            try SQLiteStatementFaults(in: queue!) { $0.contains(Self.rowRead) && $0.contains("'stuck'") })
+        let coordinator = makeCoordinator()
+        await coordinator.start()
+        XCTAssertGreaterThan(fault.firedCount, 0, "the earlier-revision read failed")
+        let unknown = await tiles()
+        XCTAssertFalse(unknown.contains("stuck"), "an unknown earlier revision holds the photo: \(unknown)")
+
+        fault.stop()
+        enqueue("marker", .queuedForUpload)
+        await waitForTile("marker")
+        await waitForTile("stuck")
+    }
+
     // MARK: - Review round: settled rows, earlier revisions, retry cost
 
     private func waitForBadge(_ id: String, _ badge: PendingUploadBadge) async {
@@ -326,7 +369,10 @@ final class PendingInventoryFailClosedTests: XCTestCase {
     func testAFailedReloadAfterACompleteInventoryKeepsTheCachedRow() async throws {
         enqueue("settling", .uploading)
         enqueue("stuck", .failed)
-        let coordinator = makeCoordinator()
+        // Two parked photos do not fit the limit of one, so the failed photo shows only once the requeue made it
+        // the one unchecked photo.
+        enqueue("refused", .failedPermanent)
+        let coordinator = makeCoordinator(uncheckedAdmissionLimit: 1)
         await coordinator.start()
         await waitForTile("settling")
 
@@ -549,8 +595,11 @@ final class PendingInventoryFailClosedTests: XCTestCase {
     func testAFailedReloadAfterACompleteInventoryKeepsTheEarlierRevisionHold() async throws {
         enqueue("held", .checking)
         enqueue("stuck", .failed)
+        // The parked photos do not fit the limit of two beside the unchecked one, so the failed photo shows only once
+        // the requeue made it the second unchecked photo.
+        enqueue("refused", .failedPermanent)
         let fault = try faulting(["held"])
-        let coordinator = makeCoordinator()
+        let coordinator = makeCoordinator(uncheckedAdmissionLimit: 2)
         await coordinator.start()
         let atStart = fault.firedCount
         XCTAssertGreaterThan(atStart, 0, "the earlier-revision read failed")
