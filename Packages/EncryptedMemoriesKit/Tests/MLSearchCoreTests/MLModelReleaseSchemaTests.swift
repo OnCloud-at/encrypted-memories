@@ -9,6 +9,7 @@ import Testing
             "release-evidence.schema.json",
             "release-qualification.schema.json",
             "retired-models.schema.json",
+            "part-manifest.schema.json",
         ] {
             let schema = try Self.loadJSON(Self.toolsRoot.appendingPathComponent(name))
             #expect(schema["type"] as? String == "object")
@@ -17,7 +18,9 @@ import Testing
             let version = try #require(properties["schemaVersion"] as? [String: Any])
             #expect(version["const"] as? Int == 1)
             let required = try #require(schema["required"] as? [String])
-            #expect(Set(required) == Set(properties.keys))
+            // The conversion source of a part is the one optional field.
+            let optional: Set<String> = name == "part-manifest.schema.json" ? ["conversionSource"] : []
+            #expect(Set(required) == Set(properties.keys).subtracting(optional))
             if name == "release-manifest.schema.json" {
                 let descriptorVersion = try #require(properties["descriptorVersion"] as? [String: Any])
                 #expect(descriptorVersion["minimum"] as? Int == 1)
@@ -32,6 +35,7 @@ import Testing
             "release-evidence.schema.json",
             "release-qualification.schema.json",
             "retired-models.schema.json",
+            "part-manifest.schema.json",
         ]
         let expectedPattern = "^(?:[a-z0-9]|[a-z0-9](?:[a-z0-9]|-(?!-)){0,126}[a-z0-9])$"
         let valid = ["x", "model-one"]
@@ -80,6 +84,10 @@ import Testing
             #expect((recipe["maximumBytes"] as? NSNumber)?.int64Value == expected.maximumArtifactBytes)
             #expect((recipe["maximumFileBytes"] as? NSNumber)?.int64Value == expected.maximumArtifactFileBytes)
             #expect(recipe["license"] as? String == expected.license.identifier)
+            // The class of a recipe follows the languages that its model understands.
+            #expect(
+                recipe["modelClass"] as? String
+                    == (expected.localizedMetadata.queryLanguages == .multilingual ? "large" : "small"))
         }
 
         let manifest = try Self.loadJSON(Self.toolsRoot.appendingPathComponent("release-manifest.schema.json"))

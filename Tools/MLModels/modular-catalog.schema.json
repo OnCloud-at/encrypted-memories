@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://models.oncloud.at/schemas/modular-catalog-v3.json",
+  "title": "Encrypted Memories modular model catalog",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "catalogSequence",
+    "models"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 3
+    },
+    "catalogSequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "mlFeatures": {
+      "type": "object"
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "compatibilityKey",
+          "releaseSequence",
+          "revision",
+          "descriptor",
+          "sourceRevision",
+          "licenseIdentifier",
+          "role",
+          "capabilities",
+          "parts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^(?:[a-z0-9]|[a-z0-9](?:[a-z0-9]|-(?!-)){0,126}[a-z0-9])$"
+          },
+          "availability": {
+            "enum": [
+              "active",
+              "retired"
+            ]
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,128}$"
+          },
+          "parts": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "role",
+                "revision",
+                "artifacts"
+              ],
+              "properties": {
+                "role": {
+                  "enum": [
+                    "full",
+                    "text",
+                    "image"
+                  ]
+                },
+                "revision": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,128}$"
+                },
+                "artifacts": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "path",
+                      "url",
+                      "sha256",
+                      "bytes"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string",
+                        "pattern": "^https://"
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "bytes": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "contains": {
+              "properties": {
+                "role": {
+                  "const": "full"
+                }
+              },
+              "required": [
+                "role"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

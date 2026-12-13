@@ -11,7 +11,8 @@
       "requiredRuntimeResources": [],
       "maximumBytes": 220000000,
       "maximumFileBytes": 220000000,
-      "license": "MIT"
+      "license": "MIT",
+      "modelClass": "small"
     },
     {
       "key": "siglip-dual-encoder-v1",
@@ -23,7 +24,8 @@
       "requiredRuntimeResources": ["tokenizer.json"],
       "maximumBytes": 900000000,
       "maximumFileBytes": 900000000,
-      "license": "Apache-2.0"
+      "license": "Apache-2.0",
+      "modelClass": "large"
     }
   ],
   "strictReaders": {

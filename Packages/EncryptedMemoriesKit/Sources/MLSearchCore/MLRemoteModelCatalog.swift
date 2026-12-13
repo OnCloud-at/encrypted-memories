@@ -159,6 +159,21 @@ public struct MLRemoteModelCatalogDocumentV2: Sendable, Equatable, Codable {
     }
 }
 
+/// The fields that a remote catalog entry states about its model, whatever the layout of its artifacts.
+protocol MLRemoteCatalogModelHeader {
+    var id: MLModelID { get }
+    var compatibilityKey: String { get }
+    var releaseSequence: UInt64 { get }
+    var revision: String { get }
+    var descriptor: MLRemoteModelCatalogDocumentV2.Descriptor { get }
+    var sourceRevision: String { get }
+    var licenseIdentifier: String { get }
+    var role: String { get }
+    var capabilities: [String] { get }
+}
+
+extension MLRemoteModelCatalogDocumentV2.Model: MLRemoteCatalogModelHeader {}
+
 public enum MLRemoteModelCatalogError: Error, Equatable {
     case unsupportedSchema(Int)
     case duplicateModel(String)
@@ -268,62 +283,10 @@ public struct MLRemoteModelCatalogResolver: Sendable {
             guard seenModels.insert(remote.id).inserted else {
                 throw MLRemoteModelCatalogError.duplicateModel(remote.id.rawValue)
             }
-            guard Self.isSafeModelID(remote.id.rawValue) else {
-                throw MLRemoteModelCatalogError.unsafeModelID(remote.id.rawValue)
-            }
-            guard !remote.compatibilityKey.isEmpty else {
-                throw MLRemoteModelCatalogError.unknownCompatibilityRecipe(remote.compatibilityKey)
-            }
-            // A model family from a newer app release. Skipping it keeps this catalog, and with it every
-            // later update of the known models; rejecting the whole document would freeze this app.
-            guard let recipe = compatibilityRegistry.recipe(for: remote.compatibilityKey) else { continue }
-            guard remote.releaseSequence > 0 else {
-                throw MLRemoteModelCatalogError.invalidModelReleaseSequence(remote.id.rawValue)
-            }
-            guard Self.isSafeRevision(remote.revision) else {
-                throw MLRemoteModelCatalogError.invalidRevision(remote.revision)
-            }
-            guard Self.isImmutableSourceRevision(remote.sourceRevision) else {
-                throw MLRemoteModelCatalogError.invalidSourceRevision(remote.id.rawValue)
-            }
-            guard remote.licenseIdentifier == recipe.license.identifier else {
-                throw MLRemoteModelCatalogError.invalidLicense(remote.id.rawValue)
-            }
-            guard let role = MLModelRole(rawValue: remote.role), role == recipe.role else {
-                throw MLRemoteModelCatalogError.invalidRole(remote.id.rawValue)
-            }
-            var capabilities: Set<MLModelCapability> = []
-            for rawCapability in remote.capabilities {
-                guard let capability = MLModelCapability(rawValue: rawCapability) else {
-                    throw MLRemoteModelCatalogError.invalidCapability(rawCapability)
-                }
-                guard capabilities.insert(capability).inserted else {
-                    throw MLRemoteModelCatalogError.invalidCapability(rawCapability)
-                }
-            }
-            guard capabilities == recipe.capabilities else {
-                throw MLRemoteModelCatalogError.invalidCapability(remote.id.rawValue)
-            }
-            let descriptor = MLModelDescriptor(
-                identifier: remote.descriptor.identifier,
-                version: remote.descriptor.version,
-                embeddingDimension: remote.descriptor.embeddingDimension
-            )
-            guard remote.descriptor.identifier == remote.id.rawValue,
-                recipe.accepts(descriptor: descriptor)
-            else {
-                throw MLRemoteModelCatalogError.descriptorMismatch(remote.id.rawValue)
-            }
-
-            let trusted = trustedCatalog.entry(for: remote.id)
-            if let trusted {
-                guard trusted.compatibilityKey == remote.compatibilityKey else {
-                    throw MLRemoteModelCatalogError.modelIDCollision(remote.id.rawValue)
-                }
-                guard recipe.matches(trusted) else {
-                    throw MLRemoteModelCatalogError.recipeContractMismatch(remote.id.rawValue)
-                }
-            }
+            guard let header = try validatedHeader(of: remote) else { continue }
+            let recipe = header.recipe
+            let descriptor = header.descriptor
+            let trusted = header.trusted
 
             guard !remote.artifacts.isEmpty else {
                 throw MLRemoteModelCatalogError.noArtifacts(remote.id.rawValue)
@@ -365,12 +328,79 @@ public struct MLRemoteModelCatalogResolver: Sendable {
         return MLModelCatalog(entries: legacyEntries + resolvedEntries, mlFeatures: document.mlFeatures ?? .none)
     }
 
-    private func makePlan(
+    /// Everything about a model entry except its artifacts. Nil for a model family that this app does not ship.
+    func validatedHeader(
+        of remote: some MLRemoteCatalogModelHeader
+    ) throws -> (recipe: MLModelCompatibilityRecipe, descriptor: MLModelDescriptor, trusted: MLModelCatalogEntry?)? {
+        guard Self.isSafeModelID(remote.id.rawValue) else {
+            throw MLRemoteModelCatalogError.unsafeModelID(remote.id.rawValue)
+        }
+        guard !remote.compatibilityKey.isEmpty else {
+            throw MLRemoteModelCatalogError.unknownCompatibilityRecipe(remote.compatibilityKey)
+        }
+        // A model family from a newer app release. Skipping it keeps this catalog, and with it every
+        // later update of the known models; rejecting the whole document would freeze this app.
+        guard let recipe = compatibilityRegistry.recipe(for: remote.compatibilityKey) else { return nil }
+        guard remote.releaseSequence > 0 else {
+            throw MLRemoteModelCatalogError.invalidModelReleaseSequence(remote.id.rawValue)
+        }
+        guard Self.isSafeRevision(remote.revision) else {
+            throw MLRemoteModelCatalogError.invalidRevision(remote.revision)
+        }
+        guard Self.isImmutableSourceRevision(remote.sourceRevision) else {
+            throw MLRemoteModelCatalogError.invalidSourceRevision(remote.id.rawValue)
+        }
+        guard remote.licenseIdentifier == recipe.license.identifier else {
+            throw MLRemoteModelCatalogError.invalidLicense(remote.id.rawValue)
+        }
+        guard let role = MLModelRole(rawValue: remote.role), role == recipe.role else {
+            throw MLRemoteModelCatalogError.invalidRole(remote.id.rawValue)
+        }
+        var capabilities: Set<MLModelCapability> = []
+        for rawCapability in remote.capabilities {
+            guard let capability = MLModelCapability(rawValue: rawCapability) else {
+                throw MLRemoteModelCatalogError.invalidCapability(rawCapability)
+            }
+            guard capabilities.insert(capability).inserted else {
+                throw MLRemoteModelCatalogError.invalidCapability(rawCapability)
+            }
+        }
+        guard capabilities == recipe.capabilities else {
+            throw MLRemoteModelCatalogError.invalidCapability(remote.id.rawValue)
+        }
+        let descriptor = MLModelDescriptor(
+            identifier: remote.descriptor.identifier,
+            version: remote.descriptor.version,
+            embeddingDimension: remote.descriptor.embeddingDimension
+        )
+        guard remote.descriptor.identifier == remote.id.rawValue,
+            recipe.accepts(descriptor: descriptor)
+        else {
+            throw MLRemoteModelCatalogError.descriptorMismatch(remote.id.rawValue)
+        }
+
+        let trusted = trustedCatalog.entry(for: remote.id)
+        if let trusted {
+            guard trusted.compatibilityKey == remote.compatibilityKey else {
+                throw MLRemoteModelCatalogError.modelIDCollision(remote.id.rawValue)
+            }
+            guard recipe.matches(trusted) else {
+                throw MLRemoteModelCatalogError.recipeContractMismatch(remote.id.rawValue)
+            }
+        }
+        return (recipe, descriptor, trusted)
+    }
+
+    /// Download plan of one immutable artifact set. `sidecars` are the runtime files next to the model root; they
+    /// default to those of the recipe.
+    func makePlan(
         id: MLModelID,
         revision: String,
         artifacts: [MLRemoteModelCatalogDocument.Artifact],
-        recipe: MLModelCompatibilityRecipe
+        recipe: MLModelCompatibilityRecipe,
+        sidecars: [String]? = nil
     ) throws -> MLModelDownloadPlan {
+        let sidecars = sidecars ?? recipe.runtimeResourcePaths
         var seenPaths: Set<String> = []
         var items: [MLModelDownloadPlan.Item] = []
         for artifact in artifacts {
@@ -403,13 +433,13 @@ public struct MLRemoteModelCatalogResolver: Sendable {
         guard let modelRoot = MLModelInstallLayout.modelRootPath(in: Array(seenPaths)) else {
             throw MLRemoteModelCatalogError.invalidModelLayout(id.rawValue)
         }
-        let permittedSidecars = Set(recipe.runtimeResourcePaths)
+        let permittedSidecars = Set(sidecars)
         guard
             MLModelInstallLayout.artifactPathsArePermitted(seenPaths, root: modelRoot, sidecars: permittedSidecars)
         else {
             throw MLRemoteModelCatalogError.invalidModelLayout(id.rawValue)
         }
-        if let resource = MLModelInstallLayout.firstMissingSidecar(recipe.runtimeResourcePaths, in: seenPaths) {
+        if let resource = MLModelInstallLayout.firstMissingSidecar(sidecars, in: seenPaths) {
             throw MLRemoteModelCatalogError.missingRuntimeResource(resource)
         }
         let totalBytes = items.reduce(Int64(0)) { $0 + $1.artifact.byteCount }
@@ -465,7 +495,7 @@ public struct MLRemoteModelCatalogResolver: Sendable {
         (0x61...0x7A).contains(byte) || (0x30...0x39).contains(byte)
     }
 
-    private static func isSafeRevision(_ revision: String) -> Bool {
+    static func isSafeRevision(_ revision: String) -> Bool {
         guard !revision.isEmpty, revision.count <= 128 else { return false }
         return revision.utf8.allSatisfy { byte in
             byte >= Character("0").asciiValue! && byte <= Character("9").asciiValue!

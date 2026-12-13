@@ -445,5 +445,251 @@ class VerifyMLReleasePairTests(unittest.TestCase):
                     MODULE.verify_pointer(root / "active-pair.json", pair_id)
 
 
+BASE = "https://models.oncloud.at/models/"
+
+
+def artifact(model_id: str, revision: str, path: str, digest: str = "a" * 64, size: int = 7) -> dict:
+    return {"path": path, "url": f"{BASE}{model_id}/{revision}/{path}", "sha256": digest, "bytes": size}
+
+
+class ModularCatalogTests(unittest.TestCase):
+    """The modular catalog is a second document of the same release; the current pair stays as it is."""
+
+    make_pair = VerifyMLReleasePairTests.make_pair
+    write_pointer = VerifyMLReleasePairTests.write_pointer
+    refresh_manifest_files = VerifyMLReleasePairTests.refresh_manifest_files
+
+    def make_modular_pair(self) -> tuple[tempfile.TemporaryDirectory[str], Path, dict]:
+        temporary, root, manifest = self.make_pair()
+        full = [artifact("model-one", "revision-1", "Model.mlmodelc/weights.bin")]
+        v2 = json.loads((root / "catalog-v2.json").read_text(encoding="utf-8"))
+        v2["models"][0]["artifacts"] = full
+        v2["models"][0]["capabilities"] = ["imageEmbedding", "textEmbedding"]
+        (root / "catalog-v2.json").write_text(json.dumps(v2), encoding="utf-8")
+        v1 = {"schemaVersion": 1, "models": [{"id": "model-one", "revision": "revision-1", "artifacts": full}]}
+        (root / "catalog-v1.json").write_text(json.dumps(v1), encoding="utf-8")
+        self.refresh_manifest_files(root, manifest)
+        pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
+        model = dict(v2["models"][0])
+        del model["artifacts"]
+        model["parts"] = [
+            {"role": "full", "revision": "revision-1", "artifacts": full},
+            {"role": "text", "revision": "t1-aaaa", "artifacts": [artifact("model-one", "t1-aaaa", "Text.mlmodelc/weights.bin")]},
+            {"role": "image", "revision": "i1-bbbb", "artifacts": [artifact("model-one", "i1-bbbb", "Image.mlmodelc/weights.bin")]},
+        ]
+        self.write_modular(root, pair_id, {"schemaVersion": 3, "catalogSequence": 4, "models": [model]})
+        return temporary, root, manifest
+
+    def write_modular(self, root: Path, pair_id: str, catalog: dict, sequence: int = 4) -> None:
+        (root / "catalog-v3.json").write_text(json.dumps(catalog), encoding="utf-8")
+        (root / "catalog-v3.sig").write_bytes(b"c" * 64)
+        objects = [
+            {
+                "name": name,
+                "path": f"catalog-history/{pair_id}/{name}",
+                "sha256": hashlib.sha256((root / name).read_bytes()).hexdigest(),
+                "bytes": (root / name).stat().st_size,
+            }
+            for name in sorted(MODULE.MODULAR_OBJECT_NAMES)
+        ]
+        pointer = {
+            "payload": {"schemaVersion": 3, "pairID": pair_id, "catalogSequence": sequence, "objects": objects},
+            "signature": base64.b64encode(b"p" * 64).decode("ascii"),
+        }
+        (root / "active-v3.json").write_text(json.dumps(pointer), encoding="utf-8")
+
+    def modular(self, root: Path) -> dict:
+        return json.loads((root / "catalog-v3.json").read_text(encoding="utf-8"))
+
+    def test_accepts_a_pair_with_its_modular_catalog(self) -> None:
+        temporary, root, _ = self.make_modular_pair()
+        self.addCleanup(temporary.cleanup)
+
+        self.assertEqual(MODULE.verify_pair(root)[1], 4)
+
+    def test_rejects_a_modular_catalog_that_diverges_from_the_current_catalog(self) -> None:
+        pair_id_of = lambda root: hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
+        # Each row names the message of the guard that must fire, so that a second guard cannot hide a removed one.
+        mutations = {
+            "full part diverges": (
+                lambda c: c["models"][0]["parts"][0]["artifacts"][0].update(sha256="b" * 64),
+                "has no full part equal to catalog-v2",
+            ),
+            "full part missing": (
+                lambda c: c["models"][0].update(parts=c["models"][0]["parts"][1:]),
+                "has no full part equal to catalog-v2",
+            ),
+            "model revision differs": (
+                lambda c: c["models"][0].update(revision="revision-2"),
+                "diverges from catalog-v2 in revision",
+            ),
+            "model missing": (lambda c: c.update(models=[]), "models do not match catalog-v2"),
+            "sequence differs": (lambda c: c.update(catalogSequence=5), "does not match the release pair"),
+            "features differ": (
+                lambda c: c.update(mlFeatures={"smartSearch": {"state": "paused"}}),
+                "features diverge from catalog-v2",
+            ),
+            "schema differs": (lambda c: c.update(schemaVersion=2), "does not match the release pair"),
+            "field differs": (
+                lambda c: c["models"][0].update(sourceRevision="c" * 40),
+                "diverges from catalog-v2 in sourceRevision",
+            ),
+            "duplicate role": (
+                lambda c: c["models"][0]["parts"].append(
+                    {
+                        "role": "text",
+                        "revision": "t2-cccc",
+                        "artifacts": [artifact("model-one", "t2-cccc", "Text.mlmodelc/weights.bin")],
+                    }
+                ),
+                "modular catalog part is invalid",
+            ),
+            "unknown role": (
+                lambda c: c["models"][0]["parts"][1].update(role="futurePart"),
+                "modular catalog part is invalid",
+            ),
+            "duplicate part revision": (
+                lambda c: c["models"][0]["parts"][2].update(revision="t1-aaaa"),
+                "part revisions repeat",
+            ),
+            "full part of another revision": (
+                lambda c: c["models"][0]["parts"][0].update(revision="revision-2"),
+                "untrusted artifact URL",
+            ),
+            "part url of another revision": (
+                lambda c: c["models"][0]["parts"][1]["artifacts"][0].update(
+                    url=f"{BASE}model-one/revision-1/Text.mlmodelc/weights.bin"
+                ),
+                "untrusted artifact URL",
+            ),
+            "foreign part url": (
+                lambda c: c["models"][0]["parts"][1]["artifacts"][0].update(
+                    url="https://example.test/models/model-one/t1-aaaa/Text.mlmodelc/weights.bin"
+                ),
+                "untrusted artifact URL",
+            ),
+        }
+        for name, (mutate, message) in mutations.items():
+            with self.subTest(name):
+                temporary, root, _ = self.make_modular_pair()
+                self.addCleanup(temporary.cleanup)
+                catalog = self.modular(root)
+                mutate(catalog)
+                self.write_modular(root, pair_id_of(root), catalog)
+
+                with self.assertRaisesRegex(ValueError, message):
+                    MODULE.verify_pair(root)
+
+    def test_rejects_a_modular_pointer_of_another_pair_or_another_schema(self) -> None:
+        for name, (change, message) in {
+            "other pair": (lambda p: p["payload"].update(pairID="f" * 64), "pair hash mismatch|pointer object"),
+            "other sequence": (lambda p: p["payload"].update(catalogSequence=3), "modular pointer does not match"),
+            "current pointer schema": (lambda p: p["payload"].update(schemaVersion=1), "pointer schema"),
+            "other pair with its own paths": (
+                lambda p: (
+                    p["payload"].update(pairID="f" * 64),
+                    [o.update(path=f"catalog-history/{'f' * 64}/{o['name']}") for o in p["payload"]["objects"]],
+                ),
+                "pair hash mismatch",
+            ),
+            "foreign object": (
+                lambda p: p["payload"]["objects"][0].update(
+                    name="catalog-v2.json", path=f"catalog-history/{p['payload']['pairID']}/catalog-v2.json"
+                ),
+                "pointer object",
+            ),
+            "changed catalog": (
+                lambda p: p["payload"]["objects"][0].update(sha256="0" * 64),
+                "modular pointer file mismatch",
+            ),
+        }.items():
+            with self.subTest(name):
+                temporary, root, _ = self.make_modular_pair()
+                self.addCleanup(temporary.cleanup)
+                pointer = json.loads((root / "active-v3.json").read_text(encoding="utf-8"))
+                change(pointer)
+                (root / "active-v3.json").write_text(json.dumps(pointer), encoding="utf-8")
+
+                with self.assertRaisesRegex(ValueError, message):
+                    MODULE.verify_pair(root)
+
+    def test_a_part_needs_a_capability_that_the_model_has(self) -> None:
+        for role, remaining in (("text", ["imageEmbedding"]), ("image", ["textEmbedding"])):
+            with self.subTest(role):
+                temporary, root, manifest = self.make_modular_pair()
+                self.addCleanup(temporary.cleanup)
+                v2 = json.loads((root / "catalog-v2.json").read_text(encoding="utf-8"))
+                v2["models"][0]["capabilities"] = remaining
+                (root / "catalog-v2.json").write_text(json.dumps(v2), encoding="utf-8")
+                self.refresh_manifest_files(root, manifest)
+                pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
+                catalog = self.modular(root)
+                catalog["models"][0]["capabilities"] = remaining
+                self.write_modular(root, pair_id, catalog)
+
+                with self.assertRaisesRegex(ValueError, f"modular {role} part needs a capability"):
+                    MODULE.verify_pair(root)
+
+    def test_the_modular_files_come_as_a_set(self) -> None:
+        for missing in ("catalog-v3.json", "catalog-v3.sig", "active-v3.json"):
+            with self.subTest(missing):
+                temporary, root, _ = self.make_modular_pair()
+                self.addCleanup(temporary.cleanup)
+                (root / missing).unlink()
+
+                with self.assertRaisesRegex(ValueError, "file set is incomplete"):
+                    MODULE.verify_pair(root)
+
+    def test_a_modular_pointer_names_exactly_the_modular_objects(self) -> None:
+        temporary, root, _ = self.make_modular_pair()
+        self.addCleanup(temporary.cleanup)
+        pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
+        self.assertEqual(
+            MODULE.verify_pointer(root / "active-v3.json", pair_id, 3, MODULE.MODULAR_OBJECT_NAMES), (pair_id, 4)
+        )
+        for name, change in {
+            "current object": lambda objects: objects[0].update(
+                name="catalog-v2.json", path=f"catalog-history/{pair_id}/catalog-v2.json"
+            ),
+            "missing object": lambda objects: objects.pop(),
+            "repeated object": lambda objects: objects[1].update(
+                name=objects[0]["name"], path=objects[0]["path"]
+            ),
+        }.items():
+            with self.subTest(name):
+                pointer = json.loads((root / "active-v3.json").read_text(encoding="utf-8"))
+                change(pointer["payload"]["objects"])
+                (root / "other.json").write_text(json.dumps(pointer), encoding="utf-8")
+
+                with self.assertRaisesRegex(ValueError, "pointer object"):
+                    MODULE.verify_pointer(root / "other.json", pair_id, 3, MODULE.MODULAR_OBJECT_NAMES)
+
+    def test_the_current_pointer_never_lists_a_modular_object(self) -> None:
+        temporary, root, _ = self.make_modular_pair()
+        self.addCleanup(temporary.cleanup)
+        pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
+        self.write_pointer(root, pair_id)
+
+        self.assertEqual(MODULE.verify_pair(root, pair_id), (pair_id, 4))
+        names = {item["name"] for item in json.loads((root / "active-pair.json").read_text())["payload"]["objects"]}
+        self.assertEqual(names, MODULE.POINTER_OBJECT_NAMES)
+        self.assertFalse(names & MODULE.MODULAR_OBJECT_NAMES)
+
+    def test_artifact_list_covers_every_part_of_the_modular_catalog(self) -> None:
+        temporary, root, _ = self.make_modular_pair()
+        self.addCleanup(temporary.cleanup)
+
+        rows = MODULE.verify_artifact_list(root / "catalog-v3.json", BASE)
+
+        self.assertEqual(
+            sorted(row.split("\t")[0] for row in rows),
+            [
+                "models/model-one/i1-bbbb/Image.mlmodelc/weights.bin",
+                "models/model-one/revision-1/Model.mlmodelc/weights.bin",
+                "models/model-one/t1-aaaa/Text.mlmodelc/weights.bin",
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -120,6 +120,122 @@ private struct CatalogV2: Codable, Equatable {
     }
 }
 
+/// One part of a model in the modular catalog. The `full` part is the artifact set of catalog-v2, unchanged.
+private struct CatalogPart: Codable, Equatable {
+    let role: String
+    let revision: String
+    let artifacts: [CatalogArtifact]
+}
+
+private struct CatalogModelV3: Codable, Equatable {
+    let id: String
+    let availability: CatalogModelV2.Availability?
+    let compatibilityKey: String
+    let releaseSequence: UInt64
+    let revision: String
+    let descriptor: CatalogModelV2.Descriptor
+    let sourceRevision: String
+    let licenseIdentifier: String
+    let role: String
+    let capabilities: [String]
+    let qualification: CatalogQualification?
+    let parts: [CatalogPart]
+
+    /// The modular entry of a catalog-v2 model: every field of the current entry, and its artifacts as the `full` part.
+    init(_ model: CatalogModelV2, extraParts: [CatalogPart]) {
+        id = model.id
+        availability = model.availability
+        compatibilityKey = model.compatibilityKey
+        releaseSequence = model.releaseSequence
+        revision = model.revision
+        descriptor = model.descriptor
+        sourceRevision = model.sourceRevision
+        licenseIdentifier = model.licenseIdentifier
+        role = model.role
+        capabilities = model.capabilities
+        qualification = model.qualification
+        parts = ([CatalogPart(role: "full", revision: model.revision, artifacts: model.artifacts)] + extraParts)
+            .sorted { $0.role < $1.role }
+    }
+}
+
+private struct CatalogV3: Codable, Equatable {
+    let schemaVersion: Int
+    let catalogSequence: UInt64
+    let models: [CatalogModelV3]
+    let mlFeatures: [String: MLFeatureEntry]?
+
+    init(catalogSequence: UInt64, models: [CatalogModelV3], mlFeatures: [String: MLFeatureEntry]? = nil) {
+        schemaVersion = 3
+        self.catalogSequence = catalogSequence
+        self.models = models
+        self.mlFeatures = mlFeatures
+    }
+}
+
+/// Measured agreement of the vectors of a part with the full package (see Tools/MLModels/README.md for the thresholds).
+private struct PartParity: Codable, Equatable {
+    let queryCorpusRevision: String
+    let modelClass: String
+    let queryCount: Int
+    let languageGroups: Int
+    let minimumCosine: Double
+    let top1Agreement: Double
+    let meanTop10Overlap: Double
+    let worstGroupTop10Overlap: Double
+}
+
+/// `part-manifest.json` of a part directory (`--part ID:ROLE=DIR`): which model and role the directory holds, where
+/// the converted files come from, and the measured agreement of the part's vectors with the full package.
+/// `conversionSource` (`<repository>@<commit>`) names the source of the conversion when it differs from the source
+/// revision of the release manifest; `sourceRevision` is then the commit of that source.
+private struct PartManifest: Decodable {
+    let schemaVersion: Int
+    let modelID: String
+    let role: String
+    let sourceRevision: String
+    let conversionSource: String?
+    let parity: PartParity
+}
+
+/// What the release records about a part that this run supplied.
+private struct PartEvidence: Codable, Equatable {
+    let modelID: String
+    let role: String
+    let revision: String
+    let sourceRevision: String
+    let conversionSource: String?
+    let parity: PartParity
+}
+
+/// `part-evidence-v1.json` of a release: the evidence of every part that the run supplied, and the parts that it carried
+/// over unchanged from the previous modular catalog. `release` is the pair ID of the release that holds the file, and
+/// each carried part names the release (`evidenceRelease`) whose file holds its evidence.
+private struct PartEvidenceBundle: Codable {
+    struct Carried: Codable {
+        let modelID: String
+        let role: String
+        let revision: String
+        let evidenceRelease: String
+        /// Hash and size of the evidence file of `evidenceRelease`, so that the publication can check it.
+        let evidenceSHA256: String
+        let evidenceBytes: Int64
+    }
+
+    let schemaVersion: Int
+    let release: String
+    /// The release of the previous modular catalog that this run builds on; absent for the first modular release.
+    let previousRelease: String?
+    let parts: [PartEvidence]
+    let carried: [Carried]
+}
+
+private struct PartInput {
+    let modelID: String
+    let role: String
+    let directory: URL
+}
+
 /// One entry of the optional `mlFeatures` map. The catalog holds only data about ML models and ML features; sharing,
 /// family, plans, prices and entitlements never belong there.
 private struct MLFeatureEntry: Codable, Equatable {
@@ -237,6 +353,8 @@ private struct ReleaseProvenance: Encodable {
         let artifactRevision: String
         let artifacts: [CatalogArtifact]
         let qualification: CatalogQualification?
+        /// The text and image parts of a modular run; absent otherwise, so a run without the flag is unchanged.
+        let parts: [CatalogPart]?
     }
 
     let schemaVersion = 1
@@ -337,8 +455,8 @@ private struct ActivePairPayload: Codable, Equatable {
     let catalogSequence: UInt64
     let objects: [ActivePairObject]
 
-    init(pairID: String, catalogSequence: UInt64, objects: [ActivePairObject]) {
-        schemaVersion = 1
+    init(schemaVersion: Int = 1, pairID: String, catalogSequence: UInt64, objects: [ActivePairObject]) {
+        self.schemaVersion = schemaVersion
         self.pairID = pairID
         self.catalogSequence = catalogSequence
         self.objects = objects
@@ -459,10 +577,17 @@ private struct PreparedArtifact {
     let source: URL
 }
 
+private struct PreparedPart {
+    let catalog: CatalogPart
+    let artifacts: [PreparedArtifact]
+    let evidence: PartEvidence
+}
+
 private struct PreparedModel {
     let v1: CatalogModelV1?
     let v2: CatalogModelV2
     let artifacts: [PreparedArtifact]
+    let parts: [PreparedPart]
     let qualification: Qualification
     let evidence: ReleaseEvidence
     let notice: String
@@ -500,6 +625,13 @@ private struct Options {
     let mlFeaturesManifest: URL?
     let allowUnchangedCandidate: Bool
     let allowEmptyV1: Bool
+    /// Also writes the modular catalog, its signature and its own pointer `active-v3.json`.
+    let modularCatalog: Bool
+    let parts: [PartInput]
+    let previousCatalogV3: URL?
+    let previousSignatureV3: URL?
+    let previousPartEvidence: URL?
+    let previousPointerV3: URL?
     let models: [ModelInput]
     let recipes: [String: CompatibilityRecipe]
     let strictReaders: [StrictReader]
@@ -515,6 +647,8 @@ private struct CompatibilityRecipe {
     let maximumBytes: Int64
     let maximumFileBytes: Int64
     let license: String
+    /// `large` (a multilingual model) or `small`: a part manifest must name the class of its recipe.
+    let modelClass: String
 }
 
 private enum CatalogChannel: String, CaseIterable {
@@ -542,6 +676,7 @@ private struct CompatibilityFile: Decodable {
         let maximumBytes: Int64
         let maximumFileBytes: Int64
         let license: String
+        let modelClass: String
     }
 
     let schemaVersion: Int
@@ -558,6 +693,46 @@ private let defaultCompatibilityFile = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent()
     .deletingLastPathComponent()
     .appendingPathComponent("Tools/MLModels/catalog-compatibility.json")
+
+/// Roles of the parts that a candidate supplies. The `full` part is never supplied: it is the artifact set of catalog-v2.
+private let partRoles: Set<String> = ["text", "image"]
+
+/// What a part must show against the full package. A large (multilingual) model needs a broad query set; a small
+/// model that supports one language needs fewer queries. The manifest names its class; a missing class is refused.
+private let partParityClasses: [String: (queries: Int, languageGroups: Int)] = [
+    "large": (150, 12),
+    "small": (50, 1),
+]
+private let minimumPartCosine = 0.99
+private let minimumPartTop1Agreement = 0.95
+private let minimumPartTop10Overlap = 0.97
+private let minimumPartWorstGroupOverlap = 0.93
+
+private func partParityPasses(_ parity: PartParity, rule: (queries: Int, languageGroups: Int)) -> Bool {
+    let measures = [parity.minimumCosine, parity.top1Agreement, parity.meanTop10Overlap, parity.worstGroupTop10Overlap]
+    return isImmutableRevision(parity.queryCorpusRevision)
+        && parity.queryCount >= rule.queries
+        && parity.languageGroups >= rule.languageGroups
+        && measures.allSatisfy { (0...1).contains($0) }
+        && parity.minimumCosine >= minimumPartCosine
+        && parity.top1Agreement >= minimumPartTop1Agreement
+        && parity.meanTop10Overlap >= minimumPartTop10Overlap
+        && parity.worstGroupTop10Overlap >= minimumPartWorstGroupOverlap
+        && parity.worstGroupTop10Overlap <= parity.meanTop10Overlap
+}
+
+/// The commit of a conversion source `<repository>@<commit>`, or nil when the text has another form.
+private func conversionSourceCommit(_ source: String) -> String? {
+    guard let at = source.lastIndex(of: "@") else { return nil }
+    let repository = source[..<at]
+    let commit = String(source[source.index(after: at)...])
+    guard
+        repository.range(of: "^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$", options: .regularExpression)
+            != nil,
+        isImmutableRevision(commit)
+    else { return nil }
+    return commit
+}
 
 private let legacyCompatibilityKeys: [String: String] = [
     "tinyclip-vit-40m-32-text-19m": "clip-dual-encoder-v1",
@@ -578,7 +753,7 @@ private enum ReleaseError: Error, CustomStringConvertible {
         switch self {
         case .usage:
             return
-                "Usage: prepare-ml-model-release.swift --signing-seed PATH --output DIR --bucket NAME --base-url URL --candidate-root DIR --evidence-dir DIR --qualification-dir DIR --notices-dir DIR --repository-revision SHA --released-at ISO8601 --catalog-sequence NUMBER [--model ID=DIR ...] [--retired-models FILE] [--ml-features FILE] [--previous-catalog-v1 FILE --previous-signature-v1 FILE [--previous-catalog-v2 FILE --previous-signature-v2 FILE]] [--rclone-remote NAME] [--channel production|preview] [--compatibility FILE] [--trusted-keys FILE] [--allow-unchanged-candidate] [--allow-empty-v1]"
+                "Usage: prepare-ml-model-release.swift --signing-seed PATH --output DIR --bucket NAME --base-url URL --candidate-root DIR --evidence-dir DIR --qualification-dir DIR --notices-dir DIR --repository-revision SHA --released-at ISO8601 --catalog-sequence NUMBER [--model ID=DIR ...] [--retired-models FILE] [--ml-features FILE] [--previous-catalog-v1 FILE --previous-signature-v1 FILE [--previous-catalog-v2 FILE --previous-signature-v2 FILE [--previous-catalog-v3 FILE --previous-signature-v3 FILE --previous-pointer-v3 FILE [--previous-part-evidence FILE]]]] [--modular-catalog] [--rclone-remote NAME] [--channel production|preview] [--compatibility FILE] [--trusted-keys FILE] [--allow-unchanged-candidate] [--allow-empty-v1]"
         case .invalid(let reason):
             return reason
         case .missing(let url):
@@ -590,8 +765,10 @@ private enum ReleaseError: Error, CustomStringConvertible {
 private func parseOptions() throws -> Options {
     var values: [String: String] = [:]
     var models: [ModelInput] = []
+    var parts: [PartInput] = []
     var allowUnchangedCandidate = false
     var allowEmptyV1 = false
+    var modularCatalog = false
     var index = 1
     let allowed = Set([
         "--signing-seed", "--trusted-keys", "--output", "--bucket", "--rclone-remote", "--base-url",
@@ -599,7 +776,8 @@ private func parseOptions() throws -> Options {
         "--repository-revision", "--released-at", "--catalog-sequence",
         "--retired-models", "--ml-features",
         "--previous-catalog-v1", "--previous-signature-v1", "--previous-catalog-v2",
-        "--previous-signature-v2",
+        "--previous-signature-v2", "--previous-catalog-v3", "--previous-signature-v3", "--previous-part-evidence",
+        "--previous-pointer-v3",
         "--allow-empty-v1", "--channel", "--compatibility",
     ])
 
@@ -617,9 +795,24 @@ private func parseOptions() throws -> Options {
             index += 1
             continue
         }
+        if key == "--modular-catalog" {
+            guard !modularCatalog else { throw ReleaseError.invalid("Duplicate option: \(key)") }
+            modularCatalog = true
+            index += 1
+            continue
+        }
         guard index + 1 < CommandLine.arguments.count else { throw ReleaseError.usage }
         let value = CommandLine.arguments[index + 1]
-        if key == "--model" {
+        if key == "--part" {
+            guard let separator = value.firstIndex(of: "="),
+                let colon = value[..<separator].firstIndex(of: ":")
+            else { throw ReleaseError.usage }
+            let id = String(value[..<colon])
+            let role = String(value[value.index(after: colon)..<separator])
+            let path = String(value[value.index(after: separator)...])
+            guard isSafeModelID(id), partRoles.contains(role), !path.isEmpty else { throw ReleaseError.usage }
+            parts.append(PartInput(modelID: id, role: role, directory: URL(fileURLWithPath: path, isDirectory: true)))
+        } else if key == "--model" {
             guard let separator = value.firstIndex(of: "=") else { throw ReleaseError.usage }
             let id = String(value[..<separator])
             let path = String(value[value.index(after: separator)...])
@@ -666,6 +859,14 @@ private func parseOptions() throws -> Options {
     guard Set(models.map(\.id)).count == models.count else {
         throw ReleaseError.invalid("Every --model ID must be unique")
     }
+    guard parts.isEmpty || modularCatalog else {
+        throw ReleaseError.invalid("--part needs --modular-catalog")
+    }
+    guard Set(parts.map { "\($0.modelID):\($0.role)" }).count == parts.count,
+        parts.allSatisfy({ part in models.contains { $0.id == part.modelID } })
+    else {
+        throw ReleaseError.invalid("Every --part must be unique and belong to a --model of this run")
+    }
 
     let candidateRootURL = URL(fileURLWithPath: candidateRoot, isDirectory: true)
     let retiredModelsManifest =
@@ -688,11 +889,26 @@ private func parseOptions() throws -> Options {
     let hasPreviousSignatureV1 = values["--previous-signature-v1"] != nil
     let hasPreviousCatalogV2 = values["--previous-catalog-v2"] != nil
     let hasPreviousSignatureV2 = values["--previous-signature-v2"] != nil
+    let hasPreviousCatalogV3 = values["--previous-catalog-v3"] != nil
+    let hasPreviousSignatureV3 = values["--previous-signature-v3"] != nil
     guard hasPreviousCatalogV1 == hasPreviousSignatureV1,
         hasPreviousCatalogV2 == hasPreviousSignatureV2,
-        !hasPreviousCatalogV2 || hasPreviousCatalogV1
+        !hasPreviousCatalogV2 || hasPreviousCatalogV1,
+        hasPreviousCatalogV3 == hasPreviousSignatureV3
     else {
         throw ReleaseError.invalid("Previous catalogs require their matching detached signatures")
+    }
+    guard !hasPreviousCatalogV3 || modularCatalog else {
+        throw ReleaseError.invalid("--previous-catalog-v3 needs --modular-catalog")
+    }
+    guard values["--previous-part-evidence"] == nil || hasPreviousCatalogV3 else {
+        throw ReleaseError.invalid("--previous-part-evidence needs --previous-catalog-v3")
+    }
+    guard hasPreviousCatalogV3 == (values["--previous-pointer-v3"] != nil) else {
+        throw ReleaseError.invalid("--previous-catalog-v3 and --previous-pointer-v3 belong together")
+    }
+    guard !hasPreviousCatalogV3 || hasPreviousCatalogV2 else {
+        throw ReleaseError.invalid("--previous-catalog-v3 needs the previous V2 catalog with its signature")
     }
     guard let channel = CatalogChannel(rawValue: values["--channel"] ?? CatalogChannel.production.rawValue) else {
         throw ReleaseError.invalid("--channel must be production or preview")
@@ -733,6 +949,12 @@ private func parseOptions() throws -> Options {
         mlFeaturesManifest: mlFeaturesManifest,
         allowUnchangedCandidate: allowUnchangedCandidate,
         allowEmptyV1: allowEmptyV1,
+        modularCatalog: modularCatalog,
+        parts: parts,
+        previousCatalogV3: values["--previous-catalog-v3"].map(URL.init(fileURLWithPath:)),
+        previousSignatureV3: values["--previous-signature-v3"].map(URL.init(fileURLWithPath:)),
+        previousPartEvidence: values["--previous-part-evidence"].map(URL.init(fileURLWithPath:)),
+        previousPointerV3: values["--previous-pointer-v3"].map(URL.init(fileURLWithPath:)),
         models: models.sorted { $0.id < $1.id },
         recipes: compatibility.recipes,
         strictReaders: compatibility.strictReaders
@@ -758,7 +980,8 @@ private func loadCompatibility(
             recipe.minimumDescriptorVersion <= recipe.maximumDescriptorVersion,
             recipe.embeddingDimension > 0,
             recipe.maximumFileBytes > 0,
-            recipe.maximumFileBytes <= recipe.maximumBytes
+            recipe.maximumFileBytes <= recipe.maximumBytes,
+            partParityClasses[recipe.modelClass] != nil
         else {
             throw ReleaseError.invalid("The compatibility file contains an invalid recipe: \(recipe.key)")
         }
@@ -771,7 +994,8 @@ private func loadCompatibility(
             requiredRuntimeResources: Set(recipe.requiredRuntimeResources),
             maximumBytes: recipe.maximumBytes,
             maximumFileBytes: recipe.maximumFileBytes,
-            license: recipe.license
+            license: recipe.license,
+            modelClass: recipe.modelClass
         )
     }
     guard !recipes.isEmpty, strictReaders.allSatisfy({ !$0.recipes.isEmpty }) else {
@@ -1159,6 +1383,159 @@ private func loadVerifiedCatalog<T: Decodable>(
     return try JSONDecoder().decode(type, from: data)
 }
 
+private typealias ArtifactRow = (path: String, source: URL, hash: String, bytes: Int64)
+
+/// Hashes every file and holds it to the size limits of the recipe.
+private func hashedRows(
+    _ files: [(path: String, url: URL)], recipe: CompatibilityRecipe, label: String
+) throws -> [ArtifactRow] {
+    let rows = try files.map { file -> ArtifactRow in
+        let bytes = try fileSize(file.url)
+        guard bytes > 0, bytes <= recipe.maximumFileBytes else {
+            throw ReleaseError.invalid("Artifact file size exceeds the recipe limit: \(file.path)")
+        }
+        return (file.path, file.url, try sha256(file.url), bytes)
+    }
+    let totalBytes = rows.reduce(Int64(0)) { $0 + $1.bytes }
+    guard totalBytes <= recipe.maximumBytes else {
+        throw ReleaseError.invalid("Artifact size exceeds the recipe limit for \(label)")
+    }
+    return rows
+}
+
+/// One `.mlmodelc` or `.mlpackage` root, and no file outside it except exactly the given sidecars.
+private func validateRuntimeLayout(_ rows: [ArtifactRow], sidecars: Set<String>, label: String) throws {
+    let roots = Set(
+        rows.compactMap { row -> String? in
+            let first = row.path.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+            let lowercased = first.lowercased()
+            return lowercased.hasSuffix(".mlmodelc") || lowercased.hasSuffix(".mlpackage") ? first : nil
+        })
+    guard roots.count == 1, let modelRoot = roots.first else {
+        throw ReleaseError.invalid("Exactly one .mlmodelc or .mlpackage root is required for \(label)")
+    }
+    let paths = Set(rows.map(\.path))
+    guard paths.contains(where: { $0.hasPrefix(modelRoot + "/") }),
+        sidecars.isSubset(of: paths),
+        paths.allSatisfy({ path in
+            path == modelRoot || path.hasPrefix(modelRoot + "/") || sidecars.contains(path)
+        })
+    else {
+        throw ReleaseError.invalid("Runtime artifact layout failed for \(label)")
+    }
+}
+
+private func validateArtifactManifest(_ manifest: ArtifactManifest, matches rows: [ArtifactRow], label: String) throws {
+    guard Set(manifest.files.map(\.path)).count == manifest.files.count else {
+        throw ReleaseError.invalid("Artifact manifest contains duplicate paths for \(label)")
+    }
+    let manifestRows = Dictionary(uniqueKeysWithValues: manifest.files.map { ($0.path, ($0.sha256, $0.bytes)) })
+    guard manifestRows.count == rows.count,
+        rows.allSatisfy({ manifestRows[$0.path]?.0 == $0.hash && manifestRows[$0.path]?.1 == $0.bytes })
+    else {
+        throw ReleaseError.invalid("Artifact manifest hash/size mismatch for \(label)")
+    }
+}
+
+/// The tokenizer belongs to the text side; the image side carries no sidecar.
+private func partSidecars(role: String, recipe: CompatibilityRecipe) -> Set<String> {
+    role == "text" ? recipe.requiredRuntimeResources : []
+}
+
+/// A text or image part of a model: a conversion of the same source with its own files, hashes and revision.
+/// The part carries measured agreement of its vectors with the full package; without it the tool refuses the part.
+private func preparePart(
+    input: PartInput, model manifest: ReleaseManifest, recipe: CompatibilityRecipe, options: Options
+) throws -> PreparedPart {
+    let label = "\(input.modelID) \(input.role) part"
+    let root = try validateCandidateDirectory(input.directory, root: options.candidateRoot, label: "Part directory")
+    let partManifestURL = try validateCandidateFile(
+        root.appendingPathComponent("part-manifest.json"), root: options.candidateRoot, label: "Part manifest")
+    let partManifest = try load(PartManifest.self, from: partManifestURL)
+    // The part's source is the conversion source when the manifest names one, else the source of the release manifest.
+    let expectedSource = partManifest.conversionSource.map(conversionSourceCommit) ?? manifest.sourceRevision
+    guard partManifest.schemaVersion == 1,
+        partManifest.modelID == input.modelID,
+        partManifest.role == input.role,
+        let expectedSource,
+        partManifest.sourceRevision == expectedSource,
+        partManifest.parity.modelClass == recipe.modelClass,
+        let rule = partParityClasses[recipe.modelClass],
+        partParityPasses(partManifest.parity, rule: rule)
+    else {
+        throw ReleaseError.invalid("Part manifest or vector parity evidence failed for \(label)")
+    }
+    let artifactManifest = try load(
+        ArtifactManifest.self,
+        from: try validateCandidateFile(
+            root.appendingPathComponent("artifact-manifest.json"), root: options.candidateRoot,
+            label: "Part artifact manifest"))
+    guard artifactManifest.schemaVersion == 1, artifactManifest.revision == expectedSource else {
+        throw ReleaseError.invalid("Artifact manifest revision mismatch for \(label)")
+    }
+    let files = try regularFiles(under: root).filter {
+        $0.path != "artifact-manifest.json" && $0.path != "part-manifest.json"
+    }
+    guard !files.isEmpty else { throw ReleaseError.invalid("The \(label) has no runtime artifacts") }
+    let rows = try hashedRows(files, recipe: recipe, label: label)
+    try validateRuntimeLayout(rows, sidecars: partSidecars(role: input.role, recipe: recipe), label: label)
+    try validateArtifactManifest(artifactManifest, matches: rows, label: label)
+
+    let parity = partManifest.parity
+    let fingerprint =
+        ([
+            "modelID:\(manifest.modelID)",
+            "part:\(input.role)",
+            "compatibilityKey:\(manifest.compatibilityKey)",
+            "sourceRevision:\(partManifest.sourceRevision)",
+            "conversionSource:\(partManifest.conversionSource ?? "")",
+            "descriptorVersion:\(manifest.descriptorVersion)",
+            "embeddingDimension:\(manifest.embeddingDimension)",
+            // The measured agreement belongs to the part: other evidence is another part revision.
+            "parity:\(parity.modelClass),\(parity.queryCorpusRevision),\(parity.queryCount),\(parity.languageGroups),"
+                + "\(parity.minimumCosine),\(parity.top1Agreement),\(parity.meanTop10Overlap),"
+                + "\(parity.worstGroupTop10Overlap)",
+        ] + rows.map { "\($0.path):\($0.hash):\($0.bytes)" }).joined(separator: "\n")
+    let revision =
+        (input.role == "text" ? "t1-" : "i1-")
+        + SHA256.hash(data: Data(fingerprint.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    let artifacts = rows.map { row in
+        PreparedArtifact(
+            catalog: CatalogArtifact(
+                path: row.path,
+                url: options.baseURL.appendingPathComponent("\(input.modelID)/\(revision)/\(row.path)"),
+                sha256: row.hash,
+                bytes: row.bytes
+            ),
+            source: row.source
+        )
+    }
+    return PreparedPart(
+        catalog: CatalogPart(role: input.role, revision: revision, artifacts: artifacts.map(\.catalog)),
+        artifacts: artifacts,
+        evidence: PartEvidence(
+            modelID: input.modelID, role: input.role, revision: revision, sourceRevision: partManifest.sourceRevision,
+            conversionSource: partManifest.conversionSource, parity: partManifest.parity)
+    )
+}
+
+/// The pair ID of the release that a previous modular pointer names, after the pointer's signature and the hash of the
+/// previous modular catalog have been checked.
+private func previousModularRelease(pointerURL: URL, catalogURL: URL, trustedKeys: TrustedKeyList) throws -> String {
+    let pointer = try JSONDecoder().decode(ActivePairPointer.self, from: Data(contentsOf: pointerURL))
+    let catalogData = try Data(contentsOf: catalogURL)
+    guard pointer.payload.schemaVersion == 3,
+        isImmutableRevision(pointer.payload.pairID), pointer.payload.pairID.count == 64,
+        let signature = Data(base64Encoded: pointer.signature),
+        trustedKeys.isValidSignature(signature, algorithm: pointer.algorithm, for: try canonicalJSON(pointer.payload)),
+        let object = pointer.payload.objects.first(where: { $0.name == "catalog-v3.json" }),
+        object.sha256 == sha256(catalogData)
+    else {
+        throw ReleaseError.invalid("The previous modular pointer does not match the previous modular catalog")
+    }
+    return pointer.payload.pairID
+}
+
 private func prepareModel(input: ModelInput, options: Options) throws -> PreparedModel {
     let root = try validateCandidateDirectory(input.directory, root: options.candidateRoot, label: "Model directory")
     let releaseManifestURL = try validateCandidateFile(
@@ -1230,49 +1607,9 @@ private func prepareModel(input: ModelInput, options: Options) throws -> Prepare
     guard !files.isEmpty else {
         throw ReleaseError.invalid("Model \(input.id) has no runtime artifacts")
     }
-    let rows = try files.map { file -> (path: String, source: URL, hash: String, bytes: Int64) in
-        let bytes = try fileSize(file.url)
-        guard bytes > 0, bytes <= recipe.maximumFileBytes else {
-            throw ReleaseError.invalid("Artifact file size exceeds the recipe limit: \(file.path)")
-        }
-        return (file.path, file.url, try sha256(file.url), bytes)
-    }
-    let totalBytes = rows.reduce(Int64(0)) { $0 + $1.bytes }
-    guard totalBytes <= recipe.maximumBytes else {
-        throw ReleaseError.invalid("Artifact size exceeds the recipe limit for \(input.id)")
-    }
-
-    let roots = Set(
-        rows.compactMap { row -> String? in
-            let first = row.path.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
-            let lowercased = first.lowercased()
-            return lowercased.hasSuffix(".mlmodelc") || lowercased.hasSuffix(".mlpackage") ? first : nil
-        })
-    guard roots.count == 1, let modelRoot = roots.first else {
-        throw ReleaseError.invalid("Exactly one .mlmodelc or .mlpackage root is required for \(input.id)")
-    }
-    let paths = Set(rows.map(\.path))
-    guard paths.contains(where: { $0.hasPrefix(modelRoot + "/") }),
-        recipe.requiredRuntimeResources.isSubset(of: paths),
-        paths.allSatisfy({ path in
-            path == modelRoot || path.hasPrefix(modelRoot + "/")
-                || recipe.requiredRuntimeResources.contains(path)
-        })
-    else {
-        throw ReleaseError.invalid("Runtime artifact layout failed for \(input.id)")
-    }
-
-    guard Set(artifactManifest.files.map(\.path)).count == artifactManifest.files.count else {
-        throw ReleaseError.invalid("Artifact manifest contains duplicate paths for \(input.id)")
-    }
-    let manifestRows = Dictionary(
-        uniqueKeysWithValues: artifactManifest.files.map { ($0.path, ($0.sha256, $0.bytes)) }
-    )
-    guard manifestRows.count == rows.count,
-        rows.allSatisfy({ manifestRows[$0.path]?.0 == $0.hash && manifestRows[$0.path]?.1 == $0.bytes })
-    else {
-        throw ReleaseError.invalid("Artifact manifest hash/size mismatch for \(input.id)")
-    }
+    let rows = try hashedRows(files, recipe: recipe, label: input.id)
+    try validateRuntimeLayout(rows, sidecars: recipe.requiredRuntimeResources, label: input.id)
+    try validateArtifactManifest(artifactManifest, matches: rows, label: input.id)
 
     let fingerprint =
         ([
@@ -1355,10 +1692,13 @@ private func prepareModel(input: ModelInput, options: Options) throws -> Prepare
         artifacts: artifacts.map(\.catalog),
         qualification: catalogQualification
     )
+    let parts = try options.parts.filter { $0.modelID == input.id }
+        .map { try preparePart(input: $0, model: manifest, recipe: recipe, options: options) }
     return PreparedModel(
         v1: v1,
         v2: v2,
         artifacts: artifacts,
+        parts: parts,
         qualification: qualification,
         evidence: evidence,
         notice: notice
@@ -1444,22 +1784,38 @@ private func validateV2Model(
         throw ReleaseError.invalid("V2 model qualification is stale: \(model.id)")
     }
 
+    try validateArtifactSet(
+        model.artifacts, id: model.id, revision: model.revision, recipe: recipe, baseURL: baseURL,
+        sidecars: recipe.requiredRuntimeResources, context: "V2 model")
+}
+
+/// The artifacts of one immutable set (a model revision or a part revision): safe paths, URLs below
+/// `<base>/<id>/<revision>/`, content hashes, sizes, and one model root with exactly the given sidecars.
+private func validateArtifactSet(
+    _ artifacts: [CatalogArtifact],
+    id: String,
+    revision: String,
+    recipe: CompatibilityRecipe,
+    baseURL: URL,
+    sidecars: Set<String>,
+    context: String
+) throws {
     var roots: Set<String> = []
     var paths: Set<String> = []
     var totalBytes: Int64 = 0
-    for artifact in model.artifacts {
+    for artifact in artifacts {
         guard isSafeArtifactPath(artifact.path),
             isAllowedArtifactURL(
                 artifact.url,
                 baseURL: baseURL,
-                expectedPath: "\(model.id)/\(model.revision)/\(artifact.path)"
+                expectedPath: "\(id)/\(revision)/\(artifact.path)"
             ),
             artifact.sha256.count == 64,
             artifact.sha256.allSatisfy({ $0 >= "0" && $0 <= "9" || $0 >= "a" && $0 <= "f" }),
             artifact.bytes > 0,
             artifact.bytes <= recipe.maximumFileBytes
         else {
-            throw ReleaseError.invalid("V2 model artifact metadata is invalid: \(model.id)")
+            throw ReleaseError.invalid("\(context) artifact metadata is invalid: \(id)")
         }
         let firstComponent = artifact.path.split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
         if firstComponent.lowercased().hasSuffix(".mlmodelc")
@@ -1473,14 +1829,51 @@ private func validateV2Model(
     guard roots.count == 1,
         let modelRoot = roots.first,
         paths.contains(where: { $0.hasPrefix(modelRoot + "/") }),
-        recipe.requiredRuntimeResources.isSubset(of: paths),
+        sidecars.isSubset(of: paths),
         paths.allSatisfy({ path in
-            path == modelRoot || path.hasPrefix(modelRoot + "/")
-                || recipe.requiredRuntimeResources.contains(path)
+            path == modelRoot || path.hasPrefix(modelRoot + "/") || sidecars.contains(path)
         }),
         totalBytes <= recipe.maximumBytes
     else {
-        throw ReleaseError.invalid("V2 model artifact layout is invalid: \(model.id)")
+        throw ReleaseError.invalid("\(context) artifact layout is invalid: \(id)")
+    }
+}
+
+/// Every part of the modular catalog. The `full` part and the model fields come from catalog-v2 by construction; the
+/// other parts come from this run or from the previous modular catalog, so each of them is checked again: a text or
+/// image part of the model revision, with its own immutable files below the models directory.
+private func validateModularCatalog(
+    _ modular: CatalogV3,
+    baseURL: URL,
+    recipes: [String: CompatibilityRecipe]
+) throws {
+    for model in modular.models {
+        let extraParts = model.parts.filter { $0.role != "full" }
+        guard let recipe = recipes[model.compatibilityKey] else {
+            throw ReleaseError.invalid("The modular catalog names an unknown recipe for \(model.id)")
+        }
+        guard Set(extraParts.map(\.role)).count == extraParts.count,
+            extraParts.allSatisfy({ partRoles.contains($0.role) })
+        else {
+            throw ReleaseError.invalid("Modular part roles are invalid or repeat: \(model.id)")
+        }
+        // A revision names the content of one part: no two parts of a model have the same one.
+        guard Set(extraParts.map(\.revision)).count == extraParts.count else {
+            throw ReleaseError.invalid("Modular part revisions repeat: \(model.id)")
+        }
+        for part in extraParts {
+            // The reader refuses a part whose capability the recipe lacks, so the tool never writes one.
+            guard recipe.capabilities.contains(part.role == "text" ? "textEmbedding" : "imageEmbedding") else {
+                throw ReleaseError.invalid(
+                    "Modular \(part.role) part needs a capability that the recipe lacks: \(model.id)")
+            }
+            guard isSafeCatalogRevision(part.revision), part.revision != model.revision else {
+                throw ReleaseError.invalid("Modular part revision is invalid: \(model.id) \(part.role)")
+            }
+            try validateArtifactSet(
+                part.artifacts, id: model.id, revision: part.revision, recipe: recipe, baseURL: baseURL,
+                sidecars: partSidecars(role: part.role, recipe: recipe), context: "Modular \(part.role) part")
+        }
     }
 }
 
@@ -1559,7 +1952,10 @@ private func uploadScript(
     catalogV2URL: URL,
     signatureV2URL: URL,
     pairManifestURL: URL,
-    pointerURL: URL
+    pointerURL: URL,
+    modularPointerURL: URL?,
+    carriedParts: [(modelID: String, part: CatalogPart)],
+    carriedEvidence: [PartEvidenceBundle.Carried]
 ) throws -> String {
     // The signer body is shared with scripts/rollback-ml-model-release.sh; the generated script embeds it.
     let r2RequestBody = try String(
@@ -1617,6 +2013,23 @@ private func uploadScript(
         "}",
         "",
     ]
+    if modularPointerURL != nil {
+        lines += [
+            "verify_carried_object() {",
+            "  local key=$1 expected_hash=$2 expected_bytes=$3 verify actual_hash actual_bytes",
+            "  verify=\"$release_tmp/carried-${expected_hash}-${RANDOM}\"",
+            "  r2_request GET \"$key\" \"$verify\" 0 \"$expected_bytes\" || { echo \"Carried part object is unavailable: $key\" >&2; exit 1; }",
+            "  actual_hash=$(shasum -a 256 \"$verify\" | awk '{print $1}')",
+            "  actual_bytes=$(stat -f %z \"$verify\")",
+            "  [[ \"$actual_hash\" == \"$expected_hash\" && \"$actual_bytes\" == \"$expected_bytes\" ]] || { echo \"Carried part object mismatch: $key\" >&2; exit 1; }",
+            "}",
+            "publish_modular_pointer() {",
+            "  local source=$1",
+            "  r2_request PUT active-v3.json \"$source\" 0",
+            "}",
+            "",
+        ]
+    }
 
     for model in prepared {
         for artifact in model.artifacts {
@@ -1625,6 +2038,18 @@ private func uploadScript(
                 "upload_immutable \(shellQuote(artifact.source.path)) \(shellQuote(key)) "
                     + "\(shellQuote(artifact.catalog.sha256)) \(artifact.catalog.bytes)"
             )
+        }
+    }
+    // The files of a part are as immutable as a model: a part revision names its content.
+    for model in prepared {
+        for part in model.parts {
+            for artifact in part.artifacts {
+                let key = "models/\(model.v2.id)/\(part.catalog.revision)/\(artifact.catalog.path)"
+                lines.append(
+                    "upload_immutable \(shellQuote(artifact.source.path)) \(shellQuote(key)) "
+                        + "\(shellQuote(artifact.catalog.sha256)) \(artifact.catalog.bytes)"
+                )
+            }
         }
     }
     for file in historyFiles {
@@ -1644,6 +2069,24 @@ private func uploadScript(
         )
     }
 
+    // A carried part was uploaded by an earlier release: it must still be in the bucket before any mutable write.
+    for carried in carriedParts {
+        for artifact in carried.part.artifacts {
+            let key = "models/\(carried.modelID)/\(carried.part.revision)/\(artifact.path)"
+            lines.append(
+                "verify_carried_object \(shellQuote(key)) \(shellQuote(artifact.sha256)) \(artifact.bytes)")
+        }
+    }
+
+    // The evidence files that carried parts point to must still be in the bucket, too.
+    var checkedEvidence: Set<String> = []
+    for evidence in carriedEvidence {
+        let key = "model-releases/\(evidence.evidenceRelease)/part-evidence-v1.json"
+        guard checkedEvidence.insert(key).inserted else { continue }
+        lines.append(
+            "verify_carried_object \(shellQuote(key)) \(shellQuote(evidence.evidenceSHA256)) \(evidence.evidenceBytes)")
+    }
+
     // The root catalog-v1.json and catalog-v1.sig stay the published legacy pair: shipped apps verify them with the
     // legacy key, which signs nothing new. They read the V1 copy of a pair only after the pointer verifies.
     for (url, name) in [
@@ -1658,8 +2101,12 @@ private func uploadScript(
     }
 
     lines.append("publish_pointer \(shellQuote(pointerURL.path))")
+    // The modular pointer goes last: it names only objects that exist, and the current pointer is already active.
+    if let modularPointerURL {
+        lines.append("publish_modular_pointer \(shellQuote(modularPointerURL.path))")
+    }
     lines.append(
-        "echo \(shellQuote("Published immutable catalog pair \(pairID); active-pair.json is the only mutable activation object"))"
+        "echo \(shellQuote("Published immutable catalog pair \(pairID); active-pair.json\(modularPointerURL == nil ? " is" : " and active-v3.json are") the only mutable activation object\(modularPointerURL == nil ? "" : "s")"))"
     )
     return lines.joined(separator: "\n") + "\n"
 }
@@ -1884,6 +2331,132 @@ do {
         throw ReleaseError.invalid("Generated active catalog pointer failed verification")
     }
 
+    var modularFiles: [(url: URL, path: String)] = []
+    var modularPointerURL: URL?
+    var modularMetadataFiles: [(url: URL, path: String)] = []
+    var modularPartsByModel: [String: [CatalogPart]] = [:]
+    var modularCarriedParts: [(modelID: String, part: CatalogPart)] = []
+    var modularCarriedEvidence: [PartEvidenceBundle.Carried] = []
+    if options.modularCatalog {
+        var previousV3: CatalogV3?
+        var previousRelease: String?
+        if let catalogURL = options.previousCatalogV3, let signatureURL = options.previousSignatureV3,
+            let pointerURL = options.previousPointerV3
+        {
+            let loaded = try loadVerifiedCatalog(
+                CatalogV3.self, catalogURL: catalogURL, signatureURL: signatureURL, trustedKeys: options.trustedKeys)
+            guard loaded.schemaVersion == 3, loaded.catalogSequence == previousV2?.catalogSequence else {
+                throw ReleaseError.invalid("The previous modular catalog is not the one of the previous release")
+            }
+            guard Set(loaded.models.map(\.id)).count == loaded.models.count else {
+                throw ReleaseError.invalid("The previous modular catalog contains duplicate model IDs")
+            }
+            previousV3 = loaded
+            previousRelease = try previousModularRelease(
+                pointerURL: pointerURL, catalogURL: catalogURL, trustedKeys: options.trustedKeys)
+        }
+        let previousByID = Dictionary(uniqueKeysWithValues: (previousV3?.models ?? []).map { ($0.id, $0) })
+        let suppliedByID = Dictionary(uniqueKeysWithValues: prepared.map { ($0.v2.id, $0.parts.map(\.catalog)) })
+        var carriedParts: [(modelID: String, part: CatalogPart)] = []
+        let modularModels = catalogV2.models.map { model -> CatalogModelV3 in
+            let supplied = suppliedByID[model.id] ?? []
+            // A part is a conversion of one model revision: a model that changed in this run drops its older parts.
+            let carried = (previousByID[model.id].flatMap { $0.revision == model.revision ? $0.parts : nil } ?? [])
+                .filter { part in part.role != "full" && !supplied.contains { $0.role == part.role } }
+            carriedParts += carried.map { (model.id, $0) }
+            return CatalogModelV3(model, extraParts: supplied + carried)
+        }
+        let catalogV3 = CatalogV3(
+            catalogSequence: options.catalogSequence,
+            models: modularModels,
+            mlFeatures: mlFeatures.isEmpty ? nil : mlFeatures
+        )
+        try validateModularCatalog(catalogV3, baseURL: options.baseURL, recipes: options.recipes)
+        // The evidence of a carried part comes from the evidence file of the previous release. It is tied to the
+        // previous pointer, and a refusal comes before any modular file is signed or written.
+        var previousEvidence: PartEvidenceBundle?
+        var previousEvidenceDigest: (sha256: String, bytes: Int64)?
+        if let url = options.previousPartEvidence {
+            let data = try Data(contentsOf: url)
+            let loaded = try JSONDecoder().decode(PartEvidenceBundle.self, from: data)
+            guard loaded.schemaVersion == 1 else {
+                throw ReleaseError.invalid("The previous part evidence has an unsupported schema")
+            }
+            guard loaded.release == previousRelease else {
+                throw ReleaseError.invalid("The previous part evidence belongs to another release")
+            }
+            previousEvidence = loaded
+            previousEvidenceDigest = (sha256(data), Int64(data.count))
+        }
+        let carriedEvidence = try carriedParts.map { carried -> PartEvidenceBundle.Carried in
+            let key = (carried.modelID, carried.part.role, carried.part.revision)
+            let fromPrevious = previousEvidence?.parts.contains { ($0.modelID, $0.role, $0.revision) == key } ?? false
+            let release: (id: String, sha256: String, bytes: Int64)? =
+                fromPrevious
+                ? previousEvidence.flatMap { bundle in
+                    previousEvidenceDigest.map { (bundle.release, $0.sha256, $0.bytes) }
+                }
+                : previousEvidence?.carried.first { ($0.modelID, $0.role, $0.revision) == key }
+                    .map { ($0.evidenceRelease, $0.evidenceSHA256, $0.evidenceBytes) }
+            guard let release, !release.id.isEmpty, !release.sha256.isEmpty else {
+                throw ReleaseError.invalid(
+                    "A carried part has no recorded evidence: \(carried.modelID) \(carried.part.role)")
+            }
+            return .init(
+                modelID: carried.modelID, role: carried.part.role, revision: carried.part.revision,
+                evidenceRelease: release.id, evidenceSHA256: release.sha256, evidenceBytes: release.bytes)
+        }
+        let catalogV3URL = options.output.appendingPathComponent("catalog-v3.json")
+        let catalogV3Data = try writeJSON(catalogV3, to: catalogV3URL)
+        let signatureV3URL = options.output.appendingPathComponent("catalog-v3.sig")
+        try signer.detachedSignature(for: catalogV3Data).write(to: signatureV3URL, options: .atomic)
+        guard try JSONDecoder().decode(CatalogV3.self, from: catalogV3Data) == catalogV3,
+            options.trustedKeys.isValidDetachedSignature(try Data(contentsOf: signatureV3URL), for: catalogV3Data)
+        else {
+            throw ReleaseError.invalid("The generated modular catalog failed round-trip verification")
+        }
+        // The pointer names the current pair it was generated with, so that the two documents cannot drift apart.
+        let modularObjects = [
+            try fileDigest(catalogV3URL, path: "catalog-v3.json"),
+            try fileDigest(signatureV3URL, path: "catalog-v3.sig"),
+        ].map { file in
+            ActivePairObject(
+                name: file.path, path: "catalog-history/\(pairID)/\(file.path)", sha256: file.sha256, bytes: file.bytes)
+        }
+        let modularPayload = ActivePairPayload(
+            schemaVersion: 3, pairID: pairID, catalogSequence: options.catalogSequence, objects: modularObjects)
+        let modularPayloadData = try canonicalJSON(modularPayload)
+        let modularSignature = try signer.signature(for: modularPayloadData).base64EncodedString()
+        let modularPointerFile = options.output.appendingPathComponent("active-v3.json")
+        let modularPointerData = try writeJSON(
+            ActivePairPointer(payload: modularPayload, signature: modularSignature, algorithm: CatalogSigner.algorithm),
+            to: modularPointerFile
+        )
+        guard let modularSignatureData = Data(base64Encoded: modularSignature),
+            options.trustedKeys.isValidSignature(
+                modularSignatureData, algorithm: CatalogSigner.algorithm, for: modularPayloadData),
+            try JSONDecoder().decode(ActivePairPointer.self, from: modularPointerData).payload == modularPayload
+        else {
+            throw ReleaseError.invalid("Generated modular catalog pointer failed verification")
+        }
+        modularFiles = [(catalogV3URL, "catalog-v3.json"), (signatureV3URL, "catalog-v3.sig")]
+        modularPointerURL = modularPointerFile
+        let partEvidenceURL = options.output.appendingPathComponent("part-evidence-v1.json")
+        _ = try writeJSON(
+            PartEvidenceBundle(
+                schemaVersion: 1, release: pairID, previousRelease: previousRelease,
+                parts: prepared.flatMap(\.parts).map(\.evidence).sorted {
+                    ($0.modelID, $0.role) < ($1.modelID, $1.role)
+                },
+                carried: carriedEvidence.sorted { ($0.modelID, $0.role) < ($1.modelID, $1.role) }),
+            to: partEvidenceURL)
+        modularMetadataFiles = [(partEvidenceURL, "part-evidence-v1.json")]
+        modularPartsByModel = Dictionary(
+            uniqueKeysWithValues: modularModels.map { ($0.id, $0.parts.filter { $0.role != "full" }) })
+        modularCarriedParts = carriedParts
+        modularCarriedEvidence = carriedEvidence
+    }
+
     let provenance = ReleaseProvenance(
         repositoryRevision: options.repositoryRevision,
         releasedAt: options.releasedAt,
@@ -1896,7 +2469,8 @@ do {
                 sourceRevision: $0.sourceRevision,
                 artifactRevision: $0.revision,
                 artifacts: $0.artifacts,
-                qualification: $0.qualification
+                qualification: $0.qualification,
+                parts: modularPartsByModel[$0.id]
             )
         }
     )
@@ -1942,20 +2516,22 @@ do {
     let sbomURL = options.output.appendingPathComponent("sbom.spdx.json")
     _ = try writeJSON(sbom, to: sbomURL)
 
-    let historyFiles = [
-        (catalogV1URL, "catalog-v1.json"),
-        (signatureV1URL, "catalog-v1.sig"),
-        (catalogV2URL, "catalog-v2.json"),
-        (signatureV2URL, "catalog-v2.sig"),
-        (pairManifestURL, "release-pair.json"),
-    ]
-    let metadataFiles = [
-        (provenanceURL, "provenance-v1.json"),
-        (evidenceURL, "release-evidence-v1.json"),
-        (noticesURL, "MODEL-LICENSES.txt"),
-        (sbomURL, "sbom.spdx.json"),
-        (pairManifestURL, "release-pair.json"),
-    ]
+    let historyFiles =
+        [
+            (catalogV1URL, "catalog-v1.json"),
+            (signatureV1URL, "catalog-v1.sig"),
+            (catalogV2URL, "catalog-v2.json"),
+            (signatureV2URL, "catalog-v2.sig"),
+            (pairManifestURL, "release-pair.json"),
+        ] + modularFiles
+    let metadataFiles =
+        [
+            (provenanceURL, "provenance-v1.json"),
+            (evidenceURL, "release-evidence-v1.json"),
+            (noticesURL, "MODEL-LICENSES.txt"),
+            (sbomURL, "sbom.spdx.json"),
+            (pairManifestURL, "release-pair.json"),
+        ] + modularMetadataFiles
     let publishURL = options.output.appendingPathComponent("publish-r2.sh")
     let script = try uploadScript(
         options: options,
@@ -1966,7 +2542,10 @@ do {
         catalogV2URL: catalogV2URL,
         signatureV2URL: signatureV2URL,
         pairManifestURL: pairManifestURL,
-        pointerURL: pointerURL
+        pointerURL: pointerURL,
+        modularPointerURL: modularPointerURL,
+        carriedParts: modularCarriedParts,
+        carriedEvidence: modularCarriedEvidence
     )
     try script.write(to: publishURL, atomically: true, encoding: .utf8)
     try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: publishURL.path)
@@ -1977,6 +2556,7 @@ do {
     }
     print("Catalog sequence: \(options.catalogSequence)")
     print("Catalog pair: \(pairID)")
+    if options.modularCatalog { print("Modular catalog: catalog-v3.json with active-v3.json") }
     print("Publication script: \(publishURL.path)")
     print("No remote state was changed")
 } catch {
