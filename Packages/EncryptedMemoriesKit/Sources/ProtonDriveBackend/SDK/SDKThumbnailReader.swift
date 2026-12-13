@@ -24,32 +24,50 @@ extension EncryptedMemoriesClient: SDKThumbnailClient {}
 /// What the SDK answered for one photo.
 enum SDKThumbnailAnswer: Equatable, Sendable {
     case data(Data)
-    /// The SDK has no thumbnail for the photo, or could not decrypt it. The reason is short and holds no private data.
+    /// The photo has no thumbnail for good: the SDK has none, cannot decrypt it, or cannot read the photo. The caller
+    /// stops asking for it. The reason is short, and it can name a node.
     case unavailable(String)
 }
 
 /// Reads thumbnails and previews by the active revision of each photo.
 ///
 /// The SDK downloads a thumbnail by revision. The reader asks for the active revision of every photo with one node
-/// read for the batch, and then starts one download for the revisions that it found. A photo that the node read did not
-/// deliver is deleted or unknown: the reader starts no download for it and gives no answer, so the caller keeps it
-/// unknown. An answer for a revision that the reader did not ask for is dropped. A failure that the SDK reports
-/// for the whole stream ends the read with that error, after the answers that arrived before it.
+/// read for the batch, and then starts one download for the revisions that it found:
+/// - A photo that the node read does not deliver is gone. It gets the answer "not found" and no download.
+/// - The native node read ends at the first photo whose own read fails (for example a missing key). The reader then
+///   reads the photos one by one, so that photo gets its own refusal and its neighbours keep their thumbnails. When
+///   every one of these reads fails, nothing points at one photo, and the read fails with the error of the batch.
+///   Cancellation ends the read at once.
+/// - A node or an answer for a revision that the reader did not ask for is dropped.
+/// - A failure that the SDK reports for the whole download stream ends the read with that error, after the answers
+///   that arrived before it.
 enum SDKThumbnailReader {
+    /// The most node reads that run at once when the reader reads the photos of a failed batch one by one.
+    private static let isolatedReadLimit = 4
+
     static func read(
         _ uids: [PhotoUID],
         type: ThumbnailData.ThumbnailType,
         client: any SDKThumbnailClient,
         onAnswer: @escaping @Sendable (PhotoUID, SDKThumbnailAnswer) -> Void
     ) async throws {
-        let revisions = try await activeRevisions(of: uids, client: client)
-        guard !revisions.isEmpty else { return }
+        let requested = uids.reduce(into: [PhotoUID]()) { if !$0.contains($1) { $0.append($1) } }
+        let nodes = try await activeRevisions(of: requested, client: client)
+        for uid in requested {
+            if let reason = nodes.failures[uid] {
+                onAnswer(uid, .unavailable(reason))
+            } else if nodes.revisions[uid] == nil {
+                onAnswer(uid, .unavailable("not found"))
+            }
+        }
+        let revisionUids = requested.compactMap { nodes.revisions[$0] }
+        guard !revisionUids.isEmpty else { return }
         let photoByRevision = Dictionary(
-            revisions.map { ($0.value.sdkCompatibleIdentifier, $0.key) }, uniquingKeysWith: { first, _ in first })
+            nodes.revisions.map { ($0.value.sdkCompatibleIdentifier, $0.key) }, uniquingKeysWith: { first, _ in first })
         let streamFailure = SDKEnumerationCollector<Void>()
         try await SDKCancellableOperation.run { token in
             try await client.downloadThumbnails(
-                revisionUids: uids.compactMap { revisions[$0] },
+                revisionUids: revisionUids,
                 type: type,
                 cancellationToken: token,
                 onThumbnailDownloaded: { result in
@@ -73,8 +91,51 @@ enum SDKThumbnailReader {
         _ = try streamFailure.collected()
     }
 
+    /// The active revision of each requested photo that the node read delivered, and the reason for each photo whose
+    /// own node read failed.
+    private struct Nodes {
+        var revisions: [PhotoUID: SDKRevisionUid] = [:]
+        var failures: [PhotoUID: String] = [:]
+    }
+
     private static func activeRevisions(
         of uids: [PhotoUID], client: any SDKThumbnailClient
+    ) async throws -> Nodes {
+        do {
+            return Nodes(revisions: try await readNodes(uids, client: client))
+        } catch {
+            if SDKNodeRead.isCancellation(error) || uids.count < 2 { throw error }
+            return try await readNodesOneByOne(uids, client: client, batchError: error)
+        }
+    }
+
+    private static func readNodesOneByOne(
+        _ uids: [PhotoUID], client: any SDKThumbnailClient, batchError: any Error
+    ) async throws -> Nodes {
+        let outcomes = try await BoundedConcurrency.throwingMap(uids, limit: isolatedReadLimit) {
+            uid -> (PhotoUID, [PhotoUID: SDKRevisionUid]?, String) in
+            do {
+                return (uid, try await readNodes([uid], client: client), "")
+            } catch {
+                if SDKNodeRead.isCancellation(error) { throw error }
+                return (uid, nil, error.localizedDescription)
+            }
+        }
+        guard outcomes.contains(where: { $0.1 != nil }) else { throw batchError }
+        var nodes = Nodes()
+        for (uid, revisions, reason) in outcomes {
+            if let revisions {
+                nodes.revisions.merge(revisions) { first, _ in first }
+            } else {
+                nodes.failures[uid] = reason
+            }
+        }
+        return nodes
+    }
+
+    /// One node read. Only nodes of the requested photos count.
+    private static func readNodes(
+        _ uids: [PhotoUID], client: any SDKThumbnailClient
     ) async throws -> [PhotoUID: SDKRevisionUid] {
         let collector = SDKEnumerationCollector<DriveNode>()
         try await SDKCancellableOperation.run { token in
@@ -93,7 +154,8 @@ enum SDKThumbnailReader {
             case .file(let node): found = (node.uid, node.activeRevision.uid)
             case .folder, .album: continue
             }
-            revisions[PhotoUID(volumeID: found.uid.volumeID, nodeID: found.uid.nodeID)] = found.revision
+            let uid = PhotoUID(volumeID: found.uid.volumeID, nodeID: found.uid.nodeID)
+            if uids.contains(uid) { revisions[uid] = found.revision }
         }
         return revisions
     }

@@ -27,7 +27,13 @@ struct ScriptedPhotoDuplicatesClient: SDKPhotoDuplicatesClient {
     var status: @Sendable (String) -> PhotoDuplicateResult.Status? = { _ in .notDuplicate }
     let log = PhotoDuplicatesCallLog()
 
+    /// The results that the call streams, in this order, whatever the queries are. A script of this kind can answer
+    /// for a query that was not asked and answer one query twice.
+    var results: [PhotoDuplicateResult]?
+
     init(failure: (any Error)? = nil) { self.failure = failure }
+
+    init(results: [PhotoDuplicateResult]) { self.results = results }
 
     init(status: @escaping @Sendable (String) -> PhotoDuplicateResult.Status?) { self.status = status }
 
@@ -44,6 +50,10 @@ struct ScriptedPhotoDuplicatesClient: SDKPhotoDuplicatesClient {
         let sha1 = try await queries.first.asyncMap { try await sha1Provider($0.queryId) }
         log.record(.init(queries: queries, matchTypes: matchTypes, sha1: sha1))
         if let failure { throw failure }
+        if let results {
+            results.forEach(onResult)
+            return
+        }
         for query in queries {
             if let answer = status(query.queryId) { onResult(.init(queryId: query.queryId, status: answer)) }
         }

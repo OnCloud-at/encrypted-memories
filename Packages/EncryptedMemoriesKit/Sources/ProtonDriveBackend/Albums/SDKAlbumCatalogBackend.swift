@@ -353,7 +353,7 @@ enum SDKNodeRead {
         return answers
     }
 
-    private static func isCancellation(_ error: any Error) -> Bool {
+    static func isCancellation(_ error: any Error) -> Bool {
         error is CancellationError || Task.isCancelled || ProtonFailureClassifier.containsSDKCancellation(error)
     }
 

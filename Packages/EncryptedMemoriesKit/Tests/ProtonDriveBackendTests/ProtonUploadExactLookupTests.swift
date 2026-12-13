@@ -111,9 +111,50 @@ import UploadCore
 
     @Test func aQueryWithoutAResultIsAThrownError() async throws {
         let client = ScriptedPhotoDuplicatesClient(status: { _ in nil })
-        await #expect(throws: (any Error).self) {
+        await #expect(throws: ProtonUploadDedupeError.missingExactAnswer) {
             _ = try await withService(client) {
                 try await $0.exactTimelineMatches(correctedName: name, sha1Digest: digest)
+            }
+        }
+    }
+
+    /// A result for a query that nobody asked is not the answer to the query. It never decides, and it does not hide
+    /// that the real answer is missing.
+    @Test func aResultForAnotherQueryIsNeverTheAnswer() async throws {
+        let stranger = ScriptedPhotoDuplicatesClient(
+            results: [.init(queryId: "stranger", status: .duplicate([timeline(active)]))])
+        await #expect(throws: ProtonUploadDedupeError.missingExactAnswer) {
+            _ = try await withService(stranger) {
+                try await $0.exactTimelineMatches(correctedName: name, sha1Digest: digest)
+            }
+        }
+        let withOwn = ScriptedPhotoDuplicatesClient(
+            results: [
+                .init(
+                    queryId: "stranger", status: .duplicate([timeline(SDKNodeUid(volumeID: "vol", nodeID: "stray"))])),
+                .init(queryId: ProtonUploadDedupeService.exactQueryID, status: .notDuplicate),
+            ])
+        let result = try await withService(withOwn) {
+            try await $0.exactTimelineMatches(correctedName: name, sha1Digest: digest)
+        }
+        #expect(result.isEmpty)
+    }
+
+    /// The SDK gives one result for each query. A second result for the same query is a conflict that no order of
+    /// the two can settle: the first answer must not hide it, whether it is a copy or no copy.
+    @Test func twoResultsForTheOneQueryAreAThrownConflict() async throws {
+        let id = ProtonUploadDedupeService.exactQueryID
+        let orders: [[PhotoDuplicateResult.Status]] = [
+            [.duplicate([timeline(active)]), .notDuplicate],
+            [.notDuplicate, .duplicate([timeline(active)])],
+            [.duplicate([timeline(active)]), .duplicate([timeline(active)])],
+        ]
+        for statuses in orders {
+            let client = ScriptedPhotoDuplicatesClient(results: statuses.map { .init(queryId: id, status: $0) })
+            await #expect(throws: ProtonUploadDedupeError.conflictingExactAnswers) {
+                _ = try await withService(client) {
+                    try await $0.exactTimelineMatches(correctedName: name, sha1Digest: digest)
+                }
             }
         }
     }
