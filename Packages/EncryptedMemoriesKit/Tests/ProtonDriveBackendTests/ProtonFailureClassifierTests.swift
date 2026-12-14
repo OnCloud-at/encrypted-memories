@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import ProtonAuth
 import Testing
 import UploadCore
 
@@ -21,10 +22,12 @@ import UploadCore
         #expect(ProtonFailureClassifier.httpStatus(code) == expected)
     }
 
-    /// A failure of the connection, or a temporary answer, says nothing about the item that the request named. An
-    /// error of one item, a final refusal and a cancellation say something else.
+    /// An error of the request or of the session says nothing about the item that the request named: the connection,
+    /// a temporary answer, and refused credentials (HTTP 401, a failed authentication of the transport). An error
+    /// that names one node, a permission answer (403), a conflict (409), a final refusal and a cancellation say
+    /// something else.
     @Test(arguments: [false, true])
-    func onlyAFailureOfTheConnectionOrATemporaryAnswerIsTransient(wrapped: Bool) {
+    func onlyAnErrorOfTheRequestOrTheSessionEndsAnItemRead(wrapped: Bool) {
         func wrap(_ proto: Proton_Drive_Sdk_Error) -> ProtonDriveSDKError {
             ProtonDriveSDKError(protoError: wrapped ? ProtonFailureTestFixture.wrapped(proto) : proto)
         }
@@ -42,7 +45,7 @@ import UploadCore
                     if let secondary { $0.secondaryCode = Int64(secondary) }
                 })
         }
-        let transient: [any Error] =
+        let requestLevel: [any Error] =
             [
                 URLError(.notConnectedToInternet), URLError(.timedOut), URLError(.networkConnectionLost),
                 NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost),
@@ -61,8 +64,15 @@ import UploadCore
                     ProtonFailureTestFixture.api(httpCode: code, wrapped: wrapped, httpTransport: true),
                 ]
             }
-        for error in transient {
-            #expect(ProtonFailureClassifier.isTransientFailure(error), "\(error) must be transient")
+            + [
+                // The session: Proton refused the credentials. HTTP 401 of the API, the transport that fails its
+                // authentication, and the same answer of the app's own API client.
+                ProtonFailureTestFixture.api(httpCode: 401, wrapped: wrapped),
+                ProtonFailureTestFixture.api(httpCode: nil, wrapped: wrapped, httpTransport: true),
+                ProtonAuthError.apiError(code: 401, message: "fixture"),
+            ]
+        for error in requestLevel {
+            #expect(ProtonFailureClassifier.isRequestLevelFailure(error), "\(error) must end an item read")
         }
         let other: [any Error] =
             [
@@ -71,11 +81,11 @@ import UploadCore
                 sdk(.cryptography, type: "fixture-key"), sdk(.businessLogic, type: "fixture-state"),
                 sdk(.dataIntegrity, type: "fixture-node"), sdk(.successfulCancellation, type: "fixture-cancel"),
             ]
-            + [400, 401, 403, 404, 409, 422, nil].flatMap { code -> [any Error] in
+            + [400, 403, 404, 409, 422, nil].flatMap { code -> [any Error] in
                 [ProtonFailureTestFixture.api(httpCode: code, wrapped: wrapped)]
             }
         for error in other {
-            #expect(!ProtonFailureClassifier.isTransientFailure(error), "\(error) must not be transient")
+            #expect(!ProtonFailureClassifier.isRequestLevelFailure(error), "\(error) must refuse the item")
         }
     }
 

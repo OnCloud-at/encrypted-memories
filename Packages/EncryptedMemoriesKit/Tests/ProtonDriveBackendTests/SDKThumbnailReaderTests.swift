@@ -15,6 +15,7 @@ import Testing
     private let bad = PhotoUID(volumeID: "volume", nodeID: "bad")
     private let otherBad = PhotoUID(volumeID: "volume", nodeID: "other-bad")
     private let offline = PhotoUID(volumeID: "volume", nodeID: "offline")
+    private let unauthorized = PhotoUID(volumeID: "volume", nodeID: "unauthorized")
 
     private func revision(_ uid: PhotoUID, _ id: String) -> SDKRevisionUid {
         SDKRevisionUid(volumeID: uid.volumeID, nodeID: uid.nodeID, revisionID: id)
@@ -67,7 +68,7 @@ import Testing
     }
 
     /// The native read skips a node that it does not find. The photo gets the refusal "not found", so the feed
-    /// stops asking for it, as it did when the native thumbnail call gave that answer.
+    /// stops asking for it.
     @Test func aPhotoWithoutANodeIsRefusedAsNotFoundAndIsNotDownloaded() async throws {
         let client = FakeSDKThumbnailClient(
             nodes: [second: node(second, revision: "r2")], thumbnails: thumbnails((second, "r2", Data([2]))))
@@ -104,9 +105,8 @@ import Testing
         #expect(downloads == [["volume~first~r1", "volume~second~r2"]])
     }
 
-    /// Every photo of the batch fails its own read with an error of that photo. Each photo gets its own refusal, as
-    /// the native thumbnail call of SDK 0.34.0 gave it, so that the feed stops asking for these photos. A batch of
-    /// one photo is one refusal, and its read is not repeated.
+    /// Every photo of the batch fails its own read with an error of that photo. Each photo gets its own refusal, so
+    /// that the feed stops asking for these photos. A batch of one photo is one refusal, and its read is not repeated.
     @Test func aBatchWhoseEveryPhotoFailsItsOwnReadRefusesEachPhoto() async throws {
         let client = FakeSDKThumbnailClient(nodes: [:], thumbnails: [:], failingNodes: [bad, otherBad])
         let answers = try await read([bad, otherBad], client: client)
@@ -130,6 +130,53 @@ import Testing
         await #expect(throws: URLError.self) { _ = try await read([first, offline], client: client) }
         #expect(await client.nodeReads.count == 1)
         #expect(await client.downloads.isEmpty)
+
+        // One photo that fails on the network is no refusal either: the error ends the read, with one node read.
+        let alone = FakeSDKThumbnailClient(nodes: [:], thumbnails: [:], offlineNodes: [offline])
+        let answers = ThumbnailAnswerBox()
+        await #expect(throws: URLError.self) {
+            try await SDKThumbnailReader.read([offline], type: .thumbnail, client: alone) { answers.set($0, $1) }
+        }
+        #expect(answers.all.isEmpty)
+        #expect(await alone.nodeReads.count == 1)
+    }
+
+    /// Refused credentials are an error of the session, not of one photo: HTTP 401 of the API, and a transport that
+    /// fails its authentication. The error ends the read in a batch of one photo, of three photos, and in a single
+    /// read after a batch that failed for the error of another photo. No photo gets a refusal. A 403 answer stays the
+    /// refusal of its photo.
+    @Test func anErrorOfTheSessionEndsTheReadAndRefusesNoPhoto() async throws {
+        let errors: [ProtonDriveSDKError] = [
+            ProtonFailureTestFixture.api(httpCode: 401, wrapped: false),
+            ProtonFailureTestFixture.api(httpCode: 401, wrapped: true),
+            ProtonFailureTestFixture.api(httpCode: nil, wrapped: false, httpTransport: true),
+        ]
+        for error in errors {
+            for batch in [[unauthorized], [first, unauthorized, second], [first, bad, unauthorized]] {
+                let client = FakeSDKThumbnailClient(
+                    nodes: [first: node(first, revision: "r1")], thumbnails: [:], failingNodes: [bad],
+                    sessionFailures: [unauthorized: error])
+                let answers = ThumbnailAnswerBox()
+                await #expect(throws: ProtonDriveSDKError.self) {
+                    try await SDKThumbnailReader.read(batch, type: .thumbnail, client: client) {
+                        answers.set($0, $1)
+                    }
+                }
+                #expect(answers.all.isEmpty, "\(batch.count) photos, no photo may get an answer")
+                #expect(await client.downloads.isEmpty)
+            }
+        }
+        // Only the batch of one photo and the batch of three fail at the first read. The read of one photo stays one read.
+        let one = FakeSDKThumbnailClient(
+            nodes: [:], thumbnails: [:], sessionFailures: [unauthorized: errors[0]])
+        await #expect(throws: ProtonDriveSDKError.self) { _ = try await read([unauthorized], client: one) }
+        #expect(await one.nodeReads.count == 1)
+
+        let forbidden = FakeSDKThumbnailClient(
+            nodes: [:], thumbnails: [:],
+            sessionFailures: [unauthorized: ProtonFailureTestFixture.api(httpCode: 403, wrapped: false)])
+        let refusal = try await read([unauthorized], client: forbidden)
+        #expect(reason(refusal[unauthorized]) != nil && reason(refusal[unauthorized]) != "not found")
     }
 
     /// The batch fails for the error of one photo, and then the read of another photo fails on the network. That
@@ -246,6 +293,8 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
     /// The network failure comes only with a read of one photo. A read of several photos fails for the other bad photos
     /// first, as the native read ends at the first failing photo.
     private let offlineOnlyAlone: Bool
+    /// A read that asks for one of these photos fails with this error of the request or of the session.
+    private let sessionFailures: [PhotoUID: ProtonDriveSDKError]
     /// Nodes that every node read delivers in addition to the requested ones.
     private let alsoDeliversNodes: [PhotoUID]
     /// Answers that the download gives in addition to the requested revisions.
@@ -264,7 +313,7 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
     init(
         nodes: [PhotoUID: DriveNode], thumbnails: [String: Scripted], failingNodes: Set<PhotoUID> = [],
         cancellingNodes: Set<PhotoUID> = [], offlineNodes: Set<PhotoUID> = [], offlineOnlyAlone: Bool = false,
-        alsoDeliversNodes: [PhotoUID] = [],
+        sessionFailures: [PhotoUID: ProtonDriveSDKError] = [:], alsoDeliversNodes: [PhotoUID] = [],
         alsoAnswers: [(SDKRevisionUid, Scripted)] = []
     ) {
         self.nodes = nodes
@@ -273,6 +322,7 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
         self.cancellingNodes = cancellingNodes
         self.offlineNodes = offlineNodes
         self.offlineOnlyAlone = offlineOnlyAlone
+        self.sessionFailures = sessionFailures
         self.alsoDeliversNodes = alsoDeliversNodes
         self.alsoAnswers = alsoAnswers
     }
@@ -303,6 +353,7 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
         // The native read ends at the first failing photo in the order of the request.
         for uid in requested {
             if failingNodes.contains(uid) { throw Self.nodeError }
+            if let failure = sessionFailures[uid] { throw failure }
             if cancellingNodes.contains(uid) {
                 if requested.count == 1 { throw CancellationError() }
                 throw Self.nodeError

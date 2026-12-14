@@ -36,12 +36,14 @@ enum SDKThumbnailAnswer: Equatable, Sendable {
 /// read for the batch, and then starts one download for the revisions that it found:
 /// - A photo that the node read does not deliver is gone. It gets the answer "not found" and no download.
 /// - The native node read ends at the first photo whose own read fails (for example a missing key). When that
-///   failure is no cancellation and no failure of the connection, the reader reads the photos one by one, so that
-///   photo gets its own refusal and its neighbours keep their thumbnails. When every photo fails its own read, each
-///   one gets its own refusal, as the native thumbnail call of SDK 0.34.0 gave it.
-/// - A failure of the connection or a temporary answer of Proton (`ProtonFailureClassifier.isTransientFailure`) in
-///   any read ends the read with that error and refuses no photo: the feed asks again after its backoff. The
-///   reader skips the single reads when the read of the batch fails that way. Cancellation ends the read at once.
+///   failure is no cancellation and no error of the request or the session, the reader reads the photos one by one,
+///   so that photo gets its own refusal and its neighbours keep their thumbnails. When every photo fails its own
+///   read, each one gets its own refusal.
+/// - The rule for every read: an error of the request or the session ends the read with that error and refuses no
+///   photo, because the same read can succeed later and the feed asks again after its backoff; an error that names one
+///   node refuses that photo. `ProtonFailureClassifier.isRequestLevelFailure` states which errors belong to the
+///   request or the session (the connection, a temporary answer, refused credentials). The reader skips the single
+///   reads when the read of the batch fails that way. Cancellation ends the read at once.
 /// - A node or an answer for a revision that the reader did not ask for is dropped.
 /// - A failure that the SDK reports for the whole download stream ends the read with that error, after the answers
 ///   that arrived before it.
@@ -117,10 +119,9 @@ enum SDKThumbnailReader {
         }
     }
 
-    /// Cancellation, and a failure of the connection or a temporary answer, end the read. Neither says anything about
-    /// one photo.
+    /// Cancellation, and an error of the request or the session, end the read. Neither says anything about one photo.
     private static func endsTheRead(_ error: any Error) -> Bool {
-        SDKNodeRead.isCancellation(error) || ProtonFailureClassifier.isTransientFailure(error)
+        SDKNodeRead.isCancellation(error) || ProtonFailureClassifier.isRequestLevelFailure(error)
     }
 
     private static func readNodesOneByOne(

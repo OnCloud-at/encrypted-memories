@@ -50,12 +50,24 @@ enum ProtonFailureClassifier {
         } ?? false
     }
 
-    /// A failure of the connection, or a temporary answer of Proton: the same request can get another answer later, and
-    /// the failure says nothing about the one node or photo that the request named. It holds for a URL error with a
-    /// transient code (`BackupSyncRunner.isTransientNetwork`), for an SDK error of the network domain with a URL error
-    /// code, for an SDK socket or HTTP transport failure, and for an HTTP status that `httpStatus` calls temporary.
-    /// Cancellation is no transient failure.
-    static func isTransientFailure(_ error: any Error) -> Bool {
+    /// Whether an error belongs to the request or to the session, not to the one item that the request named. The
+    /// rule: an error of the request or the session ends a read of items and refuses none of them, because the same
+    /// read can succeed later; an error that names one node refuses that item. It holds for:
+    /// - a failure of the connection: a URL error with a transient code (`BackupSyncRunner.isTransientNetwork`), an SDK
+    ///   error of the network domain with a URL error code, an SDK socket or HTTP transport failure;
+    /// - a temporary answer: an HTTP status that `httpStatus` calls temporary (408, 423, 425, 429, 5xx);
+    /// - refused credentials: HTTP 401, and a transport that fails its authentication.
+    /// Everything else names a node or says nothing about the request: a permission answer (403), a conflict (409),
+    /// a final refusal (other 4xx), an API answer without an HTTP status, a key or decode error. Cancellation is no
+    /// failure of the request. The errors of the app's own HTTP client (domain "EncryptedMemories.SDKHttpClient")
+    /// reach this function only as the native core wraps them; the wrapped form is not verified, so they are not
+    /// named here.
+    static func isRequestLevelFailure(_ error: any Error) -> Bool {
+        if isUnauthorized(error) { return true }
+        if let sdkError = error as? ProtonDriveSDKError {
+            if sdkError.underlyingAPINetworkError?.httpCode == 401 { return true }
+            if sdkError.underlyingHTTPNetworkError?.errorType == .userAuthenticationError { return true }
+        }
         if BackupSyncRunner.isTransientNetwork(error) { return true }
         if relatedTransferSignal(error) is URLError { return true }
         let mapped = uploadError(from: error, filename: "")
