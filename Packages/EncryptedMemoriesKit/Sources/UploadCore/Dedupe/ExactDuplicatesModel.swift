@@ -114,6 +114,7 @@ extension ExactDuplicateMerging {
 
 /// A fact of one copy that the screens show as a small badge, in the order of the ranking.
 public enum ExactDuplicateBadge: CaseIterable, Equatable, Sendable {
+    /// The person shares the photo, or an album that holds it is shared with other people.
     case shared
     /// In one of the person's own albums.
     case album
@@ -134,7 +135,7 @@ public enum ExactDuplicateBadge: CaseIterable, Equatable, Sendable {
 
     func applies(to facts: ExactDuplicateKeepFacts) -> Bool {
         switch self {
-        case .shared: facts.isShared
+        case .shared: facts.isShared || facts.isInSharedAlbum
         case .album: facts.isInOwnAlbum
         case .favorite: facts.isFavorite
         case .backedUpHere: facts.isNamedByManifest
