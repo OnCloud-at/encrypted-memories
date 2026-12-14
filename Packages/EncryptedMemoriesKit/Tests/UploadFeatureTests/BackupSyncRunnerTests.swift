@@ -6698,6 +6698,36 @@ final class BackupSyncRunnerTests: XCTestCase {
         }
     }
 
+    /// #1811: Back Up Again reopens a photo whose copy is in the Proton trash, and the next pass ends it the same way.
+    /// The choice adds no upload; the photo returns to the list of the group until it is restored in Proton.
+    func testAReopenedPhotoWhoseCopyIsStillInTheTrashEndsDeletedInProtonAgain() async throws {
+        let entry = seedEntry("trash-reopened.jpg")
+        let hashes = expectedHashes(id: "trash-reopened.jpg")
+        checker.remoteItemsByNameHash[hashes.nameHash] = [
+            RemotePhotoDuplicate(
+                nameHash: hashes.nameHash, contentHash: hashes.contentHash, linkState: .trashed, linkID: "t-1")
+        ]
+        _ = await makeRunner().runUntilDrained()
+        XCTAssertEqual(state(of: entry), .skippedRemoteDeletion)
+
+        XCTAssertTrue(
+            queueStore.updateState(
+                source: entry.source, revision: entry.revision, state: .discovered, attempts: nil, lastError: nil,
+                updatedAt: clock.now))
+        _ = await makeRunner().runUntilDrained()
+
+        let row = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        XCTAssertEqual(row.state, .skippedRemoteDeletion)
+        XCTAssertEqual(row.attempts, 0)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        var listed: [UploadBackupSyncQueueEntry] = []
+        try queueStore.decisionForEachListedEntry {
+            listed.append($0)
+            return true
+        }
+        XCTAssertEqual(listed.map(\.source), [entry.source])
+    }
+
     func testUploadRecordsManifestBeforeQueueCompletion() async throws {
         let log = BackupEventLog()
         let spyQueue = SpyQueueStore(inner: queueStore, log: log)

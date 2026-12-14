@@ -27,7 +27,8 @@ final class MobilePagedBackupUITests: XCTestCase {
         decision.tap()
         XCTAssertTrue(app.buttons["backup.keepDeleted.dialog"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["backup.backUpAgain.dialog"].firstMatch.exists)
-        try app.tapDialogButton("backup.keepDeleted.dialog")
+        // Keep Deleted leaves the photo in the group "Deleted in Proton", so Back Up Again takes the row out of the list.
+        try app.tapDialogButton("backup.backUpAgain.dialog")
         XCTAssertEqual(decision.waitUntilGone(timeout: 20), .completed)
         assertLoaded("loaded=4999;total=4999", list: list)
 

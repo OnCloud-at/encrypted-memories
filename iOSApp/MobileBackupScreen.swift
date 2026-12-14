@@ -560,7 +560,7 @@ struct MobileFailedBackupSheet: View {
                                         deletionActions(for: item, place: "menu")
                                     }
                                 }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                .swipeActions(edge: .trailing, allowsFullSwipe: fullSwipeIsSafe(item)) {
                                     if offersDecision(item) {
                                         deletionActions(for: item, place: "swipe")
                                     } else if item.isPermanent, let controller {
@@ -636,7 +636,7 @@ struct MobileFailedBackupSheet: View {
             }
         }
         .confirmationDialog(
-            deletionItem?.issue == .remoteDeletion
+            deletionItem.map(isAlbumRestore) == true
                 ? L10n.string("contextmenu.restore") : L10n.string("backup.issue_deleted_elsewhere"),
             isPresented: Binding(
                 get: { deletionItem != nil }, set: { if !$0 { deletionItem = nil } }),
@@ -702,9 +702,21 @@ struct MobileFailedBackupSheet: View {
         }
     #endif
 
+    /// The album list also stores `remoteDeletion` rows; there the one action is Restore.
+    private func isAlbumRestore(_ item: BackupFailedItem) -> Bool {
+        if case .album = source { item.issue == .remoteDeletion } else { false }
+    }
+
+    /// A full swipe runs the first action. A photo that ended deleted in Proton offers only Back Up Again, which needs
+    /// its dialog or a deliberate tap on the button.
+    private func fullSwipeIsSafe(_ item: BackupFailedItem) -> Bool {
+        guard case .backup = source else { return true }
+        return !offersDecision(item) || item.offersKeepDeleted
+    }
+
     private func offersDecision(_ item: BackupFailedItem) -> Bool {
         switch source {
-        case .backup: item.issue == .deletedElsewhere
+        case .backup: item.offersBackUpAgain
         case .album: item.issue == .remoteDeletion
         }
     }
@@ -713,12 +725,14 @@ struct MobileFailedBackupSheet: View {
     /// `place` keeps the identifiers of the dialog, swipe, and menu copies of the actions distinct.
     private func deletionActions(for item: BackupFailedItem, place: String) -> some View {
         if let controller {
-            Button(L10n.string("backup.keep_deleted")) {
-                pagedList.resolveDecision(item) { controller.keepDeleted(item) }
-                refreshAfterDecision()
+            if item.offersKeepDeleted {
+                Button(L10n.string("backup.keep_deleted")) {
+                    pagedList.resolveDecision(item) { controller.keepDeleted(item) }
+                    refreshAfterDecision()
+                }
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("backup.keepDeleted.\(place)")
             }
-            .keyboardShortcut(.defaultAction)
-            .accessibilityIdentifier("backup.keepDeleted.\(place)")
             Button(L10n.string("backup.back_up_again")) {
                 pagedList.resolveDecision(item) { controller.backUpAgain(item) }
                 refreshAfterDecision()

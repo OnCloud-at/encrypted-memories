@@ -376,7 +376,7 @@ struct BackupItemOutcomeTests {
         "failed unsupported -> notPossible calm",
         "failed remoteService -> continuesByItself calm",
         "failed localState -> continuesByItself calm",
-        "failed remoteDeletion -> actionNeeded calm",
+        "failed remoteDeletion -> deletedInProton calm",
         "failed deletedElsewhere -> deletedInProton calm",
         "failed accountStorage -> actionNeeded attention",
         "failed unknown -> continuesByItself calm",
@@ -451,7 +451,7 @@ struct BackupItemOutcomeTests {
         "skippedRemoteDeletion unsupported -> notPossible calm",
         "skippedRemoteDeletion remoteService -> continuesByItself calm",
         "skippedRemoteDeletion localState -> continuesByItself calm",
-        "skippedRemoteDeletion remoteDeletion -> actionNeeded calm",
+        "skippedRemoteDeletion remoteDeletion -> deletedInProton calm",
         "skippedRemoteDeletion deletedElsewhere -> deletedInProton calm",
         "skippedRemoteDeletion accountStorage -> actionNeeded calm",
         "skippedRemoteDeletion unknown -> continuesByItself calm",
@@ -464,8 +464,8 @@ struct BackupItemOutcomeTests {
         "skippedRemoteDeletion remoteService/temporary -> continuesByItself calm",
         "skippedRemoteDeletion remoteService/refused -> continuesByItself calm",
         "skippedRemoteDeletion remoteService/stopped -> continuesByItself calm",
-        "skippedRemoteDeletion none -> actionNeeded calm",
-        "skippedRemoteDeletion plain-text -> actionNeeded calm",
+        "skippedRemoteDeletion none -> deletedInProton calm",
+        "skippedRemoteDeletion plain-text -> deletedInProton calm",
         "skippedRemoteDeletion damaged-record -> continuesByItself calm",
     ]
 }

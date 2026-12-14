@@ -171,6 +171,33 @@ final class DeletionDecisionReplayTests: XCTestCase {
         }
     }
 
+    /// #1811: a row that ended deleted in Proton takes Back Up Again, so the list can reopen it. A kept deletion has
+    /// nothing left to keep and changes no such row.
+    @MainActor
+    func testReplayReopensARowThatEndedDeletedInProtonOnlyForBackUpAgain() async throws {
+        try await withWorld { world in
+            for revision in world.revisions {
+                XCTAssertTrue(
+                    world.queue.updateState(
+                        source: world.source, revision: revision, state: .skippedRemoteDeletion, attempts: nil,
+                        lastError: BackupIssueRecord(kind: .remoteDeletion, detail: "Skipped").persistedValue,
+                        updatedAt: world.date))
+            }
+            let ended = try world.rows()
+            try world.journal.recordDeletionDecision(.keptDeleted, revisions: world.revisions, for: world.source)
+            try DeletionDecisionReplay.apply(
+                try world.journal.pendingDeletionDecision(for: world.source),
+                queue: world.queue, journal: world.journal, at: world.date)
+            XCTAssertEqual(try world.rows(), ended)
+            try world.journal.recordDeletionDecision(
+                .backUpAgain(world.revisions[1]), revisions: world.revisions, for: world.source)
+            try DeletionDecisionReplay.apply(
+                try world.journal.pendingDeletionDecision(for: world.source),
+                queue: world.queue, journal: world.journal, at: world.date)
+            XCTAssertEqual(try world.rows().map(\.state), [.dismissedFailure, .discovered])
+        }
+    }
+
     /// A row of another photo does not decode, so the queue records a lasting failure. Such a store still takes writes,
     /// but its reads may miss a parked row; the replay keeps the recorded choice instead of settling it.
     @MainActor
