@@ -127,6 +127,10 @@ final class MobileLibraryUITests: XCTestCase {
         var shows = 0
         var turned = false
         for orientation in [UIDeviceOrientation.landscapeLeft, UIDeviceOrientation.landscapeRight] {
+            // A turn straight from one landscape side to the other keeps the window size, so `turnWindow` returns at
+            // once while the turn still runs, and the drag after it often moves nothing. A turn through portrait
+            // changes the size, which `turnWindow` waits for.
+            if turned { XCTAssertTrue(app.turnWindow(to: .portrait), "the window must return to portrait") }
             guard app.turnWindow(to: orientation) else { continue }
             turned = true
             let window = app.windows.firstMatch

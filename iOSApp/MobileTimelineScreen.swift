@@ -169,6 +169,7 @@ struct MobileTimelineScreen: View {
                     isVisible: launchChromeVisible
                 )
                 .toolbar { toolbarContent }
+                .mobileAlbumPicker(isPresented: $showAlbumPicker, picker: albumPicker)
                 // The UIKit share presenter must stay inside the stack. As a sibling of the NavigationStack it
                 // hides the navigation controller from the role-search tab, and iOS falls back to a top drawer
                 // field that collapses after the tab is re-entered instead of the bottom field above the keyboard.
@@ -361,19 +362,18 @@ struct MobileTimelineScreen: View {
             showAlbumPicker: $showAlbumPicker,
             onShare: startShare,
             onTrash: { selection.showTrashConfirm = true },
-            albumPicker: { regularPresentation in
-                if let coordinator = model.albumActions {
-                    AlbumDestinationPicker(
-                        coordinator: coordinator,
-                        photoUIDs: model.selectedUIDs(selection.selected),
-                        regularPresentation: regularPresentation,
-                        onAlbumsChanged: { model.noteAlbumsChanged() },
-                        onCompleted: { _ in
-                            showAlbumPicker = false
-                            selection.finish(reduceMotion: reduceMotion)
-                        }
-                    )
-                }
+            albumPicker: albumPicker
+        )
+    }
+
+    @ViewBuilder private func albumPicker(regularPresentation: Bool) -> some View {
+        MobileAlbumDestinationPicker(
+            model: model,
+            photoUIDs: model.selectedUIDs(selection.selected),
+            regularPresentation: regularPresentation,
+            onCompleted: {
+                showAlbumPicker = false
+                selection.finish(reduceMotion: reduceMotion)
             }
         )
     }

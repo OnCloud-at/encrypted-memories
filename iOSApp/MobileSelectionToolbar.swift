@@ -66,7 +66,11 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
             }
             .disabled(actionsDisabled || !canAddToAlbum)
             .accessibilityLabel(L10n.string("albums.add_selection_title"))
-            .popover(isPresented: $showAlbumPicker, arrowEdge: .bottom) {
+            .popover(
+                isPresented: MobileAlbumPickerPresentation.binding(
+                    $showAlbumPicker, isSheet: false, horizontalSizeClass: horizontalSizeClass),
+                arrowEdge: .bottom
+            ) {
                 albumPicker(
                     AlbumPresentationTraits.usesRegularSizing(
                         horizontal: horizontalSizeClass, vertical: verticalSizeClass))
@@ -87,6 +91,73 @@ struct MobileSelectionToolbarItems<AlbumPicker: View>: ToolbarContent {
         }
         .sharedBackgroundVisibility(isSelecting ? .automatic : .hidden)
         .mobileVisibilityPriority(.high)
+    }
+}
+
+/// Where the album picker of a selection bar opens. A popover that hangs on a bar item is closed again by the system
+/// shortly after it opened when the bar is the vertical bar of the iPhone Duo; the same picker as a sheet of the
+/// screen stays open. A compact width shows a sheet in any case (the popover adapts to one), so the screen presents
+/// the picker there. A regular width keeps the popover that points at its bar item.
+enum MobileAlbumPickerPresentation {
+    static func usesSheet(horizontalSizeClass: UserInterfaceSizeClass?) -> Bool { horizontalSizeClass == .compact }
+
+    /// `isPresented` as seen by the sheet (`isSheet`) or by the popover: each one is presented only on its own widths.
+    static func binding(
+        _ isPresented: Binding<Bool>, isSheet: Bool, horizontalSizeClass: UserInterfaceSizeClass?
+    ) -> Binding<Bool> {
+        let matches = usesSheet(horizontalSizeClass: horizontalSizeClass) == isSheet
+        return Binding(
+            get: { isPresented.wrappedValue && matches },
+            set: { if matches { isPresented.wrappedValue = $0 } })
+    }
+}
+
+private struct MobileAlbumPickerSheet<Picker: View>: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Binding var isPresented: Bool
+    @ViewBuilder let picker: (Bool) -> Picker
+
+    func body(content: Content) -> some View {
+        content.sheet(
+            isPresented: MobileAlbumPickerPresentation.binding(
+                $isPresented, isSheet: true, horizontalSizeClass: horizontalSizeClass)
+        ) {
+            picker(
+                AlbumPresentationTraits.usesRegularSizing(
+                    horizontal: horizontalSizeClass, vertical: verticalSizeClass))
+        }
+    }
+}
+
+/// The album list that a grid screen shows for its photos, on every surface: the popover and the sheet of a selection
+/// bar, and the sheet of the context menu.
+struct MobileAlbumDestinationPicker: View {
+    let model: MobileLibraryModel
+    let photoUIDs: [PhotoUID]
+    let regularPresentation: Bool
+    let onCompleted: () -> Void
+
+    var body: some View {
+        if let coordinator = model.albumActions {
+            AlbumDestinationPicker(
+                coordinator: coordinator,
+                photoUIDs: photoUIDs,
+                regularPresentation: regularPresentation,
+                onAlbumsChanged: { model.noteAlbumsChanged() },
+                onCompleted: { _ in onCompleted() }
+            )
+        }
+    }
+}
+
+extension View {
+    /// The sheet of the album picker for a compact width; see `MobileAlbumPickerPresentation`. A screen with a
+    /// selection bar adds it once, next to its `MobileSelectionToolbarItems`, and gives both the same picker.
+    func mobileAlbumPicker<Picker: View>(
+        isPresented: Binding<Bool>, @ViewBuilder picker: @escaping (Bool) -> Picker
+    ) -> some View {
+        modifier(MobileAlbumPickerSheet(isPresented: isPresented, picker: picker))
     }
 }
 
