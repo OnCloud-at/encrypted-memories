@@ -737,6 +737,13 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         }
     }
 
+    func addTags(_ tags: [Int], to uid: PhotoUID) async throws {
+        lock.withLock {
+            table[uid.nodeID]?.tags.formUnion(tags)
+            record("add tags \(tags) \(uid.nodeID)")
+        }
+    }
+
     func albums(containing uid: PhotoUID) async throws -> [SeriesAlbumReference] {
         try lock.withLock {
             counted.albumMembers += 1
@@ -759,6 +766,14 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         }
     }
 
+    /// Another person shares an album that holds the photo.
+    func fileIntoSharedAlbum(_ uid: PhotoUID) {
+        lock.withLock {
+            table[uid.nodeID]?.albums = [.init(volumeID: "shared-vol", albumID: "shared-album")]
+            record("person files \(uid.nodeID) into a shared album")
+        }
+    }
+
     /// The person files the photo into an own album only.
     func fileIntoOwnAlbum(_ uid: PhotoUID) {
         lock.withLock {
@@ -767,13 +782,14 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         }
     }
 
-    func decorate(_ uid: PhotoUID) {
+    /// The person favorites the photo and files it into an own album, and into an album that another person shares
+    /// unless `inSharedAlbum` is false.
+    func decorate(_ uid: PhotoUID, inSharedAlbum: Bool = true) {
         lock.withLock {
             table[uid.nodeID]?.favorite = true
-            table[uid.nodeID]?.albums = [
-                .init(volumeID: "vol", albumID: "own-album"),
-                .init(volumeID: "shared-vol", albumID: "shared-album"),
-            ]
+            var albums: Set<SeriesAlbumReference> = [.init(volumeID: "vol", albumID: "own-album")]
+            if inSharedAlbum { albums.insert(.init(volumeID: "shared-vol", albumID: "shared-album")) }
+            table[uid.nodeID]?.albums = albums
             record("person favorites and files \(uid.nodeID)")
         }
     }
@@ -957,6 +973,7 @@ extension EditScenarioDuplicateRemote {
     func ownPhotosVolumeID() async throws -> String { try await base.ownPhotosVolumeID() }
     func activeUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> { try await base.activeUIDs(among: uids) }
     func markFavorite(_ uids: [PhotoUID]) async throws { try await base.markFavorite(uids) }
+    func addTags(_ tags: [Int], to uid: PhotoUID) async throws { try await base.addTags(tags, to: uid) }
     func favoriteUIDs(among uids: [PhotoUID]) async throws -> Set<PhotoUID> {
         try await base.favoriteUIDs(among: uids)
     }

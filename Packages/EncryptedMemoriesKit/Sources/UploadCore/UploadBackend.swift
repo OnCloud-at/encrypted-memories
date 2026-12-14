@@ -93,8 +93,9 @@ public extension PhotoUploading {
 
 // MARK: - Photo tags (series migration seam, optional)
 
-/// Adds Proton photo tags to an existing photo. Backup uses it only to mark a main photo that an earlier
-/// build uploaded without the bursts tag, after its missing series members are related to it. An empty
+/// Adds Proton photo tags to an existing photo. Backup uses it to mark a main photo that an earlier build uploaded
+/// without the bursts tag, after its missing series members are related to it. The merge of equal copies uses it to
+/// give the kept photo the category tags of the copies that move. An empty
 /// `volumeID` means "the photos volume", as for `PhotoUploadRequest.mainPhotoUID`.
 public protocol PhotoTagAdding: Sendable {
     func addTags(_ tags: [Int], to uid: PhotoUID) async throws

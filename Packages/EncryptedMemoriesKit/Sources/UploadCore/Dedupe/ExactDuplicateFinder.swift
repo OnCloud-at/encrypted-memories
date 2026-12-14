@@ -2,7 +2,7 @@ import Foundation
 import PhotosCore
 
 /// Remote reads, related-file transfers and the trash write of the duplicate merge.
-public protocol ExactDuplicateRemote: PhotoCarryOverRemote {
+public protocol ExactDuplicateRemote: PhotoCarryOverRemote, PhotoTagAdding {
     /// Downloads one related file into caller-owned staging and returns its source metadata. The caller owns cleanup.
     func downloadRelatedFile(
         _ uid: PhotoUID, to destination: URL, allowsExpensiveNetwork: Bool
@@ -320,6 +320,8 @@ public enum ExactDuplicateMergeOutcome: Sendable, Equatable {
 public struct ExactDuplicateKeepFacts: Sendable, Equatable {
     /// The person shares the photo with other people or by a link.
     public var isShared: Bool
+    /// The photo is in an album that another person shares, so a trash would end its place there.
+    public var isInSharedAlbum: Bool
     public var isInOwnAlbum: Bool
     public var isFavorite: Bool
     /// A local source of this device counts the photo as its backup. Only information: another device counts other
@@ -328,9 +330,11 @@ public struct ExactDuplicateKeepFacts: Sendable, Equatable {
     public var captureDate: Date?
 
     public init(
-        isInOwnAlbum: Bool, isFavorite: Bool, isNamedByManifest: Bool, captureDate: Date?, isShared: Bool = false
+        isInOwnAlbum: Bool, isFavorite: Bool, isNamedByManifest: Bool, captureDate: Date?, isShared: Bool = false,
+        isInSharedAlbum: Bool = false
     ) {
         self.isShared = isShared
+        self.isInSharedAlbum = isInSharedAlbum
         self.isInOwnAlbum = isInOwnAlbum
         self.isFavorite = isFavorite
         self.isNamedByManifest = isNamedByManifest
@@ -729,19 +733,21 @@ public struct ExactDuplicateFinder: Sendable {
         ExactDuplicateKeepFacts(
             isInOwnAlbum: (node?.albums ?? []).contains { $0.volumeID == ownVolumeID },
             isFavorite: favorites.contains(member), isNamedByManifest: isNamedByManifest,
-            captureDate: node?.fingerprint.captureTime ?? knownDate, isShared: node?.isShared == true)
+            captureDate: node?.fingerprint.captureTime ?? knownDate, isShared: node?.isShared == true,
+            isInSharedAlbum: (node?.albums ?? []).contains { $0.volumeID != ownVolumeID })
     }
 
-    /// Ranks the photo to keep first: a shared photo, a photo in an own album, a favorite, the earliest capture date,
-    /// and then the smallest link ID. A missing fact ranks last. Every device reads these facts the same from the
-    /// server, so every device ranks the same copy first. Whether this device backed a copy up does not count.
+    /// Ranks the photo to keep first: a shared photo, a photo in an album that another person shares, a photo in an
+    /// own album, a favorite, the earliest capture date, and then the smallest link ID. A missing fact ranks last.
+    /// Every device reads these facts the same from the server, so every device ranks the same copy first. Whether
+    /// this device backed a copy up does not count.
     public static func keepOrder(_ members: [PhotoUID], facts: [PhotoUID: ExactDuplicateKeepFacts]) -> [PhotoUID] {
         members.sorted { lhs, rhs in
             let left = facts[lhs]
             let right = facts[rhs]
             for (l, r) in [
-                (left?.isShared, right?.isShared), (left?.isInOwnAlbum, right?.isInOwnAlbum),
-                (left?.isFavorite, right?.isFavorite),
+                (left?.isShared, right?.isShared), (left?.isInSharedAlbum, right?.isInSharedAlbum),
+                (left?.isInOwnAlbum, right?.isInOwnAlbum), (left?.isFavorite, right?.isFavorite),
             ] where (l ?? false) != (r ?? false) {
                 return l ?? false
             }
@@ -950,6 +956,17 @@ public struct ExactDuplicateFinder: Sendable {
         var members: [ExactDuplicateMergeIntent.Member] = []
         /// The kept photo and the candidates whose compound read shows Proton's favorite tag.
         var taggedFavorites: [PhotoUID] = []
+        /// The tags of the kept photo and of each candidate, as the compound reads show them.
+        var keptTags: Set<Int> = []
+        var memberTags: [PhotoUID: Set<Int>] = [:]
+
+        /// The category tags of the members that the trash takes and the kept photo lacks. The favorite tag is no
+        /// category: the carry-over of the favorite writes it. Empty for a group that merges only as a whole,
+        /// because its kept photo carries every tag already.
+        var missingTags: [Int] {
+            trashable.reduce(into: Set<Int>()) { $0.formUnion(memberTags[$1] ?? []) }
+                .subtracting(keptTags).subtracting([PhotoTag.favorites.rawValue]).sorted()
+        }
         /// The group merges only as a whole: a duplicate that stays keeps every other one, too.
         var mergesOnlyAsWhole = false
 
@@ -1081,7 +1098,13 @@ public struct ExactDuplicateFinder: Sendable {
                                     favorites: favorites, knownDate: nil)
                             )
                         })
-                    if let covering = Self.keepOrder(comparable.filter(covers), facts: serverRanking).first,
+                    // A swap never gives up a shared album of the preselected photo: that copy would stay, and its group
+                    // would stay in the list. Without such a copy the preselection stays and gets the missing files.
+                    let keptSharedAlbums = Set((facts[kept]?.albums ?? []).filter { $0.volumeID != volumeID })
+                    let coveringCopies = comparable.filter(covers).filter {
+                        keptSharedAlbums.isSubset(of: facts[$0]?.albums ?? [])
+                    }
+                    if let covering = Self.keepOrder(coveringCopies, facts: serverRanking).first,
                         covering != kept, let compound = fresh[covering] ?? nil
                     {
                         compounds = fresh
@@ -1094,6 +1117,7 @@ public struct ExactDuplicateFinder: Sendable {
             }
         }
         if keptCompound.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(kept) }
+        plan.keptTags = keptCompound.tags
         plan.mergesOnlyAsWhole = details.mergesOnlyAsWhole
         // A trash ends the sharing of a photo, so a shared duplicate stays.
         let shared = Set(facts.filter(\.value.isShared).keys)
@@ -1108,18 +1132,25 @@ public struct ExactDuplicateFinder: Sendable {
                 plan.keptDuplicates[member] = .differentDetails
                 continue
             }
+            // The carry-over adds the kept photo to the own albums only, so a trash would end the membership of a
+            // copy in a shared album. A group of equal copies merges when the kept photo is in every shared album of
+            // the copy; a group that merges only as a whole keeps every copy of a shared album. A copy that the person
+            // shares stays before any other reason of the group of equal copies.
+            let sharedAlbums = (facts[member]?.albums ?? []).filter { $0.volumeID != volumeID }
+            if details.mergesOnlyAsWhole
+                ? !sharedAlbums.isEmpty
+                : shared.contains(member) || !Set(sharedAlbums).isSubset(of: facts[kept]?.albums ?? [])
+            {
+                plan.keptDuplicates[member] = .shared
+                continue
+            }
+            // An unreadable section, such as a place, is a detail that the kept photo may lack: the fingerprint
+            // reads it as absent, so the copy would equal a kept photo without it.
+            if facts[member]?.hasUnreadableDetails != false {
+                plan.keptDuplicates[member] = .unreadable
+                continue
+            }
             if details.mergesOnlyAsWhole {
-                // The carry-over adds the kept photo to the own albums only, so a trash would end the membership of a
-                // copy in a shared album.
-                if facts[member]?.albums.contains(where: { $0.volumeID != volumeID }) == true {
-                    plan.keptDuplicates[member] = .shared
-                    continue
-                }
-                // An unreadable section, such as a place, is a detail that the kept photo may lack.
-                if facts[member]?.hasUnreadableDetails != false {
-                    plan.keptDuplicates[member] = .unreadable
-                    continue
-                }
                 // A stored field that the fingerprint does not compare, such as the orientation, must be on the kept
                 // photo with the same value.
                 guard let stored = facts[member]?.storedDetails, let keptStored = facts[kept]?.storedDetails,
@@ -1177,6 +1208,7 @@ public struct ExactDuplicateFinder: Sendable {
                     }
                 }
             plan.candidates.append((member, Set([member.nodeID] + compound.related.map(\.linkID)), memberMoves))
+            plan.memberTags[member] = compound.tags
             if compound.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(member) }
         }
         return .planned(plan)
@@ -1264,6 +1296,7 @@ public struct ExactDuplicateFinder: Sendable {
                     }
                 }
             plan.candidates.append((copy.member, copy.links, moves))
+            plan.memberTags[copy.member] = copy.source.tags
             if copy.source.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(copy.member) }
         }
     }
@@ -1459,6 +1492,9 @@ public struct ExactDuplicateFinder: Sendable {
                     from: plan.trashable, to: plan.kept, ownVolumeID: plan.volumeID,
                     albums: CurrentAlbumCarryOver(base: albums), favorites: favorites)
                 plan = plan.excludingStoppedCopies(in: run)
+                // The kept photo gets the category tags of the copies that leave, such as Screenshots or Portraits, so
+                // no collection loses the photo. A retry reads the tags again and finds them written.
+                if !plan.missingTags.isEmpty { try await remote.addTags(plan.missingTags, to: plan.kept) }
                 if marksFavorite {
                     run.noteFavorites([plan.kept])
                     rankingContext.noteFavorites([plan.kept])

@@ -890,10 +890,12 @@ final class ExactDuplicatesModelTests: XCTestCase {
     private func date(_ offset: TimeInterval) -> Date { Date(timeIntervalSince1970: 1_700_000_000 + offset) }
 
     private func facts(
-        shared: Bool = false, album: Bool = false, favorite: Bool = false, backedUp: Bool = false, date: Date? = nil
+        shared: Bool = false, sharedAlbum: Bool = false, album: Bool = false, favorite: Bool = false,
+        backedUp: Bool = false, date: Date? = nil
     ) -> ExactDuplicateKeepFacts {
         ExactDuplicateKeepFacts(
-            isInOwnAlbum: album, isFavorite: favorite, isNamedByManifest: backedUp, captureDate: date, isShared: shared)
+            isInOwnAlbum: album, isFavorite: favorite, isNamedByManifest: backedUp, captureDate: date, isShared: shared,
+            isInSharedAlbum: sharedAlbum)
     }
 
     /// A ranked group of `a1` and `a2` that keeps `a1`.
@@ -930,6 +932,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let late = date(60 * 60 * 24)
         let cases: [(ExactDuplicateKeepFacts, ExactDuplicateKeepFacts, ExactDuplicateStayReason)] = [
             (facts(shared: true, album: true), facts(album: true), .badge(.shared)),
+            (facts(sharedAlbum: true, album: true), facts(album: true), .badge(.shared)),
             (facts(album: true, favorite: true), facts(favorite: true), .badge(.album)),
             (facts(favorite: true, backedUp: true), facts(backedUp: true), .badge(.favorite)),
             (facts(backedUp: true, date: early), facts(date: late), .oldest),
@@ -940,6 +943,9 @@ final class ExactDuplicatesModelTests: XCTestCase {
         for (index, (first, second, reason)) in cases.enumerated() {
             XCTAssertEqual(rankedPair(first, second).stayReason, reason, "case \(index)")
         }
+        XCTAssertEqual(
+            rankedPair(facts(sharedAlbum: true), facts()).badges(of: a1), [.shared],
+            "a copy in a shared album shows the badge that its stay line names")
     }
 
     func testTheStayReasonNeverNamesTheBackupOfThisDevice() {

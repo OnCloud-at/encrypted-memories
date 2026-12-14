@@ -245,6 +245,16 @@ final class ExactDuplicateFinderTests: XCTestCase {
         return (kept, source, related, remote)
     }
 
+    func testACopyThatNeededItsRelatedFileCopiedStillGivesItsCategoryTagsToTheKeptPhoto() async throws {
+        let setup = try copyingScenario()
+        server.setTags([PhotoTag.livePhotos.rawValue], of: setup.source)
+
+        let outcome = try await copyingFinder(setup.remote).merge(try await onlyGroup(), keeping: setup.kept)
+
+        XCTAssertEqual(outcome, .merged(kept: setup.kept, trashed: [setup.source], keptDuplicates: [:]))
+        XCTAssertEqual(server.links.first { $0.linkID == setup.kept.nodeID }?.tags, [PhotoTag.livePhotos.rawValue])
+    }
+
     func testFailedRelatedUploadKeepsTheSourceAndEveryOriginalFile() async throws {
         let setup = try copyingScenario()
         setup.remote.beforeUpload = { _ in throw ExactDuplicateRelatedFileTransferError.copyFailed(.transfer) }
@@ -1530,9 +1540,45 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(
             kept(facts(captured: date(0)), facts(manifest: true, captured: date(9))), small,
             "the photo that this device backs up does not rank: other devices back up other copies")
+        XCTAssertEqual(
+            kept(
+                .init(
+                    isInOwnAlbum: true, isFavorite: true, isNamedByManifest: false, captureDate: date(0),
+                    isShared: true),
+                .init(
+                    isInOwnAlbum: false, isFavorite: false, isNamedByManifest: false, captureDate: date(9),
+                    isInSharedAlbum: true)),
+            small, "a photo that the person shares ranks first")
+        XCTAssertEqual(
+            kept(
+                .init(isInOwnAlbum: true, isFavorite: true, isNamedByManifest: false, captureDate: date(0)),
+                .init(
+                    isInOwnAlbum: false, isFavorite: false, isNamedByManifest: false, captureDate: date(9),
+                    isInSharedAlbum: true)),
+            large, "a photo in a shared album outranks an own album and a favorite")
         XCTAssertEqual(kept(facts(captured: date(9)), facts(captured: date(0))), large, "the earliest capture wins")
         XCTAssertEqual(kept(facts(), facts(captured: date(9))), large, "a known capture date outranks a missing one")
         XCTAssertEqual(kept(facts(captured: date(0)), facts(captured: date(0))), small, "the smallest link ID decides")
+    }
+
+    func testTheMergeKeepsTheCopyInASharedAlbumThatTheRankingPreselects() async throws {
+        let plain = server.seedLink(digest: digest("a"))
+        let inSharedAlbum = server.seedLink(digest: digest("a"))
+        let inOwnAlbum = server.seedLink(digest: digest("a"))
+        server.fileIntoSharedAlbum(inSharedAlbum)
+        server.fileIntoOwnAlbum(inOwnAlbum)
+        indexServer()
+        let group = try await onlyGroup()
+
+        let ranked = await finder.rankedMembers(of: [group])
+        XCTAssertEqual(ranked[hash("a")]?.first, inSharedAlbum)
+        let request = ExactDuplicateMergeRequest(group: group, kept: inSharedAlbum, isKeptChosen: false)
+        let outcome = try await finder.merge([request])[0].get()
+
+        XCTAssertEqual(
+            outcome, .merged(kept: inSharedAlbum, trashed: [plain, inOwnAlbum], keptDuplicates: [:]),
+            "no copy leaves a shared album, and the group leaves the list")
+        XCTAssertEqual(state(of: inSharedAlbum), .active)
     }
 
     func testRankedMembersReadTheFactsOfEveryMember() async throws {
@@ -1841,7 +1887,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testMergeCarriesTheFavoriteAndOwnAlbumsToTheKeptPhotoBeforeTheTrash() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let duplicate = server.seedLink(digest: digest("a"))
-        server.decorate(duplicate)
+        server.decorate(duplicate, inSharedAlbum: false)
         indexServer()
 
         let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)
@@ -1862,10 +1908,103 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(groupsAfter, [])
     }
 
+    func testACopyInASharedAlbumStaysUnlessTheKeptPhotoIsInThatAlbumToo() async throws {
+        for keptIsInTheAlbum in [false, true] {
+            server = EditScenarioServer()
+            let kept = server.seedLink(digest: digest("a"))
+            let duplicate = server.seedLink(digest: digest("a"))
+            server.decorate(duplicate)
+            if keptIsInTheAlbum { server.decorate(kept) }
+            indexServer()
+
+            let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)
+
+            let own = SeriesAlbumReference(volumeID: "vol", albumID: "own-album")
+            let shared = SeriesAlbumReference(volumeID: "shared-vol", albumID: "shared-album")
+            XCTAssertEqual(
+                server.links.first { $0.linkID == kept.nodeID }?.albums, keptIsInTheAlbum ? [own, shared] : [],
+                "only own albums carry over")
+            if keptIsInTheAlbum {
+                XCTAssertEqual(outcome, .merged(kept: kept, trashed: [duplicate], keptDuplicates: [:]))
+                XCTAssertEqual(state(of: duplicate), .trashed)
+            } else {
+                XCTAssertEqual(outcome, .merged(kept: kept, trashed: [], keptDuplicates: [duplicate: .shared]))
+                XCTAssertEqual(state(of: duplicate), .active, "the shared album keeps its photo")
+                XCTAssertFalse(server.steps.contains { $0.action.hasPrefix("duplicate trash") }, "nothing is trashed")
+            }
+        }
+    }
+
+    func testACopyWithAnUnreadableDetailStaysWhileAReadableEqualCopyMoves() async throws {
+        let kept = server.seedLink(digest: digest("a"))
+        let unreadable = server.seedLink(digest: digest("a"))
+        let readable = server.seedLink(digest: digest("a"))
+        let sharedAndUnreadable = server.seedLink(digest: digest("a"))
+        server.makeDetailsUnreadable(of: unreadable)
+        server.makeDetailsUnreadable(of: sharedAndUnreadable)
+        server.share(sharedAndUnreadable)
+        indexServer()
+
+        let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)
+
+        XCTAssertEqual(
+            outcome,
+            .merged(
+                kept: kept, trashed: [readable],
+                keptDuplicates: [unreadable: .unreadable, sharedAndUnreadable: .shared]))
+        XCTAssertEqual(state(of: unreadable), .active)
+    }
+
+    func testMergeAddsTheCategoryTagsOfTheTrashedCopyToTheKeptPhotoBeforeTheTrash() async throws {
+        let screenshots = PhotoTag.screenshots.rawValue
+        let portraits = PhotoTag.portraits.rawValue
+        let kept = server.seedLink(digest: digest("a"))
+        let duplicate = server.seedLink(digest: digest("a"))
+        let same = server.seedLink(digest: digest("b"))
+        let sameDuplicate = server.seedLink(digest: digest("b"))
+        server.setTags([portraits], of: kept)
+        server.setTags([screenshots, portraits], of: duplicate)
+        server.decorate(duplicate, inSharedAlbum: false)
+        server.setTags([portraits], of: same)
+        server.setTags([portraits], of: sameDuplicate)
+        indexServer()
+        let groups = try await finder.duplicateGroups().groups
+        let group = try XCTUnwrap(groups.first { $0.members.contains(kept) })
+        let sameGroup = try XCTUnwrap(groups.first { $0.members.contains(same) })
+
+        let results = await finder.merge(chosen([(group, kept), (sameGroup, same)]))
+
+        XCTAssertEqual(try results.map { try $0.get() }.count, 2)
+        XCTAssertEqual(server.links.first { $0.linkID == kept.nodeID }?.tags, [screenshots, portraits])
+        let actions = server.steps.map(\.action)
+        XCTAssertEqual(actions.filter { $0.hasPrefix("add tags") }, ["add tags [\(screenshots)] \(kept.nodeID)"])
+        let tagStep = try XCTUnwrap(actions.firstIndex { $0.hasPrefix("add tags") })
+        let trashStep = try XCTUnwrap(actions.firstIndex { $0.hasPrefix("duplicate trash") })
+        XCTAssertLessThan(tagStep, trashStep)
+    }
+
+    func testARowThatRecordsATrashedPhotoStaysAsItWasAfterTheMerge() async throws {
+        let kept = server.seedLink(digest: digest("a"))
+        let duplicate = server.seedLink(digest: digest("a"))
+        let source = row("asset", names: duplicate.nodeID, contentHash: hash("a"))
+        let manifest = try XCTUnwrap(store)
+        var record = try XCTUnwrap(manifest.record(for: source))
+        record.outcome = UploadIdentityManifestStore.Outcome.duplicateTrashed.rawValue
+        XCTAssertTrue(manifest.upsert(record))
+        indexServer()
+
+        let outcome = try await finder.merge(try await onlyGroup(), keeping: kept)
+
+        XCTAssertEqual(outcome, .merged(kept: kept, trashed: [duplicate], keptDuplicates: [:]))
+        XCTAssertEqual(
+            manifest.record(for: source)?.outcome, "duplicateTrashed", "the trashed photo stays out of the backup")
+        XCTAssertEqual(manifest.record(for: source)?.remoteLinkID, duplicate.nodeID)
+    }
+
     func testMergeAddsTheKeptPhotoToEveryAlbumEvenWhenAStaleReadListsItThere() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let duplicate = server.seedLink(digest: digest("a"))
-        server.decorate(duplicate)
+        server.decorate(duplicate, inSharedAlbum: false)
         server.reportStaleAlbums([.init(volumeID: "vol", albumID: "own-album")], of: kept)
         indexServer()
 
@@ -3411,7 +3550,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             let a = server.seedLink(digest: digest("a"), captureTime: date(2))
             let b = server.seedLink(digest: digest("a"), captureTime: date(1))
             let c = server.seedLink(digest: digest("a"), captureTime: date(0))
-            server.decorate(a)
+            server.decorate(a, inSharedAlbum: false)
             for uid in [b, c] { _ = server.seedLink(digest: digest("video"), main: uid) }
             // The listing predates this tag, as in a Merge All run cached before another device changed it.
             if freshFavorite { server.setTags([PhotoTag.favorites.rawValue], of: c) }
@@ -3424,6 +3563,22 @@ final class ExactDuplicateFinderTests: XCTestCase {
             XCTAssertEqual(try results[0].get(), .merged(kept: kept, trashed: trashed, keptDuplicates: [:]))
             XCTAssertEqual(violations, [])
         }
+    }
+
+    func testAPreselectedCopyInASharedAlbumStaysKeptWhenOnlyACopyOutsideTheAlbumCoversTheRelatedFiles() async throws {
+        let inSharedAlbum = server.seedLink(digest: digest("a"))
+        let other = server.seedLink(digest: digest("a"))
+        server.decorate(inSharedAlbum)
+        let remote = CopyingDuplicateRemote(base: server)
+        copyRemotes.append((remote, 1, 1))
+        _ = try remote.seed(Data("video".utf8), under: other, in: directory)
+        indexServer()
+
+        let results = await copyingFinder(remote).merge(preselected(try await onlyGroup(), inSharedAlbum))
+
+        XCTAssertEqual(try results[0].get(), .merged(kept: inSharedAlbum, trashed: [other], keptDuplicates: [:]))
+        XCTAssertEqual(state(of: inSharedAlbum), .active)
+        XCTAssertEqual(violations, [])
     }
 
     func testEqualRelatedSetsUseServerOrderEvenWhenThePreselectionCoversEveryone() async throws {
@@ -3499,7 +3654,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let a = server.seedLink(digest: digest("a"))
         let b = server.seedLink(digest: digest("a"))
         _ = server.seedLink(digest: digest("original"), main: b)
-        server.decorate(a)
+        server.decorate(a, inSharedAlbum: false)
         server.setAlbumCover("own-album", to: a)
         let source = row("a", names: a.nodeID, contentHash: hash("a"))
         indexServer()
@@ -3844,7 +3999,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testARetryAfterAFailedTrashRepeatsNoWriteAndLosesNothing() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let duplicate = server.seedLink(digest: digest("a"))
-        server.decorate(duplicate)
+        server.decorate(duplicate, inSharedAlbum: false)
         let source = row("asset-1", names: duplicate.nodeID, contentHash: hash("a"))
         indexServer()
         let group = try await onlyGroup()
