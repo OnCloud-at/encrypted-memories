@@ -493,6 +493,86 @@ final class DeletedPhotoTests: XCTestCase {
         }
     #endif
 
+    /// #1811: the list offers Back Up Again for a photo that ended deleted in Proton, and a choice trusts the stored
+    /// row, not only the item that the person tapped.
+    @MainActor
+    func testAStaleItemNeverChangesARowThatItDoesNotDescribe() async throws {
+        let suite = "deletion-controller-stale-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = PhotoLibraryBackupController(
+            configuration: .init(accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
+            identityResolver: nil, uploader: MockUploader(), replacementJournal: journal)
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(
+                url: directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
+        let revision = UploadBackupRevision(date: date)
+        func park(_ state: UploadBackupSyncQueueState, _ kind: BackupIssueKind) throws -> BackupFailedItem {
+            XCTAssertTrue(
+                queue.upsert(
+                    .init(
+                        source: source, revision: revision, originalFilename: "photo.heic", state: .discovered,
+                        updatedAt: date)))
+            XCTAssertTrue(
+                queue.updateState(
+                    source: source, revision: revision, state: state, attempts: nil,
+                    lastError: BackupIssueRecord(kind: kind, detail: "Removed").persistedValue, updatedAt: date))
+            return BackupFailedItem(entry: try XCTUnwrap(queue.entry(for: source, revision: revision)))
+        }
+        let asked = try park(.failedPermanent, .deletedElsewhere)
+        let kept = try park(.skippedRemoteDeletion, .remoteDeletion)
+        // The item says that the question is open, the row says that the photo ended: Keep Deleted has nothing to keep.
+        XCTAssertFalse(controller.keepDeleted(asked))
+        XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .skippedRemoteDeletion)
+        // The item says that the photo ended, the row says that the question is open: Keep Deleted is not offered.
+        _ = try park(.failedPermanent, .deletedElsewhere)
+        XCTAssertFalse(controller.keepDeleted(kept))
+        XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .failedPermanent)
+        XCTAssertTrue(journal.entry(for: source).isEmpty)
+        await controller.shutdown()
+        queue.close()
+    }
+
+    /// #1811: Back Up Again on the newest row of a photo that ended deleted in Proton also settles an older row that
+    /// still waits for the question, so the list and the counts agree while the newest revision is checked.
+    @MainActor
+    func testBackUpAgainOnAnEndedRowSettlesAnOlderOpenQuestion() async throws {
+        let suite = "deletion-controller-older-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let controller = PhotoLibraryBackupController(
+            configuration: .init(accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
+            identityResolver: nil, uploader: MockUploader(), replacementJournal: journal)
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(
+                url: directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
+        let older = UploadBackupRevision(rawValue: 1)
+        let newer = UploadBackupRevision(rawValue: 2)
+        for (revision, state, kind) in [
+            (older, UploadBackupSyncQueueState.failedPermanent, BackupIssueKind.deletedElsewhere),
+            (newer, .skippedRemoteDeletion, .remoteDeletion),
+        ] {
+            XCTAssertTrue(
+                queue.upsert(
+                    .init(
+                        source: source, revision: revision, originalFilename: "photo.heic", state: .discovered,
+                        updatedAt: date)))
+            XCTAssertTrue(
+                queue.updateState(
+                    source: source, revision: revision, state: state, attempts: nil,
+                    lastError: BackupIssueRecord(kind: kind, detail: "Removed").persistedValue, updatedAt: date))
+        }
+        let listed = try await photoBackupProblemItems(controller)
+        let item = try XCTUnwrap(listed.first)
+        XCTAssertEqual(listed.count, 1)
+        XCTAssertEqual(item.revision, newer)
+        XCTAssertTrue(controller.backUpAgain(item))
+        XCTAssertEqual(try queue.entry(for: source, revision: newer)?.state, .discovered)
+        XCTAssertEqual(try queue.entry(for: source, revision: older)?.state, .dismissedFailure)
+        await controller.shutdown()
+        queue.close()
+    }
+
     @MainActor
     func testControllerMapsDecisionRowsAndWritesBothChoicesWithoutDismissal() async throws {
         let suite = "deletion-controller-\(UUID().uuidString)"
@@ -532,12 +612,16 @@ final class DeletedPhotoTests: XCTestCase {
         controller.keepDeleted(item)
         XCTAssertTrue(journal.entry(for: source).keptDeleted == true)
         XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .skippedRemoteDeletion)
-        let refreshedItems1 = try await photoBackupProblemItems(controller)
-        XCTAssertTrue(refreshedItems1.isEmpty)
+        // The kept photo stays in the list of the group, with Back Up Again as its one action.
+        let kept = try await photoBackupProblemItems(controller)
+        XCTAssertEqual(kept.map(\.issue), [.remoteDeletion])
+        XCTAssertEqual(kept.first?.section, .deletedInProton)
         XCTAssertEqual(queue.summary()!.skippedRemoteDeletions, 1)
         XCTAssertEqual(queue.summary()!.uploaded, 0)
-        let again = try await seed()
-        controller.backUpAgain(again)
+        let keptItem = try XCTUnwrap(kept.first)
+        XCTAssertFalse(controller.keepDeleted(keptItem), "nothing is left to keep")
+        XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .skippedRemoteDeletion)
+        controller.backUpAgain(keptItem)
         XCTAssertEqual(journal.entry(for: source).backUpAgainRevision, revision)
         XCTAssertNil(journal.entry(for: source).keptDeleted)
         XCTAssertEqual(try queue.entry(for: source, revision: revision)?.state, .discovered)
@@ -1425,6 +1509,12 @@ final class DeletedPhotoTests: XCTestCase {
         let newer = UploadBackupRevision(date: date.addingTimeInterval(60))
         func park() async throws -> BackupFailedItem {
             var captured: BackupFailedItem?
+            // A kept newest revision would hide the older row from the list, so the newest waits again first.
+            XCTAssertTrue(
+                queue.upsert(
+                    .init(
+                        source: source, revision: newer, originalFilename: "photo.heic", state: .discovered,
+                        updatedAt: date)))
             for revision in [older, newer] {
                 XCTAssertTrue(
                     queue.upsert(
@@ -1448,7 +1538,8 @@ final class DeletedPhotoTests: XCTestCase {
         XCTAssertEqual(try queue.entry(for: source, revision: older)?.state, .skippedRemoteDeletion)
         XCTAssertEqual(try queue.entry(for: source, revision: newer)?.state, .skippedRemoteDeletion)
         let capturedItems = try await photoBackupProblemItems(controller)
-        XCTAssertTrue(capturedItems.isEmpty)
+        XCTAssertEqual(capturedItems.map(\.revision), [newer], "one row for the photo, at its newest revision")
+        XCTAssertEqual(capturedItems.map(\.issue), [.remoteDeletion])
 
         let again = try await park()
         controller.backUpAgain(again)

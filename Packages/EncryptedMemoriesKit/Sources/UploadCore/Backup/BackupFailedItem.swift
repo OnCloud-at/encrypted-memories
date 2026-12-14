@@ -25,7 +25,16 @@ public struct BackupFailedItem: Identifiable, Sendable, Equatable {
 
     /// The list shows the row's symbol in the warning color: a row that a retry can help. A copy at Proton that never
     /// became final is no cause that the person can fix, so its row stays calm, in the color of its reason (#1733).
-    public var showsWarningColor: Bool { !isPermanent && section != .incompleteInProton }
+    public var showsWarningColor: Bool {
+        !isPermanent && section != .incompleteInProton && section != .deletedInProton
+    }
+
+    /// The backup list offers Keep Deleted for a photo that still waits for the question.
+    public var offersKeepDeleted: Bool { issue == .deletedElsewhere }
+
+    /// The backup list offers Back Up Again for a photo that waits for the question and for a photo that ended deleted
+    /// in Proton (`remoteDeletion`). The album list also uses `remoteDeletion`; it offers Restore there instead.
+    public var offersBackUpAgain: Bool { issue == .deletedElsewhere || issue == .remoteDeletion }
 
     /// Shared localized retry copy used by both native settings shells.
     public var retryDescription: String? {

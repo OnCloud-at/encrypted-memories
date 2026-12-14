@@ -84,6 +84,14 @@ public struct BackupProblemSnapshot: Sendable {
                 BackupPhotoGroup.of(state: entry.state, record: record, sourceKind: entry.source.kind) != .notAvailable
             else { return }
             let item = BackupFailedItem(entry: entry)
+            if entry.endedDeletedInProton {
+                // A photo that ended deleted in Proton Drive is listed like a photo that waits for the question, with
+                // no cap. The store reads only its newest revision; Back Up Again is its one action.
+                guard listedPhotos.insert(entry.source).inserted else { return }
+                otherProblemPhotos.insert(entry.source)
+                decisions.append(item)
+                return
+            }
             if item.issue == .deletedElsewhere {
                 // The newest revision decides, as in the photo counts: an older decision of a photo that a newer problem
                 // row already stands for is no second row. It shows once that newer row is settled.
@@ -103,7 +111,7 @@ public struct BackupProblemSnapshot: Sendable {
         onEvent?(.willRead)
         do {
             // A list that a failed read cut short is no snapshot: a bulk action would miss the rest (#1004 B2).
-            try queue.decisionForEachProblemEntry { entry in
+            try queue.decisionForEachListedEntry { entry in
                 #if canImport(ObjectiveC)
                     autoreleasepool { collect(entry) }
                 #else

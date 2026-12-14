@@ -528,6 +528,19 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// `body` runs under the store's lock and must not call the store.
     /// After a throw the caller must discard every row it received.
     public func decisionForEachProblemEntry(_ body: (UploadBackupSyncQueueEntry) -> Bool) throws {
+        try forEachProblemEntry(includingEndedDeletions: false, body)
+    }
+
+    /// The rows of `decisionForEachProblemEntry` and the rows that the problem list shows beside them: a row that ended
+    /// deleted in Proton Drive, when no newer revision of its photo exists. It is not backed up, and the list offers
+    /// Back Up Again for it. The same rules for `body` and a throw apply.
+    public func decisionForEachListedEntry(_ body: (UploadBackupSyncQueueEntry) -> Bool) throws {
+        try forEachProblemEntry(includingEndedDeletions: true, body)
+    }
+
+    private func forEachProblemEntry(
+        includingEndedDeletions: Bool, _ body: (UploadBackupSyncQueueEntry) -> Bool
+    ) throws {
         #if DEBUG || ENCRYPTED_MEMORIES_PROBLEM_LIST_BENCHMARK
             onProblemReadEvent?(.willLock)
             defer { onProblemReadEvent?(.didUnlock) }
@@ -548,6 +561,12 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                         FROM backup_sync_queue
                         WHERE state IN ('failed', 'failedPermanent', 'sourceMissing', 'blockedByDraft')
                            OR (state IN ('discovered', 'queuedForUpload') AND substr(last_error, 1, ?) = ?)
+                           OR (\(includingEndedDeletions ? "1" : "0") AND state = 'skippedRemoteDeletion'
+                               AND NOT EXISTS (
+                                SELECT 1 FROM backup_sync_queue AS newer
+                                WHERE newer.source_kind = backup_sync_queue.source_kind
+                                  AND newer.source_id = backup_sync_queue.source_id
+                                  AND newer.revision_us > backup_sync_queue.revision_us))
                         ORDER BY revision_us DESC, updated_at ASC;
                         """,
                         -1, &stmt, nil

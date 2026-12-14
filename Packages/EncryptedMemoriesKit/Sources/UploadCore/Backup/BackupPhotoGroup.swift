@@ -12,15 +12,17 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
     case needsPerson
     /// Provably impossible: the photo is no longer on this device, or its file type cannot be backed up.
     case notAvailable
-    /// The backup was removed from Proton Drive; the person can back the photo up again or keep it deleted.
+    /// The backup was removed from Proton Drive: a row that waits for the person's choice, and a row that ended without
+    /// an upload because the photo is deleted there, by the check or by Keep Deleted. The person can back the photo up
+    /// again.
     case deletedInProton
     /// The photo is on this device, but its copy at Proton stayed unfinished for a week (#1712, #1733): it is not
     /// backed up, and nothing the person can fix causes it. Calm and listed with its reason; Back Up Now checks it
     /// again.
     case incompleteInProton
-    /// No further automatic attempt: hidden or held by the person, kept deleted, or ended after several tries or a
-    /// refusal. A final failure of a photo that is still on the device is not backed up, so it ends the status as
-    /// "Backup finished" (#1766); hidden, held, kept-deleted and gone photos keep the all-clear.
+    /// No further automatic attempt: hidden or held by the person, or ended after several tries or a refusal. A final
+    /// failure of a photo that is still on the device is not backed up, so it ends the status as "Backup finished"
+    /// (#1766); hidden, held and gone photos keep the all-clear, and so do photos deleted in Proton.
     case other
 
     /// Causes that only the person can fix. A failure of the app's own state is not one of them: a restart does not
@@ -67,7 +69,11 @@ public enum BackupPhotoGroup: String, CaseIterable, Sendable, Equatable {
             case .sourceMissing, .unsupported: return .notAvailable
             default: return state == .sourceMissing ? .notAvailable : .other
             }
-        case .dismissedFailure, .skippedRemoteDeletion:
+        case .skippedRemoteDeletion:
+            // The check found the photo deleted in Proton, or the person kept it deleted: the same photo as a row that
+            // still waits for the question, and Back Up Again reopens it.
+            return .deletedInProton
+        case .dismissedFailure:
             return .other
         }
     }

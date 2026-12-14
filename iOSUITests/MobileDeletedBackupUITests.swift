@@ -29,7 +29,7 @@ final class MobileDeletedBackupUITests: XCTestCase {
         add(screenshot)
     }
 
-    private func openDecision() {
+    private func openDecision(offersKeepDeleted: Bool = true) {
         let settings = app.settingsButton
         XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
@@ -44,8 +44,8 @@ final class MobileDeletedBackupUITests: XCTestCase {
         if !rowAppeared { attachDiagnostics(named: "Backup list without the decision row") }
         XCTAssertTrue(rowAppeared)
         row.tap()
-        XCTAssertTrue(app.buttons["backup.keepDeleted.dialog"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["backup.backUpAgain.dialog"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["backup.backUpAgain.dialog"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["backup.keepDeleted.dialog"].firstMatch.exists, offersKeepDeleted)
     }
 
     func testDialogActionCannotResolveBeforeTheDecisionIsPresented() throws {
@@ -53,19 +53,28 @@ final class MobileDeletedBackupUITests: XCTestCase {
         XCTAssertThrowsError(try app.hittableDialogButton("backup.backUpAgain.dialog"))
     }
 
-    func testKeepDeletedRemovesDecisionRowAndCountsThePhotoAsOther() throws {
+    func testKeepDeletedCountsThePhotoInTheDeletedInProtonGroup() throws {
         openDecision()
         try app.tapDialogButton("backup.keepDeleted.dialog")
-        XCTAssertTrue(app.staticTexts["Nothing needs attention."].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
-        // The kept photo is counted once, calmly, in the info's "Other" line; nothing opens the list for it.
+        // The kept photo is counted once, calmly, in the group of the photos deleted in Proton, and the info opens its list.
         let info = app.buttons["backup.info"]
         XCTAssertTrue(info.waitForExistence(timeout: 20))
         info.tap()
-        let other = app.staticTexts["backup.info.other"]
-        XCTAssertTrue(other.waitForExistence(timeout: 5))
-        XCTAssertTrue(other.label.contains("1"))
-        XCTAssertFalse(app.buttons["backup.info.deletedInProton"].exists)
+        let deleted = app.buttons["backup.info.deletedInProton"]
+        XCTAssertTrue(deleted.waitForExistence(timeout: 5))
+        XCTAssertTrue(deleted.label.contains("1"))
+        XCTAssertFalse(app.staticTexts["backup.info.other"].exists)
+    }
+
+    /// A photo that ended deleted in Proton is in the group with its reason, and Back Up Again is its one action.
+    func testAPhotoThatEndedDeletedInProtonOffersOnlyBackUpAgain() throws {
+        app.terminate()
+        app.launchArguments.append("-EncryptedMemoriesEndedDeletedBackupFixture")
+        app.launch()
+        openDecision(offersKeepDeleted: false)
+        try app.tapDialogButton("backup.backUpAgain.dialog")
+        assertBackUpAgainResolved()
     }
 
     func testBackUpAgainRetriesAnUnacknowledgedTap() throws {

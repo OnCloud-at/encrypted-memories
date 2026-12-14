@@ -181,9 +181,7 @@ public enum DeletionDecisionReplay {
             // A row that cannot be read keeps the whole intent for a later start.
             case .unknown: throw SQLiteStoreUnknownReadError()
             }
-            guard current.state == .failedPermanent,
-                BackupIssueRecord.decode(current.lastError)?.kind == .deletedElsewhere
-            else { continue }
+            guard current.acceptsDeletionChoice(row.choice) else { continue }
             updates.append(row.update)
         }
         return updates
@@ -217,5 +215,21 @@ public enum DeletionDecisionReplay {
             await Task.yield()
         }
         return complete
+    }
+}
+
+extension UploadBackupSyncQueueEntry {
+    /// The row waits for the person's question: Keep Deleted or Back Up Again.
+    public var waitsForDeletionQuestion: Bool {
+        state == .failedPermanent && BackupIssueRecord.decode(lastError)?.kind == .deletedElsewhere
+    }
+
+    /// The row ended without an upload because the photo is deleted in Proton Drive, by the check or by Keep Deleted.
+    public var endedDeletedInProton: Bool { state == .skippedRemoteDeletion }
+
+    /// Whether a recorded choice still applies to this row. Both choices apply to a row that waits for the question.
+    /// Only Back Up Again applies to a row that ended deleted in Proton: Keep Deleted has nothing left to keep.
+    public func acceptsDeletionChoice(_ choice: DeletionDecisionRow.Choice) -> Bool {
+        waitsForDeletionQuestion || (choice == .backUpAgain && endedDeletedInProton)
     }
 }

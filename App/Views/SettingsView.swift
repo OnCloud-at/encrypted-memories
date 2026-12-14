@@ -939,12 +939,14 @@ private struct MacFailedBackupSheet: View {
                 List {
                     BackupProblemSections(rows: pagedList.rows) { item in
                         BackupProblemRow(item: item, previews: previews) {
-                            if let controller, item.issue == .deletedElsewhere {
-                                Button(L10n.string("backup.keep_deleted")) {
-                                    pagedList.resolveDecision(item) { controller.keepDeleted(item) }
+                            if let controller, item.offersBackUpAgain {
+                                if item.offersKeepDeleted {
+                                    Button(L10n.string("backup.keep_deleted")) {
+                                        pagedList.resolveDecision(item) { controller.keepDeleted(item) }
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .help(L10n.string("backup.keep_deleted"))
                                 }
-                                .buttonStyle(.borderless)
-                                .help(L10n.string("backup.keep_deleted"))
                                 Button(L10n.string("backup.back_up_again")) {
                                     pagedList.resolveDecision(item) { controller.backUpAgain(item) }
                                 }

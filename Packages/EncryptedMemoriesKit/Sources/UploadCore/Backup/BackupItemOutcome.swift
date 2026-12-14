@@ -52,8 +52,8 @@ public struct BackupItemOutcome: Sendable, Equatable {
             category = Self.category(of: issue)
         }
         // A copy at Proton that stayed unfinished for a week (#1733): its own calm section and reason.
-        let isIncompleteInProton =
-            BackupPhotoGroup.of(state: state, record: record, sourceKind: .photoLibraryAsset) == .incompleteInProton
+        let group = BackupPhotoGroup.of(state: state, record: record, sourceKind: .photoLibraryAsset)
+        let isIncompleteInProton = group == .incompleteInProton
         let reason: String
         if isIncompleteInProton {
             reason = L10n.string("backup.issue_incomplete_in_proton")
@@ -86,7 +86,8 @@ public struct BackupItemOutcome: Sendable, Equatable {
             if isIncompleteInProton {
                 .incompleteInProton
             } else if category == .decision {
-                issue == .deletedElsewhere ? .deletedInProton : .actionNeeded
+                // A decision row is listed where its photo is counted: a row that ended deleted in Proton too.
+                issue == .deletedElsewhere || group == .deletedInProton ? .deletedInProton : .actionNeeded
             } else if isFinal {
                 .notPossible
             } else if Self.personFixableIssues.contains(issue) {

@@ -1206,9 +1206,12 @@ public final class PhotoLibraryBackupController {
         _ item: BackupFailedItem, keepDeleted: Bool, expectedRevisions: Set<UploadBackupRevision>? = nil
     ) -> Bool {
         // After shutdown the queue is closed; a late tap is refused silently instead of reporting a local-state error.
-        guard item.issue == .deletedElsewhere, let source = item.source, let revision = item.revision,
-            !isShuttingDown, let queueStore, let journal = pendingReplacementJournal
+        // A photo that ended deleted in Proton Drive (`remoteDeletion`) offers only Back Up Again: Keep Deleted has
+        // nothing left to keep.
+        guard keepDeleted ? item.offersKeepDeleted : item.offersBackUpAgain, let source = item.source,
+            let revision = item.revision, !isShuttingDown, let queueStore, let journal = pendingReplacementJournal
         else { return false }
+        let choice: DeletionDecisionRow.Choice = keepDeleted ? .keepDeleted : .backUpAgain
         // The choice is about the photo, so it settles every revision of it that waits for the same question. The
         // person's latest choice wins: an earlier intent is settled when its rows already moved, and otherwise
         // replaced unapplied by this choice's journal line. When a guard below refuses the tap first, the earlier
@@ -1223,14 +1226,17 @@ public final class PhotoLibraryBackupController {
                 if case .unknown = lookup { throw SQLiteStoreUnknownReadError() }
                 return false
             }
-            guard row.state == .failedPermanent, BackupIssueRecord.decode(row.lastError)?.kind == .deletedElsewhere
-            else { return false }
+            guard row.acceptsDeletionChoice(choice) else { return false }
             let parked = try PhotoPerformanceSignposts.database.interval("BackupDecisionRows") {
                 try queueStore.decisionRows(kind: source.kind, identifiers: [source.identifier]).filter {
-                    guard $0.source == source, $0.state == .failedPermanent else { return false }
+                    guard $0.source == source, $0.state == .failedPermanent || $0.state == .skippedRemoteDeletion
+                    else { return false }
                     switch try queueStore.decisionEntry(for: source, revision: $0.revision) {
+                    // A row that ended covers every older row of the photo. A row that waits for the question covers
+                    // only the rows that wait: an older kept deletion stays beside a newer open question.
                     case .found(let parkedRow):
-                        return BackupIssueRecord.decode(parkedRow.lastError)?.kind == .deletedElsewhere
+                        return parkedRow.acceptsDeletionChoice(choice)
+                            && (row.endedDeletedInProton || parkedRow.waitsForDeletionQuestion)
                     case .absent: return false
                     case .unknown: throw SQLiteStoreUnknownReadError()
                     }
@@ -2073,8 +2079,9 @@ public final class PhotoLibraryBackupController {
     }
 
     #if DEBUG
-        /// Seeds a parked row on the offline UI-test account. It uses the real queue and decision actions.
-        public func installDeletedElsewhereFixtureForTesting(count: Int = 1) -> Bool {
+        /// Seeds a parked row on the offline UI-test account. It uses the real queue and decision actions. `ended` seeds
+        /// the row of a photo that ended deleted in Proton Drive instead of one that waits for the question.
+        public func installDeletedElsewhereFixtureForTesting(count: Int = 1, ended: Bool = false) -> Bool {
             guard let queueStore, pendingReplacementJournal != nil, (1...5_000).contains(count) else { return false }
             let entries = (1...count).map { index in
                 let suffix = String(format: "%04d", index)
@@ -2084,9 +2091,11 @@ public final class PhotoLibraryBackupController {
                 return UploadBackupSyncQueueEntry(
                     source: source, revision: .init(rawValue: Int64(count - index + 1)),
                     originalFilename: count == 1 ? "Deleted fixture.heic" : "Deleted \(suffix) fixture.heic",
-                    state: .failedPermanent,
+                    state: ended ? .skippedRemoteDeletion : .failedPermanent,
                     lastError: BackupIssueRecord(
-                        kind: .deletedElsewhere, detail: L10n.string("backup.issue_deleted_elsewhere")
+                        kind: ended ? .remoteDeletion : .deletedElsewhere,
+                        detail: L10n.string(
+                            ended ? "backup.state_skipped_remote_deletion" : "backup.issue_deleted_elsewhere")
                     ).persistedValue, updatedAt: Date())
             }
             guard queueStore.upsertBatch(entries) else { return false }

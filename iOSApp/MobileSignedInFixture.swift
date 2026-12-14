@@ -401,7 +401,10 @@ import os
                 } else {
                     let large = ProcessInfo.processInfo.arguments.contains(
                         "-EncryptedMemoriesDeletedBackupLargeFixture")
-                    installed = controller.installDeletedElsewhereFixtureForTesting(count: large ? 5_000 : 1)
+                    let ended = ProcessInfo.processInfo.arguments.contains(
+                        "-EncryptedMemoriesEndedDeletedBackupFixture")
+                    installed = controller.installDeletedElsewhereFixtureForTesting(
+                        count: large ? 5_000 : 1, ended: ended)
                 }
                 guard installed else { return }
                 backupFixture = controller

@@ -78,7 +78,9 @@ final class BackupPhotoGroupTests: XCTestCase {
         XCTAssertEqual(group(.sourceMissing, nil), .notAvailable)
         XCTAssertEqual(group(.sourceMissing, .deletedElsewhere), .deletedInProton)
         XCTAssertEqual(group(.dismissedFailure, nil), .other, "hidden by the person")
-        XCTAssertEqual(group(.skippedRemoteDeletion, nil), .other, "kept deleted")
+        XCTAssertEqual(group(.skippedRemoteDeletion, nil), .deletedInProton, "kept deleted, or deleted in Proton")
+        XCTAssertEqual(group(.skippedRemoteDeletion, .remoteDeletion), .deletedInProton)
+        XCTAssertEqual(group(.failed, .remoteDeletion), .deletedInProton)
     }
 
     // MARK: - Counts in photos
@@ -327,6 +329,41 @@ final class BackupPhotoGroupTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    /// #1811: a photo that ended deleted in Proton (the check, or Keep Deleted) is in the group of a photo that waits for
+    /// the question, on the counts, the problem list and the info of the status. Only the newest revision counts.
+    func testAPhotoThatEndedDeletedInProtonJoinsTheGroupOnEverySurface() throws {
+        seed("kept", revisions: [1, 2], state: .skippedRemoteDeletion, kind: .remoteDeletion)
+        seed("asked", revisions: [1], state: .failedPermanent, kind: .deletedElsewhere)
+        seed("restored", revisions: [1], state: .skippedRemoteDeletion, kind: .remoteDeletion)
+        seed("restored", revisions: [2], state: .completed, kind: nil)
+        seed("stopped", revisions: [1], state: .skippedRemoteDeletion, kind: .remoteDeletion)
+        seed("stopped", revisions: [2], state: .failedPermanent, kind: .remoteDraftStale)
+
+        let counts = try XCTUnwrap(store.photoGroupCounts())
+        XCTAssertEqual(counts.deletedInProton, 2, "kept and asked")
+        XCTAssertEqual(counts.other, 1, "stopped: its newest revision is a final failure")
+        XCTAssertEqual(counts.backedUp, 1, "restored: its newest revision is backed up")
+
+        let snapshot = try XCTUnwrap(BackupProblemSnapshot.backup(in: store))
+        XCTAssertEqual(snapshot.rows.map(\.item.filename).sorted(), ["asked.heic", "kept.heic", "stopped.heic"])
+        let kept = try XCTUnwrap(snapshot.rows.first { $0.item.filename == "kept.heic" }?.item)
+        XCTAssertEqual(kept.section, .deletedInProton)
+        XCTAssertEqual(kept.revision, UploadBackupRevision(rawValue: 2), "the newest revision stands for the photo")
+        XCTAssertEqual(kept.reason, L10n.string("backup.state_skipped_remote_deletion"))
+        XCTAssertTrue(kept.offersBackUpAgain)
+        XCTAssertFalse(kept.offersKeepDeleted, "nothing is left to keep")
+        XCTAssertFalse(kept.isDismissable)
+        XCTAssertFalse(kept.showsWarningColor, "a calm row")
+        XCTAssertEqual(snapshot.decisionCount, 1, "the bottom bar acts only on the photo that waits for the question")
+
+        var status = BackupStatus(
+            progress: BackupSyncProgress(summary: try XCTUnwrap(store.summary())), isScanning: false)
+        status.photoGroups = counts
+        let line = try XCTUnwrap(BackupStatusPresentation(status).infoLines.first { $0.group == .deletedInProton })
+        XCTAssertEqual(line.text, L10n.string("backup.info_deleted_in_proton \(2)"))
+        XCTAssertTrue(line.opensList, "the info opens the list with Back Up Again")
+    }
 
     private func seed(
         _ name: String, state: UploadBackupSyncQueueState = .failed, record: BackupIssueRecord
