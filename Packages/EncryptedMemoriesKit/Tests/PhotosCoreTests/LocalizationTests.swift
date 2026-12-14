@@ -589,7 +589,7 @@ final class LocalizationTests: XCTestCase {
             (
                 "App", appCatalog,
                 [
-                    "login.tagline", "sidebar.all_photos", "settings.library_tab", "menu.upload_photos",
+                    "login.tagline", "settings.library_tab", "menu.upload_photos",
                     "alert.trash_confirmation_title_other %lld",
                     "a11y.download_count_selected_originals %lld",
                 ]
@@ -605,7 +605,9 @@ final class LocalizationTests: XCTestCase {
             (
                 "Package", packageCatalog,
                 [
-                    "tag.favorites", "error.video.not_a_video", "upload.state_queued",
+                    "tag.favorites", "collections.all_photos", "collections.map", "collections.section_albums",
+                    "collections.section_library", "collections.section_utilities", "collections.trash",
+                    "error.video.not_a_video", "upload.state_queued",
                     "upload.queue_stats %lld %lld %lld", "action.retry", "infopanel.dimensions",
                     "empty.no_photos_title", "empty.trash_title", "library.title", "action.cancel",
                     "settings.photos_backup_explainer", "map.empty_message", "selection.select_items",

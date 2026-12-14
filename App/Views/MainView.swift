@@ -1452,8 +1452,8 @@ struct MainView: View {
         case .tag(let t): return t.title
         case .album(_, let name): return name
         case .sharedAlbum(_, _, let name): return name
-        case .trash: return String(localized: "sidebar.recently_deleted")
-        case .map: return String(localized: "sidebar.map")
+        case .trash: return L10n.string("collections.trash")
+        case .map: return L10n.string("collections.map")
         case .duplicates:
             return shownReviewList?.title ?? L10n.string("duplicates.title")
         }

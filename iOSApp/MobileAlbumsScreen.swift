@@ -38,21 +38,21 @@ struct MobileCollectionsScreen: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                Section(String(localized: "collections.section_library")) {
+                Section(L10n.string("collections.section_library")) {
                     ForEach(smartCategories, id: \.rawValue) { tag in
                         NavigationLink(value: tag) {
                             MobileCollectionRow(systemImage: tag.systemImage, title: tag.title)
                         }
                     }
                     NavigationLink {
-                        MobileFilterGridScreen(title: String(localized: "collections.trash"), filter: .trash)
+                        MobileFilterGridScreen(title: L10n.string("collections.trash"), filter: .trash)
                     } label: {
-                        MobileCollectionRow(systemImage: "trash", title: String(localized: "collections.trash"))
+                        MobileCollectionRow(systemImage: "trash", title: L10n.string("collections.trash"))
                     }
                 }
 
                 if let duplicates = model.duplicates {
-                    Section(String(localized: "collections.section_utilities")) {
+                    Section(L10n.string("collections.section_utilities")) {
                         NavigationLink {
                             MobileDuplicatesScreen(model: duplicates, feed: model.thumbnailFeed)
                         } label: {
@@ -63,7 +63,7 @@ struct MobileCollectionsScreen: View {
                     }
                 }
 
-                Section(String(localized: "collections.section_albums")) {
+                Section(L10n.string("collections.section_albums")) {
                     albumsSection
                 }
                 if model.albumActions?.canListSharedWithMe == true {

@@ -43,14 +43,14 @@ struct SidebarView: View {
     var body: some View {
         List(selection: Binding(get: { selection }, set: { if let v = $0 { selection = v } })) {
             Section {
-                Label("sidebar.all_photos", systemImage: "photo.on.rectangle.angled")
+                Label(L10n.string("collections.all_photos"), systemImage: "photo.on.rectangle.angled")
                     .tag(PhotoFilter.all)
                 ForEach(PhotoTag.allCases, id: \.self) { tag in
                     Label(tag.title, systemImage: tag.systemImage)
                         .tag(PhotoFilter.tag(tag))
                 }
                 if mapAndPlacesEnabled {
-                    Label("sidebar.map", systemImage: "map")
+                    Label(L10n.string("collections.map"), systemImage: "map")
                         .tag(PhotoFilter.map)
                 }
             }
@@ -93,7 +93,7 @@ struct SidebarView: View {
             } header: {
                 // New Album sits next to the albums it creates, like the Albums heading in Apple Photos.
                 HStack {
-                    Text("sidebar.albums")
+                    Text(L10n.string("collections.section_albums"))
                     Spacer()
                     Button(action: onCreateAlbum) {
                         Image(systemName: "plus")
@@ -154,7 +154,7 @@ struct SidebarView: View {
                         .tag(PhotoFilter.duplicates)
                         .accessibilityIdentifier("duplicates.entry")
                 }
-                Label("sidebar.recently_deleted", systemImage: "trash")
+                Label(L10n.string("collections.trash"), systemImage: "trash")
                     .tag(PhotoFilter.trash)
             }
             Section {

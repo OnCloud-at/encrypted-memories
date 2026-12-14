@@ -6920,6 +6920,24 @@
         "de": { "stringUnit": { "state": "translated", "value": "Das Bearbeiten geteilter Alben wird von dieser App noch nicht unterstützt." } }
       }
     },
+    "collections.all_photos": {
+      "extractionState": "manual",
+      "comment": "Sidebar item for the whole library.",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All Photos"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alle Fotos"
+          }
+        }
+      }
+    },
     "collections.empty_shared_albums": {
       "extractionState": "manual",
       "localizations": {
@@ -6934,11 +6952,88 @@
         "de": { "stringUnit": { "state": "translated", "value": "Geteilte Alben werden geladen…" } }
       }
     },
+    "collections.map": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Map" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Karte" } }
+      }
+    },
+    "collections.section_albums": {
+      "extractionState": "manual",
+      "comment": "Sidebar section header for user albums.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alben"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Albums"
+          }
+        }
+      }
+    },
+    "collections.section_library": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mediathek"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Library"
+          }
+        }
+      }
+    },
     "collections.section_shared_with_me": {
       "extractionState": "manual",
       "localizations": {
         "en": { "stringUnit": { "state": "translated", "value": "Shared with Me" } },
         "de": { "stringUnit": { "state": "translated", "value": "Mit mir geteilt" } }
+      }
+    },
+    "collections.section_utilities": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Werkzeuge"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utilities"
+          }
+        }
+      }
+    },
+    "collections.trash": {
+      "extractionState": "manual",
+      "comment": "Sidebar item / title for the trash.",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zuletzt gelöscht"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recently Deleted"
+          }
+        }
       }
     },
     "infopanel.albums": {
