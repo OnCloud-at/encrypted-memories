@@ -116,14 +116,11 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
     func body(content: Content) -> some View {
         content
             .sheet(item: $controller.albumItems) { payload in
-                if let coordinator = model.albumActions {
-                    AlbumDestinationPicker(
-                        coordinator: coordinator, photoUIDs: payload.photos.map(\.uid),
-                        regularPresentation: AlbumPresentationTraits.usesRegularSizing(
-                            horizontal: horizontalSizeClass, vertical: verticalSizeClass),
-                        onAlbumsChanged: { model.noteAlbumsChanged() },
-                        onCompleted: { _ in controller.albumItems = nil })
-                }
+                MobileAlbumDestinationPicker(
+                    model: model, photoUIDs: payload.photos.map(\.uid),
+                    regularPresentation: AlbumPresentationTraits.usesRegularSizing(
+                        horizontal: horizontalSizeClass, vertical: verticalSizeClass),
+                    onCompleted: { controller.albumItems = nil })
             }
             .alert(
                 String(localized: "viewer.trash_title"),

@@ -84,6 +84,7 @@ struct MobileFilterGridScreen: View {
         .mobileNavigationTitle(selection.barTitle(default: title))
         .mobileSelectionBars(isSelecting: selection.isSelecting)
         .toolbar(content: routeToolbarContent)
+        .mobileAlbumPicker(isPresented: $showAlbumPicker, picker: albumPicker)
     }
 
     @ViewBuilder private var gridContent: some View {
@@ -262,22 +263,21 @@ struct MobileFilterGridScreen: View {
                         showAlbumPhotoActions = true
                     }
                 },
-                albumPicker: { regularPresentation in
-                    if let coordinator = model.albumActions {
-                        AlbumDestinationPicker(
-                            coordinator: coordinator,
-                            photoUIDs: snapshot.orderedUIDs(including: selection.selected),
-                            regularPresentation: regularPresentation,
-                            onAlbumsChanged: { model.noteAlbumsChanged() },
-                            onCompleted: { _ in
-                                showAlbumPicker = false
-                                selection.finish()
-                            }
-                        )
-                    }
-                }
+                albumPicker: albumPicker
             )
         }
+    }
+
+    @ViewBuilder private func albumPicker(regularPresentation: Bool) -> some View {
+        MobileAlbumDestinationPicker(
+            model: model,
+            photoUIDs: snapshot.orderedUIDs(including: selection.selected),
+            regularPresentation: regularPresentation,
+            onCompleted: {
+                showAlbumPicker = false
+                selection.finish()
+            }
+        )
     }
 
     @ViewBuilder private var topTrailingToolbarAction: some View {

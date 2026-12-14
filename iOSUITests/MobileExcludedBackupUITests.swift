@@ -10,8 +10,9 @@ final class MobileExcludedBackupUITests: XCTestCase {
         // asks during this test, and the person allows it. A denial hides the settings of an enabled backup.
         app.resetAuthorizationStatus(for: .photos)
         addUIInterruptionMonitor(withDescription: "Photos access") { alert in
-            for label in ["Allow Full Access", "Vollen Zugriff erlauben"] where alert.buttons[label].exists {
-                alert.buttons[label].tap()
+            // The alert can expose its button twice, one inside the other, so a query for one element needs firstMatch.
+            for label in ["Allow Full Access", "Vollen Zugriff erlauben"] where alert.buttons[label].firstMatch.exists {
+                alert.buttons[label].firstMatch.tap()
                 return true
             }
             return false
