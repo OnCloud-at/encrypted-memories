@@ -26,7 +26,7 @@ extension DriveSessionStubSuite {
             defer { manifest.close() }
             let service = ProtonUploadDedupeService(
                 session: session(), crypto: DriveCrypto(addressKeys: [], signers: []),
-                photosClient: DeletionProbeSDK(), contentIndexStore: manifest,
+                photosClient: ScriptedPhotoDuplicatesClient(), contentIndexStore: manifest,
                 material: .init(
                     context: .init(volumeID: "vol", shareID: "share", rootLinkID: "root"),
                     rootKey: .init(armored: "", passphrase: ""), hashKey: Data(), epoch: "epoch"),
@@ -107,7 +107,7 @@ extension DriveSessionStubSuite {
             defer { manifest.close() }
             let service = ProtonUploadDedupeService(
                 session: session(), crypto: DriveCrypto(addressKeys: [], signers: []),
-                photosClient: DeletionProbeSDK(), contentIndexStore: manifest,
+                photosClient: ScriptedPhotoDuplicatesClient(), contentIndexStore: manifest,
                 material: .init(
                     context: .init(volumeID: "vol", shareID: "share", rootLinkID: "root"),
                     rootKey: .init(armored: "", passphrase: ""), hashKey: Data(), epoch: "epoch"),
@@ -152,7 +152,7 @@ extension DriveSessionStubSuite {
                 defer { manifest.close() }
                 let service = ProtonUploadDedupeService(
                     session: session(), crypto: DriveCrypto(addressKeys: [], signers: []),
-                    photosClient: DeletionProbeSDK(failure: failure), contentIndexStore: manifest,
+                    photosClient: ScriptedPhotoDuplicatesClient(failure: failure), contentIndexStore: manifest,
                     material: .init(
                         context: .init(volumeID: "vol", shareID: "share", rootLinkID: "root"),
                         rootKey: .init(armored: "", passphrase: ""), hashKey: Data(), epoch: "epoch"),
@@ -277,7 +277,7 @@ extension DriveSessionStubSuite {
                 defer { manifest.close() }
                 let service = ProtonUploadDedupeService(
                     session: session(), crypto: DriveCrypto(addressKeys: [], signers: []),
-                    photosClient: DeletionProbeSDK(), contentIndexStore: manifest,
+                    photosClient: ScriptedPhotoDuplicatesClient(), contentIndexStore: manifest,
                     material: .init(
                         context: .init(volumeID: "vol", shareID: "share", rootLinkID: "root"),
                         rootKey: .init(armored: "", passphrase: ""), hashKey: Data(), epoch: "epoch"),
@@ -312,12 +312,3 @@ extension DriveSessionStubSuite {
 private let partialAnswerMarkers = [
     "More", "truncated", "INCOMPLETE", "Partial", "NextPage", "nextAnchor", "AnchorID", "Cursor", "continuation",
 ]
-
-private struct DeletionProbeSDK: SDKPhotoDuplicatesClient {
-    var failure: (any Error)? = nil
-    func findPhotoDuplicates(name: String, sha1: Data, cancellationToken: UUID) async throws -> [SDKNodeUid] {
-        if let failure { throw failure }
-        return []
-    }
-    func cancelFindPhotoDuplicates(cancellationToken: UUID) async throws {}
-}

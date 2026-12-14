@@ -1815,7 +1815,7 @@ extension DriveSessionStubSuite {
         ) -> ProtonUploadDedupeService {
             ProtonUploadDedupeService(
                 session: makeSession(), crypto: DriveCrypto(addressKeys: [], signers: []),
-                photosClient: NoPhotoDuplicates(), contentIndexStore: content, lineageIndexStore: lineage,
+                photosClient: ScriptedPhotoDuplicatesClient(), contentIndexStore: content, lineageIndexStore: lineage,
                 material: material, firstBuildGate: firstBuildGate
             ) { throw UploadError.backend("The test material is resolved") }
         }
@@ -2235,12 +2235,6 @@ private actor HandlerGate {
         waiters = []
         pending.forEach { $0.resume() }
     }
-}
-
-/// The SDK's exact duplicate query, which these tests never reach.
-private struct NoPhotoDuplicates: SDKPhotoDuplicatesClient {
-    func findPhotoDuplicates(name: String, sha1: Data, cancellationToken: UUID) async throws -> [SDKNodeUid] { [] }
-    func cancelFindPhotoDuplicates(cancellationToken: UUID) async throws {}
 }
 
 private actor BuildOrderLog {

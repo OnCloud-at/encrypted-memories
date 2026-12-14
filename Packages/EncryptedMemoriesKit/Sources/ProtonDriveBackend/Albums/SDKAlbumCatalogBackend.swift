@@ -353,7 +353,7 @@ enum SDKNodeRead {
         return answers
     }
 
-    private static func isCancellation(_ error: any Error) -> Bool {
+    static func isCancellation(_ error: any Error) -> Bool {
         error is CancellationError || Task.isCancelled || ProtonFailureClassifier.containsSDKCancellation(error)
     }
 
@@ -367,7 +367,7 @@ enum SDKNodeRead {
     }
 }
 
-/// SDK 0.34.0 catalog/sharing/membership adapter. Enumerations publish only after their native
+/// SDK 0.35.0 catalog/sharing/membership adapter. Enumerations publish only after their native
 /// callback stream completes, and node hydration uses a bounded task group so a large catalog
 /// cannot create one unbounded task per album.
 struct SDKAlbumCatalogBackend: AlbumCatalogBackend {

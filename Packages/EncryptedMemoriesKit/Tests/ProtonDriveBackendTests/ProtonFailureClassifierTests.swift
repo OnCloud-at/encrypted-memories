@@ -1,9 +1,11 @@
 import Foundation
 import PhotosCore
+import ProtonAuth
 import Testing
 import UploadCore
 
 @testable import ProtonDriveBackend
+@testable import ProtonDriveSDK
 
 @Suite struct ProtonFailureClassifierTests {
     @Test(arguments: [
@@ -18,6 +20,73 @@ import UploadCore
     ])
     func everyStatusHasOneMeaning(code: Int, expected: ProtonFailureClassifier.HTTPStatus) {
         #expect(ProtonFailureClassifier.httpStatus(code) == expected)
+    }
+
+    /// An error of the request or of the session says nothing about the item that the request named: the connection,
+    /// a temporary answer, and refused credentials (HTTP 401, a failed authentication of the transport). An error
+    /// that names one node, a permission answer (403), a conflict (409), a final refusal and a cancellation say
+    /// something else.
+    @Test(arguments: [false, true])
+    func onlyAnErrorOfTheRequestOrTheSessionEndsAnItemRead(wrapped: Bool) {
+        func wrap(_ proto: Proton_Drive_Sdk_Error) -> ProtonDriveSDKError {
+            ProtonDriveSDKError(protoError: wrapped ? ProtonFailureTestFixture.wrapped(proto) : proto)
+        }
+        func sdk(
+            _ domain: Proton_Drive_Sdk_ErrorDomain, type: String, primary: Int? = nil, secondary: Int? = nil
+        )
+            -> ProtonDriveSDKError
+        {
+            wrap(
+                Proton_Drive_Sdk_Error.with {
+                    $0.type = type
+                    $0.domain = domain
+                    $0.message = "fixture"
+                    if let primary { $0.primaryCode = Int64(primary) }
+                    if let secondary { $0.secondaryCode = Int64(secondary) }
+                })
+        }
+        let requestLevel: [any Error] =
+            [
+                URLError(.notConnectedToInternet), URLError(.timedOut), URLError(.networkConnectionLost),
+                NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotConnectToHost),
+                UploadCore.UploadError.transport(code: NSURLErrorTimedOut, message: "fixture"),
+                sdk(.network, type: NSURLErrorDomain, primary: NSURLErrorTimedOut),
+                sdk(
+                    .network, type: "fixture-socket", primary: 10054,
+                    secondary: ProtonDriveSDKSocketNetworkError.SocketErrorType.connectionReset.rawValue),
+                sdk(
+                    .transport, type: "fixture-http",
+                    primary: ProtonDriveSDKHTTPNetworkError.HttpErrorType.connectionError.rawValue),
+            ]
+            + [408, 423, 425, 429, 500, 503].flatMap { code -> [any Error] in
+                [
+                    ProtonFailureTestFixture.api(httpCode: code, wrapped: wrapped),
+                    ProtonFailureTestFixture.api(httpCode: code, wrapped: wrapped, httpTransport: true),
+                ]
+            }
+            + [
+                // The session: Proton refused the credentials. HTTP 401 of the API, the transport that fails its
+                // authentication, and the same answer of the app's own API client.
+                ProtonFailureTestFixture.api(httpCode: 401, wrapped: wrapped),
+                ProtonFailureTestFixture.api(httpCode: nil, wrapped: wrapped, httpTransport: true),
+                ProtonAuthError.apiError(code: 401, message: "fixture"),
+            ]
+        for error in requestLevel {
+            #expect(ProtonFailureClassifier.isRequestLevelFailure(error), "\(error) must end an item read")
+        }
+        let other: [any Error] =
+            [
+                URLError(.badURL), URLError(.cancelled), CancellationError(), UploadCore.UploadError.backend("fixture"),
+                NSError(domain: "Other", code: NSURLErrorTimedOut),
+                sdk(.cryptography, type: "fixture-key"), sdk(.businessLogic, type: "fixture-state"),
+                sdk(.dataIntegrity, type: "fixture-node"), sdk(.successfulCancellation, type: "fixture-cancel"),
+            ]
+            + [400, 403, 404, 409, 422, nil].flatMap { code -> [any Error] in
+                [ProtonFailureTestFixture.api(httpCode: code, wrapped: wrapped)]
+            }
+        for error in other {
+            #expect(!ProtonFailureClassifier.isRequestLevelFailure(error), "\(error) must refuse the item")
+        }
     }
 
     @Test(arguments: [false, true])

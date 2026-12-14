@@ -130,13 +130,6 @@ private func makeSession() -> DriveSession {
     )
 }
 
-private struct VisibilityOnlySDK: SDKPhotoDuplicatesClient {
-    func findPhotoDuplicates(name: String, sha1: Data, cancellationToken: UUID) async throws -> [SDKNodeUid] {
-        throw UploadCore.UploadError.backend("A visibility read must not query SDK duplicates")
-    }
-    func cancelFindPhotoDuplicates(cancellationToken: UUID) async throws {}
-}
-
 private struct DecodedVisibilityChecker: UploadDuplicateChecking {
     let session: DriveSession
     let blocked: Bool
@@ -176,7 +169,9 @@ private func makeDedupeService(
 ) -> ProtonUploadDedupeService {
     ProtonUploadDedupeService(
         session: session, crypto: DriveCrypto(addressKeys: [], signers: []),
-        photosClient: VisibilityOnlySDK(), contentIndexStore: store,
+        photosClient: ScriptedPhotoDuplicatesClient(
+            failure: UploadCore.UploadError.backend("A visibility read must not query SDK duplicates")),
+        contentIndexStore: store,
         material: .init(
             context: .init(volumeID: "vol", shareID: "share1", rootLinkID: "root"),
             rootKey: .init(armored: "", passphrase: ""), hashKey: Data(), epoch: "epoch"),

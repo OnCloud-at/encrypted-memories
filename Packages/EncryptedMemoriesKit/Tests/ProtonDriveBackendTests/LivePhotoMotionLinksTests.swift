@@ -127,7 +127,11 @@ struct LivePhotoMotionLinksTests {
         let motions: [String: LivePhotoMotion] = ["loop": .loopingVideo("edited")]
         let direct = DriveSDKBridge.group(entries, volumeID: "v", motions: motions).flatMap(\.items)
         let sdk = DriveSDKBridge.group(
-            [PhotoTimelineItem(nodeUid: SDKNodeUid(volumeID: "v", nodeID: "loop"), captureTime: 1)],
+            [
+                PhotoTimelineItem(
+                    nodeUid: SDKNodeUid(volumeID: "v", nodeID: "loop"), captureTime: 1,
+                    activeRevisionUid: SDKRevisionUid(volumeID: "v", nodeID: "loop", revisionID: "revision"))
+            ],
             livePhotoMotions: motions
         ).flatMap(\.items)
         for items in [direct, sdk] {
@@ -646,7 +650,9 @@ struct LivePhotoMotionLinksTests {
         ).flatMap(\.items)
         let timeline = DriveSDKBridge.group(
             entries.map {
-                PhotoTimelineItem(nodeUid: SDKNodeUid(volumeID: "v", nodeID: $0.linkID), captureTime: $0.captureTime)
+                PhotoTimelineItem(
+                    nodeUid: SDKNodeUid(volumeID: "v", nodeID: $0.linkID), captureTime: $0.captureTime,
+                    activeRevisionUid: SDKRevisionUid(volumeID: "v", nodeID: $0.linkID, revisionID: "revision"))
             },
             mediaTypeOverrides: evidence.types, livePhotoMotions: answer.motions
         ).flatMap(\.items)
@@ -745,7 +751,9 @@ struct LivePhotoMotionLinksTests {
         // The SDK timeline shows every Live Photo like the photos listing, an unknown motion included.
         let sdkItems = DriveSDKBridge.group(
             entries.map {
-                PhotoTimelineItem(nodeUid: SDKNodeUid(volumeID: "v", nodeID: $0.linkID), captureTime: $0.captureTime)
+                PhotoTimelineItem(
+                    nodeUid: SDKNodeUid(volumeID: "v", nodeID: $0.linkID), captureTime: $0.captureTime,
+                    activeRevisionUid: SDKRevisionUid(volumeID: "v", nodeID: $0.linkID, revisionID: "revision"))
             },
             livePhotoMotions: motions.motions
         ).flatMap(\.items)

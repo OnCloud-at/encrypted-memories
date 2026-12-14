@@ -3277,7 +3277,7 @@ public actor BackupSyncRunner {
     /// connection, a timeout, or being briefly offline. These must never park an item as `.failed`
     /// (the photo is fine, the link isn't) and they drive the adaptive concurrency backoff. Matches
     /// both `URLError` and an `NSError` in the URL-error domain (as the Proton SDK may surface it).
-    static func isTransientNetwork(_ error: Error) -> Bool {
+    public static func isTransientNetwork(_ error: Error) -> Bool {
         let transientCodes: Set<Int> = [
             NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut, NSURLErrorNotConnectedToInternet,
             NSURLErrorCannotConnectToHost, NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,

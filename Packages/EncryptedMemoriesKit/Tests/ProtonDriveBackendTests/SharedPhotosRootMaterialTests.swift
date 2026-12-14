@@ -34,7 +34,7 @@ struct SharedPhotosRootMaterialTests {
         }
         let dedupe = ProtonUploadDedupeService(
             session: session, crypto: fixture.crypto, rootMaterialResolver: resolver,
-            photosClient: RootMaterialUnusedSDK(), contentIndexStore: store
+            photosClient: ScriptedPhotoDuplicatesClient(failure: URLError(.unsupportedURL)), contentIndexStore: store
         ) { fixture.context() }
         let albumTask = Task { try await album.resolveRootMaterial() }
         let dedupeTask = Task { try await dedupe.hashKeyEpoch() }
@@ -511,7 +511,7 @@ private final class RootEnvironment: @unchecked Sendable {
         let context = fixture.shareContext
         let service = ProtonUploadDedupeService(
             session: session, crypto: crypto ?? fixture.crypto, rootMaterialResolver: shared ? resolver : nil,
-            photosClient: RootMaterialUnusedSDK(), contentIndexStore: store
+            photosClient: ScriptedPhotoDuplicatesClient(failure: URLError(.unsupportedURL)), contentIndexStore: store
         ) { try await contextProvider?() ?? context }
         dedupeServices.append(service)
         return service
@@ -676,11 +676,4 @@ private final class RootMaterialHTTP: URLProtocol, @unchecked Sendable {
         }
     }
     override func stopLoading() {}
-}
-
-private struct RootMaterialUnusedSDK: SDKPhotoDuplicatesClient {
-    func findPhotoDuplicates(name: String, sha1: Data, cancellationToken: UUID) async throws -> [SDKNodeUid] {
-        throw URLError(.unsupportedURL)
-    }
-    func cancelFindPhotoDuplicates(cancellationToken: UUID) async throws {}
 }

@@ -742,7 +742,8 @@ struct SDKAlbumCatalogBackendTests {
         )
         let photo = AlbumItem(
             nodeUid: SDKNodeUid(volumeID: "shared-volume", nodeID: "photo"),
-            captureTime: 42
+            captureTime: 42,
+            activeRevisionUid: SDKRevisionUid(volumeID: "shared-volume", nodeID: "photo", revisionID: "revision")
         )
         await client.configureShared(
             [shared.uid],
@@ -769,7 +770,8 @@ struct SDKAlbumCatalogBackendTests {
             "volume~source-album": [
                 AlbumItem(
                     nodeUid: SDKNodeUid(volumeID: "volume", nodeID: "photo"),
-                    captureTime: .nan
+                    captureTime: .nan,
+                    activeRevisionUid: SDKRevisionUid(volumeID: "volume", nodeID: "photo", revisionID: "revision")
                 )
             ]
         ])
@@ -1582,13 +1584,14 @@ private func fileNode(id: String) -> FileNode {
     )
 }
 
-private func photoNode(
+/// A photo node for the tests of this module. `revisionID` names its active revision.
+func photoNode(
     id: String, albumIDs: [SDKNodeUid], volumeID: String = "volume", captureTime: TimeInterval = 1,
-    additionalMetadata: [AdditionalMetadata]? = nil, claimedSize: Int64? = 1
+    additionalMetadata: [AdditionalMetadata]? = nil, claimedSize: Int64? = 1, revisionID: String = "revision"
 ) -> PhotoNode {
     let uid = SDKNodeUid(volumeID: volumeID, nodeID: id)
     let revision = FileRevision(
-        uid: SDKRevisionUid(volumeID: volumeID, nodeID: id, revisionID: "revision"),
+        uid: SDKRevisionUid(volumeID: volumeID, nodeID: id, revisionID: revisionID),
         state: .active,
         creationTime: 1,
         storageSize: 1,
