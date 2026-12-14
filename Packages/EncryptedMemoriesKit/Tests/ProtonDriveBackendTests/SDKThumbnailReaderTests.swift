@@ -385,11 +385,11 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
         for (revision, scripted) in answered {
             switch scripted {
             case .success(let data):
-                onThumbnailDownloaded(
-                    .success(ThumbnailDataWithId(uid: revision, successData: data, errorMessage: nil)))
+                onThumbnailDownloaded(.success(ThumbnailDataWithId(revisionUid: revision, result: .success(data))))
             case .failure(let message):
-                onThumbnailDownloaded(
-                    .success(ThumbnailDataWithId(uid: revision, successData: nil, errorMessage: message)))
+                // The SDK's test initializer exists in debug builds only; a release build has just the public one.
+                let failure = ProtonDriveSDKError(interopError: .wrongResult(message: message))
+                onThumbnailDownloaded(.success(ThumbnailDataWithId(revisionUid: revision, result: .failure(failure))))
             case nil:
                 break
             }
