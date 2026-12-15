@@ -220,6 +220,41 @@ final class UpgradeJourneyUITests: XCTestCase {
         }
     }
 
+    #if os(iOS)
+        private func visibleSearchControl(_ query: XCUIElementQuery) -> XCUIElement? {
+            let window = app.windows.firstMatch
+            guard window.exists else { return nil }
+            let bounds = window.frame
+            let visible = query.allElementsBoundByIndex.filter { control in
+                let frame = control.frame
+                return control.exists && !frame.isEmpty && bounds.contains(frame)
+            }
+            return visible.count == 1 ? visible[0] : nil
+        }
+
+        private func revealSearchControl(
+            byTapping controls: XCUIElementQuery, until ready: @escaping () -> Bool
+        ) -> Bool {
+            for attempt in 0..<3 {
+                var target: XCUIElement?
+                guard
+                    Self.waitUntil(
+                        {
+                            if ready() { return true }
+                            target = self.visibleSearchControl(controls)
+                            return target != nil
+                        }, timeout: attempt == 0 ? Self.mustAppearTimeout : 5)
+                else { return false }
+                if ready() { return true }
+                // The native Search transition can expose controls with invalid activation points.
+                // A coordinate tap avoids querying hittability. The next UI state confirms that it landed.
+                target?.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if Self.waitUntil(ready, timeout: 5) { return true }
+            }
+            return false
+        }
+    #endif
+
     /// Query the native search surface to prove that all eight saved index entries are usable.
     private func verifyIndexedSearchResults() throws {
         #if os(iOS)
@@ -227,16 +262,25 @@ final class UpgradeJourneyUITests: XCTestCase {
             let done = app.buttons[JourneyStrings.done]
             XCTAssertTrue(done.waitForExistence(timeout: Self.mustAppearTimeout))
             tapWhenHittable(done, name: JourneyStrings.done)
-            tapWhenHittable(app.tabBars.buttons[JourneyStrings.searchTab], name: JourneyStrings.searchTab + " tab")
+
+            let tabs = app.tabBars.buttons.matching(identifier: JourneyStrings.searchTab)
+            let fields = app.searchFields
+            XCTAssertTrue(
+                revealSearchControl(byTapping: tabs) { self.visibleSearchControl(fields) != nil },
+                "The Search tab did not open a visible native search field")
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(
+                revealSearchControl(byTapping: fields) {
+                    keyboard.exists && self.visibleSearchControl(fields) != nil
+                },
+                "The native search field did not open the keyboard")
+            let search = try XCTUnwrap(visibleSearchControl(fields), "The native search field is no longer visible")
         #else
             app.typeKey("w", modifierFlags: .command)
-        #endif
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: Self.mustAppearTimeout), "The native search field is missing")
-        #if os(macOS)
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(
+                search.waitForExistence(timeout: Self.mustAppearTimeout), "The native search field is missing")
             try clickUncovered(search, name: "search field")
-        #else
-            tapWhenHittable(search, name: "search field")
         #endif
         search.typeText("fixture query\n")
         let results = app.descendants(matching: .any)
