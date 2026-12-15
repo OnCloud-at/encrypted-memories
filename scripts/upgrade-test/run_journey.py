@@ -50,6 +50,9 @@ UI_TEST_STARTED = re.compile(r"^Test Case '[^']+' started\.$", re.M)
 UI_STARTUP_SECONDS = 600
 PREPARATION_SECONDS = 180
 VERIFICATION_SECONDS = 240
+AX_BOOTSTRAP_REASON = 'Timed out waiting for AX loaded notification'
+AX_BOOTSTRAP_FAILURE = ('The test runner failed to initialize for UI testing. '
+                        f'(Underlying Error: {AX_BOOTSTRAP_REASON})')
 
 METADATA_SCOPE = ('The gate requires installed CFBundleShortVersionString and CFBundleVersion to equal '
                   'the published release data string-for-string before every old and new probe starts. '
@@ -680,6 +683,64 @@ def wait_ui_test_start(process, log, label, reached=None, timeout=UI_STARTUP_SEC
     return elapsed
 
 
+def ios_verify_failed_before_ax_loaded(log, result):
+    """Require both a complete xcodebuild log and a bundle containing only the runner failure."""
+    try:
+        text = log.read_text()
+        terminal = re.search(
+            r'^Testing failed:\n[ \t]+(UpgradeJourneyUITests-Runner \((\d+)\) encountered an error) '
+            rf'\({re.escape(AX_BOOTSTRAP_FAILURE)}\)\n\s*\*\* TEST EXECUTE FAILED \*\*(?:\s*Testing started)?\s*\Z',
+            text, re.M)
+        if terminal is None or re.search(r"Test Case ['\"]", text):
+            return False
+        diagnostic = (r'UpgradeJourneyUITests-Runner\[' + terminal[2] + r':\d+\] \[Default\] '
+                      r'Failed to initialize for UI testing: Error Domain=XCTDaemonErrorDomain Code=18 '
+                      rf'"{re.escape(AX_BOOTSTRAP_REASON)}"')
+        if not re.search(diagnostic, text):
+            return False
+        tree = json.loads(subprocess.check_output(
+            ['xcrun', 'xcresulttool', 'get', 'test-results', 'tests', '--path', str(result)],
+            env=clean_environment(), text=True, timeout=20))
+        nodes = tree['testNodes']
+        for kind, name in [('Test Plan', 'UpgradeJourney'), ('UI test bundle', 'UpgradeJourneyUITests'),
+                           ('Test Suite', 'System Failures'), ('Test Case', terminal[1])]:
+            if len(nodes) != 1 or nodes[0]['nodeType'] != kind or nodes[0]['name'] != name or nodes[0]['result'] != 'Failed':
+                return False
+            nodes = nodes[0]['children']
+        return nodes == [{'nodeType': 'Failure Message', 'name': AX_BOOTSTRAP_FAILURE}]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+
+
+def verify_ui(runner, app, platform, point, case, label):
+    """Run verification on the installed session. A recognized first bootstrap failure gets one retry."""
+    log_path = case / 'verify-ui.log'
+    result = case / 'verify.xcresult'
+    for attempt in (1, 2):
+        process, log = ui_run(runner, app.destination, point, 'verify', case,
+                              getattr(app, 'installed', None), app.launch_arguments)
+        try:
+            startup = wait_ui_test_start(process, log_path, f'{label} verification',
+                                         app_check=app.require_running)
+            code = process.wait(timeout=VERIFICATION_SECONDS)
+        except subprocess.TimeoutExpired as error:
+            raise JourneyError(app.explain(f'{label}: UI verification timed out')) from error
+        finally:
+            stop_group(process)
+            log.close()
+        if code == 0:
+            return startup
+        if (attempt != 1 or platform != 'iOS' or code != 65 or
+                not ios_verify_failed_before_ax_loaded(log_path, result)):
+            raise JourneyError(app.explain(f'{label}: UI verification failed ({code})'))
+        app.require_running()
+        first = case / 'verify-attempt-1'
+        first.mkdir()
+        log_path.rename(first / log_path.name)
+        result.rename(first / result.name)
+        print(f'{label}: the XCTest runner timed out before any test case started. Retrying once.', flush=True)
+
+
 def verify_macos_host(expected_os, actual_os):
     """The requested macOS must be a configured one, and the host must run it."""
     if expected_os not in {key[1] for key in CONFIGURATIONS if key[0] == 'macOS'} or actual_os.split('.')[0] != expected_os:
@@ -817,18 +878,8 @@ def main():
                         consent_evidence['after_install_over'] = verify_saved_backup_consent(app.preferences_path, saved_consent)
                         (case / 'backup-consent.json').write_text(json.dumps(consent_evidence) + '\n')
                     app.launch(server)
-                    verifying, verify_log = ui_run(runner, app.destination, point, 'verify', case, getattr(app, 'installed', None), app.launch_arguments)
-                    try:
-                        timing['verify_ui_startup_s'] = wait_ui_test_start(
-                            verifying, case / 'verify-ui.log', f'{tag} / {point} verification', app_check=app.require_running)
-                        code = verifying.wait(timeout=VERIFICATION_SECONDS)
-                        if code:
-                            raise JourneyError(app.explain(f'{tag} / {point}: UI verification failed ({code})'))
-                    except subprocess.TimeoutExpired as error:
-                        raise JourneyError(app.explain(f'{tag} / {point}: UI verification timed out')) from error
-                    finally:
-                        stop_group(verifying)
-                        verify_log.close()
+                    timing['verify_ui_startup_s'] = verify_ui(
+                        runner, app, args.platform, point, case, f'{tag} / {point}')
                     if point.startswith('backup.'):
                         consent_evidence['after_ui_verification'] = verify_saved_backup_consent(app.preferences_path, saved_consent)
                         (case / 'backup-consent.json').write_text(json.dumps(consent_evidence) + '\n')
