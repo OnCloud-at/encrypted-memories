@@ -557,12 +557,27 @@ final class UpgradeJourneyUITests: XCTestCase {
             return
         }
         #if os(iOS)
-            // First tap after launch: the nav-bar button stays unhittable while the library still updates.
-            tapWhenHittable(
-                app.buttons[JourneyStrings.accountSettings], name: JourneyStrings.accountSettings,
-                timeout: Self.firstLaunchTimeout)
             let title = point.hasPrefix("backup.") ? JourneyStrings.backupTab : JourneyStrings.smartSearchProductName
             let feature = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ",")).firstMatch
+            let settingsButton = app.buttons[JourneyStrings.accountSettings]
+            let settingsBar = app.navigationBars[JourneyStrings.settingsTitle]
+            let window = app.windows.firstMatch
+            let settingsOpened = { settingsBar.exists || feature.exists }
+            // XCTest can record an issue while probing the button's activation point.
+            // A coordinate tap can still miss when system UI briefly covers the button.
+            for attempt in 0..<3 {
+                let ready = Self.waitUntil(
+                    {
+                        if settingsOpened() { return true }
+                        guard settingsButton.exists, window.exists else { return false }
+                        let frame = settingsButton.frame
+                        return !frame.isEmpty && window.frame.contains(frame)
+                    }, timeout: attempt == 0 ? Self.firstLaunchTimeout : 5)
+                if settingsOpened() { break }
+                XCTAssertTrue(ready, "The Settings button did not appear inside the Library window")
+                settingsButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if Self.waitUntil(settingsOpened, timeout: 5) { break }
+            }
             XCTAssertTrue(feature.waitForExistence(timeout: Self.mustAppearTimeout))
             tapWhenHittable(feature, name: title + " settings row")
         #else

@@ -594,6 +594,87 @@ with SigningIdentity(root) as signer:
                 run_journey.wait_ui_test_start(process, Path(directory) / 'ui.log', 'label', app_check=app_check)
             self.assertLess(time.monotonic() - started, 5)
 
+    def test_ios_verification_retries_only_the_terminal_ax_bootstrap_failure(self):
+        # Minimal extraction of the hosted Xcode 27.1 log and xcresult tree. The PID is synthetic.
+        reason = 'Timed out waiting for AX loaded notification'
+        failure = f'The test runner failed to initialize for UI testing. (Underlying Error: {reason})'
+        runner = 'UpgradeJourneyUITests-Runner (42) encountered an error'
+        log = (f'UpgradeJourneyUITests-Runner[42:123] [Default] Failed to initialize for UI testing: '
+               f'Error Domain=XCTDaemonErrorDomain Code=18 "{reason}"\n'
+               f'Testing failed:\n\t{runner} ({failure})\n\n** TEST EXECUTE FAILED **\n\nTesting started\n')
+
+        def failed_node(kind, name, children):
+            return {'nodeType': kind, 'name': name, 'result': 'Failed', 'children': children}
+
+        failure_node = {'nodeType': 'Failure Message', 'name': failure}
+        failure_case = failed_node('Test Case', runner, [failure_node])
+        system_suite = failed_node('Test Suite', 'System Failures', [failure_case])
+
+        def result_tree(*suites):
+            bundle = failed_node('UI test bundle', 'UpgradeJourneyUITests', list(suites))
+            return json.dumps({'testNodes': [failed_node('Test Plan', 'UpgradeJourney', [bundle])]})
+
+        only_system_failure = result_tree(system_suite)
+        mixed_result = result_tree(system_suite, failed_node('Test Suite', 'UpgradeJourneyUITests', []))
+        variants = [
+            ('iOS', log, only_system_failure, 65, 0),
+            ('iOS', log, only_system_failure, 65, 65),
+            ('iOS', "Test Case '-[UpgradeJourneyUITests testInstalledAppJourney]' started.\n" + log,
+             only_system_failure, 65, None),
+            ('iOS', log, mixed_result, 65, None),
+            ('iOS', log, 'invalid result bundle', 65, None),
+            ('iOS', log.split('** TEST EXECUTE FAILED **')[0], only_system_failure, 65, None),
+            ('iOS', '** TEST EXECUTE FAILED **\n', only_system_failure, 65, None),
+            ('iOS', log.replace('Code=18', 'Code=19'), only_system_failure, 65, None),
+            ('iOS', log.replace(reason, 'Another error'), only_system_failure, 65, None),
+            ('iOS', log, only_system_failure, 1, None),
+            ('macOS', log, only_system_failure, 65, None),
+        ]
+        for platform, first_log, tree, first_exit, second_exit in variants:
+            with self.subTest(platform=platform, log=first_log, tree=tree, exits=(first_exit, second_exit)),                     tempfile.TemporaryDirectory() as directory:
+                case = Path(directory)
+                app = run_journey.InstalledApp.__new__(run_journey.InstalledApp)
+                app.simulator = 'OWN-DEVICE' if platform == 'iOS' else None
+                app.launch_arguments = ['existing fixture']
+                attempts = iter([(first_exit, first_log, 'first'), (second_exit, log, 'second')])
+
+                def run_test(runner, destination, point, phase, evidence, installed, arguments):
+                    self.assertEqual((destination, point, phase, arguments),
+                                     (app.destination, 'thumbnail.beforeLoad', 'verify', app.launch_arguments))
+                    status, text, attempt = next(attempts)
+                    self.assertIsNotNone(status, 'An unexpected retry ran')
+                    handle = (evidence / 'verify-ui.log').open('w')
+                    handle.write(text)
+                    bundle = evidence / 'verify.xcresult'
+                    bundle.mkdir()
+                    (bundle / 'attempt').write_text(attempt)
+                    return FakeExitedTest(status), handle
+
+                class FakeExitedTest:
+                    def __init__(self, status):
+                        self.status = status
+
+                    def poll(self):
+                        return self.status
+
+                    def wait(self, timeout):
+                        return self.status
+
+                expected_exit = first_exit if second_exit is None else second_exit
+                outcome = (self.assertRaisesRegex(JourneyError, rf'UI verification failed \({expected_exit}\)')
+                           if expected_exit else nullcontext())
+                with patch.object(run_journey, 'ui_run', side_effect=run_test),                         patch.object(run_journey.subprocess, 'check_output', return_value=tree), outcome:
+                    run_journey.verify_ui('runner', app, platform, 'thumbnail.beforeLoad', case, 'case')
+                first = case / 'verify-attempt-1'
+                latest = 'first' if second_exit is None else 'second'
+                self.assertEqual((case / 'verify.xcresult/attempt').read_text(), latest)
+                self.assertEqual((case / 'verify-ui.log').read_text(), first_log if latest == 'first' else log)
+                if second_exit is None:
+                    self.assertFalse(first.exists())
+                else:
+                    self.assertEqual((first / 'verify-ui.log').read_text(), first_log)
+                    self.assertEqual((first / 'verify.xcresult/attempt').read_text(), 'first')
+
     def test_the_listen_backlog_limit_enters_the_journey_summary(self):
         error, _, _, _ = self.run_case_on_a_virtual_clock(prepare_startup=1, verify_startup=1)
         self.assertIsNone(error)
