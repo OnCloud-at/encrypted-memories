@@ -640,12 +640,13 @@ jobs:
       - if: always()
         run: bash ./scripts/report-build-storage.sh
 
-  # A job can finish cancelled before GitHub assigns a Mac. Check the original job on Linux,
-  # without a write token. Only that worker gets a second chance. Keep the queue entry and its SHA.
+  # GitHub can cancel an unassigned Mac before any step runs. Let the read-only Linux check
+  # inspect that cancellation. Check the live attempt and cancellation again inside the job.
+  # The replacement Mac still requires a successful proof and must remain cancellable.
   package-allocation:
     name: Check allocation for Package verification and style
     needs: package-verification
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' && needs.package-verification.result == 'cancelled' }}
+    if: ${{ always() && github.event_name == 'merge_group' && needs.package-verification.result == 'cancelled' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: &allocation-read
@@ -658,10 +659,12 @@ jobs:
       replace: ${{ steps.proof.outputs.replace }}
     steps: &allocation-steps
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: &allocation-step ${{ success() && !cancelled() && github.run_attempt == '1' }}
         with:
           persist-credentials: false
       - name: Confirm that GitHub could not assign a runner
         id: proof
+        if: *allocation-step
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -681,7 +684,7 @@ jobs:
   ios-allocation:
     name: Check allocation for iOS verification
     needs: ios-verification
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' && needs.ios-verification.result == 'cancelled' }}
+    if: ${{ always() && github.event_name == 'merge_group' && needs.ios-verification.result == 'cancelled' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: *allocation-read
@@ -703,7 +706,7 @@ jobs:
   macos-allocation:
     name: Check allocation for macOS verification
     needs: macos-verification
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' && needs.macos-verification.result == 'cancelled' }}
+    if: ${{ always() && github.event_name == 'merge_group' && needs.macos-verification.result == 'cancelled' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: *allocation-read

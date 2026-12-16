@@ -24,7 +24,8 @@ class PullRequestWorkflowTests < Minitest::Test
 
     # These workflow expressions contain only context lookups and boolean operators.
     source = expression.sub(/\A\$\{\{\s*/, "").sub(/\s*\}\}\z/, "")
-    source = source.gsub("always()", "true").gsub("!cancelled()", "true")
+    source = source.gsub("always()", "true").gsub("cancelled()", context.fetch("cancelled()", false).inspect)
+    source = source.gsub("success()", context.fetch("success()", true).inspect)
     source = source.gsub(/(?:github|inputs|runner|needs|steps)\.[a-z_.\-]+/) { |path| context.fetch(path, nil).inspect }
     eval(source)
   end
@@ -1272,13 +1273,28 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_equal "#{platform}-allocation", replacement.fetch("needs")
       %w[steps outputs runs-on timeout-minutes].each { |key| assert_equal primary.fetch(key), replacement.fetch(key) }
       refute replacement.key?("continue-on-error")
-      %w[merge_group pull_request workflow_dispatch].product(%w[1 2], %w[cancelled failure success skipped]).each do |event, attempt, result|
-        context = {"github.event_name" => event, "github.run_attempt" => attempt, "needs.#{platform}-verification.result" => result}
-        assert_equal (event == "merge_group" && attempt == "1" && result == "cancelled"), evaluate(proof.fetch("if"), context)
+      # Run 49899391604 skipped the Linux check when GitHub cancelled the unassigned iOS job.
+      # Exercise both status values. Only the read-only check can cross a cancellation.
+      %w[merge_group pull_request workflow_dispatch].product(%w[cancelled failure success skipped], [true, false]).each do |event, result, cancelled|
+        context = {"github.event_name" => event, "github.run_attempt" => "1", "needs.#{platform}-verification.result" => result,
+                   "cancelled()" => cancelled, "success()" => result == "success"}
+        condition = proof.fetch("if")
+        # Without a status function GitHub requires successful dependencies.
+        eligible = result == "success" || condition.match?(/\b(?:always|cancelled|success|failure)\(\)/)
+        assert_equal (event == "merge_group" && result == "cancelled"), eligible && evaluate(condition, context), context.inspect
+        assert_equal (event == "merge_group" && result == "cancelled"), eligible && evaluate(condition, context.except("github.run_attempt"))
+      end
+      %w[1 2].product([true, false]).each do |attempt, cancelled|
+        context = {"github.run_attempt" => attempt, "cancelled()" => cancelled}
+        proof.fetch("steps").each do |step|
+          assert_equal (attempt == "1" && !cancelled), evaluate(step.fetch("if", true), context), step["name"] || step["uses"]
+          refute evaluate(step.fetch("if", true), context.merge("success()" => false))
+        end
       end
       %w[success skipped failure cancelled].product(%w[true false] + [nil]).each do |result, replace|
         context = {"needs.#{platform}-allocation.result" => result, "needs.#{platform}-allocation.outputs.replace" => replace}
         assert_equal (result == "success" && replace == "true"), evaluate(replacement.fetch("if"), context)
+        refute evaluate(replacement.fetch("if"), context.merge("cancelled()" => true))
       end
     end
   end
