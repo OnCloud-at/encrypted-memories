@@ -12,34 +12,26 @@ Both Duo workflows call this script, so the runtime choice exists once.
 """
 import argparse
 import json
-import re
+from pathlib import Path
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ios_simulator import build_key, version_key
+
 DEVICE_TYPE = "iPhone Duo"
 RUNTIME_MAJOR = 27
-RUNTIME_FLOOR = (27, 1)
+RUNTIME_FLOOR = (27, 1, 0)
 
 
 def simctl(*args):
     return subprocess.run(["xcrun", "simctl", *args], check=True, capture_output=True, text=True).stdout
 
 
-def version_key(version):
-    """(major, minor) of an iOS version such as 27.2 or 27.1.2, None for any other text."""
-    match = re.fullmatch(r"([0-9]+)\.([0-9]+)(?:\.[0-9]+)*", version)
-    return None if match is None else (int(match.group(1)), int(match.group(2)))
-
-
 def version_matches(version):
     """iOS 27.1 and every newer minor version of iOS 27 (27.1.2, 27.2, 27.10) match; 27.0 and iOS 28 do not."""
     key = version_key(version)
     return key is not None and key[0] == RUNTIME_MAJOR and key >= RUNTIME_FLOOR
-
-
-def build_key(build):
-    """Compare build versions by their number and letter groups, so 24B10 sorts above 24B5."""
-    return tuple((0, int(part)) if part.isdigit() else (1, part) for part in re.findall(r"\d+|[A-Za-z]+", build))
 
 
 def main(argv):
@@ -51,7 +43,8 @@ def main(argv):
     runtimes = [
         r
         for r in json.loads(simctl("list", "runtimes", "-j"))["runtimes"]
-        if r.get("isAvailable")
+        if r.get("isAvailable") is True
+        and not r.get("isInternal")
         and r.get("platform") == "iOS"
         and version_matches(r["version"])
         and any(t["name"] == DEVICE_TYPE for t in r.get("supportedDeviceTypes", []))
@@ -59,8 +52,8 @@ def main(argv):
     if not types or not runtimes:
         return 0
     runtime = max(runtimes, key=lambda r: (version_key(r["version"]), build_key(r["buildversion"])))
-    sys.stderr.write("runtime " + runtime["identifier"] + " build " + runtime["buildversion"] + "\n")
-    print(simctl("create", arguments.name, types[0]["identifier"], runtime["identifier"]).strip())
+    print(f"iOS {runtime['version']} runtime {runtime['identifier']} build {runtime['buildversion']}", file=sys.stderr)
+    print(simctl("create", arguments.name, types[0]["identifier"], runtime.get("bundlePath") or runtime["identifier"]).strip())
     return 0
 
 

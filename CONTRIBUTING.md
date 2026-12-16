@@ -479,8 +479,8 @@ Each iOS configuration uses at least two jobs (`MIN_IOS_JOBS`) when it has at le
 Each batch uses at most one job per point before the planner distributes the sources.
 `.github/scripts/release_upgrade_config.json` holds the capacity of each configuration: `provision_minutes`,
 `available_gib`, `peak_gib`, `case_gib`, one basis for each number (`measured`, `measured on another runtime`, or
-`estimated`), and the evidence. Each iOS configuration also states `newest_runtime`; exactly one sets it. That one is the
-local default pin and follows the newest installed runtime of its major version; its pinned version is the floor.
+`estimated`), and the evidence. Exactly one iOS configuration sets `default_runtime` to true for local journeys.
+Each configuration uses `runtime_version` as the minimum iOS version for that major release.
 A job plans `provision_minutes` extra minutes and `peak_gib + case_gib x sources x points` GiB, and its free disk at
 the start must reach `available_gib`. The prepare job adds jobs until both limits hold.
 On both platforms the planner can combine point lists and divide stable sources equally between the same jobs.
@@ -521,21 +521,21 @@ A prior hosted journey lost 10.9 GiB over 12 cases (about 0.91 GiB per case); th
 addition to the runtime.
 The job does not delete the exported runtime after the import. Run 43908282083 kept its export until its last disk sample,
 so the 8.18 GiB include the export and the import.
-The iOS 26 job exports the pinned version, checks that the export is that version, imports the one image and selects the
-registered runtime. `xcodebuild -downloadPlatform -buildVersion` takes the OS version (26.5), not a build number, and Apple
-serves different builds of one version (23F73 and 23F77 for iOS 26.5). Every build of the pinned version is accepted. The job
-summary names the version and the build that each iOS job uses, and a different build never fails a job.
+The iOS 26 job first checks the installed runtimes. It skips the download when the selected runtime passes the bundle check.
+Only a successful inventory with no usable runtime permits the job to download iOS 26.5.
+A query error or a bundle mismatch fails the job. The job checks the exported version and imports exactly one image.
+Apple can serve multiple builds for the same version (23F73 and 23F77 for iOS 26.5).
+The job summary records the selected version and build. The planner still reserves time and space for the download.
 The job fails when its available disk is below the declared minimum, and the summary of a blocked release names the disk
 and runtime step outcomes.
 Hosted jobs have run installed upgrades on both iOS versions. In run 49514395366, jobs 152455560226 and 152455560231
 each passed nine iOS 26.5 cases. Other jobs failed. A failed gate blocks both uploads unless a maintainer uses the
 explicit override from `main`.
-The gate pins iPhone on the iOS versions 26.5 (exported and imported by the job) and 27.2, in `runtime_version` of the
-configuration file, and never a build. The image also lists iOS 27.0, iOS 27.1 and a variant of iOS 27.2 under another
-identifier (build 24B91016s). Only the release runtime of a version counts: its identifier is `com.apple.CoreSimulator.SimRuntime.iOS-`
-plus the version with dashes, so a variant is never selected and never blocks the selection. The iOS 27 job follows the newest
-installed iOS 27 runtime, at or above the pinned version, so a newer iOS 27 runtime on the image is no failure. The iOS 26 job
-uses its pinned version when it is installed, and else the newest installed version of iOS 26 above it.
+Each upgrade job selects the newest compatible installed iOS version within its major release.
+The minimum versions are iOS 26.5 and iOS 27.2. The job compares patch versions before build numbers.
+It checks device support when the inventory lists device types. It excludes internal runtimes and device-specific variants.
+A release runtime uses the identifier `com.apple.CoreSimulator.SimRuntime.iOS-` followed by the version with dashes.
+For example, the variant `iOS-27-2-iPhone19-4` (build 24B91016s) cannot replace the standard iOS 27.2 runtime.
 Each case ends with `simctl delete` of its simulator. macOS moves that device's data into `Deleting-<uuid>` directories
 of TMPDIR, which a system process empties asynchronously (#1008). The journey keeps nothing in TMPDIR and must not remove
 these directories, because the system owns them. A hosted runner under load emptied them too slowly: in run 41098205915
@@ -551,11 +551,9 @@ A historical source keeps only its published app; its build scratch is deleted a
 
 The iOS journey installs the new app with `simctl install` over the existing app.
 It never removes the app or resets its data between the old and new phases.
-The release matrix supplies the pinned iOS version (`runtime_version`, major.minor) for each iOS configuration, and no build.
-Without a supplied pin, a local journey uses `IOS_RUNTIME` in `run_journey.py`, the iOS 27 pin of the configuration file (iOS 27.2).
-Every build of the pinned version is accepted, and so is every newer version of the same major version when the pinned
-version is not installed. The journey fails before a device exists only when no runtime of the major version at or above
-the pinned version is installed, or when none of them is available; the message names the installed runtimes.
+The release matrix supplies the minimum iOS version (`runtime_version`, major.minor) for each iOS configuration.
+The local journey defaults to iOS 27 with a minimum of 27.2. The preflight and each case use the same selection rules.
+If no compatible runtime is available, the journey lists the installed runtimes and fails before it creates a device.
 One version can be installed with more than one build. The journey selects the newest build of the selected version and
 passes the bundle path of that runtime to `simctl create`. `simctl create` cannot prove which build a created device boots, so
 the journey reads the version and the build of the booted device with `simctl getenv` and fails when they differ from the
@@ -666,7 +664,7 @@ The plan retains the omitted cases. Automatic release events cannot override the
 
 ## iPhone Duo verification
 
-Build with Xcode 27.1 or newer and install the iOS 27.1 simulator runtime before selecting iPhone Duo.
+Build with Xcode 27.1 or newer. Select an installed iOS 27 runtime that supports iPhone Duo, starting with iOS 27.1.
 `project.yml` keeps the existing deployment targets. The selected Xcode supplies the SDK;
 do not pin a versioned `SDKROOT` or a machine-specific Xcode path.
 
@@ -679,7 +677,11 @@ export IOS_TEST_DESTINATION="platform=iOS Simulator,name=iPhone Duo,OS=latest"
 unset IOS_TEST_DESTINATION
 ```
 
-The override is optional. Without it, the scripts keep selecting an installed iPhone simulator.
+Without an override, app and UI tests select one available standard iPhone. They use the newest supported iOS version
+before they rank the models. They prefer iOS 27 (minimum 27.2) and fall back to iOS 26 (minimum 26.5).
+The minimum versions come from `.github/scripts/release_upgrade_config.json`. The scripts report the selected version.
+The separate Duo job selects its own runtime. The default command fails if no supported standard iPhone is available.
+Use an explicit destination to diagnose another version or device.
 A named override selects the newest matching runtime. `OS=27` matches 27.x; `OS=27.1` matches
 27.1 and 27.1.x. A three-component value such as `OS=27.1.0` matches exactly, with missing runtime
 components treated as zero. An omitted OS or `OS=latest` selects the newest runtime.

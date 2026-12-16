@@ -20,20 +20,14 @@ from release_upgrade import PINS  # noqa: E402
 VERSION = re.compile(r'[0-9]+\.[0-9]+')
 
 
-def version_key(version):
-    """(major, minor) of an iOS version such as 27.2 or 27.2.1; None when the text is no version."""
-    match = re.fullmatch(r'([0-9]+)\.([0-9]+)(?:\.[0-9]+)*', str(version))
-    return None if match is None else (int(match.group(1)), int(match.group(2)))
-
-
 def requested_runtime(environ=None):
-    """The pinned iOS version, from the environment or, without one, from the newest_runtime configuration.
+    """The pinned iOS version, from the environment or, without one, from the default_runtime configuration.
 
     The result names the version and its major version. A supplied version must be a major.minor version."""
     environ = os.environ if environ is None else environ
     supplied = environ.get('UPGRADE_RUNTIME_VERSION')
     if supplied is None:
-        supplied = next(pin['runtime_version'] for key, pin in PINS.items() if key[0] == 'iOS' and pin.get('newest_runtime'))
+        supplied = next(pin['runtime_version'] for key, pin in PINS.items() if key[0] == 'iOS' and pin.get('default_runtime'))
     elif not VERSION.fullmatch(supplied):
         raise ValueError('The Simulator runtime version must be a major.minor version such as 27.2')
     return {'version': supplied, 'major': supplied.split('.')[0]}

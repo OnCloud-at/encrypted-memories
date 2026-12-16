@@ -705,6 +705,7 @@ class PullRequestWorkflowTests < Minitest::Test
     end
     %w[iOSApp/** iOSWidget/** project.yml scripts/verify-ios-app-tests.sh scripts/build-paths.sh
        .github/scripts/run_ui_tests_with_retry.sh .github/scripts/nightly_ui_evidence.py
+       .github/scripts/ios_simulator.py
        .github/workflows/duo-ui-tests.yml].each do |path|
       assert_includes paths, path
     end

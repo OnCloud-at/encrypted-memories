@@ -49,22 +49,21 @@ PINS = {(item["platform"], item["os"], item["device"]): item for item in CONFIG[
 def validate_pins(pins):
     """Every iOS configuration pins an iOS version (`runtime_version`, major.minor, in the major version `os`) and never a
     build: Apple serves more than one build for a version and replaces builds, so every build of the version is
-    accepted. Every iOS configuration also states `newest_runtime`; exactly one sets it. That one is the local default pin
-    and follows the newest installed runtime of its major version, with the pinned version as the floor. The other
-    configurations use their pinned version when it is installed. A new configuration without the fields, or with a build
+    accepted. Exactly one configuration sets `default_runtime` for local runs. Each major uses
+    the newest compatible installed release at or above its floor. A configuration without the fields, or with a build
     field, fails when this module loads."""
     ios = [key for key in pins if key[0] == "iOS"]
     for key in ios:
-        if not isinstance(pins[key].get("newest_runtime"), bool):
-            raise UpgradeError(f"newest_runtime must be true or false for {key} in release_upgrade_config.json")
+        if not isinstance(pins[key].get("default_runtime"), bool):
+            raise UpgradeError(f"default_runtime must be true or false for {key} in release_upgrade_config.json")
         version = pins[key].get("runtime_version")
         if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+", version) or version.split(".")[0] != key[1]:
             raise UpgradeError(f"runtime_version must be a major.minor version of iOS {key[1]} for {key} in release_upgrade_config.json")
         for field in ("runtime_build", "runtime_build_alternatives"):
             if field in pins[key]:
                 raise UpgradeError(f"{field} must not be pinned for {key}: every build of the version is accepted")
-    if sum(pins[key]["newest_runtime"] for key in ios) != 1:
-        raise UpgradeError("Exactly one iOS configuration must set newest_runtime in release_upgrade_config.json")
+    if sum(pins[key]["default_runtime"] for key in ios) != 1:
+        raise UpgradeError("Exactly one iOS configuration must set default_runtime in release_upgrade_config.json")
 
 
 validate_pins(PINS)

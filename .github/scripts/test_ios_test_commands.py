@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
+from ios_simulator import select_device
+
 
 class IOSTestCommands(unittest.TestCase):
     def setUp(self):
@@ -20,7 +22,8 @@ class IOSTestCommands(unittest.TestCase):
         shutil.copy(source, self.root / 'scripts')
         self.ci_scripts = self.root / '.github/scripts'
         self.ci_scripts.mkdir(parents=True)
-        shutil.copy(Path(__file__).with_name('nightly_ui_evidence.py'), self.ci_scripts)
+        for file in ('nightly_ui_evidence.py', 'ios_simulator.py', 'release_upgrade_config.json'):
+            shutil.copy(Path(__file__).with_name(file), self.ci_scripts)
         (self.root / 'scripts/build-paths.sh').write_text('''ENCRYPTED_MEMORIES_BUILD_ROOT="$TEST_ROOT"
 ENCRYPTED_MEMORIES_XCODE_SOURCE_PACKAGES="$TEST_ROOT/packages"
 ENCRYPTED_MEMORIES_XCODE_PACKAGE_CACHE="$TEST_ROOT/cache"
@@ -40,14 +43,16 @@ if sys.argv[1:4] == ['simctl', 'list', 'devices']:
     devices = {'devices': {
         'com.apple.CoreSimulator.SimRuntime.iOS-26-0': [
             {'name': 'iPhone 17', 'udid': 'older-simulator-test', 'isAvailable': True}],
-        'com.apple.CoreSimulator.SimRuntime.iOS-27-0': [
+        'com.apple.CoreSimulator.SimRuntime.iOS-26-5': [
+            {'name': 'iPhone 17 Pro', 'udid': 'older-pro', 'isAvailable': True}],
+        'com.apple.CoreSimulator.SimRuntime.iOS-27-2': [
             {'name': 'iPhone 17', 'udid': 'simulator-test', 'isAvailable': True}],
         'com.apple.CoreSimulator.SimRuntime.iOS-27-1': [
             {'name': 'iPhone Duo', 'udid': 'duo-test', 'isAvailable': True}]}}
     if os.environ.get('TEST_PATCH_RUNTIME') == '1':
         devices['devices']['com.apple.CoreSimulator.SimRuntime.iOS-27-1-1'] = [
             {'name': 'iPhone Duo', 'udid': 'patched-duo-test', 'isAvailable': True}]
-    print(json.dumps(devices))
+    print(os.environ.get('TEST_DEVICES_JSON') or json.dumps(devices))
 if sys.argv[1:3] == ['simctl', 'bootstatus']:
     raise SystemExit(int(os.environ.get('TEST_BOOT_EXIT', '0')))
 if sys.argv[1:2] == ['simctl'] and sys.argv[2:3] == ['boot']:
@@ -92,6 +97,7 @@ if sys.argv[1:2] == ['xcodebuild']:
                            TEST_XCODEBUILD_EXIT="0", TEST_BOOT_START_EXIT="0", TEST_SHUTDOWN_EXIT="0")
         environment.pop('TEST_PASSED', None)
         environment.pop('TEST_SUMMARY', None)
+        environment.pop('TEST_DEVICES_JSON', None)
         environment.update(options)
         (self.root / "commands.jsonl").write_text("")
         result = subprocess.run(['bash', str(self.root / 'scripts/verify-ios-app-tests.sh'), mode],
@@ -111,7 +117,43 @@ if sys.argv[1:2] == ['xcodebuild']:
                 invocation = self.commands[-1]
                 self.assertEqual(invocation[-1], 'test')
                 self.assertEqual(invocation[invocation.index('-scheme') + 1], scheme)
+                self.assertEqual(invocation[invocation.index('-destination') + 1], 'platform=iOS Simulator,id=simulator-test')
+                self.assertIn('iOS 27.2', result.stderr)
+                self.assertEqual(sum(cmd[:3] == ['simctl', 'list', 'devices'] for cmd in self.commands), 1)
                 self.assertTrue(any('-resolvePackageDependencies' in command for command in self.commands))
+
+    def test_default_chooses_the_newest_supported_standard_iphone_before_ranking_models(self):
+        def phone(name, udid, available=True):
+            return dict(name=name, udid=udid, isAvailable=available)
+
+        older = {
+            '26-5': [phone('iPhone 17 Pro', 'older-pro')],
+            '26-6': [phone('iPhone 17', 'newer-26')],
+            '27-0': [phone('iPhone 17 Pro', 'old-27')],
+            '27-4': [phone('iPhone Duo', 'duo'), phone('iPhone 17 Pro', 'offline', False),
+                     dict(phone('iPhone 17', 'renamed-duo'), deviceTypeIdentifier='com.apple.CoreSimulator.SimDeviceType.iPhone-Duo'),
+                     dict(phone('iPhone 17', 'tablet'), deviceTypeIdentifier='com.apple.CoreSimulator.SimDeviceType.iPad-Pro')],
+            '27-5-iPhone19-4': [phone('iPhone 17 Pro', 'variant')],
+        }
+        cases = [
+            ({**older, '27-2': [phone('iPhone 17 Pro', 'old-pro')],
+              '27-3-2': [phone('iPhone 17', 'old-patch')],
+              '27-3-10': [phone('iPhone 18 Pro', 'newest')]}, 'newest', '27.3.10'),
+            ({**older, '27-2': [phone('iPhone 18 Pro', 'other'), phone('iPhone 17', 'preferred')],
+              '28-0': [phone('iPhone 17 Pro', 'future')]}, 'preferred', '27.2'),
+            ({**older, '27-3': [dict(phone('CI', 'renamed'),
+                                     deviceTypeIdentifier='com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro')]},
+             'renamed', '27.3'),
+            (older, 'newer-26', '26.6'),
+        ]
+        for inventory, expected, version in cases:
+            with self.subTest(expected=expected):
+                devices = {'com.apple.CoreSimulator.SimRuntime.iOS-' + key: rows for key, rows in inventory.items()}
+                self.assertEqual(select_device(devices, '', 'latest'), (version, expected))
+        unusable = {'com.apple.CoreSimulator.SimRuntime.iOS-' + key: older[key] for key in ('27-0', '27-4')}
+        result = self.run_script(IOS_TEST_ACTION='boot-simulator', TEST_DEVICES_JSON=json.dumps({'devices': unusable}))
+        self.assertEqual(result.returncode, 69, result.stderr)
+        self.assertFalse(any(cmd[:2] == ['simctl', 'boot'] for cmd in self.commands))
 
     def test_explicit_simulator_id_boots_before_both_test_modes(self):
         for mode in ['hosted', 'ui']:

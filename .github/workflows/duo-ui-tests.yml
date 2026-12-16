@@ -23,6 +23,7 @@ on:
       - ".github/scripts/nightly_ui_evidence.py"
       - ".github/scripts/run_ui_tests_with_retry.sh"
       - ".github/scripts/create_duo_simulator.py"
+      - ".github/scripts/ios_simulator.py"
       - ".github/workflows/duo-ui-tests.yml"
   workflow_dispatch:
 

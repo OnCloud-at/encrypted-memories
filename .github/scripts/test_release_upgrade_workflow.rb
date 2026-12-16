@@ -210,13 +210,13 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     provision = steps.find { |step| step["id"] == "ios26-runtime" }
     refute_nil provision, "iOS 26 needs an explicit runtime provisioning step"
     assert_equal "needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS' && matrix.os == '26'", provision.fetch("if")
-    assert_equal({"UPGRADE_RUNTIME_VERSION" => "${{ matrix.runtime_version }}"}, provision.fetch("env"), "the pin is the version and no build")
     assert_includes provision.fetch("run"), '-buildVersion "$UPGRADE_RUNTIME_VERSION"'
     selection = steps.find { |step| step["id"] == "ios-runtime" }
     refute_nil selection, "every iOS job selects and reports its runtime before the journey"
     assert_equal "needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS'", selection.fetch("if")
     assert_equal({"UPGRADE_OS" => "${{ matrix.os }}", "UPGRADE_DEVICE" => "${{ matrix.device }}",
                   "UPGRADE_RUNTIME_VERSION" => "${{ matrix.runtime_version }}"}, selection.fetch("env"))
+    assert_equal selection.fetch("env"), provision.fetch("env"), "use the same configuration for the probe and journey"
     assert_includes selection.fetch("run"), 'run_journey.py --check-runtime'
     assert_includes selection.fetch("run"), '$GITHUB_STEP_SUMMARY'
     assert_operator steps.index(provision), :<, steps.index(selection)
@@ -582,7 +582,9 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
       SH
       File.write(File.join(bin, "xcrun"), <<~'SH')
         #!/bin/bash
-        if [[ -f "$(dirname "$0")/bad-runtime" ]]; then
+        if [[ -f "$HOME/broken-query" ]]; then
+          exit 69
+        elif [[ -f "$HOME/bad-runtime" ]]; then
           echo '{"runtimes": []}'
         else
           build="$(cat "$HOME/stub-build" 2>/dev/null || echo 23F77)"
@@ -604,12 +606,21 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
       env = {"PATH" => "#{bin}:#{ENV.fetch('PATH')}", "RUNNER_TEMP" => dir, "HOME" => dir, "GITHUB_STEP_SUMMARY" => summary,
              "UPGRADE_RUNTIME_VERSION" => "26.5", "UPGRADE_OS" => "26", "UPGRADE_DEVICE" => "iPhone"}
       quiet = {chdir: root, out: File::NULL, err: File::NULL}
-      assert system(env, "bash", "-c", provision, **quiet), "matching runtime must pass"
+      assert system(env.merge("DOWNLOAD_FAIL" => "1"), "bash", "-c", provision, **quiet), "use the installed runtime without a download"
+      File.write(File.join(dir, "broken-query"), "")
+      refute system(env, "bash", "-c", provision, **quiet), "a failed inventory query cannot prove a missing runtime"
+      File.unlink(File.join(dir, "broken-query"))
+      File.write(File.join(dir, "stub-build"), "23F00")
+      refute system(env, "bash", "-c", provision, **quiet), "an unreadable bundle must fail before the download"
+      File.unlink(File.join(dir, "stub-build"))
+      File.write(File.join(dir, "bad-runtime"), "")
+      assert system(env, "bash", "-c", provision, **quiet), "download the configured version if no usable runtime is installed"
       # Another build of the pinned version is accepted: the pin names the version only.
       assert system(env.merge("BAD_BUILD" => "1"), "bash", "-c", provision, **quiet), "another build of the version must pass"
       %w[DOWNLOAD_FAIL BAD_EXPORT EXTRA_IMAGE EXTRA_BUNDLE IMPORT_FAIL].each do |failure|
         refute system(env.merge(failure => "1"), "bash", "-c", provision, **quiet), "#{failure} must block the journey"
       end
+      File.unlink(File.join(dir, "bad-runtime"))
       # The selection step reports the version and the build that the job uses, whatever the build is.
       %w[23F77 23F99].each do |build|
         File.write(summary, "")
@@ -618,7 +629,7 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
         assert_includes File.read(summary), "### iOS Simulator runtime"
         assert_includes File.read(summary), "iOS 26.5, build #{build}"
       end
-      File.write(File.join(bin, "bad-runtime"), "")
+      File.write(File.join(dir, "bad-runtime"), "")
       refute system(env, "bash", "-c", selection, **quiet), "a missing runtime of the major version must fail the job"
     end
   end

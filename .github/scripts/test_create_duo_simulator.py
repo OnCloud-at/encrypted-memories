@@ -46,7 +46,7 @@ class CreateDuoSimulatorTests(unittest.TestCase):
             if create_fails:
                 env["STUB_FAIL"] = "1"
             result = subprocess.run(
-                [sys.executable, "-B", str(SCRIPT), "--name", "Test Duo"], env=env, capture_output=True, text=True
+                [sys.executable, "-I", "-B", str(SCRIPT), "--name", "Test Duo"], env=env, capture_output=True, text=True
             )
             created = (root / "create.txt").read_text().strip() if (root / "create.txt").exists() else None
             return result, created
@@ -69,6 +69,7 @@ class CreateDuoSimulatorTests(unittest.TestCase):
             "an older minor version than 27.1": ([DUO_TYPE], [runtime(version="27.0")]),
             "not a version": ([DUO_TYPE], [runtime(version="27")]),
             "runtime not available": ([DUO_TYPE], [runtime(available=False)]),
+            "internal runtime": ([DUO_TYPE], [dict(runtime(), isInternal=True)]),
             "another platform": ([DUO_TYPE], [runtime(platform="watchOS")]),
             "runtime without the Duo type": ([DUO_TYPE], [runtime(types=("iPhone 17",))]),
         }
@@ -80,8 +81,12 @@ class CreateDuoSimulatorTests(unittest.TestCase):
                 self.assertIsNone(created)
 
     def test_a_patch_runtime_of_27_1_matches(self):
-        result, _ = self.run_script([DUO_TYPE], [runtime(version="27.1.2")])
+        # A Duo-specific runtime can have a separate identifier. Its patch version still decides before the build.
+        latest = dict(runtime(version="27.1.10", build="24B1"), bundlePath="/runtimes/iOS Duo.simruntime")
+        result, created = self.run_script([DUO_TYPE], [runtime(version="27.1.2", build="24B99"), latest])
         self.assertEqual(result.stdout.strip(), UDID)
+        self.assertTrue(created.endswith(latest["bundlePath"]))
+        self.assertIn("iOS 27.1.10", result.stderr)
 
     def test_a_newer_minor_version_of_ios_27_is_used_and_beats_an_older_one_with_a_higher_build(self):
         # The hosted image replaces runtimes: iOS 27.2 must not turn the Duo job red, and the version decides before the build.
