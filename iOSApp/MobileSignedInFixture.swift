@@ -1061,7 +1061,9 @@ import os
         func url() async throws -> URL {
             if let written { return written }
             let short = ProcessInfo.processInfo.arguments.contains(MobileSignedInFixture.shortPlayableVideoArgument)
-            let url = try await Self.make(seconds: short ? 8 : 60)
+            // A system menu can hold XCTest for 60 seconds. A video that ends then can hide a missing stop.
+            // Keep the 60 frames. Only the end-of-playback test needs the short clip.
+            let url = try await Self.make(frameCount: short ? 8 : 60, secondsPerFrame: short ? 1 : 10)
             written = url
             return url
         }
@@ -1069,6 +1071,10 @@ import os
         /// A grey 160 x 160 H.264 clip of `seconds` seconds in the temporary directory. The caller removes it when
         /// done.
         static func make(seconds: Int = 60) async throws -> URL {
+            try await make(frameCount: seconds, secondsPerFrame: 1)
+        }
+
+        private static func make(frameCount: Int, secondsPerFrame: Int) async throws -> URL {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
             let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
             defer { if writer.status == .writing { writer.cancelWriting() } }
@@ -1094,7 +1100,7 @@ import os
                 memset(address, 128, CVPixelBufferGetDataSize(frame))
             }
             CVPixelBufferUnlockBaseAddress(frame, [])
-            for index in 0..<seconds {
+            for index in 0..<frameCount {
                 // A loaded hosted runner can take minutes to accept a frame (#1723). The bound only ends a writer that
                 // never takes it; a free runner takes each frame at once.
                 let deadline = ContinuousClock.now.advanced(by: .seconds(600))
@@ -1102,9 +1108,10 @@ import os
                     try await Task.sleep(for: .milliseconds(10))
                 }
                 try Task.checkCancellation()
-                guard input.isReadyForMoreMediaData,
-                    adaptor.append(frame, withPresentationTime: CMTime(value: Int64(index), timescale: 1))
-                else { throw MobileFixtureError.unavailable }
+                let time = CMTime(value: Int64(index * secondsPerFrame), timescale: 1)
+                guard input.isReadyForMoreMediaData, adaptor.append(frame, withPresentationTime: time) else {
+                    throw MobileFixtureError.unavailable
+                }
             }
             input.markAsFinished()
             await writer.finishWriting()

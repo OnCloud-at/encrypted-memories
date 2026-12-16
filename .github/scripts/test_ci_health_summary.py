@@ -22,7 +22,7 @@ def job(job_id, name, conclusion="failure", steps=()):
 
 
 def step(name, conclusion):
-    return {"name": name, "conclusion": conclusion}
+    return {"name": name, "status": "completed", "conclusion": conclusion}
 
 
 def reader(notes_by_id):
@@ -34,6 +34,29 @@ def reader(notes_by_id):
 
 
 class SummaryTests(unittest.TestCase):
+    def test_queue_results_follow_only_the_matching_failed_worker_and_exact_reporting_step(self):
+        worker = {**job(1, "iOS verification", "cancelled"), "runner_id": 0, "labels": ["xcode-27"]}
+        gate = job(2, "iOS app tests", steps=[step("Require hosted tests", "failure")])
+        notes = reader({1: [{"annotation_level": "failure", "message": health.kinds.upgrade.NOT_ACQUIRED}], 2: [], 3: []})
+        for result in [gate, job(2, "Shared architecture", steps=[step("Require contracts and both platform builds", "failure")])]:
+            text = health.summary([worker, result], 1, notes, RUN)
+            self.assertIn("Infrastructure only", text)
+            self.assertIn("Reports the result of a failed job", text)
+        for jobs, env in [([worker, gate], dict(RUN, RUN_EVENT="pull_request")), ([gate], RUN),
+                          ([worker, dict(gate, name="macOS app shell")], RUN),
+                          ([worker, dict(gate, steps=[step("Set up job", "failure")])], RUN),
+                          ([worker, dict(gate, steps=gate["steps"] + [step("Cleanup", "failure")])], RUN),
+                          ([worker, gate, job(3, "Replacement for iOS verification", "success")], RUN)]:
+            self.assertIn("Real failure in 1", health.summary(jobs, 1, notes, env))
+
+    def test_package_gate_needs_both_the_debug_and_release_workers(self):
+        gate = job(2, "Swift package tests", steps=[step("Require all package and SDK tests", "failure")])
+        for name in ("Package verification and style", "macOS verification", "iOS verification"):
+            with self.subTest(worker=name):
+                worker = job(1, name)
+                text = health.summary([worker, gate], 1, reader({1: LOST, 2: []}), RUN)
+                self.assertEqual(name != "iOS verification", "Infrastructure only" in text)
+
     def test_a_job_that_lost_its_runner_is_infrastructure_only(self):
         text = health.summary([job(1, "iOS verification", steps=[step("Check out source", "success"), step("Run all hosted tests", "cancelled")])],
                               1, reader({1: LOST}), RUN)
@@ -46,7 +69,7 @@ class SummaryTests(unittest.TestCase):
                                                                       step("Report", "skipped")])],
                               1, reader({1: RECORDED["real_failure_job_142938714006"]}), RUN)
         self.assertIn("Real failure in 1 of 1 failed jobs", text)
-        self.assertIn("| Package verification | Real failure: a step failed, and no annotation names the infrastructure | Run all package tests |", text)
+        self.assertIn("| Package verification | Real failure: the infrastructure alone does not explain the failure | Run all package tests |", text)
 
     def test_one_real_failure_next_to_a_time_limit_is_a_real_failure(self):
         jobs = [job(1, "Nightly (iPhone Duo)", "cancelled"), job(2, "Nightly (default)")]
@@ -60,7 +83,7 @@ class SummaryTests(unittest.TestCase):
         text = health.summary(jobs, 1, reader({1: [{"annotation_level": "failure", "message": "The operation was canceled."}]}), RUN)
         self.assertIn("No real failure found.", text)
         self.assertIn("| cancelled by a person | Cancelled, and no time limit was reached | - |", text)
-        self.assertIn("| unreadable | Unknown: the annotations of the job cannot be read | - |", text)
+        self.assertIn("| unreadable | Unknown: missing or inconsistent job data | - |", text)
 
     def test_a_time_limit_next_to_a_cancelled_job_is_not_called_infrastructure_only(self):
         jobs = [job(1, "Nightly (iPhone Duo)", "cancelled"), job(2, "cancelled by a person", "cancelled")]

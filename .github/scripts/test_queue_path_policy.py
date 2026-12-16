@@ -100,6 +100,7 @@ class UiEndToEndTests(unittest.TestCase):
             ('Packages/EncryptedMemoriesKit/Package.swift', True, 'the package manifest rule'),
             ('Packages/EncryptedMemoriesKit/Package.resolved', True, 'the package manifest rule'),
             ('scripts/verify-ios-app-tests.sh', True, 'the UI tooling file rule'),
+            ('.github/scripts/nightly_ui_evidence.py', True, 'the result bundle controls the UI runner retry'),
             ('Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Assets.json',
              True, 'the Resources bundle rule'),
             ('Packages/EncryptedMemoriesKit/Sources/AccountStateCore/Resources/FeatureFlags.json',

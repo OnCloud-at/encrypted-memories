@@ -168,6 +168,7 @@ actor ProtonRequestGovernor {
     nonisolated let workMeasurements: SupportWorkMeasurements
     private let configuration: Configuration
     private let now: @Sendable () -> Date
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
     /// Lock-based so a nonisolated caller can open and close a cause without an actor hop.
     nonisolated let causes = ProtonRequestCauseScopes()
     private var tally = ProtonRequestTally()
@@ -188,6 +189,7 @@ actor ProtonRequestGovernor {
     init(
         configuration: Configuration = .production,
         now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         workMeasurements: SupportWorkMeasurements = SupportWorkMeasurements(),
         summaryLog: @escaping @Sendable ([String: String]) -> Void = {
             PhotoDiagnostics.shared.emitDebug("ProtonRequests", $0)
@@ -198,6 +200,7 @@ actor ProtonRequestGovernor {
         self.configuration = configuration
         self.workMeasurements = workMeasurements
         self.now = now
+        self.sleep = sleep
         self.summaryLog = summaryLog
         self.traceNow = traceNow
         self.requestLog = requestLog
@@ -541,8 +544,8 @@ actor ProtonRequestGovernor {
     private func scheduleWake(_ scope: ProtonRequestScope, at date: Date) {
         wakeTasks[scope]?.cancel()
         let delay = max(0, date.timeIntervalSince(now()))
-        wakeTasks[scope] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
+        wakeTasks[scope] = Task { [weak self, sleep] in
+            try? await sleep(delay)
             guard !Task.isCancelled else { return }
             await self?.wake(scope)
         }

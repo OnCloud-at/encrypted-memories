@@ -20,6 +20,85 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     end
   end
 
+  def macos_rehearsal
+    YAML.load_file(File.expand_path("../workflows/macos-upgrade-rehearsal.yml", __dir__))
+  end
+
+  def test_macos_rehearsal_is_manual_read_only_and_uses_the_release_toolchain
+    workflow = macos_rehearsal
+    events = workflow["on"] || workflow.fetch(true)
+    assert_equal ["workflow_dispatch"], events.keys
+    inputs = events.dig("workflow_dispatch", "inputs")
+    assert_equal %w[release_tag source_tag use_selected_revision], inputs.keys.sort
+    assert_equal false, inputs.dig("use_selected_revision", "default")
+    assert_equal({"contents" => "read"}, workflow.fetch("permissions"))
+    assert_equal ["rehearse"], workflow.fetch("jobs").keys
+    job = workflow.dig("jobs", "rehearse")
+    refute job.key?("permissions")
+    refute job["continue-on-error"]
+    assert_equal "xcode-27", job.fetch("runs-on")
+    assert_equal @workflow.dig("env", "DEVELOPER_DIR"), job.dig("env", "DEVELOPER_DIR")
+    refute_match(/secrets\.|--allow-macos-desktop|--override|altool|fastlane|apple-distribution/i, workflow.to_json)
+    steps = job.fetch("steps")
+    steps.each do |step|
+      refute step["continue-on-error"]
+      refute_includes step["run"].to_s, "${{"
+    end
+    actions = steps.select { |step| step["uses"] }
+    release = @jobs.dig("upgrade", "steps").map { |step| step["uses"] unless step["id"] == "cache" }.compact
+    assert_equal release, actions.map { |step| step.fetch("uses") }
+    assert_equal 0, actions.first.dig("with", "fetch-depth")
+    assert_equal false, actions.first.dig("with", "persist-credentials")
+    assert_equal "always()", actions.last["if"]
+    assert_includes actions.last.dig("with", "path"), "UpgradeCheck/evidence"
+    assert_includes actions.last.dig("with", "path"), "macos-upgrade.log"
+    assert_equal 14, actions.last.dig("with", "retention-days")
+    assert_includes steps.map { |step| step["run"] }.join, "verify_xcode_toolchain.sh"
+    assert_includes steps.map { |step| step["run"] }.join, "--check-free-disk"
+  end
+
+  def test_macos_rehearsal_rejects_bad_tags_and_preserves_journey_failures
+    steps = macos_rehearsal.dig("jobs", "rehearse", "steps")
+    plan = steps.find { |step| step["id"] == "plan" }.fetch("run")
+    journey = steps.find { |step| step["id"] == "journey" }.fetch("run")
+    root = File.expand_path("../..", __dir__)
+    Dir.mktmpdir do |dir|
+      env = { "SOURCE_TAG" => "v1.0.5", "RELEASE_TAG" => "v1.2.1", "USE_CHECKOUT" => "false",
+              "GITHUB_SHA" => "a" * 40, "RUNNER_TEMP" => dir, "GITHUB_OUTPUT" => File.join(dir, "output") }
+      [["--help", "v1.2.1"], ["v1.0.4", "v1.2.1"], ["v1.0.5-beta.1", "v1.2.1"],
+       ["v1.0.5", "HEAD"], ["v1.2.1", "v1.2.1"], ["v1.2.1", "v1.2.0"]].each do |source, target|
+        bad = env.merge("SOURCE_TAG" => source, "RELEASE_TAG" => target)
+        refute system(bad, "bash", "-c", plan, chdir: root, out: File::NULL, err: File::NULL), [source, target].inspect
+      end
+      refute File.exist?(env["GITHUB_OUTPUT"])
+      # Only the stub runs. A test of this workflow must never start a real desktop session.
+      FileUtils.mkdir_p(File.join(dir, "scripts"))
+      File.write(File.join(dir, "scripts/test-release-upgrade.sh"), <<~'SH')
+        printf '%s\n' "$@" > arguments
+        echo 'PASS macOS: sample'
+        echo 'diagnostic'
+        exit "$RESULT"
+      SH
+      %w[false true].each do |selected|
+        source = selected == "true" ? "v1.2.1" : "v1.0.5"
+        result = selected == "true" ? 65 : 0
+        run = env.merge("SOURCE_TAG" => source, "USE_CHECKOUT" => selected, "RESULT" => result.to_s)
+        FileUtils.rm_f(env["GITHUB_OUTPUT"])
+        assert system(run, "bash", "-c", plan, chdir: root)
+        output = File.read(env["GITHUB_OUTPUT"])
+        assert_match(/^os=27$/, output)
+        assert_match(/^available_gib=32(?:\.0)?$/, output)
+        log, status = Open3.capture2e(run, "bash", "-c", journey, chdir: dir)
+        assert_equal result, status.exitstatus, log
+        assert_includes log, "PASS macOS: sample"
+        assert_includes File.read(File.join(dir, "macos-upgrade.log")), "diagnostic"
+        args = selected == "true" ? ["--target", env["GITHUB_SHA"], "--working-copy"] : ["--target", "v1.2.1"]
+        args += ["--release-tag", "v1.2.1", "--sources", source, "--platform", "macOS"]
+        assert_equal args, File.readlines(File.join(dir, "arguments"), chomp: true)
+      end
+    end
+  end
+
   def test_both_platform_archives_finish_before_the_upgrade_gate_and_upload
     assert_includes Array(@jobs.fetch("upgrade").fetch("needs")), "build"
     assert_includes Array(@jobs.fetch("upload").fetch("needs")), "upgrade"
@@ -35,6 +114,12 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     upload = @jobs.fetch("upload").fetch("steps").map { |step| step["run"].to_s }.join("\n")
     assert_includes upload, "altool --upload-package"
     refute_includes upload, "xcodebuild archive"
+  end
+
+  def test_archive_jobs_skip_dependency_cache_publication
+    steps = @jobs.fetch("build").fetch("steps")
+    prepare = steps.find { |step| step["uses"] == "./.github/actions/prepare-apple-build" }
+    assert_equal "false", prepare.dig("with", "save-cache")
   end
 
   # An ML model release (ml-model-*) fires the same release event as an app release. Its run must skip every job
@@ -68,25 +153,28 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     refute_empty points
     assert_equal points.uniq, points
     matrix = @jobs.fetch("upgrade").dig("strategy", "matrix")
-    assert_includes @jobs.fetch("upgrade").fetch("name"), "${{ matrix.os }}"
-    assert_includes @jobs.fetch("upgrade").fetch("name"), "${{ matrix.device }}"
+    assert_includes @jobs.fetch("upgrade").fetch("name"), "format('Test installed upgrades on {0} {1} {2} ({3})', matrix.platform, matrix.os, matrix.device, matrix.shard)"
     assert_equal "${{ fromJSON(needs.prepare.outputs.upgrade_matrix) }}", matrix
     assert_equal "${{ steps.upgrade-plan.outputs.upgrade_matrix }}", @jobs.fetch("prepare").fetch("outputs").fetch("upgrade_matrix")
     plan = @jobs.fetch("prepare").fetch("steps").find { |step| step["id"] == "upgrade-plan" }
     refute_nil plan
+    assert_equal "${{ steps.revision.outputs.commit_sha }}", plan.dig("env", "TARGET_COMMIT")
+    assert_equal "${{ vars.RELEASE_UPGRADE_PROFILE }}", plan.dig("env", "UPGRADE_PROFILE")
+    sources = %w[v1.0.5 v1.1.0 v1.2.0]
     [points, points + (1..5).map { |index| "extra.#{index}" }].each do |listed|
       generated = IO.popen(["python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); " \
-        "import release_upgrade as r, test_release_upgrade as t; print(json.dumps(r.upgrade_matrix(['a', 'b', 'c'], sys.argv[2].split(), t.synthetic_capacity())))",
-                            File.expand_path(__dir__), listed.join(" ")], &:read)
+        "import release_upgrade as r; print(json.dumps(r.upgrade_matrix(sys.argv[3:], sys.argv[2].split())))",
+                            File.expand_path(__dir__), listed.join(" "), *sources], &:read)
       shards = JSON.parse(generated).fetch("include")
       shards.group_by { |shard| [shard.fetch("platform"), shard.fetch("os"), shard.fetch("device")] }.each do |configuration, group|
-        covered = group.flat_map { |shard| shard.fetch("points").split }
-        assert_equal listed.sort, covered.sort, "#{configuration} shards must cover every point exactly once"
+        covered = group.flat_map { |shard| shard.fetch("sources").split.product(shard.fetch("points").split) }
+        assert_equal sources.product(listed).sort, covered.sort, "#{configuration} must cover each release and point once"
       end
       assert_equal shards.length, shards.map { |shard| [shard.fetch("platform"), shard.fetch("os"), shard.fetch("device"), shard.fetch("shard")] }.uniq.length
     end
     run = @jobs.fetch("upgrade").fetch("steps").find { |step| step["name"] == "Test installed upgrades" }
     assert_equal "${{ matrix.points }}", run.fetch("env").fetch("UPGRADE_POINTS")
+    assert_equal "${{ matrix.sources }}", run.fetch("env").fetch("UPGRADE_SOURCES")
     assert_equal "${{ matrix.os }}", run.fetch("env")["UPGRADE_OS"]
     assert_equal "${{ matrix.device }}", run.fetch("env")["UPGRADE_DEVICE"]
     assert_equal "${{ matrix.runtime_version }}", run.fetch("env")["UPGRADE_RUNTIME_VERSION"]
@@ -96,6 +184,25 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     assert_includes artifact.dig("with", "name"), "${{ matrix.shard }}"
     assert_includes artifact.dig("with", "name"), "${{ matrix.os }}"
     assert_includes artifact.dig("with", "name"), "${{ matrix.device }}"
+    cache = @jobs.fetch("upgrade").fetch("steps").find { |step| step["id"] == "cache" }
+    %w[key restore-keys].each { |field| assert_includes cache.dig("with", field), "${{ matrix.group }}" }
+  end
+
+  def test_journey_gets_only_the_assigned_versions_and_points_and_propagates_failure
+    command = @jobs.fetch("upgrade").fetch("steps").find { |step| step["id"] == "journey" }.fetch("run")
+    Dir.mktmpdir do |dir|
+      Dir.mkdir(File.join(dir, "scripts"))
+      File.write(File.join(dir, "scripts/test-release-upgrade.sh"), 'printf "%s\n" "$@" > arguments; exit "${RESULT:-0}"')
+      env = {"RUNNER_TEMP" => dir, "TARGET_COMMIT" => "abc", "TARGET_RELEASE_TAG" => "v1.2.1",
+             "UPGRADE_SOURCES" => "v1.0.5 v1.1.0", "UPGRADE_PLATFORM" => "iOS", "JOURNEY_LINES" => "^PASS",
+             "UPGRADE_POINTS" => "backup.remoteReceipt model.installRecord"}
+      assert system(env, "bash", "-c", command, chdir: dir)
+      assert_equal %w[--target abc --release-tag v1.2.1 --sources v1.0.5 v1.1.0 --platform iOS --points backup.remoteReceipt model.installRecord],
+                   File.readlines(File.join(dir, "arguments"), chomp: true)
+      [{"UPGRADE_SOURCES" => ""}, {"UPGRADE_POINTS" => ""}, {"RESULT" => "65"}].each do |bad|
+        refute system(env.merge(bad), "bash", "-c", command, chdir: dir, out: File::NULL)
+      end
+    end
   end
 
   def test_ios_26_runtime_is_provisioned_before_the_journey
@@ -244,7 +351,7 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
       *check-runs/*/annotations*)
         id=${last#*check-runs/}; id=${id%%/*}
         if [ -f "$GH_DIR/notes-$id.json" ]; then cat "$GH_DIR/notes-$id.json"; else exit 1; fi ;;
-      .run_attempt) echo "${GH_CURRENT_ATTEMPT:-1}" ;;
+      *run_attempt*status*conclusion*) printf '%s\t%s\t%s\n' "${GH_CURRENT_ATTEMPT:-1}" "${GH_STATUS:-completed}" "${GH_CONCLUSION:-failure}" ;;
       *) if [ "$1" = api ]; then cat "$GH_DIR/jobs.json"; fi ;;
     esac
     exit 0
@@ -254,7 +361,7 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     gh = File.join(dir, "gh")
     File.write(gh, FAKE_GH)
     File.chmod(0o755, gh)
-    File.write(File.join(dir, "jobs.json"), JSON.generate([{"jobs" => jobs}]))
+    File.write(File.join(dir, "jobs.json"), JSON.generate([{"jobs" => jobs.map { |job| job.merge("run_id" => 4242) }, "total_count" => jobs.length}]))
     annotations.each { |id, notes| File.write(File.join(dir, "notes-#{id}.json"), JSON.generate([notes])) }
     {"PATH" => "#{dir}:#{ENV.fetch("PATH")}", "GH_LOG" => File.join(dir, "calls.log"), "GH_DIR" => dir,
      "GITHUB_STEP_SUMMARY" => File.join(dir, "summary"), "GITHUB_OUTPUT" => File.join(dir, "output"),
@@ -315,12 +422,14 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     assert_equal({"actions" => "write"}, rerun["permissions"], "the write scope and nothing else")
     condition = classify["if"].to_s
     assert_includes condition, "github.event.workflow_run.conclusion == 'failure'"
+    assert_includes condition, "github.event.workflow_run.conclusion == 'cancelled'"
     assert_includes condition, "github.event.workflow_run.run_attempt == 1"
     assert_includes condition, "github.event.workflow_run.head_repository.full_name == github.repository"
     assert_includes condition, "github.event.workflow_run.path == '.github/workflows/testflight-internal.yml'"
     assert_equal "classify", rerun["needs"]
     assert_equal "needs.classify.outputs.retry == 'true'", rerun["if"]
     assert_equal "${{ steps.classify.outputs.retry }}", classify.dig("outputs", "retry")
+    assert_equal "${{ steps.classify.outputs.retry_job }}", classify.dig("outputs", "retry_job")
     assert_equal 1, rerun["steps"].length
     rerun["steps"].each { |step| refute step.key?("uses"), "the job with the write scope checks out nothing and uses no action" }
     checkout = classify["steps"].find { |step| step["uses"].to_s.start_with?("actions/checkout") }
@@ -335,7 +444,8 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     rerun = retry_step("rerun", "Re-run the failed jobs once")
     assert_equal({"GH_TOKEN" => "${{ github.token }}", "RUN_ID" => "${{ github.event.workflow_run.id }}",
                   "RUN_ATTEMPT" => "${{ github.event.workflow_run.run_attempt }}"}, classify["env"])
-    assert_equal({"GH_TOKEN" => "${{ github.token }}", "RUN_ID" => "${{ github.event.workflow_run.id }}"}, rerun["env"])
+    assert_equal({"GH_TOKEN" => "${{ github.token }}", "RUN_ID" => "${{ github.event.workflow_run.id }}",
+                  "RETRY_JOB" => "${{ needs.classify.outputs.retry_job }}"}, rerun["env"])
     retry_workflow.fetch("jobs").each do |name, job|
       job["steps"].each do |step|
         next unless step.key?("run")
@@ -373,16 +483,41 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
   def test_the_rerun_requests_the_failed_jobs_once_and_only_while_the_run_is_still_at_attempt_one
     root = File.expand_path("../..", __dir__)
     rerun = retry_step("rerun", "Re-run the failed jobs once")
-    {"1" => ["run rerun 4242 --failed --repo example/repository\n"], "2" => []}.each do |attempt, expected|
+    [["1", "completed", "failure", "failed", ["run rerun 4242 --failed --repo example/repository\n"]],
+     ["2", "completed", "failure", "failed", []], ["1", "in_progress", "failure", "failed", []],
+     ["1", "completed", "cancelled", "failed", []], ["1", "completed", "success", "45", []],
+     ["1", "completed", "failure", "", []], ["1", "completed", "failure", "0", []]].each do |attempt, status, result, target, expected|
       Dir.mktmpdir do |dir|
-        env = write_fake_gh(dir).merge("RUN_ID" => "4242", "GH_CURRENT_ATTEMPT" => attempt)
+        env = write_fake_gh(dir).merge("RUN_ID" => "4242", "GH_CURRENT_ATTEMPT" => attempt, "GH_STATUS" => status,
+                                      "GH_CONCLUSION" => result, "RETRY_JOB" => target)
         ok = system(env, "bash", "-c", rerun.fetch("run"), chdir: root, out: File::NULL, err: File::NULL)
         assert ok, "attempt #{attempt.inspect}"
         calls = File.read(File.join(dir, "calls.log"))
-        assert_includes calls, "api repos/example/repository/actions/runs/4242 --jq .run_attempt"
+        assert_includes calls, "api repos/example/repository/actions/runs/4242 --jq [.run_attempt"
         assert_equal expected, calls.lines.grep(/\Arun rerun/), "attempt #{attempt.inspect}"
         assert_includes File.read(File.join(dir, "summary")), expected.empty? ? "is not re-run" : "re-run once"
       end
+    end
+  end
+
+  def test_missing_workers_restart_the_common_parent_without_rebuilding_or_repeating_a_second_attempt
+    root = File.expand_path("../..", __dir__)
+    classify = retry_step("classify", "Classify the failed jobs")
+    rerun = retry_step("rerun", "Re-run the failed jobs once")
+    missing = {"status" => "completed", "conclusion" => "cancelled", "steps" => [], "runner_id" => 0,
+               "labels" => ["xcode-27"], "run_attempt" => 1, "started_at" => "2026-12-15T10:32:54Z", "completed_at" => "2026-12-15T11:57:33Z"}
+    note = [{"annotation_level" => "failure", "message" => "The job was not acquired by Runner of type hosted even after multiple attempts"}]
+    jobs = [1, 2].map { |id| missing.merge("id" => id, "name" => "Test installed upgrades on iOS 27 iPhone (#{id}-of-3)") }
+    jobs << missing.merge("id" => 3, "name" => @jobs.dig("upgrade-scope", "name"), "conclusion" => "success", "runner_id" => 42)
+    Dir.mktmpdir do |dir|
+      env = write_fake_gh(dir, jobs: jobs, annotations: {1 => note, 2 => note}).merge("RUN_ID" => "4242", "RUN_ATTEMPT" => "1")
+      assert system(env, "bash", "-c", classify.fetch("run"), chdir: root, out: File::NULL)
+      outputs = File.readlines(env.fetch("GITHUB_OUTPUT"), chomp: true).to_h { |line| line.split("=", 2) }
+      assert_equal "true", outputs.fetch("retry")
+      %w[1 2].each do |attempt|
+        assert system(env.merge("RETRY_JOB" => outputs.fetch("retry_job"), "GH_CURRENT_ATTEMPT" => attempt), "bash", "-c", rerun.fetch("run"), chdir: root)
+      end
+      assert_equal ["run rerun --job 3 --repo example/repository\n"], File.readlines(env.fetch("GH_LOG")).grep(/\Arun rerun/)
     end
   end
 
@@ -516,13 +651,27 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     assert_equal "needs.prepare.outputs.upgrade_overridden != 'true'", run.fetch("if")
     assert_includes run.fetch("env").fetch("TARGET_COMMIT"), "needs.prepare.outputs.commit_sha"
     assert_equal "${{ matrix.runner }}", upgrade.fetch("runs-on")
+    assert_includes upgrade.fetch("name"), "needs.prepare.outputs.upgrade_overridden == 'true' && 'Record deliberate upgrade override'"
+    upgrade.fetch("steps").each do |step|
+      case step.fetch("name")
+      when "Report deliberate upgrade override"
+        assert_equal "needs.prepare.outputs.upgrade_overridden == 'true'", step.fetch("if")
+      when "Report blocked release"
+        assert_equal "failure() || cancelled()", step.fetch("if")
+      else
+        assert_includes step.fetch("if"), "needs.prepare.outputs.upgrade_overridden != 'true'", step.fetch("name")
+      end
+    end
     assert_includes run.fetch("env").fetch("TARGET_RELEASE_TAG"), "needs.prepare.outputs.tag"
     assert_includes run.fetch("run"), '--release-tag "$TARGET_RELEASE_TAG"'
   end
 
   def test_approved_limits_and_setup_failures_are_always_reported
     steps = @jobs.fetch("upgrade").fetch("steps")
-    scope = steps.find { |step| step["name"] == "Report upgrade check scope" }
+    assert_includes @jobs.dig("upgrade", "needs"), "upgrade-scope"
+    assert_equal "build", @jobs.dig("upgrade-scope", "needs")
+    assert_equal "Report installed upgrade scope", @jobs.dig("upgrade-scope", "name")
+    scope = @jobs.fetch("upgrade-scope").fetch("steps").find { |step| step["name"] == "Report upgrade check scope" }
     refute_nil scope
     assert_equal "always()", scope.fetch("if")
     Dir.mktmpdir do |directory|

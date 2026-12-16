@@ -29,12 +29,18 @@ extension XCUIApplication {
     static let englishTabTitles = ["Library", "Collections", "Search"]
     static let germanTabTitles = ["Mediathek", "Sammlungen", "Suchen"]
 
-    /// The viewer's menu button. It reports its long accessibility name or the short system name, in English or
-    /// German ("More actions" or "More", "Weitere Aktionen" or "Weitere").
-    var viewerMoreButton: XCUIElement {
-        buttons.matching(
+    /// The original lookup starts after the photo settles. An open system menu can keep its initial actions.
+    /// Wait for the current page before opening the menu. Callers still check the visible actions and their order.
+    func openEditedPhotoMenu(file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let more = buttons.matching(
             NSPredicate(format: "label IN %@", ["More actions", "More", "Weitere Aktionen", "Weitere"])
         ).firstMatch
+        XCTAssertTrue(more.waitForHostedExistence(), "the viewer shows no More menu", file: file, line: line)
+        XCTAssertTrue(
+            buttons["viewer.originalAvailable"].waitForHostedExistence(),
+            "the viewer did not find the original of the current photo", file: file, line: line)
+        more.tap()
+        return more
     }
 
     /// The first photo of the visible grid; every grid photo reports a label that starts with "Photo, ".
@@ -48,21 +54,29 @@ extension XCUIApplication {
     }
 
     /// Opens a row of the Collections list, which may need scrolling first, with `tapOnScreen(_:)`.
-    func openCollectionsRow(_ row: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        scrollIntoView(row)
+    func openCollectionsRow(
+        _ row: XCUIElement, in title: String = "Collections", file: StaticString = #filePath, line: UInt = #line
+    ) {
+        scrollIntoView(row, below: navigationBars[title])
         tapOnScreen(row, file: file, line: line)
     }
 
     /// Scrolls a list until `row` exists and lies on screen clear of every bar, with at most six swipes. A SwiftUI list
     /// creates a row only near the visible area, so a row below it does not exist until the list scrolls.
-    func scrollIntoView(_ row: XCUIElement) {
-        for _ in 0..<6 {
-            guard row.waitForExistence(timeout: 3) else {
-                swipeUp()
-                continue
+    func scrollIntoView(_ row: XCUIElement, below header: XCUIElement? = nil) {
+        for attempt in 0..<6 {
+            if !row.exists {
+                // Once the first cells of Collections appear, a row below the fold needs a swipe.
+                // Keep the wait during navigation, after a swipe and on other screens.
+                let ready = attempt == 0 && header?.exists == true && collectionViews.cells.firstMatch.exists
+                if ready || !row.waitForExistence(timeout: 3) {
+                    swipeUp()
+                    continue
+                }
             }
-            if liesOnScreenClearOfBars(row.frame) { break }
-            if row.frame.midY > windows.firstMatch.frame.midY { swipeUp() } else { swipeDown() }
+            let frame = row.frame
+            if liesOnScreenClearOfBars(frame) { break }
+            if frame.midY > windows.firstMatch.frame.midY { swipeUp() } else { swipeDown() }
         }
     }
 
@@ -84,7 +98,7 @@ extension XCUIApplication {
     }
 
     private func onScreenCentre(of element: XCUIElement, file: StaticString, line: UInt) -> XCUICoordinate? {
-        guard element.waitForExistence(timeout: 10) else {
+        guard element.waitForHostedExistence() else {
             XCTFail("\(element) does not exist", file: file, line: line)
             return nil
         }
@@ -129,7 +143,7 @@ extension XCUIApplication {
     /// The frame of a tab button. It waits up to `timeout` seconds for the button and returns nil when it is missing.
     private func tabButtonFrame(titled title: String, timeout: TimeInterval) -> CGRect? {
         let button = barButton(titled: title)
-        guard timeout > 0 ? button.waitForExistence(timeout: timeout) : button.exists else { return nil }
+        guard timeout > 0 ? button.waitForHostedExistence(timeout: timeout) : button.exists else { return nil }
         return button.frame
     }
 
@@ -239,6 +253,7 @@ extension XCUIApplication {
             guard let column else { return true }
             return column.midX > window.midX ? frame.maxX <= column.minX : frame.minX >= column.maxX
         }
+        if let photo = photos.allElementsBoundByIndex.first(where: isClear) { return photo }
         let ready = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in photos.allElementsBoundByIndex.contains(where: isClear) }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, "No complete photo is clear of the bars")

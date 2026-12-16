@@ -326,11 +326,12 @@ module AppStoreConnect
   end
 
   class Client
-    def initialize(issuer_id:, key_id:, private_key:, sleeper: ->(seconds) { sleep(seconds) })
+    def initialize(issuer_id:, key_id:, private_key:, sleeper: ->(seconds) { sleep(seconds) }, http: Net::HTTP)
       @issuer_id = issuer_id
       @key_id = key_id
       @private_key = private_key
       @sleeper = sleeper
+      @http = http
     end
 
     def get(path, query: {})
@@ -387,7 +388,7 @@ module AppStoreConnect
             request.body = JSON.generate(body)
           end
 
-          response = Net::HTTP.start(
+          response = @http.start(
             uri.hostname,
             uri.port,
             use_ssl: true,

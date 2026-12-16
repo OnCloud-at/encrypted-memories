@@ -18,7 +18,7 @@
           "peak_gib": "estimated",
           "case_gib": "estimated"
         },
-        "evidence": "Hosted run 43908282083 (Xcode 27.1): iOS 26.5 export 181 s plus import 55 s = 236 s, free disk fell 8.18 GiB; run 41098205915 (Apple release, 3 sources): free disk 35 to 36 GiB at job start, 25.9 to 26.5 GiB after the builds, 0.52 to 0.91 GiB per iOS case on iOS 27.0. Values add a margin to these numbers; iOS 26 cases were never run."
+        "evidence": "Hosted run 43908282083 on Xcode 27.1 took 181 s to export iOS 26.5 and 55 s to import it. Free disk fell 8.18 GiB. Run 41098205915 had 35 to 36 GiB free before three source builds and 25.9 to 26.5 GiB after them. Each iOS 27.0 case used 0.52 to 0.91 GiB. The disk estimate still uses that sample. Job 152455560226 later passed nine iOS 26.5 cases."
       },
       "newest_runtime": false
     },
@@ -39,7 +39,7 @@
           "peak_gib": "estimated",
           "case_gib": "measured on another runtime"
         },
-        "evidence": "Hosted run 41098205915 (Apple release, 3 sources, iOS 27.0 runtime): free disk 35 to 36 GiB at job start, 25.9 to 26.5 GiB after the builds, 0.52 to 0.91 GiB per iOS case. Nothing is provisioned; the reserve is an estimate. The per-case disk was measured on the iOS 27.0 runtime; the pin is iOS 27.2, which never ran. The peak disk is the footprint of the three-source builds of that run."
+        "evidence": "Hosted run 41098205915 had 35 to 36 GiB free before three source builds and 25.9 to 26.5 GiB after them. Each iOS 27.0 case used 0.52 to 0.91 GiB. The peak estimate uses those builds. The provisioning reserve is an estimate for a preinstalled runtime. Job 148921898967 later passed twelve cases with the iOS 27.2 runtime."
       },
       "newest_runtime": true
     },

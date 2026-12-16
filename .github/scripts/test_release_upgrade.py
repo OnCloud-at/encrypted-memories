@@ -43,6 +43,13 @@ def synthetic_capacity():
             for platform, os_version, device in release_upgrade.CONFIGURATIONS]
 
 
+def insufficient_capacity():
+    capacity = synthetic_capacity()
+    # Even one macOS case needs 152 + 12 + 1.5 = 165.5 minutes.
+    next(item for item in capacity if item["platform"] == "macOS")["provision_minutes"] = 152
+    return capacity
+
+
 def script_with_config(root, change=lambda config: None):
     """A copy of the planner next to a changed copy of its checked-in configuration."""
     source = Path(__file__).with_name("release_upgrade.py")
@@ -78,17 +85,22 @@ class ReleaseUpgradeTests(unittest.TestCase):
 
     def test_three_sources_plan_all_three_configurations(self):
         points = [f"point.{index}" for index in range(12)]
-        jobs = upgrade_matrix(["v1.0.5", "v1.1.0", "v1.1.0-beta.3"], points, synthetic_capacity())["include"]
+        sources = ["v1.0.5", "v1.1.0", "v1.1.0-beta.3"]
+        jobs = upgrade_matrix(sources, points, synthetic_capacity())["include"]
         self.assertEqual(len(jobs), 7, "Two iPhone configurations of three jobs and one macOS job")
         expected = {("iOS", "26", "iPhone"), ("iOS", "27", "iPhone"), ("macOS", "27", None)}
         configurations = {(job["platform"], job["os"], job.get("device")) for job in jobs}
         self.assertEqual(configurations, expected)
         for configuration in expected:
             matching = [job for job in jobs if (job["platform"], job["os"], job.get("device")) == configuration]
-            covered = [point for job in matching for point in job["points"].split()]
-            self.assertEqual(Counter(covered), Counter(points), configuration)
+            covered = Counter((s, p) for job in matching for s in job["sources"].split() for p in job["points"].split())
+            self.assertEqual(covered, Counter((s, p) for s in sources for p in points), configuration)
             for job in matching:
-                self.assertLessEqual(job_minutes(job["platform"], 3, len(job["points"].split())), JOB_BUDGET_MINUTES)
+                tags, assigned = job["sources"].split(), job["points"].split()
+                if sources[-1] in tags:
+                    self.assertIn(sources[-2], tags)
+                self.assertLessEqual(len(tags) * len(assigned), 12 if job["platform"] == "iOS" else 36)
+                self.assertLessEqual(job_minutes(job["platform"], len(tags), len(assigned)), JOB_BUDGET_MINUTES)
 
     def test_expanded_matrix_limit_counts_all_configurations(self):
         points = [f"point.{index}" for index in range(12)]
@@ -112,6 +124,116 @@ class ReleaseUpgradeTests(unittest.TestCase):
         self.assertIn("provision_minutes measured", ios_26["capacity_source"])
         self.assertIn("case_gib estimated", ios_26["capacity_source"])
         self.assertAlmostEqual(ios_26["planned_peak_gib"], 20 + 1.1 * 3 * 3)
+
+    def test_stable_releases_avoid_repeated_builds_without_cutting_installed_upgrades(self):
+        points = journey_points(Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py")
+        sources = ["v1.0.5", "v1.1.0", "v1.2.0"]
+        jobs = upgrade_matrix(sources, points)["include"]
+        actual = Counter()
+        cohorts = {}
+        for job in jobs:
+            config = job["platform"], job["os"], job["device"]
+            assigned = job["sources"].split()
+            self.assertEqual(cohorts.setdefault(job["group"], assigned), assigned, "one cache per set of releases")
+            run_cases(assigned, job["points"].split(), lambda tag, point: actual.update([(config, tag, point)]))
+        expected = Counter((c, s, p) for c in release_upgrade.CONFIGURATIONS for s in sources for p in points)
+        self.assertEqual(actual, expected)
+        self.assertEqual(len(jobs), 8)
+        self.assertEqual(sum(len(job["sources"].split()) for job in jobs), 12)
+        self.assertEqual(sum(job["planned_minutes"] for job in jobs), 814)
+        self.assertEqual(max(job["planned_minutes"] for job in jobs), 114)
+
+    def test_remaining_ios_jobs_share_stable_sources_only_when_they_divide_evenly(self):
+        points = journey_points(Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py")
+        sources = ["v1.0.5", "v1.1.0", "v1.2.0", "v1.2.1"]
+        jobs = upgrade_matrix(sources, points)["include"]
+        observed = Counter()
+        groups = {}
+        for job in jobs:
+            config = job["platform"], job["os"], job["device"]
+            tags, assigned = job["sources"].split(), job["points"].split()
+            self.assertEqual(groups.setdefault(job["group"], tags), tags)
+            run_cases(tags, assigned, lambda tag, point: observed.update([(config, tag, point)]))
+        self.assertEqual(observed, Counter((key, tag, point) for key in release_upgrade.CONFIGURATIONS
+                                           for tag in sources for point in points))
+        self.assertEqual(len(jobs), 11)
+        ios26 = [j for j in jobs if j["os"] == "26"]
+        self.assertEqual([len(j["sources"].split()) for j in ios26], [1, 1, 1, 1, 2, 2])
+        self.assertTrue(all(len(j["sources"].split()) * len(j["points"].split()) == 8 for j in ios26))
+        self.assertEqual(sum(len(j["sources"].split()) for j in jobs), 16)
+        self.assertEqual(sum(j["planned_minutes"] for j in jobs), 1088)
+        for tags in (sources[:3], sources[:3] + ["v1.3.0-beta.1"]):
+            self.assertEqual(list(release_upgrade.job_inputs(tags, points, 2)),
+                             [(tags, points[:6]), (tags, points[6:])])
+
+    def test_ios_splits_predecessors_that_cannot_share_even_one_point(self):
+        points = [f"point.{i}" for i in range(12)]
+        stable = [f"v1.0.{i}" for i in range(5, 13)]
+        # Eight sources need 166 minutes on iOS 26. The synthetic disk limit admits only two cases.
+        disk = synthetic_capacity()
+        disk[0]["available_gib"] = 21
+        for tags, capacity in ((stable, None), (stable[:-1] + ["v1.3.0-beta.1"], None), (stable[:5], disk)):
+            with self.subTest(tags=tags, disk=bool(capacity)):
+                jobs = upgrade_matrix(tags, points, capacity)["include"]
+                actual, groups = Counter(), {}
+                for job in jobs:
+                    key = job["platform"], job["os"], job["device"]
+                    batch, assigned = job["sources"].split(), job["points"].split()
+                    self.assertTrue(any("-" not in tag for tag in batch))
+                    self.assertEqual(groups.setdefault(job["group"], batch), batch)
+                    self.assertLessEqual(job["planned_minutes"], JOB_BUDGET_MINUTES)
+                    self.assertLessEqual(job["planned_peak_gib"], job["available_gib"])
+                    actual.update((key, tag, point) for tag in batch for point in assigned)
+                self.assertEqual(len(jobs), len({(j["platform"], j["os"], j["device"], j["shard"]) for j in jobs}))
+                self.assertEqual(actual, Counter((key, tag, p) for key in release_upgrade.CONFIGURATIONS
+                                                 for tag in tags for p in points))
+        disk[0]["available_gib"] = 20.5
+        with self.assertRaisesRegex(UpgradeError, "disk"):
+            upgrade_matrix([stable[0], "v1.3.0-beta.1"], points, disk)
+        disk[0]["available_gib"] = 20.1
+        with self.assertRaisesRegex(UpgradeError, "disk"):
+            upgrade_matrix(stable, points, disk)
+
+    def test_previous_beta_shares_a_stable_build_without_extra_cases_or_runners(self):
+        sources = ["v1.0.5", "v1.1.0", "v1.2.0", "v1.2.1", "v1.2.0-beta.4"]
+        points = [f"point.{i}" for i in range(12)]
+        jobs = upgrade_matrix(sources, points)["include"]
+        actual = Counter()
+        for job in jobs:
+            key = job["platform"], job["os"], job["device"]
+            batch, assigned = job["sources"].split(), job["points"].split()
+            if sources[-1] in batch:
+                self.assertIn(sources[-2], batch)
+            if job["platform"] == "iOS":
+                self.assertLessEqual(len(batch) * len(assigned), 10)
+            run_cases(batch, assigned, lambda tag, point: actual.update([(key, tag, point)]))
+        self.assertEqual(actual, Counter((key, s, p) for key in release_upgrade.CONFIGURATIONS for s in sources for p in points))
+        self.assertEqual(len(jobs), 13)
+        self.assertEqual(sum(len(j["sources"].split()) for j in jobs), 29)
+        # One extra checkpoint in a block cannot be divided between the two jobs without exceeding the case limit.
+        odd = list(release_upgrade.job_inputs(sources, points[:5], 5))
+        self.assertEqual(odd, [(sources, [p]) for p in points[:5]])
+
+    def test_macos_keeps_every_upgrade_when_a_single_point_exceeds_the_job_limit(self):
+        points = [f"point.{i}" for i in range(12)]
+        stable = [f"v1.0.{i}" for i in range(5, 17)]
+        # Six releases fit two macOS jobs. Twelve need 166 minutes even for one point.
+        for tags in (stable[:6], stable, stable[:-1] + ["v1.3.0-beta.1"]):
+            with self.subTest(tags=tags):
+                jobs = [job for job in upgrade_matrix(tags, points)["include"] if job["platform"] == "macOS"]
+                self.assertEqual(len(jobs), len(tags) // 3)
+                self.assertEqual(len({job["shard"] for job in jobs}), len(jobs))
+                observed = Counter()
+                for job in jobs:
+                    batch, assigned = job["sources"].split(), job["points"].split()
+                    if "-" in batch[-1]:
+                        self.assertIn(tags[-2], batch)
+                    self.assertLessEqual(job["planned_minutes"], JOB_BUDGET_MINUTES)
+                    self.assertLessEqual(job["planned_peak_gib"], job["available_gib"])
+                    run_cases(batch, assigned, lambda t, p: observed.update([(t, p)]))
+                self.assertEqual(observed, Counter((tag, point) for tag in tags for point in points))
+                if "-" not in tags[-1]:
+                    self.assertEqual(sum(len(job["sources"].split()) for job in jobs), len(tags))
 
     def test_every_pinned_number_states_whether_it_is_measured_or_estimated(self):
         for key in release_upgrade.CONFIGURATIONS:
@@ -306,7 +428,7 @@ class ReleaseUpgradeTests(unittest.TestCase):
             calls = []
             for job in jobs:
                 if (job["platform"], job["os"], job["device"]) == (platform, os_version, device):
-                    run_cases(sources, job["points"].split(), lambda source, point: calls.append((source, point)))
+                    run_cases(job["sources"].split(), job["points"].split(), lambda source, point: calls.append((source, point)))
             expected = Counter((source, point) for source in sources for point in points)
             self.assertEqual(Counter(calls), expected, platform)
             self.assertNotEqual(Counter(calls[:-1]), expected, "an omitted case must fail coverage")
@@ -338,6 +460,76 @@ class ReleaseUpgradeTests(unittest.TestCase):
         self.assertEqual(select_sources(target, [release("v1.0.4"), release("v1.0.5"),
                                                 release("v1.1.0"), release("v1.2.0"), target]),
                          ["v1.0.5", "v1.1.0", "v1.2.0"])
+
+    def test_patch_keeps_each_historical_boundary_and_all_unrecorded_and_latest_installations(self):
+        points = journey_points(Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py")
+        sources = ["v1.0.5", "v1.1.0", "v1.2.0", "v1.2.1"]
+        recorded = sources[:2]
+        points.append("model.newBoundary")
+        jobs = upgrade_matrix(sources, points, recorded=recorded)["include"]
+        observed = Counter()
+        for job in jobs:
+            key = job["platform"], job["os"], job["device"]
+            self.assertLessEqual(job["planned_peak_gib"], job["available_gib"])
+            self.assertLessEqual(job["planned_minutes"], JOB_BUDGET_MINUTES)
+            run_cases(job["sources"].split(), job["points"].split(), lambda tag, point: observed.update([(key, tag, point)]))
+        self.assertEqual(len(jobs), len({(j['platform'], j['os'], j['device'], j['shard']) for j in jobs}))
+        for tag in sources:
+            for point in points:
+                copies = sum(observed[key, tag, point] for key in release_upgrade.CONFIGURATIONS)
+                self.assertEqual(copies, 1 if tag in recorded and point in REQUIRED_POINTS else 3, (tag, point))
+            for key in release_upgrade.CONFIGURATIONS:
+                covered = [p for p in points if observed[key, tag, p]]
+                self.assertEqual({p.split('.')[0] for p in covered}, {"backup", "model", "index", "thumbnail"})
+                if tag not in recorded:
+                    self.assertEqual(covered, points)
+        self.assertEqual(set(observed.values()), {1})
+        with patch.object(release_upgrade, 'MAX_MATRIX_JOBS', len(jobs) - 1), self.assertRaises(UpgradeError):
+            upgrade_matrix(sources, points, recorded=recorded)
+
+    def test_recorded_patch_requires_trusted_fixture_tree_and_exact_published_commits(self):
+        tags = ["v1.0.5", "v1.1.0", "v1.2.0"]
+        commit = 'c' * 40
+        fixture = commit + ':' + release_upgrade.FIXTURE_PATH
+        first, second = 'refs/tags/v1.0.5^{commit}', 'refs/tags/v1.1.0^{commit}'
+        revisions = {
+            fixture: 'd865ef600ec80c8d3ab5e0a9453f17f6de8d3ec0',
+            first: '79d55a3fb5e3537f429808c19cfc44b6ee4d3647',
+            second: '7ef71c53ed550ffcfe4408113cc19dac209e1a9c',
+        }
+        with patch.object(release_upgrade, 'revision', side_effect=revisions.__getitem__), \
+                patch.object(release_upgrade, 'presentation_only_patch', return_value=True):
+            choose = release_upgrade.recorded_sources
+            self.assertEqual(choose('v1.2.1', tags, commit, f'recorded-patch:v1.2.1@{commit}'), tags[:2])
+            self.assertEqual(choose('v1.1.1', tags[:2], commit, f'recorded-patch:v1.1.1@{commit}'), tags[:1])
+            for target in ('v1.3.0', 'v1.3.1', 'v1.2.1-beta.1', 'v1.2.1-rc.2'):
+                self.assertEqual(choose(target, tags, commit, f'recorded-patch:{target}@{commit}'), [])
+            for value in ('', 'recorded-patch', f'recorded-patch:v1.2.2@{commit}', 'recorded-patch:v1.2.1@' + 'd' * 40):
+                self.assertEqual(choose('v1.2.1', tags, commit, value), [])
+            self.assertEqual(choose('v1.2.1', tags, '', 'recorded-patch:v1.2.1@'), [])
+            # Change one input at a time. A second bad pin must not mask a missing check.
+            for ref, retained in ((fixture, []), (first, tags[1:2]), (second, tags[:1])):
+                for invalid in (None, 'b' * 40, '64a43b06ceb7d673b00c07b5cab57453c3914475'):
+                    with self.subTest(ref=ref, invalid=invalid), patch.dict(revisions, {ref: invalid}):
+                        self.assertEqual(choose('v1.2.1', tags, commit, f'recorded-patch:v1.2.1@{commit}'), retained)
+
+    def test_patch_never_reduces_the_matrix_for_store_changes_unknown_paths_or_unreadable_history(self):
+        tags = ['v1.0.5', 'v1.1.0', 'v1.2.0']
+        commit = 'c' * 40
+        profile = f'recorded-patch:v1.2.1@{commit}'
+        safe = b'iOSApp/Localizable.xcstrings\0README.md\0'
+        def revision(ref):
+            return release_upgrade.FIXTURE_TREE if ':' in ref else release_upgrade.RECORDED[ref.split('/')[2].split('^')[0]]
+        with patch.object(release_upgrade, 'revision', side_effect=revision), \
+                patch.object(subprocess, 'check_output') as diff:
+            diff.return_value = safe
+            self.assertEqual(release_upgrade.recorded_sources('v1.2.1', tags, commit, profile), tags[:2])
+            for changed in (b'', safe[:-1], safe + b'Packages/EncryptedMemoriesKit/Sources/UploadCore/Pending/PendingBackupStore.swift\0',
+                            safe + b'new-code/unknown.swift\0', safe + b'project.yml\0', safe + b'App/Other.xcstrings\0'):
+                diff.return_value = changed
+                self.assertEqual(release_upgrade.recorded_sources('v1.2.1', tags, commit, profile), [], changed)
+            diff.side_effect = subprocess.CalledProcessError(128, 'git')
+            self.assertEqual(release_upgrade.recorded_sources('v1.2.1', tags, commit, profile), [])
 
     def test_beta_three_reports_the_exact_previous_beta_exception(self):
         target = release("v1.1.0-beta.3", "2026-10-08T12:00:00Z")
@@ -433,6 +625,7 @@ class ReleaseUpgradeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             summary = (root / "summary").read_text()
             self.assertIn("release_upgrade_config.json (provision_minutes measured", summary)
+            self.assertIn("At 10 minutes per iOS 27 case, the longest iOS 27 job would need 76.0 minutes", summary)
             self.assertNotIn(release_upgrade.OVERRIDE_SOURCE, summary)
             # The optional variable replaces the named configuration and the summary says so.
             override = [dict(synthetic_capacity()[0], evidence="rehearsal numbers")]
@@ -472,19 +665,32 @@ class ReleaseUpgradeTests(unittest.TestCase):
         self.assertEqual(len(set(points)), len(points))
         self.assertEqual(points[0], "backup.claimed")
 
-    def test_the_matrix_covers_every_point_once_per_platform_and_fits_the_job_budget(self):
-        points = [f"point.{index}" for index in range(12)]
-        for source_count in range(0, 9):
-            matrix = upgrade_matrix([f"v1.0.{index}" for index in range(source_count)], points, synthetic_capacity())
-            for platform, os_version, device in release_upgrade.CONFIGURATIONS:
-                jobs = [job for job in matrix["include"] if (job["platform"], job["os"], job["device"]) == (platform, os_version, device)]
-                with self.subTest(platform=platform, os=os_version, device=device, sources=source_count):
-                    covered = [point for job in jobs for point in job["points"].split()]
-                    self.assertEqual(sorted(covered), sorted(points))
-                    self.assertEqual(len({job["shard"] for job in jobs}), len(jobs))
-                    for job in jobs:
-                        minutes = job_minutes(platform, max(1, source_count), len(job["points"].split()))
-                        self.assertLessEqual(minutes, JOB_BUDGET_MINUTES)
+    def test_the_matrix_covers_every_source_and_point_once_per_platform_and_fits_the_job_budget(self):
+        capacity = synthetic_capacity()
+        for point_count in (1, 2, 5, 12, 17, 25):
+            points = [f"point.{index}" for index in range(point_count)]
+            for source_count in range(0, 9):
+                sources = [f"v1.0.{index}" for index in range(source_count)]
+                matrix = upgrade_matrix(sources, points, capacity)
+                for config in capacity:
+                    with self.subTest(os=config["os"], platform=config["platform"], sources=source_count, points=point_count):
+                        jobs = [j for j in matrix["include"] if all(j[k] == config[k] for k in ("platform", "os", "device"))]
+                        count = shard_count(config["platform"], max(1, source_count), point_count, config)
+                        self.assertEqual(len(jobs), count)
+                        self.assertEqual(len({job["shard"] for job in jobs}), count)
+                        expected = Counter((s, p) for s in sources or [None] for p in points)
+                        actual = Counter()
+                        for job in jobs:
+                            tags, assigned = job["sources"].split() or [None], job["points"].split()
+                            self.assertTrue(assigned)
+                            actual.update((s, p) for s in tags for p in assigned)
+                            minutes = job_minutes(config["platform"], len(tags), len(assigned)) + config["provision_minutes"]
+                            self.assertEqual(minutes, job["planned_minutes"])
+                            self.assertLessEqual(minutes, JOB_BUDGET_MINUTES)
+                            peak = config["peak_gib"] + config["case_gib"] * (len(tags) * len(assigned))
+                            self.assertEqual(peak, job["planned_peak_gib"])
+                            self.assertLessEqual(peak, config["available_gib"])
+                        self.assertEqual(actual, expected)
 
     def test_more_sources_never_need_fewer_ios_jobs_and_a_new_point_needs_no_edit(self):
         points = [f"point.{index}" for index in range(12)]
@@ -533,7 +739,7 @@ class ReleaseUpgradeTests(unittest.TestCase):
 
     def test_a_point_that_no_job_can_hold_fails_with_its_cost(self):
         with self.assertRaisesRegex(UpgradeError, "more than the 165 minutes"):
-            upgrade_matrix([f"v1.0.{index}" for index in range(40)], ["point.a", "point.b"], synthetic_capacity())
+            upgrade_matrix([f"v1.0.{index}" for index in range(40)], ["point.a", "point.b"], insufficient_capacity())
 
     def test_a_plan_of_more_jobs_than_github_accepts_fails_before_it_is_exported(self):
         points = [f"point.{index}" for index in range(250)]
@@ -544,9 +750,10 @@ class ReleaseUpgradeTests(unittest.TestCase):
     def test_a_deliberate_override_falls_back_to_one_job_per_platform_when_no_plan_fits(self):
         points = [f"point.{index}" for index in range(12)]
         sources = [f"v1.0.{index}" for index in range(40)]
+        capacity = insufficient_capacity()
         with self.assertRaises(UpgradeError):
-            plan_matrix(sources, points, overridden=False, provisioning=synthetic_capacity())
-        matrix, note = plan_matrix(sources, points, overridden=True, provisioning=synthetic_capacity())
+            plan_matrix(sources, points, overridden=False, provisioning=capacity)
+        matrix, note = plan_matrix(sources, points, overridden=True, provisioning=capacity)
         self.assertEqual(matrix, unbudgeted_matrix(points))
         self.assertEqual([(job["platform"], len(job["points"].split())) for job in matrix["include"]],
                          [(platform, 12) for platform, _, _ in release_upgrade.CONFIGURATIONS])
@@ -564,7 +771,7 @@ class ReleaseUpgradeTests(unittest.TestCase):
                        "--release", str(root / "release.json"), "--history", str(root / "history.json"),
                        "--output", str(root / "plan.json")]
             environment = {"GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary"),
-                           "UPGRADE_PROVISIONING": json.dumps(synthetic_capacity())}
+                           "UPGRADE_PROVISIONING": json.dumps(insufficient_capacity())}
             failed = subprocess.run(command, capture_output=True, env=environment)
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn("more than the 165 minutes", (root / "summary").read_text())
@@ -577,11 +784,12 @@ class ReleaseUpgradeTests(unittest.TestCase):
             self.assertEqual(overridden.returncode, 0, overridden.stderr)
             output = (root / "output").read_text()
             self.assertIn("upgrade_overridden=true", output)
+            actual = next(line for line in output.splitlines() if line.startswith("upgrade_matrix="))
+            self.assertEqual(json.loads(actual.removeprefix("upgrade_matrix=")), {"include": [{"runner": "ubuntu-24.04"}]})
             plan = json.loads((root / "plan.json").read_text())
             self.assertTrue(plan["overridden"])
             self.assertEqual([job["shard"] for job in plan["matrix"]["include"]], ["1-of-1"] * 3)
-            self.assertIn("the journey steps are skipped by the override, so the jobs only acknowledge it",
-                          (root / "summary").read_text())
+            self.assertIn("one Linux job records the override", (root / "summary").read_text())
             # The fresh summary of the override run states that the gate is off; nothing is left from the failed run.
             self.assertIn("The upgrade gate is off for this release", (root / "summary").read_text())
 
@@ -595,9 +803,11 @@ class ReleaseUpgradeTests(unittest.TestCase):
                        "--release", str(root / "release.json"), "--history", str(root / "history.json"),
                        "--output", str(root / "plan.json"), "--event", "workflow_dispatch", "--ref", "refs/heads/main",
                        "--override-tag", "v1.1.0", "--override-reason", "Infrastructure failure"]
-            result = subprocess.run(command, capture_output=True, text=True, env={"UPGRADE_PROVISIONING": "{"})
+            result = subprocess.run(command, capture_output=True, text=True,
+                                    env={"UPGRADE_PROVISIONING": "{", "GITHUB_OUTPUT": str(root / "output")})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("provisioning", result.stdout.lower())
+            self.assertIn('upgrade_matrix={"include":[{"runner":"ubuntu-24.04"}]}', (root / "output").read_text())
             self.assertTrue(json.loads((root / "plan.json").read_text())["overridden"])
 
     def test_an_empty_point_listing_reports_the_listing_failure_and_invents_no_cost(self):
@@ -800,9 +1010,19 @@ class LostRunnerTests(unittest.TestCase):
         self.assertIn("runner disk", reason)
         self.assertEqual({UPGRADE_JOB: "disk-full"}, self.kinds([synthetic_job()], {1001: [LOW_DISK_NOTE]}))
 
-    def test_synthetic_other_annotations_next_to_the_lost_runner_text_do_not_hide_it(self):
+    def test_a_runner_loss_must_be_the_only_failure_even_if_a_step_was_in_progress(self):
         other = {"annotation_level": "warning", "message": "Node.js 20 actions are deprecated. (synthetic)"}
         self.assertEqual({UPGRADE_JOB: "lost-runner"}, self.kinds([synthetic_job()], {1001: [other, LOST_NOTE]}))
+        for conflict in ({"annotation_level": "failure", "message": "Upgrade assertion failed"},
+                         {"message": "Missing annotation level"}, dict(LOST_NOTE, message="Test log: " + LOST_NOTE["message"])):
+            self.assertFalse(self.decide([synthetic_job()], 1, {1001: [LOST_NOTE, conflict]})[0], conflict)
+        interrupted = synthetic_job(steps=[])
+        interrupted["steps"] = [{"status": "in_progress", "conclusion": None}, {"status": "pending", "conclusion": None}]
+        self.assertTrue(self.decide([interrupted], 1, {1001: [LOST_NOTE]})[0])
+        for step in ({"conclusion": "timed_out", "status": "completed"}, {}, {"status": "completed", "conclusion": None}):
+            job = synthetic_job()
+            job["steps"].append(step)
+            self.assertFalse(self.decide([job], 1, {1001: [LOST_NOTE]})[0], step)
 
     def test_synthetic_the_text_of_a_full_disk_wins_over_the_text_of_a_lost_runner(self):
         self.assertEqual({UPGRADE_JOB: "disk-full"}, self.kinds([synthetic_job()], {1001: [LOST_NOTE, DISK_NOTE]}))
@@ -957,11 +1177,13 @@ class AnnotationReadTests(unittest.TestCase):
                 "GITHUB_REPOSITORY": "example/repository", "GITHUB_OUTPUT": str(root / "output"),
                 "GITHUB_STEP_SUMMARY": str(root / "summary")}
 
-    def classify(self, jobs, answers, attempt="1"):
+    def classify(self, jobs, answers, attempt="1", total=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             env = self.fake_gh(root, answers)
-            (root / "jobs.json").write_text(json.dumps([{"total_count": len(jobs), "jobs": jobs}]))
+            env["RUN_ID"] = "4242"
+            snapshot = [{"run_id": 4242, **job} for job in jobs]
+            (root / "jobs.json").write_text(json.dumps([{"total_count": len(jobs) if total is None else total, "jobs": snapshot}]))
             completed = subprocess.run([sys.executable, str(Path(release_upgrade.__file__)), "--classify-jobs",
                                         str(root / "jobs.json"), attempt], capture_output=True, text=True, env=env)
             self.assertEqual(0, completed.returncode, completed.stderr)
@@ -969,9 +1191,57 @@ class AnnotationReadTests(unittest.TestCase):
 
     def test_cli_retries_the_real_lost_runner_and_names_it(self):
         job, notes = real("lost_runner")
-        output, summary = self.classify([job], {job["id"]: notes})
+        output, summary = self.classify([dict(job, run_id=4242)], {job["id"]: notes})
         self.assertIn("retry=true", output)
+        self.assertIn("retry_job=failed", output)
         self.assertIn("lost its runner", summary)
+
+    def test_conflicting_runner_records_or_completed_uploads_never_restart_a_release(self):
+        lost, notes = real("lost_runner")
+        lost = dict(lost, run_id=4242)
+        answers = {lost["id"]: notes}
+        no_runner = {"annotation_level": "failure", "message": release_upgrade.NOT_ACQUIRED}
+        for contradictory in ([no_runner, *notes], [*notes, no_runner]):
+            with self.subTest(notes=contradictory):
+                self.assertIn("retry=false", self.classify([lost], {lost["id"]: contradictory})[0])
+
+        for name in ("Upload iOS", "Upload macOS", "Add to internal TestFlight", "Submit iOS and macOS to App Review"):
+            with self.subTest(job=name):
+                stage = passed_job(name)
+                self.assertIn("retry=false", self.classify([lost, stage], answers)[0])
+                skipped = dict(stage, conclusion="skipped", steps=[])
+                self.assertIn("retry_job=failed", self.classify([lost, skipped], answers)[0])
+
+        self.assertIn("retry=false", self.classify([lost, passed_job(lost["name"])], answers)[0])
+
+    def test_only_confirmed_missing_runners_before_upload_can_restart_their_stage(self):
+        # Apple release run 49514395366: these cancellations also have a nonempty started_at.
+        missing = dict(synthetic_job(steps=[], conclusion="cancelled", minutes=85), runner_id=0, labels=["xcode-27"])
+        note = {"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+        other = dict(missing, id=1002, name=UPGRADE_JOB + " (2-of-3)")
+        parent = dict(passed_job(), name="Report installed upgrade scope")
+        notes = {1001: [note], 1002: [note]}
+        single, _ = self.classify([missing], notes)
+        self.assertIn("retry_job=1001", single)
+        self.assertIn("retry=false", self.classify([missing], notes, total=2)[0])
+        self.assertIn("retry=false", self.classify([dict(missing, run_id=99)], notes)[0])
+        both, _ = self.classify([missing, other, parent], notes)
+        self.assertIn("retry_job=2002", both)
+        builds = [dict(missing, name="Build iOS"), dict(other, name="Build macOS")]
+        output, _ = self.classify(builds + [dict(parent, name="Validate StoreKit sandbox metadata")], notes)
+        self.assertIn("retry_job=2002", output)
+        for jobs in [[missing, other], [missing, other, parent, parent], [missing, builds[1]],
+                     [missing, dict(parent, conclusion="neutral")], [missing, dict(parent, run_id=89)],
+                     [missing, dict(parent, name="Upload iOS")], [dict(missing, name="Upload macOS")],
+                     [dict(missing, name="Submit iOS and macOS to App Review")],
+                     [missing, dict(other, status="in_progress", conclusion=None)],
+                     [missing, dict(other, conclusion="failure", steps=[{"conclusion": "failure"}])],
+                     [dict(missing, runner_id=None)], [dict(missing, runner_name="assigned")],
+                     [dict(missing, steps=[{"conclusion": "cancelled"}])]]:
+            self.assertIn("retry=false", self.classify(jobs, notes)[0], jobs)
+        self.assertIn("retry=false", self.classify([missing], notes, "2")[0])
+        for bad in [[], [note, LOW_DISK_NOTE], [dict(note, message="The operation was canceled.")]]:
+            self.assertIn("retry=false", self.classify([missing], {1001: bad})[0])
 
     def test_cli_names_the_full_disk_of_the_real_job_and_does_not_retry(self):
         job, notes = real("disk_full")

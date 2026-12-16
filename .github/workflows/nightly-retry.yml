@@ -65,9 +65,9 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          attempt="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .run_attempt)"
-          if [[ "$attempt" != "1" ]]; then
-            echo "Run $RUN_ID is at attempt $attempt now. It is not re-run." >> "$GITHUB_STEP_SUMMARY"
+          state="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq '[.run_attempt,.status,.conclusion] | @tsv')"
+          if [[ "$state" != $'1\tcompleted\tfailure' && "$state" != $'1\tcompleted\tcancelled' ]]; then
+            echo "Run $RUN_ID changed. It is not re-run." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY"

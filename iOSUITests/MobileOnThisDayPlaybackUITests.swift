@@ -22,7 +22,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         // A tap on the card opens the viewer; the card's video stops before the viewer starts its own player.
         card.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.4)).tap()
         let close = app.buttons["Close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer did not open")
+        XCTAssertTrue(close.waitForHostedExistence(), "the viewer did not open")
         let viewer = XCTAttachment(screenshot: app.screenshot())
         viewer.name = "on-this-day-viewer-open"
         viewer.lifetime = .keepAlways
@@ -39,7 +39,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         app.tapOnScreen(app.buttons["onThisDay.pause.1"])
 
         XCTAssertTrue(waitUntil(timeout: 15) { card.identifier == "onThisDay.card" }, "Pause did not stop the video")
-        XCTAssertTrue(app.buttons["onThisDay.play.1"].waitForExistence(timeout: 5), "the card does not offer Play")
+        XCTAssertTrue(app.buttons["onThisDay.play.1"].waitForHostedExistence(), "the card does not offer Play")
     }
 
     /// The viewer opened from a grid tile covers the library as well: the card video stops before it opens.
@@ -54,7 +54,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
 
         tile.tap()
         let close = app.buttons["Close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer did not open from the grid")
+        XCTAssertTrue(close.waitForHostedExistence(), "the viewer did not open from the grid")
         XCTAssertFalse(
             app.descendants(matching: .any)["onThisDay.card.playing"].exists, "the card video plays under the viewer")
         close.tap()
@@ -68,14 +68,14 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
 
         app.settingsButton.tap()
         let done = app.buttons["Done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 10), "Settings did not open")
+        XCTAssertTrue(done.waitForHostedExistence(), "Settings did not open")
         // Every presentation over the library covers it; the screen reads them again every 100 ms.
         XCTAssertTrue(
             waitUntil(timeout: 2) { !self.app.descendants(matching: .any)["onThisDay.card.playing"].exists },
             "the card video plays under Settings")
         done.tap()
 
-        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertTrue(card.waitForHostedExistence())
         XCTAssertEqual(card.identifier, "onThisDay.card", "the card video kept playing under Settings")
     }
 
@@ -111,7 +111,7 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
         let card = playCardVideo(in: app)
 
         app.pressOnScreen(card, forDuration: 1.2)
-        XCTAssertTrue(app.buttons["Show in Library"].waitForExistence(timeout: 10), "the card's menu did not open")
+        XCTAssertTrue(app.buttons["Show in Library"].waitForHostedExistence(), "the card's menu did not open")
         XCTAssertTrue(
             waitUntil(timeout: 5) { card.identifier == "onThisDay.card" }, "the card video plays under its own menu")
 
@@ -155,10 +155,10 @@ final class MobileOnThisDayPlaybackUITests: XCTestCase {
             photos.allElementsBoundByIndex.first { $0.frame.minY > areaBottom + 24 && window.contains($0.frame) },
             "no grid photo shows below the area")
 
-        tile.press(forDuration: 1.2)
+        tile.pressForGridPhotoMenu()
 
         XCTAssertTrue(
-            app.buttons["Add to Album"].firstMatch.waitForExistence(timeout: 10), "the context menu did not open")
+            app.buttons["Add to Album"].firstMatch.waitForHostedExistence(), "the context menu did not open")
         XCTAssertTrue(
             waitUntil(timeout: 2) { card.identifier == "onThisDay.card" }, "the card video plays under the context menu"
         )
@@ -184,7 +184,7 @@ final class MobileOnThisDayVideoEndUITests: XCTestCase {
         XCTAssertTrue(
             waitUntil(timeout: 45) { card.identifier == "onThisDay.card" },
             "the card kept playing after the video ended")
-        XCTAssertTrue(app.buttons["onThisDay.play.1"].waitForExistence(timeout: 5), "the card does not offer Play")
+        XCTAssertTrue(app.buttons["onThisDay.play.1"].waitForHostedExistence(), "the card does not offer Play")
         XCTAssertFalse(app.buttons["onThisDay.pause.1"].exists, "the card still offers Pause")
     }
 }

@@ -22,7 +22,7 @@ final class MobileAlbumSyncReasonsUITests: XCTestCase {
         XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let albumSync = app.buttons["albumsync.settings"]
-        XCTAssertTrue(albumSync.waitForExistence(timeout: 10))
+        XCTAssertTrue(albumSync.waitForHostedExistence())
         albumSync.tap()
     }
 
@@ -33,13 +33,13 @@ final class MobileAlbumSyncReasonsUITests: XCTestCase {
     func testAlbumRowOpensPhotoReasonsWithoutTryAgain() {
         openAlbumSync()
         let status = app.buttons["albumsync.notInAlbum.fixture-album-sync"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(status.waitForHostedExistence())
         XCTAssertTrue(status.label.contains("2 photos not in the album"))
         status.tap()
 
-        XCTAssertTrue(app.navigationBars["Photos not in the album"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.navigationBars["Photos not in the album"].waitForHostedExistence())
         let attach = row("attach fixture.heic")
-        XCTAssertTrue(attach.waitForExistence(timeout: 15))
+        XCTAssertTrue(attach.waitForHostedExistence())
         XCTAssertTrue(attach.label.contains("Could not be added to the Proton album."))
         XCTAssertTrue(row("network fixture.heic").label.contains("Connection interrupted."))
         // Sync now on the album row is the retry; the sheet offers none.
@@ -57,21 +57,21 @@ final class MobileAlbumSyncReasonsUITests: XCTestCase {
     private func assertRestoreAction(language: String) throws {
         openAlbumSync(language: language, restoreFixture: true)
         let status = app.buttons["albumsync.notInAlbum.fixture-album-sync"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(status.waitForHostedExistence())
         status.tap()
         let photo = row("trashed fixture.heic")
-        XCTAssertTrue(photo.waitForExistence(timeout: 15))
+        XCTAssertTrue(photo.waitForHostedExistence())
         let reason = language == "de" ? "Übersprungen: in Proton Drive gelöscht" : "Skipped: deleted in Proton Drive"
         XCTAssertTrue(photo.label.contains(reason))
         photo.tap()
         let restore = app.buttons["albumsync.restore.dialog"].firstMatch
-        XCTAssertTrue(restore.waitForExistence(timeout: 5), "The deleted photo must offer the Restore action")
+        XCTAssertTrue(restore.waitForHostedExistence(), "The deleted photo must offer the Restore action")
         let action = try app.hittableDialogButton("albumsync.restore.dialog")
         XCTAssertEqual(action.label, language == "de" ? "Wiederherstellen" : "Restore")
         XCTAssertFalse(app.buttons["backup.backUpAgain.dialog"].exists)
         try app.tapDialogButton("albumsync.restore.dialog")
         let error = app.staticTexts["albumsync.restoreError"]
-        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.waitForHostedExistence())
         XCTAssertEqual(
             error.label, language == "de" ? "Wiederherstellen nicht möglich." : "Couldn't restore this photo.")
         XCTAssertTrue(photo.exists, "An unavailable restore must retain the problem row")

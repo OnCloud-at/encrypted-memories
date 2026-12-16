@@ -765,6 +765,7 @@ final class ManualUploadSettlementRetryRecoveryTests: XCTestCase {
         XCTAssertEqual(sqlite3_open(fixture.databaseURL.path, &side), SQLITE_OK)
         defer { sqlite3_close(side) }
         XCTAssertEqual(sqlite3_exec(side, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
+        settlementConnection(of: store).reportBusyImmediately()
         XCTAssertFalse(store.hasLastingFailure(), "A healthy store has no lasting failure")
         XCTAssertFalse(
             store.upsert(saved), "A write against a held write lock fails SQLITE_BUSY after the timeout")

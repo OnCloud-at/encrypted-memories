@@ -22,10 +22,21 @@ CAUSE = {
     kinds.FOLLOWS: "Reports the result of a failed job in this list",
     kinds.SELF_HOSTED: "Self-hosted runner: the Mac also runs other work; a nightly re-run uses hosted runners",
     "cancelled": "Cancelled, and no time limit was reached",
-    "real": "Real failure: a step failed, and no annotation names the infrastructure",
-    "unknown": "Unknown: the annotations of the job cannot be read",
+    "real": "Real failure: the infrastructure alone does not explain the failure",
+    "unknown": "Unknown: missing or inconsistent job data",
 }
 STEP_CONCLUSIONS = ("failure", "cancelled", "timed_out")
+PACKAGE = "Package verification and style"
+IOS = "iOS verification"
+MACOS = "macOS verification"
+QUEUE_REPORTS = {
+    "Swift style": ("Require Swift style", [PACKAGE]),
+    "Swift package tests": ("Require all package and SDK tests", [PACKAGE, MACOS]),
+    "Shared architecture": ("Require contracts and both platform builds", [PACKAGE, IOS, MACOS]),
+    "iOS app tests": ("Require hosted tests", [IOS]),
+    "iOS app shell": ("Require iOS app shell", [IOS]),
+    "macOS app shell": ("Require macOS app shell and upgrade probe tests", [MACOS]),
+}
 
 
 def cell(text):
@@ -52,12 +63,32 @@ def verdict(failed):
     own = [kind for _, kind in failed if kind != kinds.FOLLOWS]
     if own and all(kind in kinds.DESCRIPTION for kind in own):
         return "Infrastructure only: no test or build failed. The hosted runner or a time limit ended the job."
-    return "No real failure found. Cancelled jobs, jobs of the self-hosted runner and jobs with unreadable annotations are listed below."
+    return "No real failure found. See cancellations, self-hosted jobs and incomplete job data below."
+
+
+def queue_report(job, by_name, unsuccessful):
+    """A result check can fail because its input is missing. This changes the report only, never the retry."""
+    if job.get("name") not in QUEUE_REPORTS or job.get("conclusion") != "failure":
+        return False
+    step_name, workers = QUEUE_REPORTS[job["name"]]
+    steps = job.get("steps")
+    if not isinstance(steps, list) or not all(isinstance(s, dict) for s in steps):
+        return False
+    errors = [(s.get("name"), s.get("conclusion")) for s in steps if s.get("conclusion") in STEP_CONCLUSIONS]
+    if errors != [(step_name, "failure")]:
+        return False
+    return any(worker in unsuccessful and by_name.get(f"Replacement for {worker}", {}).get("conclusion") != "success"
+               for worker in workers)
 
 
 def summary(jobs, attempt, annotations_of, environ):
     failed = kinds.classify_failed_jobs(jobs, annotations_of)
     by_name = {job.get("name"): job for job in jobs}
+    if (environ.get("RUN_EVENT") == "merge_group" and environ.get("WORKFLOW_NAME") == "Pull request verification"
+            and len(by_name) == len(jobs)):
+        unsuccessful = {name for name, _ in failed}
+        failed = [(name, kinds.FOLLOWS if kind == "real" and queue_report(by_name[name], by_name, unsuccessful) else kind)
+                  for name, kind in failed]
     lines = [f"### {cell(environ.get('WORKFLOW_NAME', 'Workflow'))}: run {cell(environ.get('RUN_ID', '?'))}, "
              f"attempt {attempt}, {cell(environ.get('RUN_EVENT', '?'))}", "", verdict(failed), ""]
     if failed:

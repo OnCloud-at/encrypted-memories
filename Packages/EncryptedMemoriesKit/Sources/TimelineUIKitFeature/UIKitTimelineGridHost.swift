@@ -1161,30 +1161,28 @@
             applyTopAccessoryClearance(topAccessory.current)
         }
 
-        /// Bottom edge of a system search scope bar presented above this grid, in this view's coordinates, the space
-        /// of `safeAreaInsets`. The scope bar hangs below the navigation bar without extending the safe area, so the
-        /// safe area alone can't describe it. Like `visibleTabBarFrames` measures the real tab bar chrome, this
-        /// measures the scope picker's segmented control instead of hard-coding its height. The picker belongs to
-        /// the search field of a navigation bar, so only the navigation bars of the controllers that contain this
-        /// grid are walked, not the whole window. A segmented control there that starts just below the safe-area top
-        /// and is wider than tall is a scope-picker segment.
+        /// Measure the picker in the grid's coordinates. The navigation bar can include it in the safe area
+        /// or let it extend below that area. Only inspect the bars of controllers that contain this grid.
         private func searchScopeBarBottom() -> CGFloat? {
             let safeTop = safeAreaInsets.top
             var result: CGFloat?
-            var views: [(UIView, Int)] = []
+            var views: [(UIView, Int, Bool)] = []
             var responder: UIResponder? = self
             while let next = responder?.next {
                 responder = next
-                if let bar = (next as? UINavigationController)?.navigationBar { views.append((bar, 0)) }
+                if let bar = (next as? UINavigationController)?.navigationBar { views.append((bar, 0, false)) }
             }
             var index = 0
             while index < views.count && index < 400 {
-                let (view, depth) = views[index]
+                let (view, depth, inSearchBar) = views[index]
                 index += 1
                 guard depth <= 40, !view.isHidden, view.alpha > 0 else { continue }
+                // A collapsed search bar can still contain a full-size, completely clipped picker.
+                if view.clipsToBounds && view.bounds.isEmpty { continue }
                 if let control = view as? UISegmentedControl {
                     let frame = control.convert(control.bounds, to: self)
-                    if frame.minY >= safeTop - 1, frame.minY < safeTop + 120,
+                    let meetsTop = inSearchBar && abs(frame.maxY - safeTop) <= 1
+                    if meetsTop || frame.minY >= safeTop - 1, frame.minY < safeTop + 120,
                         frame.width > frame.height, frame.height > 8
                     {
                         result = max(result ?? 0, frame.maxY)
@@ -1192,7 +1190,7 @@
                 }
                 guard depth < 40, views.count < 400 else { continue }
                 for child in view.subviews {
-                    views.append((child, depth + 1))
+                    views.append((child, depth + 1, inSearchBar || view is UISearchBar))
                 }
             }
             return result
@@ -1364,11 +1362,8 @@
         }
 
         /// Keep the newest row clear of a horizontal bottom tab bar, and the first row below the navigation bar.
-        /// The scope-picker gap is deliberately NOT added here: the scope bar hangs below the safe-area top
-        /// without extending it, so a bigger `contentInset.top` never moves the rendered rows (it only moves the
-        /// rubber-band boundary). The gap lives in the engine's layout origin instead - see
-        /// `updateScopeBarClearanceIfNeeded` - while this inset keeps the rest position the min-content-offset,
-        /// exactly as before the picker appeared.
+        /// The engine adds the scope-picker gap to the layout origin in `updateScopeBarClearanceIfNeeded`.
+        /// A larger content inset would move the rubber-band boundary and leave the rendered rows in place.
         private func applyContentInsets() {
             let top = safeAreaInsets.top
             let bars = window.map { visibleTabBarFrames(in: $0) } ?? []

@@ -68,6 +68,13 @@ class RuleTests(unittest.TestCase):
                      "XCTAssertTrue(button.waitForExistence(timeout: 3))"):
             self.assertEqual(["wait-with-timeout"], rule_ids(TEST_FILE, [line]), line)
 
+    def test_wrapped_expectation_waits_follow_the_same_rules_as_one_line_calls(self):
+        for code in ("await fulfillment(\n  of: [ready], timeout: 1)", "wait(\nfor: [work], timeout: 5)",
+                     "group.wait(\n timeout: .now() + 1)", "let found = button.waitForExistence\n (timeout: 2)"):
+            with self.subTest(code=code):
+                self.assertEqual(["wait-with-timeout"], rule_ids(TEST_FILE, code.splitlines()))
+        self.assertEqual([], rule_ids(TEST_FILE, ["try await gate.wait(", "    for: token, timeout: .seconds(2))"]))
+
     def test_a_ui_test_that_finds_an_element_by_its_visible_text_is_flagged_when_the_app_gives_it_an_identifier(self):
         # The settings button of the library carries the identifier library.settings next to its localized label.
         for line in ('let settings = app.buttons["Proton Account and Settings"]',
@@ -88,11 +95,119 @@ class RuleTests(unittest.TestCase):
         marked = ['// test-rule-exception: the release under test has no identifier yet', line]
         self.assertEqual([], rule_ids(UI_TEST_FILE, marked))
 
-    def test_an_element_wait_stays_allowed_in_a_ui_test_target_only(self):
+    def test_element_waits_stay_available_for_ui_probes_and_installed_release_tests(self):
         line = "XCTAssertTrue(app.buttons[\"Done\"].waitForExistence(timeout: 5))"
-        self.assertEqual([], rule_ids(UI_TEST_FILE, [line]))
+        self.assertEqual([], rule_ids("scripts/upgrade-test/UITests/UpgradeJourneyUITests.swift", [line]))
+        self.assertEqual([], rule_ids(UI_TEST_FILE, [line.replace("XCTAssertTrue", "XCTAssertFalse")]))
         self.assertEqual(["wait-with-timeout"], rule_ids(UI_TEST_FILE, ["await fulfillment(of: [e], timeout: 5)"]))
         self.assertEqual(["real-clock-sleep"], rule_ids(UI_TEST_FILE, ["Thread.sleep(forTimeInterval: 1)"]))
+
+    def test_new_fixed_delays_are_rejected_even_when_the_call_wraps(self):
+        for code in ("Task<Never, Never>.sleep(nanoseconds: n)", "try await Task\n    .sleep(for: .seconds(2))",
+                     "Thread /* UI */.sleep(\nforTimeInterval: t)", "Darwin.sleep(n)", "Glibc.usleep(200_000)",
+                     "sleep(delay)", "sleep(UInt32(seconds))",
+                     "RunLoop.current.run(until: Date().addingTimeInterval(1.5))",
+                     "RunLoop.main.run(\nuntil: end)", "DispatchQueue.main.asyncAfter(deadline: .now() + 1) {}",
+                     "Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { _ in done() }"):
+            with self.subTest(code=code):
+                self.assertIn("real-clock-sleep", rule_ids(UI_TEST_FILE, code.splitlines()))
+        for code in ("try await clock.sleep(for: .seconds(1))", "try await injected.sleep(until: instant)",
+                     "let s = \"RunLoop.current.run(until: end)\"", "// Task.sleep(nanoseconds: 5)",
+                     "DispatchQueue.main.async { done() }", "func sleep(_ seconds: UInt32) {}",
+                     "try await sleep(delay)", "try await sleep(until: instant)", "sleep(for: duration)"):
+            self.assertEqual([], rule_ids(TEST_FILE, [code]), code)
+
+    def test_assertions_wait_for_the_shared_limit_and_only_short_absence_probes_can_exhaust_it(self):
+        for code in ('XCTAssertTrue(app.buttons["Add"].firstMatch.waitForExistence(timeout: 5))',
+                     'XCTAssertTrue(\n  app.staticTexts["Done"].waitForExistence(\n    timeout: 90), "done")',
+                     "XCTAssertTrue(done.waitForHostedExistence(timeout: 5))",
+                     "XCTAssertFalse(!photo.waitForExistence(timeout: 300))",
+                     "XCTAssertEqual(photo.waitForExistence(timeout: 3), true)",
+                     "XCTAssertNotEqual(photo.waitForExistence(timeout: 3), false)",
+                     'XCTAssertTrue(section("Reasons").waitForExistence(timeout: 10))',
+                     "let ready = button.waitForExistence(timeout: 5)\nXCTAssertTrue(ready)",
+                     "let ready = button.waitForExistence(timeout: 5)\n#require(ready)",
+                     "let ready = button.waitForExistence(timeout: 5)\ntry #require(ready)",
+                     'guard button.waitForExistence(timeout: 3) else { XCTFail("Missing"); return }'):
+            with self.subTest(code=code):
+                self.assertEqual(["hosted-state-wait"], rule_ids(UI_TEST_FILE, code.splitlines()))
+        for code in ("XCTAssertFalse(button.waitForHostedExistence())",
+                     "XCTAssertFalse(keyboard.waitForHostedDisappearance())",
+                     "let gone = field.waitForHostedDisappearance()\nXCTAssertFalse(gone)",
+                     "XCTAssertEqual(photo.waitForHostedExistence(), false)",
+                     "XCTAssertNotEqual(photo.waitForExistence(timeout: 60), true)",
+                     "XCTAssertTrue(!row.waitForExistence(timeout: hostedUIWaitLimit))",
+                     "XCTAssertFalse(row.waitForNonExistence(timeout: 60))",
+                     "XCTAssertFalse(button.waitForHostedExistence(timeout: 120.0))",
+                     "XCTAssertEqual(row.waitUntilGone(timeout: 60), .timedOut)"):
+            self.assertEqual(["long-absence-wait"], rule_ids(UI_TEST_FILE, [code]), code)
+        for code in ("XCTAssertTrue(button.waitForHostedExistence())",
+                     "XCTAssertTrue(keyboard.waitForHostedDisappearance())",
+                     "XCTAssertTrue(button.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))",
+                     "XCTAssertTrue(button.waitForHostedExistence(timeout: hostedUIWaitLimit))",
+                     "guard button.waitForExistence(timeout: 3) else { continue }",
+                     "let ready = button.waitForExistence(timeout: 5)\nXCTAssertFalse(ready)",
+                     "let ready = button.waitForExistence(timeout: 5)\nXCTAssertTrue(anotherValue)",
+                     "XCTAssertTrue(button.waitForNonExistence(timeout: hostedUIWaitLimit))",
+                     "XCTAssertFalse(button.waitForExistence(timeout: 3))",
+                     "XCTAssertEqual(photo.waitForExistence(timeout: 3), false)",
+                     "XCTAssertNotEqual(photo.waitForHostedExistence(), false)",
+                     "XCTAssertTrue(!button.waitForHostedExistence(timeout: 5))",
+                     "if other.waitForExistence(timeout: 2) { other.tap() }",
+                     "XCTAssertTrue(a.exists || b.waitForExistence(timeout: 2))",
+                     "XCTAssertTrue(a.waitForExistence(timeout: 2) || b.exists)"):
+            self.assertEqual([], rule_ids(UI_TEST_FILE, code.splitlines()), code)
+
+    def test_hosted_app_tests_keep_the_shared_limits_and_can_check_a_brief_absence(self):
+        app = "iOSTests/AppTests.swift"
+        for code in ("@Test(.timeLimit(.minutes(1))) func opens() {}",
+                     '@Test("Ready (quick)",\n    .timeLimit(.minutes(1))) func opens() {}',
+                     "let ready = await yieldUntil(timeout: .seconds(2)) { visible }\ntry #require(ready)",
+                     "let ready = try await pollUntil(timeout: .seconds(2), every: .milliseconds(50)) {\n"
+                     "    await store.ready\n}\nXCTAssertTrue(ready)",
+                     "guard try await pollUntil(timeout: .seconds(2), isReady) else { XCTFail(); return }",
+                     "#expect(await yieldUntil(timeout: .milliseconds(50)) { loaded })",
+                     "try #require(try await pollUntil(\n  timeout: .seconds(2)) { visible })"):
+            with self.subTest(code=code):
+                self.assertEqual(["hosted-state-wait"], rule_ids(app, code.splitlines()), code)
+                self.assertEqual([], rule_ids(TEST_FILE, code.splitlines()), code)
+        for code in ("@Test(.hostedTimeLimit) func opens() {}", "#expect(await yieldUntil { loaded })",
+                     "let again = await yieldUntil(timeout: .seconds(1)) { loadedAgain }\n#expect(!again)",
+                     "let again = await yieldUntil(timeout: .seconds(1)) { loadedAgain }\n#expect(other)",
+                     "guard await yieldUntil(timeout: .seconds(1), isReady) else { return }",
+                     "#expect(!(await yieldUntil(timeout: .seconds(1)) { recovered }))",
+                     "let extra = await yieldUntil(timeout: .seconds(1)) { loadedAgain }"):
+            self.assertEqual([], rule_ids(app, code.splitlines()), code)
+
+    def test_a_fixed_number_of_empty_yields_is_a_delay_but_a_synchronization_is_not(self):
+        for code in ("for _ in 0..<50 { await Task.yield() }", "for _ in 1...8 {\n    await Task.yield()\n}"):
+            self.assertEqual(["fixed-yields"], rule_ids(TEST_FILE, code.splitlines()))
+        for code in ("await Task.yield()", "for _ in 0..<5 { if ready { return }; await Task.yield() }",
+                     "for item in items { await driver.process(item); await Task.yield() }"):
+            self.assertEqual([], rule_ids(TEST_FILE, [code]), code)
+
+    def test_wrapped_wait_reports_its_added_line_once_and_respects_moves_gaps_and_real_comments(self):
+        lines = ["XCTAssertTrue(", '    app.buttons["Save"].waitForExistence(timeout: 3))']
+        code, output = run_check(diff_of(UI_TEST_FILE, lines))
+        self.assertEqual(1, code)
+        self.assertIn(f"{UI_TEST_FILE}:11: [hosted-state-wait]", output)
+        self.assertEqual([], rule_ids(UI_TEST_FILE, lines, removed=lines))
+        self.assertEqual(["hosted-state-wait"], rule_ids(UI_TEST_FILE, lines + lines, removed=lines))
+        self.assertFalse(rules.check_added_lines(UI_TEST_FILE, {10: lines[0], 24: lines[1]})[0])
+        exception = "// test-rule-exception: " + LONG_REASON
+        self.assertEqual([], rule_ids(UI_TEST_FILE, [lines[0], exception, lines[1]]))
+        disguised = 'let text = "' + exception + '"; Thread.sleep(forTimeInterval: 1)'
+        self.assertEqual(["real-clock-sleep"], rule_ids(UI_TEST_FILE, [disguised]))
+        self.assertEqual(["real-clock-sleep"], rule_ids(TEST_FILE, ["/* " + exception + " */ usleep(1)"]))
+        self.assertEqual([], rule_ids(TEST_FILE, ['let example = #"""', "Task.sleep(for: .seconds(1))", '"""#']))
+        self.assertEqual([], rule_ids(TEST_FILE, ["/* outer /* inner */", "RunLoop.main.run(until: end) */"]))
+        self.assertEqual(["real-clock-sleep"], rule_ids(TEST_FILE, ['let example = """', '""" ; usleep(1)']))
+
+        # A new timeout must still count when the call above it moved.
+        wrapped = ["XCTAssertTrue(row.waitForExistence(", "   timeout: 2))"]
+        self.assertEqual(["hosted-state-wait"], rule_ids(UI_TEST_FILE, wrapped, removed=wrapped[:1]))
+        self.assertEqual(["real-clock-sleep"], rule_ids(TEST_FILE, ["try await Task", ".sleep(for: .seconds(1))"],
+                                                       removed=["try await Task"]))
 
     def test_elapsed_real_time_is_flagged(self):
         for line in ("let started = ContinuousClock.now", "let clock = SuspendingClock()",
@@ -165,7 +280,25 @@ class RuleTests(unittest.TestCase):
                      "let rows = [Row](repeating: row, count: 2_000)"):
             self.assertEqual(["large-loop"], rule_ids(TEST_FILE, [line]), line)
         self.assertEqual([], rule_ids(TEST_FILE, ["let a = [Int](repeating: 0, count: 1000)",
-                                                  "for i in stride(from: 0, through: 1000, by: 1) {"]))
+                                                  "for i in stride(from: 0, through: 999, by: 1) {"]))
+
+    def test_literal_loops_use_iteration_counts(self):
+        for line in ("for i in 0...1000 {", "for i in -1..<1000 {",
+                     "for i in stride(from: 0, through: 1000, by: 1) {",
+                     "for i in stride(from: 2_000, through: 0, by: -2) {"):
+            self.assertEqual(["large-loop"], rule_ids(TEST_FILE, [line]), line)
+        for line in ("for i in 999..<1002 {", "for i in 999...1998 {",
+                     "for i in stride(from: 0, to: 2_000, by: 2) {",
+                     "for i in stride(from: 2_000, to: 0, by: -2) {"):
+            self.assertEqual([], rule_ids(TEST_FILE, [line]), line)
+
+    def test_computed_range_endpoints_are_outside_the_literal_rule(self):
+        for line in ("for i in 0..<2000 / 4 {", "for i in 0..<100 * 20 {",
+                     "for i in lower + 100..<2000 {", "for i in lower-100..<2000 {",
+                     "for i in 0..<2000.bitWidth {", "for i in 0x10..<2000 {"):
+            self.assertEqual(0, rules.loop_size(line), line)
+        self.assertEqual(2000, rules.loop_size("let rows = (0..<2000).map { $0 }"))
+        self.assertEqual(2000, rules.loop_size("for i in 0..<2000 where i > 0 {"))
 
     def test_block_comments_hide_rule_words_and_code_after_them_counts(self):
         self.assertEqual([], rule_ids(TEST_FILE, ["let x = 1 /* Task.sleep */"]))
@@ -253,9 +386,17 @@ class ReportTests(unittest.TestCase):
         sleep = "try await Task.sleep(for: .milliseconds(5))"
         diff = diff_of(TEST_FILE, [sleep]) + diff_of("Packages/X/Tests/OtherTests/OtherTests.swift", [], removed=[sleep])
         self.assertEqual(0, run_check(diff)[0])
+        diff = diff_of(TEST_FILE, [sleep, sleep]) + diff_of("Packages/X/Tests/OtherTests/OtherTests.swift", [], removed=[sleep])
+        self.assertEqual(1, run_check(diff)[0])
+
+    def test_a_removed_production_line_does_not_excuse_a_new_test_line(self):
+        sleep = "try await Task.sleep(for: .milliseconds(5))"
         diff = diff_of(TEST_FILE, [sleep]) + diff_of(SOURCE_FILE, [], removed=[sleep])
-        self.assertEqual(0, run_check(diff)[0])
-        self.assertEqual(1, run_check(diff_of(TEST_FILE, [sleep, sleep]) + diff_of(SOURCE_FILE, [], removed=[sleep]))[0])
+        code, output = run_check(diff)
+        self.assertEqual(1, code)
+        self.assertIn("%s:10: [real-clock-sleep]" % TEST_FILE, output)
+        renamed = diff_of(TEST_FILE, [sleep], removed=[sleep]).replace("--- a/" + TEST_FILE, "--- a/" + SOURCE_FILE)
+        self.assertEqual(1, run_check(renamed)[0])
 
     def test_a_clean_diff_says_so_in_the_summary_file(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -310,6 +451,27 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertIn("Tests added: 26", output)
         self.assertIn("Tests added: 25", run_check(self.diff_with_tests(25, prefix="aCaseThatHolds", style="swift-testing"))[1])
+
+    def test_combined_swift_testing_attributes_count_once_and_xctest_helpers_are_excluded(self):
+        swift_testing = [
+            "    @MainActor @Test(arguments: [1, 2]) func testIsolated(_ value: Int) {}",
+            "    @MainActor @Test",
+            "    func testSplitDeclaration() {}",
+            "    @MainActor @Test(.timeLimit(.minutes(1)),",
+            "                     arguments: [.map, .duplicates])",
+            "    func testWithTraits(_ value: PhotoFilter) async {}",
+        ]
+        xctest = [
+            "    func testAsync() async throws {}",
+            "    func testExplicitVoid() -> Void {}",
+            "    func testHelper(_ input: Int) {}",
+            "    func testResult() -> Bool { true }",
+            "    private func testPrivateHelper() {}",
+        ]
+        for declarations, expected in ((swift_testing, 3), (xctest, 2)):
+            code, output = run_check(diff_of(TEST_FILE, declarations))
+            self.assertEqual(0, code)
+            self.assertIn("Tests added: %d, removed: 0" % expected, output)
 
     def test_a_test_that_moves_between_files_is_not_added(self):
         diff = self.diff_with_tests(30) + diff_of("Packages/X/Tests/OtherTests/OtherTests.swift", [],
@@ -376,6 +538,57 @@ class GitTests(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertIn("%s:6: [real-clock-sleep]" % TEST_FILE, output)
         self.assertNotIn(":3:", output)
+
+    def test_worktree_checks_tracked_staged_and_new_tests_without_touching_the_index(self):
+        base = self.commit("func testOld() { usleep(1) }\n", "base")
+        (self.root / TEST_FILE).write_text("func testOld() { usleep(1) }\nTask.sleep(for: .seconds(2))\n")
+        new = self.root / "iOSUITests/New test.swift"
+        new.parent.mkdir()
+        new.write_text("XCTAssertTrue(photo.waitForExistence(timeout: 3))\n")
+        staged = self.root / "iOSUITests/Staged.swift"
+        staged.write_text("RunLoop.current.run(until: end)\n")
+        self.git("add", str(staged))
+        (self.root / ".gitignore").write_text("Ignored.swift\n")
+        (new.parent / "Ignored.swift").write_text("Thread.sleep(forTimeInterval: 3)\n")
+        before = self.git("status", "--porcelain")
+        index = (self.root / ".git/index").read_bytes()
+        code, output = self.check(base, "HEAD", "--worktree")
+        self.assertEqual(1, code, output)
+        self.assertIn(f"{TEST_FILE}:2: [real-clock-sleep]", output)
+        self.assertIn("iOSUITests/New test.swift:1: [hosted-state-wait]", output)
+        self.assertIn("iOSUITests/Staged.swift:1: [real-clock-sleep]", output)
+        self.assertNotIn("Ignored.swift", output)
+        self.assertNotIn(f"{TEST_FILE}:1:", output)
+        self.assertEqual(index, (self.root / ".git/index").read_bytes())
+        self.assertEqual(before, self.git("status", "--porcelain"))
+        self.assertEqual(base, self.git("rev-parse", "HEAD"))
+
+    def test_only_the_new_piece_of_a_wrapped_wait_is_subject_to_the_gate(self):
+        test = self.root / "iOSUITests/New test.swift"
+        test.parent.mkdir()
+        text = ("func testExisting() {\n    Thread.sleep(forTimeInterval: 3)\n"
+                "    XCTAssertTrue(\n        row.waitForHostedExistence())\n}\n")
+        test.write_text(text)
+        base = self.commit("struct NoTests {}\n", "base")
+        test.write_text(text.replace("    XCTAssertTrue(", "    let x = true\n    XCTAssertTrue("))
+        clean = self.commit("struct NoTests {}\n", "unrelated")
+        self.assertEqual(0, self.check(base, clean)[0])
+        test.write_text(text.replace("HostedExistence()", "Existence(timeout: 5)"))
+        for result in (self.check(clean, "HEAD", "--worktree"), self.check(clean, self.commit("struct NoTests {}\n", "bad"))):
+            code, output = result
+            self.assertEqual(1, code, output)
+            self.assertIn("iOSUITests/New test.swift:4: [hosted-state-wait]", output)
+            self.assertNotIn("[real-clock-sleep]", output)
+
+    def test_worktree_never_reads_an_untracked_test_symlink(self):
+        base = self.commit("struct NoTests {}\n", "base")
+        (self.root / "other").write_text("usleep(2) // Outside the test sources\n")
+        (self.root / TEST_FILE).with_name("Link.swift").symlink_to(self.root / "other")
+        result = subprocess.run([sys.executable, str(SCRIPT), "--worktree"], cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("Link.swift", result.stderr)
+        self.assertNotIn("Outside the test sources", result.stdout + result.stderr)
+        self.assertEqual(base, self.git("rev-parse", "HEAD"))
 
     def test_a_pure_rename_of_a_file_with_an_old_violation_adds_no_line(self):
         old = "final class SampleTests: XCTestCase {\n    func testOld() {\n        Thread.sleep(forTimeInterval: 1)\n    }\n}\n"

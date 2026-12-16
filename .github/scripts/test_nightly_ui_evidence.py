@@ -23,7 +23,8 @@ def summary(passed=10, failed=0, skipped=0, expected=0, devices=None, total=None
     if devices is None:
         devices = [device()]
     return {
-        "title": "Test", "environmentDescription": "T", "topInsights": [], "result": "unknown",
+        "title": "Test", "environmentDescription": "T", "topInsights": [],
+        "result": "Failed" if failed else "Passed" if passed else "Skipped",
         "totalTestCount": passed + failed + skipped + expected if total is None else total,
         "passedTests": passed, "failedTests": failed, "skippedTests": skipped, "expectedFailures": expected,
         "statistics": [], "testFailures": [], "runtimeWarnings": [],
@@ -217,7 +218,10 @@ class NightlyUiEvidenceTests(unittest.TestCase):
         # `false` equals 0 in Python and keeps the sum right, so only the type check rejects it.
         false_count = summary()
         false_count["failedTests"] = False
-        for raw in ["", "not json", "[]", json.dumps(broken), json.dumps(boolean), json.dumps(text), json.dumps(false_count)]:
+        missing_result = summary()
+        del missing_result["result"]
+        for raw in ["", "not json", "[]", json.dumps(broken), json.dumps(boolean), json.dumps(text),
+                    json.dumps(false_count), json.dumps(missing_result), json.dumps({**summary(), "result": "Failed"})]:
             with self.subTest(raw=raw[:20]):
                 result = run_script(None, raw=raw)
                 self.assertNotEqual(result.returncode, 0)

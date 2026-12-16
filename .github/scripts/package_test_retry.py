@@ -1,44 +1,41 @@
 #!/usr/bin/env python3
-"""The retry of the hosted package tests: which failed XCTest cases may run once more, and what passed on a retry.
+"""Select the hosted package tests that can run once more. Verify and report the retry.
 
 Usage:
   package_test_retry.py filter <log>
+  package_test_retry.py verify <log> <retry log>
   package_test_retry.py report <label> <log> [<retry log>]
 
-`swift test --repeat-until pass --maximum-repetitions 2` repeats a failed Swift Testing test, and only a Swift Testing
-test. XCTest cases do not repeat. `filter` reads the log of such a run and prints one `swift test --filter` expression for
-the XCTest cases that failed, and exits 0, only when the run holds nothing but failed XCTest cases:
-
-  - at least one XCTest case failed, and at most MAX_CASES;
-  - no Swift Testing test, suite or run failed in its last repetition;
-  - every `error:` line of the log is the failure of one of those cases, so that a crash, a build error, an exit by signal
-    or an error that a test printed is never hidden by a second run.
-
-Otherwise it exits 1 and says why on stderr: the run fails as it did before. `report` prints the tests that passed on a
-repetition (Swift Testing) or on the second run (XCTest), writes them to the job summary and, for the repeat-offender
-report, to a warning annotation. It never changes a result.
+SwiftPM can return 1 after a passing in-process repetition, or 0 when a filter selects nothing.
+Use one independent retry for both frameworks. Pair each log with its Swift Testing events at <log>.jsonl.
+Never use an argument value or a display name as a test ID. Keep argument details out of the report.
 """
+from collections import Counter
+import json
 import os
 import re
 import sys
 
 MAX_CASES = 20
 
-FAILED_CASE = re.compile(r"^Test Case '-\[(?P<module>[^\s.\]]+(?:\.[^\s.\]]+)*)\.(?P<klass>[^\s.\]]+) (?P<method>[^\]\s]+)\]' failed \(")
-PASSED_CASE = re.compile(r"^Test Case '-\[(?P<name>[^\]]+)\]' passed \(")
+# A concurrent diagnostic from the app can prefix a terminal record, even without a space.
+CASE_RESULT = re.compile(r"Test Case '-\[(?P<klass>[^\s.\]]+(?:\.[^\s.\]]+)+) (?P<method>[^\]\s]+)\]' "
+                         r"(?P<result>passed|failed|skipped) \([0-9.]+ seconds\)")
 # The failure of an XCTest case: <file>:<line>: error: -[Module.Class method] : <message>
-CASE_ERROR = re.compile(r": error: -\[[^\]]+\] : ")
+CASE_ERROR = re.compile(r": error: -\[(?P<name>[^\]]+)\] : ")
 # An error that ends a run in any other way: a tool error at the start of a line (`error: Exited with unexpected signal code
 # 11`), a compiler diagnostic (`<file>.<ext>:<line>:<column>: error: `) and a runtime trap (`Fatal error: `). The word
 # `error:` alone is no error: the source line that a compiler warning quotes (`func f(error: any Error)`), the messages of
 # CoreData and the names of tests with an `error` argument contain it, and the log holds them next to a passing run.
-ERROR_DIAGNOSTIC = re.compile(r"^(?:Fatal )?error: |\.\w+:\d+(?::\d+)?: error: |Fatal error: ")
+ERROR_DIAGNOSTIC = re.compile(r"^error: |\.\w+:\d+(?::\d+)?: error: |Fatal error: |error: Exited with unexpected signal")
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 # A Swift Testing test, suite or run that failed in its last repetition. "recorded an issue" lines also belong to
 # repetitions that passed later, so only the final verdict lines count.
-SWIFT_TESTING_FAILED = re.compile(r"^✘ (Test|Suite) .* failed after |^✘ Test run .* failed ")
-REPETITION = re.compile(r"^◇ Test (?P<name>.+) started \(repetition 2\)\.?$")
-SWIFT_TESTING_PASSED = "✔ Test {name} passed after "
+SWIFT_TESTING_FAILED = re.compile(r"✘ (Test|Suite) .* failed after |✘ Test run .* failed ")
+SWIFT_TESTING_PASSED_RUN = re.compile(r"[✔━] Test run with (\d+) tests?\b.*? passed after ")
+FAILED_TARGET = re.compile(r"^  - (\S+) \((Swift Testing|XCTest)\)$", re.MULTILINE)
+REPETITION = re.compile(r"^◇ Test (?:case passing .+ to )?(?P<name>.+) started \(repetition 2\)\.?$")
+SWIFT_TESTING_PASSED = re.compile(r"^[✔━] Test (?P<name>.+?)(?: with \d+ test cases?)? passed after ")
 
 
 def plain(line):
@@ -46,54 +43,152 @@ def plain(line):
     return COLOUR.sub("", line)
 
 
-def failed_cases(lines):
-    found = []
-    for line in lines:
-        match = FAILED_CASE.match(line)
-        if match:
-            case = (f"{match.group('module')}.{match.group('klass')}", match.group("method"))
-            if case not in found:
-                found.append(case)
-    return found
+def case_results(text):
+    results = {}
+    for match in CASE_RESULT.finditer(plain(text)):
+        case = match.group("klass"), match.group("method")
+        results.setdefault(case, []).append(match.group("result"))
+    return results
 
 
-def retry_filter(text):
-    """(filter, reason): the `swift test --filter` expression for the failed XCTest cases, or None and the reason."""
-    lines = text.splitlines()
-    cases = failed_cases(lines)
-    if not cases:
-        return None, "no XCTest case failed in this run"
-    if len(cases) > MAX_CASES:
-        return None, f"{len(cases)} XCTest cases failed; more than {MAX_CASES} points to a broken runner, not to flaky tests"
-    if any(SWIFT_TESTING_FAILED.match(line) for line in lines):
-        return None, "a Swift Testing test failed in its last repetition"
-    unexplained = [line for line in map(plain, lines) if ERROR_DIAGNOSTIC.search(line) and not CASE_ERROR.search(line)]
-    if unexplained:
-        return None, f"an error that no failed XCTest case explains: {unexplained[0].strip()[:200]}"
-    return "|".join("^" + re.escape(f"{klass}/{method}") + "$" for klass, method in cases), ""
+def failed_cases(text):
+    return [case for case, results in case_results(text).items() if "failed" in results]
+
+
+def swift_results(path, *, retry=False):
+    """Return failed and executed Swift Testing functions with the argument rows of each function."""
+    functions, executed, failures = {}, {}, set()
+    opened, rows = set(), Counter()
+    runs = 0
+    active = False
+    with open(path + ".jsonl", encoding="utf-8") as events:
+        for line in events:
+            record = json.loads(line)
+            data = record["payload"]
+            kind = data["kind"]
+            if record["version"] != "6.4.0":
+                raise ValueError("unexpected event stream version")
+            if record["kind"] == "test":
+                if kind == "function":
+                    if not isinstance(data["isParameterized"], bool):
+                        raise ValueError("invalid test declaration")
+                    functions[data["id"]] = data["isParameterized"]
+                continue
+            if record["kind"] != "event":
+                raise ValueError("unknown record")
+            test = data.get("testID")
+            if kind == "runStarted" and not active:
+                active, failed = True, False
+                continue
+            if not active or kind == "runStarted":
+                raise ValueError("incomplete test run")
+            if kind == "testSkipped" and retry:
+                raise ValueError("skipped test in retry")
+            if kind == "testStarted":
+                if test in opened or test in executed:
+                    raise ValueError("duplicate test")
+                opened.add(test)
+                if test in functions:
+                    executed[test] = Counter()
+            elif kind == "testEnded":
+                opened.remove(test)
+            elif kind == "testCaseStarted":
+                if test not in opened or not functions[test]:
+                    raise ValueError("unexpected argument row")
+                # The 6.4 stream identifies the row in its start message. Compare the multiset in memory.
+                label = data["messages"][0]["text"]
+                if not isinstance(label, str) or not label.strip():
+                    raise ValueError("unidentified argument row")
+                executed[test][label] += 1
+                rows[test] += 1
+            elif kind == "testCaseEnded":
+                if rows[test] < 1:
+                    raise ValueError("missing argument row")
+                rows[test] -= 1
+            elif kind == "issueRecorded" and data["issue"]["isFailure"]:
+                if test not in opened or test not in functions:
+                    raise ValueError("unattributed failure")
+                failures.add(test)
+                failed = True
+            elif kind == "runEnded":
+                verdict = data["messages"][0]["symbol"]
+                if opened or any(rows.values()) or verdict not in ({"fail"} if failed else {"pass", "passWithKnownIssue"}):
+                    raise ValueError("unexplained test verdict")
+                runs += 1
+                active = False
+    if not runs or active or any(functions[test] and not executed[test] for test in failures):
+        raise ValueError("incomplete test results")
+    return {test: executed[test] for test in sorted(failures)}, executed
+
+
+def blocking_error(text, cases, swift=()):
+    """Only diagnostics for the selected tests can accompany a retry."""
+    log = plain(text)
+    targets = {(klass.split(".")[0], "XCTest") for klass, _ in cases}
+    targets.update((test.split(".")[0], "Swift Testing") for test in swift)
+    failed_targets = set(FAILED_TARGET.findall(log))
+    if swift or failed_targets or "Some test targets reported failures:" in log:
+        if not targets or failed_targets != targets:
+            return "the failed SwiftPM targets do not match the failed tests"
+    if not swift and SWIFT_TESTING_FAILED.search(log):
+        return "a Swift Testing failure has no matching event"
+    if len(re.findall(r"✘ Test (?!run with ).*? failed after ", log)) != len(swift):
+        return "the Swift Testing failures do not match the log"
+    failed_runs = log.count("✘ Test run with ")
+    if failed_runs != len({test.split(".")[0] for test in swift}):
+        return "the failed Swift Testing runs do not match the failed targets"
+    if log.count("◇ Test run started") != len(SWIFT_TESTING_PASSED_RUN.findall(log)) + failed_runs:
+        return "incomplete Swift Testing run"
+    names = {f"{klass} {method}" for klass, method in cases}
+    for line in log.splitlines():
+        if "error:" not in line:
+            continue
+        # Concurrent output can put two diagnostics on one line. Ignore only the known case headers.
+        if (any(error["name"] not in names for error in CASE_ERROR.finditer(line))
+                or ERROR_DIAGNOSTIC.search(CASE_ERROR.sub("", line))):
+            return f"an error that no failed XCTest case explains: {line.strip()[:200]}"
+    return ""
+
+
+def retry_filter(text, swift=None):
+    """Select complete IDs. Swift Testing matches the source suffix too."""
+    cases = failed_cases(text)
+    swift = swift or {}
+    count = len(cases) + sum(max(1, sum(rows.values())) for rows in swift.values())
+    if not count:
+        return None, "no failed case identified"
+    if count > MAX_CASES:
+        return None, f"a retry of {count} cases exceeds {MAX_CASES} and can indicate a broken runner"
+    reason = blocking_error(text, cases, swift)
+    if reason:
+        return None, reason
+    names = [f"{klass}/{method}" for klass, method in cases] + list(swift)
+    return "|".join("^" + re.escape(name) + "$" for name in names), ""
 
 
 def passed_on_repetition(text):
-    """Names of the Swift Testing tests that started a second repetition and passed in it."""
-    lines = text.splitlines()
-    names = []
-    for line in lines:
-        match = REPETITION.match(line)
-        if match and match.group("name") not in names:
-            names.append(match.group("name"))
-    return [name for name in names if any(line.startswith(SWIFT_TESTING_PASSED.format(name=name)) for line in lines)]
+    """Keep archived logs with in-process repetitions readable. Never report argument values."""
+    repeated, passed = set(), []
+    for line in plain(text).splitlines():
+        if start := REPETITION.match(line):
+            repeated.add(start["name"])
+        elif repeated and (end := SWIFT_TESTING_PASSED.match(line)) and end["name"] in repeated:
+            passed.append(end["name"])
+            repeated.remove(end["name"])
+    return passed
 
 
 def passed_on_retry(text, cases):
     """Names of the retried XCTest cases that passed in the second run."""
-    passed = {match.group("name") for match in map(PASSED_CASE.match, text.splitlines()) if match}
-    return [f"{klass} {method}" for klass, method in cases if f"{klass} {method}" in passed]
+    results = case_results(text)
+    return [f"{klass} {method}" for klass, method in cases if results.get((klass, method)) == ["passed"]]
 
 
-def report(label, first_text, retry_text):
+def report(label, first_text, retry_text, recovered=()):
     names = [f"{name} (Swift Testing)" for name in passed_on_repetition(first_text)]
+    names.extend(f"{test.rsplit('/', 1)[0]} (Swift Testing)" for test in recovered)
     if retry_text:
-        names += [f"{name} (XCTest)" for name in passed_on_retry(retry_text, failed_cases(first_text.splitlines()))]
+        names += [f"{name} (XCTest)" for name in passed_on_retry(retry_text, failed_cases(first_text))]
     if not names:
         print(f"[tests] {label}: no test passed only on a retry.")
         return
@@ -111,9 +206,22 @@ def read(path):
         return handle.read()
 
 
-def main(argv):
+def command(argv):
+    if len(argv) == 4 and argv[1] == "verify":
+        first = read(argv[2])
+        expected = {case: ["passed"] for case in failed_cases(first)}
+        selected, _ = swift_results(argv[2])
+        failed, actual = swift_results(argv[3], retry=True)
+        retry = read(argv[3])
+        reported = sum(map(int, SWIFT_TESTING_PASSED_RUN.findall(plain(retry))))
+        if (not retry_filter(first, selected)[0] or failed or actual != selected
+                or reported != len(selected) or case_results(retry) != expected or blocking_error(retry, ())):
+            print("[tests] the retry must pass each selected test exactly once with the same arguments", file=sys.stderr)
+            return 1
+        return 0
     if len(argv) == 3 and argv[1] == "filter":
-        expression, reason = retry_filter(read(argv[2]))
+        selected, _ = swift_results(argv[2])
+        expression, reason = retry_filter(read(argv[2]), selected)
         if expression is None:
             print(f"[tests] not retried: {reason}", file=sys.stderr)
             return 1
@@ -121,10 +229,23 @@ def main(argv):
         return 0
     if len(argv) in (4, 5) and argv[1] == "report":
         retry_text = read(argv[4]) if len(argv) == 5 and os.path.exists(argv[4]) else ""
-        report(argv[2], read(argv[3]), retry_text)
+        recovered = []
+        if retry_text and os.path.exists(argv[3] + ".jsonl"):
+            selected, _ = swift_results(argv[3])
+            failed, actual = swift_results(argv[4], retry=True)
+            recovered = [test for test in selected if test not in failed and actual.get(test) == selected[test]]
+        report(argv[2], read(argv[3]), retry_text, recovered)
         return 0
     print(__doc__, file=sys.stderr)
     return 64
+
+
+def main(argv):
+    try:
+        return command(argv)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):
+        print("[tests] not retried: missing or inconsistent Swift Testing evidence", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -5176,6 +5176,7 @@ extension PhotoLibraryBackupControllerStateTests {
                 let blocker = try XCTUnwrap(handle)
                 defer { sqlite3_close(blocker) }
                 XCTAssertEqual(sqlite3_exec(blocker, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
+                try storeConnection(f.pending!).reportBusyImmediately()
                 let stopped = try await self.backUpWithExclusions(f)
                 XCTAssertFalse(stopped.state.isTerminalSuccess, "the upload could not be recorded")
 

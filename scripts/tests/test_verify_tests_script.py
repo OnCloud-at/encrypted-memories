@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -33,6 +34,12 @@ RETRY_XCRUN = """#!/bin/bash
 echo "$(basename "$0") $*" >> "$STUB_LOG"
 if [[ "$*" == "swift test"* ]]; then
   n=$(( $(cat "$STUB_DIR/count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_DIR/count"
+  if [[ -f "$STUB_DIR/swift-$n.jsonl" ]]; then
+    while [[ $# -gt 1 ]]; do
+      if [[ "$1" == "--event-stream-output-path" ]]; then cp "$STUB_DIR/swift-$n.jsonl" "$2"; break; fi
+      shift
+    done
+  fi
   [[ -f "$STUB_DIR/swift-$n.out" ]] && cat "$STUB_DIR/swift-$n.out"
   exit "$(cat "$STUB_DIR/swift-$n.code" 2>/dev/null || echo 0)"
 fi
@@ -46,7 +53,31 @@ XCTEST_FAILURE = """Test Case '-[Kit.TimingTests testTick]' started.
 Test Case '-[Kit.TimingTests testTick]' failed (0.002 seconds).
 """
 XCTEST_PASS = "Test Case '-[Kit.TimingTests testTick]' passed (0.001 seconds).\n"
-REPEAT = "--repeat-until pass --maximum-repetitions 2"
+NO_SWIFT_CASES = """{"version":"6.4.0","kind":"event","payload":{"kind":"runStarted"}}
+{"version":"6.4.0","kind":"event","payload":{"kind":"runEnded","messages":[{"symbol":"pass"}]}}
+"""
+EVENTS = "--event-stream-version 6.4.0 --event-stream-output-path <build>/TestLogs.noindex/"
+ROW = "Kit.Modern/row(_:)/Rows.swift:11:6"
+
+
+def swift_events(failed, rows=("row one", "row two"), identity=ROW):
+    """Swift Testing 6.4 omits the function verdict from some testEnded events."""
+    records = []
+
+    def append(record_type, **fields):
+        records.append(json.dumps(dict(version="6.4.0", kind=record_type, payload=fields)))
+
+    append("test", kind="function", id=identity, isParameterized=True)
+    append("event", kind="runStarted", messages=[])
+    append("event", kind="testStarted", testID=identity)
+    for row in rows:
+        append("event", kind="testCaseStarted", testID=identity, messages=[dict(symbol="default", text=row)])
+        if failed and row == rows[0]:
+            append("event", kind="issueRecorded", testID=identity, issue=dict(isFailure=True, isKnown=False))
+        append("event", kind="testCaseEnded", testID=identity)
+    append("event", kind="testEnded", testID=identity, messages=[])
+    append("event", kind="runEnded", messages=[dict(symbol="fail" if failed else "pass")])
+    return "".join(line + "\n" for line in records)
 
 
 class VerifyTestsScriptTests(unittest.TestCase):
@@ -80,6 +111,7 @@ class VerifyTestsScriptTests(unittest.TestCase):
         for number, (code, output) in swift.items():
             (self.stub_dir / f"swift-{number}.code").write_text(str(code))
             (self.stub_dir / f"swift-{number}.out").write_text(output)
+            (self.stub_dir / f"swift-{number}.jsonl").write_text(NO_SWIFT_CASES)
 
     def run_script(self, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {
@@ -247,12 +279,13 @@ class VerifyTestsScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.swift_calls(), ["xcrun swift test --no-parallel"] * 2)
 
-    def test_the_switch_repeats_swift_testing_in_both_packages_and_runs_nothing_more_when_all_pass(self) -> None:
+    def test_a_green_first_run_records_events_and_runs_no_test_twice(self) -> None:
         self.use_retry_stubs({1: (0, ""), 2: (0, "")})
         result = self.run_script(ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS="1")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.swift_calls(), [f"xcrun swift test --no-parallel {REPEAT}"] * 2)
+        self.assertEqual(self.swift_calls(), [f"xcrun swift test --no-parallel {EVENTS}{label}.log.jsonl"
+                                              for label in ("EncryptedMemoriesKit", "sdk-swift")])
         self.assertIn("no test passed only on a retry", result.stdout)
 
     def test_a_failed_xctest_case_runs_once_more_and_passes_the_phase_when_it_passes(self) -> None:
@@ -261,12 +294,46 @@ class VerifyTestsScriptTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.swift_calls()[:2], [
-            f"xcrun swift test --no-parallel {REPEAT}",
-            r"xcrun swift test --no-parallel --skip-build --filter ^Kit\.TimingTests/testTick$",
+            f"xcrun swift test --no-parallel {EVENTS}EncryptedMemoriesKit.log.jsonl",
+            f"xcrun swift test --no-parallel {EVENTS}EncryptedMemoriesKit-retry.log.jsonl"
+            r" --skip-build --filter ^Kit\.TimingTests/testTick$",
         ])
         self.assertEqual(len(self.swift_calls()), 3)
         self.assertIn("- Kit.TimingTests testTick (XCTest)", result.stdout)
         self.assertIn("all package suites passed", result.stdout)
+
+    def test_a_mixed_retry_requires_the_same_functions_and_all_the_same_arguments(self) -> None:
+        first = XCTEST_FAILURE + """◇ Test run started.
+✘ Test "Read rows" with 2 test cases failed after 0.001 seconds with 1 issue.
+✘ Test run with 1 test in 1 suite failed after 0.001 seconds with 1 issue.
+Note: Some test targets reported failures:
+  - Kit (XCTest)
+  - Kit (Swift Testing)
+"""
+        second = XCTEST_PASS + "◇ Test run started.\n✔ Test run with 1 test in 1 suite passed after 0.001 seconds.\n"
+        original, good = swift_events(True), swift_events(False)
+        for before, after in (
+            (original, good), (original, swift_events(False, ("row two",))),
+            (original, swift_events(False, ("row one", "other"))), (original, swift_events(True)),
+            (original, swift_events(False, identity=ROW.replace("11:", "12:"))), (original, ""),
+            (original, good + good), (original, good.rsplit("\n", 2)[0]), ("", good),
+            (original.replace("6.4.0", "7.0.0"), good), (original + "broken\n", good),
+        ):
+            with self.subTest(first=len(before), second=len(after)):
+                self.log.unlink(missing_ok=True)
+                if hasattr(self, "stub_dir"):
+                    shutil.rmtree(self.stub_dir)
+                self.use_retry_stubs({1: (1, first), 2: (0, second)})
+                (self.stub_dir / "swift-1.jsonl").write_text(before)
+                (self.stub_dir / "swift-2.jsonl").write_text(after)
+                result = self.run_script(ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS="1")
+                accepted = (before, after) == (original, good)
+                self.assertEqual(result.returncode, 0 if accepted else 1, result.stdout + result.stderr)
+                self.assertEqual(len(self.swift_calls()), 3 if accepted else 2 if before == original else 1)
+                if accepted:
+                    self.assertIn(r"^Kit\.TimingTests/testTick$|^Kit\.Modern/row\(_:\)/Rows\.swift:11:6$", self.swift_calls()[1])
+                    self.assertIn("Kit.Modern/row(_:) (Swift Testing)", result.stdout)
+                self.assertNotIn("row one", result.stdout + result.stderr)
 
     def test_a_case_that_fails_again_fails_the_phase_with_the_exit_status_of_the_second_run(self) -> None:
         self.use_retry_stubs({1: (1, XCTEST_FAILURE), 2: (3, XCTEST_FAILURE)})
@@ -276,6 +343,44 @@ class VerifyTestsScriptTests(unittest.TestCase):
         self.assertEqual(self.markers(result.stdout)[-1], ("end", "EncryptedMemoriesKit", 3))
         self.assertEqual(len(self.swift_calls()), 2, "the sdk phase never starts")
         self.assertNotIn("all package suites passed", result.stdout)
+
+    def test_a_successful_exit_requires_a_pass_for_every_failed_case(self) -> None:
+        prefix = "[ResourcePermit] action=acquire inte"
+        second = XCTEST_FAILURE.replace("testTick", "testOther")
+        both = XCTEST_FAILURE + second.replace("\nTest Case ", "\n" + prefix + "Test Case ")
+        other = XCTEST_PASS.replace("testTick", "testOther")
+        for again in ("", XCTEST_PASS, XCTEST_PASS * 2, XCTEST_PASS + other.replace("passed", "skipped"),
+                      XCTEST_PASS + other + "error: Exited with unexpected signal code 11\n",
+                      XCTEST_PASS + other + "✘ Test late() failed after 0.02 seconds with 1 issue.\n",
+                      XCTEST_PASS + other + "/tmp/Late.swift:3: error: -[Kit.Other testMissing] : failed\n",
+                      XCTEST_PASS + other.replace("testOther", "testWrong"), XCTEST_PASS + prefix + other):
+            with self.subTest(again=again):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.tmp / "stub", ignore_errors=True)
+                self.use_retry_stubs({1: (1, both), 2: (0, again)})
+                result = self.run_script(ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS="1")
+                complete = again == XCTEST_PASS + prefix + other
+                self.assertEqual(result.returncode, 0 if complete else 1, result.stdout + result.stderr)
+                self.assertEqual(len(self.swift_calls()), 3 if complete else 2)
+                self.assertIn("testOther", self.swift_calls()[1])
+                if complete:
+                    self.assertIn("Kit.TimingTests testOther (XCTest)", result.stdout)
+
+    def test_an_incomplete_first_log_or_interrupted_process_never_starts_a_retry(self) -> None:
+        for code in (1, 143):
+            with self.subTest(code=code):
+                self.log.unlink(missing_ok=True)
+                shutil.rmtree(self.tmp / "stub", ignore_errors=True)
+                self.use_retry_stubs({1: (code, XCTEST_FAILURE), 2: (0, XCTEST_PASS)})
+                if code == 1:
+                    tee = self.bin / "tee"
+                    tee.write_text('#!/bin/bash\n/usr/bin/tee "$@"\nexit 1\n')
+                    tee.chmod(0o755)
+                else:
+                    (self.bin / "tee").unlink(missing_ok=True)
+                result = self.run_script(ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS="1")
+                self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+                self.assertEqual(len(self.swift_calls()), 1)
 
     def test_a_crash_a_failed_swift_testing_test_and_a_build_error_are_never_retried(self) -> None:
         cases = {

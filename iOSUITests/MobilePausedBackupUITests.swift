@@ -16,15 +16,10 @@ final class MobilePausedBackupUITests: XCTestCase {
     override func tearDown() { app.terminate() }
 
     func testCellularDataSwitchIsOffByDefaultAndCanBeTurnedOn() {
-        let settings = app.settingsButton
-        XCTAssertTrue(settings.waitForHostedExistence())
-        settings.tap()
-        let backup = app.buttons["backup.settings"]
-        XCTAssertTrue(backup.waitForExistence(timeout: 10))
-        backup.tap()
+        app.openBackupScreen()
 
         let cellular = app.switches["backup.useMobileData"]
-        XCTAssertTrue(cellular.waitForExistence(timeout: 10), "the backup settings offer no cellular data switch")
+        XCTAssertTrue(cellular.waitForHostedExistence(), "the backup settings offer no cellular data switch")
         XCTAssertTrue(
             app.buttons["backup.excludedPhotos"].exists, "the empty excluded list remains available")
         XCTAssertEqual(cellular.label, "Use Cellular Data")

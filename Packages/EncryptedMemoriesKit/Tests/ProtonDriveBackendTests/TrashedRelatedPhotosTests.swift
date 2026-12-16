@@ -125,13 +125,20 @@ struct TrashedRelatedPhotosTests {
         #expect(await server.inTrash == ["f1", "main"])
     }
 
-    @Test func aCancelDuringTheReadRestoresNothing() async throws {
-        let server = TrashServer(trashTimes: ["main": 1000, "f1": 1000], cancelsDuringRead: true)
+    /// The server cancels its caller. Keep the test task alive to check the result after cancellation.
+    private func startRestore(on server: TrashServer) -> Task<[PhotoUID], any Error> {
+        Task { [main] in try await server.restore([main], candidates: [main: [Self.uid("f1")]]) }
+    }
 
-        await #expect(throws: CancellationError.self) {
-            try await server.restore([main], candidates: [main: [Self.uid("f1")]])
+    @Test func aCancelDuringTheReadRestoresNothing() async throws {
+        for response in [TrashServer.CancelledRead.throwCancellation, .returnLinks] {
+            let server = TrashServer(trashTimes: ["main": 1000, "f1": 1000], cancelledRead: response)
+            let operation = startRestore(on: server)
+            await #expect(throws: CancellationError.self) { try await operation.value }
+            #expect(operation.isCancelled)
+            #expect(await server.inTrash == ["f1", "main"])
+            #expect(!Task.isCancelled, "The fixture must cancel the restore operation only")
         }
-        #expect(await server.inTrash == ["f1", "main"])
     }
 
     @Test func aFailedFrameRestoreKeepsTheMainPhotoRestored() async throws {
@@ -187,10 +194,13 @@ struct TrashedRelatedPhotosTests {
     @Test func aCancelledTaskWhoseRestoreEndsWithANetworkErrorRestoresNoFrame() async throws {
         let server = TrashServer(trashTimes: ["main": 1000, "f1": 1000], cancelsTaskAfterApplying: ["main"])
 
-        await #expect(throws: URLError.self) {
-            try await server.restore([main], candidates: [main: [Self.uid("f1")]])
-        }
+        let operation = startRestore(on: server)
+        let error = await #expect(throws: URLError.self) { try await operation.value }
+        #expect(error?.code == .cancelled)
+        #expect(operation.isCancelled)
+        #expect(await server.inTrash == ["f1"])
         #expect(await server.calls == [.read(2), .restore(["main"])], "no read and no frame restore after a cancel")
+        #expect(!Task.isCancelled, "The fixture must cancel the restore operation only")
     }
 
     @Test func theReadAfterAPartialRestoreMayWaitForARateLimit() async throws {
@@ -246,6 +256,7 @@ struct TrashedRelatedPhotosTests {
 /// Proton's trash for the restore seam: trash times by link, and the restore that brings links back to the library.
 private actor TrashServer {
     struct Failure: Error {}
+    enum CancelledRead: Sendable { case throwCancellation, returnLinks }
     enum Call: Equatable {
         case read(Int)
         case reread(Int)
@@ -254,7 +265,7 @@ private actor TrashServer {
 
     private var trashTimes: [String: Int64]
     private let failingRead: Bool
-    private let cancelsDuringRead: Bool
+    private let cancelledRead: CancelledRead?
     private let failingRestores: Set<String>
     private let relatedTo: [String: String]
     private let failsAfterApplying: Set<String>
@@ -268,7 +279,7 @@ private actor TrashServer {
 
     init(
         trashTimes: [String: Int64], relatedTo: [String: String] = [:], failingRead: Bool = false,
-        cancelsDuringRead: Bool = false, failingRestores: Set<String> = [], failsAfterApplying: Set<String> = [],
+        cancelledRead: CancelledRead? = nil, failingRestores: Set<String> = [], failsAfterApplying: Set<String> = [],
         cancelsAfterApplying: Set<String> = [], cancelsTaskAfterApplying: Set<String> = [],
         rateLimitedAfterFirstRead: Bool = false, failingReread: Bool = false
     ) {
@@ -280,7 +291,7 @@ private actor TrashServer {
         self.trashTimes = trashTimes
         self.relatedTo = relatedTo
         self.failingRead = failingRead
-        self.cancelsDuringRead = cancelsDuringRead
+        self.cancelledRead = cancelledRead
         self.failingRestores = failingRestores
     }
 
@@ -294,9 +305,9 @@ private actor TrashServer {
         calls.append(.read(ids.count))
         reads += 1
         if failingRead || (rateLimitedAfterFirstRead && reads > 1) { throw Failure() }
-        if cancelsDuringRead {
+        if let cancelledRead {
             withUnsafeCurrentTask { $0?.cancel() }
-            throw CancellationError()
+            if cancelledRead == .throwCancellation { throw CancellationError() }
         }
         return state(of: ids)
     }

@@ -16,10 +16,10 @@ extension XCTestCase {
     /// Opens the On This Day area with its calendar control and waits for the stack of one year ago.
     func openOnThisDayArea(in app: XCUIApplication) {
         let button = app.onThisDayButton
-        XCTAssertTrue(button.waitForExistence(timeout: 20), "the library has no On This Day button")
+        XCTAssertTrue(button.waitForHostedExistence(), "the library has no On This Day button")
         XCTAssertTrue(waitUntil { button.isEnabled }, "the On This Day button stays disabled")
         button.tap()
-        XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForExistence(timeout: 10), "the area did not open")
+        XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForHostedExistence(), "the area did not open")
     }
 
     /// Whether `condition` holds within `timeout` seconds; it is checked every 0.2 seconds.

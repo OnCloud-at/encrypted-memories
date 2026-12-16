@@ -1,6 +1,7 @@
 import Foundation
 import KeychainTestSupport
 import ProtonAuth
+import Synchronization
 import Testing
 
 @testable import ProtonDriveBackend
@@ -497,7 +498,14 @@ struct SDKSmallUploadTests {
             uploadStatuses: example.statuses,
             refresh: (200, #"{"AccessToken":"new-access","RefreshToken":"new-refresh"}"#)
         )
-        let session = makeSession()
+        let clock = Mutex(Date(timeIntervalSinceReferenceDate: 0))
+        let governor = ProtonRequestGovernor(
+            now: { clock.withLock { $0 } },
+            sleep: { delay in
+                try Task.checkCancellation()
+                clock.withLock { $0 = $0.addingTimeInterval(delay) }
+            })
+        let session = makeSession(governor: governor)
         let result = await bufferedResult(
             session, sdk: sdk, method: sdk ? "GET" : "POST", safe: true)
         expectResult(result, sdk: sdk, status: example.finalStatus)

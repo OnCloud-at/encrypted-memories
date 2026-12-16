@@ -16,9 +16,11 @@ on:
       - "iOSApp/**"
       - "iOSWidget/**"
       - "iOSUITests/**"
+      - "scripts/upgrade-test/UITests/TransientBanner.swift"
       - "project.yml"
       - "scripts/verify-ios-app-tests.sh"
       - "scripts/build-paths.sh"
+      - ".github/scripts/nightly_ui_evidence.py"
       - ".github/scripts/run_ui_tests_with_retry.sh"
       - ".github/scripts/create_duo_simulator.py"
       - ".github/workflows/duo-ui-tests.yml"
@@ -90,6 +92,15 @@ jobs:
         with:
           build-profile: app
           save-cache: "false"
+
+      - name: Start the simulator
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          IOS_TEST_ACTION: boot-simulator
+          IOS_TEST_DESTINATION: platform=iOS Simulator,id=${{ steps.duo.outputs.udid }}
+        run: bash ./scripts/verify-ios-app-tests.sh
 
       - name: Build the app and both simulator test bundles once
         id: test-build

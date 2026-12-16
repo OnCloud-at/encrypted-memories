@@ -36,6 +36,26 @@ final class UpgradeJourneyUITests: XCTestCase {
         }
     }
 
+    #if os(iOS)
+        func testOnlyAShortLivedNotificationCanInterruptTheJourney() {
+            let banner = "NotificationShortLookView"
+            for kind: XCUIElement.ElementType in [.alert, .dialog, .sheet, .other] {
+                for id in ["", "kTCCServicePhotos-staged-alert", banner] {
+                    for disappeared in [false, true] {
+                        var waits: [TimeInterval] = []
+                        let handled = TransientBanner.cleared(identifier: id, type: kind) { seconds in
+                            waits.append(seconds)
+                            return disappeared
+                        }
+                        let canWait = kind == .other && id == banner
+                        XCTAssertEqual(waits, canWait ? [10] : [])
+                        XCTAssertEqual(handled, canWait && disappeared)
+                    }
+                }
+            }
+        }
+    #endif
+
     private var point: String { ProcessInfo.processInfo.environment["UPGRADE_POINT"]! }
     private var verifiesUpgrade: Bool { ProcessInfo.processInfo.environment["UPGRADE_PHASE"] == "verify" }
 
@@ -86,9 +106,10 @@ final class UpgradeJourneyUITests: XCTestCase {
         static let libraryUpdatingTitle = "Library is updating"
     }
 
-    /// Waits until `condition` holds. The wait ends when the condition holds; `timeout` only ends a condition
-    /// that never comes. Never a fixed sleep.
+    /// XCTest can take a second to check even a condition that already holds.
+    /// Keep the full wait for a slow transition.
     private static func waitUntil(_ condition: @escaping () -> Bool, timeout: TimeInterval) -> Bool {
+        if condition() { return true }
         // NSPredicate's block is non-escaping, so the closure travels in a reference box.
         final class ConditionBox {
             var condition: () -> Bool = { false }
@@ -99,6 +120,10 @@ final class UpgradeJourneyUITests: XCTestCase {
             predicate: NSPredicate { _, _ in box.condition() }, object: nil)
         // test-rule-exception: A UI test drives a separate process with no clock to inject, so this predicate expectation is the only wait for a compound element condition that waitForExistence cannot express.
         return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private static func appears(_ element: XCUIElement, timeout: TimeInterval = mustAppearTimeout) -> Bool {
+        element.exists || element.waitForExistence(timeout: timeout)
     }
 
     /// False while the library shows its updating title; a nav-bar button can stay unhittable until then, and a
@@ -260,7 +285,7 @@ final class UpgradeJourneyUITests: XCTestCase {
         #if os(iOS)
             tapWhenHittable(app.navigationBars.buttons.firstMatch, name: "navigation back button")
             let done = app.buttons[JourneyStrings.done]
-            XCTAssertTrue(done.waitForExistence(timeout: Self.mustAppearTimeout))
+            XCTAssertTrue(Self.appears(done))
             tapWhenHittable(done, name: JourneyStrings.done)
 
             let tabs = app.tabBars.buttons.matching(identifier: JourneyStrings.searchTab)
@@ -278,15 +303,22 @@ final class UpgradeJourneyUITests: XCTestCase {
         #else
             app.typeKey("w", modifierFlags: .command)
             let search = app.searchFields.firstMatch
-            XCTAssertTrue(
-                search.waitForExistence(timeout: Self.mustAppearTimeout), "The native search field is missing")
+            XCTAssertTrue(Self.appears(search), "The native search field is missing")
             try clickUncovered(search, name: "search field")
         #endif
-        search.typeText("fixture query\n")
+        let query = "fixture query"
+        search.typeText(query + "\n")
+        #if os(macOS)
+            // Return records the query. Leave the field so its Recent list cannot cover a result.
+            search.typeKey(.tab, modifierFlags: [])
+        #endif
         let results = app.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@", JourneyStrings.photoLabelPrefix))
         let indexed = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
+                #if os(macOS)
+                    guard search.exists, search.value as? String == query else { return false }
+                #endif
                 guard results.count == 8, let photo = self.visiblePhoto(in: results) else { return false }
                 return self.indexedSearchIsComplete(
                     resultCount: results.count, visiblePhotoPNG: photo.screenshot().pngRepresentation)
@@ -296,7 +328,7 @@ final class UpgradeJourneyUITests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
-        XCTAssertEqual(result, .completed, "The saved index did not return all eight photos")
+        XCTAssertEqual(result, .completed, "Expected eight search results and a visible synthetic photo")
     }
 
     #if os(macOS)
@@ -377,13 +409,35 @@ final class UpgradeJourneyUITests: XCTestCase {
             XCTAssertFalse(pillar.contains(beside.start))
             XCTAssertFalse(pillar.contains(beside.end))
 
-            let releaseBlocker = CGRect(x: 500, y: 405, width: 24, height: 12)
+            let releaseBlocker = CGRect(x: plan.end.x - 12, y: plan.end.y - 6, width: 24, height: 12)
             let safeRelease = try XCTUnwrap(
                 SettingsWindowPlacement.plan(
                     window: frame, target: tab, screen: screen, obstacles: [dialog.frame],
                     titleBarObstacles: [dialog.frame, releaseBlocker]))
             XCTAssertFalse(releaseBlocker.contains(safeRelease.start))
             XCTAssertFalse(releaseBlocker.contains(safeRelease.end))
+
+            // A system report can cover the tab and the middle half of the title bar at the same time.
+            let largeScreen = CGRect(x: 0, y: 40, width: 2056, height: 1200)
+            let settingsFrame = CGRect(x: 698, y: 408, width: 660, height: 608)
+            let backup = CGRect(x: 1128.5, y: 440, width: 55, height: 56)
+            let report = CGRect(x: 823, y: 205, width: 447, height: 400)
+            let edge = try XCTUnwrap(
+                SettingsWindowPlacement.plan(
+                    window: settingsFrame, target: backup, screen: largeScreen, obstacles: [report],
+                    titleBarObstacles: [report]))
+            XCTAssertTrue(SettingsWindowPlacement.titleBar(of: settingsFrame).contains(edge.start))
+            XCTAssertTrue(SettingsWindowPlacement.titleBar(of: edge.window).contains(edge.end))
+            XCTAssertFalse(report.contains(edge.start))
+            XCTAssertFalse(report.contains(edge.end))
+            XCTAssertGreaterThanOrEqual(
+                SettingsWindowPlacement.separation(edge.target, from: report), SettingsWindowPlacement.clearance)
+            let controlsOnly = CGRect(x: 770, y: 205, width: 600, height: 400)
+            XCTAssertNil(
+                SettingsWindowPlacement.plan(
+                    window: settingsFrame, target: backup, screen: largeScreen, obstacles: [controlsOnly],
+                    titleBarObstacles: [controlsOnly]),
+                "The drag cannot start on the window controls")
 
             XCTAssertNil(
                 SettingsWindowPlacement.plan(
@@ -462,7 +516,9 @@ final class UpgradeJourneyUITests: XCTestCase {
 
         /// Drags the owned window by an uncovered title-bar point until no foreign window covers the target.
         @MainActor
-        private func uncover(_ target: XCUIElement, in window: XCUIElement, name: String) throws {
+        private func uncover(
+            _ target: XCUIElement, in window: XCUIElement, name: String, hittableTimeout: TimeInterval = 10
+        ) throws {
             let pid = try ownedProcessIdentifier()
             let visible = try SettingsWindowPlacement.visibleDisplay()
             for attempt in 1...2 {
@@ -513,14 +569,14 @@ final class UpgradeJourneyUITests: XCTestCase {
                     target: target)
                 retainHierarchy("after \(name) drag \(attempt)")
             }
-            let uncovered = XCTNSPredicateExpectation(
-                predicate: NSPredicate { _, _ in
+            let uncovered = Self.waitUntil(
+                {
                     guard target.exists, target.isHittable, let current = try? SettingsWindowPlacement.windows()
                     else { return false }
                     return SettingsWindowPlacement.isClear(
                         target.frame, windows: current, ownedPID: pid, visible: visible)
-                }, object: nil)
-            guard XCTWaiter.wait(for: [uncovered], timeout: 10) == .completed else {
+                }, timeout: hittableTimeout)
+            guard uncovered else {
                 throw SettingsWindowPlacement.failure("The \(name) control did not become uncovered and hittable")
             }
         }
@@ -539,8 +595,9 @@ final class UpgradeJourneyUITests: XCTestCase {
     func testInstalledAppJourney() throws {
         continueAfterFailure = false
         #if os(iOS)
-            addUIInterruptionMonitor(withDescription: "Unexpected system UI in the synthetic journey") { _ in
-                XCTFail("The synthetic journey requested system access instead of its offline input")
+            addUIInterruptionMonitor(withDescription: "Unexpected system UI in the synthetic journey") { element in
+                if TransientBanner.cleared(element) { return true }
+                XCTFail("A system prompt or persistent notification blocked the offline upgrade journey")
                 return false
             }
         #endif
@@ -557,7 +614,7 @@ final class UpgradeJourneyUITests: XCTestCase {
             let windowAppeared = Self.waitUntil(
                 { libraryWindow.exists && !libraryWindow.frame.isEmpty }, timeout: Self.firstLaunchTimeout)
             XCTAssertTrue(
-                windowAppeared && larger.waitForExistence(timeout: Self.firstLaunchTimeout),
+                windowAppeared && Self.appears(larger, timeout: Self.firstLaunchTimeout),
                 "The Library window or its toolbar never appeared after the Window menu click within "
                     + "\(Int(Self.firstLaunchTimeout))s: window exists=\(libraryWindow.exists), "
                     + "window frame empty=\(libraryWindow.frame.isEmpty), "
@@ -622,12 +679,12 @@ final class UpgradeJourneyUITests: XCTestCase {
                 settingsButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 if Self.waitUntil(settingsOpened, timeout: 5) { break }
             }
-            XCTAssertTrue(feature.waitForExistence(timeout: Self.mustAppearTimeout))
+            XCTAssertTrue(Self.appears(feature))
             tapWhenHittable(feature, name: title + " settings row")
         #else
             app.typeKey(",", modifierFlags: .command)
             let settings = app.windows[JourneyStrings.settingsTitle]
-            XCTAssertTrue(settings.waitForExistence(timeout: Self.mustAppearTimeout), "The Settings window is missing")
+            XCTAssertTrue(Self.appears(settings), "The Settings window is missing")
             // A foreign window can cover the window center; uncover() requires the tab itself to be hittable.
             XCTAssertTrue(
                 Self.waitUntil({ settings.exists && !settings.frame.isEmpty }, timeout: Self.mustAppearTimeout),
@@ -635,10 +692,12 @@ final class UpgradeJourneyUITests: XCTestCase {
                     + "frame empty=\(settings.frame.isEmpty)")
             let title = point.hasPrefix("backup.") ? JourneyStrings.backupTab : JourneyStrings.smartSearchProductName
             let tab = settings.toolbars.buttons[title]
-            XCTAssertTrue(tab.waitForExistence(timeout: Self.mustAppearTimeout))
+            XCTAssertTrue(Self.appears(tab))
+            // A system dialog can cover the tab itself. Wait for its geometry before moving Settings.
+            // Only uncover can require a hit point, after moving the owned window away from the dialog.
             XCTAssertTrue(
-                Self.waitUntil({ tab.exists && tab.isHittable && !tab.frame.isEmpty }, timeout: Self.mustAppearTimeout),
-                "The \(title) tab never became hittable: exists=\(tab.exists), isHittable=\(tab.isHittable), "
+                Self.waitUntil({ tab.exists && !tab.frame.isEmpty }, timeout: Self.mustAppearTimeout),
+                "The \(title) tab has no usable frame: exists=\(tab.exists), "
                     + "frame empty=\(tab.frame.isEmpty)")
             let acknowledged = {
                 if title == JourneyStrings.backupTab {
@@ -655,16 +714,15 @@ final class UpgradeJourneyUITests: XCTestCase {
                     click: {
                         guard placementError == nil else { return }
                         do {
-                            try self.uncover(tab, in: settings, name: title + " tab")
+                            try self.uncover(
+                                tab, in: settings, name: title + " tab", hittableTimeout: Self.mustAppearTimeout)
                             tab.click()
                         } catch { placementError = error }
                     },
                     isAcknowledged: { placementError == nil && acknowledged() },
                     waitForAcknowledgement: {
                         guard placementError == nil else { return false }
-                        let selected = XCTNSPredicateExpectation(
-                            predicate: NSPredicate { _, _ in acknowledged() }, object: nil)
-                        return XCTWaiter.wait(for: [selected], timeout: 10) == .completed
+                        return Self.waitUntil(acknowledged, timeout: 10)
                     })
             } catch { throw placementError ?? error }
 
@@ -674,9 +732,9 @@ final class UpgradeJourneyUITests: XCTestCase {
             if verifiesUpgrade {
                 XCTAssertFalse(enable.exists, "The saved backup preference was lost")
                 let settled = app.staticTexts[JourneyStrings.completedBackupHeadline]
-                XCTAssertTrue(settled.waitForExistence(timeout: 180), "Backup remains unfinished after the upgrade")
+                XCTAssertTrue(Self.appears(settled, timeout: 180), "Backup remains unfinished after the upgrade")
             } else {
-                XCTAssertTrue(enable.waitForExistence(timeout: Self.mustAppearTimeout))
+                XCTAssertTrue(Self.appears(enable))
                 #if os(macOS)
                     try uncover(
                         enable, in: app.windows[JourneyStrings.settingsTitle], name: JourneyStrings.enableBackup)
@@ -687,11 +745,11 @@ final class UpgradeJourneyUITests: XCTestCase {
             }
         } else {
             let toggle = app.switches[JourneyStrings.smartSearchToggle]
-            XCTAssertTrue(toggle.waitForExistence(timeout: Self.mustAppearTimeout))
+            XCTAssertTrue(Self.appears(toggle))
             if verifiesUpgrade {
                 XCTAssertTrue(Self.switchIsEnabled(toggle.value), "The saved Smart Search preference was lost")
                 XCTAssertTrue(
-                    app.staticTexts[JourneyStrings.smartSearchReady].waitForExistence(timeout: 180),
+                    Self.appears(app.staticTexts[JourneyStrings.smartSearchReady], timeout: 180),
                     "Smart Search did not resume its download and index")
                 try verifyIndexedSearchResults()
             } else {
@@ -782,6 +840,40 @@ final class UpgradeJourneyUITests: XCTestCase {
                 rect.minY - obstacle.maxY, obstacle.minY - rect.maxY)
         }
 
+        /// Find the widest strip of the title bar that is free at both ends of a drag.
+        /// Leave the window controls on the left and the resize area at the right edge alone.
+        private static func dragOffset(
+            from window: CGRect, to moved: CGRect, usable: CGRect, blocked: [CGRect]
+        ) -> CGFloat? {
+            var left = max(96, usable.minX - window.minX)
+            let right = min(window.width - 24, usable.maxX - window.minX)
+            var masks: [CGRect] = []
+            for frame in [window, moved] {
+                let y = frame.minY + 12
+                guard y >= usable.minY, y < usable.maxY else { return nil }
+                for obstacle in blocked {
+                    let mask = obstacle.insetBy(dx: -8, dy: -8)
+                    if mask.minY <= y && y <= mask.maxY {
+                        masks.append(mask.offsetBy(dx: -frame.minX, dy: 0))
+                    }
+                }
+            }
+            var best: CGFloat?
+            var width: CGFloat = 0
+            func consider(upTo end: CGFloat) {
+                if end - left > width {
+                    width = end - left
+                    best = left + width / 2
+                }
+            }
+            for mask in masks.sorted(by: { $0.minX < $1.minX }) {
+                consider(upTo: min(right, mask.minX))
+                left = max(left, mask.maxX)
+            }
+            consider(upTo: right)
+            return best
+        }
+
         /// Plans a drag that moves a covered target at least `clearance` away from every obstacle. It prefers
         /// positions where the whole window keeps that distance, and otherwise the shortest move that clears the
         /// target. The title bar and the target stay in the visible display area without the menu bar and Dock;
@@ -814,9 +906,6 @@ final class UpgradeJourneyUITests: XCTestCase {
                 let right = hypot($1.x - window.minX, $1.y - window.minY)
                 return left != right ? left < right : ($0.y, $0.x) < ($1.y, $1.x)
             }
-            let starts = [0.5, 0.25, 0.75, 0.4, 0.6].map {
-                CGPoint(x: window.minX + window.width * $0, y: window.minY + 12)
-            }
             let blocked = obstacles + titleBarObstacles
             for wholeWindowClear in [true, false] {
                 for origin in candidates {
@@ -825,15 +914,12 @@ final class UpgradeJourneyUITests: XCTestCase {
                     guard moved.minX >= usable.minX, moved.maxX <= usable.maxX,
                         usable.contains(titleBar(of: moved)), usable.contains(movedTarget),
                         obstacles.allSatisfy({ separation(movedTarget, from: $0) >= clearance }),
-                        !wholeWindowClear || obstacles.allSatisfy({ separation(moved, from: $0) >= clearance })
+                        !wholeWindowClear || obstacles.allSatisfy({ separation(moved, from: $0) >= clearance }),
+                        let x = dragOffset(from: window, to: moved, usable: usable, blocked: blocked)
                     else { continue }
-                    for start in starts
-                    where usable.contains(start) && !titleBarObstacles.contains(where: { $0.contains(start) }) {
-                        let end = CGPoint(x: start.x + origin.x - window.minX, y: start.y + origin.y - window.minY)
-                        if !blocked.contains(where: { $0.contains(end) }) {
-                            return Drag(start: start, end: end, window: moved, target: movedTarget)
-                        }
-                    }
+                    return Drag(
+                        start: CGPoint(x: window.minX + x, y: window.minY + 12),
+                        end: CGPoint(x: moved.minX + x, y: moved.minY + 12), window: moved, target: movedTarget)
                 }
             }
             return nil

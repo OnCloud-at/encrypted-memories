@@ -13,6 +13,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 KILL_GRACE_SECONDS = 10
 TIMEOUT_STATUS = 124
@@ -25,6 +26,29 @@ def say(message):
             summary.write(message + "\n\n")
 
 
+def signal_group(process, signum):
+    """Report a vanished group. Never retry a command while group cleanup is uncertain."""
+    try:
+        os.killpg(process.pid, signum)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # Darwin's killpg1 can return EPERM when the group still exists but has no live members.
+        # Reap the leader first. Probe with signal 0 only. Require ESRCH before allowing another attempt.
+        if sys.platform == "darwin" and process.poll() is not None:
+            for delay in (0.001, 0.01, 0.1):
+                time.sleep(delay)
+                try:
+                    os.killpg(process.pid, 0)
+                except ProcessLookupError:
+                    return False
+                except PermissionError:
+                    continue
+                break
+        raise
+
+
 def run_attempt(command, seconds):
     """The exit status of the command, or None when it reached the limit and its process group was ended."""
     process = subprocess.Popen(command, start_new_session=True)
@@ -32,16 +56,13 @@ def run_attempt(command, seconds):
         return process.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
         pass
-    try:
-        os.killpg(process.pid, signal.SIGTERM)
-        process.wait(timeout=KILL_GRACE_SECONDS)
-    except (ProcessLookupError, subprocess.TimeoutExpired):
-        pass
-    try:
-        # A process of the group can outlive its leader, so the group gets the KILL in every case.
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
+    if signal_group(process, signal.SIGTERM):
+        try:
+            process.wait(timeout=KILL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        # A child can outlive its leader, even when the leader exited on TERM.
+        signal_group(process, signal.SIGKILL)
     process.wait()
     return None
 

@@ -23,6 +23,20 @@ OLDEST_SUPPORTED_STABLE = "v1.0.5"
 # Beta 2 had only testers and predates the test entry. Stable sources cannot use this exception.
 PREVIOUS_BETA_WITHOUT_ENTRY = frozenset({"v1.1.0-beta.2"})
 
+# The two recordings contain 786 and 855 first-launch states. Pin the complete test tree,
+# including the check for a receipt from each scenario and the count of verified boundaries.
+FIXTURE_PATH = "Packages/EncryptedMemoriesKit/Tests/UpgradeFixtureTests"
+FIXTURE_TREE = "d865ef600ec80c8d3ab5e0a9453f17f6de8d3ec0"
+RECORDED = {"v1.0.5": "79d55a3fb5e3537f429808c19cfc44b6ee4d3647",
+            "v1.1.0": "7ef71c53ed550ffcfe4408113cc19dac209e1a9c"}
+# Each recorded predecessor still exercises all four tasks on every system. Check an unfamiliar
+# point on every system. Never infer that a new point is interchangeable with an old one.
+POINT_OWNER = {
+    ("iOS", "26", "iPhone"): ("backup.claimed", "model.partial", "index.beforeCommit", "thumbnail.beforeLoad"),
+    ("iOS", "27", "iPhone"): ("backup.remoteReceipt", "model.installRecord", "index.afterCommit", "thumbnail.stored"),
+    ("macOS", "27", None): ("backup.localRecord", "model.promoted", "index.embed", "thumbnail.afterLoad"),
+}
+
 # A hosted job stops after 180 minutes. A job may plan at most this long, which keeps a margin for a slow runner.
 JOB_BUDGET_MINUTES = 165
 # One hosted cold export/import sample, run 43908282083. These are floors, not variance margins.
@@ -75,6 +89,9 @@ DEVICE_NAMES = CONFIG["devices"]
 # the time budget plans fewer: at most 19, 16, 15 or 12 cases per job for one to four sources.
 BUILD_MINUTES_PER_SOURCE = {"iOS": 12.0, "macOS": 12.0}
 CASE_MINUTES = {"iOS": 8.0, "macOS": 1.5}
+# Four complete iOS 27 jobs in runs 48475330496 and 48549966225 averaged 8.28 to 9.65 minutes per case.
+# Show the effect of a slower Mac separately. The sample covers one release.
+SLOW_IOS_27_CASE_MINUTES = 10
 # A release with one source would fit one iOS job (about 108 planned minutes). Two jobs halve the wall-clock time of the
 # gate for about one more build of runner time.
 MIN_IOS_JOBS = 2
@@ -142,6 +159,47 @@ def select_plan(target, history):
     return {"sources": [tag for tag in selected if tag not in untested], "untested": untested}
 
 
+def revision(ref):
+    try:
+        return subprocess.check_output(["git", "rev-parse", "--verify", "--quiet", ref],
+                                       text=True, timeout=15).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None  # No evidence: retain every installation.
+
+
+def presentation_only_patch(previous, commit):
+    """A patch version can still change recovery. Admit only reviewed catalogs and non-shipping paths."""
+    try:
+        paths = subprocess.check_output(
+            ["git", "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z",
+             f"refs/tags/{previous}^{{commit}}", commit, "--"], timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    if not paths.endswith(b"\0"):
+        return False
+    allowed = {b"App/Localizable.xcstrings", b"iOSApp/Localizable.xcstrings", b"Shared/AppIntents.xcstrings",
+               b"iOSApp/AppShortcuts.xcstrings", b"Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Localizable.xcstrings",
+               b"README.md", b"SECURITY.md", b"CONTRIBUTING.md"}
+    return all(path in allowed or path.startswith((b"iOSTests/", b"iOSUITests/", b"macOSTests/",
+                                                   b"Packages/EncryptedMemoriesKit/Tests/", b"Wiki/", b"site/"))
+               for path in paths[:-1].split(b"\0"))
+
+
+def recorded_sources(target, sources, commit, profile):
+    """A request for one exact patch must never carry over to another release."""
+    match = TAG.fullmatch(target)
+    if (profile != f"recorded-patch:{target}@{commit}"
+            or not match or match[4] or not int(match[3]) or len(sources) < 2
+            or not re.fullmatch(r"[0-9a-f]{40}", commit)
+            or not sources[-1].startswith(f"v{match[1]}.{match[2]}.")
+            or set(CONFIGURATIONS) != set(POINT_OWNER)
+            or revision(f"{commit}:{FIXTURE_PATH}") != FIXTURE_TREE
+            or not presentation_only_patch(sources[-1], commit)):
+        return []
+    return [tag for tag in sources[:-1] if tag in RECORDED
+            and revision(f"refs/tags/{tag}^{{commit}}") == RECORDED[tag]]
+
+
 def journey_points(journey):
     """The interruption points of the journey: its one list."""
     try:
@@ -162,11 +220,21 @@ def job_minutes(platform, source_count, point_count):
     return BUILD_MINUTES_PER_SOURCE[platform] * source_count + CASE_MINUTES[platform] * source_count * point_count
 
 
-def shard_count(platform, source_count, point_count, provisioning):
+def job_cost(platform, sources, points, capacity):
+    minutes = job_minutes(platform, sources, points) + capacity["provision_minutes"]
+    peak = capacity["peak_gib"] + capacity["case_gib"] * (sources * points)
+    return minutes, peak
+
+
+def job_fits(platform, sources, points, capacity):
+    minutes, peak = job_cost(platform, sources, points, capacity)
+    return minutes <= JOB_BUDGET_MINUTES and peak <= capacity["available_gib"]
+
+
+def shard_count(platform, source_count, point_count, provisioning, *, additional=False):
     """The fewest jobs of one configuration so that each job, with every source, fits the time budget and the disk limit.
 
-    The iOS gate never runs in fewer than MIN_IOS_JOBS jobs, but never in more jobs than points, so every job holds at
-    least one point: with one point a single job is planned."""
+    The full group supplies the minimum iOS parallelism. Additional jobs only need to fit their budgets."""
     if not provisioning:
         raise UpgradeError("Provisioning capacity is required for each job")
     if any(isinstance(value, bool) or not isinstance(value, int) or value < 1
@@ -175,13 +243,10 @@ def shard_count(platform, source_count, point_count, provisioning):
     key = validate_configuration(provisioning)
     if key[0] != platform:
         raise UpgradeError("Provisioning platform does not match the requested platform")
-    minimum = max(1, min(MIN_IOS_JOBS, point_count)) if platform == "iOS" else 1
+    minimum = max(1, min(MIN_IOS_JOBS, point_count)) if platform == "iOS" and not additional else 1
     for count in range(minimum, point_count + 1):
         largest = math.ceil(point_count / count)
-        minutes = job_minutes(platform, source_count, largest) + provisioning["provision_minutes"]
-        disk_fits = (provisioning["peak_gib"] + provisioning["case_gib"] * source_count * largest
-                     <= provisioning["available_gib"])
-        if minutes <= JOB_BUDGET_MINUTES and disk_fits:
+        if job_fits(platform, source_count, largest, provisioning):
             return count
     minimum_minutes = job_minutes(platform, source_count, 1) + provisioning["provision_minutes"]
     if minimum_minutes > JOB_BUDGET_MINUTES:
@@ -189,8 +254,8 @@ def shard_count(platform, source_count, point_count, provisioning):
     raise UpgradeError(f"One interruption point of {source_count} sources exceeds the disk budget on {platform}")
 
 
-def upgrade_matrix(sources, points, override=None):
-    """Each device and OS configuration tests every source and covers every point once.
+def upgrade_matrix(sources, points, override=None, *, recorded=()):
+    """Plan the full group and, for eligible patches, additional recorded predecessors.
 
     The capacity of each configuration comes from release_upgrade_config.json; `override` is the optional list of
     RELEASE_UPGRADE_PROVISIONING objects that replace it for the configurations they name."""
@@ -204,28 +269,93 @@ def upgrade_matrix(sources, points, override=None):
             raise UpgradeError(f"Invalid or duplicate {name}")
     provisioning = validate_provisioning(override)
     include = []
-    for platform, os_version, device in CONFIGURATIONS:
-        config = provisioning[(platform, os_version, device)]
-        count = shard_count(platform, max(1, len(sources)), len(points), config)
-        size, extra = divmod(len(points), count)
-        start = 0
-        for index in range(count):
-            end = start + size + (1 if index < extra else 0)
-            job = {"platform": platform, "os": os_version, "device": device,
-                   "shard": f"{index + 1}-of-{count}", "points": " ".join(points[start:end])}
-            pin = PINS[(platform, os_version, device)]
-            job.update({key: pin.get(key, "") for key in ("runner", "runtime_version")})
-            job["available_gib"] = config["available_gib"]
-            cases = max(1, len(sources)) * (end - start)
-            job["planned_minutes"] = job_minutes(platform, max(1, len(sources)), end - start) + config["provision_minutes"]
-            job["planned_peak_gib"] = config["peak_gib"] + config["case_gib"] * cases
-            job["capacity_evidence"] = config["evidence"]
-            job["capacity_source"] = config["source"]
-            include.append(job)
-            start = end
+    full = [tag for tag in sources if tag not in recorded]
+    owners = [point for group in POINT_OWNER.values() for point in group]
+    if recorded and (not full or not set(recorded) <= set(sources[:-1]) or len(set(recorded)) != len(recorded)
+                     or set(POINT_OWNER) != set(CONFIGURATIONS) or len(owners) != len(set(owners))
+                     or not set(owners) <= set(points)):
+        raise UpgradeError("Incomplete recorded upgrade coverage")
+    for key in CONFIGURATIONS:
+        include.extend(group_jobs(key, provisioning[key], full, points, "full"))
+        if recorded:
+            selected = [point for point in points if point not in owners or point in POINT_OWNER[key]]
+            include.extend(group_jobs(key, provisioning[key], recorded, selected, "recorded"))
     if len(include) > MAX_MATRIX_JOBS:
         raise UpgradeError(f"The plan needs {len(include)} jobs, more than the {MAX_MATRIX_JOBS} that GitHub accepts")
     return {"include": include}
+
+
+def source_batches(platform, sources, capacity):
+    """Split only when even the smallest job cannot hold every source."""
+    n = len(sources)
+    if n > 1 and all(TAG.fullmatch(tag) for tag in sources):
+        for count in range(1, n + 1):
+            if not job_fits(platform, math.ceil(n / count), 1, capacity):
+                continue
+            # End with a largest batch so the last release, possibly a beta, has a stable partner.
+            batches = [sources[i * n // count:(i + 1) * n // count] for i in range(count)]
+            if all(any("-" not in tag for tag in batch) for batch in batches):
+                return batches
+            break
+    return [sources]  # shard_count reports the original limit if no valid split fits.
+
+
+def job_inputs(sources, points, count):
+    """Build fewer historical apps within the original job count and case limit."""
+    size, extra = divmod(len(points), count)
+
+    def boundary(index):
+        return index * size + min(index, extra)
+
+    n = len(sources)
+    by_source = (n > 1 and all(TAG.fullmatch(tag) for tag in sources)
+                 and all("-" not in tag for tag in sources[:-1]))
+    paired = by_source and "-" in sources[-1]
+    index = 0
+    while index < count:
+        # Combine W slices and give each of W jobs an equal share of the releases.
+        # Each job then has at most W * largest slice * (sources / W) cases.
+        width = min(n, count - index) if by_source else 1
+        start = boundary(index)
+        if n % width or (paired and (width != n or (boundary(index + width) - start) % 2)):
+            width = 1
+        index += width
+        assigned = points[start:boundary(index)]
+        if width == 1:
+            yield sources, assigned
+        elif paired:
+            # The beta needs a stable source for the Keychain comparison. Its two jobs split the points.
+            for tag in sources[:-2]:
+                yield [tag], assigned
+            middle = len(assigned) // 2
+            yield sources[-2:], assigned[:middle]
+            yield sources[-2:], assigned[middle:]
+        else:
+            stride = n // width
+            for offset in range(0, n, stride):
+                yield sources[offset:offset + stride], assigned
+
+
+def group_jobs(key, config, sources, points, group):
+    platform, os_version, device = key
+    prefix = "recorded-" if group == "recorded" else ""
+    batches = source_batches(platform, sources, config)
+    inputs = []
+    for batch in batches:
+        count = shard_count(platform, max(1, len(batch)), len(points), config, additional=bool(prefix) or len(batches) > 1)
+        inputs.extend(job_inputs(batch, points, count))
+    for index, (tags, assigned) in enumerate(inputs, 1):
+        source_count = max(1, len(tags))
+        cache_group = group if len(tags) == len(sources) else f"{group}-{'-'.join(tags)}"
+        job = {"platform": platform, "os": os_version, "device": device, "sources": " ".join(tags), "group": cache_group,
+               "shard": f"{prefix}{index}-of-{len(inputs)}", "points": " ".join(assigned)}
+        pin = PINS[key]
+        job.update({key: pin.get(key, "") for key in ("runner", "runtime_version")})
+        job["available_gib"] = config["available_gib"]
+        job["planned_minutes"], job["planned_peak_gib"] = job_cost(platform, source_count, len(assigned), config)
+        job["capacity_evidence"] = config["evidence"]
+        job["capacity_source"] = config["source"]
+        yield job
 
 
 def unbudgeted_matrix(points):
@@ -303,17 +433,16 @@ def validate_provisioning(override=None):
     return {key: supplied.get(key) or pinned_capacity(key) for key in CONFIGURATIONS}
 
 
-def plan_matrix(sources, points, overridden, provisioning=None):
+def plan_matrix(sources, points, overridden, provisioning=None, *, recorded=()):
     # `provisioning` is the optional RELEASE_UPGRADE_PROVISIONING override; None uses the checked-in capacity.
     """The matrix and a note. A deliberate override keeps its escape path: a plan that does not fit falls back."""
     try:
-        return upgrade_matrix(sources, points, provisioning), None
+        return upgrade_matrix(sources, points, provisioning, recorded=recorded), None
     except UpgradeError as error:
         if not overridden:
             raise
         return unbudgeted_matrix(points), (
-            f"Override: {error}. The plan falls back to one job per configuration with every point; the journey steps "
-            "are skipped by the override, so the jobs only acknowledge it.")
+            f"Override: {error}. The report lists each configuration with all its points.")
 
 
 def validate_override(event, ref, tag, confirmation, reason):
@@ -337,7 +466,10 @@ NOT_FAILED = ("success", "skipped", "neutral")
 # What the check-run annotations of a job say when it ended without a failed step. Real records: a lost runner (run
 # 38193953552) says the first text, a full runner disk (run 38181793360) says the second. The third is the warning of the
 # runner itself when its disk is nearly full; it comes from the source of the runner and appears at the warning level.
-LOST_RUNNER_TEXT = "lost communication with the server"
+LOST_RUNNER_TEXT = "The hosted runner lost communication with the server."
+NOT_ACQUIRED = "The job was not acquired by Runner of type hosted even after multiple attempts"
+CAPACITY_NOTICE = "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."
+BUILD_JOBS = ("Build iOS", "Build macOS")
 DISK_FULL_TEXTS = ("No space left on device", "running out of disk space")
 ANNOTATION_READ_SECONDS = 60
 
@@ -351,15 +483,20 @@ def job_run_minutes(job):
 def annotation_kind(annotations):
     """`disk-full`, `lost-runner` or `unknown`, from the check-run annotations of a job that ended without a failed step.
 
-    A full or nearly full runner disk, at every annotation level, wins over every other text. A lost runner needs its text
-    in an annotation of level `failure`.
+    A full or nearly full runner disk, at every annotation level, wins over every other text.
+    The runner loss must be the only failure. Warnings and notices can accompany it.
     Annotations that are not a list of objects with a text, an empty list and every other text are `unknown`."""
     if not isinstance(annotations, list) or not all(isinstance(note, dict) and isinstance(note.get("message"), str)
                                                     for note in annotations):
         return "unknown"
     if any(text in note["message"] for note in annotations for text in DISK_FULL_TEXTS):
         return "disk-full"
-    if any(LOST_RUNNER_TEXT in note["message"] and note.get("annotation_level") == "failure" for note in annotations):
+    # GitHub cannot lose an assigned runner and fail to assign it to the same job.
+    if any(note["message"] == NOT_ACQUIRED for note in annotations):
+        return "unknown"
+    failures = [note for note in annotations if note.get("annotation_level") not in ("notice", "warning")]
+    if (len(failures) == 1 and failures[0].get("annotation_level") == "failure"
+            and failures[0]["message"].startswith(LOST_RUNNER_TEXT)):
         return "lost-runner"
     return "unknown"
 
@@ -375,9 +512,38 @@ def read_annotations(job_id):
     return [note for page in json.loads(completed.stdout) for note in page]
 
 
+def unassigned_runner(job, notes):
+    # A queue timestamp is not a start signal. The optional notice also occurs on superseded jobs.
+    if not isinstance(notes, list) or not all(isinstance(note, dict) for note in notes):
+        return False
+    messages = [(note.get("annotation_level"), note.get("message")) for note in notes]
+    failure = ("failure", NOT_ACQUIRED)
+    notice = ("notice", CAPACITY_NOTICE)
+    return (job.get("status") == "completed" and job.get("conclusion") == "cancelled"
+            and type(job.get("runner_id")) is int and job["runner_id"] == 0
+            and job.get("runner_name") in (None, "") and job.get("steps") == []
+            and job.get("labels") == ["xcode-27"]
+            and messages in ([failure], [failure, notice], [notice, failure]))
+
+
+def step_problem(steps):
+    """Return a reason to block a retry, or None if no step failed and the records are readable."""
+    if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+        return "unreadable"
+    if any(step.get("conclusion") == "failure" for step in steps):
+        return "step-failed"
+    # When a runner disconnects, GitHub can leave current and pending steps open (job 150721376545).
+    if not all((step.get("status") == "completed" and step.get("conclusion") in (*NOT_FAILED, "cancelled"))
+               or (step.get("status") in ("in_progress", "pending") and "conclusion" in step and step["conclusion"] is None)
+               for step in steps):
+        return "unreadable"
+    return None
+
+
 def classify_job(job, annotations_of):
     """Why a job of the release run did not succeed, from its job record (the jobs answer of the GitHub API).
 
+    `unassigned-runner` is a cancelled build or upgrade with proof that no hosted Mac acquired it.
     `lost-runner` is a job of the upgrade gate that ended without a failed step and before its time limit, whose
     annotations say that the hosted runner lost communication with the server. The other kinds are never retried:
     `step-failed` (the journey or a setup step failed), `timeout`, `not-failure` (the job was cancelled or timed out, not
@@ -386,7 +552,8 @@ def classify_job(job, annotations_of):
     outside the upgrade gate) and `unreadable` (a missing field, or an end before the start).
     `annotations_of` takes the id of the job and returns its annotations; it is called only when the record alone cannot
     decide."""
-    if not str(job.get("name")).startswith(UPGRADE_JOB_PREFIX):
+    cancelled_build = job.get("name") in BUILD_JOBS and job.get("conclusion") == "cancelled"
+    if not cancelled_build and not str(job.get("name")).startswith(UPGRADE_JOB_PREFIX):
         return "other-job"
     steps = job.get("steps")
     try:
@@ -395,10 +562,15 @@ def classify_job(job, annotations_of):
         return "unreadable"
     if minutes < 0:
         return "unreadable"
-    if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
-        return "unreadable"
-    if any(step.get("conclusion") == "failure" for step in steps):
-        return "step-failed"
+    problem = step_problem(steps)
+    if problem:
+        return problem
+    if job.get("conclusion") == "cancelled" and not steps and type(job.get("id")) is int:
+        try:
+            if unassigned_runner(job, annotations_of(job["id"])):
+                return "unassigned-runner"
+        except (UpgradeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            return "unknown"
     if minutes >= JOB_TIMEOUT_MINUTES - TIMEOUT_MARGIN_MINUTES:
         return "timeout"
     if job.get("conclusion") != "failure":
@@ -419,6 +591,7 @@ def classify_failed_jobs(jobs, annotations_of):
 
 
 NOT_RETRIED = {
+    "unassigned-runner": "GitHub did not assign a hosted runner to {name}",
     "step-failed": "a step failed in {name}",
     "timeout": "{name} ran into its time limit",
     "not-failure": "{name} did not conclude with a failure",
@@ -443,7 +616,59 @@ def retry_decision(failed, run_attempt):
     return True, "Every failed job lost its runner: no step failed and the annotations say so."
 
 
-def report_classification(jobs, run_attempt, annotations_of):
+def ready_for_release_retry(jobs):
+    """Both --failed and a single job can restart dependent jobs. Stop after any distribution step."""
+    names = set()
+    for job in jobs:
+        name = job.get("name")
+        if (job.get("status") != "completed" or job.get("run_attempt") != 1
+                or not isinstance(name, str) or not name or name in names
+                or job.get("conclusion") not in ("success", "skipped", "failure", "cancelled")
+                or type(job.get("id")) is not int or job["id"] <= 0):
+            return False
+        if name.startswith(("Upload ", "Submit ", "Add to internal ")) and job["conclusion"] != "skipped":
+            return False
+        names.add(name)
+    return len({job["id"] for job in jobs}) == len(jobs)
+
+
+def retry_target(jobs, failed, run_attempt):
+    """Return a job id for cancelled workers. --failed alone can leave those workers cancelled."""
+    if run_attempt != 1 or not any(kind == "unassigned-runner" for _, kind in failed):
+        return None
+    if any(kind not in ("unassigned-runner", "lost-runner") for _, kind in failed):
+        return None
+    stages = {"build" if name in BUILD_JOBS else "upgrade" for name, _ in failed}
+    if len(stages) != 1:
+        return None
+    if len(failed) == 1:
+        return next(job["id"] for job in jobs if job["name"] == failed[0][0])
+    # GitHub re-runs every dependent job. Select the nearest common parent, not the whole release.
+    parent = "Validate StoreKit sandbox metadata" if "build" in stages else "Report installed upgrade scope"
+    return next((job["id"] for job in jobs if job["name"] == parent and job["conclusion"] == "success"), None)
+
+
+def matches_attempt(job, run_id, attempt):
+    """Reject booleans and floating-point values even when Python compares them equal to an integer."""
+    return (type(job.get("run_id")) is int and job["run_id"] == run_id > 0
+            and type(job.get("run_attempt")) is int and job["run_attempt"] == attempt > 0)
+
+
+def all_jobs_present(pages, jobs, run_id, attempt):
+    """A live queue can still have running jobs. Require every page and distinct IDs for this attempt."""
+    return (bool(jobs) and all(type(page.get("total_count")) is int and page["total_count"] == len(jobs) for page in pages)
+            and all(type(job.get("id")) is int and job["id"] > 0 and matches_attempt(job, run_id, attempt) for job in jobs)
+            and len({job["id"] for job in jobs}) == len(jobs))
+
+
+def complete_snapshot(pages, jobs, run_id, attempt):
+    """Authorize a workflow re-run only after every job has a final result."""
+    return all_jobs_present(pages, jobs, run_id, attempt) and all(
+        job.get("status") == "completed" and job.get("conclusion") in ("success", "skipped", "failure", "cancelled", "timed_out")
+        for job in jobs)
+
+
+def report_classification(jobs, run_attempt, annotations_of, *, complete=True):
     by_name = {job.get("name"): job for job in jobs}
     failed = classify_failed_jobs(jobs, annotations_of)
     for name, kind in failed:
@@ -452,10 +677,20 @@ def report_classification(jobs, run_attempt, annotations_of):
         else:
             report(f"{name}: " + NOT_RETRIED[kind].format(name="this job") + ".")
     retry, reason = retry_decision(failed, run_attempt)
-    report(reason + (" A re-run of the failed jobs is safe." if retry else ""))
+    ready = complete and ready_for_release_retry(jobs)
+    target = retry_target(jobs, failed, run_attempt) if ready else None
+    if target is not None:
+        retry = True
+        reason = f"GitHub did not assign a hosted runner. Re-run job {target} and its dependent jobs once."
+    if retry and not ready:
+        retry = False
+        reason = "The jobs do not show a complete attempt before distribution. Do not retry."
+    report(reason)
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             output.write(f"retry={str(retry).lower()}\n")
+            if retry:
+                output.write(f"retry_job={target if target is not None else 'failed'}\n")
 
 
 def report(message):
@@ -487,7 +722,9 @@ def main():
             attempt = int(sys.argv[3])
         except (KeyError, TypeError, ValueError) as error:
             raise UpgradeError(f"The jobs of the run could not be read: {error!r}") from error
-        report_classification(jobs, attempt, read_annotations)
+        # The in-run diagnostic sees unfinished jobs. Only the separate retry workflow supplies RUN_ID.
+        complete = "RUN_ID" not in os.environ or complete_snapshot(pages, jobs, int(os.environ["RUN_ID"]), attempt)
+        report_classification(jobs, attempt, read_annotations, complete=complete)
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", type=Path, required=True)
@@ -504,13 +741,15 @@ def main():
     selection = select_plan(target, json.loads(args.history.read_text()))
     overridden = validate_override(args.event, args.ref, target["tag_name"],
                                    args.override_tag, args.override_reason)
+    recorded = [] if overridden else recorded_sources(
+        target["tag_name"], selection["sources"], os.environ.get("TARGET_COMMIT", ""), os.environ.get("UPGRADE_PROFILE", ""))
     try:
         points = journey_points(args.journey)
     except UpgradeError as error:
         if not overridden:
             raise
         # The journey steps are skipped by the override; the matrix only has to exist, so no cost is planned.
-        report(f"Override: {error}. The journey steps are skipped by the override, so the jobs only acknowledge it.")
+        report(f"Override: {error}. No journey will run.")
         matrix, note = unbudgeted_matrix([]), None
     else:
         raw_provisioning = os.environ.get("UPGRADE_PROVISIONING")
@@ -521,7 +760,7 @@ def main():
                 raise UpgradeError(f"Invalid provisioning JSON: {error}") from error
             report(f"Override: invalid provisioning JSON: {error}")
             provisioning = None
-        matrix, note = plan_matrix(selection["sources"], points, overridden, provisioning)
+        matrix, note = plan_matrix(selection["sources"], points, overridden, provisioning, recorded=recorded)
     plan = {"target": target["tag_name"], **selection, "matrix": matrix,
             "overridden": overridden, "override_reason": args.override_reason}
     args.output.write_text(json.dumps(plan, indent=2) + "\n")
@@ -529,25 +768,38 @@ def main():
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             output.write("upgrade_sources=" + json.dumps(selection["sources"]) + "\n")
             output.write("upgrade_overridden=" + str(overridden).lower() + "\n")
-            output.write("upgrade_matrix=" + json.dumps(matrix, separators=(",", ":")) + "\n")
+            # Retain the full coverage plan for the audit. Only schedule work that will run.
+            scheduled = {"include": [{"runner": "ubuntu-24.04"}]} if overridden else matrix
+            output.write("upgrade_matrix=" + json.dumps(scheduled, separators=(",", ":")) + "\n")
     report("Upgrade sources: " + ", ".join(selection["sources"]))
+    if recorded:
+        report("Recorded patch: distribute the reviewed points across systems for " + ", ".join(recorded)
+               + ". Run all other points and all other sources on every system.")
+    elif not overridden:
+        report("Full upgrade matrix: run every point on every system for every source.")
     if note:
         report(note)
-    report("Upgrade jobs: " + ", ".join(f"{job['platform']} {job['os']} {job['device'] or 'host'} {job['shard']} ({len(job['points'].split())} points)"
+    report(("Omitted upgrade jobs: " if overridden else "Upgrade jobs: ") + ", ".join(f"{job['platform']} {job['os']} {job['device'] or 'host'} {job['shard']} ({len(job['points'].split())} points)"
                                          for job in matrix["include"]))
     for job in matrix["include"]:
         if "planned_minutes" in job:
+            report(f"{job['platform']} {job['os']} {job['shard']}: {job['sources']} — {job['points']}")
             report(f"Estimated {job['platform']} {job['os']} {job['device'] or 'host'} {job['shard']}: "
                    f"{job['planned_minutes']:.1f} minutes, {job['planned_peak_gib']:.1f} GiB peak, "
                    f"{job['available_gib']:.1f} GiB minimum free. Capacity source: {html.escape(job['capacity_source'])}. "
                    f"Evidence: {html.escape(job['capacity_evidence'])}")
+    slow = [job["planned_minutes"] + (SLOW_IOS_27_CASE_MINUTES - CASE_MINUTES["iOS"])
+            * len(job["sources"].split()) * len(job["points"].split()) for job in matrix["include"]
+            if job["platform"] == "iOS" and job["os"] == "27" and "planned_minutes" in job]
+    if slow and not overridden:
+        report(f"At {SLOW_IOS_27_CASE_MINUTES} minutes per iOS 27 case, the longest iOS 27 job would need "
+               f"{max(slow):.1f} minutes including builds and provisioning. The job timeout is {JOB_TIMEOUT_MINUTES} minutes.")
     for tag in selection["untested"]:
         report(f"nicht getestet: {tag} (kein Prüfeinstieg)")
     if overridden:
         report("**Upgrade check deliberately overridden for " + target["tag_name"] + ":** "
                + html.escape(args.override_reason))
-        report("**The upgrade gate is off for this release:** no installed-upgrade journey runs, and the upgrade jobs "
-               "only acknowledge the override.")
+        report("**The upgrade gate is off for this release:** no installed-upgrade journey runs; one Linux job records the override.")
 
 
 if __name__ == "__main__":

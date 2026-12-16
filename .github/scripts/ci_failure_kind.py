@@ -2,6 +2,7 @@
 """Tell an infrastructure failure from a real failure for the failed jobs of a hosted workflow run.
 
 Usage: ci_failure_kind.py --classify-jobs <jobs.json> <run attempt>
+       ci_failure_kind.py --queue-worker <jobs.json> <worker name>
 
 `jobs.json` holds the pages of `gh api --paginate --slurp .../actions/runs/<id>/attempts/<n>/jobs`. The script reads the
 check-run annotations of every job that did not succeed (the `checks: read` scope), prints one line for each of them, and
@@ -9,6 +10,7 @@ writes `retry=true` or `retry=false` to GITHUB_OUTPUT. It never changes a result
 
 A failure is an infrastructure failure only when the annotations of the job say so:
   lost-runner   the hosted runner lost communication with the server
+  unassigned-runner   GitHub could not assign a hosted runner and no step started
   job-timeout   the job ran into its `timeout-minutes`
   step-timeout  a step ran into its `timeout-minutes`
   disk-full     the runner disk was full or nearly full (a capacity problem; never retried)
@@ -19,7 +21,7 @@ A failed job of the self-hosted runner (label SELF_HOSTED_LABEL) is `self-hosted
 shares a Mac with other work, so its result alone never decides. The re-run uses hosted runners
 (self_hosted_runner.py), and a failure that repeats there fails the run. A job that a person cancelled stays `cancelled`.
 Every other failed job is `real` (a step failed without such an annotation), `cancelled` (nobody timed it out) or
-`unknown` (the annotations cannot be read). A re-run is safe only when every failed job is one of the first three kinds
+`unknown` (the job data is missing or inconsistent). A re-run is safe only when every failed job is in RETRIED
 and the run is at attempt 1: a failure that repeats in attempt 2 is never classified again, so it fails the run.
 """
 import json
@@ -33,16 +35,17 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_upgrade as upgrade  # noqa: E402  (the annotation texts and the annotation read of the release gate)
 
-JOB_TIMEOUT_TEXT = "has exceeded the maximum execution time"
-STEP_TIMEOUT_PATTERN = re.compile(r"The action '.*' has timed out after \d+ minutes?")
+JOB_TIMEOUT_TEXT = "The job has exceeded the maximum execution time"
+STEP_TIMEOUT_PATTERN = re.compile(r"The action '(.+)' has timed out after \d+ minutes?")
 FOLLOWS_PATTERN = re.compile(r"This job reports the failed job '(.+)'\.")
 FOLLOWS = "follows"
 SELF_HOSTED = "self-hosted"
 SELF_HOSTED_LABEL = "em-selfhosted-xl"
-RETRIED = ("lost-runner", "job-timeout", "step-timeout", SELF_HOSTED)
+RETRIED = ("lost-runner", "unassigned-runner", "job-timeout", "step-timeout", SELF_HOSTED)
 FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out")
 DESCRIPTION = {
     "lost-runner": "the hosted runner lost communication with the server",
+    "unassigned-runner": "GitHub could not assign a hosted runner; no step started",
     "job-timeout": "the job ran into its time limit",
     "step-timeout": "a step ran into its time limit",
     "disk-full": "the runner disk was full",
@@ -59,14 +62,20 @@ def annotation_kind(annotations):
     if not isinstance(annotations, list) or not all(isinstance(note, dict) and isinstance(note.get("message"), str)
                                                     for note in annotations):
         return "unknown"
-    failures = [note["message"] for note in annotations if note.get("annotation_level") == "failure"]
-    if any(JOB_TIMEOUT_TEXT in message for message in failures):
-        return "job-timeout"
-    if any(STEP_TIMEOUT_PATTERN.search(message) for message in failures):
-        return "step-timeout"
-    followed = [found.group(1) for found in map(FOLLOWS_PATTERN.search, failures) if found]
-    if len(followed) == 1:
-        return f"{FOLLOWS}:{followed[0]}"
+    if any(note.get("annotation_level") not in ("failure", "notice", "warning") for note in annotations):
+        return "unknown"
+    failures = [note["message"] for note in annotations if note["annotation_level"] == "failure"]
+    # GitHub reports the cancellation after a timeout and the exit code of a reporting job.
+    # An additional test or build failure must still decide the run.
+    timeouts = [message for message in failures if message != "The operation was canceled."]
+    if len(timeouts) == 1:
+        if timeouts[0].startswith(JOB_TIMEOUT_TEXT):
+            return "job-timeout"
+        if STEP_TIMEOUT_PATTERN.match(timeouts[0]):
+            return "step-timeout"
+    reports = [message for message in failures if message != "Process completed with exit code 1."]
+    if len(reports) == 1 and (found := FOLLOWS_PATTERN.fullmatch(reports[0])):
+        return f"{FOLLOWS}:{found.group(1)}"
     return "none"
 
 
@@ -81,13 +90,38 @@ def classify_job(job, annotations_of):
     if type(job_id) is not int:
         return "unknown"
     try:
-        kind = annotation_kind(annotations_of(job_id))
+        notes = annotations_of(job_id)
+        kind = annotation_kind(notes)
+        if isinstance(notes, list) and any(isinstance(note, dict) and note.get("message") == upgrade.NOT_ACQUIRED
+                                           for note in notes):
+            if upgrade.unassigned_runner(job, notes):
+                return "unassigned-runner"
+            # Conflicting annotations cannot turn an unproven assignment into a retry for another reason.
+            return "disk-full" if kind == "disk-full" else "unknown"
     except (upgrade.UpgradeError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         kind = "unknown"
-    if kind == "none" and job.get("conclusion") == "cancelled":
-        return "cancelled"
+    if job.get("conclusion") == "cancelled" and kind in ("none", "unknown"):
+        return "cancelled" if kind == "none" else "unknown"
     if ran_self_hosted(job):
         return SELF_HOSTED
+    if kind in ("lost-runner", "job-timeout", "step-timeout"):
+        steps = job.get("steps")
+        if kind == "step-timeout":
+            # Only the named step can fail because of this timeout. Check all other steps as usual.
+            if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+                return "unknown"
+            action = next(match[1] for note in notes if note["annotation_level"] == "failure"
+                          and (match := STEP_TIMEOUT_PATTERN.match(note["message"])))
+            timed_out = [step for step in steps if step.get("name") == action]
+            steps = [step for step in steps if step.get("name") != action]
+            if any(step.get("conclusion") == "failure" for step in steps):
+                return "real"
+            if (len(timed_out) != 1 or timed_out[0].get("status") != "completed"
+                    or timed_out[0].get("conclusion") not in FAILED_CONCLUSIONS):
+                return "unknown"
+        problem = upgrade.step_problem(steps)
+        if problem:
+            return "real" if problem == "step-failed" else "unknown"
     if kind == "none":
         return "real"
     return kind
@@ -102,6 +136,16 @@ def classify_failed_jobs(jobs, annotations_of):
     names = {name for name, kind in failed if not kind.startswith(FOLLOWS + ":")}
     return [(name, (FOLLOWS if kind.split(":", 1)[1] in names else "real") if kind.startswith(FOLLOWS + ":") else kind)
             for name, kind in failed]
+
+
+def queue_replacement(jobs, worker_name, run_id, head_sha, annotations_of):
+    """Only a never-started job of this queue entry can request one replacement in the same run."""
+    matches = [job for job in jobs if job.get("name") == worker_name]
+    if len(matches) != 1:
+        return False
+    worker = matches[0]
+    return (upgrade.matches_attempt(worker, run_id, 1) and worker.get("head_sha") == head_sha
+            and classify_job(worker, annotations_of) == "unassigned-runner")
 
 
 def retry_decision(failed, run_attempt):
@@ -125,7 +169,7 @@ def report(message):
             summary.write(message + "\n\n")
 
 
-def report_classification(jobs, run_attempt, annotations_of):
+def report_classification(jobs, run_attempt, annotations_of, *, complete=True):
     failed = classify_failed_jobs(jobs, annotations_of)
     for name, kind in failed:
         if kind in DESCRIPTION:
@@ -137,10 +181,13 @@ def report_classification(jobs, run_attempt, annotations_of):
         elif kind == "cancelled":
             report(f"Cancelled: {name} was cancelled, and no time limit was reached.")
         elif kind == "real":
-            report(f"Real failure: {name}: a step failed, and no annotation names the infrastructure.")
+            report(f"Real failure: {name}: the infrastructure alone does not explain the failure.")
         else:
-            report(f"Unknown: {name}: the annotations of the job cannot be read.")
+            report(f"Unknown: {name}: missing or inconsistent job data.")
     retry, reason = retry_decision(failed, run_attempt)
+    if retry and not complete:
+        retry = False
+        reason = "The jobs do not form a complete snapshot of this attempt. Do not retry."
     report(reason + (" A re-run of the run is safe." if retry else ""))
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
@@ -148,17 +195,28 @@ def report_classification(jobs, run_attempt, annotations_of):
 
 
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] != "--classify-jobs":
+    if len(sys.argv) != 4 or sys.argv[1] not in ("--classify-jobs", "--queue-worker"):
         sys.exit(__doc__)
     try:
         pages = json.loads(Path(sys.argv[2]).read_text())
         jobs = [job for page in pages for job in page["jobs"]]
         if not all(isinstance(job, dict) for job in jobs):
             raise TypeError("expected a list of pages that hold lists of job records")
+        if sys.argv[1] == "--queue-worker":
+            run_id = int(os.environ["GITHUB_RUN_ID"])
+            allowed = (os.environ["GITHUB_RUN_ATTEMPT"] == "1" and os.environ["GITHUB_EVENT_NAME"] == "merge_group"
+                       and upgrade.all_jobs_present(pages, jobs, run_id, 1)
+                       and queue_replacement(jobs, sys.argv[3], run_id, os.environ["GITHUB_SHA"], upgrade.read_annotations))
+            report(f"{sys.argv[3]}: " + ("No runner was assigned. Request one replacement." if allowed else
+                                        "No proof of a missing runner. Do not retry."))
+            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                output.write(f"replace={str(allowed).lower()}\n")
+            return
         attempt = int(sys.argv[3])
+        complete = "RUN_ID" not in os.environ or upgrade.complete_snapshot(pages, jobs, int(os.environ["RUN_ID"]), attempt)
     except (OSError, KeyError, TypeError, ValueError) as error:
         sys.exit(f"The jobs of the run could not be read: {error!r}")
-    report_classification(jobs, attempt, upgrade.read_annotations)
+    report_classification(jobs, attempt, upgrade.read_annotations, complete=complete)
 
 
 if __name__ == "__main__":

@@ -240,7 +240,9 @@ class PullRequestWorkflowTests < Minitest::Test
 
   WORKER_JOBS = %w[
     repository-hygiene package-verification ios-verification ios-ui-verification macos-verification
+    package-replacement ios-replacement macos-replacement
   ].freeze
+  ALLOCATION_JOBS = %w[package-allocation ios-allocation macos-allocation].freeze
   WATCHDOG = "cancel-on-failure"
   # Stops a run whose merge-queue entry is gone (issue #717); it is a watchdog too, not a result job.
   SUPERSEDED_WATCHDOG = "cancel-superseded-run"
@@ -262,6 +264,8 @@ class PullRequestWorkflowTests < Minitest::Test
       elsif name == SUPERSEDED_WATCHDOG
         assert_equal({"actions" => "write", "contents" => "read"}, scopes,
                      "the superseded-run watchdog writes only actions and reads only contents")
+      elsif ALLOCATION_JOBS.include?(name)
+        assert_equal({"actions" => "read", "checks" => "read", "contents" => "read"}, scopes)
       else
         refute scopes.key?("actions"), "#{name} must not request an actions scope"
         assert_empty scopes.values - %w[read], "#{name} stays read-only"
@@ -572,7 +576,7 @@ class PullRequestWorkflowTests < Minitest::Test
 
   def test_every_result_job_runs_also_when_a_worker_job_is_cancelled
     results = @workflow.fetch("jobs").reject do |id, _|
-      WORKER_JOBS.include?(id) || PULL_REQUEST_ONLY_WORKERS.include?(id) || id == POLICY_JOB ||
+      WORKER_JOBS.include?(id) || ALLOCATION_JOBS.include?(id) || PULL_REQUEST_ONLY_WORKERS.include?(id) || id == POLICY_JOB ||
         [WATCHDOG, SUPERSEDED_WATCHDOG].include?(id)
     end
     PULL_REQUEST_ONLY_WORKERS.each do |id|
@@ -600,13 +604,12 @@ class PullRequestWorkflowTests < Minitest::Test
         assert_equal on_linux, evaluate(linux.fetch("if"), context), "Linux job, #{event}"
         assert_equal on_macos, macos.fetch("if", "${{ true }}").then { |condition| evaluate(condition, context) }, "macOS job, #{event}"
       end
-    assert_equal %w[package-verification queue-path-policy swift-style-linux], result.fetch("needs").sort
+    assert_equal %w[package-replacement package-verification queue-path-policy swift-style-linux], result.fetch("needs").sort
     assert_equal "${{ always() }}", result.fetch("if")
     # The result job takes the verdict of the job that ran for the event, and nothing else.
     step = result.fetch("steps").find { |item| item["name"] == "Require Swift style" }
     assert_equal({"EVENT" => "${{ github.event_name }}", "LINUX_RESULT" => "${{ needs.swift-style-linux.outputs.style }}",
-                  "MACOS_RESULT" => "${{ needs.package-verification.outputs.style }}",
-                  "WORKER_0" => "${{ needs.package-verification.result }}"}, step.fetch("env"))
+                  "WORKER_0" => "${{ needs.package-verification.result }}"}, step.fetch("env").reject { |key, _| key == "MACOS_RESULT" })
     verdicts = ["", "success", "failure", "skipped"]
     {"pull_request" => "LINUX_RESULT", "merge_group" => "MACOS_RESULT", "workflow_dispatch" => "MACOS_RESULT"}
       .each do |event, decisive|
@@ -693,8 +696,16 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal %w[pull_request workflow_dispatch], events.keys
     assert_equal %w[opened reopened synchronize labeled], events.fetch("pull_request").fetch("types")
     paths = events.fetch("pull_request").fetch("paths")
-    %w[iOSApp/** iOSWidget/** iOSUITests/** project.yml scripts/verify-ios-app-tests.sh scripts/build-paths.sh
-       .github/scripts/run_ui_tests_with_retry.sh .github/workflows/duo-ui-tests.yml].each do |path|
+    project = YAML.load_file(File.join(WORKFLOWS, "../../project.yml"), aliases: true)
+    sources = project.fetch("targets").fetch("EncryptedMemoriesMobileUITests").fetch("sources")
+    assert_includes sources, "iOSUITests"
+    sources.each do |source|
+      path = source.is_a?(Hash) ? source.fetch("path") : source
+      assert_includes paths, File.directory?(File.join(WORKFLOWS, "../..", path)) ? "#{path}/**" : path
+    end
+    %w[iOSApp/** iOSWidget/** project.yml scripts/verify-ios-app-tests.sh scripts/build-paths.sh
+       .github/scripts/run_ui_tests_with_retry.sh .github/scripts/nightly_ui_evidence.py
+       .github/workflows/duo-ui-tests.yml].each do |path|
       assert_includes paths, path
     end
     assert_equal ["duo-ui"], workflow.fetch("jobs").keys
@@ -824,7 +835,24 @@ class PullRequestWorkflowTests < Minitest::Test
     command = rerun.fetch("steps").first.fetch("run")
     assert_includes command, 'gh run rerun "$RUN_ID" --repo "$GITHUB_REPOSITORY"'
     refute_includes command, "--failed", "the release gate refuses a job that stays in an older attempt"
-    assert_includes command, 'if [[ "$attempt" != "1" ]]'
+    # A maintainer can restart the run between classification and the write job.
+    stub = <<~'BASH'
+      gh() {
+        case "$1" in
+          api) printf '%s\n' "$STATE" ;;
+          run) printf '%s\n' "$*" ;;
+          *) exit 92 ;;
+        esac
+      }
+    BASH
+    ["1\tcompleted\tfailure", "1\tcompleted\tcancelled", "2\tcompleted\tfailure", "1\tin_progress\tfailure",
+     "1\tcompleted\tsuccess", "1", ""].each do |state|
+      env = {"STATE" => state, "GITHUB_REPOSITORY" => "example/repository", "RUN_ID" => "4242", "GITHUB_STEP_SUMMARY" => File::NULL}
+      output, error, status = Open3.capture3(env, "bash", "-c", stub + command)
+      assert status.success?, error
+      allowed = ["1\tcompleted\tfailure", "1\tcompleted\tcancelled"].include?(state)
+      assert_equal allowed ? "run rerun 4242 --repo example/repository\n" : "", output, state.inspect
+    end
     scripts = workflow.fetch("jobs").values.flat_map { |job| job.fetch("steps").map { |step| step["run"].to_s } }.join
     refute_includes scripts, "github.event.workflow_run.head_branch", "no field of the triggering run enters a script"
     refute_includes scripts, "${{", "no expression enters a script; the data comes through env"
@@ -864,7 +892,7 @@ class PullRequestWorkflowTests < Minitest::Test
     "default-simulator-self-hosted" => DEFAULT_SIMULATOR_CONTINUE_ON_ERROR,
     "default-simulator-hosted" => DEFAULT_SIMULATOR_CONTINUE_ON_ERROR,
     "iphone-duo" => [
-      "Record the runner state at the start", "Report the retried tests and the free disk",
+      "Record the runner state at the start", "Start the simulator", "Report the retried tests and the free disk",
       "Retain the UI test result", "Record the runner state at the end"
     ]
   }.freeze
@@ -914,6 +942,7 @@ class PullRequestWorkflowTests < Minitest::Test
 
   def summary_json(passed:, skipped: 0, failed: 0, expected: 0)
     JSON.generate(
+      "result" => (failed.positive? ? "Failed" : passed.positive? ? "Passed" : "Skipped"),
       "totalTestCount" => passed + skipped + failed + expected, "passedTests" => passed, "failedTests" => failed,
       "skippedTests" => skipped, "expectedFailures" => expected,
       "devicesAndConfigurations" => [{"device" => {"deviceName" => "Simulator", "osVersion" => "27.1"}}]
@@ -1009,6 +1038,19 @@ class PullRequestWorkflowTests < Minitest::Test
       step = job.fetch("steps").find { |candidate| candidate["id"] == "duo" }
       assert_includes step.fetch("run"), "create_duo_simulator.py", file
       refute_includes step.fetch("run"), "simctl", "#{file} must not carry its own simctl lookup"
+      steps = job.fetch("steps")
+      boot = steps.find { |s| s.dig("env", "IOS_TEST_ACTION") == "boot-simulator" }
+      refute_nil boot, file
+      prepare, build, ui = %w[prepare test-build ui].map { |id| steps.find { |s| s["id"] == id } }
+      assert_operator steps.index(prepare), :<, steps.index(boot), file
+      assert_operator steps.index(boot), :<, steps.index(build), file
+      assert_equal build.fetch("if"), boot.fetch("if"), file
+      assert_equal true, boot.fetch("continue-on-error"), file
+      assert_equal 2, boot.fetch("timeout-minutes"), file
+      assert_equal "bash ./scripts/verify-ios-app-tests.sh", boot.fetch("run"), file
+      [boot, build, ui].each do |s|
+        assert_equal 'platform=iOS Simulator,id=${{ steps.duo.outputs.udid }}', s.dig("env", "IOS_TEST_DESTINATION"), file
+      end
     end
     duo = YAML.load_file(File.join(WORKFLOWS, "duo-ui-tests.yml"), aliases: true)
     assert_includes (duo["on"] || duo.fetch(true)).fetch("pull_request").fetch("paths"), ".github/scripts/create_duo_simulator.py"
@@ -1210,8 +1252,59 @@ class PullRequestWorkflowTests < Minitest::Test
 
   def test_full_verification_uses_four_mac_runners_without_hygiene_waits
     mac_jobs = @workflow.fetch("jobs").select { |_, job| job["runs-on"] == "xcode-27" }
-    assert_equal ["ios-ui-verification", "ios-verification", "macos-verification", "package-verification"], mac_jobs.keys.sort
-    mac_jobs.each_value { |job| assert_equal [POLICY_JOB], job.fetch("needs") }
+    primary = mac_jobs.reject { |id, _| id.end_with?("-replacement") }
+    assert_equal %w[ios-ui-verification ios-verification macos-verification package-verification], primary.keys.sort
+    primary.each_value { |job| assert_equal [POLICY_JOB], job.fetch("needs") }
+    assert_equal %w[ios-replacement macos-replacement package-replacement], (mac_jobs.keys - primary.keys).sort
+  end
+
+  def test_replacements_only_run_for_a_proven_allocation_failure_and_repeat_the_entire_worker
+    jobs = @workflow.fetch("jobs")
+    %w[package ios macos].each do |platform|
+      primary = jobs.fetch("#{platform}-verification")
+      proof = jobs.fetch("#{platform}-allocation")
+      replacement = jobs.fetch("#{platform}-replacement")
+      assert_equal "#{platform}-verification", proof.fetch("needs")
+      assert_equal primary.fetch("name"), proof.dig("env", "WORKER")
+      assert_equal "ubuntu-24.04", proof.fetch("runs-on")
+      assert_equal "${{ steps.proof.outputs.replace }}", proof.dig("outputs", "replace")
+      assert_equal "#{platform}-allocation", replacement.fetch("needs")
+      %w[steps outputs runs-on timeout-minutes].each { |key| assert_equal primary.fetch(key), replacement.fetch(key) }
+      refute replacement.key?("continue-on-error")
+      %w[merge_group pull_request workflow_dispatch].product(%w[1 2], %w[cancelled failure success skipped]).each do |event, attempt, result|
+        context = {"github.event_name" => event, "github.run_attempt" => attempt, "needs.#{platform}-verification.result" => result}
+        assert_equal (event == "merge_group" && attempt == "1" && result == "cancelled"), evaluate(proof.fetch("if"), context)
+      end
+      %w[success skipped failure cancelled].product(%w[true false] + [nil]).each do |result, replace|
+        context = {"needs.#{platform}-allocation.result" => result, "needs.#{platform}-allocation.outputs.replace" => replace}
+        assert_equal (result == "success" && replace == "true"), evaluate(replacement.fetch("if"), context)
+      end
+    end
+  end
+
+  def test_required_results_use_only_the_successful_worker_and_preserve_every_output
+    {"code-quality" => {"MACOS_RESULT" => "package.style"},
+     "package-tests" => {"PACKAGE_RESULT" => "package.tests", "RELEASE_RESULT" => "macos.release"},
+     "architecture" => {"PACKAGE_RESULT" => "package.tests", "RELEASE_RESULT" => "macos.release",
+                        "IOS_RESULT" => "ios.architecture", "MACOS_RESULT" => "macos.architecture"},
+     "ios-app-shell" => {"RESULT" => "ios.shell"}, "ios-app-tests" => {"RESULT" => "ios.tests"},
+     "macos-app-shell" => {"SHELL_RESULT" => "macos.shell", "PROBES_RESULT" => "macos.upgrade_probes"}}.each do |id, mappings|
+      gate = @workflow.fetch("jobs").fetch(id)
+      mappings.each do |key, path|
+        platform, output = path.split(".")
+        assert_includes gate.fetch("needs"), "#{platform}-verification"
+        assert_includes gate.fetch("needs"), "#{platform}-replacement"
+        expression = gate.fetch("steps").first.fetch("env").fetch(key)
+        states = %w[success failure cancelled skipped]
+        values = [nil, "", "success", "failure"]
+        states.product(states, values, values).each do |primary, replacement, first, second|
+          context = {"needs.#{platform}-verification.result" => primary, "needs.#{platform}-replacement.result" => replacement,
+                     "needs.#{platform}-verification.outputs.#{output}" => first, "needs.#{platform}-replacement.outputs.#{output}" => second}
+          expected = (primary == "success" && first == "success") || (primary == "cancelled" && replacement == "success" && second == "success")
+          assert_equal expected, evaluate(expression, context) == "success", "#{id}: #{context}"
+        end
+      end
+    end
   end
 
   def test_queue_guard_runs_only_for_pull_requests
@@ -1244,14 +1337,24 @@ class PullRequestWorkflowTests < Minitest::Test
   # `swift test -c release` alone does not build (ModuleNotTestable), so the release compile of the tests needs
   # `-Xswiftc -enable-testing`. A test that uses a Debug-only seam outside `#if DEBUG` breaks only this build (#1101),
   # and every other gate builds Debug.
-  def test_the_package_job_compiles_the_package_tests_in_release_and_its_result_requires_it
-    package = @workflow.fetch("jobs").fetch("package-verification")
-    steps = package.fetch("steps")
-    build = steps.find { |step| step["id"] == "release-test-build" }
-    refute_nil build, "The package job must build the package tests in the Release configuration"
+  def test_the_package_and_architecture_checks_require_both_parallel_package_verdicts
+    jobs = @workflow.fetch("jobs")
+    package = jobs.fetch("package-verification")
+    macos = jobs.fetch("macos-verification")
+    [package, macos].each do |worker|
+      assert_equal ["queue-path-policy"], worker.fetch("needs")
+      assert_equal 120, worker.fetch("timeout-minutes")
+    end
+    refute package.fetch("steps").any? { |step| step["id"] == "release-test-build" }
+    steps = macos.fetch("steps")
+    prepare = steps.find { |step| step["id"] == "prepare" }
+    assert_equal "./.github/actions/prepare-apple-build", prepare.fetch("uses")
+    assert_equal "all", prepare.fetch("with").fetch("build-profile")
+    build = steps.fetch(steps.index(prepare) + 1)
+    assert_equal "release-test-build", build.fetch("id")
     command = build.fetch("run").gsub(/\s*\\\n\s*/, " ")
     assert_includes command, "xcrun swift build --package-path Packages/EncryptedMemoriesKit"
-    # The scratch and cache of the package tests, so that the job creates no second build directory.
+    # Use the same pinned SwiftPM graph that the preparation step resolved.
     assert_includes command, '--scratch-path "$ENCRYPTED_MEMORIES_SPM_SCRATCH" --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE"'
     assert_includes command, "--force-resolved-versions"
     assert_includes command, "--build-tests -c release -Xswiftc -enable-testing"
@@ -1261,30 +1364,37 @@ class PullRequestWorkflowTests < Minitest::Test
     refute_match(/\|\||;\s*true/, command)
     refute build.key?("continue-on-error"), "The Release build must not continue on error"
     assert_includes build.fetch("if"), "!cancelled()"
-    # It builds right after the dependencies are ready and before the Debug tests: a compile error of the Release build
-    # ends the job within minutes instead of after a whole test phase, and the tests wait for its success.
-    assert_operator steps.index { |step| step["id"] == "prepare" }, :<, steps.index(build)
-    assert_operator steps.index(build), :<, steps.index { |step| step["id"] == "tests" }
-    tests_step = steps.find { |step| step["id"] == "tests" }
-    assert_includes tests_step.fetch("if"), "steps.release-test-build.outcome == 'success'"
-    [["success", true], ["failure", false], ["skipped", false]].each do |release, runs|
-      context = {"github.event_name" => "merge_group", "steps.prepare.outcome" => "success", "steps.release-test-build.outcome" => release}
-      assert_equal runs, evaluate(tests_step.fetch("if"), context), "the tests run only after a Release build that succeeded (#{release})"
-    end
-    assert_equal 120, package.fetch("timeout-minutes"), "green runs took up to 71 minutes"
+    assert_operator steps.index(build), :<, steps.index { |step| step["id"] == "architecture" }
+    tests = package.fetch("steps").find { |step| step["id"] == "tests" }
+    assert_includes tests.fetch("run"), "bash ./scripts/verify-tests.sh"
+    refute tests.key?("continue-on-error")
+    # Each worker can start after its own preparation. Neither depends on the other worker.
+    outcomes = %w[success failure skipped cancelled]
     {"merge_group" => true, "workflow_dispatch" => true, "pull_request" => false}.each do |event, expected|
-      [["success", expected], ["failure", false]].each do |prepared, runs|
+      outcomes.each do |prepared|
         context = {"github.event_name" => event, "steps.prepare.outcome" => prepared}
-        assert_equal runs, evaluate(build.fetch("if"), context), "#{event}, prepare #{prepared}"
+        [build, tests].each do |step|
+          assert_equal expected && prepared == "success", evaluate(step.fetch("if"), context), "#{event}, prepare #{prepared}"
+        end
       end
     end
-    # The required check "Swift package tests" and the architecture check read this one output. A red Release
-    # build must turn it red, and a red Debug run must keep it red.
-    outcomes = %w[success failure skipped cancelled]
-    outcomes.product(outcomes).each do |debug, release|
-      context = {"steps.tests.outcome" => debug, "steps.release-test-build.outcome" => release}
-      verdict = evaluate(package.fetch("outputs").fetch("tests"), context)
-      assert_equal debug == "success" && release == "success", verdict == "success", "Debug #{debug}, Release #{release}"
+    outcomes.each do |release|
+      context = {"steps.prepare.outcome" => "success", "steps.release-test-build.outcome" => release}
+      %w[architecture shell].each do |id|
+        step = steps.find { |s| s["id"] == id }
+        assert_equal release == "success", evaluate(step.fetch("if"), context), "#{id} after Release #{release}"
+      end
+    end
+    # Feed the actual worker outputs to both required checks. A skipped or cancelled build cannot pass either check.
+    %w[package-tests architecture].each do |id|
+      step = jobs.fetch(id).fetch("steps").first
+      outcomes.product(outcomes).each do |debug, release|
+        env = {"SKIP" => "false", "IOS_RESULT" => "success", "MACOS_RESULT" => "success",
+               "PACKAGE_RESULT" => evaluate(package.fetch("outputs").fetch("tests"), {"steps.tests.outcome" => debug}),
+               "RELEASE_RESULT" => evaluate(macos.fetch("outputs").fetch("release"), {"steps.release-test-build.outcome" => release})}
+        _output, status = Open3.capture2e(env, "bash", "-c", step.fetch("run"))
+        assert_equal debug == "success" && release == "success", status.success?, "#{id}: Debug #{debug}, Release #{release}"
+      end
     end
   end
 
@@ -1562,8 +1672,7 @@ class PullRequestWorkflowTests < Minitest::Test
     gate_job = jobs.fetch("macos-app-shell")
     assert_equal "macOS app shell", gate_job.fetch("name"), "The gate must stay the required check of that name"
     gate = gate_job.fetch("steps").first
-    assert_equal "${{ needs.macos-verification.outputs.upgrade_probes }}", gate.fetch("env").fetch("PROBES_RESULT")
-    assert_equal "${{ needs.macos-verification.outputs.shell }}", gate.fetch("env").fetch("SHELL_RESULT")
+    assert_includes gate_job.fetch("needs"), "macos-replacement"
     assert_equal "${{ always() }}", gate.fetch("if"), "The probe result must report even when the app shell check fails"
     assert_includes gate_job.fetch("needs"), "macos-verification"
     # Without always(), a failing macOS job would skip the gate and the required check would never be evaluated.

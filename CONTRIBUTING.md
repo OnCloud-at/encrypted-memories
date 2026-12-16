@@ -77,12 +77,27 @@ Time in tests:
 - Do not use `Task.sleep`, `Thread.sleep`, `sleep`, an expectation with a timeout, or a polling loop with a deadline.
 - The element wait of an XCUITest (`waitForExistence`, `waitForNonExistence`) is the one exception. It is allowed in a directory whose name ends in `UITests`, such as `iOSUITests`, because a UI test drives another process and has no clock to inject.
 - A wait that must succeed on a hosted runner (the first launch, the first photo of the library, a sheet that opens) uses
-  `waitForHostedExistence()` of the UI test target, which allows 300 seconds and returns as soon as the element exists. A short
-  timeout stays for a window that proves that something does not appear.
+  `waitForHostedExistence()` of the UI test target. After an action closes a visible control, use
+  `waitForHostedDisappearance()` and check the destination. Both helpers check immediately and allow 300 seconds.
+  Keep the separate confirmation checks for dialogs. Use a short window to prove that something does not appear.
+- In `iOSTests`, use `.hostedTimeLimit` for the whole test. Let `pollUntil` and `yieldUntil` use their default limit for a required state.
+- For a negative test, trigger the event that would cause the unwanted change. Check the result after the app acknowledges it.
+  If the test needs an observation window, give it a short limit. A successful absence check uses the entire window.
+
+Run `python3 -B .github/scripts/check_test_rules.py --worktree` from the repository root before a commit.
+It checks staged edits, unstaged edits and new test files against `HEAD`. It ignores files that Git ignores.
+It leaves the index unchanged. CI checks the whole pull request against its merge base.
 
 The hygiene job checks these rules on the lines that a pull request adds to Swift test files. It does not check lines that exist already. It does not check a line that the change only moves, re-indents, or renames with its file. The check prints the file, the line, and the rule of each finding:
 
 - `real-clock-sleep`, `wait-with-timeout`, `real-clock-elapsed`, `polling-deadline`: a wait or an elapsed-time check on a real clock.
+  The check also detects common delays through a run loop, timer or dispatch queue.
+- `fixed-yields` flags a literal loop that only calls `Task.yield()`. Wait for a signal from the operation.
+- `hosted-state-wait` checks direct UI assertions, a result asserted on the next line, and a guard that calls `XCTFail`.
+  The UI helper checks the element immediately. The shared dialog limit also applies to dialog actions.
+  In hosted app tests, the check flags explicit test limits and common positive checks with a literal polling timeout.
+- `long-absence-wait` flags a negative UI assertion that uses the shared limit or a literal window of 60 seconds or more.
+  A reviewer still checks compound conditions, indirect waits and durations held in variables.
 - `measure-block`, `slow-test-name`: a `measure` block, or a test whose name starts with `measure`, `performance`, or `benchmark`.
 - `pixel-or-ocr`: a pixel buffer comparison or text recognition.
 - `copied-ui-text`: a UI test in `iOSUITests` that finds an element by its visible text, although the app sets an accessibility
@@ -99,6 +114,17 @@ The job summaries of the package tests and the hosted iOS tests list the ten slo
 ```bash
 python3 .github/scripts/report_test_durations.py <log> --label package --baseline .github/test-duration-baseline.json --update-baseline
 ```
+
+The hosted package job can repeat failed tests once. A local run keeps the first result.
+The script selects failed XCTest cases by module, class and method. For Swift Testing it uses the full test ID from the
+6.4.0 event stream. A parameterized test repeats with all its arguments. The selection can include up to 20 cases.
+The script starts a new process without a rebuild. Each selected test must pass exactly once with the same argument rows.
+A failed log capture, an interrupted test process or an incomplete result fails the job.
+
+Both iOS test steps check the result bundle after a successful process exit.
+The aggregate result must be `Passed`. At least one test must pass and none may fail.
+The total must equal the sum of passes, failures, skips and expected failures.
+Use the aggregate counts for this check. A device can count each iteration of a repeated test.
 
 ## Pull request scope
 
@@ -153,6 +179,18 @@ tests are the exception: the merge queue never runs them (issues #1134 and #1197
 and `iOS UI tests` stay in the workflow and finish as skipped, which GitHub reports as success, so the required
 checks stay satisfied.
 
+If GitHub cancels a Mac job before it starts, a Linux job checks the assignment in the same merge group.
+Only the first attempt can request one replacement for each affected Mac. The replacement runs the same steps on the
+same commit. The required checks wait for its results. They still fail if a required result is missing.
+No job requeues a pull request or changes a branch rule.
+
+The package worker runs the Debug and SDK tests while the macOS worker compiles the package tests in Release.
+The Swift package and architecture checks each require both results. A Release error stops the other macOS builds.
+
+The architecture check builds all required package products in one temporary Xcode scheme per platform.
+The check reads the dependency graph in the Xcode result bundle. It requires both the product and its module.
+Xcode can silently omit an unknown scheme entry, even when it reports a successful build.
+
 The local UI gate: run `./scripts/verify-ios-app-tests.sh ui` before you submit the pull request, on the iPhone 17
 simulator and on the iPhone Duo (see below), when the change touches `iOSApp`, `iOSWidget`, the `Shared` files that `project.yml` compiles into the app, `iOSUITests`, `VendorPatches`, a
 workflow file, `project.yml`, a package manifest, the UI test tooling, a `Resources` bundle of a package, or a package
@@ -180,6 +218,24 @@ fail once (`ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS=1` for `verify-tests.sh`; `-re
 for `xcodebuild`). The local gates keep the retry off, so a flaky test fails on your Mac. A test that fails twice, a crash,
 and a build error still fail the job. The job summary and a warning of the run name every test that passed only on a retry;
 fix such a test and do not leave it.
+
+The UI wrapper can repeat one failed runner start. It requires exit 65 and a complete log with no test case.
+It accepts a runner bootstrap error or a Busy refusal from SpringBoard for the UI runner itself.
+If Xcode wrote a result bundle, it must contain zero cases or one synthetic runner failure that matches the log.
+An unreadable bundle or a different result prevents the retry.
+It keeps the first log and reports the retry. A case result, an interrupted command or a failed log capture prevents this retry.
+The job summary lists slow UI attempts and tests that passed after a failed iteration.
+When XCTest cannot match an interrupting system alert, the summary names the test and omits the dialog text.
+Check the preceding test for a late permission request before you increase a wait.
+The offline backup and installed upgrade tests allow a SpringBoard notification banner to disappear on its own.
+They wait up to ten seconds only for `NotificationShortLookView`. They never tap the banner.
+System alerts, sheets, dialogs, unknown interruptions and persistent banners still fail these tests.
+For a missing animation notification, the report measures the gap from the preceding XCTest idle wait.
+It reports the total in a warning even when the test passes. The summary identifies the affected tests.
+The report also warns about five or more identical element queries that span at least 30 seconds without an action.
+It lists the longest interval per test and omits the element text. Check the wait and its expected result.
+A slow runner can also cause this pattern. These warnings do not change the test result.
+The result bundle determines the verdict. The timing report cannot trigger a retry or change that verdict.
 
 `./scripts/verify-ios-app-tests.sh ui` runs the UI tests. They launch the app in the simulator on an offline test
 account and tap through it. They need no Proton account and no network. Add a UI test when you add a user action.
@@ -266,11 +322,15 @@ The deliberate override of the release gates (see the upgrade verification below
 reason in the job summary. The nightly run itself is not a required check.
 
 The nightly iPhone Duo job needs 98 to 153 minutes on a hosted runner, so it stops after 210 minutes, and its preparation,
-build and test steps have limits of their own. When a nightly job loses its runner or reaches a time limit, the workflow
+build and test steps have limits of their own. When a nightly job cannot get a runner, loses it or reaches a time limit, the workflow
 `Retry a nightly UI run` starts the nightly run once more with all of its jobs, because the release gate reads only the
 latest attempt. It acts only when the run is at attempt 1 and the check-run annotations of every failed job name the
-infrastructure (`.github/scripts/ci_failure_kind.py`). A failed test, a full runner disk, and a run that a person cancelled
-are never retried. A failure in attempt 2 fails the run.
+infrastructure (`.github/scripts/ci_failure_kind.py`). A separate test failure on a hosted Mac blocks the retry,
+even when GitHub also reports a lost runner or a timeout. A full disk or a manual cancellation blocks the retry.
+For a step timeout, the annotation must identify one completed step with a failure, cancellation or timeout.
+Any other failed step or incomplete step record blocks the retry.
+The write job checks that the first attempt still has a final result of failure or cancellation.
+A failure in attempt 2 fails the run.
 The default-simulator job prefers the repository's self-hosted Mac runner (#1773). That Mac also runs other work, so a
 failed job on it never decides alone, also when a test failed: the retry workflow re-runs the run, and the re-run uses
 hosted runners only. The job `Nightly iOS UI tests (default simulator)` of the re-run names the UI tests that failed on the
@@ -280,7 +340,8 @@ A run of `Pull request verification`, `Nightly iOS UI tests`, `iPhone Duo UI tes
 limit or is cancelled gets a summary in the separate workflow `Summarize a failed run`
 (`.github/scripts/ci_health_summary.py`). The summary lists each failed job with its cause (infrastructure or real, read from the
 check-run annotations like the nightly retry) and its first failed step. It is not a required check, starts nothing and changes
-no result. Read it first when a run is red: a real failure needs a fix, an infrastructure failure needs a re-run.
+no result. In a merge group it identifies a failed result check separately from its failed worker. A setup or cleanup
+failure in the result check still counts as a separate failure.
 
 ## Release upgrade verification
 
@@ -307,11 +368,15 @@ Only macOS upgrade probes admit devices without Metal 3 under
 The journey logs the real Metal devices and their Metal 3 support. It retains the production
 grid and all rendered-pixel assertions, so failed rendering still fails the gate.
 The macOS journey does not click a visible window of another process at normal or modal-panel level.
-A system dialog can cover the app.
-Before each Settings click, the journey drags the Settings window by an uncovered title-bar point
-until the control keeps 32 points from every foreign window, preferably with the whole window clear.
+A system dialog can cover a Settings tab. The journey first waits for the tab's frame.
+If the control is covered, the journey moves only its own Settings window.
+It chooses a title-bar position that is clear at both ends of the drag and avoids the window controls.
+It plans 32 points of clearance for the control and checks the actual position after the drag.
+The control must be unobstructed and hittable before the click.
 A covered library control fails the journey.
 The pixel checks use a photo that no foreign window covers.
+After submitting a search on macOS, the journey presses Tab to close the suggestions.
+It checks the query text, all eight results and the photo pixels together.
 Metadata parity means exact string equality of `CFBundleShortVersionString` and `CFBundleVersion`
 with each published GitHub release's authoritative version and build number.
 The shared release identity helper and the existing build-number helper supply both archive and probe values.
@@ -335,6 +400,10 @@ The v1.0.5 Enable tap can reach a task boundary before its preference reaches di
 the immediate tap-to-SIGKILL case is a known historical limit and is not covered by this journey.
 
 Each source runs its own `scripts/update-proton-sdk.sh` in separate source and SDK scratch directories.
+Xcode can reuse the candidate's package downloads within the same upgrade job.
+Both generated projects must have identical, nonempty `Package.resolved` files.
+Each build still resolves its pinned versions and uses separate package checkouts and DerivedData.
+If the pins differ or the candidate cache is unavailable, the build uses its own download cache.
 The `v1.0.5` overlay is pinned to its published commit and must apply cleanly.
 A source without its own test entry also receives the candidate's five test-entry files. Each of these files must compile
 against that source's protocols. When a candidate file needs a type that the source lacks, pin the older file as
@@ -350,49 +419,96 @@ The build fails for a pinned file outside the five paths and for a pin on a rele
 Later releases carry their inactive test entry and require no overlay, with one exception:
 `v1.1.0-beta.3` predates the hosted Metal admission, so its pinned overlay adds only that test-only admission.
 Only completed builds enter the cache, keyed by source, toolchain, architecture, platform, and test-build inputs.
+The standalone upgrade target uses a synchronized source folder. The harness replaces its files before each test build.
+This keeps a cached project in sync with added, renamed or removed UI helpers.
 A typical cold run needs two app builds per platform; cached historical products remove one build per source.
 Release metadata also keys the cache,
 so distinct releases on one commit cannot reuse the wrong version or build number.
 
-On the hosted runner one iOS case takes seven to eight minutes, so the iOS gate runs in as many jobs as the time model needs.
+The upgrade gate divides the work between jobs to keep the estimated time and disk use within the configured limits.
 The prepare job builds the jobs from the one list of interruption points in `scripts/upgrade-test/run_journey.py`
-(`--list-points`) and the selected sources (`.github/scripts/release_upgrade.py`). Each job tests every source with its
-share of the points; together the jobs of each device and OS configuration cover every point once.
+(`--list-points`) and the selected sources (`.github/scripts/release_upgrade.py`). By default each device and OS
+configuration tests each source at each point exactly once.
+The planner first checks whether one point fits with all sources in one job.
+If this fails, it divides the releases into the fewest batches of equal or nearly equal size that fit.
+Each batch needs a stable source.
+The planner then divides the points into jobs for each batch.
+When the sources divide evenly, the planner can combine adjacent point groups and split their sources between the same jobs.
+This reduces repeated app builds. The job count and the maximum number of cases per job stay within the original limits.
+A beta shares its jobs with a stable release.
+Each job compares Keychain access groups with its latest stable source.
+The prepare summary lists the sources and points for each job.
 The plan includes iPhone on iOS 26 and 27, and the macOS 27 host. The gate does not cover iPad; the normal UI tests
 cover iPad.
 The gate does not cover macOS 26: no hosted macOS 26 image carries the Xcode that builds this project. The planner
 rejects a macOS 26 configuration.
 Each job plans no more than 165 of its 180 minutes, including its explicit provisioning reserve.
 A job plans `provisioning + 12 x sources + case x sources x points` minutes, with 8.0 minutes per iOS case and 1.5 minutes per macOS case.
-These coefficients are estimates from the job means of the releases v1.1.0-rc.1 and v1.1.0; the measured maxima are higher
-(code comment in `release_upgrade.py`: up to 12.8 minutes of builds per source, 9.2 minutes for the slowest iOS point mean,
-10.9 minutes for the slowest single case). The check at 165 minutes keeps a margin against the estimate only; a job that
-concentrates slow points, or a slower runner, can use more of its 180-minute timeout.
-A plan of more than 256 jobs, or a point that no job can hold, fails in the prepare job with its cost. A valid deliberate
-override keeps the normal plan when it fits; when it does not fit, or has more than 256 jobs, the override uses one job per
-configuration with every point. The override skips the journey steps; the jobs only acknowledge it. A new interruption point or a
-new source needs no workflow edit.
+The estimates use the job means of v1.1.0-rc.1 and v1.1.0.
+Those builds took up to 12.8 minutes per source. The slowest iOS point averaged 9.2 minutes.
+The longest single case in those two releases took 10.9 minutes.
+The 165-minute limit leaves a margin against the estimate only.
+A job that combines slow points or runs on a slower runner can still reach its 180-minute timeout.
+The prepare job reports the cost and fails if a point cannot fit or the plan exceeds 256 jobs. A valid deliberate
+override records the normal plan when it fits. Otherwise it records the omitted points by configuration.
+Only one Linux job acknowledges the override. A new interruption point or source needs no workflow edit.
+
+The optional recorded patch profile distributes the twelve reviewed points for v1.0.5 and v1.1.0 across the three systems.
+Each system still tests backup, model installation, indexing and thumbnails for both releases.
+The latest stable release, every unrecorded source and every new point keep all systems.
+The first launch tests for the recorded states remain mandatory. Each worker verifies the sequence of interruption points.
+The parent checks every scenario and its completed count against the recorded manifest.
+These tests do not prove installation or system integration.
+Use this profile only after comparing the full and reduced plans on the same candidate and verifying the retained journeys.
+Set `RELEASE_UPGRADE_PROFILE` to `recorded-patch:<tag>@<40-character commit SHA>` for that candidate only.
+Leave it unset for normal releases. A beta, a release candidate or a new release line uses full coverage.
+Only changes to the five known string catalogs, tests and selected documentation qualify.
+The planner checks both sides of renames against the preceding stable release. Unknown files or unreadable history require full coverage.
+The planner checks the fixture tree and the published commits. A source without matching evidence keeps every system.
+The summary lists each reduced job's sources and points. This profile never overrides the nightly gate or the upload barriers.
+
 Each UI run gets up to 600 seconds to start its first test case. The 180-second preparation budget starts
 when the first test case starts, when the old app reaches its checkpoint on its own, or when the UI run ends, whichever comes first.
 The 240-second verification budget starts with the first test case or the end of the run.
 A slow UI runner start on a loaded runner therefore cannot use up either budget.
-Each iOS configuration runs in at least two jobs (`MIN_IOS_JOBS`), but never more jobs than points.
+The standalone UI test checks each navigation condition immediately and waits if the condition is false.
+It still checks the selected pane, the search results and the rendered photo pixels where applicable.
+After verification, the result bundle must show that all selected cases passed, including exactly one `testInstalledAppJourney`.
+Passing only the helper tests cannot confirm the upgrade.
+Each iOS configuration uses at least two jobs (`MIN_IOS_JOBS`) when it has at least two points.
+Each batch uses at most one job per point before the planner distributes the sources.
 `.github/scripts/release_upgrade_config.json` holds the capacity of each configuration: `provision_minutes`,
 `available_gib`, `peak_gib`, `case_gib`, one basis for each number (`measured`, `measured on another runtime`, or
 `estimated`), and the evidence. Each iOS configuration also states `newest_runtime`; exactly one sets it. That one is the
 local default pin and follows the newest installed runtime of its major version; its pinned version is the floor.
 A job plans `provision_minutes` extra minutes and `peak_gib + case_gib x sources x points` GiB, and its free disk at
-the start must reach `available_gib`. The prepare job adds jobs until both limits hold. With three sources and twelve
-points the checked-in values plan 8 jobs, 958 estimated runner-minutes and a longest job of 136 minutes. iOS 26 needs
-four jobs of three points, because 20 GiB plus 1.1 GiB per case would not fit 32 GiB.
+the start must reach `available_gib`. The prepare job adds jobs until both limits hold.
+On both platforms the planner can combine point lists and divide stable sources equally between the same jobs.
+The number of jobs stays the same in each batch. No job exceeds the previous maximum number of cases.
+A batch with a previous beta can combine one job per source when the combined list has an even number of points.
+The last two jobs each build the latest stable source and the beta. Each tests half of the combined list.
+If the jobs cannot divide the work this way, the next job keeps all sources in that batch.
+The full plan tests each source at each point once per system.
+With three stable sources and twelve points, the full plan has 108 cases in eight jobs.
+It estimates 814 runner-minutes in total and 114 minutes for the longest job.
+On iOS 26, three jobs each test one source at nine points. A fourth job tests all three sources at the remaining three points.
+Each job runs nine cases. Twelve cases would need 33.2 GiB and exceed the 32 GiB budget.
+With four stable sources the full plan has 144 cases in eleven jobs. On iOS 26, four jobs each test one source at eight points.
+Two jobs each test two sources at the other four points. Each of the six jobs runs eight cases.
+With eight stable sources, a single iOS 26 point would need 166 minutes.
+Two batches of four sources each keep all points within the same time and disk limits.
+With twelve stable sources, a single macOS point would also need 166 minutes.
+Two batches of six use four macOS jobs. Each job tests three releases at all twelve points.
 Measured: iOS 26 provisioning (run 43908282083: export 181 s, import 55 s, 8.18 GiB of disk), free disk at the job start
 (35 to 36.8 GiB), and the per-case disk of macOS (0.125 GiB, run 41098205915). Measured on another runtime: the per-case
 disk of iOS 27 (0.52 to 0.91 GiB on the iOS 27.0 runtime of run 41098205915; the pin is iOS 27.2). Estimated: the reserve of
 the iOS 27 and macOS jobs, the per-case disk of iOS 26, and every `peak_gib`. `peak_gib` rests on the three-source builds of
 run 41098205915 (25.9 to 26.5 GiB free after the builds, from 35 to 36 GiB), and the iOS 26 value adds the runtime. The
 planner reuses it for every source count, so a plan with more than three sources can underestimate the build footprint.
-Each checked-in number adds a margin to its measurement. The 8.0 minutes per iOS case have not been measured on iOS 26 or
-iOS 27.2.
+The eight-minute estimate can be low. Four successful iOS 27.2 jobs in runs 48475330496 and 48549966225
+averaged 8.28 to 9.65 minutes per case. The summary also estimates the longest iOS 27 job at ten minutes per case.
+This second estimate keeps the same build and provisioning costs. It does not change the job count or the timeout.
+Both runs tested the same beta. Other releases and runners can take longer.
 The repository variable `RELEASE_UPGRADE_PROVISIONING` is an optional override. It holds a JSON array of objects with
 `platform`, `os`, `device`, `provision_minutes`, `available_gib`, `peak_gib`, `case_gib`, and `evidence`. `os` is a JSON
 string (`"26"`, not `26`), and `device` is `null` for macOS. The planner names the field of a wrong value. An object replaces the
@@ -411,8 +527,9 @@ serves different builds of one version (23F73 and 23F77 for iOS 26.5). Every bui
 summary names the version and the build that each iOS job uses, and a different build never fails a job.
 The job fails when its available disk is below the declared minimum, and the summary of a blocked release names the disk
 and runtime step outcomes.
-The first prerelease that runs this gate is its hosted rehearsal: no iOS 26 case and no iOS 27.2 case has run on a hosted
-runner. A failed rehearsal blocks both uploads. The override from `main` stays the escape.
+Hosted jobs have run installed upgrades on both iOS versions. In run 49514395366, jobs 152455560226 and 152455560231
+each passed nine iOS 26.5 cases. Other jobs failed. A failed gate blocks both uploads unless a maintainer uses the
+explicit override from `main`.
 The gate pins iPhone on the iOS versions 26.5 (exported and imported by the job) and 27.2, in `runtime_version` of the
 configuration file, and never a build. The image also lists iOS 27.0, iOS 27.1 and a variant of iOS 27.2 under another
 identifier (build 24B91016s). Only the release runtime of a version counts: its identifier is `com.apple.CoreSimulator.SimRuntime.iOS-`
@@ -476,19 +593,37 @@ check refuses every signed bundle with `get-task-allow` set to true.
 
 macOS-Keychain-Persistenz über das Update wird nicht im Prüfbau geprüft; abgedeckt durch iOS-Simulator und Entitlement-Vergleich.
 
-For a local rehearsal, run these commands through the configured shared build queue:
+For a local rehearsal, use the iOS simulator through the configured shared build queue.
 
 ```bash
 bash scripts/test-release-upgrade.sh --target HEAD --release-tag "$CANDIDATE_RELEASE_TAG" --sources v1.0.5 --platform iOS --working-copy
-bash scripts/test-release-upgrade.sh --target HEAD --release-tag "$CANDIDATE_RELEASE_TAG" --sources v1.0.5 --platform macOS --working-copy
 ```
+
+The Apple release workflow runs the macOS upgrade tests on a GitHub-hosted Mac.
+XCTest uses the foreground mouse and keyboard. A background shell still controls the active desktop.
+Between releases, use **Actions → Rehearse a macOS upgrade → Run workflow** on a trusted revision.
+The workflow becomes available after it reaches the default branch. It requests read access to repository contents.
+
+1. Select the published stable source tag, for example `v1.0.5`.
+2. Select a newer published stable target tag. The default mode tests the two tagged commits.
+3. To test the selected branch instead, enable **use_selected_revision**. The target tag then supplies only the version and build metadata.
+   This mode also accepts the same tag for the source and metadata.
+4. Inspect the case summary and download the log and UI results within 14 days.
+
+Each run checks every macOS interruption point for one source. It changes no release and performs no Apple upload.
+The regular release gate still tests the sources in the release plan.
+
+Local and self-hosted runs with `--platform macOS` stop before the first host check by default.
+Run the macOS build, package tests and upgrade harness tests locally without desktop interaction.
+For interactive debugging only, reserve a dedicated Mac and explicitly add `--allow-macos-desktop` for that run.
+Never add that flag to a shared script or workflow.
 
 Set `CANDIDATE_RELEASE_TAG` to an existing published app release. The local working-copy rehearsal
 uses that release's metadata and reports its separate source identity; it is not a shipping artifact.
 Without `--working-copy`, the source commit must match the published tag. Missing or mismatched
 GitHub releases fail; no project fallback supplies metadata.
-These commands create no release or tag and perform no Apple upload.
-They use only an owned simulator and the macOS host. Never install them on a physical iPhone or iPad.
+The rehearsal creates no release or tag and performs no Apple upload.
+Use only a simulator that the rehearsal owns. Never install a test build on a physical iPhone or iPad.
 Omit `--working-copy` to test an exact committed revision.
 Use `--points` with one or more named interruption points for focused diagnosis.
 Logs, UI result bundles, and the server ledger remain under the shared build root's `UpgradeCheck/evidence` directory.
@@ -504,22 +639,30 @@ annotations (the `checks: read` scope) say, at the level `failure`, that the hos
 server. The job must also have concluded `failure`: a cancelled job or a job that timed out is never read as a lost
 runner. An annotation about a full disk (`No space left on device`) or the warning of the runner that its disk is nearly
 full (`running out of disk space`) names a full runner disk instead, at every level and also next to the lost-runner text.
-That is a capacity problem and never retried. Any other annotation, no annotation and an annotation that cannot be read
-leave the cause unknown, and the job is not retried. A failed step, a timeout, a failed job outside the upgrade gate and a
-job record with a missing field or an end before its start are never read as a lost runner. The summary also says whether
-a re-run of the failed jobs is safe: only when the run is at attempt 1 and every failed job lost its runner.
-The job changes no result and starts only when the upgrade result is `failure`.
-When every failed job lost its runner, the workflow `Retry a lost upgrade runner` re-runs the failed jobs once. A run can be
-re-run only after it has completed, so this is a separate workflow that starts when `Apple release` completes. It acts only
-on a run of `testflight-internal.yml` in this repository that concluded `failure` at attempt 1. It never acts on a second
-attempt, a full runner disk, an unknown cause, a failed step, a timeout or a failed job outside the upgrade gate. It has two
-jobs. The first checks out only the default branch and classifies the failed jobs with the scopes `contents`, `actions` and
-`checks`, all read. The second holds the scope `actions: write` and nothing else, checks out nothing and runs no repository
-code: it asks again that the run is still at attempt 1 and then re-runs the failed jobs. The workflow never uses a field of the
-triggering run inside a script; the scripts get only its id and its attempt as environment variables.
+That is a capacity problem and never retried. The lost connection must be the only failure annotation.
+Warnings and notices may accompany it. Missing or unreadable annotations block the retry.
+A failed step, a timeout, a failed job outside the upgrade gate and a
+job record with a missing field or an end before its start are never read as a lost runner.
+
+A missing assignment is different. The queue, nightly and release workflows require a completed, cancelled `xcode-27`
+job, runner ID zero, no runner name, no steps and GitHub's exact failure annotation for a job that no hosted runner acquired.
+Only the known macOS capacity notice can accompany that failure. A notice alone or a long wait proves nothing.
+
+`Retry a lost upgrade runner` checks a complete first attempt of `testflight-internal.yml` in this repository after
+failure or cancellation. If every failed upgrade lost its runner, it re-runs the failed jobs once. If GitHub did not
+assign a Mac, the workflow selects the affected build or upgrade by job ID. A retry of failed jobs alone can leave
+cancelled jobs untouched. For multiple affected builds it selects the StoreKit check. For multiple affected upgrade
+jobs it selects the scope report so that the signed packages remain available. GitHub also runs dependent jobs.
+Both retry paths stop if an upload, distribution or submission already ran. They also stop for conflicting runner
+annotations, ambiguous job names, a test failure, a full disk, unknown evidence or a second attempt.
+The first job checks out only the default branch and classifies failures with read access to `contents`, `actions`
+and `checks`. The second job has only `actions: write`. It checks out nothing and runs no repository code.
+It checks the attempt and final state again before requesting a retry. The scripts receive the run ID, attempt
+and retry target through environment variables. They never interpolate fields from the triggering run into shell code.
 To deliberately override the gate, dispatch `Apple release` from `main` with an existing published
 `release_tag`, the same value in `upgrade_override_tag`, and a nonempty `upgrade_override_reason`.
-The summary records the override and its reason. Automatic release events cannot override the gate.
+One Linux job records the deliberate exception instead of requesting a Mac per omitted upgrade job.
+The plan retains the omitted cases. Automatic release events cannot override the gate.
 
 ## iPhone Duo verification
 

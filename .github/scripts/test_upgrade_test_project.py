@@ -77,6 +77,12 @@ class UpgradeTestProjectTests(unittest.TestCase):
             build_apps.test_project(source, REPO, 'iOS')
             return load((source / 'project.yml').read_text())
 
+    def test_the_cached_project_follows_the_current_standalone_runner_files(self):
+        project = self.rewrite(SHIPPING)
+        runner = project['targets']['UpgradeJourneyUITests']
+        self.assertEqual(runner['sources'], [{'path': 'UpgradeUITests', 'type': 'syncedFolder'}])
+        self.assertNotIn('dependencies', runner)
+
     def test_the_shipping_project_gets_the_test_app_identifier(self):
         project = self.rewrite(SHIPPING)
         for host in build_apps.APP_TARGETS:

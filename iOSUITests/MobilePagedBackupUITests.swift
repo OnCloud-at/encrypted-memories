@@ -12,20 +12,17 @@ final class MobilePagedBackupUITests: XCTestCase {
         ]
         app.launch()
         defer { app.terminate() }
-        let settings = app.settingsButton
-        XCTAssertTrue(settings.waitForHostedExistence())
-        settings.tap()
-        let backup = app.buttons["backup.settings"]
-        XCTAssertTrue(backup.waitForExistence(timeout: 10))
-        backup.tap()
-        XCTAssertTrue(app.openBackupProblemList(timeout: 30))
+        app.openBackupScreen()
+        XCTAssertTrue(app.openBackupProblemList())
         let list = app.descendants(matching: .any).matching(identifier: "backup.problemList.fixture").firstMatch
         assertLoaded("loaded=5000;total=5000", list: list)
 
         let decision = row(250, in: app)
         assertHittable(decision)
         decision.tap()
-        XCTAssertTrue(app.buttons["backup.keepDeleted.dialog"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            app.buttons["backup.keepDeleted.dialog"].firstMatch.waitForHostedExistence(
+                timeout: XCUIApplication.dialogWaitTimeout))
         XCTAssertTrue(app.buttons["backup.backUpAgain.dialog"].firstMatch.exists)
         // Keep Deleted leaves the photo in the group "Deleted in Proton", so Back Up Again takes the row out of the list.
         try app.tapDialogButton("backup.backUpAgain.dialog")
@@ -47,7 +44,9 @@ final class MobilePagedBackupUITests: XCTestCase {
         XCTAssertLessThanOrEqual(
             end.maxY, barTop, "At the end of the list, the last row \(end) must stay above the bar (top \(barTop))")
         last.tap()
-        XCTAssertTrue(app.buttons["backup.keepDeleted.dialog"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(
+            app.buttons["backup.keepDeleted.dialog"].firstMatch.waitForHostedExistence(
+                timeout: XCUIApplication.dialogWaitTimeout))
         XCTAssertTrue(app.buttons["backup.backUpAgain.dialog"].firstMatch.exists)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Last page decision"

@@ -164,6 +164,7 @@ jobs:
           python3 .github/scripts/test_swift_style_scripts.py
           python3 .github/scripts/test_ci_failure_kind.py
           python3 .github/scripts/test_ci_health_summary.py
+          python3 scripts/tests/test_verify_core_products.py
           python3 scripts/tests/test_verify_tests_script.py
           python3 .github/scripts/test_upgrade_checkpoints.py
           python3 -B scripts/tests/test_update_proton_sdk.py
@@ -301,12 +302,12 @@ jobs:
     needs: [queue-path-policy]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !(github.event_name == 'merge_group' && needs.queue-path-policy.result == 'success' && needs.queue-path-policy.outputs.run_macos == 'false') }}
     runs-on: xcode-27
-    # Green queue runs of this job took 42 to 71 minutes (25 runs of 2026-12); the limit leaves room for a slow runner.
+    # Keep the existing limit for slow runners. The macOS worker now compiles the package tests in Release.
     timeout-minutes: 120
-    outputs:
+    outputs: &package-outputs
       style: ${{ steps.style.outcome }}
-      tests: ${{ steps.tests.outcome == 'success' && steps.release-test-build.outcome == 'success' && 'success' || 'failure' }}
-    steps:
+      tests: ${{ steps.tests.outcome }}
+    steps: &package-steps
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -329,30 +330,11 @@ jobs:
           # A queue run saves to its own temporary branch (gh-readonly-queue/...), which no other run can read.
           save-cache: ${{ github.event_name != 'merge_group' }}
           measure-cache: ${{ github.event_name == 'workflow_dispatch' && inputs.measure_cache }}
-      # The Debug tests do not see a test that uses a Debug-only seam outside `#if DEBUG` (#1101). This step compiles
-      # the same tests in Release. `swift test -c release` alone does not build (ModuleNotTestable), so it builds
-      # with -Xswiftc -enable-testing. It uses the scratch and cache of the Debug tests. It runs before the tests: six
-      # compile errors of this build once cost a whole test phase first, and the tests wait for it now, so that a
-      # compile error ends the job within minutes. The `tests` output below requires both.
-      - name: Build the package tests in the Release configuration
-        id: release-test-build
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
-        run: |
-          set -euo pipefail
-          source ./scripts/build-paths.sh
-          xcrun swift build \
-            --package-path Packages/EncryptedMemoriesKit \
-            --scratch-path "$ENCRYPTED_MEMORIES_SPM_SCRATCH" \
-            --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE" \
-            --force-resolved-versions \
-            --build-tests -c release -Xswiftc -enable-testing
-      # A hosted runner under load makes a timing test fail once (Swift Testing time limits, fixed polls). With this switch
-      # a failed test runs once more (scripts/verify-tests.sh): Swift Testing tests repeat inside `swift test`, and when
-      # only XCTest cases remain failed they run again alone. A test that fails twice, a crash and a build error still fail
-      # the step. The tests that passed on a retry are in the job summary and in a warning of the run.
+      # Retry only the failed tests once. The helper verifies the selection and reports recovered tests.
+      # A crash, a build error, an incomplete result or a second failure still fails the step.
       - name: Run all package and SDK tests
         id: tests
-        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' && steps.release-test-build.outcome == 'success' }}
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
         env:
           ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS: "1"
         run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/package-tests.log" bash ./scripts/verify-tests.sh
@@ -374,11 +356,11 @@ jobs:
     # The steps before the tests took up to 33 minutes in 40 green queue runs (the whole job 69 minutes). The limit holds
     # them, both attempts of the tests (125 minutes) and the closing steps, and stays far below the 360 minutes of GitHub.
     timeout-minutes: 180
-    outputs:
+    outputs: &ios-outputs
       architecture: ${{ steps.architecture.outcome }}
       shell: ${{ steps.shell.outcome }}
       tests: ${{ steps.tests.outcome }}
-    steps:
+    steps: &ios-steps
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -595,12 +577,14 @@ jobs:
     needs: [queue-path-policy]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !(github.event_name == 'merge_group' && needs.queue-path-policy.result == 'success' && needs.queue-path-policy.outputs.run_macos == 'false') }}
     runs-on: xcode-27
-    timeout-minutes: 60
-    outputs:
+    # Allow for the Release compile and the macOS builds on the same runner.
+    timeout-minutes: 120
+    outputs: &macos-outputs
+      release: ${{ steps.release-test-build.outcome }}
       architecture: ${{ steps.architecture.outcome }}
       shell: ${{ steps.shell.outcome }}
       upgrade_probes: ${{ steps.upgrade-probes.outcome }}
-    steps:
+    steps: &macos-steps
       - name: Check out source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -610,15 +594,30 @@ jobs:
       - uses: ./.github/actions/prepare-apple-build
         id: prepare
         with:
-          build-profile: app
+          build-profile: all
           save-cache: "false"
+      # Compile the same tests with Release flags to catch calls to Debug-only code (#1101).
+      # Use the existing Mac while the package worker runs Debug. Both required checks read both results.
+      # Run this step first so a compile error stops the other macOS builds.
+      - name: Build the package tests in the Release configuration
+        id: release-test-build
+        if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          source ./scripts/build-paths.sh
+          xcrun swift build \
+            --package-path Packages/EncryptedMemoriesKit \
+            --scratch-path "$ENCRYPTED_MEMORIES_SPM_SCRATCH" \
+            --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE" \
+            --force-resolved-versions \
+            --build-tests -c release -Xswiftc -enable-testing
       - name: Verify macOS shared architecture
         id: architecture
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.release-test-build.outcome == 'success' }}
         run: bash ./scripts/verify-universal-core.sh build-macos
       - name: Build the macOS app shell
         id: shell
-        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.release-test-build.outcome == 'success' }}
         env:
           SKIP_XCODEGEN: "1"
         run: DERIVED_DATA_PATH="$HOME/Developer/xcode/EncryptedMemories/core-gate-dd.noindex/macOS" bash ./scripts/verify-macos-app-shell.sh
@@ -641,6 +640,88 @@ jobs:
       - if: always()
         run: bash ./scripts/report-build-storage.sh
 
+  # A job can finish cancelled before GitHub assigns a Mac. Check the original job on Linux,
+  # without a write token. Only that worker gets a second chance. Keep the queue entry and its SHA.
+  package-allocation:
+    name: Check allocation for Package verification and style
+    needs: package-verification
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' && needs.package-verification.result == 'cancelled' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: &allocation-read
+      actions: read
+      checks: read
+      contents: read
+    env:
+      WORKER: Package verification and style
+    outputs:
+      replace: ${{ steps.proof.outputs.replace }}
+    steps: &allocation-steps
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Confirm that GitHub could not assign a runner
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
+          python3 -I .github/scripts/ci_failure_kind.py --queue-worker "$RUNNER_TEMP/jobs.json" "$WORKER"
+
+  package-replacement:
+    name: Replacement for Package verification and style
+    needs: package-allocation
+    if: ${{ !cancelled() && needs.package-allocation.result == 'success' && needs.package-allocation.outputs.replace == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 120
+    outputs: *package-outputs
+    steps: *package-steps
+
+  ios-allocation:
+    name: Check allocation for iOS verification
+    needs: ios-verification
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' && needs.ios-verification.result == 'cancelled' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *allocation-read
+    env:
+      WORKER: iOS verification
+    outputs:
+      replace: ${{ steps.proof.outputs.replace }}
+    steps: *allocation-steps
+
+  ios-replacement:
+    name: Replacement for iOS verification
+    needs: ios-allocation
+    if: ${{ !cancelled() && needs.ios-allocation.result == 'success' && needs.ios-allocation.outputs.replace == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 180
+    outputs: *ios-outputs
+    steps: *ios-steps
+
+  macos-allocation:
+    name: Check allocation for macOS verification
+    needs: macos-verification
+    if: ${{ !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' && needs.macos-verification.result == 'cancelled' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: *allocation-read
+    env:
+      WORKER: macOS verification
+    outputs:
+      replace: ${{ steps.proof.outputs.replace }}
+    steps: *allocation-steps
+
+  macos-replacement:
+    name: Replacement for macOS verification
+    needs: macos-allocation
+    if: ${{ !cancelled() && needs.macos-allocation.result == 'success' && needs.macos-allocation.outputs.replace == 'true' }}
+    runs-on: xcode-27
+    timeout-minutes: 120
+    outputs: *macos-outputs
+    steps: *macos-steps
+
   # Cancels the rest of a merge queue run as soon as one of its jobs fails, so the other jobs stop using the macOS
   # runners. The job has no checkout and runs no script or action of the pull request: its code is this block, and it
   # reads only the run id and the repository. The write scope for Actions exists only here, in no worker job.
@@ -661,7 +742,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           set -uo pipefail
-          workers=("Repository hygiene" "Package verification and style" "iOS verification" "iOS UI verification" "macOS verification")
+          workers=("Repository hygiene" "Package verification and style" "iOS verification" "iOS UI verification" "macOS verification" "Replacement for Package verification and style" "Replacement for iOS verification" "Replacement for macOS verification")
           own="Cancel a queue run after a failure"
           deadline=$((SECONDS + 14100))
           read_errors=0
@@ -764,11 +845,14 @@ jobs:
             --worker "iOS verification" \
             --worker "iOS UI verification" \
             --worker "macOS verification" \
+            --worker "Replacement for Package verification and style" \
+            --worker "Replacement for iOS verification" \
+            --worker "Replacement for macOS verification" \
             || echo "The watch could not run, so the run is not cancelled by it."
 
   code-quality:
     name: Swift style
-    needs: [swift-style-linux, package-verification, queue-path-policy]
+    needs: [swift-style-linux, package-verification, package-replacement, queue-path-policy]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -780,7 +864,8 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           LINUX_RESULT: ${{ needs.swift-style-linux.outputs.style }}
-          MACOS_RESULT: ${{ needs.package-verification.outputs.style }}
+          MACOS_RESULT: ${{ needs.package-verification.result == 'success' && needs.package-verification.outputs.style ||
+            needs.package-verification.result == 'cancelled' && needs.package-replacement.result == 'success' && needs.package-replacement.outputs.style || 'failure' }}
           WORKER_0: ${{ needs.package-verification.result }}
         run: |
           set -euo pipefail
@@ -797,7 +882,7 @@ jobs:
 
   package-tests:
     name: Swift package tests
-    needs: [package-verification, queue-path-policy]
+    needs: [package-verification, package-replacement, macos-verification, macos-replacement, queue-path-policy]
     if: ${{ always() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -807,20 +892,26 @@ jobs:
       - name: Require all package and SDK tests
         if: ${{ always() }}
         env:
-          RESULT: ${{ needs.package-verification.outputs.tests }}
+          PACKAGE_RESULT: &debug-verdict ${{ needs.package-verification.result == 'success' && needs.package-verification.outputs.tests ||
+            needs.package-verification.result == 'cancelled' && needs.package-replacement.result == 'success' && needs.package-replacement.outputs.tests || 'failure' }}
+          RELEASE_RESULT: &release-verdict ${{ needs.macos-verification.result == 'success' && needs.macos-verification.outputs.release ||
+            needs.macos-verification.result == 'cancelled' && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.release || 'failure' }}
           WORKER_0: ${{ needs.package-verification.result }}
+          WORKER_1: ${{ needs.macos-verification.result }}
         run: |
           set -euo pipefail
           if [[ "$SKIP" == true ]]; then
             test "$WORKER_0" = skipped
+            test "$WORKER_1" = skipped
             echo "skipped by policy"
           else
-            test "$RESULT" = success
+            test "$PACKAGE_RESULT" = success
+            test "$RELEASE_RESULT" = success
           fi
 
   architecture:
     name: Shared architecture
-    needs: [package-verification, ios-verification, macos-verification, queue-path-policy]
+    needs: [package-verification, package-replacement, ios-verification, ios-replacement, macos-verification, macos-replacement, queue-path-policy]
     if: ${{ always() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -830,9 +921,12 @@ jobs:
       - name: Require contracts and both platform builds
         if: ${{ always() }}
         env:
-          PACKAGE_RESULT: ${{ needs.package-verification.outputs.tests }}
-          IOS_RESULT: ${{ needs.ios-verification.outputs.architecture }}
-          MACOS_RESULT: ${{ needs.macos-verification.outputs.architecture }}
+          PACKAGE_RESULT: *debug-verdict
+          RELEASE_RESULT: *release-verdict
+          IOS_RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.architecture ||
+            needs.ios-verification.result == 'cancelled' && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.architecture || 'failure' }}
+          MACOS_RESULT: ${{ needs.macos-verification.result == 'success' && needs.macos-verification.outputs.architecture ||
+            needs.macos-verification.result == 'cancelled' && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.architecture || 'failure' }}
           WORKER_0: ${{ needs.package-verification.result }}
           WORKER_1: ${{ needs.ios-verification.result }}
           WORKER_2: ${{ needs.macos-verification.result }}
@@ -845,13 +939,14 @@ jobs:
             echo "skipped by policy"
           else
             test "$PACKAGE_RESULT" = success
+            test "$RELEASE_RESULT" = success
             test "$IOS_RESULT" = success
             test "$MACOS_RESULT" = success
           fi
 
   ios-app-tests:
     name: iOS app tests
-    needs: [ios-verification, queue-path-policy]
+    needs: [ios-verification, ios-replacement, queue-path-policy]
     if: ${{ always() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -861,7 +956,8 @@ jobs:
       - name: Require hosted tests
         if: ${{ always() }}
         env:
-          RESULT: ${{ needs.ios-verification.outputs.tests }}
+          RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.tests ||
+            needs.ios-verification.result == 'cancelled' && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.tests || 'failure' }}
           WORKER_0: ${{ needs.ios-verification.result }}
         run: |
           set -euo pipefail
@@ -897,7 +993,7 @@ jobs:
 
   macos-app-shell:
     name: macOS app shell
-    needs: [macos-verification, queue-path-policy]
+    needs: [macos-verification, macos-replacement, queue-path-policy]
     if: ${{ always() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -907,8 +1003,10 @@ jobs:
       - name: Require macOS app shell and upgrade probe tests
         if: ${{ always() }}
         env:
-          SHELL_RESULT: ${{ needs.macos-verification.outputs.shell }}
-          PROBES_RESULT: ${{ needs.macos-verification.outputs.upgrade_probes }}
+          SHELL_RESULT: ${{ needs.macos-verification.result == 'success' && needs.macos-verification.outputs.shell ||
+            needs.macos-verification.result == 'cancelled' && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.shell || 'failure' }}
+          PROBES_RESULT: ${{ needs.macos-verification.result == 'success' && needs.macos-verification.outputs.upgrade_probes ||
+            needs.macos-verification.result == 'cancelled' && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.upgrade_probes || 'failure' }}
           WORKER_0: ${{ needs.macos-verification.result }}
         run: |
           set -euo pipefail
@@ -924,7 +1022,7 @@ jobs:
 
   ios-app-shell:
     name: iOS app shell
-    needs: [ios-verification, queue-path-policy]
+    needs: [ios-verification, ios-replacement, queue-path-policy]
     if: ${{ always() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -934,7 +1032,8 @@ jobs:
       - name: Require iOS app shell
         if: ${{ always() }}
         env:
-          RESULT: ${{ needs.ios-verification.outputs.shell }}
+          RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.shell ||
+            needs.ios-verification.result == 'cancelled' && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.shell || 'failure' }}
           WORKER_0: ${{ needs.ios-verification.result }}
         run: |
           set -euo pipefail

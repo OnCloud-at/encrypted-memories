@@ -45,6 +45,8 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
     @MainActor func testAGridBelowTheWindowTopKeepsTheSameGapBelowTheScopeBar() async throws {
         let atTop = try await measureProbe(presentsScopePicker: true)
         let offset = try await measureProbe(presentsScopePicker: true, gridTopOffset: 40)
+        XCTAssertGreaterThanOrEqual(atTop.gapBelowReference, SquareTileGridEngine.standardOuterMargin)
+        XCTAssertGreaterThanOrEqual(offset.gapBelowReference, SquareTileGridEngine.standardOuterMargin)
         XCTAssertEqual(
             offset.gapBelowReference, atTop.gapBelowReference, accuracy: 0.5,
             "A grid 40 points below the window top must keep the gap \(atTop.gapBelowReference) below the "
@@ -53,7 +55,7 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
 
     /// Everything both tests need from one probe window: the reference bottom of the picker chrome,
     /// the first row's window-space top, and the row's position before issue #944's gap existed.
-    private struct ProbeMeasurement {
+    private struct ProbeMeasurement: Equatable {
         let referenceBottom: CGFloat
         let firstRowTop: CGFloat
         /// Window-space top of the grid's content origin: where the first row sat before the gap
@@ -95,102 +97,56 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
             hosted.close()
         }
 
-        // Let the navigation bar and the search field mount first, then enter text so the scope
-        // bar presents through `.onTextEntry` activation, exactly like the search tab does.
-        try await waitUntil("the navigation bar and the search field to mount") {
-            let views = descendants(window)
-            return views.contains { $0 is UINavigationBar } && views.contains { $0 is UITextField }
+        // Writing to the text binding alone leaves a hidden picker in the hierarchy. Enter text in
+        // the focused native field so that the system presents the real scopes.
+        try await waitUntil("the search field to mount") {
+            descendants(window).contains { $0 is UISearchTextField }
         }
-        state.text = "Fix"
-        if presentsScopePicker {
-            try await waitUntil("the search scope bar to present below the navigation bar") {
-                descendants(window).contains { view in
-                    guard view is UISegmentedControl else { return false }
-                    let frame = view.convert(view.bounds, to: window)
-                    return frame.height > 8 && frame.width > frame.height
-                }
-            }
+        state.presented = true
+        func focusedField() -> UISearchTextField? {
+            descendants(window).compactMap { $0 as? UISearchTextField }.first { $0.isFirstResponder }
+        }
+        try await waitUntil("the native search field to take focus") { focusedField() != nil }
+        let field = try XCTUnwrap(focusedField())
+        field.insertText("Fix")
+        try await waitUntil("the text to reach the search field and the model") {
+            field.text == "Fix" && state.text == "Fix"
         }
         window.layoutIfNeeded()
-
         let grids = descendants(window).compactMap { $0 as? UIKitTimelineGridHostView }
         XCTAssertEqual(grids.count, 1, "Exactly one grid must be mounted")
         let grid = try XCTUnwrap(grids.first)
 
-        // Walk the real UIKit hierarchy of this window. SwiftUI renders `.searchScopes` inside the
-        // navigation search field's own hierarchy; the accessibility tree hides it (issue #944 probe).
-        let allViews = descendants(window)
-        var scopeBarCandidates: [UIView] = []
-        var searchFields: [UITextField] = []
-        var navigationBars: [UINavigationBar] = []
-        for view in allViews {
-            let className = NSStringFromClass(type(of: view))
-            // The probe shell itself hosts the grid, so its window frame would swallow every
-            // reference measurement. Only chrome that neither contains nor is contained by the
-            // grid qualifies as picker chrome.
-            let sharesHierarchyWithGrid = view === grid || grid.isDescendant(of: view) || view.isDescendant(of: grid)
-            if !sharesHierarchyWithGrid, className.contains("Segment") || className.contains("Scope") {
-                scopeBarCandidates.append(view)
-            }
-            if let field = view as? UITextField {
-                searchFields.append(field)
-            }
-            if let bar = view as? UINavigationBar {
-                navigationBars.append(bar)
-            }
-        }
-        for candidate in scopeBarCandidates {
-            print(
-                "issue944 scopeCandidate \(NSStringFromClass(type(of: candidate))) frame="
-                    + "\(candidate.convert(candidate.bounds, to: window))")
-        }
-        for field in searchFields {
-            print(
-                "issue944 searchField frame=\(field.convert(field.bounds, to: window)) text=\"\(field.text ?? "")\"")
-        }
-        for bar in navigationBars {
-            print("issue944 navigationBar frame=\(bar.convert(bar.bounds, to: window))")
-        }
-
-        // Reference bottom of the picker chrome: the deepest visible scope candidate below the
-        // search field, else the search field's own bottom. The grid's first row must start at
-        // least the standard outer margin below that reference.
-        let referenceBottom: CGFloat
-        if let scopeBottom = scopeBarCandidates.map({ $0.convert($0.bounds, to: window).maxY }).max() {
-            referenceBottom = scopeBottom
-        } else if let field = searchFields.first(where: { ($0.text?.isEmpty ?? true) == false }) {
-            referenceBottom = field.convert(field.bounds, to: window).maxY
-        } else {
-            XCTFail("Cannot locate the search field or the scope bar in the window hierarchy")
-            throw MobileFixtureError.unavailable
-        }
-        print(
-            "issue944 gridSafeAreaInsets=\(grid.safeAreaInsets) adjustedContentInset="
-                + "\(grid.scrollView.adjustedContentInset) contentOffset=\(grid.scrollView.contentOffset)")
-
+        // The navigation bar can move as the field gets focus. Read both edges in the same pass.
+        // Never wait for the expected gap. Two equal measurements can expose a stable wrong gap.
         grid.scrollToTop()
-        // Wait for the render pass to catch up with the programmatic scroll: the first visible
-        // slot must hold one position across two consecutive reads.
-        var settledSlotTop: CGFloat?
-        try await waitUntil("the first grid row to settle at the top anchor") {
-            guard let plan = grid.accessibilityFramePlan(), !plan.visibleSlots.isEmpty,
+        var last: ProbeMeasurement?
+        try await waitUntil("the picker and the first row to settle") {
+            window.layoutIfNeeded()
+            guard let plan = grid.accessibilityFramePlan(),
+                let top = plan.visibleSlots.map(\.slotRect.minY).min(),
                 abs(grid.scrollView.contentOffset.y + grid.safeAreaInsets.top) < 0.5
-            else { return false }
-            let slotTop = plan.visibleSlots.map(\.slotRect.minY).min() ?? 0
-            defer { settledSlotTop = slotTop }
-            return settledSlotTop == slotTop
+            else {
+                last = nil
+                return false
+            }
+            let picker = self.visiblePicker(in: window, field: field)
+            guard (picker != nil) == presentsScopePicker else {
+                last = nil
+                return false
+            }
+            let reference = picker ?? field
+            let current = ProbeMeasurement(
+                referenceBottom: reference.convert(reference.bounds, to: window).maxY,
+                firstRowTop: grid.convert(CGPoint(x: 0, y: top - grid.scrollView.contentOffset.y), to: window).y,
+                prePickerAnchor: grid.convert(CGPoint(x: 0, y: grid.safeAreaInsets.top), to: window).y)
+            defer { last = current }
+            return last == current
         }
-        window.layoutIfNeeded()
-        grid.layoutIfNeeded()
-        print(
-            "issue944 settled gridSafeAreaInsets=\(grid.safeAreaInsets) adjustedContentInset="
-                + "\(grid.scrollView.adjustedContentInset) contentOffset=\(grid.scrollView.contentOffset)")
-        let plan = try XCTUnwrap(grid.accessibilityFramePlan(), "Grid must have an accessibility plan")
-        let sortedSlots = plan.visibleSlots.sorted { $0.slotRect.minY < $1.slotRect.minY }
-        let firstSlot = try XCTUnwrap(sortedSlots.first, "Grid must show at least one slot")
-        let firstRowTopInGridContent = firstSlot.slotRect.minY - grid.scrollView.contentOffset.y
-        let firstRowTopInWindow = grid.convert(CGPoint(x: 0, y: firstRowTopInGridContent), to: window).y
-        let prePickerAnchor = grid.convert(CGPoint(x: 0, y: 0), to: window).y + grid.safeAreaInsets.top
+        let measurement = try XCTUnwrap(last)
+        let referenceBottom = measurement.referenceBottom
+        let firstRowTopInWindow = measurement.firstRowTop
+        let prePickerAnchor = measurement.prePickerAnchor
         let expectedGap = SquareTileGridEngine.standardOuterMargin
         let actualGap = firstRowTopInWindow - referenceBottom
         print(
@@ -200,8 +156,27 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
             string: "issue944 gap \(actualGap) below \(referenceBottom), anchor \(prePickerAnchor)")
         attachment.lifetime = .keepAlways
         add(attachment)
-        return ProbeMeasurement(
-            referenceBottom: referenceBottom, firstRowTop: firstRowTopInWindow, prePickerAnchor: prePickerAnchor)
+        return measurement
+    }
+
+    /// The scope control can have its final height while a collapsed parent still clips it completely.
+    @MainActor private func visiblePicker(in window: UIWindow, field: UISearchTextField) -> UISegmentedControl? {
+        let bars = descendants(window).compactMap { $0 as? UISearchBar }
+        guard let bar = bars.first(where: { $0.searchTextField === field }) else { return nil }
+        return descendants(bar).compactMap { $0 as? UISegmentedControl }.first { picker in
+            guard picker.bounds.height > 8, picker.bounds.width > picker.bounds.height else { return false }
+            var ancestor: UIView? = picker
+            while let view = ancestor {
+                guard !view.isHidden, view.alpha > 0 else { return false }
+                if view.clipsToBounds,
+                    !view.bounds.insetBy(dx: -0.5, dy: -0.5).contains(picker.convert(picker.bounds, to: view))
+                {
+                    return false
+                }
+                ancestor = view.superview
+            }
+            return true
+        }
     }
 
     /// Polls `condition` until it holds, so a fast machine returns immediately and a slow one still
@@ -218,6 +193,7 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
 
 @MainActor @Observable final class SearchScopeProbeState {
     var text = ""
+    var presented = false
     var scope = MLSearchScope.all
 }
 
@@ -254,13 +230,15 @@ struct SearchScopeProbeShell: View {
                 level: 0,
                 fillOrder: .topLeading,
                 selectionMode: false,
-                scopeBarGap: SquareTileGridEngine.standardOuterMargin
+                isActive: !state.text.isEmpty,
+                scopeBarGap: state.text.isEmpty ? 0 : SquareTileGridEngine.standardOuterMargin
             )
         }
         .ignoresSafeArea()
         .navigationTitle("Suche")
         .searchable(
             text: Bindable(state).text,
+            isPresented: Bindable(state).presented,
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: Text("Suche")
         )

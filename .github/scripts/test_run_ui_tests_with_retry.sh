@@ -5,13 +5,19 @@
 #   bootstrap failure: a line that starts with "<Name>-Runner (<pid>) encountered an error (Early unexpected exit,
 #                      operation never finished bootstrapping" or
 #                      "...(The test runner crashed while preparing to run tests"
-#   test case started: the text "Test Case '<name>' started" anywhere in the output of attempt 1
+#   preflight failure: SpringBoard denied launch of the UI runner itself because it was busy
+#   test case observed: a case started or reported its result anywhere in the output of attempt 1
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 wrapper="$here/run_ui_tests_with_retry.sh"
 state="$here/runner_state.sh"
 work="$(mktemp -d)"
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+# The runner-state checks outside new_case must not inspect a developer's real simulators.
+mkdir "$work/bin"
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/xcrun"
+chmod +x "$work/bin/xcrun"
+export PATH="$work/bin:$PATH"
 failures=0
 # The hygiene job runs this test inside a step that has a real step summary and step output. No call of the test
 # may write there, so every call inherits files of the test, and the real files are compared at the end.
@@ -39,6 +45,7 @@ lacks() { # description file text
 bootstrap_line=$'\tEncryptedMemoriesMobileUITests-Runner (69288) encountered an error (Early unexpected exit, '
 bootstrap_line+='operation never finished bootstrapping - no restart will be attempted. '
 bootstrap_line+='(Underlying Error: The test runner crashed while preparing to run tests: Runner at handleStalledWait))'
+empty_result='{"result":"unknown","totalTestCount":0,"passedTests":0,"failedTests":0,"skippedTests":0,"expectedFailures":0,"testFailures":[]}'
 
 # A scenario: a directory with a fake xcrun, a fake test command that plays one script per attempt, and the CI files.
 new_case() {
@@ -47,8 +54,14 @@ new_case() {
   mkdir -p "$case_dir/bin" "$case_dir/temp"
   : > "$case_dir/calls"
   : > "$case_dir/xcrun-calls"
+  printf '%s\n' "$empty_result" > "$case_dir/result"
   cat > "$case_dir/bin/xcrun" <<EOF
 #!/usr/bin/env bash
+if [[ "\$1" == xcresulttool ]]; then
+  [[ "\$*" == "xcresulttool get test-results summary --path \$IOS_TEST_RESULT_BUNDLE_PATH" ]] || exit 64
+  cat "$case_dir/result"
+  exit \${FAKE_RESULT_STATUS:-0}
+fi
 echo "\$*" >> "$case_dir/xcrun-calls"
 # A hanging simctl: exec, so the alarm of the caller ends the sleep itself.
 [[ -z "\${FAKE_XCRUN_HANG:-}" ]] || exec sleep 30
@@ -122,6 +135,83 @@ printf '65|%s\\n%s\\n%s\n' "$destination" "Test Case '-[Suite testOne]' started.
 run_case
 expect 'started: exit' 65 "$status"; expect 'started: attempts' 1 "$(attempts)"
 lacks 'started: no warning' "$case_dir/stdout" '::warning'
+
+# A failed simulator preflight has no runner PID. "Testing started" alone does not mean a case ran.
+busy_line=$'\tEncryptedMemoriesMobileUITests-Runner encountered an error (Failed to install or launch the test runner. '
+busy_line+='(Underlying Error: Simulator device failed to launch at.oncloud.encryptedmemories.uitests.xctrunner. '
+busy_line+='The request was denied by service delegate (SBMainWorkspace) for reason: Busy ("Application failed preflight checks").))'
+runner='EncryptedMemoriesMobileUITests-Runner encountered an error'
+failure="${busy_line#*error (}"
+failure="${failure%)}"
+failure="${failure//\"/\\\"}"
+issue="{\"targetName\":\"EncryptedMemoriesMobileUITests\",\"testName\":\"$runner\",\"testIdentifierString\":\"$runner\",\"failureText\":\"$failure\"}"
+one_failure='"passedTests":0,"failedTests":1,"skippedTests":0,"expectedFailures":0'
+device="\"devicesAndConfigurations\":[{$one_failure}]"
+failed="{\"result\":\"Failed\",\"totalTestCount\":1,$device,$one_failure,"
+new_case busy_preflight
+# Xcode counts a launch refusal as one synthetic failure even when no test started.
+printf '%s\n' "$failed\"testFailures\":[$issue]}" > "$case_dir/result"
+{ printf '65|%s\\n%s\\nTesting started\n' "$destination" "$busy_line"; printf '0|ok\n'; } > "$case_dir/script"
+run_case
+expect 'busy preflight: exit' 0 "$status"; expect 'busy preflight: attempts' 2 "$(attempts)"
+expect 'busy preflight: shutdown only the destination' "simctl shutdown $uuid" "$(cat "$case_dir/xcrun-calls")"
+# A complete result can contradict a log that shows only the launch refusal.
+for result in 'unreadable' 'not JSON' '{}' \
+    '{"result":"Failed","totalTestCount":1,"passedTests":1,"failedTests":0,"skippedTests":0,"expectedFailures":0,"testFailures":[]}' \
+    '{"result":"Failed","totalTestCount":1,"passedTests":0,"failedTests":0,"skippedTests":1,"expectedFailures":0,"testFailures":[]}' \
+    "${empty_result/unknown/Passed}" "${failed/Failed/Passed}\"testFailures\":[$issue]}" \
+    "${empty_result/0/false}" "${empty_result%\}},$device}" \
+    "$failed\"testFailures\":[]}" "$failed\"testFailures\":[$issue,$issue]}" \
+    "$failed\"testFailures\":[${issue//$runner/Suite.testOne}]}" \
+    "$failed\"testFailures\":[${issue/Busy/Denied}]}"; do
+  new_case conflicting_result
+  { printf '65|%s\\n%s\n' "$destination" "$busy_line"; printf '0|ok\n'; } > "$case_dir/script"
+  if [[ "$result" == unreadable ]]; then
+    run_case FAKE_RESULT_STATUS=1
+  else
+    printf '%s\n' "$result" > "$case_dir/result"
+    run_case
+  fi
+  expect "bundle prevents retry [$result]" 1 "$(attempts)"
+  expect 'bundle preserves original exit' 65 "$status"
+  expect 'no shutdown on conflicting results' '' "$(cat "$case_dir/xcrun-calls")"
+  expect 'no retry output on conflicting results' '' "$(cat "$case_dir/output")"
+done
+for line in "${busy_line/Busy/Denied}" "${busy_line/.uitests.xctrunner/}" "app: $busy_line" \
+    "Test Case '-[Suite testOne]' started.\\n$busy_line" "Test case 'Suite.testOne()' failed on 'Phone'\\n$bootstrap_line" \
+    "Test Case '-[Suite testOne]' failed (0.3 seconds).\\n$busy_line" "error: -[Suite testOne] : assertion failed\\n$busy_line"; do
+  new_case not_preflight
+  { printf '65|%s\n' "$line"; printf '0|ok\n'; } > "$case_dir/script"
+  run_case
+  expect "no preflight retry [$line]" 1 "$(attempts)"; expect 'original failure' 65 "$status"
+done
+new_case interrupted
+{ printf '143|%s\n' "$busy_line"; printf '0|ok\n'; } > "$case_dir/script"
+run_case
+expect 'interruption is final' 1 "$(attempts)"; expect 'signal exit' 143 "$status"
+new_case incomplete_log
+printf '#!/usr/bin/env bash\n/usr/bin/tee "$@"\nexit 1\n' > "$case_dir/bin/tee"
+chmod +x "$case_dir/bin/tee"
+{ printf '65|%s\n' "$bootstrap_line"; printf '0|ok\n'; } > "$case_dir/script"
+run_case
+expect 'failed log capture prevents retry' 1 "$(attempts)"; expect 'failed capture keeps original failure' 65 "$status"
+
+new_case recovered_case
+row="Test Case '-[Photo.Menu testOpen]'"
+printf '0|%s failed (61.2 seconds).\\n%s passed (12.0 seconds).\n' "$row" "$row" > "$case_dir/script"
+run_case
+expect 'one successful command' 1 "$(attempts)"; expect 'recovered case: exit' 0 "$status"
+contains 'case retry visible on green' "$case_dir/summary" 'Passed after a failure'
+contains 'case retry names the journey' "$case_dir/summary" 'Photo.Menu testOpen'
+lacks 'no second launch of the suite' "$case_dir/output" 'retried=true'
+
+new_case failed_report
+printf '#!/usr/bin/env bash\nexit 2\n' > "$case_dir/bin/python3"
+chmod +x "$case_dir/bin/python3"
+printf '65|%s failed (1.2 seconds).\n' "$row" > "$case_dir/script"
+run_case
+expect 'the UI result survives a broken timing report' 65 "$status"
+contains 'unavailable timing report' "$case_dir/stdout" 'UI timing report unavailable'
 
 # 4. Other failures are not retried and keep their exit code: a failed test, a timeout, a snapshot stall.
 for failure in "Test Case '-[Suite testTwo]' failed (30.1 seconds)." \
@@ -327,33 +417,48 @@ bare_sample="$(env PATH=/nonexistent /bin/bash "$state" sample)"; bare_sample_st
 expect 'sample without any tool: exit' 0 "$bare_sample_status"
 printf '%s\n' "$bare_sample" | grep -q -F '[runner-sample] ' || fail 'sample without any tool: prefix'
 
-# The wrapper passes the exit status and the output of the command through, and prints samples while it runs.
-new_case sampler_status
-for code in 0 7 127; do
-  command_output="$(RUNNER_SAMPLE_SECONDS=1 bash "$sampler" bash -c "echo command-output; sleep 3; exit $code")"
-  expect "sampler: exit status $code of the command" "$code" "$?"
-  printf '%s\n' "$command_output" > "$case_dir/output-$code"
-  contains "sampler: output of the command ($code)" "$case_dir/output-$code" 'command-output'
-  (( $(grep -c -F '[runner-sample] ' "$case_dir/output-$code") >= 2 )) || fail "sampler: fewer than two samples during a 3 s command ($code)"
-done
+# Control the clock. A real sample can take longer than the old three-second test command.
+# The command receives each interval on fd 8 and advances it on fd 9. The deadlines only bound a broken wrapper.
+new_case sampler_clock
+cp "$sampler" "$state" "$case_dir/"
+mkfifo "$case_dir/events" "$case_dir/ticks"
+cat > "$case_dir/bin/sleep" <<'EOF2'
+#!/bin/bash
+trap 'echo stopped >&8; exit 0' TERM
+echo "wait $1" >&8
+read -r -t 30 tick <&9 || echo timeout >&8
+EOF2
+chmod +x "$case_dir/bin/sleep"
+
+check_sampler() { # command status, interval, number of waits, sample lines, optional wait inside a sample
+  local code=$1 interval=$2 waits=$3 samples=$4 expected=${5:-$2} event
+  exec 8<>"$case_dir/events" 9<>"$case_dir/ticks"
+  PATH="$case_dir/bin:$PATH" RUNNER_SAMPLE_SECONDS="$interval" bash "$case_dir/run_with_runner_samples.sh" bash -c '
+    echo command-output
+    for ((i=1; i<=$3; i++)); do
+      read -r -t 30 event <&8 && [[ "$event" == "wait $2" ]] || exit 90
+      if (( i < $3 )); then echo tick >&9; fi
+    done
+    exit "$1"
+  ' command "$code" "$expected" "$waits" > "$case_dir/sampled"
+  expect "sampler: command status ($code)" "$code" "$?"
+  read -r -t 30 event <&8 || event=timeout
+  expect "sampler: stop the waiting child when the command ends ($code)" stopped "$event"
+  exec 8>&- 9>&-
+  contains "sampler: command output ($code)" "$case_dir/sampled" 'command-output'
+  expect "sampler: sample count ($code)" "$samples" "$(grep -c -F '[runner-sample] ' "$case_dir/sampled")"
+}
+for code in 0 7 127; do check_sampler "$code" 1 2 2; done
+check_sampler 0 30 1 1
 RUNNER_SAMPLE_SECONDS=1 bash "$sampler" /nonexistent/command > /dev/null 2>&1
 expect 'sampler: a missing command gives 127' 127 "$?"
 
-# The sampler ends with the command: the step must not wait for the interval, and no sample follows the end.
-new_case sampler_stop
-started_at=$SECONDS
-stop_output="$(RUNNER_SAMPLE_SECONDS=30 bash "$sampler" bash -c 'sleep 1')"
-(( SECONDS - started_at < 15 )) || fail 'sampler: the step waited for the sampling interval after the command ended'
-expect 'sampler: only the first sample of a 1 s command at a 30 s interval' 1 "$(printf '%s\n' "$stop_output" | grep -c -F '[runner-sample] ')"
-
 # A sampler that fails or hangs never changes the result of the step.
-new_case sampler_broken
-cp "$sampler" "$case_dir/run_with_runner_samples.sh"
 printf '#!/bin/bash\nexit 3\n' > "$case_dir/runner_state.sh"
-RUNNER_SAMPLE_SECONDS=1 bash "$case_dir/run_with_runner_samples.sh" bash -c 'sleep 2; exit 5' > /dev/null 2>&1
-expect 'sampler: a failing sample does not hide the exit status of the command' 5 "$?"
-RUNNER_SAMPLE_SECONDS=1 bash "$case_dir/run_with_runner_samples.sh" bash -c 'exit 0' > /dev/null 2>&1
-expect 'sampler: a failing sample does not fail a successful command' 0 "$?"
+check_sampler 5 1 1 0
+check_sampler 0 1 1 0
+printf '#!/bin/bash\nexec sleep blocked\n' > "$case_dir/runner_state.sh"
+check_sampler 5 30 1 0 blocked
 
 expect 'the real step summary was not written' "$real_summary_size" "$(file_size "$real_summary")"
 expect 'the real step output was not written' "$real_output_size" "$(file_size "$real_output")"

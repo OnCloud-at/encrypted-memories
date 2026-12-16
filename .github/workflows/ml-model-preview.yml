@@ -186,7 +186,7 @@ jobs:
             current_pair=$(jq -er '.payload.pairID' "$previous/active-pair.json")
             for name in catalog-v1.json catalog-v1.sig catalog-v2.json catalog-v2.sig release-pair.json; do
               path=$(jq -er --arg name "$name" '.payload.objects[] | select(.name == $name) | .path' "$previous/active-pair.json")
-              fetch "$path" "$previous/$name" | grep -qx '200' || {
+              fetch "$path" "$previous/$name" | grep -x '200' >/dev/null || {
                 echo "Preview catalog object is unavailable: $path" >&2
                 exit 1
               }

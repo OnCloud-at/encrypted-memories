@@ -226,6 +226,10 @@
                     return
                 }
                 placedCount = showCount
+                // A fast content drag also shows the date. Record the appearance that began on the native thumb.
+                if controller.policy.isIndicatorDragging {
+                    thumbTestElement.accessibilityLabel = "contact \(placedCount)"
+                }
                 updateTestElement()
             }
 

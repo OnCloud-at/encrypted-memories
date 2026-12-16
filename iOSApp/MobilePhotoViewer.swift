@@ -537,6 +537,13 @@ struct MobilePhotoViewer: View {
                 Label(String(localized: "viewer.close_a11y"), systemImage: "chevron.left")
             }
             .accessibilityLabel(String(localized: "viewer.close_a11y"))
+            #if DEBUG
+                // The system captures the menu when it opens. The fixture signals the lookup on the visible bar.
+                .accessibilityIdentifier(
+                    "viewer.originalAvailable",
+                    isEnabled: MobileUITestLaunch.isRequested
+                        && currentBaseItem.map { editedOriginal.canShowOriginal(of: $0.uid) } == true)
+            #endif
         }
         .mobileVisibilityPriority(.high)
     }

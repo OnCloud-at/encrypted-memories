@@ -1,6 +1,6 @@
 import XCTest
 
-enum ConfirmationDialogTestError: Error {
+enum ConfirmationDialogTestError: Error, Equatable {
     case notHittable(String)
     case notAcknowledged(String)
 }
@@ -10,15 +10,21 @@ extension XCUIApplication {
     static let dialogWaitTimeout: TimeInterval = 45
 
     /// The system dialog can list an action twice; wait for a hittable copy instead of using a hidden fallback.
-    func hittableDialogButton(_ identifier: String) throws -> XCUIElement {
+    func hittableDialogButton(_ identifier: String, waitForPresentation: Bool = true) throws -> XCUIElement {
         let matches = buttons.matching(identifier: identifier)
+        if let button = matches.allElementsBoundByIndex.first(where: { $0.isHittable }) { return button }
+        if waitForPresentation, let button = waitForHittableButton(in: matches) { return button }
+        throw ConfirmationDialogTestError.notHittable(identifier)
+    }
+
+    private func waitForHittableButton(in matches: XCUIElementQuery) -> XCUIElement? {
         let ready = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in matches.allElementsBoundByIndex.contains { $0.isHittable } },
             object: nil
         )
         guard XCTWaiter.wait(for: [ready], timeout: Self.dialogWaitTimeout) == .completed,
             let button = matches.allElementsBoundByIndex.first(where: { $0.isHittable })
-        else { throw ConfirmationDialogTestError.notHittable(identifier) }
+        else { return nil }
         return button
     }
 
@@ -36,19 +42,21 @@ extension XCUIApplication {
         return true
     }
 
+    /// Real input gets the full acknowledgement window. A control that drops input can expire only that window.
+    static func sendDialogTap(_ button: XCUIElement) -> TimeInterval {
+        button.tap()
+        return dialogWaitTimeout
+    }
+
     /// Closing the dialog acknowledges the decision. Repeat only a tap that the dialog did not acknowledge.
     func tapDialogButton(
-        _ identifier: String, tap: (XCUIElement) -> Void = { $0.tap() }
+        _ identifier: String, tap: (XCUIElement) -> TimeInterval = XCUIApplication.sendDialogTap
     ) throws {
         let isGone = { Self.isConfirmedGone(exists: { self.buttons[identifier].firstMatch.exists }) }
         for attempt in 0..<2 {
             if attempt > 0, isGone() { return }
-            tap(try hittableDialogButton(identifier))
-            let acknowledged = XCTNSPredicateExpectation(
-                predicate: NSPredicate(format: "exists == false"), object: buttons[identifier].firstMatch
-            )
-            // Allow several snapshot cycles before retrying input. One stale miss must not end the wait.
-            if XCTWaiter.wait(for: [acknowledged], timeout: Self.dialogWaitTimeout) == .completed, isGone() { return }
+            let timeout = tap(try hittableDialogButton(identifier))
+            if buttons[identifier].firstMatch.waitForNonExistence(timeout: timeout), isGone() { return }
         }
         throw ConfirmationDialogTestError.notAcknowledged(identifier)
     }

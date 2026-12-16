@@ -58,12 +58,11 @@ run_phase() {
 }
 
 # Runs `swift test` for one package: run_swift_tests <label> <package path> <scratch path>.
-# With the retry switch on, `swift test` repeats a failed Swift Testing test once (it does that for Swift Testing only).
-# When the run then holds nothing but failed XCTest cases (package_test_retry.py decides), those cases run once more.
-# A build error, a crash, a failed Swift Testing test and a case that fails again still fail the phase. The tests that
-# passed on a retry go to the job summary.
+# On Xcode 27.1 and 27.3 a passing in-process repetition can leave SwiftPM at exit 1.
+# Select failed tests once in a new process. Verify the selected identities even when SwiftPM returns 0.
 run_swift_tests() {
   local label="$1" package="$2" scratch="$3" status=0 filter=""
+  local -a results
   # Every call below names --force-resolved-versions itself: ProjectHygieneTests pins that every swift test call of this
   # script uses only the pinned package versions, and it reads the text of the call, not an array.
   local paths=(--package-path "$package" --scratch-path "$scratch" --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE")
@@ -72,14 +71,31 @@ run_swift_tests() {
     return
   fi
   local logs="$ENCRYPTED_MEMORIES_BUILD_ROOT/TestLogs.noindex" helper="$ROOT/.github/scripts/package_test_retry.py"
-  mkdir -p "$logs"
-  rm -f "$logs/$label-retry.log"
-  xcrun swift test "${paths[@]}" --force-resolved-versions --no-parallel --repeat-until pass --maximum-repetitions 2 2>&1 | tee "$logs/$label.log" && status=0 || status=$?
-  if [[ "$status" != 0 ]] && filter="$(python3 "$helper" filter "$logs/$label.log")" && [[ -n "$filter" ]]; then
-    echo "[tests] $label: the failed XCTest cases run once more: $filter"
-    xcrun swift test "${paths[@]}" --force-resolved-versions --no-parallel --skip-build --filter "$filter" 2>&1 | tee "$logs/$label-retry.log" && status=0 || status=$?
+  local first="$logs/$label.log" retry="$logs/$label-retry.log"
+  local events=(--event-stream-version 6.4.0 --event-stream-output-path)
+  mkdir -p "$logs" || return 1
+  rm -f "$retry" "$first.jsonl" "$retry.jsonl" || return 1
+  if ! xcrun swift test "${paths[@]}" --force-resolved-versions --no-parallel "${events[@]}" "$first.jsonl" 2>&1 | tee "$first"; then
+    results=("${PIPESTATUS[@]}")
+    if [[ "${results[1]}" != 0 ]]; then
+      echo "[tests] not retried: the first log is incomplete" >&2
+      return "${results[1]}"
+    fi
+    status="${results[0]}"
+    if [[ "$status" != 1 ]]; then
+      echo "[tests] not retried: swift test exited with $status" >&2
+      return "$status"
+    fi
   fi
-  python3 "$helper" report "$label" "$logs/$label.log" "$logs/$label-retry.log" || true
+  if [[ "$status" != 0 ]] && filter="$(python3 "$helper" filter "$first")" && [[ -n "$filter" ]]; then
+    echo "[tests] $label: the failed tests run once more: $filter"
+    if xcrun swift test "${paths[@]}" --force-resolved-versions --no-parallel "${events[@]}" "$retry.jsonl" --skip-build --filter "$filter" 2>&1 | tee "$retry"; then
+      python3 "$helper" verify "$first" "$retry" && status=0 || status=$?
+    else
+      status=$?
+    fi
+  fi
+  python3 "$helper" report "$label" "$first" "$retry" || true
   return "$status"
 }
 

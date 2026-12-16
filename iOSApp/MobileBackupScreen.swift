@@ -33,19 +33,49 @@ struct MobileBackupScreen: View {
     }
 }
 
+/// A synthetic identifier must not reach PhotoKit. Even a failed lookup can prompt for Photos access.
+private func backupListThumbnail(using loader: PhotoKitLocalThumbnailLoader) -> BackupProblemPreviewModel.Loader {
+    #if DEBUG
+        if MobileUITestLaunch.isRequested {
+            return { uid in await MobileSignedInFixture.backupProblemThumbnail(for: uid) }
+        }
+    #endif
+    return { uid in await loader.listThumbnail(for: uid) }
+}
+
 /// The photos excluded from the backup, one level below the Backup settings.
 private struct MobileExcludedPhotosScreen: View {
     @Environment(MobileLibraryModel.self) private var libraryModel
+    #if DEBUG
+        @State private var fixturePreviewLoaded: Bool?
+    #endif
+
+    private var thumbnail: BackupProblemPreviewModel.Loader {
+        let load = backupListThumbnail(using: .init(request: PhotoKitPlatformImages.request))
+        #if DEBUG
+            // The offline test needs a positive result. PhotoKit does not always show a permission alert.
+            if MobileUITestLaunch.isRequested {
+                return { uid in
+                    let image = await load(uid)
+                    await MainActor.run { fixturePreviewLoaded = image != nil }
+                    return image
+                }
+            }
+        #endif
+        return load
+    }
 
     var body: some View {
-        PendingExcludedPhotosList(
-            tiles: libraryModel.excludedPendingTiles,
-            thumbnail: PhotoKitLocalThumbnailLoader(request: PhotoKitPlatformImages.request).listThumbnail(for:)
-        ) { tile in
+        PendingExcludedPhotosList(tiles: libraryModel.excludedPendingTiles, thumbnail: thumbnail) { tile in
             // The pending grid answers with a cancellation error when it refuses the photo, so any thrown
             // error means the photo did not go back into the backup.
             (try? await libraryModel.restoreItems([tile.item])) != nil
         }
+        #if DEBUG
+            .accessibilityIdentifier(
+                fixturePreviewLoaded == true ? "backup.excluded.preview" : "backup.excluded.missing",
+                isEnabled: fixturePreviewLoaded != nil)
+        #endif
         .mobileNavigationTitle(L10n.string("backup.excluded_title"))
     }
 }
@@ -503,17 +533,8 @@ struct MobileFailedBackupSheet: View {
     }
 
     private static func makePreviews() -> BackupProblemPreviewModel {
-        #if DEBUG
-            if MobileUITestLaunch.isRequested {
-                return BackupProblemPreviewModel { uid in
-                    await MobileSignedInFixture.backupProblemThumbnail(for: uid)
-                }
-            }
-        #endif
-        return BackupProblemPreviewModel(
-            load: PhotoKitLocalThumbnailLoader.problemListPreviews(
-                request: PhotoKitPlatformImages.request
-            ).listThumbnail(for:))
+        BackupProblemPreviewModel(
+            load: backupListThumbnail(using: .problemListPreviews(request: PhotoKitPlatformImages.request)))
     }
 
     private var controller: PhotoLibraryBackupController? { source.backupController }

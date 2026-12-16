@@ -452,6 +452,7 @@ final class UploadBackupSyncQueueManifestRecoveryTests: XCTestCase {
         let blocker = try XCTUnwrap(handle)
         defer { sqlite3_close(blocker) }
         XCTAssertEqual(sqlite3_exec(blocker, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
+        try queueConnection().reportBusyImmediately()
 
         let entry = self.entry("busy")
         XCTAssertFalse(store!.upsert(entry), "the busy write persists nothing")
@@ -563,6 +564,7 @@ final class UploadBackupSyncQueueManifestRecoveryTests: XCTestCase {
         let blocker = try XCTUnwrap(handle)
         defer { sqlite3_close(blocker) }
         XCTAssertEqual(sqlite3_exec(blocker, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
+        connection.reportBusyImmediately()
         XCTAssertFalse(store!.upsert(entry), "the busy write persists nothing")
         connection.withLock {
             XCTAssertTrue(connection.operationFailed)
@@ -737,6 +739,7 @@ final class UploadBackupSyncQueueManifestRecoveryTests: XCTestCase {
         let blocker = try XCTUnwrap(handle)
         defer { sqlite3_close(blocker) }
         XCTAssertEqual(sqlite3_exec(blocker, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
+        connection.reportBusyImmediately()
         XCTAssertFalse(store!.upsert(row), "the busy write persists nothing")
         XCTAssertEqual(sqlite3_exec(blocker, "ROLLBACK;", nil, nil, nil), SQLITE_OK)
         connection.withLock { XCTAssertTrue(connection.failuresAreTransient, "the busy write is transient") }
