@@ -36,7 +36,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).exists)
         XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).value as? String, "1 of 4")
         let threeYears = app.onThisDayCard(yearsAgo: 3)
-        XCTAssertTrue(threeYears.waitForExistence(timeout: 5), "the stack of three years ago is missing")
+        XCTAssertTrue(threeYears.waitForHostedExistence(), "the stack of three years ago is missing")
         XCTAssertEqual(threeYears.value as? String, "1 of 1")
         XCTAssertFalse(app.descendants(matching: .any)["No memories on this day"].exists)
 
@@ -62,7 +62,7 @@ final class MobileOnThisDayUITests: XCTestCase {
 
         app.tapOnScreen(app.onThisDayCard(yearsAgo: 1))
 
-        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 10), "the viewer did not open")
+        XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(), "the viewer did not open")
     }
 
     func testAVideoMemoryPlaysOnlyAfterPlay() {
@@ -117,14 +117,14 @@ final class MobileOnThisDayUITests: XCTestCase {
     /// A link that arrives in selection mode ends it first, so the area shows its memories.
     func testTheOnThisDayLinkEndsSelectionModeFirst() throws {
         let select = app.buttons["Select"]
-        XCTAssertTrue(select.waitForExistence(timeout: 20))
+        XCTAssertTrue(select.waitForHostedExistence())
         select.tap()
-        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10), "selection mode did not start")
+        XCTAssertTrue(app.buttons["Done"].waitForHostedExistence(), "selection mode did not start")
 
         try app.openThroughTheSystem("encryptedmemories://onthisday")
 
-        XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not show the area")
-        XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 10), "selection mode did not end")
+        XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForHostedExistence(), "the link did not show the area")
+        XCTAssertTrue(app.buttons["Select"].waitForHostedExistence(), "selection mode did not end")
     }
 
     func testShowInLibraryClosesTheAreaAndRevealsThePhoto() {
@@ -134,7 +134,7 @@ final class MobileOnThisDayUITests: XCTestCase {
 
         XCTAssertEqual(app.onThisDayCard(yearsAgo: 1).waitUntilGone(timeout: 10), .completed, "the area did not close")
         let revealed = app.descendants(matching: .any)[gridLabel(forYearsAgo: 1, hour: 9)]
-        XCTAssertTrue(revealed.waitForExistence(timeout: 10), "the revealed photo is not in the grid")
+        XCTAssertTrue(revealed.waitForHostedExistence(), "the revealed photo is not in the grid")
         // The memories are the oldest photos of the fixture, so the jump stops at the oldest edge: the photo is fully
         // visible below the navigation bar, not necessarily in the centre.
         let window = app.windows.firstMatch.frame
@@ -152,7 +152,7 @@ final class MobileOnThisDayUITests: XCTestCase {
         let hide = app.buttons["Hide Memory"]
 
         app.pressOnScreen(card, forDuration: 1.2)
-        XCTAssertTrue(hide.waitForExistence(timeout: 10), "the card's menu has no Hide Memory")
+        XCTAssertTrue(hide.waitForHostedExistence(), "the card's menu has no Hide Memory")
         hide.tap()
         XCTAssertTrue(waitForValue("1 of 3", of: card), "the hidden photo stayed in its stack")
         XCTAssertTrue(app.staticTexts["Memory hidden"].waitForExistence(timeout: 5), "no undo notice")
@@ -162,24 +162,24 @@ final class MobileOnThisDayUITests: XCTestCase {
         // Hide the first two photos; the card then shows the third.
         for remaining in ["1 of 3", "1 of 2"] {
             app.pressOnScreen(card, forDuration: 1.2)
-            XCTAssertTrue(hide.waitForExistence(timeout: 10), "the card's menu has no Hide Memory")
+            XCTAssertTrue(hide.waitForHostedExistence(), "the card's menu has no Hide Memory")
             hide.tap()
             XCTAssertTrue(waitForValue(remaining, of: card), "the hidden photo stayed in its stack")
         }
 
         app.settingsButton.tap()
         let row = app.buttons["onThisDay.settings"]
-        XCTAssertTrue(row.waitForExistence(timeout: 10), "Settings has no On This Day row")
+        XCTAssertTrue(row.waitForHostedExistence(), "Settings has no On This Day row")
         row.tap()
         let showAgain = app.buttons.matching(identifier: "onThisDay.hidden.showAgain")
-        XCTAssertTrue(showAgain.firstMatch.waitForExistence(timeout: 10), "Settings does not list the hidden memories")
+        XCTAssertTrue(showAgain.firstMatch.waitForHostedExistence(), "Settings does not list the hidden memories")
         XCTAssertTrue(waitUntil { showAgain.count == 2 }, "Settings does not list both hidden memories")
         XCTAssertTrue(showAgain.firstMatch.label.hasPrefix("Show Again, "), "Show Again does not name its memory")
         showAgain.firstMatch.tap()
         XCTAssertTrue(waitUntil { showAgain.count == 1 }, "the shown memory stayed in the list")
         app.buttons["onThisDay.hidden.showAllAgain"].tap()
         XCTAssertTrue(
-            app.staticTexts["No hidden memories"].waitForExistence(timeout: 10), "Show All Again left a hidden memory")
+            app.staticTexts["No hidden memories"].waitForHostedExistence(), "Show All Again left a hidden memory")
         app.backButton(to: "Settings").tap()
         app.buttons["Done"].tap()
         // The photos return to their places in front of the photo that the card shows now; only Undo puts a photo on
@@ -209,7 +209,7 @@ final class MobileOnThisDayUITests: XCTestCase {
     func testTheOnThisDayLinkOpensTheArea() throws {
         try app.openThroughTheSystem("encryptedmemories://onthisday")
 
-        XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForExistence(timeout: 20), "the link did not open On This Day")
+        XCTAssertTrue(app.onThisDayCard(yearsAgo: 1).waitForHostedExistence(), "the link did not open On This Day")
     }
 
     // MARK: Helpers
@@ -330,7 +330,7 @@ final class MobileOnThisDaySwipeUITests: XCTestCase {
 
         app.tapOnScreen(stack)
         let close = app.buttons["Close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer did not open")
+        XCTAssertTrue(close.waitForHostedExistence(), "the viewer did not open")
         close.tap()
         XCTAssertTrue(waitForValue("\(index) of 4", of: stack), "the stack lost its card while the viewer was open")
     }
@@ -340,15 +340,16 @@ final class MobileOnThisDaySwipeUITests: XCTestCase {
     /// zone (OnThisDaySwipe). A drag that starts on a stack's title or counter is not part of this test: XCUITest does
     /// not scroll the row from there, also when the stack has no gesture, focus or key handler at all, while the same
     /// drag from the gap does. That start stays a manual check on a device.
-    func testEveryHorizontalSwipeInTheGapScrollsTheYears() {
+    func testEveryHorizontalSwipeInTheGapScrollsTheYears() throws {
         openOnThisDayArea(in: app)
         let speeds: [XCUIGestureVelocity] = [.slow, .default, .fast, XCUIGestureVelocity(800)]
         for attempt in 0..<20 {
             let toLater = attempt.isMultiple(of: 2)
-            guard let leading = leadingYear() else { return XCTFail("the year row shows no stack") }
+            let before = try cardSnapshots()
+            guard let leading = leadingYear(in: before) else { return XCTFail("the year row shows no stack") }
             let shown = app.onThisDayCard(yearsAgo: leading).frame
             let title = app.buttons["onThisDay.reveal.\(leading)"].firstMatch.frame
-            guard let next = cardFrames().map(\.minX).filter({ $0 > shown.maxX }).min() else {
+            guard let next = before.map(\.frame.minX).filter({ $0 > shown.maxX }).min() else {
                 return XCTFail("no stack follows the stack of \(leading) years ago")
             }
             // Halfway between the cards behind the shown card and the next card: no card and no touch slop there.
@@ -361,26 +362,25 @@ final class MobileOnThisDaySwipeUITests: XCTestCase {
                 withVelocity: speeds[attempt % 4], thenHoldForDuration: 0)
             XCTAssertTrue(
                 waitUntil {
-                    guard let now = self.leadingYear() else { return false }
+                    guard let row = try? self.cardSnapshots(), let now = self.leadingYear(in: row) else { return false }
                     return toLater ? now > leading : now < leading
                 }, "swipe \(attempt + 1) in the gap did not scroll the years")
             // Every stack still shows its first photo; the stack of one year ago can be off screen.
-            for card in cards {
+            let after = try cardSnapshots()
+            XCTAssertFalse(after.isEmpty, "the year row lost all its cards")
+            for card in after {
                 XCTAssertTrue(
                     (card.value as? String)?.hasPrefix("1 of ") == true, "swipe \(attempt + 1) changed a photo")
             }
         }
     }
 
-    private var cards: [XCUIElement] {
-        app.descendants(matching: .any).matching(identifier: "onThisDay.card").allElementsBoundByIndex
-            .filter(\.exists)
+    private func cardSnapshots() throws -> [any XCUIElementSnapshot] {
+        try app.snapshot().matchingSubtree { $0.identifier == "onThisDay.card" }
     }
 
-    private func cardFrames() -> [CGRect] { cards.map(\.frame) }
-
     /// The year of the first stack whose card shows at least half of its width: where the year row rests.
-    private func leadingYear() -> Int? {
+    private func leadingYear(in cards: [any XCUIElementSnapshot]) -> Int? {
         let window = app.windows.firstMatch.frame
         return cards.filter { $0.frame.midX > window.minX && $0.frame.midX < window.maxX }
             .min { $0.frame.minX < $1.frame.minX }
@@ -417,16 +417,16 @@ final class MobileOnThisDayEmptyUITests: XCTestCase {
     func testADayWithoutMemoriesNamesTheNextDayWithMemories() {
         launch(today: "2027-11-28")
         openArea()
-        XCTAssertTrue(app.staticTexts["No memories on this day"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Next memories on January 12, 2028"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No memories on this day"].waitForHostedExistence())
+        XCTAssertTrue(app.staticTexts["Next memories on January 12, 2028"].waitForHostedExistence())
     }
 
     /// A next day later in the same year keeps the short date: the 12th of January, from New Year's Day on.
     func testANextDayLaterInTheYearShowsNoYear() {
         launch(today: "2027-01-01")
         openArea()
-        XCTAssertTrue(app.staticTexts["No memories on this day"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["Next memories on January 12"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["No memories on this day"].waitForHostedExistence())
+        XCTAssertTrue(app.staticTexts["Next memories on January 12"].waitForHostedExistence())
     }
 
     /// Photos from this year are no earlier photos: a library with only 2026 photos says when memories come, and
@@ -435,7 +435,7 @@ final class MobileOnThisDayEmptyUITests: XCTestCase {
         launch(today: "2026-11-28")
         openArea()
         let sentence = app.staticTexts["Memories appear here once your library has photos from an earlier year."]
-        XCTAssertTrue(sentence.waitForExistence(timeout: 10))
+        XCTAssertTrue(sentence.waitForHostedExistence())
         XCTAssertFalse(app.staticTexts["No memories on this day"].exists)
     }
 
@@ -444,7 +444,7 @@ final class MobileOnThisDayEmptyUITests: XCTestCase {
         launch(today: "2025-11-28")
         openArea()
         let sentence = app.staticTexts["Memories appear here once your library has photos from an earlier year."]
-        XCTAssertTrue(sentence.waitForExistence(timeout: 10))
+        XCTAssertTrue(sentence.waitForHostedExistence())
         XCTAssertFalse(app.staticTexts["No memories on this day"].exists)
     }
 }

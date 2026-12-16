@@ -10,6 +10,15 @@ enum UITestApplication {
         app.launchEnvironment["OS_ACTIVITY_DT_MODE"] = "NO"
         return app
     }
+
+    /// Select the offline scenario before launch. The test owns its arguments, independent of its name or order.
+    static func launchEnglishFixture(_ arguments: [String]) -> XCUIApplication {
+        let app = make()
+        app.launchArguments += ["-EncryptedMemoriesUITestFixture", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launchArguments += arguments
+        app.launch()
+        return app
+    }
 }
 
 /// The failure net of a UI test wait for a state that must come: the app finished its launch, the library grid shows a
@@ -19,10 +28,38 @@ enum UITestApplication {
 /// something does not appear keeps its own short timeout. The hosted unit tests use the same idea with `hostedWaitLimit`.
 let hostedUIWaitLimit: TimeInterval = 300
 
+extension XCUIElementSnapshot {
+    /// Read all matching elements from the same accessibility snapshot, in tree order.
+    func matchingSubtree(_ matches: (any XCUIElementSnapshot) -> Bool) -> [any XCUIElementSnapshot] {
+        var result: [any XCUIElementSnapshot] = []
+        func visit(_ node: any XCUIElementSnapshot) {
+            if matches(node) { result.append(node) }
+            for child in node.children { visit(child) }
+        }
+        visit(self)
+        return result
+    }
+}
+
 extension XCUIElement {
-    /// `waitForExistence(timeout:)` with `hostedUIWaitLimit`. Returns as soon as the element exists.
+    /// The grid offers both a context menu and drag-out. A 1.2 s hold left XCTest waiting
+    /// for animation completion twice. The caller still checks the menu and its result.
+    func pressForGridPhotoMenu() {
+        press(forDuration: 0.65)
+    }
+
+    /// XCTest can wait a second before it first checks a positive expectation.
+    /// Check once now. A missing element still gets the full wait, even on a busy runner.
     @discardableResult
-    func waitForHostedExistence() -> Bool { waitForExistence(timeout: hostedUIWaitLimit) }
+    func waitForHostedExistence(timeout: TimeInterval = hostedUIWaitLimit) -> Bool {
+        exists || waitForExistence(timeout: timeout)
+    }
+
+    /// Use after an action closes a visible control. Also check the destination.
+    /// A single missing snapshot cannot confirm a dialog decision.
+    func waitForHostedDisappearance() -> Bool {
+        !exists || waitForNonExistence(timeout: hostedUIWaitLimit)
+    }
 }
 
 extension XCUIApplication {
@@ -30,32 +67,38 @@ extension XCUIApplication {
     /// the label is a localized text that changes with the language and with the copy.
     var settingsButton: XCUIElement { buttons["library.settings"] }
 
-    /// Opens the backup problem list from the Backup screen (#1706): from the action of a warning, from the waiting
-    /// line, or from the info beside the count and its line `infoLine`. Returns whether a way in was found.
-    @discardableResult
-    func openBackupProblemList(infoLine: String = "deletedInProton", timeout: TimeInterval = 10) -> Bool {
-        let review = buttons["backup.failedItems"]
-        let waiting = buttons["backup.waitingItems"]
-        let info = buttons["backup.info"]
-        let deadline = Date().addingTimeInterval(timeout)
-        repeat {
-            if review.exists {
-                review.tap()
-                return true
-            }
-            if waiting.exists {
-                waiting.tap()
-                return true
-            }
-            if info.exists {
-                info.tap()
+    /// Wait for each destination before using it. Never send a second tap to dismiss a slow sheet.
+    func openBackupScreen(file: StaticString = #filePath, line: UInt = #line) {
+        let settings = settingsButton
+        guard settings.waitForHostedExistence() else {
+            XCTFail("The library did not show Settings", file: file, line: line)
+            return
+        }
+        settings.tap()
+        let backup = buttons["backup.settings"]
+        guard backup.waitForHostedExistence() else {
+            XCTFail("Settings did not show Backup", file: file, line: line)
+            return
+        }
+        backup.tap()
+    }
+
+    /// Wait for any entry point in one query. Prefer the action, then the waiting line, then the info sheet.
+    func openBackupProblemList(infoLine: String = "deletedInProton") -> Bool {
+        let entries = ["backup.failedItems", "backup.waitingItems", "backup.info"]
+        let available = buttons.matching(NSPredicate(format: "identifier IN %@", entries))
+        guard available.firstMatch.waitForHostedExistence() else { return false }
+        for identifier in entries {
+            let entry = buttons[identifier]
+            guard entry.exists else { continue }
+            entry.tap()
+            if identifier == "backup.info" {
                 let line = buttons["backup.info.\(infoLine)"]
-                guard line.waitForExistence(timeout: 5) else { return false }
+                guard line.waitForHostedExistence() else { return false }
                 line.tap()
-                return true
             }
-            _ = info.waitForExistence(timeout: 1)
-        } while Date() < deadline
+            return true
+        }
         return false
     }
 
@@ -84,7 +127,8 @@ extension XCUIApplication {
     /// Swipes at most `swipes` times until `element` exists. A lazy list creates a row only near the visible area, so a
     /// row below a small display or below large text appears only after a scroll. The caller checks the result.
     func reveal(_ element: XCUIElement, swipingUp: Bool = true, swipes: Int = 4) {
-        for _ in 0..<swipes where !element.waitForExistence(timeout: 1) {
+        for _ in 0..<swipes {
+            if element.waitForHostedExistence(timeout: 1) { return }
             if swipingUp { swipeUp() } else { swipeDown() }
         }
     }

@@ -41,6 +41,16 @@ def _temporary_directory():
 
 
 class UpgradeJourneyTests(unittest.TestCase):
+    @staticmethod
+    def verification_result(*cases):
+        # Xcode includes the standalone helper tests in the same suite as the installed app journey.
+        nodes = [{'nodeType': 'Test Case', 'name': name + '()', 'nodeIdentifier': f'UpgradeJourneyUITests/{name}()',
+                  'result': result} for name, result in cases]
+        for kind, name in [('Test Suite', 'UpgradeJourneyUITests'), ('UI test bundle', 'UpgradeJourneyUITests'),
+                           ('Test Plan', 'UpgradeJourney')]:
+            nodes = [{'nodeType': kind, 'name': name, 'result': 'Passed', 'children': nodes}]
+        return json.dumps({'testNodes': nodes})
+
     def setUp(self):
         # InstalledApp reads the build each selected runtime bundle states about itself. The
         # fixtures have no real bundles, so every installed runtime encodes its build in its
@@ -251,14 +261,32 @@ with SigningIdentity(root) as signer:
                 with self.assertRaisesRegex(JourneyError, 'Saved backup consent changed'):
                     run_journey.verify_saved_backup_consent(preferences, baseline)
 
+    def test_macos_requires_a_hosted_mac_or_explicit_desktop_use_before_any_command(self):
+        hosted = {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted', 'RUNNER_OS': 'macOS'}
+        for env in ({}, {'CI': 'true'}, {'GITHUB_ACTIONS': 'true'}, dict(hosted, GITHUB_ACTIONS='false'),
+                    dict(hosted, RUNNER_ENVIRONMENT='self-hosted'), dict(hosted, RUNNER_OS='Linux')):
+            with self.subTest(env=env), tempfile.TemporaryDirectory() as root:
+                arguments = ['run_journey', '--repo', '.', '--automation', '.', '--root', root,
+                             '--target', 'HEAD', '--sources', 'v1.0.5', '--platform', 'macOS']
+                with patch.dict(os.environ, env, clear=True), patch.object(sys, 'argv', arguments), \
+                        patch.object(sys, 'stderr', io.StringIO()) as error, \
+                        patch.object(run_journey, 'output', side_effect=AssertionError('unexpected host probe')), \
+                        patch.object(run_journey, 'command', side_effect=AssertionError('unexpected command')), \
+                        self.assertRaises(SystemExit) as refused:
+                    run_journey.main()
+                self.assertEqual(refused.exception.code, 2)
+                self.assertIn('mouse and keyboard', error.getvalue())
+                self.assertEqual(list(Path(root).iterdir()), [])
+
     def test_macos_host_mismatch_fails_before_the_journey_starts(self):
         repo = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {'UPGRADE_OS': '26'}), \
                 patch.object(sys, 'argv', ['run_journey', '--repo', str(repo), '--automation', str(repo),
-                                          '--root', root, '--target', 'HEAD', '--sources', 'v1.0.5', '--platform', 'macOS']), \
+                                          '--root', root, '--target', 'HEAD', '--sources', 'v1.0.5', '--platform', 'macOS',
+                                          '--allow-macos-desktop']), \
                 patch.object(run_journey, 'output', return_value='27.0'), \
                 patch.object(run_journey, 'command', side_effect=JourneyError('unexpected command')) as command:
-            with self.assertRaises(JourneyError):
+            with self.assertRaisesRegex(JourneyError, 'does not match the requested OS'):
                 run_journey.main()
             command.assert_not_called()
 
@@ -279,7 +307,8 @@ with SigningIdentity(root) as signer:
             build = Build(root / 'fixture.app', source, metadata, 'a' * 40)
             arguments = ['run_journey', '--repo', str(repo), '--automation', str(repo),
                          '--root', str(root), '--target', 'HEAD', '--sources', 'v1.0.5', '--platform', 'macOS']
-            with patch.object(sys, 'argv', arguments), patch.object(run_journey, 'build_app', return_value=build), \
+            with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted', 'RUNNER_OS': 'macOS'}), \
+                    patch.object(sys, 'argv', arguments), patch.object(run_journey, 'build_app', return_value=build) as build_one, \
                     patch.object(run_journey, 'release_metadata', return_value=metadata), \
                     patch('keychain_entitlements.snapshot', return_value={}), \
                     patch.object(run_journey, 'SigningIdentity'), patch.object(run_journey, 'run_cases'), \
@@ -293,6 +322,7 @@ with SigningIdentity(root) as signer:
             self.assertEqual(invocation[:3], ['xcrun', 'xcodebuild', 'build-for-testing'])
             self.assertIn('UpgradeJourney', invocation)
             self.assertIn('ENABLE_HARDENED_RUNTIME=NO', invocation)
+            self.assertEqual(build_one.call_args.kwargs.get('candidate_source'), source)
 
     def test_cached_ui_runner_refreshes_support_files_before_each_compile(self):
         repo = Path(__file__).resolve().parents[2]
@@ -318,7 +348,7 @@ with SigningIdentity(root) as signer:
             cached = Build(root / 'fixture.app', source, metadata, 'a' * 40)
             arguments = ['run_journey', '--repo', str(repo), '--automation', str(automation),
                          '--root', str(root), '--target', 'HEAD', '--sources', 'v1.0.5',
-                         '--platform', 'macOS', '--working-copy']
+                         '--platform', 'macOS', '--working-copy', '--allow-macos-desktop']
             compiled = []
 
             def command(args, **kwargs):
@@ -663,7 +693,9 @@ with SigningIdentity(root) as signer:
                 expected_exit = first_exit if second_exit is None else second_exit
                 outcome = (self.assertRaisesRegex(JourneyError, rf'UI verification failed \({expected_exit}\)')
                            if expected_exit else nullcontext())
-                with patch.object(run_journey, 'ui_run', side_effect=run_test),                         patch.object(run_journey.subprocess, 'check_output', return_value=tree), outcome:
+                results = [tree, self.verification_result(('testInstalledAppJourney', 'Passed'))]
+                with patch.object(run_journey, 'ui_run', side_effect=run_test), \
+                        patch.object(run_journey.subprocess, 'check_output', side_effect=results), outcome:
                     run_journey.verify_ui('runner', app, platform, 'thumbnail.beforeLoad', case, 'case')
                 first = case / 'verify-attempt-1'
                 latest = 'first' if second_exit is None else 'second'
@@ -1416,28 +1448,80 @@ else:
 
     def test_only_the_candidate_keeps_its_build_scratch(self):
         # Rehearsal 38181793360: an iOS shard ran out of disk. A historical journey needs only its published app.
-        def build(root, historical):
+        project_lock = Path('EncryptedMemories.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')
+
+        def build(root, tag, candidate=None):
+            steps = []
+
             def command(args, cwd=None, env=None):
-                if args[:3] == ['xcrun', 'xcodebuild', 'build']:
-                    derived = Path(args[args.index('-derivedDataPath') + 1])
-                    (derived / 'Build/Products/Release-iphonesimulator/App.app').mkdir(parents=True)
-            with patch.object(build_apps, 'output', side_effect=lambda args, *rest: 'a' * 40 if args[1] == 'rev-parse' else 'value'), \
-                    patch.object(build_apps, 'command', side_effect=command), patch.object(build_apps, 'source_tree'), \
-                    patch.object(build_apps, 'apply_overlay'), patch.object(build_apps, 'test_project'), \
-                    patch.object(build_apps, 'verify_bundle_metadata'):
-                return build_apps.build_app(Path(root), Path(__file__).resolve().parents[2], 'v1.0.5', 'iOS', Path(root),
-                                            historical=historical, metadata={'commit': 'a' * 40, 'tag': 'v1.0.5', 'version': '1.0.5', 'build_number': '1'})
-        for historical in [True, False]:
-            with self.subTest(historical=historical), tempfile.TemporaryDirectory() as root:
-                (Path(root) / 'scratch').mkdir()
-                result = build(root, historical)
-                self.assertTrue((result.app).is_dir())
-                scratch = list((Path(root) / 'scratch').iterdir())
-                if historical:
-                    self.assertEqual(scratch, [])
-                    self.assertIsNone(result.source)
-                else:
-                    self.assertEqual([path.name for path in scratch], [result.source.parent.name])
+                private = cwd.parent / 'build'
+                self.assertNotEqual(cwd, candidate)
+                self.assertEqual(Path(env['ENCRYPTED_MEMORIES_BUILD_ROOT']), private)
+                if args[:2] == ['bash', '-c']:
+                    (cwd / project_lock).parent.mkdir(parents=True)
+                    (cwd / project_lock).write_bytes(b'pinned')
+                if args[:2] != ['xcrun', 'xcodebuild']:
+                    return
+                steps.append(args[2])
+                downloads = (candidate or cwd).parent / 'build/XcodePackageCache.noindex'
+                self.assertIn('-onlyUsePackageVersionsFromResolvedFile', args)
+                self.assertEqual(Path(args[args.index('-clonedSourcePackagesDirPath') + 1]), private / 'SourcePackages.noindex')
+                self.assertEqual(Path(args[args.index('-packageCachePath') + 1]), downloads)
+                if args[2] == 'build':
+                    self.assertIn('-disableAutomaticPackageResolution', args)
+                    self.assertEqual(Path(args[args.index('-derivedDataPath') + 1]), private / 'DerivedData.noindex')
+                    (private / 'DerivedData.noindex/Build/Products/Release-iphonesimulator/App.app').mkdir(parents=True)
+
+            with patch.object(build_apps, 'output', return_value='a' * 40), patch.object(build_apps, 'command', command), \
+                    patch.object(build_apps, 'source_tree'), patch.object(build_apps, 'apply_overlay'), \
+                    patch.object(build_apps, 'test_project'), patch.object(build_apps, 'verify_bundle_metadata'):
+                result = build_apps.build_app(root, root, tag, 'iOS', root, historical=candidate is not None,
+                                              metadata={'tag': tag, 'commit': 'a' * 40, 'version': tag[1:], 'build_number': '1'},
+                                              candidate_source=candidate)
+            self.assertEqual(steps, ['-resolvePackageDependencies', 'build'])
+            self.assertTrue(result.app.is_dir())
+            return result.source
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'scratch').mkdir()
+            candidate = build(root, 'v1.2.1')
+            downloads = candidate.parent / 'build/XcodePackageCache.noindex'
+            downloads.mkdir(parents=True)
+            (downloads / 'reference').write_text('kept')
+            self.assertIsNone(build(root, 'v1.0.5', candidate))
+            self.assertEqual((downloads / 'reference').read_text(), 'kept')
+            self.assertEqual(list((root / 'scratch').iterdir()), [candidate.parent])
+
+    def test_only_matching_project_pins_share_downloads_with_the_candidate(self):
+        lock = Path('EncryptedMemories.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'outside').mkdir()
+            source = root / 'scratch/old/source'
+            private = source.parent / 'build/XcodePackageCache.noindex'
+            (source / lock).parent.mkdir(parents=True)
+            for case in ('match', 'change', 'missing', 'missing-old', 'empty', 'cold', 'external', 'link', 'linked-build'):
+                with self.subTest(case=case):
+                    candidate = root / ('other' if case == 'external' else 'scratch') / case / 'source'
+                    cache = candidate.parent / 'build/XcodePackageCache.noindex'
+                    (candidate / lock).parent.mkdir(parents=True)
+                    pins = b'' if case == 'empty' else b'pinned'
+                    if case == 'missing-old':
+                        (source / lock).unlink(missing_ok=True)
+                    else:
+                        (source / lock).write_bytes(pins)
+                    if case != 'missing':
+                        (candidate / lock).write_bytes(b'old' if case == 'change' else pins)
+                    if case == 'linked-build':
+                        cache.parent.symlink_to(root / 'outside')
+                        cache.mkdir()
+                    elif case == 'link':
+                        cache.parent.mkdir()
+                        cache.symlink_to(root / 'outside')
+                    elif case != 'cold':
+                        cache.mkdir(parents=True)
+                    self.assertEqual(build_apps.package_cache(source, candidate), cache if case == 'match' else private)
 
     def test_unknown_predecessor_without_entry_fails(self):
         with tempfile.TemporaryDirectory() as root:
@@ -1682,9 +1766,31 @@ else:
             with self.assertRaisesRegex(JourneyError, 'index.beforeCommit'):
                 server.wait_checkpoint(timeout=0.01)
 
+    def test_verification_requires_the_installed_app_journey_even_when_xcode_exits_zero(self):
+        journey = ('testInstalledAppJourney', 'Passed')
+        helper = ('testSwitchValueRequiresExactOne', 'Passed')
+        for result in [
+                self.verification_result(helper), self.verification_result(),
+                self.verification_result(helper, (journey[0], 'Skipped')),
+                self.verification_result(helper, (journey[0], 'Failed')),
+                self.verification_result(journey, journey),
+                self.verification_result(journey, (helper[0], 'Failed')),
+                self.verification_result(journey).replace('"Test Case"', '"Test Suite"'),
+                self.verification_result(journey).replace('"testInstalledAppJourney()"', '"testOther()"'),
+                self.verification_result(journey).replace('UpgradeJourneyUITests/', 'AnotherSuite/'),
+                self.verification_result(journey).replace('"Test Plan"', '"Other Plan"'),
+                self.verification_result(journey).replace('"Passed"', '"Failed"', 1),
+                '{"testNodes":[]}', 'invalid bundle', subprocess.TimeoutExpired('xcresulttool', 20)]:
+            with self.subTest(result=result):
+                error, events, _, _ = self.run_case_on_a_virtual_clock(1, 1, verification_result=result)
+                self.assertIsInstance(error, JourneyError)
+                self.assertIn('testInstalledAppJourney', str(error))
+                self.assertEqual(events.count('ui-verify'), 1)
+                self.assertFalse(any(line.startswith('PASS ') for line in self.summary_lines))
+
     def run_case_on_a_virtual_clock(
             self, prepare_startup, verify_startup, act=20, reach_at=None, app_ended=None, ended_after_start=False, verify_code=0,
-            ended_from_verify=False, verify_act=None):
+            ended_from_verify=False, verify_act=None, verification_result=None):
         """Run index.embed through run_journey.main() with UI runs whose first test case starts after the given seconds.
 
         Each UI run acts `act` seconds after its first test case started; None never starts a test case. With
@@ -1692,6 +1798,9 @@ else:
         With `app_ended`, the launched app is gone: its running check fails with that message at once, or only
         names it next to a later failure when `ended_after_start`; with `ended_from_verify` it is alive until the new app launches. `verify_code` is the exit code of the verification run and `verify_act` the seconds that it acts (default `act`)."""
         clock = {'now': 0.0}
+        if verification_result is None:
+            verification_result = self.verification_result(
+                ('testInstalledAppJourney', 'Passed'), ('testSwitchValueRequiresExactOne', 'Passed'))
         runs, events, servers = [], [], []
         self.summary_lines = []
 
@@ -1811,6 +1920,7 @@ else:
                     patch.object(run_journey, 'output', side_effect=lambda args, *_, **__: '128' if args == ['sysctl', '-n', 'kern.ipc.somaxconn'] else 'arm64'), \
                     patch.object(run_journey, 'summary', side_effect=self.summary_lines.append), \
                     patch.object(run_journey, 'verify_bundle_metadata', return_value={}), \
+                    patch.object(run_journey.subprocess, 'check_output', side_effect=[verification_result]), \
                     patch.object(run_journey, 'InstalledApp', App), patch.object(run_journey, 'FixtureServer', Server), \
                     patch.object(run_journey, 'ui_run', side_effect=ui), patch.object(run_journey, 'stop_group', lambda run: setattr(run, 'stopped', True)), \
                     patch.object(run_journey, 'sample_runner'), patch.object(run_journey, 'time', Clock), \

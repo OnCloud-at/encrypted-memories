@@ -51,7 +51,6 @@ jobs:
       channel: ${{ steps.release.outputs.channel }}
       commit_sha: ${{ steps.revision.outputs.commit_sha }}
       automation_sha: ${{ steps.automation.outputs.commit_sha }}
-      upgrade_sources: ${{ steps.upgrade-plan.outputs.upgrade_sources }}
       upgrade_matrix: ${{ steps.upgrade-plan.outputs.upgrade_matrix }}
       upgrade_overridden: ${{ steps.upgrade-plan.outputs.upgrade_overridden }}
       notes_ios_de_base64: ${{ steps.release.outputs.notes_ios_de_base64 }}
@@ -154,6 +153,8 @@ jobs:
           OVERRIDE_TAG: ${{ inputs.upgrade_override_tag }}
           OVERRIDE_REASON: ${{ inputs.upgrade_override_reason }}
           UPGRADE_PROVISIONING: ${{ vars.RELEASE_UPGRADE_PROVISIONING }}
+          UPGRADE_PROFILE: ${{ vars.RELEASE_UPGRADE_PROFILE }}
+          TARGET_COMMIT: ${{ steps.revision.outputs.commit_sha }}
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/release-pages.json"
@@ -730,6 +731,8 @@ jobs:
       - uses: ./.github/actions/prepare-apple-build
         id: apple-build
         if: steps.build.outputs.exists != 'true'
+        with:
+          save-cache: "false"
 
       - name: Create manual export options
         id: export-options
@@ -924,22 +927,13 @@ jobs:
         if: always()
         run: bash ./scripts/report-build-storage.sh
 
-  upgrade:
-    name: Test installed upgrades on ${{ matrix.platform }} ${{ matrix.os }} ${{ matrix.device }} (${{ matrix.shard }})
-    needs: [prepare, build]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      # The prepare job builds the jobs from the one list of interruption points and the selected sources
-      # (.github/scripts/release_upgrade.py): each device and OS configuration tests every source, together its jobs
-      # cover every point once, and each job fits its time budget and its disk limit. A new point, source or
-      # configuration needs no edit here.
-      matrix: ${{ fromJSON(needs.prepare.outputs.upgrade_matrix) }}
-    env:
-      # The lines that tell each case's result, timing and free disk. GitHub cuts a step log at about 10 MB, so the
-      # journey step prints only these lines; the full output stays in the retained release-upgrade.log.
-      JOURNEY_LINES: '^(PASS |\*\*Upgrade check failed|(iOS|macOS) (old|new) bundle: |Free disk |Xcode toolchain: |Owned iOS Simulator( runtime)?: )|: the UI run |: case took | error: |\*\* (BUILD|TEST) (FAILED|INTERRUPTED) \*\*'
+  # This is the common restart point for unassigned shards. A retry preserves the signed builds.
+  upgrade-scope:
+    name: Report installed upgrade scope
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
     steps:
       - name: Report upgrade check scope
         if: always()
@@ -950,8 +944,24 @@ jobs:
             echo 'The gate requires installed CFBundleShortVersionString and CFBundleVersion to equal the published release data string-for-string before every old and new probe starts. External authentication-header acceptance remains unverified.'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  upgrade:
+    name: ${{ needs.prepare.outputs.upgrade_overridden == 'true' && 'Record deliberate upgrade override' || format('Test installed upgrades on {0} {1} {2} ({3})', matrix.platform, matrix.os, matrix.device, matrix.shard) }}
+    needs: [prepare, build, upgrade-scope]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      # The planner supplies both axes of each job. A recorded patch can split historical points
+      # across systems. A new source or point always runs on all systems.
+      matrix: ${{ fromJSON(needs.prepare.outputs.upgrade_matrix) }}
+    env:
+      # The lines that tell each case's result, timing and free disk. GitHub cuts a step log at about 10 MB, so the
+      # journey step prints only these lines; the full output stays in the retained release-upgrade.log.
+      JOURNEY_LINES: '^(PASS |\*\*Upgrade check failed|(iOS|macOS) (old|new) bundle: |Free disk |Xcode toolchain: |Owned iOS Simulator( runtime)?: )|: the UI run |: case took | error: |\*\* (BUILD|TEST) (FAILED|INTERRUPTED) \*\*'
+    steps:
       - name: Check out trusted upgrade automation
         id: checkout
+        if: needs.prepare.outputs.upgrade_overridden != 'true'
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.prepare.outputs.automation_sha }}
@@ -1030,9 +1040,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Developer/xcode/EncryptedMemories/UpgradeCheck/products
-          key: release-upgrade-${{ matrix.platform }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('scripts/upgrade-test/build_apps.py', '.github/scripts/release_identity.rb', '.github/scripts/release_build_number.rb', 'scripts/upgrade-test/overlays/**', 'Packages/EncryptedMemoriesKit/Sources/**/UpgradeTest*.swift') }}-${{ needs.prepare.outputs.tag }}
+          key: release-upgrade-${{ matrix.platform }}-${{ matrix.group }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('scripts/upgrade-test/build_apps.py', '.github/scripts/release_identity.rb', '.github/scripts/release_build_number.rb', 'scripts/upgrade-test/overlays/**', 'Packages/EncryptedMemoriesKit/Sources/**/UpgradeTest*.swift') }}-${{ needs.prepare.outputs.tag }}
           restore-keys: |
-            release-upgrade-${{ matrix.platform }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('scripts/upgrade-test/build_apps.py', '.github/scripts/release_identity.rb', '.github/scripts/release_build_number.rb', 'scripts/upgrade-test/overlays/**', 'Packages/EncryptedMemoriesKit/Sources/**/UpgradeTest*.swift') }}-
+            release-upgrade-${{ matrix.platform }}-${{ matrix.group }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('scripts/upgrade-test/build_apps.py', '.github/scripts/release_identity.rb', '.github/scripts/release_build_number.rb', 'scripts/upgrade-test/overlays/**', 'Packages/EncryptedMemoriesKit/Sources/**/UpgradeTest*.swift') }}-
 
       - name: Test installed upgrades
         id: journey
@@ -1041,7 +1051,7 @@ jobs:
           TARGET_COMMIT: ${{ needs.prepare.outputs.commit_sha }}
           TARGET_RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           GH_TOKEN: ${{ github.token }}
-          UPGRADE_SOURCES: ${{ needs.prepare.outputs.upgrade_sources }}
+          UPGRADE_SOURCES: ${{ matrix.sources }}
           UPGRADE_PLATFORM: ${{ matrix.platform }}
           UPGRADE_POINTS: ${{ matrix.points }}
           UPGRADE_OS: ${{ matrix.os }}
@@ -1049,10 +1059,7 @@ jobs:
           UPGRADE_RUNTIME_VERSION: ${{ matrix.runtime_version }}
         run: |
           set -euo pipefail
-          mapfile_path="$RUNNER_TEMP/upgrade-sources.txt"
-          python3 -c 'import json,os; print("\n".join(json.loads(os.environ["UPGRADE_SOURCES"])))' > "$mapfile_path"
-          sources=()
-          while IFS= read -r tag; do [[ -z "$tag" ]] || sources+=("$tag"); done < "$mapfile_path"
+          read -ra sources <<< "$UPGRADE_SOURCES"
           [[ "${#sources[@]}" -gt 0 ]] || { echo "::error::No supported upgrade source selected"; exit 1; }
           read -ra points <<< "$UPGRADE_POINTS"
           [[ "${#points[@]}" -gt 0 ]] || { echo "::error::No interruption point selected"; exit 1; }

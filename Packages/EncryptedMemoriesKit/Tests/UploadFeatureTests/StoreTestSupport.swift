@@ -23,6 +23,15 @@ func storeConnection(_ store: Any) throws -> SQLiteStoreConnection {
         Mirror(reflecting: store).children.first(where: { $0.label == "connection" })?.value as? SQLiteStoreConnection)
 }
 
+extension SQLiteStoreConnection {
+    /// Use only on a private test connection. The test holds the other writer until the blocked call returns.
+    func reportBusyImmediately(file: StaticString = #filePath, line: UInt = #line) {
+        withLock {
+            XCTAssertEqual(sqlite3_busy_timeout(database, 0), SQLITE_OK, file: file, line: line)
+        }
+    }
+}
+
 /// The photo backup controller's own queue store, including in Release tests without its DEBUG accessor.
 func photoBackupQueueStore(_ controller: Any) throws -> UploadBackupSyncQueueManifestStore {
     try XCTUnwrap(

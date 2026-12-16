@@ -39,20 +39,20 @@ final class MobileBulkRestoreUITests: XCTestCase {
         XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let albumSync = app.buttons["albumsync.settings"]
-        XCTAssertTrue(albumSync.waitForExistence(timeout: 10))
+        XCTAssertTrue(albumSync.waitForHostedExistence())
         albumSync.tap()
         let status = app.buttons["albumsync.notInAlbum.fixture-album-sync"]
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        XCTAssertTrue(status.waitForHostedExistence())
         status.tap()
 
         let photo = app.buttons["backup.failedItem.trashed fixture.heic"].firstMatch
-        XCTAssertTrue(photo.waitForExistence(timeout: 10))
+        XCTAssertTrue(photo.waitForHostedExistence())
         let bulk = app.buttons["backup.bulk.backUpAgain"]
-        XCTAssertTrue(bulk.waitForExistence(timeout: 10))
+        XCTAssertTrue(bulk.waitForHostedExistence())
         XCTAssertTrue(bulk.isEnabled)
         XCTAssertEqual(bulk.label, texts.action)
         bulk.tap()
-        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: XCUIApplication.dialogWaitTimeout))
+        XCTAssertTrue(app.alerts.firstMatch.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
         XCTAssertTrue(app.alerts.staticTexts[texts.title].exists)
         app.alerts.buttons[texts.cancel].tap()
         XCTAssertTrue(bulk.waitForExistence(timeout: XCUIApplication.dialogWaitTimeout))
@@ -60,10 +60,10 @@ final class MobileBulkRestoreUITests: XCTestCase {
 
         bulk.tap()
         let confirm = app.alerts.buttons["backup.bulk.confirm"]
-        XCTAssertTrue(confirm.waitForExistence(timeout: XCUIApplication.dialogWaitTimeout))
+        XCTAssertTrue(confirm.waitForHostedExistence(timeout: XCUIApplication.dialogWaitTimeout))
         try app.tapDialogButton("backup.bulk.confirm")
         let result = app.staticTexts["backup.bulk.result"]
-        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        XCTAssertTrue(result.waitForHostedExistence())
         XCTAssertEqual(result.label, texts.result, "A photo that stays deleted is never reported as restored")
         XCTAssertTrue(app.staticTexts[texts.detail].exists)
         XCTAssertTrue(photo.exists, "The photo that could not be restored keeps its row")

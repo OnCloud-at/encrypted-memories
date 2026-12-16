@@ -458,12 +458,17 @@ def unbuildable_names(source, tag, payload=PAYLOAD, git_repo=None):
             return None, None
         return ''.join(code), interpolated
 
-    def grep(word):
-        result = subprocess.run(['git', 'grep', '-qw', '-e', word, tag, '--',
+    def tagged_names(words):
+        # All candidates are single identifiers. Ask Git for the matching whole words in one traversal.
+        # Suppress file names and positions even when a developer enables them in the Git configuration.
+        if not words:
+            return set()
+        result = subprocess.run(['git', 'grep', '--no-color', '--no-line-number', '--no-column',
+                                 '--no-heading', '-a', '-h', '-o', '-w', '-F', '-f', '-', tag, '--',
                                  'Packages/EncryptedMemoriesKit/Sources'],
-                                cwd=git_repo or source, capture_output=True)
+                                input='\n'.join(sorted(words)).encode(), cwd=git_repo or source, capture_output=True)
         if result.returncode in (0, 1):
-            return result.returncode == 0
+            return set(result.stdout.decode().splitlines())
         detail = result.stderr.decode('utf-8', 'replace').strip() or f'exit {result.returncode}'
         raise JourneyError(f'Cannot read the tagged sources of {tag} for the test-entry guard: {detail}. '
                            f'The git history that holds {tag} must be reachable from the automation checkout.')
@@ -483,7 +488,7 @@ def unbuildable_names(source, tag, payload=PAYLOAD, git_repo=None):
         code = stripped + ('' if not interpolated else '\n' + '\n'.join(interpolated))
         texts[relative] = code
         declared |= set(re.findall(r'\b(?:func|var|let|case|associatedtype|class|struct|enum|protocol|actor|typealias)\s+(\w+)', code))
-    unknown = {}
+    candidates = {}
     for relative, text in texts.items():
         roots = set(re.findall(r'\b([A-Z]\w*)\s*\.', text))
         # A bare capitalized name (constructor, cast, conformance, metatype) compiles only
@@ -491,15 +496,10 @@ def unbuildable_names(source, tag, payload=PAYLOAD, git_repo=None):
         # that never take a member.
         bare = set(re.findall(r'(?<![\w.])\b([A-Z]\w*)\b(?!\s*\.)', text))
         members = set(re.findall(r'(?:\b[A-Z]\w*|\))\s*\.\s*([a-z]\w*)', text))
-        bad_roots = {root for root in roots if root not in framework_roots and root not in declared and not grep(root)}
-        bad_bare = {word for word in bare if word not in framework_roots and word not in compile_conditions
-                    and word not in declared and not grep(word)}
-        bad_members = {member for member in members if member not in exemptions
-                       and member not in framework_members and member not in declared and not grep(member)}
-        bad = bad_roots | bad_bare | bad_members
-        if bad:
-            unknown[relative] = sorted(bad)
-    return unknown
+        candidates[relative] = ((roots - framework_roots) | (bare - framework_roots - compile_conditions)
+                                | (members - exemptions - framework_members)) - declared
+    found = tagged_names(set().union(*candidates.values()))
+    return {path: sorted(names - found) for path, names in candidates.items() if not names <= found}
 
 
 def source_tree(repo, sha, destination, working_copy=False):
@@ -601,12 +601,14 @@ def test_project(source, automation, platform):
     ui = source / 'UpgradeUITests'
     ui.mkdir()
     shutil.copytree(automation / 'scripts/upgrade-test/UITests', ui, dirs_exist_ok=True)
+    # A cached candidate keeps its generated project. The next journey can add or remove UI helpers.
     target = f'''  UpgradeJourneyUITests:
     type: bundle.ui-testing
     platform: {platform}
     deploymentTarget: "26.0"
     sources:
-      - UpgradeUITests
+      - path: UpgradeUITests
+        type: syncedFolder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: at.oncloud.encryptedmemories.upgrade-test.runner
@@ -635,7 +637,25 @@ def test_project(source, automation, platform):
         path.write_bytes(plistlib.dumps(value))
 
 
-def build_app(repo, automation, tag, platform, root, historical=True, working_copy=False, metadata=None):
+def package_cache(source, candidate_source):
+    """Reuse downloads from this journey only when Xcode will resolve the same pinned graph."""
+    downloads = Path('build/XcodePackageCache.noindex')
+    private = source.parent / downloads
+    if candidate_source is None or candidate_source.parent.parent != source.parent.parent:
+        return private
+    lock = Path('EncryptedMemories.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved')
+    cache = candidate_source.parent / downloads
+    expected = source.parent.parent.resolve() / candidate_source.parent.name / downloads
+    if not cache.is_dir() or cache.resolve() != expected:
+        return private
+    try:
+        pins = (source / lock).read_bytes()
+        return cache if pins and pins == (candidate_source / lock).read_bytes() else private
+    except OSError:
+        return private
+
+
+def build_app(repo, automation, tag, platform, root, historical=True, working_copy=False, metadata=None, *, candidate_source=None):
     sha = output(['git', 'rev-parse', tag + '^{commit}'], repo)
     metadata = metadata or release_metadata(repo, automation, tag)
     if metadata['commit'] != sha and not working_copy:
@@ -671,16 +691,18 @@ def build_app(repo, automation, tag, platform, root, historical=True, working_co
     scheme = 'EncryptedMemoriesMobile' if platform == 'iOS' else 'EncryptedMemories'
     destination = 'generic/platform=iOS Simulator' if platform == 'iOS' else 'platform=macOS'
     dd = scratch / 'build/DerivedData.noindex'
+    # Keep SDK setup, working checkouts and compiled products private to this release.
+    cache = package_cache(source, candidate_source)
     command(['xcrun', 'xcodebuild', '-resolvePackageDependencies',
              '-project', 'EncryptedMemories.xcodeproj', '-scheme', scheme,
              '-clonedSourcePackagesDirPath', str(scratch / 'build/SourcePackages.noindex'),
-             '-packageCachePath', str(scratch / 'build/XcodePackageCache.noindex'),
+             '-packageCachePath', str(cache),
              '-onlyUsePackageVersionsFromResolvedFile'], cwd=source, env=env)
     signing = ['CODE_SIGNING_ALLOWED=YES', 'CODE_SIGN_IDENTITY=-'] if platform == 'iOS' else ['CODE_SIGNING_ALLOWED=NO']
     command(['xcrun', 'xcodebuild', 'build', '-project', 'EncryptedMemories.xcodeproj',
              '-scheme', scheme, '-configuration', 'Release', '-sdk', sdk, '-destination', destination,
              '-derivedDataPath', str(dd), '-clonedSourcePackagesDirPath', str(scratch / 'build/SourcePackages.noindex'),
-             '-packageCachePath', str(scratch / 'build/XcodePackageCache.noindex'),
+             '-packageCachePath', str(cache),
              '-disableAutomaticPackageResolution', '-onlyUsePackageVersionsFromResolvedFile',
              '-skipPackagePluginValidation', '-skipMacroValidation',
              *signing, 'MARKETING_VERSION=' + metadata['version'],

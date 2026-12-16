@@ -758,17 +758,10 @@ class AppStoreConnectTest < Minitest::Test
       responses.shift
     end
     sleeps = []
-    client = AppStoreConnect::Client.new(
-      issuer_id: "issuer",
-      key_id: "key",
-      private_key: OpenSSL::PKey::EC.generate("prime256v1").to_pem,
-      sleeper: ->(seconds) { sleeps << seconds }
-    )
+    client = retry_client(fake_http) { |seconds| sleeps << seconds }
 
     output, = capture_io do
-      assert_equal({ "ok" => true }, Net::HTTP.stub(:start, ->(*args, &block) { block.call(fake_http) }) {
-        client.get("/v1/apps?secret=query-token")
-      })
+      assert_equal({ "ok" => true }, client.get("/v1/apps?secret=query-token"))
     end
 
     assert_equal [3], sleeps
@@ -791,16 +784,9 @@ class AppStoreConnectTest < Minitest::Test
       responses.fetch(0)
     end
     sleeps = []
-    client = AppStoreConnect::Client.new(
-      issuer_id: "issuer",
-      key_id: "key",
-      private_key: OpenSSL::PKey::EC.generate("prime256v1").to_pem,
-      sleeper: ->(seconds) { sleeps << seconds }
-    )
+    client = retry_client(fake_http) { |seconds| sleeps << seconds }
 
-    result = Net::HTTP.stub(:start, ->(*args, &block) { block.call(fake_http) }) do
-      client.post("/v1/apps", body: { name: "test" })
-    end
+    result = client.post("/v1/apps", body: { name: "test" })
 
     assert_equal({ "created" => true }, result)
     assert_equal 2, calls
@@ -814,17 +800,10 @@ class AppStoreConnectTest < Minitest::Test
       calls += 1
       raise Net::ReadTimeout
     end
-    client = AppStoreConnect::Client.new(
-      issuer_id: "issuer",
-      key_id: "key",
-      private_key: OpenSSL::PKey::EC.generate("prime256v1").to_pem,
-      sleeper: ->(_seconds) { flunk "read timeout must not be retried" }
-    )
+    client = retry_client(fake_http) { flunk "read timeout must not be retried" }
 
     error = assert_raises(AppStoreConnect::TransportError) do
-      Net::HTTP.stub(:start, ->(*args, &block) { block.call(fake_http) }) do
-        client.post("/v1/apps", body: { name: "test" })
-      end
+      client.post("/v1/apps", body: { name: "test" })
     end
 
     assert_equal 1, calls
@@ -846,15 +825,10 @@ class AppStoreConnectTest < Minitest::Test
       responses.shift
     end
     sleeps = []
-    client = AppStoreConnect::Client.new(
-      issuer_id: "issuer",
-      key_id: "key",
-      private_key: OpenSSL::PKey::EC.generate("prime256v1").to_pem,
-      sleeper: ->(seconds) { sleeps << seconds }
-    )
+    client = retry_client(fake_http) { |seconds| sleeps << seconds }
 
     error = assert_raises(AppStoreConnect::APIError) do
-      Net::HTTP.stub(:start, ->(*args, &block) { block.call(fake_http) }) { client.get("/v1/apps") }
+      client.get("/v1/apps")
     end
 
     assert_equal 401, error.status
@@ -3300,6 +3274,21 @@ class AppStoreConnectTest < Minitest::Test
   end
 
   private
+
+  # Keep the fake connection local to one client. Minitest 6 no longer includes Object#stub.
+  def retry_client(http, &sleeper)
+    def http.start(*_args, **_options)
+      yield self
+    end
+
+    AppStoreConnect::Client.new(
+      issuer_id: "issuer",
+      key_id: "key",
+      private_key: OpenSSL::PKey::EC.generate("prime256v1").to_pem,
+      sleeper: sleeper,
+      http: http
+    )
+  end
 
   def release_manager(client)
     AppStoreConnect::ReleaseManager.new(

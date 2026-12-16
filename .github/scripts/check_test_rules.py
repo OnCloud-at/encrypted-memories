@@ -3,7 +3,7 @@
 
 The check reads the diff BASE_SHA...HEAD_SHA and looks only at ADDED lines of Swift test files.
 Lines that exist already are never flagged. A renamed file adds no line, and a line that the same diff
-removes elsewhere (a re-indented line, or a line that moves to another file) is not new. It reports file,
+removes from a test file (a re-indented line, or a line that moves to another test file) is not new. It reports file,
 line and rule, and it counts the added and removed test functions for the test budget.
 
 A deliberate exception is a comment on the same line or alone on the line above:
@@ -12,9 +12,12 @@ The check prints each exception that it honors.
 
 Usage: check_test_rules.py [--base SHA] [--head SHA] [--labels a,b,c --enforce-budget]
 BASE_SHA and HEAD_SHA from the environment are the defaults of --base and --head.
+Use --worktree at the root before a commit to check changes since HEAD, including new test files.
 """
 import argparse
+import bisect
 import functools
+import itertools
 import json
 import os
 import pathlib
@@ -32,15 +35,6 @@ EXCEPTION = re.compile(r"//\s*test-rule-exception:(.*)$")
 # Each rule has an id, the sentence that the report prints, and a pattern for the code part of a line.
 # The code part has its comments and string literals removed, so a rule never matches text inside them.
 RULES = (
-    ("real-clock-sleep", "Inject a test clock instead of sleeping on a real clock.",
-     # The C calls take a number. A bare sleep(for:) or sleep(until:) belongs to an injected sleeper.
-     re.compile(r"\bTask\s*\.\s*sleep\b|\bThread\s*\.\s*sleep\b|\bNSThread\s*\.\s*sleep\b"
-                r"|(?<![.\w])sleep\s*\(\s*[0-9]|(?<![.\w])(usleep|nanosleep)\s*\(")),
-    # A wait of the code under test, such as readiness.wait(for: id, timeout: .seconds(2)), is not matched:
-    # only XCTest expectations (an array, with or without self.) and the Dispatch waits take an array or a dispatch time.
-    ("wait-with-timeout", "Wait for an injected signal, not for an expectation with a timeout.",
-     re.compile(r"\bwaitForExpectations\s*\(|\bXCTWaiter\b|\bfulfillment\s*\(\s*of:|(?<!\w)(?<!func )wait\s*\(\s*for:\s*\["
-                r"|\.wait\s*\(\s*(wall)?[tT]imeout:\s*(\.now\s*\(|\.distantFuture|DispatchTime|DispatchWallTime)")),
     ("real-clock-elapsed", "Do not assert elapsed real time; advance a test clock.",
      re.compile(r"\b(ContinuousClock|SuspendingClock)\b|\bDate\s*\(\s*\)\s*\.\s*timeIntervalSince\s*\("
                 r"|\bDate\s*\.\s*now\s*\.\s*timeIntervalSince\s*\(|\.timeIntervalSinceNow\b|\bDispatch(Wall)?Time\s*\.\s*now\b"
@@ -64,8 +58,108 @@ NAME_RULE = ("slow-test-name", "A test named measure, performance or benchmark b
 
 # An XCUITest drives a separate process and has no clock to inject: the element wait is its only way to
 # synchronize. It stays allowed in a UI test target and is a violation in any other test target.
-ELEMENT_WAIT = re.compile(r"\.waitForExistence\s*\(|\.waitForNonExistence\s*\(")
-ELEMENT_WAIT_RULE = ("wait-with-timeout", "Wait for an injected signal, not for an expectation with a timeout.")
+ELEMENT_WAIT = re.compile(r"\.\s*waitFor(?:Non)?Existence\s*\(")
+# Match an XCTest expectation array or Dispatch time. A call to readiness.wait(for: id, ...) tests the product itself.
+EXPECTATION_WAIT = re.compile(
+    r"\bwaitForExpectations\s*\(|\bXCTWaiter\b|\bfulfillment\s*\(\s*of:|(?<!\w)(?<!func )wait\s*\(\s*for:\s*\["
+    r"|\.\s*wait\s*\(\s*(wall)?[tT]imeout:\s*(\.now\s*\(|\.distantFuture|DispatchTime|DispatchWallTime)")
+
+# These calls can wrap across lines. Do not match an injected clock's sleep(for:) or a single cooperative yield.
+DELAY = re.compile(
+    r"\b(?:Task(?:\s*<[\w.,\s]+>)?|(?:NS)?Thread)\s*\.\s*sleep\b"
+    r"|(?<![.\w])sleep\s*\(\s*[0-9]|(?<![.\w])(?:usleep|nanosleep)\s*\("
+    r"|(?<![.\w])(?<!await )(?<!func )sleep\s*\(\s*\w+\s*[.()]"
+    r"|\b(?:Darwin|Glibc)\s*\.\s*(?:u|nano)?sleep\s*\("
+    r"|\bRunLoop\s*\.\s*(?:current|main)\s*\.\s*run\s*\(\s*until\s*:"
+    r"|\.\s*asyncAfter\s*\(\s*(?:deadline|wallDeadline)\s*:\s*\.now\(\)\s*\+"
+    r"|\bTimer\s*\.\s*scheduledTimer\s*\("
+)
+EMPTY_YIELDS = re.compile(r"\bfor\s+_\s+in\s+\d[\d_]*\s*\.\.[.<]\s*\d[\d_]*\s*\{\s*await\s+Task\.yield\(\)\s*;?\s*\}")
+ASSERTION = r"(?P<check>\bXCTAssert(?:True|False)?|#expect|#require)\s*\(\s*(?P<negated>!)?\s*"
+# Match a named element, a field chain, a subscript or a simple row lookup. Leave compound conditions to review.
+RECEIVER = r'\w+(?:\s*(?:\.\s*\w+|\[\s*(?:""|\w+)\s*\]|\(\s*(?:""|\w+)?\s*\)))*\s*\.\s*'
+ARGUMENT = r"\s*\(\s*(?:timeout\s*:\s*(?P<limit>[\w.]+))?\s*\)"
+UI_WAIT = RECEIVER + r"(?P<method>waitFor(?:(?:Hosted|Non)?Existence|HostedDisappearance))" + ARGUMENT
+UI_ASSERTION = re.compile(ASSERTION + UI_WAIT + r"\s*(?=[,)])")
+UI_COMPARISON = re.compile(r"\bXCTAssert(?P<not_equal>Not)?Equal\s*\(\s*" + UI_WAIT
+                           + r"\s*,\s*(?P<expected>true|false)\s*(?=[,)])")
+UI_BINDING = re.compile(r"\blet\s+(?P<name>\w+)\s*=\s*" + UI_WAIT + r"\s+(?:try\s+)?"
+                        + ASSERTION + r"(?P=name)\s*(?=[,)])")
+UI_GUARD = re.compile(r"\bguard\s+" + UI_WAIT + r"\s*else\s*\{\s*XCTFail\s*\(")
+UI_TIMEOUT = re.compile(r"\bXCTAssertEqual\s*\(\s*" + RECEIVER + r"(?P<method>waitUntilGone)" + ARGUMENT
+                        + r"\s*,\s*\.timedOut\s*(?=[,)])")
+UI_PATTERNS = (UI_ASSERTION, UI_COMPARISON, UI_BINDING, UI_GUARD, UI_TIMEOUT)
+
+# Only a literal override on a required result is a violation. Negative checks often use a brief observation window.
+APP_LIMIT = re.compile(r"@(?:Test|Suite)\s*\([^)]*?(?P<trait>\.timeLimit)\s*\(")
+APP_POLL = (r"(?:try\s+)?await\s+(?P<poll>pollUntil|yieldUntil)\s*\(\s*timeout\s*:\s*"
+            r"\.(?:seconds|milliseconds|microseconds|nanoseconds)\s*\(\s*[\d_.]+\s*\)"
+            r"(?:\s*,[\w:().,\s]+)?\s*\)(?:\s*\{[^{}]*\})?")
+POSITIVE_CHECK = r"(?:\bXCTAssert(?:True)?|#expect|#require)\s*\(\s*"
+APP_ASSERTION = re.compile(POSITIVE_CHECK + APP_POLL + r"\s*(?=[,)])")
+APP_BINDING = re.compile(r"\blet\s+(?P<name>\w+)\s*=\s*" + APP_POLL + r"\s+(?:try\s+)?"
+                         + POSITIVE_CHECK + r"(?P=name)\s*(?=[,)])")
+APP_GUARD = re.compile(r"\bguard\s+" + APP_POLL + r"\s*else\s*\{\s*XCTFail\s*\(")
+APP_PATTERNS = (APP_LIMIT, APP_ASSERTION, APP_BINDING, APP_GUARD)
+
+
+def ui_wait_rule(match):
+    negative = match.re is UI_TIMEOUT
+    if match.re in (UI_ASSERTION, UI_BINDING):
+        negative = (match["check"] == "XCTAssertFalse") != bool(match["negated"])
+    elif match.re is UI_COMPARISON:
+        negative = (match["expected"] == "false") != bool(match["not_equal"])
+    limit = match["limit"]
+    if negative:
+        # A passing negative assertion spends the entire window. A 60-second control did so on every run.
+        if (limit in (None, "hostedUIWaitLimit")
+                or (re.fullmatch(r"\d[\d_]*(?:\.\d+)?", limit) and float(limit.replace("_", "")) >= 60)):
+            return "long-absence-wait", "Check the outcome after an event, or use a short explicit absence window."
+    elif (match["method"] == "waitForExistence" or
+          (match["method"] == "waitForHostedExistence" and
+           limit not in (None, "hostedUIWaitLimit", "XCUIApplication.dialogWaitTimeout"))):
+        return "hosted-state-wait", "Use waitForHostedExistence() for required UI elements. It checks immediately."
+    return None
+
+
+def wait_findings(path, codes, unchanged):
+    """Use context to find wrapped calls. Only report lines that the change adds."""
+    findings = {}
+    patterns = [DELAY, EMPTY_YIELDS, EXPECTATION_WAIT]
+    if not is_ui_test_file(path):
+        patterns.append(ELEMENT_WAIT)
+    if path.startswith("iOSUITests/"):
+        patterns.extend(UI_PATTERNS)
+    if path.startswith("iOSTests/"):
+        patterns.extend(APP_PATTERNS)
+    # A diff hunk can include context lines. Do not join calls across a gap in the diff.
+    for _, group in itertools.groupby(enumerate(codes), key=lambda entry: entry[1] - entry[0]):
+        numbers = [number for _, number in group]
+        text = "\n".join(codes[n] for n in numbers)
+        breaks = [i for i, char in enumerate(text) if char == "\n"]
+        for pattern in patterns:
+            for match in pattern.finditer(text):
+                offset = match.start()
+                if pattern in UI_PATTERNS:
+                    rule = ui_wait_rule(match)
+                    offset = match.start("method")
+                elif pattern in APP_PATTERNS:
+                    rule = "hosted-state-wait", "Use .hostedTimeLimit and the default pollUntil or yieldUntil timeout."
+                    offset = match.start("trait" if pattern is APP_LIMIT else "poll")
+                elif pattern is EMPTY_YIELDS:
+                    rule = "fixed-yields", "Signal readiness instead of yielding a fixed number of times."
+                elif pattern in (ELEMENT_WAIT, EXPECTATION_WAIT):
+                    rule = "wait-with-timeout", "Wait for a signal from the operation or inject a test clock."
+                else:
+                    rule = "real-clock-sleep", "Inject a test clock or wait for an observable result."
+                number = numbers[bisect.bisect_left(breaks, offset)]
+                if number in unchanged:
+                    first = bisect.bisect_left(breaks, match.start())
+                    last = bisect.bisect_left(breaks, match.end() - 1)
+                    number = next((n for n in numbers[first:last + 1] if n not in unchanged and codes[n].strip()), None)
+                if rule and number is not None:
+                    findings.setdefault(number, {})[rule[0]] = rule[1]
+    return findings
 
 # A UI test finds an element by its accessibility identifier when the app gives one. The visible text is a localized copy
 # that breaks when the copy or the language changes. The app gives the same element an identifier next to the
@@ -100,14 +194,22 @@ def identifiers_by_text(root=REPOSITORY):
     return found
 
 
-RANGE_BOUND = re.compile(r"\.\.[.<]\s*([0-9][0-9_]*)\b")
-STRIDE_BOUND = re.compile(r"\bstride\s*\([^)]*\b(?:to|through):\s*([0-9][0-9_]*)\b")
+INTEGER = r"(-?[0-9][0-9_]*)"
+# Match a complete range in a loop or collection expression. An operator or member access can make either endpoint computed.
+LITERAL_RANGE = re.compile(r"(?:^|\bin\b|[([{,]|(?<![=!<>])=(?!=))\s*" + INTEGER
+                           + r"\s*\.\.([.<])\s*" + INTEGER + r"(?=\s*(?:$|[)\]{},]|\bwhere\b))")
+LITERAL_STRIDE = re.compile(r"\bstride\s*\(\s*from:\s*" + INTEGER + r"\s*,\s*(to|through):\s*"
+                            + INTEGER + r"\s*,\s*by:\s*" + INTEGER + r"\s*\)")
 REPEAT_COUNT = re.compile(r"(?:\bArray|\[[^\]]*\])\s*\(\s*repeating:[^)]*\bcount:\s*([0-9][0-9_]*)\b")
 LOOP_CONTEXT = re.compile(r"\b(for|map|forEach|compactMap|flatMap|reduce|filter|allSatisfy|contains|stride|Array|Set)\b")
 STRING_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"')
-TEST_ATTRIBUTE = re.compile(r"^\s*@Test\b")
+TEST_ATTRIBUTE = re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*?@Test\b")
 FUNCTION = re.compile(r"\bfunc\s+(`[^`]+`|\w+)\s*[(<]")
-XCTEST_FUNCTION = re.compile(r"^\s*(?:(?:@\w+(?:\([^)]*\))?|override|public|private|internal|final)\s+)*func\s+(test\w*)\s*\(")
+XCTEST_FUNCTION = re.compile(
+    r"^\s*(?:(?:@\w+(?:\([^)]*\))?|override|public|internal|final)\s+)*"
+    r"func\s+(test\w*)\s*\(\s*\)\s*(?:(?:async|throws)\b\s*)*"
+    r"(?:->\s*(?:(?:Swift\.)?Void|\(\s*\))\s*)?(?=\{|$)"
+)
 DISPLAY_NAME = re.compile(r'@Test\s*\(\s*"((?:[^"\\]|\\.)*)"')
 SLOW_NAME = re.compile(r"^(test)?(measure|performance|benchmark)", re.IGNORECASE)
 LOOKAHEAD = 3
@@ -131,35 +233,51 @@ def code_of(line):
     return text if comment < 0 else text[:comment]
 
 
-def code_lines(lines):
+def code_lines(lines, comments=None):
     """Return {line number: code} for added lines, without comments of both kinds and without string literals.
 
-    A block comment that starts on an added line hides the following added lines until it ends. The state resets
-    when the line numbers skip, because a zero-context diff does not show what lies between two hunks.
+    Reset the state between hunks. The diff omits the intervening lines.
     """
     result = {}
-    in_block = False
+    depth = 0
+    multiline_end = None
     previous = None
     for number in sorted(lines):
         if previous is not None and number != previous + 1:
-            in_block = False
+            depth = 0
+            multiline_end = None
         previous = number
-        text = STRING_LITERAL.sub('""', lines[number])
+        text = lines[number]
         code = []
         index = 0
         while index < len(text):
-            if in_block:
-                end = text.find("*/", index)
+            if multiline_end:
+                end = text.find(multiline_end, index)
                 if end < 0:
-                    index = len(text)
-                else:
-                    in_block = False
-                    index = end + 2
-            elif text.startswith("//", index):
-                break
+                    break
+                index = end + len(multiline_end)
+                multiline_end = None
             elif text.startswith("/*", index):
-                in_block = True
+                depth += 1
                 index += 2
+            elif depth:
+                if text.startswith("*/", index):
+                    depth -= 1
+                    index += 2
+                else:
+                    index += 1
+            elif text.startswith("//", index):
+                if comments is not None:
+                    comments[number] = text[index:]
+                break
+            elif text.startswith('"""', index):
+                hashes = len(text[:index]) - len(text[:index].rstrip("#"))
+                multiline_end = '"""' + '#' * hashes
+                code.append('""')
+                index += 3
+            elif text[index] == '"' and (literal := STRING_LITERAL.match(text, index)):
+                code.append('""')
+                index = literal.end()
             else:
                 code.append(text[index])
                 index += 1
@@ -167,37 +285,42 @@ def code_lines(lines):
     return result
 
 
-def parse_diff(text):
-    """Return {path: (added, removed)}, each {line number: text}, from a zero-context unified diff."""
+def parse_diff(text, context=None):
+    """Keep context separate. It can identify a wrapped call, but can never count as a new violation or test."""
     files = {}
-    path = None
+    old_path = new_path = None
     old_no = new_no = old_left = new_left = 0
     for raw in text.splitlines():
         if old_left or new_left:
             if raw.startswith("+"):
-                files[path][0][new_no] = raw[1:]
+                files[new_path][0][new_no] = raw[1:]
                 new_no += 1
                 new_left -= 1
             elif raw.startswith("-"):
-                files[path][1][old_no] = raw[1:]
+                files[old_path][1][old_no] = raw[1:]
                 old_no += 1
                 old_left -= 1
+            elif raw.startswith(" "):
+                if context is not None:
+                    context.setdefault(new_path, {})[new_no] = raw[1:]
+                old_no += 1
+                new_no += 1
+                old_left -= 1
+                new_left -= 1
             continue
         if raw.startswith("--- "):
-            old_path = raw[4:]
-            path = old_path[2:] if old_path.startswith("a/") else None
+            old_path = raw[6:].rstrip("\t") if raw.startswith("--- a/") else None
         elif raw.startswith("+++ "):
-            new_path = raw[4:]
-            if new_path.startswith("b/"):
-                path = new_path[2:]
-            files.setdefault(path, ({}, {}))
+            new_path = raw[6:].rstrip("\t") if raw.startswith("+++ b/") else None
+            for path in (old_path, new_path):
+                if path is not None:
+                    files.setdefault(path, ({}, {}))
         elif raw.startswith("@@"):
             match = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", raw)
-            if match and path is not None:
+            if match and (old_path is not None or new_path is not None):
                 old_no, new_no = int(match.group(1)), int(match.group(3))
                 old_left = int(match.group(2) if match.group(2) is not None else 1)
                 new_left = int(match.group(4) if match.group(4) is not None else 1)
-                files.setdefault(path, ({}, {}))
     return files
 
 
@@ -205,7 +328,8 @@ def test_declarations(lines):
     """Return [(line number, name, display name)] for the test functions that these lines declare.
 
     A Swift Testing test is an @Test attribute and the function that follows it. An XCTest test is a function whose
-    name starts with test. A function right after an @Test line is counted once, with its attribute.
+    name starts with test and that takes no arguments and returns no value. A function right after an
+    @Test line is counted once, with its attribute.
     """
     found = []
     attributed = set()
@@ -234,13 +358,13 @@ def test_declarations(lines):
     return sorted(found)
 
 
-def exception_reason(lines, number):
+def exception_reason(lines, number, comments):
     """Return (reason, valid) of the marker on this line or alone on the line above, or None without a marker."""
     for candidate, comment_only in ((number, False), (number - 1, True)):
         line = lines.get(candidate)
         if line is None:
             continue
-        match = EXCEPTION.search(line)
+        match = EXCEPTION.match(comments.get(candidate, ""))
         if not match:
             continue
         if comment_only and not line.strip().startswith("//"):
@@ -251,15 +375,26 @@ def exception_reason(lines, number):
 
 
 def loop_size(code):
-    """The largest literal bound of a loop-like construct on this line, or 0."""
-    patterns = (RANGE_BOUND, STRIDE_BOUND, REPEAT_COUNT) if LOOP_CONTEXT.search(code) else (REPEAT_COUNT,)
-    bounds = [m.group(1) for pattern in patterns for m in pattern.finditer(code)]
-    return max((int(bound.replace("_", "")) for bound in bounds), default=0)
+    """The largest iteration count that literal values determine on this line, or 0."""
+    counts = [int(count.replace("_", "")) for count in REPEAT_COUNT.findall(code)]
+    if LOOP_CONTEXT.search(code):
+        for start, bound, end in LITERAL_RANGE.findall(code):
+            distance = int(end.replace("_", "")) - int(start.replace("_", ""))
+            counts.append(distance + (bound == "."))
+        for start, bound, end, step in LITERAL_STRIDE.findall(code):
+            step = int(step.replace("_", ""))
+            if step == 0:
+                continue
+            distance = int(end.replace("_", "")) - int(start.replace("_", ""))
+            distance = distance if step > 0 else -distance
+            counts.append((distance + (bound == "through") + abs(step) - 1) // abs(step))
+    return max([0, *counts])
 
 
 def removed_pool(files):
-    """The removed lines of the whole diff (every Swift file), as a count of each line without leading space."""
-    return Counter(text.strip() for _, removed in files.values() for text in removed.values() if text.strip())
+    """Count removed lines across all Swift test files, ignoring whitespace at the ends."""
+    return Counter(text.strip() for path, (_, removed) in files.items() if is_swift_test_file(path)
+                   for text in removed.values() if text.strip())
 
 
 def moved_lines(added, pool):
@@ -278,23 +413,24 @@ def moved_lines(added, pool):
     return moved
 
 
-def check_added_lines(path, lines, pool=None):
+def check_added_lines(path, lines, pool=None, context=None):
     """Return (violations, exceptions) of one test file. Each is a list of tuples that start with path and line."""
     violations, exceptions = [], []
     declared = {number: (name, display) for number, name, display in test_declarations(lines)}
     moved = moved_lines(lines, pool if pool is not None else Counter())
-    codes = code_lines(lines)
+    comments = {}
+    context = context or {}
+    codes = code_lines({**context, **lines}, comments)
+    waits = wait_findings(path, codes, moved | context.keys())
     for number in sorted(lines):
         code = codes[number]
         if code.strip() == "" or number in moved:
             continue
-        hits = []
+        hits = list(waits.get(number, {}).items())
         for rule_id, message, pattern in RULES:
             match = pattern.search(code)
             if match:
                 hits.append((rule_id, message))
-        if ELEMENT_WAIT.search(code) and not is_ui_test_file(path):
-            hits.append(ELEMENT_WAIT_RULE)
         if is_ui_test_file(path) and not path.startswith(UPGRADE_TEST_DIRECTORY):
             for _, text in UI_TEXT_QUERY.findall(lines[number]):
                 if text in identifiers_by_text():
@@ -307,7 +443,7 @@ def check_added_lines(path, lines, pool=None):
             if SLOW_NAME.match(name) or (display and SLOW_NAME.match(display)):
                 hits.append(NAME_RULE)
         for rule_id, message in hits:
-            marker = exception_reason(lines, number)
+            marker = exception_reason(lines, number, comments)
             if marker and marker[1]:
                 exceptions.append((path, number, rule_id, marker[0]))
             elif marker:
@@ -319,18 +455,33 @@ def check_added_lines(path, lines, pool=None):
     return violations, exceptions
 
 
-def git_diff(base, head):
-    command = ["git", "-c", "core.quotePath=false", "diff", "--unified=0", "--no-color", "--no-ext-diff", "-M"]
-    if base and subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], capture_output=True).returncode == 0:
+def git_diff(base, head, *, worktree=False):
+    command = ["git", "--no-optional-locks", "-c", "core.quotePath=false", "diff", "--unified=3", "--no-color", "--no-ext-diff", "-M"]
+    if worktree:
+        command += ["HEAD", "--", "*.swift"]
+    elif base and subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], capture_output=True).returncode == 0:
         command += [base + "..." + head, "--", "*.swift"]
     else:
         # No usable base (first push, a manual run): the last commit alone, like the whitespace check.
         command = ["git", "-c", "core.quotePath=false", "diff-tree", "-p", "--root", "-m", "--first-parent",
-                   "--unified=0", "--no-color", "--no-ext-diff", "-M", head, "--", "*.swift"]
+                   "--unified=3", "--no-color", "--no-ext-diff", "-M", head, "--", "*.swift"]
     result = subprocess.run(command, capture_output=True, text=True, errors="replace")
     if result.returncode != 0:
         raise SystemExit("git diff failed: " + result.stderr.strip())
     return result.stdout
+
+
+def add_untracked_tests(files):
+    """Include new Swift tests without staging any file. The ordinary Git diff has no untracked files."""
+    names = subprocess.check_output(["git", "ls-files", "-z", "--others", "--exclude-standard", "--", "*.swift"])
+    for path in os.fsdecode(names).split("\0"):
+        if not is_swift_test_file(path):
+            continue
+        file = pathlib.Path(path)
+        if file.is_symlink() or not file.is_file():
+            raise SystemExit(f"Cannot check {path}. Expected a regular Swift test file.")
+        removed = files.get(path, ({}, {}))[1]
+        files[path] = (dict(enumerate(file.read_text(encoding="utf-8").splitlines(), 1)), removed)
 
 
 def count_tests(files):
@@ -377,21 +528,28 @@ def main(argv=None):
     parser.add_argument("--labels", default="", help="Comma separated labels of the pull request.")
     parser.add_argument("--enforce-budget", action="store_true",
                         help="Fail when more than %d tests are added without the label %s." % (BUDGET_LIMIT, BUDGET_LABEL))
-    parser.add_argument("--diff-file", help="Read this unified diff instead of running git (for tests).")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--diff-file", help="Read this unified diff instead of running git (for tests).")
+    source.add_argument("--worktree", action="store_true", help="Check all local changes since HEAD from the repository root.")
     args = parser.parse_args(argv)
 
     if args.diff_file:
         with open(args.diff_file, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
     else:
-        text = git_diff(args.base, args.head)
-    files = parse_diff(text)
+        if args.worktree and subprocess.check_output(["git", "rev-parse", "--show-prefix"]).strip():
+            parser.error("Run --worktree from the repository root.")
+        text = git_diff(args.base, args.head, worktree=args.worktree)
+    context = {}
+    files = parse_diff(text, context)
+    if args.worktree:
+        add_untracked_tests(files)
 
     violations, exceptions = [], []
     pool = removed_pool(files)
     for path in sorted(files):
         if is_swift_test_file(path):
-            found, excused = check_added_lines(path, files[path][0], pool)
+            found, excused = check_added_lines(path, files[path][0], pool, context.get(path))
             violations += found
             exceptions += excused
     added, removed = count_tests(files)

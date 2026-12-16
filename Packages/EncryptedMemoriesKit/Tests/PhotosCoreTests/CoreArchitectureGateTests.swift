@@ -2467,6 +2467,11 @@ final class CoreArchitectureGateTests: XCTestCase {
         Set(imports(inSource: source).map(\.module))
     }
 
+    // The boundary rules inspect the same files several times. Key by the exact input, not a path:
+    // the sample rules can check different contents at the same path in one test process.
+    private typealias SourceImport = (module: String, reexported: Bool)
+    private static let importsBySource = Mutex<[Data: [SourceImport]]>([:])
+
     /// Every import declaration of `source` as (module, reexported).
     ///
     /// An import declaration may spread its pieces across lines: the `@` attributes, the
@@ -2477,9 +2482,11 @@ final class CoreArchitectureGateTests: XCTestCase {
     /// attributes or its access level always continues with an import or a declaration; only
     /// the continuation after `import` or a scoped kind names its module, so the join can
     /// manufacture no import the source does not declare.
-    private static func imports(inSource source: String) -> [(module: String, reexported: Bool)] {
+    private static func imports(inSource source: String) -> [SourceImport] {
+        let key = Data(source.utf8)
+        if let cached = importsBySource.withLock({ $0[key] }) { return cached }
         let stripped = stripCommentsAndStringLiterals(from: source)
-        var found: [(module: String, reexported: Bool)] = []
+        var found: [SourceImport] = []
 
         var pending: String?
         for rawLine in stripped.split(separator: "\n", omittingEmptySubsequences: false) {
@@ -2496,6 +2503,7 @@ final class CoreArchitectureGateTests: XCTestCase {
             }
         }
 
+        importsBySource.withLock { $0[key] = found }
         return found
     }
 

@@ -18,6 +18,9 @@ class IOSTestCommands(unittest.TestCase):
         (self.root / 'bin').mkdir()
         source = Path(__file__).resolve().parents[2] / 'scripts/verify-ios-app-tests.sh'
         shutil.copy(source, self.root / 'scripts')
+        self.ci_scripts = self.root / '.github/scripts'
+        self.ci_scripts.mkdir(parents=True)
+        shutil.copy(Path(__file__).with_name('nightly_ui_evidence.py'), self.ci_scripts)
         (self.root / 'scripts/build-paths.sh').write_text('''ENCRYPTED_MEMORIES_BUILD_ROOT="$TEST_ROOT"
 ENCRYPTED_MEMORIES_XCODE_SOURCE_PACKAGES="$TEST_ROOT/packages"
 ENCRYPTED_MEMORIES_XCODE_PACKAGE_CACHE="$TEST_ROOT/cache"
@@ -53,10 +56,14 @@ if sys.argv[1:3] == ['simctl', 'shutdown']:
     raise SystemExit(int(os.environ.get('TEST_SHUTDOWN_EXIT', '0')))
 if sys.argv[1:4] == ['xcresulttool', 'get', 'test-results']:
     total = int(os.environ.get('TEST_TOTAL', '7'))
-    print(json.dumps({'totalTestCount': total, 'passedTests': int(os.environ.get('TEST_PASSED', total)),
-                      'failedTests': 0, 'skippedTests': 0, 'expectedFailures': 0}))
+    passed = int(os.environ.get('TEST_PASSED', total))
+    print(os.environ.get('TEST_SUMMARY') or json.dumps({
+        'result': 'Passed' if passed else 'Skipped', 'totalTestCount': total, 'passedTests': passed,
+        'failedTests': 0, 'skippedTests': total - passed, 'expectedFailures': 0}))
     raise SystemExit(int(os.environ.get('TEST_XCRESULT_EXIT', '0')))
 if sys.argv[1:2] == ['xcodebuild']:
+    if '-resultBundlePath' in sys.argv:
+        os.makedirs(sys.argv[sys.argv.index('-resultBundlePath') + 1], exist_ok=True)
     raise SystemExit(int(os.environ.get('TEST_XCODEBUILD_EXIT', '0')))
 '''
         for name in ['xcrun', 'xcodegen']:
@@ -84,6 +91,7 @@ if sys.argv[1:2] == ['xcodebuild']:
         environment.update(TEST_BOOT_EXIT="0", TEST_PATCH_RUNTIME="0", TEST_TOTAL="7", TEST_XCRESULT_EXIT="0",
                            TEST_XCODEBUILD_EXIT="0", TEST_BOOT_START_EXIT="0", TEST_SHUTDOWN_EXIT="0")
         environment.pop('TEST_PASSED', None)
+        environment.pop('TEST_SUMMARY', None)
         environment.update(options)
         (self.root / "commands.jsonl").write_text("")
         result = subprocess.run(['bash', str(self.root / 'scripts/verify-ios-app-tests.sh'), mode],
@@ -409,7 +417,7 @@ if sys.argv[1:2] == ['xcodebuild']:
                                                  TEST_XCRESULT_EXIT=status,
                                                  IOS_TEST_RESULT_BUNDLE_PATH=str(self.root / 'results'))
                         self.assertEqual(result.returncode, 70, result.stderr)
-                        self.assertIn('executed no test', result.stderr)
+                        self.assertIn('could not read' if status != '0' else '0 passes', result.stderr)
 
     def test_a_test_run_in_which_every_test_was_skipped_fails(self):
         for mode in ['hosted', 'ui']:
@@ -434,6 +442,21 @@ if sys.argv[1:2] == ['xcodebuild']:
                 summary = self.summary_commands
                 self.assertEqual(len(summary), 1)
                 self.assertEqual(summary[0][summary[0].index('--path') + 1], str(self.root / 'results'))
+
+    def test_a_successful_process_does_not_overrule_the_test_report(self):
+        counts = dict(result='Passed', totalTestCount=1, passedTests=1, failedTests=0, skippedTests=0, expectedFailures=0)
+        for change in (dict(result='Failed'), dict(result='unknown'), dict(totalTestCount=0),
+                       dict(failedTests=1, totalTestCount=2), dict(passedTests=0, expectedFailures=1),
+                       dict(passedTests=True), dict(passedTests='1'), dict(skippedTests=-1, totalTestCount=0)):
+            with self.subTest(change=change):
+                result = self.run_script(IOS_TEST_RESULT_BUNDLE_PATH=str(self.root / 'results'),
+                                         TEST_SUMMARY=json.dumps({**counts, **change}))
+                self.assertEqual(result.returncode, 70, result.stdout)
+        # A device counts every iteration. The aggregate counts the final verdict of each case.
+        summary = {**counts, 'devicesAndConfigurations': [{**counts, 'passedTests': 1, 'failedTests': 1}]}
+        result = self.run_script('ui', IOS_TEST_RESULT_BUNDLE_PATH=str(self.root / 'results'),
+                                 TEST_SUMMARY=json.dumps(summary))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_the_count_is_not_checked_for_the_build_and_the_xcodebuild_status_wins(self):
         result = self.run_script(IOS_TEST_ACTION='build-for-testing', IOS_TEST_PREPARED='1',
@@ -540,9 +563,7 @@ if sys.argv[1:2] == ['xcodebuild']:
 
     def test_ui_diagnostics_wrap_the_complete_command_and_force_one_simulator(self):
         self.write_xctestrun('EncryptedMemoriesMobileCI_iphonesimulator27.0-arm64.xctestrun')
-        scripts = self.root / '.github/scripts'
-        scripts.mkdir(parents=True)
-        (scripts / 'collect_ui_wait_diagnostics.py').write_text(
+        (self.ci_scripts / 'collect_ui_wait_diagnostics.py').write_text(
             "import json, os, subprocess, sys\n"
             "from pathlib import Path\n"
             "Path(os.environ['TEST_ROOT'] + '/diagnostics.json').write_text(json.dumps(sys.argv[1:]))\n"

@@ -17,11 +17,11 @@ final class MobileAppLockUITests: XCTestCase {
         waitForLibrary()
         app.settingsButton.tap()
         let privacy = app.buttons["Privacy"]
-        XCTAssertTrue(privacy.waitForExistence(timeout: 10))
+        XCTAssertTrue(privacy.waitForHostedExistence())
         privacy.tap()
-        XCTAssertTrue(app.switches["Blur App Preview"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.switches["Blur App Preview"].waitForHostedExistence())
         let protection = app.switches["Require Face ID"]
-        XCTAssertTrue(protection.waitForExistence(timeout: 5), "Privacy must offer the optional app lock")
+        XCTAssertTrue(protection.waitForHostedExistence(), "Privacy must offer the optional app lock")
         // The labeled AX row is not the native thumb; tap the thumb inside its measured row.
         let thumb = protection.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
         thumb.tap()
@@ -29,14 +29,14 @@ final class MobileAppLockUITests: XCTestCase {
         let delay = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Lock After")).firstMatch
         // On a small display the row lies below the visible part of the list.
         app.scrollIntoView(delay)
-        XCTAssertTrue(delay.waitForExistence(timeout: 5))
+        XCTAssertTrue(delay.waitForHostedExistence())
         delay.tap()
         let immediately = app.buttons["Immediately"]
-        XCTAssertTrue(immediately.waitForExistence(timeout: 5))
+        XCTAssertTrue(immediately.waitForHostedExistence())
         immediately.tap()
         let privacyBack = app.navigationBars.buttons["Privacy"]
         if privacyBack.exists { privacyBack.tap() }
-        XCTAssertTrue(protection.waitForExistence(timeout: 5))
+        XCTAssertTrue(protection.waitForHostedExistence())
         thumb.tap()
         XCTAssertEqual(protection.wait(until: "value == '0'", timeout: 5), .completed)
         XCTAssertFalse(delay.exists)
@@ -50,10 +50,10 @@ final class MobileAppLockUITests: XCTestCase {
         waitForLibrary()
         app.settingsButton.tap()
         let privacy = app.buttons["Privacy"]
-        XCTAssertTrue(privacy.waitForExistence(timeout: 10))
+        XCTAssertTrue(privacy.waitForHostedExistence())
         privacy.tap()
         let widget = app.switches["settings.privacy.widgets"]
-        XCTAssertTrue(widget.waitForExistence(timeout: 5), "Privacy must offer the Widgets switch")
+        XCTAssertTrue(widget.waitForHostedExistence(), "Privacy must offer the Widgets switch")
         XCTAssertEqual(widget.label, "Widgets")
         XCTAssertEqual(widget.value as? String, "0", "widgets stay off until the person turns them on")
         // XCUITest refuses identifiers longer than 128 characters, so the long footer is matched by its label.
@@ -74,12 +74,12 @@ final class MobileAppLockUITests: XCTestCase {
 
         let protection = app.switches["Require Face ID"]
         app.scrollIntoView(protection)
-        XCTAssertTrue(protection.waitForExistence(timeout: 5))
+        XCTAssertTrue(protection.waitForHostedExistence())
         let protectionThumb = protection.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5))
         protectionThumb.tap()
         XCTAssertEqual(protection.wait(until: "value == '1'", timeout: 5), .completed)
         for _ in 0..<3 where !warning.exists { app.swipeDown() }
-        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        XCTAssertTrue(warning.waitForHostedExistence())
         attachScreenshot("Privacy Widgets with App Lock")
 
         app.scrollIntoView(protection)
@@ -110,7 +110,7 @@ final class MobileAppLockUITests: XCTestCase {
         app.settingsButton.tap()
         app.buttons["Privacy"].tap()
         let protection = app.switches["Require Passcode"]
-        XCTAssertTrue(protection.waitForExistence(timeout: 5))
+        XCTAssertTrue(protection.waitForHostedExistence())
         XCTAssertFalse(protection.isEnabled)
     }
 
@@ -136,7 +136,7 @@ final class MobileAppLockUITests: XCTestCase {
     private func assertCovered(result: String) {
         launch(result: result, enabled: true)
         let unlock = app.buttons["Unlock with Face ID"]
-        XCTAssertTrue(unlock.waitForExistence(timeout: 30))
+        XCTAssertTrue(unlock.waitForHostedExistence())
         XCTAssertEqual(unlock.wait(until: "enabled == true", timeout: 5), .completed)
         XCTAssertFalse(photo.exists, "Covered library controls must not be exposed")
         unlock.tap()

@@ -89,6 +89,7 @@ UI_RELEVANT_MODULES = (
 # `sources:` entry of the app and UI test targets to this rule.
 UI_TOOLING = (
     ".github/actions/prepare-apple-build/action.yml",
+    ".github/scripts/nightly_ui_evidence.py",
     ".github/scripts/queue_path_policy.py",
     ".github/scripts/runner_state.sh",
     ".github/scripts/run_ui_tests_with_retry.sh",
@@ -102,6 +103,7 @@ UI_TOOLING = (
     "scripts/build-paths.sh",
     "scripts/install-xcodegen.sh",
     "scripts/update-proton-sdk.sh",
+    "scripts/upgrade-test/UITests/TransientBanner.swift",
     "scripts/verify-ios-app-tests.sh",
 )
 

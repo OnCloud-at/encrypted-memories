@@ -17,7 +17,7 @@ final class MobileAppRouteUITests: XCTestCase {
 
     func testACollectionLinkOpensTheCollection() throws {
         try app.openThroughTheSystem("encryptedmemories://collection/favorites")
-        XCTAssertTrue(app.navigationBars["Favorites"].waitForExistence(timeout: 20), "Favorites did not open")
+        XCTAssertTrue(app.navigationBars["Favorites"].waitForHostedExistence(), "Favorites did not open")
     }
 
     func testALibraryLinkReturnsToTheLibrary() throws {
@@ -25,16 +25,16 @@ final class MobileAppRouteUITests: XCTestCase {
         try app.openThroughTheSystem("encryptedmemories://library")
         XCTAssertEqual(
             app.navigationBars["Collections"].waitUntilGone(timeout: 20), .completed, "the library did not open")
-        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence())
     }
 
     func testACollectionLinkReplacesAScreenOpenedInCollections() throws {
         openCollectionsTab()
         app.openRecentlyDeleted()
-        XCTAssertTrue(app.navigationBars["Recently Deleted"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Recently Deleted"].waitForHostedExistence())
 
         try app.openThroughTheSystem("encryptedmemories://collection/videos")
-        XCTAssertTrue(app.navigationBars["Videos"].waitForExistence(timeout: 20), "Videos did not open")
+        XCTAssertTrue(app.navigationBars["Videos"].waitForHostedExistence(), "Videos did not open")
     }
 
     func testUnknownAndMalformedLinksChangeNothing() throws {
@@ -52,31 +52,31 @@ final class MobileAppRouteUITests: XCTestCase {
 
     func testALinkWaitsWhileSettingsIsOpen() throws {
         let settings = app.settingsButton
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let done = app.buttons["Done"].firstMatch
-        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        XCTAssertTrue(done.waitForHostedExistence())
 
         try app.openThroughTheSystem("encryptedmemories://collection/favorites")
         XCTAssertTrue(done.waitForExistence(timeout: 5), "the link must not close Settings")
         XCTAssertFalse(app.navigationBars["Favorites"].exists, "the link opened behind Settings")
 
         done.tap()
-        XCTAssertTrue(app.navigationBars["Favorites"].waitForExistence(timeout: 20), "Favorites did not open after")
+        XCTAssertTrue(app.navigationBars["Favorites"].waitForHostedExistence(), "Favorites did not open after")
     }
 
     func testALinkWaitsWhileThePhotoViewerIsOpen() throws {
         // The first grid photo can sit under the bars of the iPhone Duo outer display; tap one that is visible.
         try app.visiblePhoto(beside: app.verticalTabColumn()).tap()
         let close = app.buttons["Close"]
-        XCTAssertTrue(close.waitForExistence(timeout: 10), "the viewer did not open")
+        XCTAssertTrue(close.waitForHostedExistence(), "the viewer did not open")
 
         try app.openThroughTheSystem("encryptedmemories://collection/favorites")
         XCTAssertTrue(close.waitForExistence(timeout: 5), "the link must not close the viewer")
         XCTAssertFalse(app.navigationBars["Favorites"].exists, "the link opened behind the viewer")
 
         close.tap()
-        XCTAssertTrue(app.navigationBars["Favorites"].waitForExistence(timeout: 20), "Favorites did not open after")
+        XCTAssertTrue(app.navigationBars["Favorites"].waitForHostedExistence(), "Favorites did not open after")
     }
 
     /// The link of a widget that is off opens Settings on its privacy page with the Widgets switch. Settings that
@@ -87,9 +87,9 @@ final class MobileAppRouteUITests: XCTestCase {
 
         closeSettingsFromThePrivacyPage()
         let settings = app.settingsButton
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
-        XCTAssertTrue(app.buttons["Privacy"].waitForExistence(timeout: 10), "Settings opens on its first page")
+        XCTAssertTrue(app.buttons["Privacy"].waitForHostedExistence(), "Settings opens on its first page")
         XCTAssertFalse(app.switches["settings.privacy.widgets"].exists)
     }
 
@@ -97,19 +97,19 @@ final class MobileAppRouteUITests: XCTestCase {
     /// not come back for the same link.
     func testTheWidgetOffLinkOpensThePrivacyPageInOpenSettings() throws {
         let settings = app.settingsButton
-        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        XCTAssertTrue(settings.waitForHostedExistence())
         settings.tap()
         let labs = app.buttons["Labs"]
-        XCTAssertTrue(labs.waitForExistence(timeout: 10))
+        XCTAssertTrue(labs.waitForHostedExistence())
         labs.tap()
-        XCTAssertTrue(app.navigationBars["Labs"].waitForExistence(timeout: 10), "Labs did not open")
+        XCTAssertTrue(app.navigationBars["Labs"].waitForHostedExistence(), "Labs did not open")
 
         try app.openThroughTheSystem("encryptedmemories://settings/privacy")
         assertThePrivacySettingsShowTheWidgetsSwitch()
         closeSettingsFromThePrivacyPage()
         XCTAssertFalse(app.navigationBars["Privacy"].waitForExistence(timeout: 3), "Settings came back")
         XCTAssertFalse(app.buttons["Done"].exists, "Settings came back")
-        XCTAssertTrue(app.navigationBars["Library"].waitForExistence(timeout: 10), "the library shows again")
+        XCTAssertTrue(app.navigationBars["Library"].waitForHostedExistence(), "the library shows again")
     }
 
     /// The same link starts the app when it is not running and still opens the privacy settings once the saved
@@ -130,13 +130,13 @@ final class MobileAppRouteUITests: XCTestCase {
 
     private func assertThePrivacySettingsShowTheWidgetsSwitch() {
         XCTAssertTrue(app.navigationBars["Privacy"].waitForHostedExistence(), "the privacy settings did not open")
-        XCTAssertTrue(app.switches["settings.privacy.widgets"].waitForExistence(timeout: 10), "no Widgets switch")
+        XCTAssertTrue(app.switches["settings.privacy.widgets"].waitForHostedExistence(), "no Widgets switch")
     }
 
     private func openCollectionsTab() {
         let collections = app.tab(titled: "Collections")
-        XCTAssertTrue(collections.waitForExistence(timeout: 20))
+        XCTAssertTrue(collections.waitForHostedExistence())
         collections.tap()
-        XCTAssertTrue(app.navigationBars["Collections"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Collections"].waitForHostedExistence())
     }
 }

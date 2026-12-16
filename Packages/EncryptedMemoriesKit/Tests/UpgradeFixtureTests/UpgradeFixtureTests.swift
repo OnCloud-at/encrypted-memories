@@ -212,8 +212,11 @@ import XCTest
                 "upgrade-check-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: root) }
+            var expectedCounts: [String: Int] = [:]
             for release in releases {
-                _ = try manifest(release)
+                for (scenario, snapshots) in try manifest(release).scenarios {
+                    expectedCounts["\(release.tag)/\(scenario)"] = snapshots.count
+                }
                 let pool = root.appendingPathComponent(release.tag)
                 try FileManager.default.createDirectory(at: pool, withIntermediateDirectories: true)
                 let archive = try fixtureRoot().appendingPathComponent("\(release.tag)/corpus.tar.gz")
@@ -227,15 +230,19 @@ import XCTest
                 try fixtureRequire(extraction.terminationStatus == 0, "Corpus extraction failed: \(release.tag)")
             }
 
-            let limit = max(1, min(3, ProcessInfo.processInfo.activeProcessorCount / 2))
+            // Round up on the three-core hosted Mac. Each process has its own data and temporary files.
+            let limit = max(1, min(3, (ProcessInfo.processInfo.activeProcessorCount + 1) / 2))
             let slots = DispatchSemaphore(value: limit)
             let group = DispatchGroup()
             let results = Results()
-            for release in releases {
-                for scenario in FixtureWorkloads.scenarios {
+            // Start the large backup scenarios first. Admit work in this order even when the queue is busy.
+            for scenario in FixtureWorkloads.scenarios {
+                for release in releases {
+                    let label = "\(release.tag)/\(scenario)"
+                    let expected = expectedCounts[label] ?? 0
+                    slots.wait()
                     group.enter()
                     DispatchQueue.global().async {
-                        slots.wait()
                         defer {
                             slots.signal()
                             group.leave()
@@ -245,7 +252,6 @@ import XCTest
                                 DispatchTime.now().uptimeNanoseconds < deadline.uptimeNanoseconds,
                                 "Upgrade verification exceeded its total deadline")
                             let pool = root.appendingPathComponent(release.tag)
-                            let label = "\(release.tag)/\(scenario)"
                             let log = pool.appendingPathComponent("\(scenario).log")
                             FileManager.default.createFile(atPath: log.path, contents: nil)
                             let output = try FileHandle(forWritingTo: log)
@@ -288,11 +294,12 @@ import XCTest
                                     "\(label): worker exit \(process.terminationStatus)\n\(errors.joined(separator: "\n"))\n\(text.suffix(1500))"
                                 )
                             } else {
-                                let marker = "Verified upgrade scenario: \(label)"
-                                if let range = text.range(of: marker) {
+                                let marker = "Verified upgrade scenario: \(label), boundaries: \(expected),"
+                                if expected > 0, let range = text.range(of: marker) {
+                                    results.recordVerified(label)
                                     print(text[range.lowerBound...].split(separator: "\n").first ?? Substring(marker))
                                 } else {
-                                    results.append("\(label): worker did not verify any recorded boundaries")
+                                    results.append("\(label): worker did not verify all \(expected) boundaries")
                                 }
                             }
                         } catch { results.append("\(release.tag)/\(scenario): \(error)") }
@@ -301,6 +308,7 @@ import XCTest
             }
             group.wait()
             for failure in results.failures { XCTFail(failure) }
+            XCTAssertEqual(results.verified.sorted(), expectedCounts.keys.sorted(), "Verify each scenario exactly once")
             let elapsed = started.duration(to: .now)
             print("Upgrade corpus verification duration: \(elapsed)")
             XCTAssertLessThan(elapsed, .seconds(budget), "Upgrade verification exceeds the CI runtime budget")
@@ -326,7 +334,10 @@ import XCTest
             let snapshots = try XCTUnwrap(try manifest(release).scenarios[scenario])
             let pool = URL(fileURLWithPath: poolPath)
             var expectedFailures = 0
+            var verified = 0
             for snapshot in snapshots {
+                try fixtureRequire(
+                    snapshot.event.id == verified + 1, "Missing or repeated boundary in \(tag)/\(scenario)")
                 let root = pool.appendingPathComponent("data-\(scenario)")
                 print(
                     "Checking \(tag)/\(scenario) boundary \(snapshot.event.id) \(snapshot.event.kind) \(snapshot.event.path)"
@@ -395,9 +406,10 @@ import XCTest
                     reportFailure()
                 }
                 try FileManager.default.removeItem(at: root)
+                verified += 1
             }
             print(
-                "Verified upgrade scenario: \(tag)/\(scenario), boundaries: \(snapshots.count), expected failures: \(expectedFailures)"
+                "Verified upgrade scenario: \(tag)/\(scenario), boundaries: \(verified), expected failures: \(expectedFailures)"
             )
         }
 
@@ -442,8 +454,11 @@ import XCTest
         private final class Results: @unchecked Sendable {
             private let lock = NSLock()
             private var values: [String] = []
+            private var labels: [String] = []
             func append(_ value: String) { lock.withLock { values.append(value) } }
+            func recordVerified(_ label: String) { lock.withLock { labels.append(label) } }
             var failures: [String] { lock.withLock { values } }
+            var verified: [String] { lock.withLock { labels } }
         }
     }
 #endif

@@ -54,6 +54,13 @@ class FilterTests(unittest.TestCase):
         self.assertIsNone(expression)
         self.assertIn("Swift Testing", reason)
 
+    def test_a_swiftpm_target_failure_cannot_hide_behind_a_passing_repetition(self):
+        log = XCTEST_FAILS + SWIFT_TESTING_RETRIED + """Note: Some test targets reported failures:
+  - Kit (XCTest)
+  - Kit (Swift Testing)
+"""
+        self.assertIsNone(retry.retry_filter(log)[0])
+
     def test_a_run_without_a_failed_xctest_case_is_not_retried(self):
         for text in ("", SWIFT_TESTING_FAILS, "error: fatalError\n", "Test Case '-[Kit.A testB]' passed (0.1 seconds).\n"):
             self.assertIsNone(retry.retry_filter(text)[0], text)
@@ -101,6 +108,22 @@ class FilterTests(unittest.TestCase):
         expression, _ = retry.retry_filter(XCTEST_FAILS + XCTEST_FAILS)
         self.assertEqual(2, expression.count("|") + 1)
 
+    def test_interleaved_output_cannot_omit_a_failed_case_or_hide_another_failure(self):
+        prefix = "[ResourcePermit] action=acquire inte"
+        terminal = "Test Case '-[Kit.Outer.Probe testHealthRace]' failed"
+        first = XCTEST_FAILS.replace(terminal, prefix + terminal)
+        self.assertEqual(retry.retry_filter(XCTEST_FAILS), retry.retry_filter(first))
+        for log in (first.replace(terminal, "missing result"),
+                    first + prefix + "✘ Test stale() failed after 0.02 seconds with 1 issue.\n",
+                    first + prefix + "error: Exited with unexpected signal code 11\n",
+                    first + "◇ Test run started.\n◇ Test late() started.\n",
+                    first.replace("XCTAssertEqual", "Fatal error: Index out of range"),
+                    first.replace("XCTAssertEqual", "error: Exited with unexpected signal code 11"),
+                    first.replace("XCTAssertEqual", "/work/A.swift:1: error: -[Kit.Other testMissing] : failed"),
+                    first + "/work/A.swift:1: error: -[Kit.Other testMissing] : XCTAssert failed\n"):
+            with self.subTest(log=log):
+                self.assertIsNone(retry.retry_filter(log)[0], log)
+
 
 class ReportTests(unittest.TestCase):
     def test_the_report_lists_swift_testing_repetitions_and_xctest_retries_that_passed(self):
@@ -124,6 +147,14 @@ class ReportTests(unittest.TestCase):
 
     def test_a_swift_testing_test_that_failed_in_both_repetitions_is_not_listed(self):
         self.assertEqual([], retry.passed_on_repetition(SWIFT_TESTING_FAILS))
+
+    def test_archived_argument_repetitions_use_the_name_without_the_argument(self):
+        log = """◇ Test case passing 1 argument value → 1 to row(_:) started (repetition 2).
+✔ Test row(_:) with 2 test cases passed after 0.001 seconds.
+◇ Test case passing 1 argument value → 1 to "Many scenarios" started (repetition 2).
+✔ Test "Many scenarios" with 3 test cases passed after 0.001 seconds.
+"""
+        self.assertEqual(["row(_:)", '"Many scenarios"'], retry.passed_on_repetition(log))
 
     def test_a_run_without_a_retry_says_so_and_writes_no_annotation(self):
         with tempfile.TemporaryDirectory() as directory:

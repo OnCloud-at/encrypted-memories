@@ -53,21 +53,18 @@ final class MobileRevertToOriginalUITests: XCTestCase {
         app.launch()
     }
 
-    /// Opens the first visible photo and its More menu. The viewer asks for the original after the photo stayed on
-    /// screen, so the menu items appear after a wait of unknown length.
+    /// Opens the first visible photo and waits for its original before opening the menu.
     @discardableResult
     private func openViewerMenu(_ copy: Copy) throws -> (more: XCUIElement, command: XCUIElement) {
         let column = copy.language == "en" ? try app.verticalTabColumn() : nil
         let photo = try app.visiblePhoto(beside: column)
         openedPhotoLabel = photo.label
         photo.tap()
-        let more = app.viewerMoreButton
-        XCTAssertTrue(more.waitForExistence(timeout: 30), "the viewer shows no More menu")
-        more.tap()
+        let more = app.openEditedPhotoMenu()
         let showOriginal = app.buttons[copy.showOriginal]
         let command = app.buttons[copy.command]
-        XCTAssertTrue(showOriginal.waitForExistence(timeout: 30), "the More menu offers no \(copy.showOriginal)")
-        XCTAssertTrue(command.waitForExistence(timeout: 10), "the More menu offers no \(copy.command)")
+        XCTAssertTrue(showOriginal.waitForHostedExistence(), "the More menu offers no \(copy.showOriginal)")
+        XCTAssertTrue(command.waitForHostedExistence(), "the More menu offers no \(copy.command)")
         XCTAssertGreaterThan(command.frame.minY, showOriginal.frame.minY, "the command sits below Show Original")
         return (more, command)
     }
@@ -90,7 +87,7 @@ final class MobileRevertToOriginalUITests: XCTestCase {
         let (more, command) = try openViewerMenu(copy)
         command.tap()
         let alert = app.alerts[copy.title]
-        XCTAssertTrue(alert.waitForExistence(timeout: 10), "the confirmation did not appear")
+        XCTAssertTrue(alert.waitForHostedExistence(), "the confirmation did not appear")
         XCTAssertTrue(alert.staticTexts[copy.message].exists, "the confirmation shows the frozen message")
         XCTAssertEqual(
             Set(distinctButtons(of: alert)), [copy.confirm, copy.cancel], "the confirmation has these two buttons")
@@ -109,7 +106,7 @@ final class MobileRevertToOriginalUITests: XCTestCase {
         XCTAssertTrue(more.exists, "the viewer is still open")
         more.tap()
         XCTAssertTrue(
-            app.buttons[Copy.english.command].waitForExistence(timeout: 10),
+            app.buttons[Copy.english.command].waitForHostedExistence(),
             "the command is available again after Cancel")
     }
 

@@ -28,14 +28,14 @@ final class MobileVerticalBarsUITests: XCTestCase {
         waitForPhotos()
         app.tab(titled: "Collections").tap()
         let newAlbum = app.barButton(titled: "Create Album")
-        XCTAssertTrue(newAlbum.waitForExistence(timeout: 10))
+        XCTAssertTrue(newAlbum.waitForHostedExistence())
         newAlbum.tap()
         let createEntry = app.collectionViews.buttons["Create Album"].firstMatch
-        XCTAssertTrue(createEntry.waitForExistence(timeout: 10))
+        XCTAssertTrue(createEntry.waitForHostedExistence())
         XCTAssertTrue(createEntry.isEnabled)
         createEntry.tap()
         let name = app.textFields["Album name"]
-        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertTrue(name.waitForHostedExistence())
         let cancel = app.barButton(titled: "Cancel")
         let create = app.barButton(titled: "Create")
         XCTAssertTrue(cancel.isHittable)
@@ -44,9 +44,9 @@ final class MobileVerticalBarsUITests: XCTestCase {
         cancel.tap()
         XCTAssertEqual(name.waitUntilGone(timeout: 10), .completed)
         newAlbum.tap()
-        XCTAssertTrue(createEntry.waitForExistence(timeout: 10))
+        XCTAssertTrue(createEntry.waitForHostedExistence())
         createEntry.tap()
-        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertTrue(name.waitForHostedExistence())
         name.tap()
         name.typeText("Toolbar Album")
         XCTAssertTrue(create.isEnabled)
@@ -56,14 +56,14 @@ final class MobileVerticalBarsUITests: XCTestCase {
         let createdAlbum = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Toolbar Album'")).firstMatch
         // Collections creates album rows lazily, below the smart categories on a short display.
         for _ in 0..<4 where !createdAlbum.exists { app.collectionViews.firstMatch.swipeUp() }
-        XCTAssertTrue(createdAlbum.waitForExistence(timeout: 10), "Create did not add the album")
+        XCTAssertTrue(createdAlbum.waitForHostedExistence(), "Create did not add the album")
     }
 
     /// The viewer keeps the area behind a vertical bar black instead of extending the photo into it (#924).
     func testTheViewerKeepsTheAreaBehindAVerticalBarBlack() throws {
         let column = try requireVerticalTabColumn()
         try app.visiblePhoto(beside: column).tap()
-        XCTAssertTrue(app.barButton(titled: "Close").waitForExistence(timeout: 10))
+        XCTAssertTrue(app.barButton(titled: "Close").waitForHostedExistence())
         let window = app.windows.firstMatch.frame
         let barIsTrailing = column.midX > window.midX
         let edge = CGPoint(x: barIsTrailing ? window.maxX - 2 : window.minX + 2, y: window.midY)

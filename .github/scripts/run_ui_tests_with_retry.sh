@@ -19,19 +19,25 @@ shutdown_seconds="${UI_TEST_SIMCTL_SECONDS:-60}"
 bundle="${IOS_TEST_RESULT_BUNDLE_PATH:-}"
 logs="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 
-# The matched strings. The first is the runner error line of xcodebuild and is anchored at the start of the line, so
-# text that a test prints inside a line cannot match it. The second is the XCTest line that announces a test case;
-# it is matched anywhere, because a false match only prevents a retry.
+# Match xcodebuild's runner error at the start of the line, never text inside another diagnostic.
 runner_error='^[[:space:]]*[A-Za-z0-9_.-]+-Runner \([0-9]+\) encountered an error \('
 bootstrap_texts='(Early unexpected exit, operation never finished bootstrapping'
 bootstrap_texts+='|The test runner crashed while preparing to run tests)'
+# There is no PID when SpringBoard refuses to start the runner. Do not retry a refusal for the app itself.
+busy='^[[:space:]]*EncryptedMemoriesMobileUITests-Runner encountered an error \(Failed to install or launch the test runner\. '
+busy+='\(Underlying Error: Simulator device failed to launch at\.oncloud\.encryptedmemories\.uitests\.xctrunner\. '
+busy+='The request was denied by service delegate \(SBMainWorkspace\) for reason: Busy \("Application failed preflight checks"\)\.'
 runner_failed_to_bootstrap() {
-  local log="$1"
-  grep -q -E "${runner_error}${bootstrap_texts}" "$log" || return 1
-  if grep -q -E "Test Case '.*' started" "$log"; then
-    return 1
+  local log="$1" matched
+  matched="$(LC_ALL=C grep -aE "${runner_error}${bootstrap_texts}|$busy" "$log")" || return 1
+  # Serial and parallel XCTest output differ. A recorded result also proves that a case ran.
+  # Only exit 1 confirms no match. A read error must keep the original failure.
+  LC_ALL=C grep -aqE "Test [Cc]ase '|error: -\[" "$log"
+  [[ $? == 1 ]] || return 1
+  # A runner that never started may have left no bundle. An existing bundle must support the log.
+  if [[ -n "$bundle" && ( -e "$bundle" || -L "$bundle" ) ]]; then
+    python3 -I "$(dirname "${BASH_SOURCE[0]}")/nightly_ui_evidence.py" --check-bootstrap "$bundle" <<< "$matched"
   fi
-  return 0
 }
 
 # The simulator that attempt 1 used: the destination line of the test script. No valid id means no shutdown.
@@ -51,8 +57,14 @@ retried=false
 while true; do
   log="$logs/ios-ui-attempt$attempt.log"
   "$@" 2>&1 | tee "$log"
-  status=${PIPESTATUS[0]}
-  if [[ $status -eq 0 ]] || (( attempt > max_retries )) || ! runner_failed_to_bootstrap "$log"; then
+  statuses=("${PIPESTATUS[@]}")
+  status=${statuses[0]}
+  # Include case retries inside a successful xcodebuild run. The result bundle remains authoritative.
+  if [[ ${statuses[1]} -eq 0 ]] && LC_ALL=C grep -aqE "^Test Case '.*' (passed|failed) \(" "$log"; then
+    python3 -I "$(dirname "${BASH_SOURCE[0]}")/report_test_durations.py" "$log" --label "iOS UI attempt $attempt" --ui ||
+      echo "UI timing report unavailable for attempt $attempt."
+  fi
+  if [[ $status -ne 65 || ${statuses[1]} -ne 0 ]] || (( attempt > max_retries )) || ! runner_failed_to_bootstrap "$log"; then
     break
   fi
   retried=true

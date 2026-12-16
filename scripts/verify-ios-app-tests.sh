@@ -301,20 +301,7 @@ else
 fi
 [[ "$TEST_STATUS" -eq 0 ]] || exit "$TEST_STATUS"
 
-# A test run that executed no test is a failure, however xcodebuild ended: a test run file or a selection that matches
-# nothing must not pass, and neither must a run in which every test was skipped. The numbers come from the result bundle,
-# so the check needs IOS_TEST_RESULT_BUNDLE_PATH (CI sets it in both test steps).
+# Both CI test steps require a passing result and consistent counts in the bundle, even if xcodebuild returned zero.
 if [[ "$ACTION" != "build-for-testing" && -n "${IOS_TEST_RESULT_BUNDLE_PATH:-}" ]]; then
-  EXECUTED_TESTS=""
-  if RESULT_SUMMARY="$(xcrun xcresulttool get test-results summary --path "$IOS_TEST_RESULT_BUNDLE_PATH" 2>/dev/null)"; then
-    EXECUTED_TESTS="$(printf '%s' "$RESULT_SUMMARY" | python3 -c '
-import json, sys
-summary = json.load(sys.stdin)
-print(sum(int(summary.get(key, 0)) for key in ("passedTests", "failedTests", "expectedFailures")), summary["totalTestCount"])' 2>/dev/null || true)"
-  fi
-  if [[ ! "$EXECUTED_TESTS" =~ ^[1-9][0-9]*\ [0-9]+$ ]]; then
-    echo "[ios-tests] the test run executed no test (passed, failed and expected failures: ${EXECUTED_TESTS%% *}); this is a failure." >&2
-    exit 70
-  fi
-  echo "[ios-tests] executed tests: ${EXECUTED_TESTS%% *} (${EXECUTED_TESTS##* } in total, skipped ones included)"
+  python3 -I "$ROOT/.github/scripts/nightly_ui_evidence.py" --check-run "$IOS_TEST_RESULT_BUNDLE_PATH" || exit 70
 fi

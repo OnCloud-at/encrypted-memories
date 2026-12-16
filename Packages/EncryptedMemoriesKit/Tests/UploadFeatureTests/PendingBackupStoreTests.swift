@@ -1303,6 +1303,7 @@ final class PendingBackupStoreTests: XCTestCase {
         let blocker = try XCTUnwrap(handle)
         defer { sqlite3_close(blocker) }
         XCTAssertEqual(sqlite3_exec(blocker, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
+        try pendingConnection().reportBusyImmediately()
 
         XCTAssertFalse(store.recordUploadEvidence(key, revision: UploadBackupRevision(rawValue: 1), at: date))
         XCTAssertEqual(

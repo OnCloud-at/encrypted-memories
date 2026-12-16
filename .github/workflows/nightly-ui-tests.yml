@@ -294,6 +294,16 @@ jobs:
           build-profile: app
           save-cache: "false"
 
+      # Start this exact Duo during compilation. The test step still waits for bootstatus.
+      - name: Start the simulator
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          IOS_TEST_ACTION: boot-simulator
+          IOS_TEST_DESTINATION: platform=iOS Simulator,id=${{ steps.duo.outputs.udid }}
+        run: bash ./scripts/verify-ios-app-tests.sh
+
       - name: Build the app and both simulator test bundles once
         id: test-build
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}

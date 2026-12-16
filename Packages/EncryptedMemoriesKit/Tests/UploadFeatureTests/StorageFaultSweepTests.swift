@@ -58,15 +58,22 @@ final class StorageFaultSweepTests: XCTestCase {
     /// One assertion over all cases, so a failing case never hides behind an earlier one in the test log.
     func testEveryRegisteredOperationKeepsTheRulesAtEveryPoint() async throws {
         XCTAssertFalse(storageFaultCases.isEmpty)
-        XCTAssertEqual(Set(storageFaultCases.map(\.id)), Set(Self.pointCounts.keys), "every pinned case runs")
-        let findings = try await sweepFindings(storageFaultCases, pointCounts: Self.pointCounts)
+        // The backup run has its own files, clock and fake remote. Keep its fault points in order and
+        // overlap only this run with the other cases, which can share fixture paths with each other.
+        let groups = Dictionary(grouping: storageFaultCases) { $0 is BackupRunCase }
+        async let backup = Self.sweep(groups[true] ?? [], pointCounts: Self.pointCounts)
+        let rest = await Self.sweep(groups[false] ?? [], pointCounts: Self.pointCounts)
+        let reports = await rest + backup
+        XCTAssertEqual(reports.map(\.id).sorted(), Self.pointCounts.keys.sorted(), "every pinned case runs once")
+        let findings = reports.flatMap(\.findings)
         XCTAssertTrue(findings.isEmpty, "\n" + findings.joined(separator: "\n"))
     }
 
     func testACaseThatCannotCompleteDoesNotHideTheOthers() async throws {
-        let findings = try await sweepFindings([
+        let reports = await Self.sweep([
             ProbeCase(flaw: .failsWithoutAFault), ProbeCase(flaw: .deleteBeforeReplace),
         ])
+        let findings = reports.flatMap(\.findings)
         XCTAssertEqual(findings.count, 2, findings.joined(separator: "\n"))
         XCTAssertTrue(findings.first?.hasPrefix("probe.failsWithoutAFault did not complete: ") ?? false)
         XCTAssertTrue(findings.last?.hasPrefix("probe.deleteBeforeReplace violates the rules:") ?? false)
@@ -74,11 +81,12 @@ final class StorageFaultSweepTests: XCTestCase {
 
     /// Sweeps every case. A case whose sweep throws becomes a finding and never stops the cases after it. With
     /// `pointCounts`, a case whose fault-free run has another number of points is a finding too.
-    private func sweepFindings(
+    private static func sweep(
         _ cases: [any StorageFaultCase], pointCounts: [String: Int]? = nil
-    ) async throws -> [String] {
-        var findings: [String] = []
+    ) async -> [(id: String, findings: [String])] {
+        var reports: [(id: String, findings: [String])] = []
         for faultCase in cases {
+            var findings: [String] = []
             do {
                 let report = try await StorageFaultSweep.run(faultCase)
                 print(
@@ -99,8 +107,9 @@ final class StorageFaultSweepTests: XCTestCase {
             } catch {
                 findings.append("\(faultCase.id) did not complete: \(error)")
             }
+            reports.append((faultCase.id, findings))
         }
-        return findings
+        return reports
     }
 
     func testACorrectOperationKeepsEveryRule() async throws {

@@ -683,6 +683,36 @@ def wait_ui_test_start(process, log, label, reached=None, timeout=UI_STARTUP_SEC
     return elapsed
 
 
+def ui_result_children(result, outcome, suite, *path):
+    """Read the standalone test suite, or one exact path below it, from the owned result bundle."""
+    tree = json.loads(subprocess.check_output(
+        ['xcrun', 'xcresulttool', 'get', 'test-results', 'tests', '--path', str(result)],
+        env=clean_environment(), text=True, timeout=20))
+    nodes = tree['testNodes']
+    for kind, name in [('Test Plan', 'UpgradeJourney'), ('UI test bundle', 'UpgradeJourneyUITests'),
+                       ('Test Suite', suite), *path]:
+        if (not isinstance(nodes, list) or len(nodes) != 1 or nodes[0]['nodeType'] != kind
+                or nodes[0]['name'] != name or nodes[0]['result'] != outcome):
+            raise ValueError(f'Expected a single {kind} named {name} with result {outcome}')
+        nodes = nodes[0]['children']
+    if not isinstance(nodes, list):
+        raise ValueError('Missing test results')
+    return nodes
+
+
+def require_installed_journey(result, label):
+    """A successful helper test or a skipped journey can also give xcodebuild exit code zero."""
+    try:
+        cases = ui_result_children(result, 'Passed', 'UpgradeJourneyUITests')
+        if any(case['nodeType'] != 'Test Case' or case['result'] != 'Passed' for case in cases):
+            raise ValueError('The suite contains an incomplete or failed test')
+        journeys = [case for case in cases if case['nodeIdentifier'] == 'UpgradeJourneyUITests/testInstalledAppJourney()']
+        if len(journeys) != 1 or journeys[0]['name'] != 'testInstalledAppJourney()':
+            raise ValueError('Expected exactly one installed app journey')
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+        raise JourneyError(f'{label}: cannot confirm testInstalledAppJourney in {result}: {error}') from error
+
+
 def ios_verify_failed_before_ax_loaded(log, result):
     """Require both a complete xcodebuild log and a bundle containing only the runner failure."""
     try:
@@ -698,15 +728,7 @@ def ios_verify_failed_before_ax_loaded(log, result):
                       rf'"{re.escape(AX_BOOTSTRAP_REASON)}"')
         if not re.search(diagnostic, text):
             return False
-        tree = json.loads(subprocess.check_output(
-            ['xcrun', 'xcresulttool', 'get', 'test-results', 'tests', '--path', str(result)],
-            env=clean_environment(), text=True, timeout=20))
-        nodes = tree['testNodes']
-        for kind, name in [('Test Plan', 'UpgradeJourney'), ('UI test bundle', 'UpgradeJourneyUITests'),
-                           ('Test Suite', 'System Failures'), ('Test Case', terminal[1])]:
-            if len(nodes) != 1 or nodes[0]['nodeType'] != kind or nodes[0]['name'] != name or nodes[0]['result'] != 'Failed':
-                return False
-            nodes = nodes[0]['children']
+        nodes = ui_result_children(result, 'Failed', 'System Failures', ('Test Case', terminal[1]))
         return nodes == [{'nodeType': 'Failure Message', 'name': AX_BOOTSTRAP_FAILURE}]
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return False
@@ -729,6 +751,7 @@ def verify_ui(runner, app, platform, point, case, label):
             stop_group(process)
             log.close()
         if code == 0:
+            require_installed_journey(result, label)
             return startup
         if (attempt != 1 or platform != 'iOS' or code != 65 or
                 not ios_verify_failed_before_ax_loaded(log_path, result)):
@@ -762,7 +785,7 @@ def main():
         # The one list of interruption points. The release workflow builds its job matrix from this output.
         print(' '.join(POINTS))
         return
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument('--repo', type=Path, required=True)
     parser.add_argument('--automation', type=Path, required=True)
     parser.add_argument('--root', type=Path, required=True)
@@ -771,9 +794,16 @@ def main():
     parser.add_argument('--platform', choices=['iOS', 'macOS'], required=True)
     parser.add_argument('--points', nargs='+', choices=POINTS, default=POINTS)
     parser.add_argument('--working-copy', action='store_true')
+    parser.add_argument('--allow-macos-desktop', action='store_true',
+                        help='Let XCTest use the foreground mouse and keyboard on a dedicated Mac for this run')
     parser.add_argument('--release-tag', default=os.environ.get('UPGRADE_RELEASE_TAG'),
                         help='Published metadata for the candidate; required when its commit has no unique tag')
     args = parser.parse_args()
+    hosted_mac = (os.environ.get('GITHUB_ACTIONS') == 'true' and
+                  os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.environ.get('RUNNER_OS') == 'macOS')
+    if args.platform == 'macOS' and not (hosted_mac or args.allow_macos_desktop):
+        parser.error('macOS UI tests control the foreground mouse and keyboard. Use the GitHub-hosted Mac. '
+                     'Only pass --allow-macos-desktop on a dedicated desktop reserved for this run.')
     expected_os = os.environ.get('UPGRADE_OS')
     if args.platform == 'macOS' and expected_os is not None:
         verify_macos_host(expected_os, output(['sw_vers', '-productVersion']))
@@ -801,11 +831,12 @@ def main():
         summary(f'Local working-copy rehearsal uses published metadata from {metadata["tag"]}; its source changes are not a shipping artifact.')
     current = build_app(args.repo, args.automation, args.target, args.platform, args.root,
                         historical=False, working_copy=args.working_copy, metadata=metadata)
-    predecessors = {tag: build_app(args.repo, args.automation, tag, args.platform, args.root) for tag in args.sources}
-    # Build the standalone UI runner from the current release, without an app dependency.
     source = current.source
     if source is None:
         raise JourneyError('The current build has no source for its UI runner')
+    predecessors = {tag: build_app(args.repo, args.automation, tag, args.platform, args.root, candidate_source=source)
+                    for tag in args.sources}
+    # Build the standalone UI runner from the current release, without an app dependency.
     # Replace the whole directory so a cached source cannot keep a removed or renamed UI-test file.
     shutil.rmtree(source / 'UpgradeUITests', ignore_errors=True)
     shutil.copytree(args.automation / 'scripts/upgrade-test/UITests', source / 'UpgradeUITests')

@@ -121,24 +121,21 @@ if [[ "$MODE" == "fast" ]]; then
   exit 0
 fi
 
-build_scheme() {
-  local scheme="$1"
-  local platform_name="$2"
-  local destination="$3"
-  local label="$4"
+build_products() {
+  local platform_name="$1"
+  local destination="$2"
   local derived_data="$DERIVED_DATA_BASE/$platform_name"
+  shift 2
 
-  echo "[core-gate] building $label$scheme for $platform_name"
-  xcrun xcodebuild \
-    -scheme "$scheme" \
+  echo "[core-gate] building $# products for $platform_name"
+  python3 "$ROOT/scripts/build-core-products.py" "$@" -- \
     -destination "$destination" \
     -derivedDataPath "$derived_data" \
     -clonedSourcePackagesDirPath "$ENCRYPTED_MEMORIES_XCODE_SOURCE_PACKAGES" \
     -packageCachePath "$ENCRYPTED_MEMORIES_XCODE_PACKAGE_CACHE" \
     -disableAutomaticPackageResolution \
     -skipPackagePluginValidation \
-    -quiet \
-    build
+    -quiet
 }
 
 pushd "$PACKAGE" >/dev/null
@@ -146,41 +143,16 @@ pushd "$PACKAGE" >/dev/null
 echo "[core-gate] resolving pinned packages into shared cache"
 encryptedmemories_resolve_xcode_packages PhotosCore
 
-for target in "${CORE_TARGETS[@]}"; do
-  for platform in "${PLATFORMS[@]}"; do
-    name="${platform%%:*}"
-    destination="${platform#*:}"
-    build_scheme "$target" "$name" "$destination" ""
-  done
+for platform in "${PLATFORMS[@]}"; do
+  name="${platform%%:*}"
+  destination="${platform#*:}"
+  case "$name" in
+    iOS) adapters=("${IOS_PLATFORM_ADAPTER_TARGETS[@]}") ;;
+    macOS) adapters=("${MACOS_PLATFORM_ADAPTER_TARGETS[@]}") ;;
+  esac
+  build_products "$name" "$destination" "${CORE_TARGETS[@]}" "${SHARED_UI_TARGETS[@]}" \
+    "${RENDERING_CORE_TARGETS[@]}" "${adapters[@]}"
 done
-
-for target in "${SHARED_UI_TARGETS[@]}"; do
-  for platform in "${PLATFORMS[@]}"; do
-    name="${platform%%:*}"
-    destination="${platform#*:}"
-    build_scheme "$target" "$name" "$destination" "shared UI "
-  done
-done
-
-for target in "${RENDERING_CORE_TARGETS[@]}"; do
-  for platform in "${PLATFORMS[@]}"; do
-    name="${platform%%:*}"
-    destination="${platform#*:}"
-    build_scheme "$target" "$name" "$destination" ""
-  done
-done
-
-if [[ "$BUILD_MACOS" == "true" ]]; then
-  for target in "${MACOS_PLATFORM_ADAPTER_TARGETS[@]}"; do
-    build_scheme "$target" "macOS" "generic/platform=macOS" ""
-  done
-fi
-
-if [[ "$BUILD_IOS" == "true" ]]; then
-  for target in "${IOS_PLATFORM_ADAPTER_TARGETS[@]}"; do
-    build_scheme "$target" "iOS" "generic/platform=iOS" ""
-  done
-fi
 
 popd >/dev/null
 

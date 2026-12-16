@@ -19,16 +19,16 @@ final class MobileEmptyTrashUITests: XCTestCase {
         XCTAssertTrue(collections.waitForHostedExistence())
         collections.tap()
         app.openRecentlyDeleted()
-        XCTAssertTrue(app.firstPhoto.waitForExistence(timeout: 20), "Recently Deleted lists the fixture photos")
+        XCTAssertTrue(app.firstPhoto.waitForHostedExistence(), "Recently Deleted lists the fixture photos")
 
         let more = app.buttons["More album actions"].firstMatch
-        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        XCTAssertTrue(more.waitForHostedExistence())
         more.tap()
         let empty = app.buttons["Empty Recently Deleted"].firstMatch
-        XCTAssertTrue(empty.waitForExistence(timeout: 10))
+        XCTAssertTrue(empty.waitForHostedExistence())
         empty.tap()
         let confirm = app.alerts.buttons["Delete Permanently"].firstMatch
-        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        XCTAssertTrue(confirm.waitForHostedExistence())
         confirm.tap()
 
         let gone = NSPredicate(format: "exists == false")

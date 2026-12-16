@@ -190,7 +190,8 @@ class UpgradeMetadataTests(unittest.TestCase):
                     return ProcessFixture(), io.StringIO()
 
                 arguments = ['run_journey', '--repo', str(REPO), '--automation', str(REPO), '--root', str(root),
-                    '--target', 'HEAD', '--release-tag', 'v1.0.5', '--sources', 'v1.0.5', '--platform', 'macOS', '--points', 'index.embed']
+                    '--target', 'HEAD', '--release-tag', 'v1.0.5', '--sources', 'v1.0.5', '--platform', 'macOS',
+                    '--points', 'index.embed', '--allow-macos-desktop']
                 with patch.object(sys, 'argv', arguments), patch.object(run_journey, 'release_metadata', return_value=RELEASE), \
                         patch.object(run_journey, 'build_app', side_effect=builds), patch.object(run_journey, 'command'), \
                         patch.object(run_journey, 'output', return_value='arm64'), patch.object(run_journey, 'SigningIdentity'), \

@@ -20,7 +20,7 @@ WARNING_ONLY = {"annotation_level": "warning", "message": "The job has exceeded 
 
 
 def job(job_id, name, conclusion="failure", status="completed"):
-    return {"id": job_id, "name": name, "status": status, "conclusion": conclusion}
+    return {"id": job_id, "name": name, "status": status, "conclusion": conclusion, "steps": []}
 
 
 def reader(notes_by_id):
@@ -54,6 +54,51 @@ class AnnotationKindTests(unittest.TestCase):
 
 
 class ClassifyTests(unittest.TestCase):
+    def test_queue_replacement_is_bound_to_one_exact_worker_in_the_live_group(self):
+        # Queue run 49601871269: two workers did not start. The third had already reached the Release build.
+        note = {"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+        worker = {**job(7, "iOS verification", "cancelled"), "runner_id": 0, "steps": [], "labels": ["xcode-27"],
+                  "head_sha": "a" * 40, "run_id": 42, "run_attempt": 1}
+        def eligible(jobs, notes):
+            return kinds.queue_replacement(jobs, "iOS verification", 42, "a" * 40, reader(notes))
+        self.assertTrue(eligible([worker, job(8, "macOS verification", "cancelled")], {7: [note]}))
+        self.assertTrue(eligible([dict(worker, runner_name=None)], {7: [note]}))
+        # GitHub sometimes adds a capacity notice, including when a newer commit cancels the queued job.
+        notice = {"annotation_level": "notice", "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times."}
+        for notes in [[note, notice], [notice, note]]:
+            self.assertTrue(eligible([worker], {7: notes}))
+        for notes in [[notice], [note, note], [note, dict(notice, message="Other notice")],
+                      [dict(note, message="Canceling since a higher priority waiting request exists"), notice]]:
+            self.assertFalse(eligible([worker], {7: notes}))
+        for changes in [dict(run_id=43), dict(run_id=42.0), dict(run_attempt=True), dict(run_attempt=2),
+                        dict(head_sha="b" * 40), dict(name="macOS verification"), dict(runner_name="assigned"),
+                        dict(labels=["self-hosted"]), dict(labels=[]), dict(runner_id=42), dict(steps=[{"conclusion": "failure"}])]:
+            self.assertFalse(eligible([{**worker, **changes}], {7: [note]}), changes)
+        for jobs, notes in [([worker, worker], {7: [note]}), ([worker], {}), ([worker], {7: [LOST]}),
+                            ([worker], {7: [note, LOST]}), ([worker], {7: []}), ([], {})]:
+            self.assertFalse(eligible(jobs, notes))
+
+    def test_only_confirmed_nonallocation_can_repeat_a_cancelled_nightly_job(self):
+        # Job 151730451684 never received a runner. A manual cancellation of its sibling still blocks a retry.
+        note = {"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
+        pending = {**job(1, "Duo", "cancelled"), "runner_id": 0, "runner_name": "", "steps": [], "labels": ["xcode-27"]}
+        listed = kinds.classify_failed_jobs([pending], reader({1: [note]}))
+        self.assertEqual([("Duo", "unassigned-runner")], listed)
+        self.assertTrue(kinds.retry_decision(listed, 1)[0])
+        self.assertFalse(kinds.retry_decision(listed, 2)[0])
+        for changes, notes in [({"runner_id": 3}, [note]), ({"runner_id": False}, [note]), ({"runner_id": None}, [note]),
+                               ({"runner_name": "assigned"}, [note]), ({"runner_name": False}, [note]),
+                               ({"steps": None}, [note]), ({"steps": [{"conclusion": "failure"}]}, [note]),
+                               ({}, [dict(note, annotation_level="warning")]), ({}, [note, DISK]),
+                               ({}, [note, LOST]), ({}, [STEP_TIMEOUT, note]),
+                               ({}, [note, dict(note, message="The run was canceled by its owner.")]),
+                               ({}, [dict(note, message=note["message"] + " other text")])]:
+            bad = kinds.classify_failed_jobs([{**pending, **changes}], reader({1: notes}))
+            self.assertFalse(kinds.retry_decision(bad, 1)[0], (changes, notes))
+        for other in ("cancelled", "failure"):
+            mixed = kinds.classify_failed_jobs([pending, job(2, "iPhone", other)], reader({1: [note], 2: []}))
+            self.assertFalse(kinds.retry_decision(mixed, 1)[0])
+
     def classify(self, conclusion, notes):
         return kinds.classify_job(job(1, "Nightly", conclusion), reader({1: notes}))
 
@@ -61,7 +106,31 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual("job-timeout", self.classify("cancelled", RECORDED["timeout_job_144794957942"]))
 
     def test_failed_tests_are_a_real_failure(self):
-        self.assertEqual("real", self.classify("failure", RECORDED["real_failure_job_142938714006"]))
+        failures = RECORDED["real_failure_job_142938714006"]
+        for extra in ([], [LOST], [STEP_TIMEOUT], RECORDED["timeout_job_144794957942"]):
+            self.assertEqual("real", self.classify("failure", failures + extra), extra)
+        for notes in ([LOST], RECORDED["timeout_job_144794957942"]):
+            for steps, expected in (([{"conclusion": "failure"}], "real"), (None, "unknown"), ([None], "unknown"),
+                                    ([{}], "unknown"), ([{"status": "completed", "conclusion": None}], "unknown"),
+                                    ([{"status": "completed", "conclusion": "timed_out"}], "unknown")):
+                record = dict(job(1, "Nightly"), steps=steps)
+                self.assertEqual(expected, kinds.classify_job(record, reader({1: notes})))
+            record.pop("steps")
+            self.assertEqual("unknown", kinds.classify_job(record, reader({1: notes})))
+
+    def test_only_the_named_step_can_fail_during_a_step_timeout(self):
+        timeout = {"name": "Run all UI tests", "status": "completed", "conclusion": "failure"}
+        other = dict(timeout, name="Build the app")
+        for result in ("cancelled", "failure", "timed_out"):
+            record = dict(job(1, "Nightly"), steps=[dict(other, conclusion="success"), dict(timeout, conclusion=result)])
+            self.assertEqual("step-timeout", kinds.classify_job(record, reader({1: [STEP_TIMEOUT]})))
+        for steps in ([other], [timeout, other], [timeout, timeout], [dict(timeout, conclusion="success")],
+                      [timeout, {}], [dict(timeout, status="pending")], None, []):
+            record = dict(job(1, "Nightly"), steps=steps)
+            failed = kinds.classify_failed_jobs([record], reader({1: [STEP_TIMEOUT]}))
+            if steps and other in steps:
+                self.assertEqual(failed, [("Nightly", "real")])
+            self.assertFalse(kinds.retry_decision(failed, 1)[0], steps)
 
     def test_a_job_that_a_person_cancelled_is_not_infrastructure(self):
         self.assertEqual("cancelled", self.classify("cancelled", [{"annotation_level": "failure", "message": "The operation was canceled."}]))
@@ -84,6 +153,11 @@ class ClassifyTests(unittest.TestCase):
         listed = kinds.classify_failed_jobs(jobs, reader({1: [LOST], 2: follows}))
         self.assertEqual([(twin, "lost-runner"), ("Nightly iOS UI tests (default simulator)", "follows")], listed)
         self.assertTrue(kinds.retry_decision(listed, 1)[0])
+        # Job 152958485372 also has the standard exit annotation. A separate failure must still block a retry.
+        exit_note = {"annotation_level": "failure", "message": "Process completed with exit code 1."}
+        self.assertEqual(kinds.classify_failed_jobs(jobs, reader({1: [LOST], 2: [exit_note] + follows})), listed)
+        mixed = kinds.classify_failed_jobs(jobs, reader({1: [LOST], 2: follows + [dict(exit_note, message="Test failed")]}))
+        self.assertFalse(kinds.retry_decision(mixed, 1)[0])
         alone = kinds.classify_failed_jobs(jobs[1:], reader({2: follows}))
         self.assertEqual([("Nightly iOS UI tests (default simulator)", "real")], alone)
         self.assertFalse(kinds.retry_decision(alone, 1)[0])
@@ -105,6 +179,7 @@ class ClassifyTests(unittest.TestCase):
         # A person who cancelled the job decided; a real failure of a hosted job still blocks the retry.
         cancelled = {**self_hosted, "conclusion": "cancelled"}
         self.assertEqual([(twin, "cancelled")], kinds.classify_failed_jobs([cancelled], reader({1: []})))
+        self.assertFalse(kinds.retry_decision(kinds.classify_failed_jobs([cancelled], reader({})), 1)[0])
         duo = job(3, "Nightly iOS UI tests (iPhone Duo)", "failure")
         both = kinds.classify_failed_jobs([self_hosted, duo], reader({1: [], 3: RECORDED["real_failure_job_142938714006"]}))
         self.assertFalse(kinds.retry_decision(both, 1)[0])
@@ -133,7 +208,7 @@ class RetryDecisionTests(unittest.TestCase):
 
 
 class CommandLineTests(unittest.TestCase):
-    def run_script(self, pages, attempt, annotations):
+    def run_script(self, pages, attempt, annotations, run_id=None, worker=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "jobs.json").write_text(json.dumps(pages))
@@ -143,10 +218,43 @@ class CommandLineTests(unittest.TestCase):
             env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "STUB_ANNOTATIONS": str(root / "notes.json"),
                    "GITHUB_REPOSITORY": "owner/repository", "GITHUB_OUTPUT": str(root / "output"),
                    "GITHUB_STEP_SUMMARY": str(root / "summary")}
-            done = subprocess.run([sys.executable, "-I", str(HERE / "ci_failure_kind.py"), "--classify-jobs", str(root / "jobs.json"),
-                                   str(attempt)], capture_output=True, text=True, env=env)
+            if run_id is not None:
+                env["RUN_ID"] = str(run_id)
+            if worker:
+                env.update(GITHUB_RUN_ID=str(run_id), GITHUB_RUN_ATTEMPT=str(attempt), GITHUB_SHA="a" * 40,
+                           GITHUB_EVENT_NAME="merge_group")
+            done = subprocess.run([sys.executable, "-I", str(HERE / "ci_failure_kind.py"),
+                                   "--queue-worker" if worker else "--classify-jobs", str(root / "jobs.json"),
+                                   worker or str(attempt)], capture_output=True, text=True, env=env)
             output = (root / "output").read_text() if (root / "output").exists() else ""
             return done, output
+
+    def test_queue_requires_all_pages_but_does_not_wait_for_unrelated_workers(self):
+        missed = dict(job(7, "iOS verification", "cancelled"), run_id=42, run_attempt=1, runner_id=0,
+                      steps=[], labels=["xcode-27"], head_sha="a" * 40)
+        other = dict(missed, name="macOS verification", id=8, status="in_progress", conclusion=None)
+        note = {"annotation_level": "failure", "message": kinds.upgrade.NOT_ACQUIRED}
+        for rows, expected in [([missed, other], "true"), ([missed], "false"), ([missed, dict(other, id=7)], "false"),
+                               ([missed, dict(other, run_id=41)], "false"), ([missed, dict(other, run_attempt=2)], "false"),
+                               ([missed, dict(other, run_id=42.0)], "false"), ([missed, dict(other, run_attempt=True)], "false")]:
+            pages = [{"total_count": 2, "jobs": [row]} for row in rows]
+            done, output = self.run_script(pages, 1, [note], run_id=42, worker=missed["name"])
+            self.assertEqual(0, done.returncode, done.stderr)
+            self.assertEqual("replace=" + expected, output.strip(), rows)
+
+    def test_a_partial_nightly_response_cannot_hide_a_failed_sibling(self):
+        missed = dict(job(7, "Duo", "cancelled"), run_id=42, run_attempt=1, runner_id=0, steps=[], labels=["xcode-27"])
+        note = {"annotation_level": "failure", "message": kinds.upgrade.NOT_ACQUIRED}
+        def result(jobs, total):
+            done, output = self.run_script([{"jobs": jobs, "total_count": total}], 1, [note], run_id=42)
+            self.assertEqual(0, done.returncode, done.stderr)
+            return output.strip()
+        self.assertEqual("retry=true", result([missed], 1))
+        self.assertEqual("retry=false", result([missed], 2))
+        for sibling in [missed, dict(missed, id=8, run_id=41), dict(missed, id=8, run_attempt=2),
+                        dict(missed, id=8, run_id=42.0), dict(missed, id=8, run_attempt=True),
+                        dict(missed, id=8, status="in_progress"), dict(missed, id=8, conclusion="unknown")]:
+            self.assertEqual("retry=false", result([missed, sibling], 2))
 
     def test_a_timeout_in_attempt_one_writes_retry_true_and_names_the_job(self):
         pages = [{"jobs": [job(1, "Nightly (iPhone Duo)", "cancelled")]}]

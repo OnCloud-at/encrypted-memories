@@ -27,6 +27,17 @@ LOG = "\n".join([
 ])
 SUM = 0.315 + 2.0 + 0.25 + 4.0 + 1.0 + 0.5 + 0.1
 
+# Hosted iOS log from merge-queue run 49312432039, job 151733484757.
+WRAPPED_LOG = (
+    "2026-12-14T15:29:04.7586270Z ✔ Test productionScreenLeavesActionsUnwiredUntil"
+    "2026-12-14 15:28:54.937168+0000 EncryptedMemoriesMobile[70741:188126] [UIHitch] "
+    "[UIHitch] event=gridActivity gridActive=true window=false displayLink=false warmInFlight=false "
+    "aheadWarm=false items=10\n"
+    "2026-12-14T15:29:04.7906170Z Qualification() passed after 3.293 seconds.\n"
+    "2026-12-14T15:29:04.8806900Z ◇ Test aDrawnKnownPlaceholderRevealsTheProductionScreenWithoutThumbnailBytes"
+    "(listingCompleted:) started.\n"
+)
+
 
 def load_module():
     import importlib.util
@@ -71,6 +82,21 @@ class ParseTests(unittest.TestCase):
     def test_a_log_without_a_duration_gives_nothing(self):
         self.assertEqual([], durations.parse_durations("Build complete!\nExecuted 0 tests\n"))
 
+    def test_an_app_diagnostic_can_split_a_swift_testing_result(self):
+        expected = [("productionScreenLeavesActionsUnwiredUntilQualification()", 3.293)]
+        decorated = "\n".join("iOS verification\tUNKNOWN STEP\t" + line for line in WRAPPED_LOG.splitlines())
+        captured = "\n".join(line.split(" ", 1)[1] for line in WRAPPED_LOG.splitlines())
+        for log in (WRAPPED_LOG, decorated, captured):
+            self.assertEqual(expected, durations.parse_durations(log))
+
+    def test_an_unfinished_result_does_not_absorb_later_output(self):
+        interrupted, continuation, _ = WRAPPED_LOG.splitlines()
+        for unrelated in ("✔ Test run with 9 tests in 4 suites passed after 17.000 seconds.",
+                          "App diagnostic passed after 9.000 seconds.",
+                          "Xcode output between the interrupted line and its continuation"):
+            self.assertEqual([("other()", 0.315)], durations.parse_durations("\n".join(
+                (interrupted, unrelated, continuation, "✔ Test other() passed after 0.315 seconds."))))
+
 
 class ReportTests(Workspace):
     def test_the_slowest_tests_are_printed_and_summarized(self):
@@ -103,6 +129,122 @@ class ReportTests(Workspace):
         self.write_log("Test Case '-[S test|odd]' passed (1.0 seconds).")
         self.run_report("--label", "package")
         self.assertIn("`S test\\|odd`", self.summary.read_text(encoding="utf-8"))
+
+    def test_ui_report_names_unmatched_alerts_without_copying_dialog_text_or_changing_results(self):
+        prefix = "2026-12-12T19:22:15.4403210Z "
+        missed = "Failed to construct element query matching interruption. Interrupting element Alert"
+        photos = f"    t =     9.00s {missed}, identifier: 'kTCCServicePhotos-staged-alert', private details"
+        self.write_log("\n".join([
+            photos,  # outside a test
+            "Test Case '-[Example.Library testPhoto]' started.",
+            photos, photos,
+            "Test Case '-[Example.Library testPhoto]' failed (19.9 seconds).",
+            "Test Case '-[Example.Library testPhoto]' started.",
+            "Test Case '-[Example.Library testPhoto]' passed (7.4 seconds).",
+            "Test Case '-[Example.Library testHandled]' started.",
+            '    t =    11.58s Invoking UI interruption monitors for "kTCCServicePhotos-staged-alert" Alert',
+            "Test Case '-[Example.Library testHandled]' passed (12.0 seconds).",
+            "Test Case '-[Example.Library testOther]' started.",
+            f"    t =     3.40s {missed}, identifier: 'private label'",
+            "Test Case '-[Example.Library testOther]' failed (6.0 seconds).",
+        ]))
+        raw = self.log.read_text()
+        for timestamp in ("", prefix):
+            with self.subTest(prefix=timestamp):
+                self.write_log("\n".join(timestamp + line for line in raw.splitlines()))
+                self.summary.write_text("")
+                result = self.run_report("--label", "iOS", "--ui")
+                self.assertEqual(0, result.returncode, result.stderr)
+                report = self.summary.read_text()
+                self.assertIn("4 timed attempts", report)
+                self.assertIn("Passed after a failure", report)
+                self.assertEqual(1, report.count("`Example.Library testPhoto` (Photos access)"))
+                self.assertIn("`Example.Library testOther` (system alert)", report)
+                self.assertNotIn("`Example.Library testHandled` (", report)
+                self.assertNotIn("private", report + result.stdout)
+
+    def test_ui_report_warns_when_a_passing_test_spends_time_waiting_for_animations(self):
+        notice = "App animations complete notification not received, will attempt to continue."
+        self.write_log("\n".join([
+            "Test Case '-[Search.Suggestions testHint]' started.",
+            "    t =    13.92s     Wait for private-app-id to idle",
+            f"    t =    73.96s {notice}",
+            "    t =    75.03s     Wait for private-app-id to idle",
+            f"    t =   135.07s {notice}",
+            "Test Case '-[Search.Suggestions testHint]' passed (136.112 seconds).",
+        ]))
+        result = self.run_report("--label", "iOS", "--ui")
+        self.assertEqual(0, result.returncode, result.stderr)
+        warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning")]
+        self.assertEqual(1, len(warnings))
+        self.assertIn("120.08 s", warnings[0])
+        self.assertIn("Search.Suggestions testHint", self.summary.read_text())
+        self.assertNotIn("private-app-id", result.stdout + self.summary.read_text())
+        self.assertNotIn("retry", result.stdout)
+        self.assertNotIn("::warning", self.run_report("--label", "package").stdout)
+
+    def test_ui_report_shows_repeated_queries_without_naming_the_element_or_failing_the_test(self):
+        existence = 'Checking existence of `"private photo" Button`'
+        lookup = 'Get all elements bound by index for: private alert'
+
+        def attempts(name, checks):
+            return [f"Test Case '-[Example.Backup {name}]' started.",
+                    *(f"    t = {t:.2f}s {step}" for t, step in checks),
+                    f"Test Case '-[Example.Backup {name}]' passed (75.000 seconds)."]
+
+        queries = [(t, existence) for t in (1, 8, 16, 23, 31)]
+        observed = [(t, step) for t, _ in queries for step in
+                    ("Checking `Expect predicate `exists == 0` for object private", existence,
+                     "Capturing element debug description")]
+        self.write_log("\n".join([
+            *attempts("testMissing", observed),
+            *attempts("testHidden", [(t, lookup) for t in range(1, 47)]),
+            *attempts("testTapped", queries[:3] + [(18, "Tap private")] + queries[3:]),
+            *attempts("testChanged", queries[:3] + [(24, lookup)] + queries[3:]),
+            *attempts("testBrief", [(t, lookup) for t in range(30)]),
+            *attempts("testOnce", [(1, lookup), (45, lookup)]),
+            *attempts("testFirst", queries[:3]),
+            *attempts("testSecond", queries[3:]),
+        ]))
+        result = self.run_report("--label", "iOS", "--ui")
+        self.assertEqual(0, result.returncode, result.stderr)
+        report = self.summary.read_text()
+        self.assertIn("8 timed attempts", report)
+        self.assertIn("::warning title=Repeated UI queries::", result.stdout)
+        self.assertNotIn("private", result.stdout + report)
+        repeated = report.split("Longest run of repeated queries")[-1]
+        self.assertIn("testMissing` (30.00 s)", repeated)
+        self.assertIn("testHidden` (45.00 s)", repeated)
+        self.assertEqual(2, repeated.count("Example.Backup"))
+        self.assertNotIn("::warning", self.run_report("--label", "package").stdout)
+
+    def test_ui_report_separates_retries_and_observed_idle_gaps_from_test_counts(self):
+        wait = "Wait for at.oncloud.encryptedmemories to idle"
+        notice = "App animations complete notification not received, will attempt to continue."
+        self.write_log("\n".join([
+            "Test Case '-[Photo.Menu testOpen]' started (Iteration 1 of 2).",
+            f"    t =    22.76s     {wait}",
+            f"    t =    82.80s {notice}",
+            "Test Case '-[Photo.Menu testOpen]' failed (83.101 seconds).",
+            "Test Case '-[Photo.Menu testOpen]' started (Iteration 2 of 2).",
+            f"    t =     0.20s {notice}",  # no corresponding idle wait
+            "Test Case '-[Photo.Menu testOpen]' passed (8.100 seconds).",
+            "Test Case '-[Photo.Edit testOpen]' started.",
+            f"    t =     1.00s {wait}",
+            "    t =     2.00s Tap Button",
+            f"    t =    62.00s {notice}",  # intervening activity
+            "Test Case '-[Photo.Edit testOpen]' failed (63.000 seconds).",
+        ]))
+        result = self.run_report("--label", "iOS", "--ui")
+        self.assertEqual(0, result.returncode, result.stderr)
+        report = self.summary.read_text()
+        self.assertIn("3 timed attempts", report)
+        self.assertIn("1 measured idle wait", report)
+        self.assertIn("60.04 s", report)
+        self.assertIn("Passed after a failure", report)
+        self.assertIn("Photo.Menu testOpen", report.split("Passed after a failure")[-1])
+        self.assertNotIn("Photo.Edit testOpen", report.split("Passed after a failure")[-1])
+        self.assertIn("::warning", result.stdout)
 
 
 class RatchetTests(Workspace):

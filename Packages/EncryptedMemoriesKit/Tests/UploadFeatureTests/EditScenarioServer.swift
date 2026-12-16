@@ -524,8 +524,10 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         lock.withLock {
             // Trashed mains and active orphaned related files remain visible to duplicate checks.
             // The seam has no deleted link state. A permanently deleted link is absent remotely.
-            orderedLinks().filter { $0.state != .deleted && nameHashes.contains($0.nameHash) }.map(\.duplicate)
-                + extraDuplicateRows.filter { nameHashes.contains($0.nameHash) }
+            let names = Set(nameHashes)
+            return table.values.filter { $0.state != .deleted && names.contains($0.nameHash) }
+                .sorted { $0.linkID < $1.linkID }.map(\.duplicate)
+                + extraDuplicateRows.filter { names.contains($0.nameHash) }
         }
     }
 

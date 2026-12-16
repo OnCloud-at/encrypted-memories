@@ -267,6 +267,7 @@ final class PhotoLibraryCatalogManifestRecoveryTests: XCTestCase {
         let blocker = try XCTUnwrap(handle)
         defer { sqlite3_close(blocker) }
         XCTAssertEqual(sqlite3_exec(blocker, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
+        try catalogConnection().reportBusyImmediately()
 
         XCTAssertFalse(store!.upsertBatch([self.entry("blocked")]), "the busy write persists nothing")
         XCTAssertEqual(

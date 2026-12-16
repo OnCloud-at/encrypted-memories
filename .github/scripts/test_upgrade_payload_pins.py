@@ -21,11 +21,13 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 OVERLAYS = REPO / 'scripts/upgrade-test/overlays'
@@ -153,6 +155,23 @@ class PayloadProvenanceTests(unittest.TestCase):
 class CandidateCompatibilityTests(unittest.TestCase):
     manifest = json.loads((OVERLAYS / 'versions.json').read_text())
 
+    def test_tagged_scan_reports_missing_whole_names_per_payload_even_when_git_decorates_matches(self):
+        # A combined search must distinguish a name from its prefix, even on a line with several matches.
+        with tempfile.TemporaryDirectory() as scratch:
+            source = Path(scratch)
+            package = source / KIT
+            package.mkdir(parents=True)
+            subprocess.run(['git', 'init', '-q'], cwd=source, check=True)
+            for key, value in [('color.grep', 'always'), ('grep.lineNumber', 'true'), ('grep.column', 'true')]:
+                subprocess.run(['git', 'config', key, value], cwd=source, check=True)
+            (package / 'Old.swift').write_text('Gallery.load(Album.self, Albums.self, ArchiveStore.self)\n')
+            subprocess.run(['git', 'add', KIT], cwd=source, check=True)
+            tree = subprocess.check_output(['git', 'write-tree'], cwd=source, text=True).strip()
+            (package / 'First.swift').write_text('Gallery.load(Album.self, Albums.self, Archive.self)\n')
+            (package / 'Second.swift').write_text('Gallery.lo(Archive.self, ArchiveStore.self)\n')
+            self.assertEqual({'First.swift': ['Archive'], 'Second.swift': ['Archive', 'lo']},
+                             build_apps.unbuildable_names(source, tree, ['First.swift', 'Second.swift']))
+
     def test_unpinned_candidate_files_use_only_names_the_source_defines(self):
         # The production scanner decides; this test only feeds it the candidate's payload
         # files at HEAD and requires an empty result against every earlier release.
@@ -177,15 +196,29 @@ class CandidateCompatibilityTests(unittest.TestCase):
 class OverlayApplicationTests(unittest.TestCase):
     """The overlay must apply to the real source era, not only to fixtures."""
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.tag = 'v1.0.5'
+        cls.commit = json.loads((OVERLAYS / 'versions.json').read_text())[cls.tag]['commit']
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.archive = Path(scratch.name) / 'source.tar'
+        subprocess.run(['git', 'archive', '-o', cls.archive, cls.commit], cwd=REPO, check=True)
+        # Share only the immutable Git objects. Each test copies the small checkout, including its own refs.
+        cls.template = Path(scratch.name) / 'automation'
+        subprocess.run(
+            ['git', 'clone', '--quiet', '--shared', '--no-checkout', str(REPO), str(cls.template)], check=True)
+        subprocess.run(
+            ['git', 'restore', '--source=HEAD', '--worktree', '--',
+             'scripts/upgrade-test/overlays', *(f'{KIT}/{relative}' for relative in build_apps.PAYLOAD)],
+            cwd=cls.template, check=True)
+
     def v1_0_5_args(self, root, automation):
-        tag = 'v1.0.5'
-        commit = json.loads((OVERLAYS / 'versions.json').read_text())[tag]['commit']
-        archive = str(Path(root) / 'source.tar')
-        subprocess.run(['git', 'archive', '-o', archive, commit], cwd=REPO, check=True)
         source = Path(root) / 'source'
-        with tarfile.open(archive) as tree:
+        with tarfile.open(self.archive) as tree:
             tree.extractall(source, filter='data')
-        return source, automation, tag, commit
+        return source, automation, self.tag, self.commit
 
     def apply_v1_0_5(self, root, automation):
         source, automation, tag, commit = self.v1_0_5_args(root, automation)
@@ -193,11 +226,21 @@ class OverlayApplicationTests(unittest.TestCase):
         return source
 
     def history_sharing_automation(self, root):
-        # The real automation checkout is a git checkout whose history holds the release tag;
-        # a shared clone gives the test the same discrimination instead of a bare file copy.
-        automation = Path(root) / 'automation'
-        subprocess.run(['git', 'clone', '--quiet', '--shared', str(REPO), str(automation)], check=True)
-        return automation
+        return shutil.copytree(self.template, Path(root) / 'automation')
+
+    def test_each_variant_gets_its_own_writable_files_without_another_clone(self):
+        relative = 'scripts/upgrade-test/overlays/v1.0.5.payload/MLSearchAppleAdapter/UpgradeTestSmartSearch.swift'
+        original = git_bytes('HEAD', relative)
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second:
+            with patch.object(subprocess, 'run', wraps=subprocess.run) as setup:
+                one = self.history_sharing_automation(first)
+                (one / relative).write_text('variant')
+                two = self.history_sharing_automation(second)
+            self.assertEqual((two / relative).read_bytes(), original)
+            self.assertEqual((one / relative).read_text(), 'variant')
+            self.assertEqual(subprocess.check_output(
+                ['git', 'rev-parse', self.tag + '^{commit}'], cwd=two, text=True).strip(), self.commit)
+            self.assertFalse(any(call.args[0][:2] == ['git', 'clone'] for call in setup.call_args_list))
 
     def test_apply_overlay_installs_the_pinned_files_into_a_v1_0_5_source(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -680,11 +723,10 @@ class OverlayApplicationTests(unittest.TestCase):
         # name looked unknown and the guard blocked for the wrong reason. That state must
         # now fail as an infrastructure error instead of impersonating an unknown name.
         with tempfile.TemporaryDirectory() as scratch:
-            automation = Path(scratch) / 'automation'
-            automation.mkdir()
-            for item in ('scripts', KIT.split('/')[0]):
-                subprocess.run(['cp', '-R', str(REPO / item), str(automation / item)])
-            with self.assertRaisesRegex(JourneyError, 'Cannot read the tagged sources of v1.0.5'):
+            automation = shutil.copytree(
+                self.template, Path(scratch) / 'automation', ignore=shutil.ignore_patterns('.git'))
+            with patch.dict(os.environ, GIT_CEILING_DIRECTORIES=scratch), \
+                    self.assertRaisesRegex(JourneyError, 'Cannot read the tagged sources of v1.0.5'):
                 self.apply_v1_0_5(scratch, automation)
 
 
