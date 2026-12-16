@@ -300,22 +300,22 @@ class ReleaseUpgradeTests(unittest.TestCase):
         with self.assertRaisesRegex(UpgradeError, "Unknown provisioning configuration"):
             release_upgrade.validate_configuration(dict(ios, os="25"))
 
-    def test_every_ios_configuration_must_state_newest_runtime_and_exactly_one_sets_it(self):
+    def test_every_ios_configuration_must_state_default_runtime_and_exactly_one_sets_it(self):
         pins = {key: dict(value) for key, value in release_upgrade.PINS.items()}
         release_upgrade.validate_pins(pins)
         missing = {key: dict(value) for key, value in pins.items()}
-        del missing[("iOS", "26", "iPhone")]["newest_runtime"]
-        with self.assertRaisesRegex(UpgradeError, "newest_runtime must be true or false"):
+        del missing[("iOS", "26", "iPhone")]["default_runtime"]
+        with self.assertRaisesRegex(UpgradeError, "default_runtime must be true or false"):
             release_upgrade.validate_pins(missing)
         wrong_type = {key: dict(value) for key, value in pins.items()}
-        wrong_type[("iOS", "26", "iPhone")]["newest_runtime"] = "no"
-        with self.assertRaisesRegex(UpgradeError, "newest_runtime must be true or false"):
+        wrong_type[("iOS", "26", "iPhone")]["default_runtime"] = "no"
+        with self.assertRaisesRegex(UpgradeError, "default_runtime must be true or false"):
             release_upgrade.validate_pins(wrong_type)
         for value in (False, True):
             both = {key: dict(item) for key, item in pins.items()}
             for key in both:
                 if key[0] == "iOS":
-                    both[key]["newest_runtime"] = value
+                    both[key]["default_runtime"] = value
             with self.assertRaisesRegex(UpgradeError, "Exactly one iOS configuration"):
                 release_upgrade.validate_pins(both)
 

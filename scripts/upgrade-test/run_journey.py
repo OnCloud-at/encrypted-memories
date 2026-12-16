@@ -20,11 +20,10 @@ from journey import JourneyError, run_cases
 from server import FixtureServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
+from ios_simulator import IOS_RUNTIME_PREFIX, build_key, version_key
 from release_upgrade import CONFIGURATIONS, DEVICE_NAMES, PINS
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from runtime_pin import requested_runtime, version_key
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
-from create_duo_simulator import build_key
+from runtime_pin import requested_runtime
 
 BUNDLE = 'at.oncloud.encryptedmemories.upgrade-test'
 POINTS = ['backup.claimed', 'backup.remoteReceipt', 'backup.localRecord',
@@ -37,7 +36,7 @@ CONSENT_LIMITATION = ('The backup journey requires consent already saved on disk
                      'Enable-to-SIGKILL case is a known historical limit and is not tested here.')
 
 # The local default runtime pin comes from the single requested_runtime implementation in
-# runtime_pin (no environment set = the newest_runtime configuration). Every expected-runtime
+# runtime_pin (no environment set = the default_runtime configuration). Every expected-runtime
 # dictionary, default or env-selected, is built there from the reviewed config.
 IOS_RUNTIME = requested_runtime(environ={})
 
@@ -59,7 +58,8 @@ METADATA_SCOPE = ('The gate requires installed CFBundleShortVersionString and CF
                   'External authentication-header acceptance remains unverified.')
 
 
-IOS_RUNTIME_PREFIX = 'com.apple.CoreSimulator.SimRuntime.iOS-'
+class NoCompatibleRuntime(JourneyError):
+    """The runtime inventory succeeded, but no available release fits this configuration."""
 
 
 def describe_runtime(runtime):
@@ -67,45 +67,35 @@ def describe_runtime(runtime):
             f"{'available' if runtime.get('isAvailable') else 'unavailable'})")
 
 
-def select_ios_runtime(runtimes, expected=IOS_RUNTIME, follow_newest=False):
-    """Return the runtime of the pinned iOS version; fail before any device exists only for a real defect.
+def select_ios_runtime(runtimes, expected=IOS_RUNTIME, device='iPhone'):
+    """Keep each major separate. Select the newest compatible release, then its newest build.
 
-    The pin is a version (`expected['version']`), never a build. Every build of a version is accepted, and when the
-    pinned version is not installed, the newest installed version of the same major version above it is used. A run
-    that follows the newest runtime (`follow_newest`) takes the newest installed version of the major version even when
-    the pinned one is installed. The selection fails only when no runtime of the major version at or above the pinned
-    version is installed, or when none of them is available.
-
-    Only the release runtime of a version counts: its identifier is `IOS_RUNTIME_PREFIX` plus the version with dashes. The
-    hosted image also lists variants of a version under another identifier (for example iOS-27-2-iPhone19-4, build
-    24B91016s); a variant is never selected, and it never blocks the selection.
-
-    One version can be installed with more than one build (iOS 26.5 shipped as 23F73 and 23F77). The newest build is
-    selected and its bundle path goes to `simctl create`; the build that the booted device reports is checked against
-    the selected one (`verify_booted_runtime`), so a device that boots a sibling build fails there."""
+    The canonical identifier excludes device-specific variants such as iOS-27-2-iPhone19-4. The
+    bundle and the booted device must still match the selected build, even with sibling builds.
+    """
     wanted = version_key(expected['version'])
     installed = [r for r in runtimes if str(r.get('identifier', '')).startswith(IOS_RUNTIME_PREFIX)]
     listing = ', '.join(describe_runtime(r) for r in installed) or 'no iOS runtime'
-    releases = [r for r in installed if r.get('identifier') == IOS_RUNTIME_PREFIX + str(r.get('version')).replace('.', '-')]
+    releases = [r for r in installed if r.get('identifier') == IOS_RUNTIME_PREFIX + str(r.get('version')).replace('.', '-')
+                and r.get('platform', 'iOS') == 'iOS' and not r.get('isInternal')]
     same_major = [r for r in releases if (version_key(r.get('version')) or (None,))[0] == wanted[0]]
     if not same_major:
-        raise JourneyError(f"No iOS {wanted[0]} Simulator runtime is installed: expected {expected['version']} or newer, "
-                           f"installed {listing}")
-    usable = [r for r in same_major if version_key(r.get('version')) >= wanted]
+        raise NoCompatibleRuntime(f"No iOS {wanted[0]} Simulator runtime is installed: expected {expected['version']} "
+                                  f"or newer, installed {listing}")
+    usable = [r for r in same_major if version_key(r['version']) >= wanted]
     if not usable:
-        raise JourneyError(f"No iOS Simulator runtime of {expected['version']} or newer in iOS {wanted[0]} is installed: "
-                           f"installed {listing}")
+        raise NoCompatibleRuntime(f"No iOS Simulator runtime of {expected['version']} or newer in iOS {wanted[0]} "
+                                  f"is installed: installed {listing}")
     available = [r for r in usable if r.get('isAvailable') is True]
     if not available:
-        raise JourneyError('The iOS Simulator runtime ' + expected['version'] + ' or newer is installed but unavailable: '
-                           + ', '.join(describe_runtime(r) for r in usable))
-    exact = [r for r in available if version_key(r.get('version')) == wanted]
-    if exact and not follow_newest:
-        pool = exact
-    else:
-        newest = max(version_key(r.get('version')) for r in available)
-        pool = [r for r in available if version_key(r.get('version')) == newest]
-    return max(pool, key=lambda r: build_key(str(r.get('buildversion', ''))))
+        raise NoCompatibleRuntime(f"The iOS Simulator runtime {expected['version']} or newer is installed but unavailable: "
+                                  + ', '.join(describe_runtime(r) for r in usable))
+    # Older inventories omit the supported types. Device creation still checks the exact requested type.
+    compatible = [r for r in available if 'supportedDeviceTypes' not in r or
+                  any(t.get('name') == DEVICE_NAMES[device] for t in r['supportedDeviceTypes'])]
+    if not compatible:
+        raise NoCompatibleRuntime(f"No matching iOS {wanted[0]} runtime supports {DEVICE_NAMES[device]}: {listing}")
+    return max(compatible, key=lambda r: (version_key(r['version']), build_key(str(r.get('buildversion', '')))))
 
 
 def bundle_build(bundle_path):
@@ -164,18 +154,25 @@ def verify_booted_runtime(simulator, runtime):
             f"{runtime.get('buildversion')}")
 
 
-def follows_newest(os_name, device):
-    """Only the configuration that sets `newest_runtime` follows the newest installed runtime of its major version."""
-    return bool(PINS.get(('iOS', os_name, device), {}).get('newest_runtime'))
-
-
 def requested_ios_runtime():
-    if os.environ.get('UPGRADE_RUNTIME_VERSION') is None:
-        return IOS_RUNTIME
     try:
-        return requested_runtime()
+        expected = requested_runtime()
     except ValueError as error:
         raise JourneyError(str(error)) from error
+    device = os.environ.get('UPGRADE_DEVICE', 'iPhone')
+    if device not in DEVICE_NAMES:
+        raise JourneyError('Unknown upgrade Simulator device: ' + device)
+    major = os.environ.get('UPGRADE_OS', expected['major'])
+    if major != expected['major'] or ('iOS', major, device) not in CONFIGURATIONS:
+        raise JourneyError('The Simulator runtime does not match the requested OS')
+    return expected, device
+
+
+def installed_ios_runtime(expected, device):
+    runtimes = json.loads(output(['xcrun', 'simctl', 'list', 'runtimes', '--json']))['runtimes']
+    runtime = select_ios_runtime(runtimes, expected, device)
+    verify_selected_runtime(runtime)
+    return runtime
 
 
 def summary(message):
@@ -446,19 +443,10 @@ class InstalledApp:
         self.simulator = None
         self.app_log = None
         if platform == 'iOS':
-            expected = requested_ios_runtime()
-            expected_os = os.environ.get('UPGRADE_OS')
-            if expected_os is not None and (expected_os not in {key[1] for key in CONFIGURATIONS if key[0] == 'iOS'} or
-                                             expected['version'].split('.')[0] != expected_os):
-                raise JourneyError('The Simulator runtime does not match the requested OS')
-            device = os.environ.get('UPGRADE_DEVICE', 'iPhone')
-            runtime = select_ios_runtime(json.loads(output(['xcrun', 'simctl', 'list', 'runtimes', '--json']))['runtimes'],
-                                         expected, follow_newest=follows_newest(expected_os, device))
-            verify_selected_runtime(runtime)
+            expected, device = requested_ios_runtime()
+            runtime = installed_ios_runtime(expected, device)
             types = json.loads(output(['xcrun', 'simctl', 'list', 'devicetypes', '--json']))['devicetypes']
             names = DEVICE_NAMES
-            if device not in names:
-                raise JourneyError('Unknown upgrade Simulator device: ' + device)
             matches = [d for d in types if d['name'] == names[device]]
             if len(matches) != 1:
                 raise JourneyError(f'Expected one Simulator device type {names[device]}, found {len(matches)}')
@@ -771,15 +759,18 @@ def verify_macos_host(expected_os, actual_os):
 
 
 def main():
-    if sys.argv[1:] == ['--check-runtime']:
-        expected = requested_ios_runtime()
-        runtime = select_ios_runtime(
-            json.loads(output(['xcrun', 'simctl', 'list', 'runtimes', '--json']))['runtimes'], expected,
-            follow_newest=follows_newest(os.environ.get('UPGRADE_OS'), os.environ.get('UPGRADE_DEVICE', 'iPhone')))
-        verify_selected_runtime(runtime)
-        # The actual version and build go to the log and to the job summary; a different build is no failure.
+    if sys.argv[1:] in (['--check-runtime'], ['--probe-runtime']):
+        expected, device = requested_ios_runtime()
+        try:
+            runtime = installed_ios_runtime(expected, device)
+        except NoCompatibleRuntime as error:
+            if sys.argv[1] == '--check-runtime':
+                raise
+            # Only a successful query with no matching runtime permits the workflow to download one.
+            print(str(error), file=sys.stderr)
+            raise SystemExit(os.EX_UNAVAILABLE)
         print(f"iOS Simulator runtime: {runtime['identifier']} (iOS {runtime['version']}, build {runtime['buildversion']}), "
-              f"pinned version {expected['version']}", flush=True)
+              f"minimum version {expected['version']}", flush=True)
         return
     if sys.argv[1:] == ['--list-points']:
         # The one list of interruption points. The release workflow builds its job matrix from this output.

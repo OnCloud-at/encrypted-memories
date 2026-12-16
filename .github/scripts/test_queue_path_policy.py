@@ -100,6 +100,8 @@ class UiEndToEndTests(unittest.TestCase):
             ('Packages/EncryptedMemoriesKit/Package.swift', True, 'the package manifest rule'),
             ('Packages/EncryptedMemoriesKit/Package.resolved', True, 'the package manifest rule'),
             ('scripts/verify-ios-app-tests.sh', True, 'the UI tooling file rule'),
+            ('.github/scripts/ios_simulator.py', True, 'the simulator selector controls the UI destination'),
+            ('.github/scripts/release_upgrade_config.json', True, 'the available OS configurations control the UI destination'),
             ('.github/scripts/nightly_ui_evidence.py', True, 'the result bundle controls the UI runner retry'),
             ('Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Assets.json',
              True, 'the Resources bundle rule'),

@@ -1008,21 +1008,29 @@ jobs:
           { echo '### Runner disk at job start'; echo '```'; df -h "$HOME"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           python3 .github/scripts/release_upgrade.py --check-free-disk "$HOME" "$REQUIRED_FREE_GIB"
 
-      - name: Provision the pinned iOS 26 runtime
+      - name: Provision iOS 26 only when no compatible runtime is available
         id: ios26-runtime
         if: needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS' && matrix.os == '26'
         env:
+          UPGRADE_OS: ${{ matrix.os }}
+          UPGRADE_DEVICE: ${{ matrix.device }}
           UPGRADE_RUNTIME_VERSION: ${{ matrix.runtime_version }}
         run: |
           set -euo pipefail
+          # Exit 69 means the inventory succeeded but no compatible runtime is available.
+          # A failed query or a conflicting bundle must still fail the job.
+          if python3 scripts/upgrade-test/run_journey.py --probe-runtime; then
+            exit 0
+          else
+            status=$?
+            [[ "$status" == 69 ]] || exit "$status"
+          fi
           runtime_dir="$(mktemp -d "$RUNNER_TEMP/upgrade-runtime.XXXXXX")"
           xcodebuild -downloadPlatform iOS -exportPath "$runtime_dir" -buildVersion "$UPGRADE_RUNTIME_VERSION" -architectureVariant arm64
           image="$(python3 scripts/upgrade-test/runtime_pin.py "$runtime_dir")"
           xcodebuild -importPlatform "$image"
 
-      # The pin is an iOS version. Every build of it is accepted, so a different build never fails the job; the version and
-      # the build that this job uses go to the job summary. The job fails here only when no runtime of the major version is
-      # installed at the pinned version or newer, or when none of them is available.
+      # Always verify the newest compatible runtime after provisioning, including its bundle identity.
       - name: Select and report the iOS Simulator runtime
         id: ios-runtime
         if: needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS'

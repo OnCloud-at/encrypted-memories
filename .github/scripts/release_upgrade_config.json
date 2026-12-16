@@ -20,7 +20,7 @@
         },
         "evidence": "Hosted run 43908282083 on Xcode 27.1 took 181 s to export iOS 26.5 and 55 s to import it. Free disk fell 8.18 GiB. Run 41098205915 had 35 to 36 GiB free before three source builds and 25.9 to 26.5 GiB after them. Each iOS 27.0 case used 0.52 to 0.91 GiB. The disk estimate still uses that sample. Job 152455560226 later passed nine iOS 26.5 cases."
       },
-      "newest_runtime": false
+      "default_runtime": false
     },
     {
       "platform": "iOS",
@@ -41,7 +41,7 @@
         },
         "evidence": "Hosted run 41098205915 had 35 to 36 GiB free before three source builds and 25.9 to 26.5 GiB after them. Each iOS 27.0 case used 0.52 to 0.91 GiB. The peak estimate uses those builds. The provisioning reserve is an estimate for a preinstalled runtime. Job 148921898967 later passed twelve cases with the iOS 27.2 runtime."
       },
-      "newest_runtime": true
+      "default_runtime": true
     },
     {
       "platform": "macOS",

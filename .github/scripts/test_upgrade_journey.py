@@ -827,12 +827,15 @@ with SigningIdentity(root) as signer:
         runtimes = [self.installed('27.0', '24A1'), self.installed('27.1', '24A2'), self.installed('27.3', '24C9'),
                     self.installed('26.5', '23F77')]
         self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin('27.2'))['version'], '27.3')
-        self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin('27.2'), follow_newest=True)['version'], '27.3')
 
-    def test_the_pinned_version_wins_over_a_newer_one_unless_the_run_follows_the_newest_runtime(self):
-        runtimes = [self.installed('27.2', '24B8117'), self.installed('27.3', '24C9')]
-        self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin('27.2'))['version'], '27.2')
-        self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin('27.2'), follow_newest=True)['version'], '27.3')
+    def test_version_including_patch_beats_build_within_each_supported_major(self):
+        runtimes = [self.installed('26.5', '23F77'), self.installed('26.6', '23G1'),
+                    self.installed('27.2', '24B8117'), self.installed('27.3.2', '24C9'),
+                    self.installed('27.3.10', '24C1'), self.installed('27.4', '24D1', isAvailable=False),
+                    self.installed('28.0', '25A1')]
+        for floor, expected in [('26.5', '26.6'), ('27.2', '27.3.10')]:
+            with self.subTest(floor=floor):
+                self.assertEqual(run_journey.select_ios_runtime(runtimes, self.pin(floor))['version'], expected)
 
     def test_a_missing_runtime_of_the_major_version_or_only_older_ones_fail_with_the_installed_runtimes_named(self):
         with self.assertRaisesRegex(JourneyError, r'No iOS 27 Simulator runtime is installed: expected 27\.2 or newer, installed .*iOS-26-5 \(26\.5, build 23F77'):
@@ -874,7 +877,7 @@ with SigningIdentity(root) as signer:
         with self.assertRaisesRegex(JourneyError, 'No iOS Simulator runtime of 27.2 or newer'):
             run_journey.select_ios_runtime(self.HOSTED_IMAGE_RUNTIMES[:2] + self.HOSTED_IMAGE_RUNTIMES[3:], self.pin('27.2'))
 
-    def test_the_pins_pin_versions_and_the_ios_27_job_follows_the_newest_runtime(self):
+    def test_the_pins_name_versions_and_local_runs_default_to_ios_27(self):
         self.assertEqual({(key[1], key[2]) for key in run_journey.CONFIGURATIONS if key[0] == 'iOS'},
                          {('26', 'iPhone'), ('27', 'iPhone')})
         for key, pin in run_journey.PINS.items():
@@ -882,8 +885,6 @@ with SigningIdentity(root) as signer:
                 self.assertRegex(pin['runtime_version'], r'^[0-9]+\.[0-9]+$')
                 self.assertNotIn('runtime_build', pin)
                 self.assertNotIn('runtime_build_alternatives', pin)
-        self.assertTrue(run_journey.follows_newest('27', 'iPhone'))
-        self.assertFalse(run_journey.follows_newest('26', 'iPhone'))
         self.assertEqual(run_journey.IOS_RUNTIME, self.pin(run_journey.PINS[('iOS', '27', 'iPhone')]['runtime_version']))
 
     def test_an_explicit_version_selects_the_installed_runtime_and_the_simulator_binds_its_bundle(self):
@@ -1064,17 +1065,20 @@ with SigningIdentity(root) as signer:
                                     '--predicate', 'process == "App"']])
         self.assertLess(operations.index(['stop-log-stream']), operations.index(next(a for a in operations if a[2:3] == ['shutdown'])))
 
-    def test_the_newest_runtime_rule_follows_the_configuration_field_not_a_version_number(self):
-        newer = dict(self.HOSTED_IMAGE_RUNTIMES[2], version='27.3', buildversion='24C1',
-                     identifier='com.apple.CoreSimulator.SimRuntime.iOS-27-3', name='iOS 27.3', bundlePath='/runtimes/24C1.simruntime')
-        runtimes = self.HOSTED_IMAGE_RUNTIMES + [newer]
-        environment = {'UPGRADE_OS': '27', 'UPGRADE_DEVICE': 'iPhone', 'UPGRADE_RUNTIME_VERSION': '27.2'}
-        for newest, expected in ((True, '/runtimes/24C1.simruntime'), (False, '/runtimes/24B8117.simruntime')):
-            pins = {key: dict(value) for key, value in run_journey.PINS.items()}
-            pins[('iOS', '27', 'iPhone')]['newest_runtime'] = newest
-            with patch.object(run_journey, 'PINS', pins):
-                create, calls, app = self.run_app(runtimes, environment)
-            self.assertEqual(create[-1], expected, newest)
+    def test_the_preflight_and_each_install_use_the_newest_compatible_runtime_of_the_requested_major(self):
+        runtimes = self.HOSTED_IMAGE_RUNTIMES + [
+            self.installed('26.5', '23F77'), self.installed('26.6', '23G1'), self.installed('27.3', '24C1'),
+            self.installed('27.4', '24D1', supportedDeviceTypes=[{'name': 'iPhone Duo'}])]
+        for env, expected in [({}, '24C1'), ({'UPGRADE_OS': '27', 'UPGRADE_RUNTIME_VERSION': '27.2'}, '24C1'),
+                              ({'UPGRADE_OS': '26', 'UPGRADE_RUNTIME_VERSION': '26.5'}, '23G1')]:
+            with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
+                with patch.object(run_journey, 'output', return_value=json.dumps({'runtimes': runtimes})), \
+                        patch.object(sys, 'argv', ['run_journey.py', '--check-runtime']), patch('builtins.print') as printed:
+                    run_journey.main()
+                self.assertIn('build ' + expected, printed.call_args_list[-1].args[0])
+                create, _, app = self.run_app(runtimes)
+                self.assertNotIsInstance(app, JourneyError)
+                self.assertEqual(create[-1], f'/runtimes/{expected}.simruntime')
 
     def test_the_requested_macos_must_be_configured_and_run_on_the_host(self):
         run_journey.verify_macos_host('27', '27.1')

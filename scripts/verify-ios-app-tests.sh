@@ -42,62 +42,9 @@ if [[ -n "${IOS_TEST_EXTRA_XCODEBUILD_ARGS:-}" && -n "${IOS_TEST_EXTRA_XCODEBUIL
   fi
   read -r -a IOS_TEST_EXTRA_ARGS <<< "$IOS_TEST_EXTRA_XCODEBUILD_ARGS"
 fi
-# The runner image decides which iPhone simulators exist, and Apple renames the lineup every year. A
-# pinned device name therefore fails as "Unable to find a device matching the provided destination
-# specifier" on a new image. Resolve an installed iPhone instead; IOS_TEST_DESTINATION still overrides it.
-resolve_iphone_simulator() {
-  xcrun simctl list devices available --json | python3 -c '
-import json, re, sys
-
-preferred = ["iPhone 17 Pro", "iPhone 17 Pro Max", "iPhone 17"]
-names = {
-    device["name"]
-    for devices in json.load(sys.stdin)["devices"].values()
-    for device in devices
-    if device.get("isAvailable") and device["name"].startswith("iPhone")
-}
-for name in preferred:
-    if name in names:
-        print(name)
-        raise SystemExit
-
-def rank(name):
-    model = re.search(r"\d+", name)
-    return (int(model.group()) if model else 0, "Pro" in name, "Max" in name, name)
-
-print(max(names, key=rank) if names else "")
-'
-}
-
-# Resolve the requested runtime, or the newest installed iOS runtime for `OS=latest`.
+# Use one inventory for both OS and device selection. Explicit local destinations still take precedence.
 resolve_simulator_udid() {
-  xcrun simctl list devices available --json | python3 -c '
-import json, re, sys
-
-name = sys.argv[1]
-requested_os = sys.argv[2]
-devices_by_runtime = json.load(sys.stdin)["devices"]
-if requested_os != "latest" and not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", requested_os):
-    print("[ios-tests] simulator OS must be latest or a numeric version.", file=sys.stderr)
-    raise SystemExit(64)
-requested_version = tuple(int(part) for part in requested_os.split(".")) if requested_os != "latest" else None
-best = None
-for runtime, devices in devices_by_runtime.items():
-    match = re.search(r"\.iOS-([0-9-]+)$", runtime)
-    if not match:
-        continue
-    version = tuple(int(part) for part in match.group(1).split("-"))
-    if requested_version is not None:
-        matching_version = version + (0,) * max(0, 3 - len(version))
-        if len(requested_version) < 3:
-            matching_version = matching_version[:len(requested_version)]
-        if matching_version != requested_version:
-            continue
-    for device in devices:
-        if device.get("isAvailable") and device["name"] == name and (best is None or version > best[0]):
-            best = (version, device["udid"])
-print(best[1] if best else "")
-' "$1" "${2-latest}"
+  xcrun simctl list devices available --json | python3 -I "$ROOT/.github/scripts/ios_simulator.py" "${1:-}" "${2:-latest}"
 }
 
 if [[ -n "${IOS_TEST_DESTINATION:-}" ]]; then
@@ -157,19 +104,13 @@ if [[ -n "${IOS_TEST_DESTINATION:-}" ]]; then
     SIMULATOR_UDID=""
   fi
 else
-  SIMULATOR_NAME="$(resolve_iphone_simulator)"
-  if [[ -z "$SIMULATOR_NAME" ]]; then
-    echo "[ios-tests] no available iPhone simulator; install an iOS runtime or set IOS_TEST_DESTINATION." >&2
+  SIMULATOR_NAME="iPhone"
+  SIMULATOR_UDID="$(resolve_simulator_udid)"
+  if [[ -z "$SIMULATOR_UDID" ]]; then
+    echo "[ios-tests] no standard iPhone on a supported iOS runtime. Install one or set IOS_TEST_DESTINATION." >&2
     exit 69
   fi
-  SIMULATOR_UDID="$(resolve_simulator_udid "$SIMULATOR_NAME")"
-  if [[ -n "$SIMULATOR_UDID" ]]; then
-    # The booted device and the tested device must be the same, also when two simulators share the name.
-    DESTINATION="platform=iOS Simulator,id=$SIMULATOR_UDID"
-  else
-    echo "[ios-tests] no device ID for $SIMULATOR_NAME; xcodebuild boots the simulator itself."
-    DESTINATION="platform=iOS Simulator,name=$SIMULATOR_NAME,OS=latest"
-  fi
+  DESTINATION="platform=iOS Simulator,id=$SIMULATOR_UDID"
 fi
 export DEVELOPER_DIR
 
