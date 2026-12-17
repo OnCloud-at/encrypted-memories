@@ -4435,9 +4435,22 @@ final class BackupSyncRunnerTests: XCTestCase {
         leavesOutMissingLivePhotoVideos: Bool = false,
         leavesOutMissingEditRecipes: Bool = false,
         localReadFailureHints: BackupLocalReadFailureHintStore? = nil,
-        remoteCopyWaitJitter: @Sendable @escaping () -> Double = { 0 }
+        remoteCopyWaitJitter: @Sendable @escaping () -> Double = { 0 },
+        primeLookahead: (window: Int, cadence: Int)? = nil
     ) -> BackupSyncRunner {
-        BackupSyncRunner(
+        var configuration = BackupSyncRunner.Configuration(
+            uploadStallTimeout: uploadStallTimeout,
+            uploadStallPollInterval: uploadStallPollInterval,
+            retry: retry,
+            throttle: throttle,
+            leavesOutMissingLivePhotoVideos: leavesOutMissingLivePhotoVideos,
+            leavesOutMissingEditRecipes: leavesOutMissingEditRecipes
+        )
+        if let primeLookahead {
+            configuration.primeWindow = primeLookahead.window
+            configuration.primeCadence = primeLookahead.cadence
+        }
+        return BackupSyncRunner(
             queue: queue ?? queueStore,
             preflight: preflight,
             resolver: resolver ?? self.resolver,
@@ -4446,14 +4459,7 @@ final class BackupSyncRunnerTests: XCTestCase {
             tagAdder: tagAdder,
             editReplacement: editReplacement,
             resourceCoordinator: resourceCoordinator,
-            configuration: BackupSyncRunner.Configuration(
-                uploadStallTimeout: uploadStallTimeout,
-                uploadStallPollInterval: uploadStallPollInterval,
-                retry: retry,
-                throttle: throttle,
-                leavesOutMissingLivePhotoVideos: leavesOutMissingLivePhotoVideos,
-                leavesOutMissingEditRecipes: leavesOutMissingEditRecipes
-            ),
+            configuration: configuration,
             throttleInputs: throttleInputs,
             runtimeChanges: runtimeChanges,
             clock: schedulerClock ?? clock,
@@ -6311,6 +6317,32 @@ final class BackupSyncRunnerTests: XCTestCase {
         let issue = try storedIssue(of: entry)
         XCTAssertEqual(issue.kind, .remoteService)
         XCTAssertEqual(issue.detail, "Pending handoff could not be persisted")
+    }
+
+    /// A pass over rows that Proton already holds, in a queue that mixes older discovered rows with newer queued
+    /// rows. The claim takes the newest rows first, so the look-ahead must warm rows in claim order: a window that
+    /// fills with one state first leaves the claimed rows cold, and each cold row costs its own request. A window of
+    /// 30 rows and a cadence of 20 starts keep the ratio of the shipped values on a queue of 70 rows.
+    func testAMixedQueueOfBackedUpPhotosNeedsFewDuplicateCheckRequests() async throws {
+        var entries: [UploadBackupSyncQueueEntry] = []
+        for index in 0..<70 {
+            let isQueued = index >= 25
+            let id = "\(isQueued ? "queued" : "discovered")-\(index).jpg"
+            let hashes = expectedHashes(id: id)
+            checker.remoteItemsByNameHash[hashes.nameHash] = [
+                RemotePhotoDuplicate(
+                    nameHash: hashes.nameHash, contentHash: hashes.contentHash, linkState: .active, linkID: "in-\(id)")
+            ]
+            entries.append(
+                seedEntry(id, state: isQueued ? .queuedForUpload : .discovered, revisionOffset: isQueued ? 100_000 : 0))
+        }
+
+        _ = await makeRunner(primeLookahead: (window: 30, cadence: 20)).runUntilDrained()
+
+        let unsettled = entries.filter { state(of: $0) != .alreadyBackedUp }
+        XCTAssertEqual(unsettled.count, 0, "every backed-up photo settles without an upload")
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertLessThan(checker.findBatches.count * 4, entries.count, "fewer than one request for four photos")
     }
 
     /// The look-ahead warms the duplicate cache from the rows about to run. A read of those rows that fails warms

@@ -56,6 +56,11 @@ public actor BackupSyncRunner {
         /// It does so on the first check when the read on the device reports the recipe missing, and otherwise on the
         /// last check. Off, every such photo keeps the end of a missing photo, as for an album backup.
         public var leavesOutMissingEditRecipes: Bool
+        /// How many runnable rows to prewarm per batch, and how many items to start before re-warming. The window
+        /// stays above the cadence, so the next batch is warmed before the current one is exhausted; a window below
+        /// the cadence would leave rows unprimed and cost one request each. Tests shrink both to run a small queue.
+        var primeWindow = 300
+        var primeCadence = 200
 
         public init(
             batchSize: Int = 32,
@@ -594,7 +599,7 @@ public actor BackupSyncRunner {
                 // Re-warm the dedup cache once the current lookahead is largely consumed. prime()
                 // invalidates the previous batch first, so we do this on a cadence (not every start) to
                 // avoid dropping still-useful cached state mid-drain.
-                if startsSincePrime >= Self.startsPerPrime {
+                if startsSincePrime >= configuration.primeCadence {
                     await primeRunnableLookahead()
                     startsSincePrime = 0
                 }
@@ -1012,11 +1017,6 @@ public actor BackupSyncRunner {
 
     // MARK: - Dedup batch prewarm
 
-    /// How many runnable rows to prewarm per batch, and how many items to start before re-warming.
-    /// `startsPerPrime` is kept below `primeBatch` so the next batch is warmed before the current one
-    /// is exhausted.
-    private static let primeBatch = 400
-    private static let startsPerPrime = 200
     private static let primePlaceholderURL = URL(fileURLWithPath: "/dev/null")
 
     /// Batch-prewarm the dedup pipeline's remote duplicate cache for the rows about to be processed,
@@ -1034,10 +1034,15 @@ public actor BackupSyncRunner {
             }
             return []
         }
-        var peek = rows(in: .discovered, limit: Self.primeBatch)
-        if peek.count < Self.primeBatch {
-            peek += rows(in: .queuedForUpload, limit: Self.primeBatch - peek.count)
-        }
+        // The claim takes runnable rows newest revision first, whatever their state. Warm the rows in that order, so
+        // the window covers the rows that start next and not only the rows of one state. This is the order of a pass
+        // that the person starts. An automatic pass in the background claims the photos on the device first
+        // (`local_read_failed`), and a `needsRemoteReconciliation` row is claimed but never warmed; such rows can
+        // still cost their own request.
+        let window = configuration.primeWindow
+        var peek = rows(in: .discovered, limit: window) + rows(in: .queuedForUpload, limit: window)
+        peek.sort { ($0.revision, $1.updatedAt) > ($1.revision, $0.updatedAt) }
+        peek.removeSubrange(min(window, peek.count)...)
         let files = await fileClaimFilterOffActor()
         peek.removeAll {
             $0.isDismissedSourceRecheck
