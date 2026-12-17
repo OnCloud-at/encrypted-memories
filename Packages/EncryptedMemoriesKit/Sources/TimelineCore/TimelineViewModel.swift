@@ -107,7 +107,7 @@ public final class TimelineViewModel {
     @ObservationIgnored private var launchRefreshActivityTask: Task<Void, Never>?
     @ObservationIgnored private var initialAuthoritativeAddedUIDs: [PhotoUID] = []
     private var provisionalProjection: TimelineContentProjection?
-    private var provisionalRevision: UInt64 = 0
+    private(set) var provisionalRevision: UInt64 = 0
     @ObservationIgnored private var provisionalGeneration: UInt64 = 0
 
     public var isProvisionalPresentation: Bool { filter == .all && provisionalProjection != nil }
@@ -1188,9 +1188,25 @@ public final class TimelineViewModel {
         else { return }
         let projection = await normalizeOffMain(page.sections, for: .all)
         guard !Task.isCancelled, filter == .all, allRouteSnapshot == nil,
-            generation == provisionalGeneration, publishedBeforeLoad == wholeLibraryPublication,
-            !projection.snapshot.items.isEmpty
+            generation == provisionalGeneration, publishedBeforeLoad == wholeLibraryPublication
         else { return }
+        if projection.snapshot.items.isEmpty {
+            // A listing that filtered out everything retracts a shown provisional preview: display, frame
+            // state and thumbnail access together. Before anything was shown, an empty page changes nothing.
+            guard provisionalProjection != nil else { return }
+            if let thumbnailAccess {
+                await feed.updateProvisionalThumbnailAccess([], using: thumbnailAccess)
+                guard !Task.isCancelled, filter == .all, allRouteSnapshot == nil,
+                    generation == provisionalGeneration, publishedBeforeLoad == wholeLibraryPublication
+                else { return }
+            }
+            provisionalProjection = nil
+            provisionalRevision &+= 1
+            if case .provisionalContent = initialLibraryLoadState {
+                applyInitialLoad(.reset)
+            }
+            return
+        }
         if let thumbnailAccess {
             await feed.updateProvisionalThumbnailAccess(projection.uids, using: thumbnailAccess)
             guard !Task.isCancelled, filter == .all, allRouteSnapshot == nil,

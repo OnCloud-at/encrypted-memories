@@ -244,6 +244,7 @@ let package = Package(
             name: "TimelineCoreTests",
             dependencies: [
                 "TimelineCore", "PhotosCore", "MediaFeedCore", "MediaLocationCore", "UploadCore", "GridCore",
+                "SQLiteTestSupport",
             ],
             swiftSettings: disableDynamicActorIsolation),
         .target(name: "TimelineAppleAdapter", swiftSettings: disableDynamicActorIsolation),
@@ -383,7 +384,8 @@ let package = Package(
             name: "MapCore", dependencies: ["PhotosCore", "MediaLocationCore"],
             swiftSettings: disableDynamicActorIsolation),
         .testTarget(
-            name: "MapCoreTests", dependencies: ["MapCore", "PhotosCore"], swiftSettings: disableDynamicActorIsolation),
+            name: "MapCoreTests", dependencies: ["MapCore", "PhotosCore", "SQLiteTestSupport"],
+            swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "MapUIKitAdapter", dependencies: ["PhotosCore", "MediaLocationCore", "MapCore"],
             swiftSettings: disableDynamicActorIsolation),

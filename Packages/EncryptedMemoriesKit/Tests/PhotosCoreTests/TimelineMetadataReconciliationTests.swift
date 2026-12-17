@@ -1,4 +1,5 @@
 import Foundation
+import SQLiteTestSupport
 import XCTest
 
 @testable import PhotosCore

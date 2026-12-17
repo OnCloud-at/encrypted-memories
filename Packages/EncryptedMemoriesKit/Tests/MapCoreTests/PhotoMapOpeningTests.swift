@@ -2,6 +2,7 @@ import Foundation
 import MapKit
 import MediaLocationCore
 import PhotosCore
+import SQLiteTestSupport
 import Testing
 
 @testable import MapCore

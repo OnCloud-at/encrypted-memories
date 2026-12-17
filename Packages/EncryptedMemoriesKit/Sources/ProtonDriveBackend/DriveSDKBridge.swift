@@ -9,6 +9,30 @@ import UploadCore
 
 private typealias LibraryPhotoTag = PhotosCore.PhotoTag
 
+/// The accumulated entries of one in-flight authoritative listing, with the inputs of its provisional
+/// projection. A reference type on purpose: each page appends to `entries` in place, so the accumulated
+/// array is never copied per page. Only the owning bridge actor touches it while the listing runs.
+private final class ProvisionalListingInventory {
+    let generation: UInt64
+    var entries: [PhotosListEntry]
+    let volumeID: String
+    let mediaTypeEvidence: [String: String]
+    let remoteChanges: TimelineRemoteEventChanges?
+    let readAt: Date
+
+    init(
+        generation: UInt64, volumeID: String, mediaTypeEvidence: [String: String],
+        remoteChanges: TimelineRemoteEventChanges?, readAt: Date
+    ) {
+        self.generation = generation
+        self.entries = []
+        self.volumeID = volumeID
+        self.mediaTypeEvidence = mediaTypeEvidence
+        self.remoteChanges = remoteChanges
+        self.readAt = readAt
+    }
+}
+
 /// Bridges the feature modules to the Proton Drive SDK. Owns the `EncryptedMemoriesClient`, wires in
 /// our HTTP + account clients, resolves the photos root, and adapts SDK types to `PhotosCore`.
 ///
@@ -71,6 +95,18 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     private var timelineProvisionalObservers:
         [UUID: (generation: UInt64, continuation: AsyncStream<ProvisionalTimelineSnapshot>.Continuation)] = [:]
     private var timelineProvisionalSnapshot: (generation: UInt64, value: ProvisionalTimelineSnapshot)?
+    /// The accumulated entries of the in-flight authoritative listing of one generation, with the inputs
+    /// of its provisional projection. A reference type, so every page appends in place instead of copying the
+    /// accumulated array; the bridge holds the only reference while the listing runs.
+    private var timelineProvisionalInventory: ProvisionalListingInventory?
+    #if DEBUG
+        /// Counts the provisional projections this session built, observed pages and late-observer joins alike.
+        /// Tests read it through `@testable` to compare build counts on the same input.
+        private(set) var timelineProvisionalProjectionBuilds: UInt64 = 0
+        var timelineProvisionalStateForTesting: (inventory: AnyObject?, hasSnapshot: Bool, generation: UInt64?) {
+            (timelineProvisionalInventory, timelineProvisionalSnapshot != nil, timelineProvisionalInventory?.generation)
+        }
+    #endif
     /// What the last persisted load was built from. A later load for the same server cursor whose local revisions
     /// differ is rebuilt from the local store instead of a listing (`TimelineLocalRebuild`).
     private var timelineLoadBasis: TimelineLoadBasis?
@@ -81,6 +117,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// Primary uploads returned by the SDK but not yet observed in an authoritative photos listing.
     private var pendingUploadedNodeIDs = Set<String>()
     private var isShutDown = false
+    #if DEBUG
+        private var beforeTimelineLoadFinishForTesting: (@Sendable (UInt64) async -> Void)?
+        private var beforeTimelineTaskCancellationForTesting: (@Sendable () -> Void)?
+    #endif
     private nonisolated let shutdownGate = JoinedShutdownGate()
     /// Receives the identities of a listing that no source inventory contains, currently the volume trash.
     /// The library source coordinator authorizes their thumbnails; without it every tile stays black.
@@ -410,6 +450,20 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
     }
 
+    #if DEBUG
+        func finishTimelineLoadForTesting(generation: UInt64) async {
+            await finishTimelineLoad(generation: generation)
+        }
+
+        func setTimelineLoadHooksForTesting(
+            beforeFinish: (@Sendable (UInt64) async -> Void)?,
+            beforeCancellation: (@Sendable () -> Void)?
+        ) {
+            beforeTimelineLoadFinishForTesting = beforeFinish
+            beforeTimelineTaskCancellationForTesting = beforeCancellation
+        }
+    #endif
+
     nonisolated func requestCause(_ cause: ProtonRequestCause) -> ProtonRequestCauseBinding {
         ProtonRequestCauseBinding(scopes: requestGovernor.causes, cause: cause)
     }
@@ -439,6 +493,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
         let timelineTask = timelineLoadTask?.task
         timelineLoadTask = nil
+        #if DEBUG
+            beforeTimelineTaskCancellationForTesting?()
+        #endif
         timelineTask?.cancel()
 
         metadataReconciliation.retire()
@@ -447,6 +504,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         trashTask?.cancel()
 
         _ = await timelineTask?.result
+        timelineProvisionalSnapshot = nil
+        timelineProvisionalInventory = nil
         await timelineLoadWaiters.invalidateAndJoin()
         await metadataReconciliation.waitForCurrentPass()
         await trashTask?.value
@@ -497,6 +556,15 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         timelineProvisionalObservers[id] = (generation, continuation)
         if let current = timelineProvisionalSnapshot, current.generation == generation {
             continuation.yield(current.value)
+        } else if let inventory = timelineProvisionalInventory, inventory.generation == generation,
+            !inventory.entries.isEmpty
+        {
+            // A late observer joins a listing that no observer has needed yet: project the accumulated
+            // inventory once, so this publication also serves later observers of the same generation. An
+            // inventory without entries has nothing to show; the first page that adds entries publishes.
+            let provisional = makeProvisionalProjection(from: inventory)
+            timelineProvisionalSnapshot = (generation, provisional)
+            continuation.yield(provisional)
         }
         let delivery = Task {
             for await snapshot in stream {
@@ -536,13 +604,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         timelineLoadGeneration &+= 1
         let generation = timelineLoadGeneration
         timelineProvisionalSnapshot = nil
+        timelineProvisionalInventory = nil
         let task = Task {
             do {
                 let snapshot = try await self.performTimelineLoad(generation: generation)
-                self.finishTimelineLoad(generation: generation)
+                await self.finishTimelineLoad(generation: generation)
                 return snapshot
             } catch {
-                self.finishTimelineLoad(generation: generation)
+                await self.finishTimelineLoad(generation: generation)
                 throw error
             }
         }
@@ -550,36 +619,63 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return try await timelineLoadWaiters.run(generation) { try await task.value }
     }
 
-    private func finishTimelineLoad(generation: UInt64) {
+    private func finishTimelineLoad(generation: UInt64) async {
+        #if DEBUG
+            await beforeTimelineLoadFinishForTesting?(generation)
+        #endif
         guard timelineLoadTask?.generation == generation else { return }
         timelineLoadTask = nil
         timelineProvisionalSnapshot = nil
+        timelineProvisionalInventory = nil
     }
 
-    private func publishProvisionalTimeline(
-        _ entries: [PhotosListEntry], volumeID: String, mediaTypeEvidence: [String: String],
-        remoteChanges: TimelineRemoteEventChanges?, readAt: Date, generation: UInt64
-    ) throws {
+    /// Publishes the accumulated inventory of the running listing, but only when an observer of this
+    /// generation needs it: an unobserved refresh accumulates entries without building any projection.
+    private func publishProvisionalTimeline(generation: UInt64) throws {
         try checkTimelineLoad(generation: generation)
-        let removed = remoteChanges?.removed ?? []
-        var seen = Set<String>()
-        var known = entries.filter { !removed.contains($0.linkID) && seen.insert($0.linkID).inserted }
-        if recentlyDeleted.hasPhotosAwaitingLibrary {
-            let listing = LibraryListingRead(
-                listed: Set(known.map { PhotoUID(volumeID: volumeID, nodeID: $0.linkID) }),
-                restoredElsewhere: Set(
-                    (remoteChanges?.active ?? []).map { PhotoUID(volumeID: volumeID, nodeID: $0) }),
-                readAt: readAt)
-            let lagging = recentlyDeleted.lagging(in: listing, now: Date())
-            known.removeAll { lagging.contains(PhotoUID(volumeID: volumeID, nodeID: $0.linkID)) }
+        guard let inventory = timelineProvisionalInventory, inventory.generation == generation else { return }
+        guard timelineProvisionalObservers.values.contains(where: { $0.generation == generation }) else {
+            // The inventory advanced without an observer. Do not let its older snapshot hide the accumulated
+            // entries when a later observer joins; the join branch rebuilds once from the inventory instead.
+            if timelineProvisionalSnapshot?.generation == generation {
+                timelineProvisionalSnapshot = nil
+            }
+            return
         }
-        guard !known.isEmpty else { return }
-        let provisional = ProvisionalTimelineSnapshot(
-            sections: Self.group(known, volumeID: volumeID, mediaTypeOverrides: mediaTypeEvidence, sectionID: "all"))
+        // An observed listing publishes every page, including one whose filtering left nothing: the current
+        // display, the replay for late observers and the preview rights then retract together.
+        let provisional = makeProvisionalProjection(from: inventory)
         timelineProvisionalSnapshot = (generation, provisional)
         for observer in timelineProvisionalObservers.values where observer.generation == generation {
             observer.continuation.yield(provisional)
         }
+    }
+
+    /// Filters the accumulated entries of one in-flight listing the way the final inventory does and builds
+    /// their provisional projection. Duplicate link IDs count once; photos that events removed or that a
+    /// lagging listing still returns stay out.
+    private func makeProvisionalProjection(from inventory: ProvisionalListingInventory) -> ProvisionalTimelineSnapshot {
+        #if DEBUG
+            timelineProvisionalProjectionBuilds &+= 1
+        #endif
+        let removed = inventory.remoteChanges?.removed ?? []
+        var seen = Set<String>()
+        var known = inventory.entries.filter {
+            !removed.contains($0.linkID) && seen.insert($0.linkID).inserted
+        }
+        if recentlyDeleted.hasPhotosAwaitingLibrary {
+            let listing = LibraryListingRead(
+                listed: Set(known.map { PhotoUID(volumeID: inventory.volumeID, nodeID: $0.linkID) }),
+                restoredElsewhere: Set(
+                    (inventory.remoteChanges?.active ?? []).map { PhotoUID(volumeID: inventory.volumeID, nodeID: $0) }),
+                readAt: inventory.readAt)
+            let lagging = recentlyDeleted.lagging(in: listing, now: Date())
+            known.removeAll { lagging.contains(PhotoUID(volumeID: inventory.volumeID, nodeID: $0.linkID)) }
+        }
+        return ProvisionalTimelineSnapshot(
+            sections: Self.group(
+                known, volumeID: inventory.volumeID,
+                mediaTypeOverrides: inventory.mediaTypeEvidence, sectionID: "all"))
     }
 
     private func performTimelineLoad(generation: UInt64) async throws -> TimelineLoadSnapshot {
@@ -724,6 +820,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     }
                 }
                 var entries: [PhotosListEntry]
+                var pagedInventory: ProvisionalListingInventory?
                 if continuityRecoveryRequired {
                     entries = try await continuityRecovery.fetchInventory(
                         cursor: startEventToken,
@@ -732,13 +829,20 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         try await driveSession.fetchPhotosList(volumeID: root.volumeID)
                     }
                 } else {
-                    entries = []
+                    // The bridge owns the accumulated entries while the listing runs, so each page appends in
+                    // place and a late observer projects the inventory once instead of every page rebuilding it.
+                    let inventory = ProvisionalListingInventory(
+                        generation: generation, volumeID: root.volumeID, mediaTypeEvidence: mediaTypeEvidence,
+                        remoteChanges: remoteChanges, readAt: listingReadAt)
+                    timelineProvisionalInventory = inventory
+                    pagedInventory = inventory
                     try await driveSession.forEachPhotosListPage(volumeID: root.volumeID) { [self] page in
-                        entries.append(contentsOf: page)
-                        try publishProvisionalTimeline(
-                            entries, volumeID: root.volumeID, mediaTypeEvidence: mediaTypeEvidence,
-                            remoteChanges: remoteChanges, readAt: listingReadAt, generation: generation)
+                        inventory.entries.append(contentsOf: page)
+                        try publishProvisionalTimeline(generation: generation)
                     }
+                    entries = inventory.entries
+                    // Post-listing reads can still run. Keep the inventory until finishTimelineLoad so an observer
+                    // joining in that window receives one projection of the complete accumulated listing.
                 }
                 librarySupport.listedPhotoCount = entries.count
                 if recentlyDeleted.hasPhotosAwaitingLibrary {
@@ -754,6 +858,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // earlier upload that the backup just replaced. The newer events decide.
                 if let removed = remoteChanges?.removed, !removed.isEmpty {
                     entries.removeAll { removed.contains($0.linkID) }
+                    // The inventory takes the filtered array, so the unfiltered listing is not held twice.
+                    pagedInventory?.entries = entries
                 }
                 authoritativeInventoryFingerprint = TimelineContinuityInventoryFingerprint.make(entries: entries)
                 let representedNodeIDs = Set(entries.map(\.linkID)).union(

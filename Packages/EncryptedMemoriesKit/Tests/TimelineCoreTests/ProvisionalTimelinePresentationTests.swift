@@ -2,6 +2,7 @@ import Foundation
 import MediaByteCache
 import MediaFeedCore
 import PhotosCore
+import SQLiteTestSupport
 import Testing
 
 @testable import TimelineCore
@@ -31,6 +32,11 @@ import Testing
         @MainActor @Test func anEmptyPageDoesNotCertifyEmptyUntilCompletion() async throws {
             try await withHeldPresentation(count: 0) { model, repository in
                 #expect(model.gridItems.isEmpty)
+                #expect(model.provisionalRevision == 0)
+                let gridBefore = model.gridItems.map(\.uid)
+                await repository.deliver(ProvisionalTimelineSnapshot(sections: []))
+                #expect(model.provisionalRevision == 0, "An empty first projection does not advance the revision")
+                #expect(model.gridItems.map(\.uid) == gridBefore, "An empty first projection leaves the grid unchanged")
                 #expect(model.initialLibraryLoadState.knownCount == nil)
                 model.markInitialContentReady()
                 #expect(!model.initialLibraryLoadState.isContentReady)
@@ -72,6 +78,38 @@ import Testing
                 throw error
             }
             await feed.stopPrefetch()
+        }
+    #endif
+
+    #if DEBUG
+        @MainActor @Test func anEmptyPageRetractsAShownProvisionalPreviewUntilTheLoadCompletes() async throws {
+            let loader = AuthorizingThumbnailLoader()
+            try await withHeldPresentation(loader: loader) { model, repository in
+                let expected = Set((0..<10).map { PhotoUID(volumeID: "volume", nodeID: "photo-\($0)") })
+                #expect(Set(model.gridItems.map(\.uid)) == expected, "The held page is shown provisionally")
+                #expect(await loader.authorizedUIDs == expected)
+                #expect(model.isProvisionalPresentation)
+                model.markInitialContentReady()
+                #expect(model.initialLibraryLoadState.isContentReady)
+                await repository.deliver(ProvisionalTimelineSnapshot(sections: []))
+                #expect(await loader.authorizedUIDs.isEmpty, "Retraction clears the provisional thumbnail access")
+                #expect(model.gridItems.isEmpty, "The retracted page leaves no stale rows in the grid")
+                #expect(!model.isProvisionalPresentation)
+                #expect(model.initialLibraryLoadState.knownCount == nil, "Retraction clears the provisional count")
+                #expect(!model.initialLibraryLoadState.isContentReady, "The retracted frame stays retracted")
+                #expect(!model.initialLibraryLoadState.hasSettled, "The retraction does not settle the load")
+                #expect(!model.initialLibraryLoadState.isCompletelyEmpty)
+                await repository.release()
+            } after: { model in
+                let expected = Set((0..<10).map { PhotoUID(volumeID: "volume", nodeID: "photo-\($0)") })
+                #expect(Set(model.gridItems.map(\.uid)) == expected, "The completed load restores the rows")
+                #expect(!model.isProvisionalPresentation)
+                #expect(model.wholeLibraryInventoryAuthority == .authoritative)
+                #expect(model.initialLibraryChangeToken == "completed")
+                #expect(!model.initialLibraryLoadState.hasSettled, "The final load needs a new presentable frame")
+                model.markInitialContentReady()
+                #expect(model.initialLibraryLoadState.hasSettled)
+            }
         }
     #endif
 
@@ -126,7 +164,8 @@ import Testing
 private actor HeldProvisionalRepository: PhotosRepository {
     private enum Fault: Error { case laterPage }
     private let sections: [TimelineSection]
-    private var pageWasDelivered = false
+    private var onProvisional: (@Sendable (ProvisionalTimelineSnapshot) async -> Void)?
+    private let pageDeliveredSignal = AsyncTestSignal()
     private var released = false
     private var failing = false
     private var continuation: CheckedContinuation<Void, Never>?
@@ -148,19 +187,23 @@ private actor HeldProvisionalRepository: PhotosRepository {
     func loadTimelineSnapshot(
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
     ) async throws -> TimelineLoadSnapshot {
+        self.onProvisional = onProvisional
         await onProvisional(ProvisionalTimelineSnapshot(sections: sections))
-        pageWasDelivered = true
+        pageDeliveredSignal.fire()
         if !released { await withCheckedContinuation { continuation = $0 } }
         try Task.checkCancellation()
         if failing { throw Fault.laterPage }
         return TimelineLoadSnapshot(sections: sections, validationToken: "completed")
     }
 
-    func waitUntilPageWasDelivered() async throws -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(10)
-        while !pageWasDelivered, clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        return pageWasDelivered
+    /// Delivers one more provisional page while the load is held; the call ends when the observer applied it.
+    func deliver(_ page: ProvisionalTimelineSnapshot) async {
+        await onProvisional?(page)
+    }
+
+    /// The page callback fires the signal; the limit only ends a hung test.
+    func waitUntilPageWasDelivered() async -> Bool {
+        await pageDeliveredSignal.wait(limit: AsyncTestSignal.hangLimit)
     }
 
     func release(failing: Bool = false) {
@@ -168,5 +211,25 @@ private actor HeldProvisionalRepository: PhotosRepository {
         released = true
         continuation?.resume()
         continuation = nil
+    }
+}
+
+private actor AuthorizingThumbnailLoader: ThumbnailBatchLoader, ProvisionalThumbnailAuthorizing {
+    private(set) var authorizedUIDs: Set<PhotoUID> = []
+
+    func beginProvisionalThumbnailAccess() async -> UUID? { UUID() }
+
+    func updateProvisionalThumbnailAccess(_ uids: [PhotoUID], using lease: UUID) async {
+        authorizedUIDs = Set(uids)
+    }
+
+    func endProvisionalThumbnailAccess(_ lease: UUID) async {
+        authorizedUIDs = []
+    }
+
+    func loadThumbnails(
+        for uids: [PhotoUID], onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
+    ) async -> ThumbnailBatchLoadResult {
+        .delivered
     }
 }
