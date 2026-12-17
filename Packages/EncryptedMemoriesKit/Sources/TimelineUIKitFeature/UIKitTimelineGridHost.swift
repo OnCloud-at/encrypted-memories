@@ -1105,8 +1105,9 @@
                 if scopeBarClearance != 0 { applyScopeBarClearance(0) }
                 return
             }
-            let overhang = max(0, scopeBarBottom - safeAreaInsets.top)
-            let clearance = overhang + scopeBarGap
+            // A picker that ends above the safe-area top still counts: reserve only the
+            // missing difference to the minimum gap, never the whole gap on top of it.
+            let clearance = max(0, scopeBarBottom + scopeBarGap - safeAreaInsets.top)
             if clearance != scopeBarClearance { applyScopeBarClearance(clearance) }
         }
 
@@ -1182,7 +1183,7 @@
                 if let control = view as? UISegmentedControl {
                     let frame = control.convert(control.bounds, to: self)
                     let meetsTop = inSearchBar && abs(frame.maxY - safeTop) <= 1
-                    if meetsTop || frame.minY >= safeTop - 1, frame.minY < safeTop + 120,
+                    if meetsTop || frame.maxY >= safeTop - 120, frame.minY < safeTop + 120,
                         frame.width > frame.height, frame.height > 8
                     {
                         result = max(result ?? 0, frame.maxY)
