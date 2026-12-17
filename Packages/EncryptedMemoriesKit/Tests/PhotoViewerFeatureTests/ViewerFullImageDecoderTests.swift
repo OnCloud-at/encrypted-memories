@@ -111,6 +111,91 @@ final class ViewerFullImageDecoderTests: XCTestCase {
         }
     }
 
+    func testReadReleasesEachFullyConsumedChunkWhileTheQueueStaysNonEmpty() async throws {
+        let queue = ViewerFullImageDecoder.SequentialByteQueue()
+        let tracker = ChunkDeallocTracker()
+        let size = 64 * 1024
+
+        // One unread chunk stays queued at all times, so no read below can take the empty-queue path.
+        try await queue.append(tracker.chunk(index: 0, size: size))
+        for index in 1...8 {
+            try await queue.append(tracker.chunk(index: index, size: size))
+
+            var firstHalf = [UInt8](repeating: 0, count: size / 2)
+            XCTAssertEqual(
+                firstHalf.withUnsafeMutableBytes { queue.read(into: $0.baseAddress!, count: size / 2) },
+                size / 2
+            )
+            XCTAssertTrue(firstHalf.allSatisfy { $0 == UInt8(index - 1) })
+            // A partially read chunk must stay alive.
+            XCTAssertTrue(tracker.isLive(index - 1))
+
+            var secondHalf = [UInt8](repeating: 0, count: size / 2)
+            XCTAssertEqual(
+                secondHalf.withUnsafeMutableBytes { queue.read(into: $0.baseAddress!, count: size / 2) },
+                size / 2
+            )
+            XCTAssertTrue(secondHalf.allSatisfy { $0 == UInt8(index - 1) })
+            // The fully consumed chunk is released while chunk `index` stays unread.
+            XCTAssertFalse(tracker.isLive(index - 1))
+            XCTAssertTrue(tracker.isLive(index))
+        }
+
+        // EOF: after the producer finishes, the last chunk drains and a further read returns zero.
+        queue.producerDidFinish()
+        var last = [UInt8](repeating: 0, count: size)
+        XCTAssertEqual(last.withUnsafeMutableBytes { queue.read(into: $0.baseAddress!, count: size) }, size)
+        XCTAssertTrue(last.allSatisfy { $0 == 8 })
+        XCTAssertFalse(tracker.isLive(8))
+        var byte: UInt8 = 0
+        XCTAssertEqual(queue.read(into: &byte, count: 1), 0)
+        XCTAssertEqual(tracker.liveCount, 0)
+        queue.consumerDidFinish()
+    }
+
+    func testQueueErrorCancelAndConsumerFinishReleaseBufferedChunks() async throws {
+        // A producer error still delivers the buffered bytes, then ends the stream.
+        do {
+            let queue = ViewerFullImageDecoder.SequentialByteQueue()
+            let tracker = ChunkDeallocTracker()
+            try await queue.append(tracker.chunk(index: 0, size: 512))
+            queue.producerDidFail(StreamTestError.expected)
+            var buffer = [UInt8](repeating: 0, count: 512)
+            XCTAssertEqual(buffer.withUnsafeMutableBytes { queue.read(into: $0.baseAddress!, count: 512) }, 512)
+            XCTAssertTrue(buffer.allSatisfy { $0 == 0 })
+            var byte: UInt8 = 0
+            XCTAssertEqual(queue.read(into: &byte, count: 1), 0)
+            XCTAssertEqual(tracker.liveCount, 0)
+            var threw = false
+            do { try await queue.append(tracker.chunk(index: 1, size: 1)) } catch { threw = true }
+            XCTAssertTrue(threw)
+        }
+        // Cancellation releases the buffered bytes and unblocks the producer with an error.
+        do {
+            let queue = ViewerFullImageDecoder.SequentialByteQueue()
+            let tracker = ChunkDeallocTracker()
+            try await queue.append(tracker.chunk(index: 0, size: 512))
+            queue.cancel()
+            var byte: UInt8 = 0
+            XCTAssertEqual(queue.read(into: &byte, count: 1), 0)
+            XCTAssertEqual(tracker.liveCount, 0)
+            var threw = false
+            do { try await queue.append(tracker.chunk(index: 1, size: 1)) } catch { threw = true }
+            XCTAssertTrue(threw)
+        }
+        // The decoder finishing releases the buffered bytes and unblocks the producer with an error.
+        do {
+            let queue = ViewerFullImageDecoder.SequentialByteQueue()
+            let tracker = ChunkDeallocTracker()
+            try await queue.append(tracker.chunk(index: 0, size: 512))
+            queue.consumerDidFinish()
+            XCTAssertEqual(tracker.liveCount, 0)
+            var threw = false
+            do { try await queue.append(tracker.chunk(index: 1, size: 1)) } catch { threw = true }
+            XCTAssertTrue(threw)
+        }
+    }
+
     private func pngData(width: Int, height: Int, usesNoise: Bool = false) throws -> Data {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -197,6 +282,29 @@ private struct FailingOriginalProvider: OriginalByteStreamProvider {
 
 private enum StreamTestError: Error {
     case expected
+}
+
+/// Hands out one heap block per chunk and reports through the block's deallocator when the queue
+/// released it, so a test can prove that consumed bytes leave memory.
+private final class ChunkDeallocTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var live: Set<Int> = []
+
+    var liveCount: Int { lock.withLock { live.count } }
+
+    func isLive(_ index: Int) -> Bool { lock.withLock { live.contains(index) } }
+
+    func chunk(index: Int, size: Int) -> Data {
+        let pointer = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16)
+        pointer.initializeMemory(as: UInt8.self, repeating: UInt8(index), count: size)
+        lock.withLock { live.insert(index) }
+        return Data(
+            bytesNoCopy: pointer, count: size,
+            deallocator: .custom { [self] raw, _ in
+                raw.deallocate()
+                lock.withLock { live.remove(index) }
+            })
+    }
 }
 
 private final class StreamExitProbe: @unchecked Sendable {

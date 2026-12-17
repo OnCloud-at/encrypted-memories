@@ -156,7 +156,7 @@ public enum ViewerFullImageDecoder {
         }
     }
 
-    fileprivate final class SequentialByteQueue: @unchecked Sendable {
+    final class SequentialByteQueue: @unchecked Sendable {
         private let condition = NSCondition()
         private let maxBufferedBytes = 4 * 1024 * 1024
         private var chunks: [Data] = []
@@ -254,6 +254,9 @@ public enum ViewerFullImageDecoder {
                 chunkOffset += amount
                 bufferedBytes -= amount
                 if chunkOffset == chunk.count {
+                    // Release a fully consumed block under the lock: a stream that keeps the queue
+                    // non-empty must not hold the copied-out bytes in the array.
+                    chunks[chunkIndex] = Data()
                     chunkIndex += 1
                     chunkOffset = 0
                     if chunkIndex == chunks.count {
