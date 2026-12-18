@@ -5386,6 +5386,10 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         try Self.setDesired(value, of: id, at: url)
     }
 
+    /// How long a write of a second connection waits for the lock of the coordinator's own write. It returns when the
+    /// lock is free; only a lock that is never released uses the whole time.
+    private static let testBusyTimeoutMs: Int32 = 5_000
+
     @discardableResult
     private static func setColumns(_ assignments: String, of id: String, at url: URL) -> Bool {
         var handle: OpaquePointer?
@@ -5394,6 +5398,9 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             return false
         }
         defer { sqlite3_close(db) }
+        // The coordinator writes the result of an effect through its own connection. Without a busy timeout this write
+        // fails at once with SQLITE_BUSY when it meets that write, and the row stays as it was.
+        sqlite3_busy_timeout(db, Self.testBusyTimeoutMs)
         return sqlite3_exec(db, "UPDATE source_state SET \(assignments) WHERE source_id='\(id)';", nil, nil, nil)
             == SQLITE_OK && sqlite3_changes(db) == 1
     }
@@ -5404,6 +5411,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
         let db = try XCTUnwrap(handle)
         defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, Self.testBusyTimeoutMs)
         XCTAssertEqual(
             sqlite3_exec(db, "UPDATE source_state SET desired='\(value)' WHERE source_id='\(id)';", nil, nil, nil),
             SQLITE_OK)
