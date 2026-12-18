@@ -181,8 +181,9 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
         XCTAssertEqual(grids.count, 1, "Exactly one grid must be mounted")
         let grid = try XCTUnwrap(grids.first)
 
+        var unrelatedControl: UISegmentedControl?
         if mountsUnrelatedNavigationBarControl {
-            try mountUnrelatedNavigationBarControl(in: window, grid: grid, field: field)
+            unrelatedControl = try mountUnrelatedNavigationBarControl(in: window, field: field)
         }
 
         // The navigation bar can move as the field gets focus. Read both edges in the same pass.
@@ -191,9 +192,15 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
         var last: ProbeMeasurement?
         try await waitUntil("the picker and the first row to settle") {
             window.layoutIfNeeded()
+            // The bar can still change its height here. Place the control against the safe-area top of
+            // this pass, and measure only a pass in which it ends the set distance above that edge.
+            if let control = unrelatedControl { self.placeUnrelatedControl(control, in: window, grid: grid) }
             guard let plan = grid.accessibilityFramePlan(),
                 let top = plan.visibleSlots.map(\.slotRect.minY).min(),
-                abs(grid.scrollView.contentOffset.y + grid.safeAreaInsets.top) < 0.5
+                abs(grid.scrollView.contentOffset.y + grid.safeAreaInsets.top) < 0.5,
+                unrelatedControl.map({ self.distanceAboveSafeArea(of: $0, in: grid) }).map({
+                    abs($0 - Self.unrelatedControlDistanceAboveSafeArea) < 0.5
+                }) ?? true
             else {
                 last = nil
                 return false
@@ -212,6 +219,11 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
             return last == current
         }
         let measurement = try XCTUnwrap(last)
+        if let control = unrelatedControl {
+            let frame = control.convert(control.bounds, to: grid)
+            XCTAssertEqual(frame.width, 180, accuracy: 0.5, "The control must be 180 points wide")
+            XCTAssertEqual(frame.height, 25, accuracy: 0.5, "The control must be 25 points tall")
+        }
         let referenceBottom = measurement.referenceBottom
         let firstRowTopInWindow = measurement.firstRowTop
         let prePickerAnchor = measurement.prePickerAnchor
@@ -227,13 +239,17 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
         return measurement
     }
 
-    /// Places one unrelated segmented control directly in the navigation bar of the probe window: a
-    /// 180 by 25 point control whose converted frame ends above the safe-area top, with no search bar
-    /// anywhere in its ancestry. It models the segmented control of a feature that has nothing to do
-    /// with Smart Search, while the native text entry keeps the normal gap request on the grid.
+    /// How far the unrelated control ends above the safe-area top of the grid: close enough that a detector
+    /// without search bar provenance adds clearance for it, and above the edge, where it does not count.
+    private static let unrelatedControlDistanceAboveSafeArea: CGFloat = 5
+
+    /// Mounts one unrelated segmented control directly in the navigation bar of the probe window: a
+    /// 180 by 25 point control with no search bar anywhere in its ancestry. It models the segmented
+    /// control of a feature that has nothing to do with Smart Search, while the native text entry keeps
+    /// the normal gap request on the grid. `placeUnrelatedControl` positions it.
     @MainActor private func mountUnrelatedNavigationBarControl(
-        in window: UIWindow, grid: UIKitTimelineGridHostView, field: UISearchTextField
-    ) throws {
+        in window: UIWindow, field: UISearchTextField
+    ) throws -> UISegmentedControl {
         let bars = descendants(window).compactMap { $0 as? UINavigationBar }
         XCTAssertEqual(bars.count, 1, "Exactly one navigation bar must be mounted")
         let bar = try XCTUnwrap(bars.first)
@@ -241,20 +257,7 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
         control.translatesAutoresizingMaskIntoConstraints = true
         control.autoresizingMask = []
         bar.addSubview(control)
-        let safeTop = grid.safeAreaInsets.top
-        control.frame = grid.convert(
-            CGRect(x: 24, y: safeTop - 30, width: 180, height: 25), to: bar)
-        // The added control must reach the detector: lay the grid out again with it in the bar.
-        grid.setNeedsLayout()
-        window.layoutIfNeeded()
-        let frame = control.convert(control.bounds, to: grid)
         XCTAssertEqual(control.superview, bar, "The control must sit directly in the navigation bar")
-        XCTAssertEqual(
-            frame.minY, safeTop - 30, accuracy: 0.5,
-            "The control must start 30 points above the safe-area top")
-        XCTAssertEqual(frame.width, 180, accuracy: 0.5, "The control must be 180 points wide")
-        XCTAssertEqual(frame.height, 25, accuracy: 0.5, "The control must be 25 points tall")
-        XCTAssertEqual(grid.safeAreaInsets.top, safeTop, accuracy: 0.5, "The safe-area top must stay put")
         var ancestor: UIView? = control.superview
         var inSearchBar = false
         while let view = ancestor {
@@ -275,6 +278,30 @@ final class MobileSearchScopeBarLayoutTests: XCTestCase {
         XCTAssertEqual(unrelatedControls.count, 1, "Exactly one unrelated segmented control must exist")
         XCTAssertNil(
             visiblePicker(in: window, field: field), "No real Smart Search scope picker may be visible")
+        return control
+    }
+
+    /// Puts the control `unrelatedControlDistanceAboveSafeArea` points above the safe-area top that the grid
+    /// has right now, then lays the grid out with it. The bar can change its height while the search field
+    /// activates, for example when an expanded large title collapses: a control that was placed once against
+    /// the expanded bar ends up below the settled safe-area top, where the detector counts it by design.
+    /// Placing it again on every pass keeps the fixture independent of the state of the bar.
+    @MainActor private func placeUnrelatedControl(
+        _ control: UISegmentedControl, in window: UIWindow, grid: UIKitTimelineGridHostView
+    ) {
+        guard let bar = control.superview else { return }
+        let top = grid.safeAreaInsets.top - Self.unrelatedControlDistanceAboveSafeArea - 25
+        control.frame = grid.convert(CGRect(x: 24, y: top, width: 180, height: 25), to: bar)
+        // The control must reach the detector: lay the grid out again with it in the bar.
+        grid.setNeedsLayout()
+        window.layoutIfNeeded()
+    }
+
+    /// The distance between the bottom of the control and the safe-area top of the grid, in grid points.
+    @MainActor private func distanceAboveSafeArea(
+        of control: UISegmentedControl, in grid: UIKitTimelineGridHostView
+    ) -> CGFloat {
+        grid.safeAreaInsets.top - control.convert(control.bounds, to: grid).maxY
     }
 
     /// The scope control can have its final height while a collapsed parent still clips it completely.
