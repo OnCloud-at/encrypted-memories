@@ -293,12 +293,12 @@ final class UpgradeJourneyUITests: XCTestCase {
             XCTAssertTrue(
                 revealSearchControl(byTapping: tabs) { self.visibleSearchControl(fields) != nil },
                 "The Search tab did not open a visible native search field")
-            let keyboard = app.keyboards.firstMatch
+            // A connected hardware keyboard shows no on-screen keyboard, so the field itself must hold the focus.
+            // "hasKeyboardFocus" is the attribute that the element hierarchy prints as "Keyboard Focused".
+            let focused = fields.matching(NSPredicate(format: "hasKeyboardFocus == true"))
             XCTAssertTrue(
-                revealSearchControl(byTapping: fields) {
-                    keyboard.exists && self.visibleSearchControl(fields) != nil
-                },
-                "The native search field did not open the keyboard")
+                revealSearchControl(byTapping: fields) { self.visibleSearchControl(focused) != nil },
+                "The native search field did not take the keyboard focus")
             let search = try XCTUnwrap(visibleSearchControl(fields), "The native search field is no longer visible")
         #else
             app.typeKey("w", modifierFlags: .command)
