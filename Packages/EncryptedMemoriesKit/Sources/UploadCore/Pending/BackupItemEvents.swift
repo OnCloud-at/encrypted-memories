@@ -26,6 +26,13 @@ public protocol BackupItemEventSink: Sendable {
     func recordFoundHandoff(
         source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID
     ) -> PendingHandoffOutcome
+    /// Records a found handoff without losing whether this device uploaded the photo.
+    func recordFoundHandoff(
+        source: UploadSourceIdentity,
+        revision: UploadBackupRevision,
+        remote: PhotoUID,
+        kind: PendingHandoffKind
+    ) -> PendingHandoffOutcome
     /// Whether the person excluded the source, or nil when that is unknown. The runner removes excluded work
     /// before bytes move, lets only an unreadable source wait, and pauses without removing anything when the
     /// answer is unknown.
@@ -48,6 +55,16 @@ public extension BackupItemEventSink {
         source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID
     ) -> PendingHandoffOutcome {
         .failed
+    }
+
+    /// A sink without the kind-aware record keeps its original deduplicated behavior.
+    func recordFoundHandoff(
+        source: UploadSourceIdentity,
+        revision: UploadBackupRevision,
+        remote: PhotoUID,
+        kind: PendingHandoffKind
+    ) -> PendingHandoffOutcome {
+        recordFoundHandoff(source: source, revision: revision, remote: remote)
     }
 
     /// The duplicate check found the source's Proton photo. A link-only reference resolves to the

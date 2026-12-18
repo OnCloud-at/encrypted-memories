@@ -470,6 +470,8 @@ final class MobileLibraryModel {
     #if DEBUG
         /// Runs in the close of a retired pending grid pair, after its session closed and before its store closes.
         @ObservationIgnored var pendingGridCloseHoldForTesting: (@MainActor () async -> Void)?
+        /// Runs in a trash after its pending delete took effect, before the mutation lease is re-validated.
+        @ObservationIgnored var pendingDeleteHoldForTesting: (@MainActor () async -> Void)?
         /// Runs when a retry or a scope recovery retires the current backend, so a hosted test can await the
         /// retirement instead of polling `backend`.
         @ObservationIgnored var backendRetirementForTesting: (@MainActor () async -> Void)?
@@ -637,17 +639,45 @@ final class MobileLibraryModel {
         start(session: session, store: store)
     }
 
+    struct TrashRequest {
+        let uids: Set<PhotoUID>
+        fileprivate let owner: MobileLibraryMutationLease?
+        fileprivate let pending: PendingGridSession.Deletion?
+    }
+
+    /// Capture the selection before presenting the alert. Its photos can finish backup while it is open.
+    func prepareTrash(_ uids: Set<PhotoUID>) -> TrashRequest {
+        let local = uids.filter(\.isLocalPending)
+        return TrashRequest(
+            uids: uids, owner: currentMutationLease(),
+            pending: local.isEmpty ? nil : pendingGrid?.prepareDeletion(Array(local)))
+    }
+
     /// Moves items to Trash through the shared backend. The move is recoverable, not permanent.
     /// On success, the items leave the visible library. Errors propagate to the caller.
     ///
     /// Photos that are not backed up yet leave the backup instead; the local photo stays in Apple Photos. An
     /// undo notice offers to take that back.
-    func trashItems(_ uids: Set<PhotoUID>) async throws {
-        guard let backend, !uids.isEmpty else { return }
-        let split = LocalPendingSplit(uids)
+    func trashItems(_ request: TrashRequest) async throws {
+        guard let backend, let owner = request.owner else { throw CancellationError() }
+        try requireCurrentMutation(owner)
+        try Task.checkCancellation()
+        let split = LocalPendingSplit(request.uids)
         if !split.local.isEmpty {
-            guard let pendingGrid, await pendingGrid.delete(split.local) else { throw CancellationError() }
-            offerUndo(forDeleted: split.local)
+            guard let pendingGrid, let deletion = request.pending else { throw CancellationError() }
+            let deleted = await pendingGrid.delete(
+                deletion,
+                offerUndo: {
+                    #if DEBUG
+                        await self.pendingDeleteHoldForTesting?()
+                    #endif
+                    // The deletion took effect; the notice must exist even when the re-validation below fails.
+                    self.offerUndo(forDeleted: split.local, in: pendingGrid)
+                },
+                isCurrent: { pendingGrid === self.pendingGrid }
+            )
+            guard deleted else { throw CancellationError() }
+            try requireCurrentMutation(owner)
         }
         guard !split.remote.isEmpty else { return }
         try await removeFromVisibleLibrary(Set(split.remote)) { try await backend.trash(split.remote) }
@@ -655,12 +685,14 @@ final class MobileLibraryModel {
         duplicates?.didTrashElsewhere(split.remote)
     }
 
-    private func offerUndo(forDeleted uids: [PhotoUID]) {
+    private func offerUndo(forDeleted uids: [PhotoUID], in pendingGrid: PendingGridSession) {
         undoNotice = UndoNoticeContent(
             message: L10n.string("pending.delete_notice"), systemImage: "icloud.slash"
-        ) { [weak self] in
-            guard let pendingGrid = self?.pendingGrid else { return }
-            Task { await pendingGrid.restore(uids) }
+        ) { [weak self, weak pendingGrid] in
+            Task {
+                guard let pendingGrid, pendingGrid === self?.pendingGrid else { return }
+                await pendingGrid.restore(uids)
+            }
         }
     }
 
@@ -1939,6 +1971,9 @@ final class MobileLibraryModel {
     extension MobileLibraryModel {
         /// The session lease of the location store, so a hosted test sees when a load configures the store.
         var locationStoreLeaseForTesting: PhotoLocationStore.SessionLease? { locationStore.captureSessionLease() }
+
+        /// Retires the current mutation lease, so a hosted test can fail the re-validation after a delete.
+        func bumpMutationLeaseForTesting() { loadToken &+= 1 }
 
         /// The task that runs the ordered sign-out teardown and clears `isSigningOut`, so a hosted test awaits
         /// the end of sign-out instead of polling model state. Debug builds only.

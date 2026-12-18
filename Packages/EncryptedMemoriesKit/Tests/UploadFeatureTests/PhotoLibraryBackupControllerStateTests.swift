@@ -1218,7 +1218,8 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         var buffer = PhotoLibraryLiveChangeBuffer()
 
         buffer.record(
-            changedIdentifiers: ["new", "edited"],
+            insertedIdentifiers: ["new"],
+            changedIdentifiers: ["edited"],
             deletedIdentifiers: [],
             requiresFullRescan: false
         )
@@ -1228,10 +1229,15 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
             requiresFullRescan: false
         )
 
-        let snapshot = buffer.snapshot()
+        var snapshot = buffer.snapshot()
         XCTAssertEqual(snapshot.changedIdentifiers, ["new"])
         XCTAssertEqual(snapshot.deletedIdentifiers, ["edited"])
         XCTAssertFalse(snapshot.requiresFullRescan)
+        // Persistent history can repeat a live insert as an edit and report a restored import.
+        snapshot.merge(inserted: ["import"], updated: ["new", "other"], deleted: ["import"])
+        XCTAssertEqual(snapshot.changes.insertedIdentifiers, ["new", "import"])
+        XCTAssertEqual(Set(snapshot.changes.changedIdentifiers), ["new", "other"])
+        XCTAssertEqual(Set(snapshot.changes.deletedIdentifiers), ["edited", "import"])
     }
 
     func testCommittingPreparedLiveChangesKeepsChangesThatArriveDuringTheScan() {
@@ -1244,13 +1250,15 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
         let prepared = buffer.snapshot()
 
         buffer.record(
-            changedIdentifiers: ["second"],
+            insertedIdentifiers: ["second"],
+            changedIdentifiers: [],
             deletedIdentifiers: [],
             requiresFullRescan: false
         )
         buffer.commit(through: prepared.generation)
 
         let remaining = buffer.snapshot()
+        XCTAssertEqual(remaining.insertedIdentifiers, ["second"])
         XCTAssertEqual(remaining.changedIdentifiers, ["second"])
         XCTAssertEqual(remaining.deletedIdentifiers, [])
     }
@@ -1258,12 +1266,17 @@ final class PhotoLibraryBackupControllerStateTests: XCTestCase {
     func testNonIncrementalLivePhotoKitChangeRequiresSafeFullRescan() {
         var buffer = PhotoLibraryLiveChangeBuffer()
         buffer.record(
+            insertedIdentifiers: ["import"], changedIdentifiers: ["edit"], deletedIdentifiers: ["removed"],
+            requiresFullRescan: false)
+        buffer.record(
             changedIdentifiers: [],
             deletedIdentifiers: [],
             requiresFullRescan: true
         )
 
-        XCTAssertTrue(buffer.snapshot().requiresFullRescan)
+        let changes = buffer.snapshot().changes
+        XCTAssertTrue(changes.requiresFullRescan)
+        XCTAssertEqual(changes.targetedGroups, [["import"], ["removed"]])
     }
 
     func testCatalogReplayPolicyDoesNotResurrectRowsRemovedFromAnExistingQueue() {

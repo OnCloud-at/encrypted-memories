@@ -249,7 +249,7 @@ struct MobileTimelineScreen: View {
                 isActiveSurface: isActive
             )
         }
-        .mobileSelectionAlerts(selection: selection) { performTrash() }
+        .mobileSelectionAlerts(selection: selection) { selection.performTrash($0, in: model) }
     }
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
@@ -361,7 +361,7 @@ struct MobileTimelineScreen: View {
             canAddToAlbum: model.albumActions?.canAddPhotos == true,
             showAlbumPicker: $showAlbumPicker,
             onShare: startShare,
-            onTrash: { selection.showTrashConfirm = true },
+            onTrash: { selection.requestTrash(in: model) },
             albumPicker: albumPicker
         )
     }
@@ -951,10 +951,6 @@ struct MobileTimelineScreen: View {
         selection.performFavorite { uids in
             await model.toggleFavorite(uids)
         }
-    }
-
-    private func performTrash() {
-        selection.performTrash { try await model.trashItems($0) }
     }
 }
 

@@ -186,13 +186,24 @@ public actor UploadBackupPreflightIndex {
         return try classify(snapshot, lookup: lookup)
     }
 
-    public func classifyBatch(_ snapshots: [UploadBackupAssetSnapshot]) throws -> [UploadBackupCheckDecision] {
+    private func checkedLookups(_ snapshots: [UploadBackupAssetSnapshot]) throws -> [UploadBackupStateLookup] {
         guard !snapshots.isEmpty else { return [] }
         let lookups = store.lookupBatch(snapshots)
         guard lookups.count == snapshots.count, lookups.allSatisfy(\.succeeded) else {
             throw UploadError.internalFailure(.stateBatchNotRead)
         }
-        return try zip(snapshots, lookups).map { snapshot, lookup in
+        return lookups
+    }
+
+    /// The grid only needs new assets. Classifying an edit here could mark its revision backed up.
+    func newAssets(in snapshots: [UploadBackupAssetSnapshot]) throws -> [UploadBackupAssetSnapshot] {
+        try zip(snapshots, checkedLookups(snapshots)).compactMap { snapshot, lookup in
+            lookup.directRecord == nil && !lookup.hasAnyRecord ? snapshot : nil
+        }
+    }
+
+    public func classifyBatch(_ snapshots: [UploadBackupAssetSnapshot]) throws -> [UploadBackupCheckDecision] {
+        try zip(snapshots, checkedLookups(snapshots)).map { snapshot, lookup in
             try classify(snapshot, lookup: lookup)
         }
     }
@@ -242,12 +253,7 @@ public actor UploadBackupPreflightIndex {
 
     /// Whether each exact revision holds a complete state, in the order of `snapshots`.
     public func completeStates(_ snapshots: [UploadBackupAssetSnapshot]) throws -> [Bool] {
-        guard !snapshots.isEmpty else { return [] }
-        let lookups = store.lookupBatch(snapshots)
-        guard lookups.count == snapshots.count, lookups.allSatisfy(\.succeeded) else {
-            throw UploadError.internalFailure(.stateBatchNotRead)
-        }
-        return lookups.map { $0.directRecord?.isComplete == true }
+        try checkedLookups(snapshots).map { $0.directRecord?.isComplete == true }
     }
 
     /// Marks a complete state of this exact revision pending again: its backup lacks a file. Returns whether the

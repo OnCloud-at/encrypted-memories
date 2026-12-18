@@ -144,7 +144,7 @@ struct MobileFilterGridScreen: View {
     private var selectionDialogContent: some View {
         navigationContent
             .mobileSharePresentation(selection: selection)
-            .mobileSelectionAlerts(selection: selection) { performTrash() }
+            .mobileSelectionAlerts(selection: selection, onConfirmTrash: performTrash)
     }
 
     private var alertContent: some View {
@@ -194,7 +194,7 @@ struct MobileFilterGridScreen: View {
                     removeSelectedFromAlbum()
                 }
                 Button(L10n.string("albums.move_photos_to_trash"), role: .destructive) {
-                    selection.showTrashConfirm = true
+                    selection.requestTrash(in: model)
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
             } message: {
@@ -258,7 +258,7 @@ struct MobileFilterGridScreen: View {
                 onShare: startShare,
                 onTrash: {
                     if albumID == nil {
-                        selection.showTrashConfirm = true
+                        selection.requestTrash(in: model)
                     } else {
                         showAlbumPhotoActions = true
                     }
@@ -421,10 +421,9 @@ struct MobileFilterGridScreen: View {
         )
     }
 
-    private func performTrash() {
+    private func performTrash(_ request: MobileLibraryModel.TrashRequest) {
         let epoch = snapshotReconciler.epoch
-        selection.performTrash { uids in
-            try await model.trashItems(uids)
+        selection.performTrash(request, in: model) { uids in
             if await snapshotReconciler.remove(uids, within: epoch) {
                 phase = .loaded
             }

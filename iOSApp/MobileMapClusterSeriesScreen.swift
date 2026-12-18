@@ -48,7 +48,7 @@ struct MobileMapClusterSeriesScreen: View {
                 clusterItems = Array(model.selectedItems(Set(currentPage.uids)).reversed())
             }
             .mobileSharePresentation(selection: selection)
-            .mobileSelectionAlerts(selection: selection) { performTrash() }
+            .mobileSelectionAlerts(selection: selection) { selection.performTrash($0, in: model) }
     }
 
     @ToolbarContentBuilder private var toolbarContent: some ToolbarContent {
@@ -78,7 +78,7 @@ struct MobileMapClusterSeriesScreen: View {
             canAddToAlbum: model.albumActions?.canAddPhotos == true,
             showAlbumPicker: $showAlbumPicker,
             onShare: startShare,
-            onTrash: { selection.showTrashConfirm = true },
+            onTrash: { selection.requestTrash(in: model) },
             albumPicker: albumPicker
         )
     }
@@ -143,10 +143,6 @@ struct MobileMapClusterSeriesScreen: View {
         selection.startShare(
             items: model.selectedItems(selection.selected), backend: backend
         )
-    }
-
-    private func performTrash() {
-        selection.performTrash { try await model.trashItems($0) }
     }
 
     private func resolvePlaceName() async {

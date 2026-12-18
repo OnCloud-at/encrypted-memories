@@ -120,7 +120,20 @@ import TimelineCore
         let refresh = Task { await model.refreshIsolatedLibraryForTesting() }
         #expect(try await pollUntil { await read.isHeld })
 
-        try await model.trashItems([trashed])
+        let selection = MobileGridSelectionController()
+        selection.toggleMode(reduceMotion: true)
+        selection.replace(with: [trashed])
+        selection.requestTrash(in: model)
+        // SwiftUI can dismiss the alert and change the selection before its task runs.
+        if let request = selection.trashRequest {
+            selection.trashRequest = nil
+            selection.replace(with: Set(fixture.items.dropFirst().map(\.uid)))
+            selection.performTrash(request, in: model)
+            await selection.trashTask?.value
+            #expect(selection.actionError == nil)
+        } else {
+            Issue.record("The selected photo must offer a trash confirmation")
+        }
         #expect(!model.items.contains { $0.uid == trashed })
         await read.release()
         _ = await refresh.value

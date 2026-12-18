@@ -71,11 +71,26 @@ final class QueueTypedSetReadTests: XCTestCase {
         XCTAssertGreaterThan(fault.firedCount, 0)
     }
 
+    func testAdmissionCountsOnlyUncheckedRowsAndRefusesAnIncompleteRead() throws {
+        let observer: any UploadBackupSyncQueueObserving = queue
+        let unchecked: [UploadBackupSyncQueueState] = [.discovered, .checking, .hashing, .duplicateChecking]
+        for state in unchecked + [.queuedForUpload, .paused, .failed, .completed] {
+            XCTAssertTrue(queue.upsert(store(state.rawValue, state: state)))
+        }
+        XCTAssertEqual(Set(try observer.decisionUncheckedRows().map(\.state)), Set(unchecked))
+        let fault = try SQLiteReadInterrupt(
+            in: queue!, matching: "SELECT source_kind, source_id, resource, revision_us, state", afterRows: 1)
+        defer { fault.stop() }
+        XCTAssertThrowsError(try observer.decisionUncheckedRows())
+        XCTAssertTrue(fault.fired)
+    }
+
     /// A store that is not the SQLite store can throw any error; the answer is unknown, never no rows.
     func testAThrownErrorOfAnyStoreIsUnknown() {
         let observer: any UploadBackupSyncQueueObserving = ThrowingObserver()
         XCTAssertEqual(observer.decisionRowSet(kind: .photoLibraryAsset, identifiers: ["a"]), .unknown)
         XCTAssertEqual(observer.decisionUnsettledRowSet(), .unknown)
+        XCTAssertThrowsError(try observer.decisionUncheckedRows())
         XCTAssertFalse(observer.holdsNoRows(kind: .photoLibraryAsset, identifiers: ["a"]), "unknown holds no proof")
     }
 

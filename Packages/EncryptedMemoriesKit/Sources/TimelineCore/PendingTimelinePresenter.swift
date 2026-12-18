@@ -193,6 +193,8 @@ public final class PendingTimelinePresenter {
     /// When the complete listing behind `remote` started; nil when `remote` comes from anything else.
     private var remoteListedSince: Date?
     private var pending = PendingBackupSnapshot.empty
+    /// Only an accepted merge changes which previews the person can select.
+    package private(set) var visiblePreviews: [PendingSourceKey: PendingPhotoPreview] = [:]
     private var isEnabled = false
     package private(set) var isBackupPaused = false
     private var hasPendingInput = false
@@ -305,6 +307,7 @@ public final class PendingTimelinePresenter {
         computeGeneration &+= 1
         remote = TimelineSnapshot()
         pending = .empty
+        visiblePreviews = [:]
         isEnabled = false
         isBackupPaused = false
         hasPendingInput = false
@@ -428,6 +431,7 @@ public final class PendingTimelinePresenter {
         revision &+= 1
         if result.snapshotChanged { membershipRevision &+= 1 }
         let shown = isEnabled ? pending : .empty
+        visiblePreviews = shown.previews
         presentation = PendingTimelinePresentation(
             revision: revision,
             membershipRevision: membershipRevision,

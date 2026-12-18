@@ -106,7 +106,7 @@ struct TimelineContextMenuTests {
         #expect(router.presentation?.items == [photo])
         #expect(router.presentation?.showsInfoInitially == true)
         menu.perform(.trash, items: [photo], model: model, router: router)
-        #expect(menu.trashItems?.photos == [photo])
+        #expect(menu.trashItems?.uids == [photo.uid])
         menu.perform(.addToAlbum, items: [photo], model: model, router: router)
         #expect(menu.albumItems?.photos == [photo])
     }

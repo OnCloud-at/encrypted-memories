@@ -137,7 +137,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                         })
                 else { return false }
                 guard case .readable(let current) = sourceStateLocked(handoff.key) else { return false }
-                guard let state = current, state.desired == .excluded else { return true }
+                guard let state = current, state.desired == .excluded, handoff.kind == .uploaded else { return true }
                 outcome = .excludedRemoteNeedsTrash
                 guard !handoff.remote.nodeID.isEmpty,
                     let duties = trashDutiesLocked(for: handoff.key, generation: state.generation)
@@ -450,15 +450,20 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                     // the coordinator yet. The earlier upload that the coordinator sends for an edit goes first: the
                     // completed trash of that photo moves on to the latest handoff, see `completeEffectResult`.
                     var durable: PhotoUID?
-                    if let revision = request.revision {
+                    if let revision = request.revision ?? request.checkingRevision {
                         guard case .readable(let handoff) = handoffReadLocked(request.key, revision: revision) else {
                             return false
                         }
-                        durable = handoff?.remote
+                        // Only this device's own upload goes to the trash; a copy that only
+                        // another device uploaded must never be removed by a delete here.
+                        if handoff?.kind == .uploaded {
+                            durable = handoff?.remote
+                        }
                     }
                     // A delete that could not tell its photo names none: the photo that the state still knows can be
                     // another one, and it never goes to the trash on an unknown.
-                    let remote = request.remote ?? durable ?? (request.remoteUnknown ? nil : previous?.remote)
+                    let canReuse = !request.remoteUnknown && request.checkingRevision == nil
+                    let remote = request.remote ?? durable ?? (canReuse ? previous?.remote : nil)
                     // A photo that this path trashed stays trashed, unless a restore of it may already have
                     // happened. Otherwise a known remote photo must go to the Proton trash.
                     let alreadyTrashed =
@@ -511,7 +516,9 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                     // Its existing earlier-upload retry keeps the legacy latest-handoff recovery after proof arrives.
                     if let revision = request.revision, remote != nil, !request.remoteUnknown {
                         guard case .readable(let latest) = latestHandoffLocked(request.key) else { return false }
-                        if let latest, latest.revision >= revision { owedCommits.insert(latest.remote) }
+                        if let latest, latest.revision >= revision, latest.kind == .uploaded {
+                            owedCommits.insert(latest.remote)
+                        }
                     }
                     for commit in owedCommits {
                         guard
@@ -541,7 +548,9 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
             var durable: PhotoUID?
             if let revision {
                 guard case .readable(let handoff) = handoffReadLocked(key, revision: revision) else { return nil }
-                durable = handoff?.remote
+                if handoff?.kind == .uploaded {
+                    durable = handoff?.remote
+                }
             }
             guard
                 execute(
@@ -761,7 +770,8 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                 return true
             }
             let target: PhotoUID?
-            if let latest, latest.remote != previous, !duties.completed.contains(latest.remote),
+            if let latest, latest.kind == .uploaded, latest.remote != previous,
+                !duties.completed.contains(latest.remote),
                 duties.owed.contains(latest.remote) || !duties.generationKnown
             {
                 target = latest.remote
@@ -1194,13 +1204,18 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
         }
     }
 
-    public func savedFromAppIdentifiers() -> Set<String> {
+    public func savedFromAppIdentifiers() -> Set<String>? {
         connection.withLock {
             var result = Set<String>()
-            _ = query("SELECT local_id FROM saved_from_app;") { stmt in
-                if let id = columnText(stmt, 0) { result.insert(id) }
+            var readable = true
+            let complete = query("SELECT local_id FROM saved_from_app;") { stmt in
+                guard let id = columnText(stmt, 0, roundTrip: true) else {
+                    readable = false
+                    return
+                }
+                result.insert(id)
             }
-            return result
+            return complete && readable ? result : nil
         }
     }
 
@@ -1843,8 +1858,8 @@ public protocol PendingBackupStore: UploadBackupExclusionFiltering, AnyObject, S
     /// Records that this app saved a photo to Apple Photos from Proton. False when the write failed.
     @discardableResult
     func recordSavedFromApp(localIdentifier: String, remote: PhotoUID, at date: Date) -> Bool
-    /// Display only: the identifiers the app itself saved; an unreadable identifier stays out.
-    func savedFromAppIdentifiers() -> Set<String>
+    /// A failed or incomplete read cannot distinguish a new photo from one the app saved.
+    func savedFromAppIdentifiers() -> Set<String>?
 }
 
 public extension PendingBackupStore {

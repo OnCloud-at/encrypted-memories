@@ -421,11 +421,9 @@ final class BurstSeriesScanTests: XCTestCase {
         // The change set as `prepareChanges` builds it when the persistent history adds nothing.
         let live = monitor.liveChangeSnapshot()
         XCTAssertEqual(live.changedIdentifiers, ["omit-5"])
-        let changes = PhotoLibraryChangeMonitor.ChangeSet(
-            changedIdentifiers: Array(live.changedIdentifiers), deletedIdentifiers: Array(live.deletedIdentifiers),
-            requiresFullRescan: live.requiresFullRescan)
+        XCTAssertEqual(live.changes.insertedIdentifiers, ["omit-5"])
         let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
-        try await sync.runPass(engine: enqueuer, changes: changes, commitChanges: {})
+        try await sync.runPass(engine: enqueuer, changes: live.changes, commitChanges: {})
 
         try assertNewMemberIsCarriedByItsMain(previousMainRevision: mainRowBefore.revision)
     }

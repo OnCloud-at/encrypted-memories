@@ -330,7 +330,7 @@ struct MobilePhotoViewer: View {
             trashTitle: String(localized: "viewer.trash_title"),
             trashMessage: String(localized: "viewer.trash_message"),
             trashConfirm: String(localized: "viewer.trash_confirm")
-        ) { confirmMoveToTrash() }
+        ) { confirmMoveToTrash($0) }
         .alert(String(localized: "viewer.restore_failed_title"), isPresented: $showRestoreError) {
             Button(L10n.string("action.ok"), role: .cancel) {}
         } message: {
@@ -972,7 +972,7 @@ struct MobilePhotoViewer: View {
         switch viewerMutationAction {
         case .moveToTrash:
             selection.selected = [item.uid]
-            selection.showTrashConfirm = true
+            selection.requestTrash(in: libraryModel)
         case .restore:
             restore(item)
         case .saveToLibrary:
@@ -1017,11 +1017,11 @@ struct MobilePhotoViewer: View {
             onFailureAfterClose: { [viewerRouter] in viewerRouter.noteRevertFailedAfterViewerClosed() })
     }
 
-    private func confirmMoveToTrash() {
-        guard let item = currentBaseItem else { return }
-        selection.performTrash(failureMessage: String(localized: "viewer.trash_failed")) { uids in
-            try await libraryModel.trashItems(uids)
-            viewerRouter.noteCompletedMutation(uid: item.uid)
+    private func confirmMoveToTrash(_ request: MobileLibraryModel.TrashRequest) {
+        selection.performTrash(request, in: libraryModel, failureMessage: String(localized: "viewer.trash_failed")) {
+            uids in
+            guard let uid = uids.first else { return }
+            viewerRouter.noteCompletedMutation(uid: uid)
             dismiss()
         }
     }

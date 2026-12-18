@@ -41,6 +41,11 @@ public struct UploadBackupQueueRowState: Sendable, Equatable {
     }
 }
 
+extension UploadBackupSyncQueueState {
+    /// States that count toward the pending grid's limit before the duplicate check decides.
+    static let uncheckedStates: [Self] = [.discovered, .checking, .hashing, .duplicateChecking]
+}
+
 /// Queue reads and change notifications for the pending grid. Only the SQLite store implements it.
 public protocol UploadBackupSyncQueueObserving: Sendable {
     /// Replaces the observer. The store calls it after each committed write, outside its lock.
@@ -55,9 +60,15 @@ public protocol UploadBackupSyncQueueObserving: Sendable {
     /// excluded; the pending store keeps their handoffs. Throws when the read fails or cannot return a complete result,
     /// so a failed read never looks like an empty queue (#1004).
     func decisionUnsettledRows() throws -> [UploadBackupQueueRowState]
+    /// All rows whose duplicate check is pending. An incomplete read cannot prove space for more unchecked photos.
+    func decisionUncheckedRows() throws -> [UploadBackupQueueRowState]
 }
 
 public extension UploadBackupSyncQueueObserving {
+    func decisionUncheckedRows() throws -> [UploadBackupQueueRowState] {
+        try decisionUnsettledRows().filter { UploadBackupSyncQueueState.uncheckedStates.contains($0.state) }
+    }
+
     /// The rows of these sources as a typed answer (#1154): `found` holds the complete rows, `absent` says that a
     /// complete read found none, and `unknown` says that the read failed, so nothing is known about the rows. A caller
     /// never takes an unknown answer for no rows.

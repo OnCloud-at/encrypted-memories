@@ -1,6 +1,7 @@
 import Foundation
 import Photos
 import PhotosCore
+import Synchronization
 import UploadCore
 
 /// Streams PhotoKit asset metadata in bounded chunks. The offset allows an interrupted full scan to resume
@@ -63,6 +64,37 @@ public extension PhotoLibraryAssetEnumerator {
 public struct PhotoKitAssetEnumerator: PhotoLibraryAssetEnumerator {
     public init() {}
 
+    /// The catalog can outlive a change to the person's limited selection. Only check identifiers
+    /// for presentation. An empty result never removes a queue or catalog entry.
+    static func accessibleIdentifiers(_ identifiers: [String]) async -> Set<String> {
+        guard !identifiers.isEmpty, PhotoLibraryAuthorization.currentState().allowsBackup else { return [] }
+        let pageSize = 500
+        var visible = Set<String>()
+        #if ENCRYPTED_MEMORIES_UPGRADE_TEST
+            if UpgradeTestProbe.isRequested {
+                do {
+                    for try await page in UpgradeTestPhotoLibrary.identifierChunks(chunkSize: pageSize) {
+                        visible.formUnion(page.identifiers)
+                    }
+                    return visible.intersection(identifiers)
+                } catch {
+                    return []
+                }
+            }
+        #endif
+        for start in stride(from: 0, to: identifiers.count, by: pageSize) {
+            guard !Task.isCancelled else { return [] }
+            autoreleasepool {
+                let page = identifiers[start..<min(start + pageSize, identifiers.count)]
+                let assets = PhotoKitAssetMapper.fetchAssets(identifiers: Array(page))
+                for index in 0..<assets.count {
+                    visible.insert(assets.object(at: index).localIdentifier)
+                }
+            }
+        }
+        return visible
+    }
+
     public func infoChunks(
         identifiers: [String]?, startOffset: Int, chunkSize: Int
     ) -> AsyncThrowingStream<[PhotoBackupAssetInfo], any Error> {
@@ -104,33 +136,92 @@ public struct PhotoKitAssetEnumerator: PhotoLibraryAssetEnumerator {
     }
 }
 
+/// The live observer can run during the normal pass. Keep each fetch and its queue, catalog and
+/// removal effects together. The next reader must open a new PhotoKit fetch after the writer exits.
+/// A live batch can still take all unrelated additions immediately.
+private final class PhotoScanAccess: Sendable {
+    private struct State {
+        var active: Set<String> = []
+        var waiters: [UUID: AsyncStream<Void>.Continuation] = [:]
+        var completed: UInt64 = 0
+    }
+
+    private let state = Mutex(State())
+
+    var completed: UInt64 { state.withLock { $0.completed } }
+
+    func acquire(_ ids: [String], allowSubset: Bool = false) async throws -> [String] {
+        guard !ids.isEmpty else { return [] }
+        while true {
+            try Task.checkCancellation()
+            var granted: [String] = []
+            let wait = state.withLock { state -> (UUID, AsyncStream<Void>)? in
+                if state.active.isDisjoint(with: ids) {
+                    granted = ids
+                } else if allowSubset {
+                    granted = ids.filter { !state.active.contains($0) }
+                }
+                if !granted.isEmpty {
+                    state.active.formUnion(granted)
+                    return nil
+                }
+                let id = UUID()
+                let (stream, continuation) = AsyncStream<Void>.makeStream()
+                state.waiters[id] = continuation
+                return (id, stream)
+            }
+            guard let (id, stream) = wait else { return granted }
+            // Finishing the stream or cancelling the task wakes the reader without polling.
+            for await _ in stream {}
+            state.withLock { $0.waiters[id] = nil }
+        }
+    }
+
+    func release(_ ids: [String]) {
+        guard !ids.isEmpty else { return }
+        let waiting = state.withLock { state in
+            state.active.subtract(ids)
+            state.completed &+= 1
+            defer { state.waiters.removeAll() }
+            return state.waiters.values
+        }
+        for waiter in waiting { waiter.finish() }
+    }
+}
+
 /// Scans the photo library and persists observations in bounded chunks.
 /// It enqueues candidates only for new or changed assets.
 /// Queue rows are written, and synced to disk, before catalog rows, so a crash or power loss replays the chunk safely.
 /// Removed assets are marked in the catalog and removed from queued or in-flight work.
 /// PhotoKit enumeration and SQLite writes run off the main actor.
 public struct PhotoLibraryCatalogSync: Sendable {
+    private let access = PhotoScanAccess()
+    /// Only the copy passed to queue recovery owns the current targeted fetch.
+    private var reservedForRecovery: Set<String> = []
     private let store: any PhotoLibraryCatalogStore
     private let enumerator: any PhotoLibraryAssetEnumerator
     private let chunkSize: Int
     private let retryRows: PhotoLibraryCatalogRetryRows
+    private let pendingRecorder: PendingBackupEventRecorder?
     private let now: @Sendable () -> Date
-    private let onProgress: (@Sendable (PhotoLibraryCatalogProgress) -> Void)?
-    private let onRemoved: (@Sendable ([String]) async -> Void)?
+    var onProgress: (@Sendable (PhotoLibraryCatalogProgress) -> Void)?
+    private let onRemoved: (@Sendable ([String]) async throws -> Void)?
 
     public init(
         store: any PhotoLibraryCatalogStore,
         enumerator: any PhotoLibraryAssetEnumerator = PhotoKitAssetEnumerator(),
         chunkSize: Int = 200,
         retryRows: PhotoLibraryCatalogRetryRows = PhotoLibraryCatalogRetryRows(),
+        pendingRecorder: PendingBackupEventRecorder? = nil,
         now: @Sendable @escaping () -> Date = { Date() },
         onProgress: (@Sendable (PhotoLibraryCatalogProgress) -> Void)? = nil,
-        onRemoved: (@Sendable ([String]) async -> Void)? = nil
+        onRemoved: (@Sendable ([String]) async throws -> Void)? = nil
     ) {
         self.store = store
         self.enumerator = enumerator
         self.chunkSize = max(1, chunkSize)
         self.retryRows = retryRows
+        self.pendingRecorder = pendingRecorder
         self.now = now
         self.onProgress = onProgress
         self.onRemoved = onRemoved
@@ -150,6 +241,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
     public func runPass(
         engine: any UploadBackupCandidateEnqueueing,
         changes: PhotoLibraryChangeMonitor.ChangeSet,
+        prepareQueue: @Sendable (PhotoLibraryCatalogSync) async throws -> Void = { _ in },
         onLibraryChange: @Sendable () async -> Void = {},
         onCatalogPageWritten: @Sendable () async -> Void = {},
         commitChanges: @Sendable () -> Void
@@ -195,26 +287,33 @@ public struct PhotoLibraryCatalogSync: Sendable {
             guard store.markFullScanOwed() else {
                 throw PhotoLibraryCatalogSyncError.scanStateNotSaved
             }
+            // A live insertion can fail or be cancelled before the replacement snapshot starts.
+            // The old resume point cannot cover the gap in the expired history.
+            guard store.clearFullScanResumePoint() else {
+                throw PhotoLibraryCatalogSyncError.scanStateNotReset
+            }
         }
 
         // Enqueue recently added or changed assets first on every pass, including during backfill. A photo
         // saved by another app or edited while the initial full scan runs must not wait for it.
-        if !changes.requiresFullRescan {
-            let targeted = Array(Set(changes.changedIdentifiers + changes.deletedIdentifiers))
-            if !targeted.isEmpty {
-                _ = try await run(engine: engine, identifiers: targeted)
-                await onLibraryChange()
-            }
+        let groups = changes.targetedGroups
+        if groups.isEmpty {
+            if changes.requiresFullRescan { try await recheckWaitingPhotos(in: [], all: true) }
+            try await prepareQueue(self)
+        } else {
+            _ = try await runTargeted(
+                engine: engine, groups: groups, startsWithInsertions: !changes.insertedIdentifiers.isEmpty,
+                recheckAll: changes.requiresFullRescan, prepareQueue: prepareQueue, onPageWritten: onCatalogPageWritten)
+            await onLibraryChange()
         }
 
+        try Task.checkCancellation()
         guard needsFullScan else {
-            if await synchronizeQueueThenCatalog(engine: engine) { commitChanges() }
-            return
-        }
-        if changes.requiresFullRescan {
-            guard store.clearFullScanResumePoint() else {
-                throw PhotoLibraryCatalogSyncError.scanStateNotReset
+            if await synchronizeQueueThenCatalog(engine: engine) {
+                try Task.checkCancellation()
+                commitChanges()
             }
+            return
         }
         _ = try await runFullScan(engine: engine, onSnapshotReady: commitChanges, onPageWritten: onCatalogPageWritten)
         await onLibraryChange()
@@ -226,67 +325,208 @@ public struct PhotoLibraryCatalogSync: Sendable {
     public func run(
         engine: any UploadBackupCandidateEnqueueing, identifiers: [String]? = nil
     ) async throws -> PhotoLibraryCatalogProgress {
-        guard store.isOperational() else {
-            throw PhotoLibraryCatalogSyncError.catalogUnavailable
-        }
-        let observedAt = now()
-        var progress = PhotoLibraryCatalogProgress()
-
-        // Targeted change-token scan: fetch the requested IDs and mark missing IDs removed.
         if let identifiers {
-            progress.executionTotalUnitCount = Int64(identifiers.count)
-            onProgress?(progress)
-            var seen: Set<String>? = []
-            // Photos can report only the series photo that was added, deleted or picked, not the other photos of the
-            // series whose plan it changes. Those photos are read once more after this pass (#1624).
-            var seriesFollowUps: Set<String> = []
-            // Mains that a deletion or a new pick replaced. Their other photos still name them in their stored rows.
-            var replacedMains: Set<String> = []
-            for try await chunk in enumerator.infoChunks(identifiers: identifiers, startOffset: 0, chunkSize: chunkSize)
-            {
-                try Task.checkCancellation()
-                seriesFollowUps.formUnion(chunk.compactMap(PhotoBurstUploadPlanner.mainLocalIdentifier(referencedBy:)))
-                // A photo that became the main of its series names its former main only in its stored row, which
-                // this chunk overwrites. The former main is now a member and must lose its member list.
-                let currentMains = chunk.filter(PhotoBurstUploadPlanner.isMain).map(\.localIdentifier)
-                let formerMains = try storedSeries(of: Set(currentMains)).namedMains
-                seriesFollowUps.formUnion(formerMains)
-                replacedMains.formUnion(formerMains)
-                // A main that lost its pick is now a member. The other photos of its series still name it.
-                let currentMembers = chunk.compactMap { info in
-                    PhotoBurstUploadPlanner.mainLocalIdentifier(referencedBy: info).map { _ in info.localIdentifier }
-                }
-                replacedMains.formUnion(try storedSeries(of: Set(currentMembers)).mains)
-                try await ingest(
-                    chunk, observedAt: observedAt, engine: engine, progress: &progress, seen: &seen,
-                    recheckMissingSources: true)
-                progress.executionCompletedUnitCount = Int64(min(identifiers.count, seen?.count ?? 0))
-                onProgress?(progress)
-            }
-            try Task.checkCancellation()
-            let missing = Set(identifiers).subtracting(seen ?? [])
-            if !missing.isEmpty {
-                // A deleted series photo names its former main only in its stored row, so it is read before removal.
-                let stored = try storedSeries(of: missing)
-                seriesFollowUps.formUnion(stored.namedMains)
-                replacedMains.formUnion(stored.mains)
-                let result = store.markRemoved(Array(missing), removedAt: observedAt)
-                guard result.succeeded else {
-                    throw PhotoLibraryCatalogSyncError.removalsNotSaved
-                }
-                await onRemoved?(Array(missing))
-                progress.removed += result.affectedRows
-            }
-            // The other photos of a replaced main still name it in their stored rows; one of them can be the new main.
-            seriesFollowUps.formUnion(try survivingPhotos(of: replacedMains))
-            try await ingestSeriesFollowUps(
-                seriesFollowUps.subtracting(identifiers), observedAt: observedAt, engine: engine, progress: &progress)
-            progress.executionCompletedUnitCount = progress.executionTotalUnitCount ?? Int64(identifiers.count)
-            onProgress?(progress)
-            return progress
+            return try await runTargeted(engine: engine, groups: [identifiers], onPageWritten: {})
         }
-
+        guard store.isOperational() else { throw PhotoLibraryCatalogSyncError.catalogUnavailable }
         return try await runFullScan(engine: engine, onSnapshotReady: {})
+    }
+
+    /// A change can arrive while a different pass is waiting for a remote proof. Only a
+    /// fresh local fetch can distinguish a removal from an overlapping restoration.
+    private func recheckWaitingPhotos(in groups: [[String]], all: Bool) async throws {
+        guard let pendingRecorder else { return }
+        let checks = pendingRecorder.activePhotoChecks
+        guard !checks.isEmpty else { return }
+        var missing = Set(checks.values.joined())
+        if !all { missing.formIntersection(groups.joined()) }
+        guard !missing.isEmpty else { return }
+        // This re-check reads without holding the shared scan access on purpose: an id that a
+        // concurrent pass currently holds is covered by that pass's own page write, which
+        // confirms or withdraws the photo when it finishes. Waiting here would deadlock on a
+        // pass that is itself suspended at a remote proof.
+        for try await chunk in enumerator.infoChunks(identifiers: Array(missing), chunkSize: chunkSize) {
+            missing.subtract(chunk.map(\.localIdentifier))
+        }
+        try Task.checkCancellation()
+        for (batch, identifiers) in checks where !identifiers.isDisjoint(with: missing) {
+            await pendingRecorder.withdrawPhotoCheck(batch, missing: identifiers.intersection(missing))
+        }
+    }
+
+    private struct TargetedPages {
+        var first: [PhotoBackupAssetInfo]?
+        var remaining: AsyncThrowingStream<[PhotoBackupAssetInfo], any Error>.Iterator
+
+        mutating func next() async throws -> [PhotoBackupAssetInfo]? {
+            if let first {
+                self.first = nil
+                return first
+            }
+            return try await remaining.next()
+        }
+    }
+
+    private func targetedPages(_ identifiers: [String]) -> TargetedPages {
+        let chunks = enumerator.infoChunks(identifiers: identifiers, chunkSize: chunkSize)
+        return TargetedPages(remaining: chunks.makeAsyncIterator())
+    }
+
+    /// The first delivery can span several PhotoKit pages even for a few eligible photos.
+    /// Keep a single page for the common case. Larger deliveries retain only bounded preview
+    /// metadata. The scanner still writes the real pages in order after recovery.
+    private func insertionPages(
+        _ identifiers: [String], observedAt: Date, engine: any UploadBackupCandidateEnqueueing,
+        batch: UUID, recorder: PendingBackupEventRecorder
+    ) async throws -> TargetedPages {
+        var additions: [UploadBackupAssetSnapshot] = []
+        var metadata: [String: PendingPresentationMetadata] = [:]
+        var overLimit = false
+        recorder.collectPhotoCheck(batch, identifiers: identifiers)
+        var pages = targetedPages(identifiers)
+        var pageCount = 0
+        while let chunk = try await pages.remaining.next() {
+            try Task.checkCancellation()
+            pageCount += 1
+            pages.first = pageCount == 1 ? chunk : nil
+            let entries = chunk.map { PhotoLibraryCatalogMapper.entry(for: $0, observedAt: observedAt) }
+            let changes = store.classifyBatch(entries)
+            guard changes.count == entries.count, store.isOperational() else {
+                throw PhotoLibraryCatalogSyncError.catalogClassificationIncomplete
+            }
+            let inserted = zip(chunk, changes).compactMap { info, change in
+                change == .inserted ? PhotoBackupAssetPlanner.candidate(for: info) : nil
+            }
+            guard !inserted.isEmpty else { continue }
+            let fresh = try await engine.localAdditions(inserted)
+            guard let bounded = await recorder.boundedAdditions(additions + fresh) else {
+                // Do not admit a small prefix of an oversized delivery at a page boundary.
+                overLimit = true
+                additions.removeAll()
+                metadata.removeAll()
+                break
+            }
+            additions = bounded
+            let ids = Set(bounded.map(\.source.identifier))
+            metadata = metadata.filter { ids.contains($0.key) }
+            for entry in entries where ids.contains(entry.localIdentifier) {
+                metadata[entry.localIdentifier] = PhotoLibraryPendingMetadataProvider.metadata(for: entry)
+            }
+        }
+        try Task.checkCancellation()
+        // The group can fit by itself while other queues occupy some of the slots. Only
+        // admit a multi-page group early through the grid's combined preview decision.
+        await recorder.beginPhotoCheck(
+            batch, additions: additions, metadata: metadata, deferAdmission: overLimit || pageCount > 1)
+        // Most imports either fit on the first page or already exceed the limit there.
+        // Only a sparse group spanning multiple pages needs another metadata fetch.
+        return pageCount > 1 ? targetedPages(identifiers) : pages
+    }
+
+    /// Both the live observer and the token owner scan additions first. Track removals and burst
+    /// changes across all fetches, since the main and its members can be in different groups.
+    func runTargeted(
+        engine: any UploadBackupCandidateEnqueueing, groups: [[String]],
+        startsWithInsertions: Bool = true, recheckAll: Bool = false,
+        prepareQueue: @Sendable (PhotoLibraryCatalogSync) async throws -> Void = { _ in },
+        onPageWritten: @Sendable () async -> Void
+    ) async throws -> PhotoLibraryCatalogProgress {
+        guard store.isOperational() else { throw PhotoLibraryCatalogSyncError.catalogUnavailable }
+        try await recheckWaitingPhotos(in: groups, all: recheckAll)
+        let identifiers = groups.joined()
+        if identifiers.isEmpty {
+            try await prepareQueue(self)
+            return PhotoLibraryCatalogProgress()
+        }
+        let count = identifiers.count
+        var progress = PhotoLibraryCatalogProgress()
+        progress.executionTotalUnitCount = Int64(count)
+        onProgress?(progress)
+        var seen: Set<String>? = []
+        // Photos can report only the series photo that was added, deleted or picked, not the other photos of the
+        // series whose plan it changes. Those photos are read once more after this pass (#1624).
+        var seriesFollowUps: Set<String> = []
+        // Mains that a deletion or a new pick replaced. Their other photos still name them in their stored rows.
+        var replacedMains: Set<String> = []
+        var remaining = groups.enumerated().reversed().filter { !$0.element.isEmpty }
+        var prepared = false
+        while let (index, requested) = remaining.popLast() {
+            let group = try await access.acquire(requested, allowSubset: true)
+            defer { access.release(group) }
+            if group.count < requested.count {
+                let granted = Set(group)
+                remaining.append((index, requested.filter { !granted.contains($0) }))
+            }
+            let observedAt = now()
+            let batch = UUID()
+            do {
+                var pages: TargetedPages
+                if index == 0, startsWithInsertions, let pendingRecorder {
+                    pages = try await insertionPages(
+                        group, observedAt: observedAt, engine: engine, batch: batch, recorder: pendingRecorder)
+                } else {
+                    pages = targetedPages(group)
+                }
+                if !prepared {
+                    try Task.checkCancellation()
+                    var recovery = self
+                    recovery.reservedForRecovery = Set(group)
+                    try await prepareQueue(recovery)
+                    prepared = true
+                }
+                while let chunk = try await pages.next() {
+                    try Task.checkCancellation()
+                    seriesFollowUps.formUnion(
+                        chunk.compactMap(PhotoBurstUploadPlanner.mainLocalIdentifier(referencedBy:)))
+                    // A photo that became the main of its series names its former main only in its stored row, which
+                    // this chunk overwrites. The former main is now a member and must lose its member list.
+                    let currentMains = chunk.filter(PhotoBurstUploadPlanner.isMain).map(\.localIdentifier)
+                    let formerMains = try storedSeries(of: Set(currentMains)).namedMains
+                    seriesFollowUps.formUnion(formerMains)
+                    replacedMains.formUnion(formerMains)
+                    // A main that lost its pick is now a member. The other photos of its series still name it.
+                    let currentMembers = chunk.compactMap { info in
+                        PhotoBurstUploadPlanner.mainLocalIdentifier(referencedBy: info).map { _ in info.localIdentifier
+                        }
+                    }
+                    replacedMains.formUnion(try storedSeries(of: Set(currentMembers)).mains)
+                    try await ingest(
+                        chunk, observedAt: observedAt, engine: engine, progress: &progress, seen: &seen,
+                        recheckMissingSources: true, batch: batch)
+                    await onPageWritten()
+                    progress.executionCompletedUnitCount = Int64(min(count, seen?.count ?? 0))
+                    onProgress?(progress)
+                }
+                try Task.checkCancellation()
+                let missing = Set(group).subtracting(seen ?? [])
+                if !missing.isEmpty {
+                    // A deleted series photo names its former main only in its stored row, so read it before removal.
+                    let stored = try storedSeries(of: missing)
+                    seriesFollowUps.formUnion(stored.namedMains)
+                    replacedMains.formUnion(stored.mains)
+                    let result = store.markRemoved(Array(missing), removedAt: observedAt)
+                    guard result.succeeded else {
+                        throw PhotoLibraryCatalogSyncError.removalsNotSaved
+                    }
+                    try await onRemoved?(Array(missing))
+                    try Task.checkCancellation()
+                    progress.removed += result.affectedRows
+                }
+            } catch {
+                await pendingRecorder?.endPhotoCheck(batch)
+                throw error
+            }
+            await pendingRecorder?.endPhotoCheck(batch)
+        }
+        try Task.checkCancellation()
+        // The other photos of a replaced main still name it in their stored rows; one of them can be the new main.
+        seriesFollowUps.formUnion(try survivingPhotos(of: replacedMains))
+        try await ingestSeriesFollowUps(
+            seriesFollowUps.subtracting(identifiers), engine: engine, progress: &progress,
+            onPageWritten: onPageWritten)
+        progress.executionCompletedUnitCount = progress.executionTotalUnitCount ?? Int64(count)
+        onProgress?(progress)
+        return progress
     }
 
     /// The full library scan. `onSnapshotReady` runs once the identifier snapshot of the scan is saved and synchronized
@@ -349,6 +589,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
         // The token may move past the reason for this scan only when the owed scan, its snapshot, and the queue of this
         // pass survive a power loss; SQLite keeps most WAL commits durable only across app crashes.
         let snapshotIsDurable = await synchronizeQueueThenCatalog(engine: engine)
+        try Task.checkCancellation()
         if snapshotIsDurable { onSnapshotReady() }
         let epochStart = resume.epochStart
         // An unknown size is no empty snapshot: it must never reach the removal sweep or complete the scan (#1004).
@@ -373,6 +614,8 @@ public struct PhotoLibraryCatalogSync: Sendable {
                 throw PhotoLibraryCatalogSyncError.scanSnapshotIncomplete
             }
 
+            let page = try await access.acquire(identifiers)
+            defer { access.release(page) }
             var seen: Set<String>? = []
             for try await chunk in enumerator.infoChunks(identifiers: identifiers, startOffset: 0, chunkSize: chunkSize)
             {
@@ -386,7 +629,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
                 guard result.succeeded else {
                     throw PhotoLibraryCatalogSyncError.removalsNotSaved
                 }
-                await onRemoved?(Array(missing))
+                try await onRemoved?(Array(missing))
                 try Task.checkCancellation()
                 progress.removed += result.affectedRows
             }
@@ -412,6 +655,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
         }
         // A token that stays is safe: the next pass reads the same changes again.
         let completionIsDurable = await synchronizeQueueThenCatalog(engine: engine)
+        try Task.checkCancellation()
         if !snapshotIsDurable && completionIsDurable { onSnapshotReady() }
         progress.executionCompletedUnitCount = progress.executionTotalUnitCount ?? 0
         onProgress?(progress)
@@ -422,6 +666,33 @@ public struct PhotoLibraryCatalogSync: Sendable {
     /// photos are already durable when their commit returns, so a catalog row on disk never lacks its queue row (#352).
     private func synchronizeQueueThenCatalog(engine: any UploadBackupCandidateEnqueueing) async -> Bool {
         await engine.synchronizeQueueToDisk() && store.synchronizeToDisk()
+    }
+
+    /// Recovery can suspend during a proof. Protect the exact rows until their queue writes finish.
+    /// Retry the read from the same cursor if a scan finished before we reserved those rows.
+    func recoverPage(
+        _ progress: inout PhotoLibraryCatalogPassProgress, limit: Int? = nil,
+        apply: @Sendable ([PhotoLibraryCatalogEntry]) async throws -> Void
+    ) async throws -> PhotoLibraryCatalogPassProgress.Step? {
+        while true {
+            try Task.checkCancellation()
+            let completed = access.completed
+            var next = progress
+            guard let page = next.readPage(from: store, limit: limit ?? chunkSize), store.isOperational() else {
+                return nil
+            }
+            let step = next.advance(past: page)
+            if case .advanced = step {
+                let keys = page.entries.map(\.localIdentifier).filter { !reservedForRecovery.contains($0) }
+                let reserved = try await access.acquire(keys)
+                defer { access.release(reserved) }
+                guard completed == access.completed else { continue }
+                try Task.checkCancellation()
+                try await apply(page.entries)
+            }
+            progress = next
+            return step
+        }
     }
 
     /// Runs once per catalog. An earlier build can store an entry that lists a late rendered file next to a backup
@@ -439,31 +710,29 @@ public struct PhotoLibraryCatalogSync: Sendable {
             after: store.lateRenderSweepResumePoint(), retrying: retryRows.identifiers(for: .lateRenders))
         while true {
             try Task.checkCancellation()
-            // An unknown page is not the end of the catalog; the pass stays owed (#1004).
-            guard let page = progress.readPage(from: store, limit: chunkSize),
-                store.isOperational()
-            else {
-                throw PhotoLibraryCatalogSyncError.catalogNotRead
-            }
-            guard case .advanced(let resumePoint) = progress.advance(past: page) else { break }
-            let reopenings = page.entries.compactMap { entry -> UploadBackupReopening? in
-                let info = PhotoLibraryCatalogMapper.info(for: entry)
-                // The catalog keeps no adjustment state; a listed rendered file next to the original marks the edit.
-                guard PhotoBackupAssetPlanner.listsRender(info),
-                    let formerMain = PhotoBackupAssetPlanner.originalSecondarySource(for: info),
-                    let candidate = PhotoBackupAssetPlanner.candidate(for: info)
-                else { return nil }
-                return UploadBackupReopening(candidate: candidate, formerMain: formerMain)
-            }
-            if !reopenings.isEmpty {
-                let pending: [UploadBackupAssetCandidate]
-                do {
-                    pending = try await engine.reopenBackedUpRevisions(reopenings, deferringWithoutRemoteProof: true)
-                } catch is UploadBackupRemoteProofUnavailable {
-                    return
+            let step: PhotoLibraryCatalogPassProgress.Step?
+            do {
+                step = try await recoverPage(&progress) { entries in
+                    let reopenings = entries.compactMap { entry -> UploadBackupReopening? in
+                        let info = PhotoLibraryCatalogMapper.info(for: entry)
+                        // A listed render next to the original marks an edit in the catalog.
+                        guard PhotoBackupAssetPlanner.listsRender(info),
+                            let formerMain = PhotoBackupAssetPlanner.originalSecondarySource(for: info),
+                            let candidate = PhotoBackupAssetPlanner.candidate(for: info)
+                        else { return nil }
+                        return UploadBackupReopening(candidate: candidate, formerMain: formerMain)
+                    }
+                    guard !reopenings.isEmpty else { return }
+                    let pending = try await engine.reopenBackedUpRevisions(
+                        reopenings, deferringWithoutRemoteProof: true)
+                    if !pending.isEmpty { _ = try await engine.enqueueBatch(pending) }
                 }
-                if !pending.isEmpty { _ = try await engine.enqueueBatch(pending) }
+            } catch is UploadBackupRemoteProofUnavailable {
+                return
             }
+            // An unknown page is not the end of the catalog; the pass stays owed (#1004).
+            guard let step else { throw PhotoLibraryCatalogSyncError.catalogNotRead }
+            guard case .advanced(let resumePoint) = step else { break }
             // The durable resume point stays before the first unknown page for the next launch. This controller
             // retries the unknown rows through its memory after the walk finishes (#1201).
             if let resumePoint {
@@ -509,14 +778,14 @@ public struct PhotoLibraryCatalogSync: Sendable {
         while true {
             try Task.checkCancellation()
             // An unknown page is not the end of the catalog; the sweep stays owed (#1004).
-            guard let page = progress.readPage(from: store, limit: chunkSize),
-                store.isOperational()
-            else { throw PhotoLibraryCatalogSyncError.catalogNotRead }
-            guard case .advanced(let resumePoint) = progress.advance(past: page) else { break }
-            let candidates = page.entries.compactMap {
-                PhotoBackupAssetPlanner.candidate(for: PhotoLibraryCatalogMapper.info(for: $0))
+            let step = try await recoverPage(&progress) { entries in
+                let candidates = entries.compactMap {
+                    PhotoBackupAssetPlanner.candidate(for: PhotoLibraryCatalogMapper.info(for: $0))
+                }
+                try await engine.enqueueMissingSources(candidates)
             }
-            try await engine.enqueueMissingSources(candidates)
+            guard let step else { throw PhotoLibraryCatalogSyncError.catalogNotRead }
+            guard case .advanced(let resumePoint) = step else { break }
             // The durable progress stays before the first unknown page for the next launch. This controller
             // retries the unknown rows through its memory after the walk finishes (#1201).
             if let resumePoint {
@@ -553,7 +822,8 @@ public struct PhotoLibraryCatalogSync: Sendable {
         engine: any UploadBackupCandidateEnqueueing,
         progress: inout PhotoLibraryCatalogProgress,
         seen: inout Set<String>?,
-        recheckMissingSources: Bool = false
+        recheckMissingSources: Bool = false,
+        batch: UUID? = nil
     ) async throws {
         let entries = chunk.map { PhotoLibraryCatalogMapper.entry(for: $0, observedAt: observedAt) }
         let changes = store.classifyBatch(entries)
@@ -561,6 +831,7 @@ public struct PhotoLibraryCatalogSync: Sendable {
             throw PhotoLibraryCatalogSyncError.catalogClassificationIncomplete
         }
         var candidates: [UploadBackupAssetCandidate] = []
+        var arrivals = Set<String>()
         var reopened: [UploadBackupReopening] = []
         var unchanged: [UploadBackupAssetCandidate] = []
         candidates.reserveCapacity(entries.count)
@@ -578,6 +849,9 @@ public struct PhotoLibraryCatalogSync: Sendable {
             }
             if let candidate = PhotoBackupAssetPlanner.candidate(for: info) {
                 candidates.append(candidate)
+                if recheckMissingSources, pendingRecorder != nil, change == .inserted {
+                    arrivals.insert(info.localIdentifier)
+                }
                 if change == .changed, try rendersLate(info) {
                     reopened.append(
                         UploadBackupReopening(
@@ -596,6 +870,8 @@ public struct PhotoLibraryCatalogSync: Sendable {
         guard store.upsertBatch(entries) else {
             throw PhotoLibraryCatalogSyncError.catalogNotUpdated
         }
+        await pendingRecorder?.confirmPhotoAccess(batch, present: entries)
+        if let batch, !arrivals.isEmpty { await pendingRecorder?.endPhotoCheck(batch, written: arrivals) }
     }
 
     /// An edit whose rendered file Photos lists only now. When Photos leaves the dates alone, its revision can
@@ -666,19 +942,22 @@ public struct PhotoLibraryCatalogSync: Sendable {
     /// return is not marked removed here: only its own change or a full scan removes it.
     private func ingestSeriesFollowUps(
         _ photos: Set<String>,
-        observedAt: Date,
         engine: any UploadBackupCandidateEnqueueing,
-        progress: inout PhotoLibraryCatalogProgress
+        progress: inout PhotoLibraryCatalogProgress,
+        onPageWritten: @Sendable () async -> Void
     ) async throws {
         guard !photos.isEmpty else { return }
         progress.executionTotalUnitCount = (progress.executionTotalUnitCount ?? 0) + Int64(photos.count)
         onProgress?(progress)
         // `ingest` takes the set of seen photos in place; nil records none, because nothing here is marked removed.
         var untracked: Set<String>? = nil
-        for try await chunk in enumerator.infoChunks(identifiers: photos.sorted(), startOffset: 0, chunkSize: chunkSize)
-        {
+        let page = try await access.acquire(photos.sorted())
+        defer { access.release(page) }
+        let observedAt = now()
+        for try await chunk in enumerator.infoChunks(identifiers: page, startOffset: 0, chunkSize: chunkSize) {
             try Task.checkCancellation()
             try await ingest(chunk, observedAt: observedAt, engine: engine, progress: &progress, seen: &untracked)
+            await onPageWritten()
         }
         try Task.checkCancellation()
     }

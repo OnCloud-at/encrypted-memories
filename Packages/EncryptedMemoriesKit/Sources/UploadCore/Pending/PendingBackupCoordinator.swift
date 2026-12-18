@@ -6,9 +6,8 @@ import PhotosCore
 ///
 /// The backup queue stays the source of truth. The coordinator follows it through change notifications
 /// and keeps its own model incremental, so a first backup of 60,000 photos never rebuilds or re-sorts the
-/// whole list per event. A source shows only with duplicate-check evidence: with iCloud Photos on several
-/// devices, a photo that another device already uploaded arrives here as a new local asset, and only the
-/// check can tell. Desired states in the pending store drive every side effect through one reconciler.
+/// whole list per event. Only a small group of unchecked sources may show before a duplicate check.
+/// Desired states in the pending store drive every side effect through one reconciler.
 public actor PendingBackupCoordinator {
     public struct Configuration: Sendable {
         /// Minimum distance between two membership publications. Each one makes hosts merge the timeline.
@@ -71,6 +70,7 @@ public actor PendingBackupCoordinator {
     private let metadataProvider: any PendingSourceMetadataProviding
     private let effects: any PendingBackupEffects
     private let recorder: PendingBackupEventRecorder?
+    private let accessiblePhotos: (@Sendable ([String]) async -> Set<String>)?
     /// The earlier uploads of edited photo-library sources. Nil when edits keep their earlier uploads.
     private let replacementJournal: (any EditReplacementJournaling)?
     /// Tells whether another local source counts an earlier upload as its backup. Nil when that is unknown.
@@ -84,6 +84,15 @@ public actor PendingBackupCoordinator {
 
     // Model, all keyed by source.
     private var rows: [PendingSourceKey: UploadBackupQueueRowState] = [:]
+    /// Only the grid can read these additions. They have no queue claim, transfer or settlement authority.
+    /// A live change and the normal pass can check the same revision at the same time.
+    private struct PhotoCheck {
+        var batches: Set<UUID>
+        let revision: UploadBackupRevision
+        let presentation: PendingPresentationMetadata
+    }
+    private var photoChecks: [PendingSourceKey: PhotoCheck] = [:]
+
     private var evidence: [PendingSourceKey: Set<UploadBackupRevision>] = [:]
     private var replacements: [PendingSourceKey: [UploadBackupRevision: [PhotoUID]]] = [:]
     private var handoffs: [PendingSourceKey: PendingHandoff] = [:]
@@ -171,7 +180,7 @@ public actor PendingBackupCoordinator {
         pendingEffectWrites[key] != nil || beginFailedKeys.contains(key)
     }
 
-    private var savedFromApp = Set<String>()
+    private var savedFromApp: Set<String>?
     private var metadata: [PendingSourceKey: PendingPresentationMetadata] = [:]
     /// The revision each cached metadata entry belongs to; a new revision can change the capture time.
     private var metadataRevision: [PendingSourceKey: UploadBackupRevision] = [:]
@@ -225,6 +234,9 @@ public actor PendingBackupCoordinator {
     /// Excluded sources that Apple Photos reported gone. The catalog still lists them until a backup pass runs, which
     /// never happens while backup is paused, so a check of the excluded list must not show them again.
     private var excludedMissing = Set<PendingSourceKey>()
+    /// Only a live Photos fetch can authorize a local tile. The catalog can outlive a change of access.
+    private var readablePhotos = Set<PendingSourceKey>()
+    private var accessChecks: [PendingSourceKey: UUID] = [:]
     /// The trash and excluded lists as last built, when they were built, and the moment the oldest trash entry
     /// leaves the trash list. Progress ticks publish several times a second; the lists change only with the two
     /// properties above or with the clock.
@@ -269,6 +281,9 @@ public actor PendingBackupCoordinator {
     private var progressRevision: UInt64 = 0
 
     private var started = false
+    /// An import can span already written pages and previews when the grid opens. Keep
+    /// membership changes dirty until their first shared catalog read returns.
+    private var readingAttachedPhotos = false
     private var closed = false
     private var tasks: [Task<Void, Never>] = []
     private var membershipPublishTask: Task<Void, Never>?
@@ -295,6 +310,7 @@ public actor PendingBackupCoordinator {
         metadataProvider: any PendingSourceMetadataProviding,
         effects: any PendingBackupEffects,
         recorder: PendingBackupEventRecorder?,
+        accessiblePhotos: (@Sendable ([String]) async -> Set<String>)? = nil,
         replacementJournal: (any EditReplacementJournaling)? = nil,
         identities: (any UploadIdentityStore)? = nil,
         relations: (any UploadDuplicateChecking)? = nil,
@@ -309,6 +325,7 @@ public actor PendingBackupCoordinator {
         self.metadataProvider = metadataProvider
         self.effects = effects
         self.recorder = recorder
+        self.accessiblePhotos = accessiblePhotos
         self.replacementJournal = replacementJournal
         self.identities = identities
         self.relations = relations
@@ -348,6 +365,11 @@ public actor PendingBackupCoordinator {
         // The favorites shown; `runDueActions` reads the owed actions itself.
         actions = store.actions()
 
+        // Attach before the inventory read. A committed page is either in that read or
+        // reaches endPhotoCheck directly, even if its queue notification is still in flight.
+        // Hold the first frame across both reads and any intervening live deliveries.
+        readingAttachedPhotos = true
+        let checks = recorder?.attach(self) ?? [:]
         for (kind, queue) in queues {
             let (changes, continuation) = AsyncStream.makeStream(
                 of: UploadBackupSyncQueueChange.self,
@@ -376,8 +398,13 @@ public actor PendingBackupCoordinator {
         }
         dirty.formUnion(rows.keys)
         dirty.formUnion(handoffs.keys)
-        await refreshMetadata()
-        await refreshExcludedAccessibility()
+        for (batch, check) in checks {
+            stagePhotoCheck(batch, additions: check.additions, metadata: check.metadata, attaching: true)
+        }
+        await refreshMetadata(checkAccess: false)
+        await refreshPresentationAccess()
+        guard !closed else { return }
+        readingAttachedPhotos = false
         publishMembership(force: true)
         queueLaterTrashRecovery()
         await reconcile()
@@ -387,6 +414,7 @@ public actor PendingBackupCoordinator {
     public func close() {
         guard !closed else { return }
         closed = true
+        recorder?.detach(self)
         for queue in queues.values { queue.setChangeObserver(nil) }
         tasks.forEach { $0.cancel() }
         tasks.removeAll()
@@ -403,6 +431,7 @@ public actor PendingBackupCoordinator {
         earlierUploadRetries.removeAll()
         restoreReturnOutcomes.removeAll()
         restoreRecheckCounts.removeAll()
+        photoChecks.removeAll()
         snapshotContinuation.finish()
     }
 
@@ -413,16 +442,32 @@ public actor PendingBackupCoordinator {
     /// decision could not be stored.
     @discardableResult
     public func exclude(_ uids: [PhotoUID]) async -> Bool {
+        await exclude(uids, presented: [:])
+    }
+
+    package func exclude(_ uids: [PhotoUID], presented: [PendingSourceKey: PendingPhotoPreview]) async -> Bool {
         guard !closed else { return false }
         let keys = uids.compactMap(PendingSourceKey.init(localUID:))
         guard !keys.isEmpty else { return true }
         let tokens = Dictionary(keys.map { ($0, nextActionToken(for: $0)) }, uniquingKeysWith: { _, last in last })
+        // A related-file lookup can suspend before we reach another selected photo. Remember
+        // which photos were still previews when the person chose Delete, in either order.
+        let selectedChecks = snapshot.previews
         var requests: [PendingExclusionRequest] = []
         var earlierLinks: [PendingSourceKey: Set<String>] = [:]
         var unknownEarlier: [PendingSourceKey: (revision: UploadBackupRevision, hidden: [PhotoUID])] = [:]
         for key in keys {
+            if let check = presented[key] ?? selectedChecks[key] {
+                requests.append(.init(checking: key, revision: check.revision, presentation: check.presentation))
+                continue
+            }
             let revision = tilesByKey[key]?.revision ?? rows[key]?.revision
-            var remote = handoffs[key].flatMap { $0.revision == revision ? $0.remote : nil }
+            // Only this device's own upload may be trashed; a handoff that names another
+            // device's copy must not become the delete target.
+            var remote: PhotoUID? = nil
+            if let handoff = handoffs[key], handoff.revision == revision, handoff.kind == .uploaded {
+                remote = handoff.remote
+            }
             var remoteUnknown = false
             if remote == nil {
                 let earlier = await hiddenEarlierUpload(of: key, before: revision)
@@ -442,6 +487,9 @@ public actor PendingBackupCoordinator {
                     key: key, presentation: metadata[key], remote: remote, revision: revision,
                     remoteUnknown: remoteUnknown))
         }
+        // A confirmation can outlive both a preview and the scan that watched it.
+        await refreshPhotoAccess(for: Set(requests.map(\.key)))
+        guard !closed else { return false }
         // A delete or restore of the same source during a lookup is the person's later decision, and it stands.
         requests.removeAll { actionTokens[$0.key] != tokens[$0.key] }
         guard !requests.isEmpty else { return true }
@@ -465,8 +513,25 @@ public actor PendingBackupCoordinator {
         for key in excluded { replacements[key] = nil }
         for state in states { sourceStates[state.key] = state }
         dirty.formUnion(excluded)
-        excludedMissing.subtract(excluded)
-        excludedAccessible.formUnion(excluded.filter { metadata[$0] != nil })
+        for request in requests {
+            let key = request.key
+            // A selection is sufficient to persist the choice. Access can end while another
+            // selected photo needs a lookup, so it cannot authorize a thumbnail afterwards.
+            if recorder?.isWithdrawn(key) == true
+                || (request.checkingRevision != nil
+                    && (inaccessible.contains(key) || excludedMissing.contains(key)))
+            {
+                excludedMissing.insert(key)
+                excludedAccessible.remove(key)
+            } else if !canShowPhoto(key) {
+                // A limited selection can change again. Only an explicit removal stays
+                // suppressed until a new scan confirms that the photo has returned.
+                excludedAccessible.remove(key)
+            } else {
+                excludedMissing.remove(key)
+                if request.presentation != nil { excludedAccessible.insert(key) }
+            }
+        }
         listsDirty = true
         publishMembership(force: true)
         await reconcile()
@@ -648,6 +713,10 @@ public actor PendingBackupCoordinator {
         for state in states { sourceStates[state.key] = state }
         dirty.formUnion(keys)
         listsDirty = true
+        // Undo is durable even when the selection changed while the alert was open.
+        readablePhotos.subtract(keys)
+        await refreshPhotoAccess(for: Set(keys))
+        guard !closed else { return true }
         publishMembership(force: true)
         await reconcile()
         return true
@@ -774,7 +843,7 @@ public actor PendingBackupCoordinator {
         guard !closed, store.recordSavedFromApp(localIdentifier: localIdentifier, remote: remote, at: now()) else {
             return
         }
-        savedFromApp.insert(localIdentifier)
+        savedFromApp?.insert(localIdentifier)
         let key = PendingSourceKey(kind: .photoLibraryAsset, identifier: localIdentifier)
         dirty.insert(key)
         scheduleMembershipPublish()
@@ -857,26 +926,32 @@ public actor PendingBackupCoordinator {
     public func noteSourcesMissing(_ uids: [PhotoUID]) {
         guard !closed else { return }
         let reported = uids.compactMap(PendingSourceKey.init(localUID:))
-        let excluded = reported.filter { sourceStates[$0]?.desired == .excluded }
+        let photos = reported.filter { $0.kind == .photoLibraryAsset }
+        recorder?.notePhotoMiss(photos, from: self)
+        readablePhotos.subtract(photos)
+        for key in photos { accessChecks[key] = nil }
+        let excluded = reported.filter { sourceStates[$0]?.desired == .excluded || snapshot.previews[$0] != nil }
+        let excludedChanged = !excludedAccessible.isDisjoint(with: excluded)
         if !excluded.isEmpty {
             excludedMissing.formUnion(excluded)
-            if !excludedAccessible.isDisjoint(with: excluded) {
+            if excludedChanged {
                 excludedAccessible.subtract(excluded)
                 listsDirty = true
-                scheduleMembershipPublish()
             }
         }
         let keys = reported.filter { tilesByKey[$0] != nil }
-        guard !keys.isEmpty else { return }
-        recorder?.replacementLedger.dropSources(keys.map { ($0, tilesByKey[$0]?.revision ?? rows[$0]?.revision) })
-        for key in keys {
-            metadata[key] = nil
-            metadataRevision[key] = nil
-            staleMetadata.remove(key)
-            inaccessible.insert(key)
-            dirty.insert(key)
+        guard !keys.isEmpty || excludedChanged else { return }
+        if !keys.isEmpty {
+            recorder?.replacementLedger.dropSources(keys.map { ($0, tilesByKey[$0]?.revision ?? rows[$0]?.revision) })
+            for key in keys {
+                metadata[key] = nil
+                metadataRevision[key] = nil
+                staleMetadata.remove(key)
+                inaccessible.insert(key)
+                dirty.insert(key)
+            }
         }
-        scheduleMembershipPublish()
+        publishMembership(force: true)
     }
 
     /// The photo library or a watched folder changed, or the app became active. Excluded photos that no longer
@@ -892,7 +967,195 @@ public actor PendingBackupCoordinator {
         }
     }
 
-    /// The catalog sync wrote a page of the full scan. Queue rows whose catalog row was missing are read again; the
+    nonisolated var photoCheckLimit: Int { configuration.uncheckedAdmissionLimit }
+
+    /// The recorder checked the batch while handling the withdrawal. A prior page
+    /// may already own a queue row and no longer have a provisional check.
+    func withdrawPhotoCheck(_ batch: UUID, missing: Set<String>) {
+        let uids = missing.compactMap { id -> PhotoUID? in
+            let key = PendingSourceKey(kind: .photoLibraryAsset, identifier: id)
+            return recorder?.isWithdrawn(key) == true || photoChecks[key]?.batches.contains(batch) == true
+                ? key.localUID : nil
+        }
+        guard !uids.isEmpty else { return }
+        noteSourcesMissing(uids)
+        publishMembership(force: false)
+    }
+
+    func restorePhotoAccess(_ identifiers: Set<String>) async {
+        guard started, !closed else { return }
+        let keys = Set(identifiers.map { PendingSourceKey(kind: .photoLibraryAsset, identifier: $0) })
+        inaccessible.subtract(keys)
+        excludedMissing.subtract(keys)
+        reloadRows(for: keys)
+        await refreshPhotoAccess(for: keys)
+        await refreshMetadata()
+        publishMembership(force: false)
+    }
+
+    /// A remote identity lookup can block the first queue write. Admit only genuinely new photos
+    /// with a known local decision. The ordinary grid limit includes all other unchecked sources.
+    func beginPhotoCheck(
+        _ batch: UUID, additions: [UploadBackupAssetSnapshot], metadata: [String: PendingPresentationMetadata]
+    ) async {
+        await refreshPhotoAccess(for: Set(additions.map { PendingSourceKey($0.source) }))
+        stagePhotoCheck(batch, additions: additions, metadata: metadata)
+        publishMembership(force: false)
+    }
+
+    func eligiblePhotoChecks(
+        _ additions: [UploadBackupAssetSnapshot], attaching: Bool = false
+    ) -> [UploadBackupAssetSnapshot]? {
+        let identifiers = Set(additions.map(\.source.identifier))
+        guard started, !closed, !Task.isCancelled, !identifiers.isEmpty, readSavedPhotosIfNeeded(),
+            inventoryOwed.isEmpty, reloadOwed.isEmpty,
+            let queue = queues[.photoLibraryAsset],
+            let exclusions = store.exclusions(kind: .photoLibraryAsset, among: Array(identifiers))
+        else { return nil }
+        let existing: [PendingSourceKey: [UploadBackupQueueRowState]]
+        switch queue.decisionRowSet(kind: .photoLibraryAsset, identifiers: identifiers) {
+        case .found(let rows): existing = Dictionary(grouping: rows) { PendingSourceKey($0.source) }
+        case .absent: existing = [:]
+        case .unknown: return nil
+        }
+        let latest = store.latestHandoffsRead(
+            for: identifiers.map { PendingSourceKey(kind: .photoLibraryAsset, identifier: $0) })
+        guard latest.count == identifiers.count, !latest.values.contains(.unreadable),
+            !exclusions.values.contains(.unreadable)
+        else { return nil }
+        return additions.filter { addition in
+            let key = PendingSourceKey(addition.source)
+            guard key.kind == .photoLibraryAsset,
+                exclusions[key.identifier] == nil, sourceStates[key] == nil, !isHiddenByChoice(key),
+                !inaccessible.contains(key), recorder?.isWithdrawn(key) != true,
+                handoffs[key] == nil,
+                case .readable(nil)? = latest[key], !backedUpBefore.contains(key), earlierUploads(of: key).isEmpty
+            else { return false }
+            // A live page can write its queue rows just before the grid attaches. Until the
+            // catalog write, keep that page's exact unchecked revisions as waiting previews.
+            guard let matches = existing[key] else { return rows[key] == nil }
+            guard attaching, matches.count == 1, let row = matches.first, row.revision == addition.revision,
+                row.source == addition.source, Self.isUnchecked(row.state),
+                evidence[key]?.contains(row.revision) != true, !earlierRevisionsUnknown.contains(key)
+            else { return false }
+            if let cached = rows[key] {
+                guard cached.source == row.source, cached.revision == row.revision, Self.isUnchecked(cached.state)
+                else { return false }
+            }
+            // The page can commit between the initial inventory and this complete keyed read.
+            absorb(row)
+            dirty.insert(key)
+            return true
+        }
+    }
+
+    /// Stage all checks that were already running when the session attached in one initial snapshot.
+    private func stagePhotoCheck(
+        _ batch: UUID, additions: [UploadBackupAssetSnapshot], metadata supplied: [String: PendingPresentationMetadata],
+        attaching: Bool = false
+    ) {
+        var fresh: [PendingSourceKey: (UploadBackupAssetSnapshot, PendingPresentationMetadata)] = [:]
+        guard let eligible = eligiblePhotoChecks(additions, attaching: attaching) else { return }
+        for addition in eligible {
+            let key = PendingSourceKey(addition.source)
+            guard let info = supplied[key.identifier] else { continue }
+            if let check = photoChecks[key] {
+                if check.revision == addition.revision { photoChecks[key]?.batches.insert(batch) }
+                continue
+            }
+            fresh[key] = (addition, info)
+        }
+        guard !fresh.isEmpty else { return }
+        updateUncheckedAdmission()
+        let uncounted = Set(fresh.keys).subtracting(uncheckedSources)
+        guard uncheckedCountWithinLimit(adding: uncounted) != nil else { return }
+        for (key, (addition, info)) in fresh {
+            photoChecks[key] = PhotoCheck(batches: [batch], revision: addition.revision, presentation: info)
+            dirty.insert(key)
+        }
+        if readingAttachedPhotos, let group = recorder?.admitAfterAttachment(batch, to: self) {
+            dirty.formUnion(uncheckedPhotos(in: group))
+        }
+    }
+
+    /// A committed change can still be on its way to the observer. Count each source only once,
+    /// across all queues, including concurrent checks and watched folders on the Mac.
+    private func uncheckedCountWithinLimit(adding additions: Set<PendingSourceKey>) -> Int? {
+        let limit = configuration.uncheckedAdmissionLimit
+        // A failed keyed reload holds that source. This independent read can still prove
+        // the total for committed neighbours. A preview also requires all keyed reads above.
+        guard inventoryOwed.isEmpty, uncheckedSources.count + additions.count <= limit else {
+            return nil
+        }
+        var known = uncheckedSources
+        for (kind, queue) in queues {
+            let pending: [UploadBackupQueueRowState]
+            do {
+                pending = try queue.decisionUncheckedRows()
+            } catch {
+                return nil
+            }
+            for row in pending where row.source.kind == kind {
+                let key = PendingSourceKey(row.source)
+                guard !additions.contains(key) else { return nil }
+                if !isHiddenByChoice(key), !inaccessible.contains(key),
+                    evidence[key]?.contains(row.revision) != true
+                {
+                    known.insert(key)
+                    if known.count + additions.count > limit { return nil }
+                }
+            }
+        }
+        return known.count + additions.count
+    }
+
+    private func uncheckedPhotos(in group: Set<String>) -> Set<PendingSourceKey> {
+        uncheckedSources.filter { $0.kind == .photoLibraryAsset && group.contains($0.identifier) }
+    }
+
+    /// Read the committed rows before retiring the check. The queue notification can still be in flight.
+    /// If the lookup failed or was cancelled, no pending tile may remain solely from that lookup.
+    func endPhotoCheck(_ batch: UUID, written: Set<String> = [], deferred: Set<String>? = nil) async {
+        guard started, !closed else { return }
+        var finished: [PendingSourceKey: PhotoCheck] = [:]
+        for key in Array(photoChecks.keys) where written.isEmpty || written.contains(key.identifier) {
+            guard photoChecks[key]?.batches.remove(batch) != nil else { continue }
+            if photoChecks[key]?.batches.isEmpty == true {
+                finished[key] = photoChecks.removeValue(forKey: key)
+            }
+        }
+        // A page can include saved or excluded photos. Apply the limit to eligible rows, even
+        // without a remote lookup and before the queue notification arrives.
+        let keys = Set(finished.keys).union(written.map { PendingSourceKey(kind: .photoLibraryAsset, identifier: $0) })
+        guard !keys.isEmpty || deferred != nil else { return }
+        reloadRows(for: keys)
+        if let deferred {
+            // Each page has already reloaded its rows. Now the group competes for admission
+            // as a whole. A failed or cancelled page must not leave the earlier rows held.
+            dirty.formUnion(uncheckedPhotos(in: deferred))
+            await refreshMetadata()
+        }
+        if !written.isEmpty {
+            // These values came from the exact entry the scanner just committed. Keep a visible tile
+            // through a concurrent publication while the grid reads metadata for other rows.
+            for (key, check) in finished where written.contains(key.identifier) {
+                guard !reloadOwed.contains(key), rows[key]?.revision == check.revision,
+                    recorder?.isWithdrawn(key) != true,
+                    !inaccessible.contains(key), !isHiddenByChoice(key)
+                else { continue }
+                metadata[key] = check.presentation
+                metadataRevision[key] = check.revision
+                staleMetadata.remove(key)
+                catalogRecheck.remove(key)
+                shownSources.insert(key)
+            }
+            catalogSignals &+= 1
+            await refreshMetadata()
+        }
+        publishMembership(force: false)
+    }
+
+    /// The catalog sync wrote a page. Queue rows whose catalog row was missing are read again; the
     /// excluded list waits for the library change at the end of the pass.
     public func noteCatalogPageWritten() async {
         guard started, !closed else { return }
@@ -911,7 +1174,7 @@ public actor PendingBackupCoordinator {
         let recheck = !catalogRecheck.isEmpty
         dirty.formUnion(catalogRecheck)
         if retryOwedReads() || recheck { await refreshMetadata() }
-        await refreshExcludedAccessibility()
+        await refreshPresentationAccess()
         excludedCheckReading = false
         excludedCheckTask = nil
         guard !closed else { return }
@@ -1146,6 +1409,10 @@ public actor PendingBackupCoordinator {
 
     /// The source left the queue (local deletion or exclusion): its live state is gone too.
     private func dropSourceState(_ key: PendingSourceKey) {
+        if photoChecks[key] == nil, sourceStates[key]?.desired != .excluded {
+            readablePhotos.remove(key)
+            accessChecks[key] = nil
+        }
         recorder?.replacementLedger.dropSources([(key, tilesByKey[key]?.revision ?? metadataRevision[key])])
         liveProgress[key] = nil
         shownSources.remove(key)
@@ -1310,10 +1577,7 @@ public actor PendingBackupCoordinator {
 
     /// The duplicate check has not decided yet.
     private static func isUnchecked(_ state: UploadBackupSyncQueueState) -> Bool {
-        switch state {
-        case .discovered, .checking, .hashing, .duplicateChecking: true
-        default: false
-        }
+        UploadBackupSyncQueueState.uncheckedStates.contains(state)
     }
 
     /// The row waits for a retry or the person; without upload evidence its check has not decided.
@@ -1329,9 +1593,12 @@ public actor PendingBackupCoordinator {
     /// Every change to a row, its evidence, its accessibility, or the person's choice marks the source dirty, so
     /// one event costs O(dirty sources), not O(queue).
     private func updateUncheckedAdmission() {
+        var newUnchecked = false
         for key in dirty {
             if countsAsUnchecked(key) {
-                uncheckedSources.insert(key)
+                if uncheckedSources.insert(key).inserted, photoChecks[key] == nil, !shownSources.contains(key) {
+                    newUnchecked = true
+                }
             } else {
                 uncheckedSources.remove(key)
             }
@@ -1341,12 +1608,19 @@ public actor PendingBackupCoordinator {
                 parkedSources.remove(key)
             }
         }
-        assert(uncheckedSources == Set(rows.keys.filter(countsAsUnchecked)), "a changed source was not marked dirty")
+        assert(
+            uncheckedSources
+                == Set(rows.keys.filter(countsAsUnchecked)).union(photoChecks.keys.filter(countsAsUnchecked)),
+            "a changed source was not marked dirty")
         assert(parkedSources == Set(rows.keys.filter(countsAsParked)), "a changed source was not marked dirty")
         // An unknown inventory may hold many more unchecked photos than the known rows (#1004).
         let limit = configuration.uncheckedAdmissionLimit
-        let admits = inventoryOwed.isEmpty && uncheckedSources.count <= limit
-        let admitsParkedNow = inventoryOwed.isEmpty && uncheckedSources.count + parkedSources.count <= limit
+        // A page can commit before a different queue delivers its notification. Verify capacity
+        // when an unseen source could enter, also for pages without a remote identity.
+        let needsCount = newUnchecked || (!admitsUnchecked && !uncheckedSources.isEmpty)
+        let count = needsCount ? uncheckedCountWithinLimit(adding: []) : uncheckedSources.count
+        let admits = inventoryOwed.isEmpty && count.map { $0 <= limit } == true
+        let admitsParkedNow = admits && count.map { $0 + parkedSources.count <= limit } == true
         var admitted = Set<PendingSourceKey>()
         if admits != admitsUnchecked {
             admitsUnchecked = admits
@@ -1364,7 +1638,8 @@ public actor PendingBackupCoordinator {
     }
 
     private func countsAsUnchecked(_ key: PendingSourceKey) -> Bool {
-        countsTowardAdmission(key, state: Self.isUnchecked)
+        if photoChecks[key] != nil { return !inaccessible.contains(key) && !isHiddenByChoice(key) }
+        return countsTowardAdmission(key, state: Self.isUnchecked)
     }
 
     private func countsAsParked(_ key: PendingSourceKey) -> Bool {
@@ -1377,16 +1652,28 @@ public actor PendingBackupCoordinator {
             && !inaccessible.contains(key) && !isHiddenByChoice(key)
     }
 
+    /// A failed inventory cannot establish that an Apple photo is new. Retry on the next delivery.
+    @discardableResult
+    private func readSavedPhotosIfNeeded() -> Bool {
+        guard savedFromApp == nil else { return true }
+        guard let saved = store.savedFromAppIdentifiers() else { return false }
+        savedFromApp = saved
+        dirty.formUnion(rows.keys.filter { $0.kind == .photoLibraryAsset })
+        return true
+    }
+
     /// Excluded by the person, or saved to Apple Photos from Proton by this app.
     /// Display only: a source whose state cannot be read shows by its last known state.
     private func isHiddenByChoice(_ key: PendingSourceKey) -> Bool {
         sourceStates[key]?.desired == .excluded
-            || (key.kind == .photoLibraryAsset && savedFromApp.contains(key.identifier))
+            // A failed read concerns every row and cannot name the saved ones, so it hides none here;
+            // admission still fails closed on the same read in readSavedPhotosIfNeeded.
+            || (key.kind == .photoLibraryAsset && savedFromApp?.contains(key.identifier) == true)
     }
 
     /// Whether the source can show at all, before metadata is known.
     private func isCandidate(_ key: PendingSourceKey) -> Bool {
-        guard !isHiddenByChoice(key) else { return false }
+        guard photoChecks[key] == nil, !isHiddenByChoice(key), recorder?.isWithdrawn(key) != true else { return false }
         // A recovered commit can remove its queue row before the Proton photo is listed; the durable
         // handoff alone keeps the tile until then.
         guard let row = rows[key] else { return handoffs[key] != nil }
@@ -1409,7 +1696,9 @@ public actor PendingBackupCoordinator {
             {
                 // The earlier Proton photo shows until the check decides on an upload: a tile beside it would
                 // show the photo twice, and most rechecks upload nothing.
-                guard !backedUpBefore.contains(key), earlierUploads(of: key).isEmpty else { return false }
+                guard !backedUpBefore.contains(key), earlierUploads(of: key).isEmpty,
+                    recorder?.defersAdmission(key) != true
+                else { return false }
                 // A parked photo shows by the limit as well: after a relaunch nothing tells whether it showed before.
                 guard Self.isUnchecked(row.state) ? admitsUnchecked : admitsParked,
                     !earlierRevisionsUnknown.contains(key)
@@ -1437,6 +1726,16 @@ public actor PendingBackupCoordinator {
     }
 
     private func tile(for key: PendingSourceKey) -> PendingTile? {
+        guard canShowPhoto(key) else { return nil }
+        if let check = photoChecks[key] {
+            guard !isHiddenByChoice(key), !inaccessible.contains(key), recorder?.isWithdrawn(key) != true else {
+                return nil
+            }
+            return PendingTile(
+                key: key, item: Self.item(for: key, metadata: check.presentation),
+                revision: nil, handoff: nil, isSettled: false, badge: .waiting,
+                displayName: check.presentation.displayName)
+        }
         guard isCandidate(key), let metadata = metadata[key] else { return nil }
         if let handoff = heldHandoff(key) {
             return PendingTile(
@@ -1519,7 +1818,8 @@ public actor PendingBackupCoordinator {
     }
 
     /// Fetches metadata for candidates that do not have it yet, in one batch.
-    private func refreshMetadata() async {
+    private func refreshMetadata(checkAccess: Bool = true) async {
+        readSavedPhotosIfNeeded()
         // Admission decides which sources need metadata at all.
         updateUncheckedAdmission()
         let missing = dirty.filter {
@@ -1530,6 +1830,7 @@ public actor PendingBackupCoordinator {
         let signals = catalogSignals
         let answer = await metadataProvider.metadataAnswer(for: Array(missing))
         let fetched = answer.metadata
+        if checkAccess { await refreshPhotoAccess(for: Set(fetched.keys)) }
         guard !closed else { return }
         var overtaken = false
         for key in missing {
@@ -1573,22 +1874,55 @@ public actor PendingBackupCoordinator {
         rows[key]?.revision ?? handoffs[key]?.revision
     }
 
-    private func refreshExcludedAccessibility() async {
-        let excluded = sourceStates.values.filter { $0.desired == .excluded }.map(\.key)
-        excludedCheckExamined = sourceStatesIncomplete ? Set(excluded) : nil
-        guard !excluded.isEmpty else {
-            if !excludedAccessible.isEmpty {
-                excludedAccessible = []
-                listsDirty = true
-            }
-            return
-        }
-        let answer = await metadataProvider.metadataAnswer(for: excluded)
+    private func canShowPhoto(_ key: PendingSourceKey) -> Bool {
+        key.kind != .photoLibraryAsset || accessiblePhotos == nil || readablePhotos.contains(key)
+    }
+
+    private func refreshPhotoAccess(for keys: Set<PendingSourceKey>) async {
+        guard let accessiblePhotos, !closed else { return }
+        let photos = keys.filter { $0.kind == .photoLibraryAsset }
+        guard !photos.isEmpty else { return }
+        // Checks of different subsets can finish in either order. The latest one owns each answer.
+        let request = UUID()
+        for key in photos { accessChecks[key] = request }
+        let visible = await accessiblePhotos(photos.map(\.identifier))
         guard !closed else { return }
-        // A photo excluded during the read keeps the answer that its exclusion stored. A photo whose read failed keeps
-        // its earlier answer (#1004).
-        let checked = excludedAccessible.subtracting(excluded).union(answer.metadata.keys)
-            .union(excludedAccessible.intersection(answer.unknown)).subtracting(excludedMissing)
+        for key in photos where accessChecks[key] == request {
+            accessChecks[key] = nil
+            if visible.contains(key.identifier) {
+                if readablePhotos.insert(key).inserted { dirty.insert(key) }
+            } else {
+                if readablePhotos.remove(key) != nil { dirty.insert(key) }
+                if excludedAccessible.remove(key) != nil { listsDirty = true }
+            }
+        }
+    }
+
+    private func refreshPresentationAccess() async {
+        let generations = sourceStates.filter { $0.value.desired == .excluded }.mapValues(\.generation)
+        let excluded = Array(generations.keys)
+        excludedCheckExamined = sourceStatesIncomplete ? Set(excluded) : nil
+        let answer =
+            excluded.isEmpty ? PendingSourceMetadataAnswer() : await metadataProvider.metadataAnswer(for: excluded)
+        // A catalog row can outlive a change to the person's selection. Check only
+        // display candidates, never the whole queue or the whole Photos library.
+        let candidates = Set(answer.metadata.keys).union(excludedAccessible.intersection(answer.unknown))
+        let pending: Set<PendingSourceKey> =
+            accessiblePhotos == nil ? [] : Set(metadata.keys).union(photoChecks.keys)
+        await refreshPhotoAccess(for: candidates.union(pending))
+        guard !closed else { return }
+        // A newer exclusion of the same photo owns its own answer. A failed catalog read
+        // can retain prior access (#1004), but cannot grant it.
+        var checked = excludedAccessible.filter { sourceStates[$0]?.desired == .excluded }
+        for (key, generation) in generations where sourceStates[key]?.generation == generation {
+            if candidates.contains(key), canShowPhoto(key), !excludedMissing.contains(key),
+                recorder?.isWithdrawn(key) != true
+            {
+                checked.insert(key)
+            } else {
+                checked.remove(key)
+            }
+        }
         guard checked != excludedAccessible else { return }
         excludedAccessible = checked
         listsDirty = true
@@ -1687,13 +2021,17 @@ public actor PendingBackupCoordinator {
     }
 
     private func publishMembership(force: Bool) {
-        guard !closed else { return }
+        guard !closed, !readingAttachedPhotos else { return }
         let tilesChanged = applyDirty()
         guard tilesChanged || listsDirty || force else { return }
         if tilesChanged || listsDirty { membershipRevision &+= 1 }
         listsDirty = false
         lastMembershipPublish = ContinuousClock.now
-        publish()
+        var previews: [PendingSourceKey: PendingPhotoPreview] = [:]
+        for (key, check) in photoChecks where tilesByKey[key] != nil {
+            previews[key] = PendingPhotoPreview(revision: check.revision, presentation: check.presentation)
+        }
+        publish(previews: previews)
     }
 
     private func scheduleProgressPublish() {
@@ -1708,10 +2046,10 @@ public actor PendingBackupCoordinator {
     private func progressTimerFired() {
         progressPublishTask = nil
         progressRevision &+= 1
-        publish()
+        publish(previews: snapshot.previews)
     }
 
-    private func publish() {
+    private func publish(previews: [PendingSourceKey: PendingPhotoPreview]) {
         guard store.isOperational() else {
             snapshot = .empty
             snapshotContinuation.yield(snapshot)
@@ -1736,6 +2074,7 @@ public actor PendingBackupCoordinator {
             favoriteIntents: favorites,
             counts: supportCounts()
         )
+        snapshot.previews = previews
         snapshotContinuation.yield(snapshot)
     }
 
@@ -1958,7 +2297,8 @@ public actor PendingBackupCoordinator {
         // a kind each source settles on its own result, so one unreadable file does not hold back the others.
         let included = states.filter { $0.desired == .included && $0.remote == nil }
         for (_, group) in Dictionary(grouping: included, by: \.key.kind) {
-            let returned = await effects.returnToBackup(group.map(\.key))
+            let ready = group.map(\.key).filter { recorder?.awaitsCatalogWrite($0) != true }
+            let returned = ready.isEmpty ? [] : await effects.returnToBackup(ready)
             guard !closed else { return }
             finish(.queueSync, group, at: date) { returned.contains($0.key) }
         }

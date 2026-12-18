@@ -2,6 +2,16 @@ import Foundation
 import PhotosCore
 import SQLite3
 
+/// Only queue recovery can reserve a catalog replay or mark it complete.
+package protocol BackupCatalogReplayStore: Sendable {
+    func isOperational() -> Bool
+    func count() -> Int?
+    func catalogReplayState() -> UploadBackupCatalogReplayState?
+    func setCatalogReplayState(_ state: UploadBackupCatalogReplayState) -> Bool
+}
+
+extension UploadBackupSyncQueueManifestStore: BackupCatalogReplayStore {}
+
 /// Persistent sync work queue (`upload-backup-sync-queue-v1.sqlite`). The queue stores source
 /// identities and revisions, not temporary export URLs; platform adapters rematerialize resources
 /// when work resumes after a launch, background wake, or extension invocation.
@@ -2847,6 +2857,13 @@ extension UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueObserving {
 
     public func decisionUnsettledRows() throws -> [UploadBackupQueueRowState] {
         try rowStates(where: Self.unsettledCondition, bindings: [nil])
+            .filter { $0.state != .dismissedFailure }
+    }
+
+    public func decisionUncheckedRows() throws -> [UploadBackupQueueRowState] {
+        // Use the state index. The inventory includes every parked row and scans the settled history.
+        let states = UploadBackupSyncQueueState.uncheckedStates.map { "'\($0.rawValue)'" }.joined(separator: ",")
+        return try rowStates(where: "state IN (\(states))", bindings: [nil])
             .filter { $0.state != .dismissedFailure }
     }
 

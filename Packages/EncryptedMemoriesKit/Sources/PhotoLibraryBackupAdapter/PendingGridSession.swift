@@ -38,6 +38,7 @@ public final class PendingGridSession {
     private weak var photoBackup: PhotoLibraryBackupController?
 
     private let coordinator: PendingBackupCoordinator
+    private let sessionID = UUID()
     private let volume: PhotosVolumeBox
     private var snapshotTask: Task<Void, Never>?
     private var isBackupEnabled = false
@@ -90,6 +91,7 @@ public final class PendingGridSession {
             metadataProvider: SessionMetadata(photos: metadata, files: files?.metadata),
             effects: SessionEffects(photoBackup: photoBackup, files: files, remote: remote, volume: volume),
             recorder: recorder,
+            accessiblePhotos: photoBackup.accessiblePhotos,
             replacementJournal: photoBackup.pendingReplacementJournal,
             identities: photoBackup.pendingIdentities,
             relations: photoBackup.pendingRelations,
@@ -217,9 +219,11 @@ public final class PendingGridSession {
             Task { await coordinator?.noteCatalogPageWritten() }
         }
         snapshotTask = Task { [weak self] in
-            await coordinator.start()
+            // Startup publishes the local inventory before it awaits older remote duties.
+            // Listen immediately so a later settlement cannot replace that first snapshot.
+            async let startup: Void = coordinator.start()
             for await snapshot in coordinator.snapshots {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 let membershipChanged = snapshot.membershipRevision != self.pendingSnapshot.membershipRevision
                 self.pendingSnapshot = snapshot
                 self.presented = self.present(snapshot)
@@ -231,6 +235,7 @@ public final class PendingGridSession {
                 }
                 self.onPendingChange?(snapshot)
             }
+            await startup
         }
     }
 
@@ -297,8 +302,44 @@ public final class PendingGridSession {
 
     // MARK: - Person actions on local photos
 
+    /// An alert can outlive a preview, its upload, or the account that displayed it.
+    public struct Deletion: Sendable {
+        public let uids: [PhotoUID]
+        fileprivate let sessionID: UUID
+        fileprivate let previews: [PendingSourceKey: PendingPhotoPreview]
+    }
+
+    public func prepareDeletion(_ uids: [PhotoUID]) -> Deletion {
+        var previews: [PendingSourceKey: PendingPhotoPreview] = [:]
+        for uid in uids {
+            guard let key = PendingSourceKey(localUID: uid) else { continue }
+            previews[key] = presenter.visiblePreviews[key] ?? pendingSnapshot.previews[key]
+        }
+        return Deletion(uids: uids, sessionID: sessionID, previews: previews)
+    }
+
     @discardableResult
-    public func delete(_ uids: [PhotoUID]) async -> Bool { await coordinator.exclude(uids) }
+    public func delete(_ selection: Deletion) async -> Bool {
+        guard selection.sessionID == sessionID else { return false }
+        return await coordinator.exclude(selection.uids, presented: selection.previews)
+    }
+
+    /// Offers undo after the deletion took effect, before the host revalidates its current session.
+    @discardableResult
+    public func delete(
+        _ selection: Deletion,
+        offerUndo: () async -> Void,
+        isCurrent: () -> Bool
+    ) async -> Bool {
+        guard await delete(selection) else { return false }
+        await offerUndo()
+        return isCurrent()
+    }
+
+    @discardableResult
+    public func delete(_ uids: [PhotoUID]) async -> Bool {
+        await delete(prepareDeletion(uids))
+    }
 
     @discardableResult
     public func restore(_ uids: [PhotoUID]) async -> Bool { await coordinator.restore(uids) }
@@ -332,11 +373,13 @@ public final class PendingGridSession {
     }
 
     public func close() async {
-        snapshotTask?.cancel()
+        let task = snapshotTask
+        task?.cancel()
         snapshotTask = nil
         photoBackup?.onLibraryChange = nil
         photoBackup?.onCatalogPageWritten = nil
         await coordinator.close()
+        await task?.value
         presenter.reset()
         pendingSnapshot = .empty
         presented = .empty
