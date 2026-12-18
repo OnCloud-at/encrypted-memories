@@ -1025,15 +1025,20 @@ public final class TimelineViewModel {
                 }
                 if !force, admission == .accepted {
                     let shownRevisions = shownTimelineRevisions
+                    let shownItems = allItems
+                    let shownWholeLibrary = wholeLibrarySnapshot
                     let publishedAfterCache = wholeLibraryPublication
                     let validation = await TimelineCacheValidationPolicy.validateForPublication(
                         snapshot: cached,
                         repository: repository
                     )
-                    var currentProjection: TimelineContentProjection?
+                    // The comparisons with the shown content run off the main actor with the projection.
+                    var currentRefresh: RouteRefresh?
                     if let current = validation.snapshot {
-                        currentProjection = await normalizeOffMain(current.sections, for: .all)
+                        currentRefresh = await prepareRefreshOffMain(
+                            current.sections, for: .all, shownItems: shownItems, shownWholeLibrary: shownWholeLibrary)
                     }
+                    let currentProjection = currentRefresh?.projection
                     cacheValidation = validation.validation
                     guard !Task.isCancelled else { return }
                     guard filter == .all else {
@@ -1065,14 +1070,18 @@ public final class TimelineViewModel {
                         }
                         // A superseded check publishes nothing and falls through to the current listing below.
                         if admission == .accepted {
-                            let requiresNewFrame = currentProjection.uids != wholeLibraryUIDs
+                            // The off-main comparisons hold while nothing else published since the check started.
+                            let comparison = shownRevisions == shownTimelineRevisions ? currentRefresh : nil
+                            let requiresNewFrame =
+                                comparison?.wholeLibraryChange?.identitiesChanged
+                                ?? (currentProjection.uids != wholeLibraryUIDs)
                             updateWholeLibraryAuthority(.authoritative)
                             applyInitialLoad(
                                 .authoritativeInventoryResolved(
                                     count: currentProjection.snapshot.count,
                                     requiresNewFrame: requiresNewFrame
                                 ))
-                            await applyAllContent(currentProjection)
+                            await applyAllContent(currentProjection, comparison: comparison)
                             initialLibraryChangeToken = token
                             return
                         }
@@ -1240,9 +1249,11 @@ public final class TimelineViewModel {
 
     /// Show `.all` content when the flattened item sequence differs from the displayed sequence, and start the
     /// whole-library crawl when none is current. The `.loaded`/`.empty` guard lets the first empty load leave `.loading`.
-    private func applyAllContent(_ projection: TimelineContentProjection, listedSince: Date? = nil) async {
-        updateAllRouteSnapshot(projection, listedSince: listedSince)
-        await displayAllContent(projection.sections)
+    private func applyAllContent(
+        _ projection: TimelineContentProjection, comparison: RouteRefresh? = nil, listedSince: Date? = nil
+    ) async {
+        updateAllRouteSnapshot(projection, change: comparison?.wholeLibraryChange, listedSince: listedSince)
+        await displayAllContent(projection.sections, unchanged: comparison?.unchanged)
     }
 
     /// Makes a current whole-library result the whole library for location work, the viewer and the Map while another
@@ -1253,13 +1264,13 @@ public final class TimelineViewModel {
     }
 
     /// Re-publishes already retained `.all` sections without rebuilding their canonical snapshot/index.
-    private func displayAllContent(_ sections: [TimelineSection]) async {
+    private func displayAllContent(_ sections: [TimelineSection], unchanged: Bool? = nil) async {
         let settled: Bool
         switch state {
         case .loaded, .empty: settled = true
         default: settled = false
         }
-        if settled, Self.timelineContentUnchanged(sections, vs: allItems) {
+        if settled, unchanged ?? Self.timelineContentUnchanged(sections, vs: allItems) {
             noteRefresh("unchangedSkip")
             return
         }
