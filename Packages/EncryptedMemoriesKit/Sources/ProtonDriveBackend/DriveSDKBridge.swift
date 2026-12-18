@@ -1228,6 +1228,24 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
     }
 
+    /// The baseline of a validated launch needs no request. `launchValidationToken` has just probed the volume of the
+    /// first saved photo from the validated cursor, the baseline keeps that cursor, and the foreground monitor reads
+    /// every event after it with its first poll. Only the local revisions come from this device, as in
+    /// `monitorToken`. Access that is lost, a lost continuity, and a failed request of that probe end the launch in
+    /// `launchValidationToken` before this runs. Limit: the baseline probe that this replaces asked the volume of the
+    /// current photos root. If that volume differs from the saved one (volume recreated or migrated) and only that
+    /// probe failed, the old launch refreshed; this one is validated, and the first poll of the monitor meets the error.
+    func monitorBaseline(for validationToken: String) async throws -> String {
+        try await withOpenSession(cause: .local) { bridge in
+            guard let remoteRevision = LibraryChangeMonitorSeedPolicy.remoteRevision(from: validationToken) else {
+                return validationToken
+            }
+            return LibraryChangeMonitorSeedPolicy.baseline(
+                validatedRemoteRevision: remoteRevision,
+                observedMonitorToken: bridge.monitorToken(remoteToken: remoteRevision))
+        }
+    }
+
     func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String {
         try await withOpenSession(cause: .timelineValidation) { bridge in
             if let volumeID = snapshot.sections.lazy.flatMap(\.items).first?.uid.volumeID {

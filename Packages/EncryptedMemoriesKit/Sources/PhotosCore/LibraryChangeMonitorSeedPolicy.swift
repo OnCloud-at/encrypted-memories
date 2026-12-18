@@ -2,15 +2,15 @@ import Foundation
 
 /// Adapts the existing persisted validation namespace to the foreground monitor namespace in memory.
 /// The validated cursor belongs to the published cache. Only the local revisions come from the cheap probe.
-enum LibraryChangeMonitorSeedPolicy {
+package enum LibraryChangeMonitorSeedPolicy {
     private static let inventoryPrefix = InventoryValidationEnvelope.currentPrefix
 
-    static func remoteRevision(from validationToken: String) -> String? {
+    package static func remoteRevision(from validationToken: String) -> String? {
         guard validationToken.hasPrefix(inventoryPrefix) else { return nil }
         return String(validationToken.dropFirst(inventoryPrefix.count))
     }
 
-    static func baseline(validatedRemoteRevision: String, observedMonitorToken: String) -> String {
+    package static func baseline(validatedRemoteRevision: String, observedMonitorToken: String) -> String {
         guard let suffixStart = observedMonitorToken.range(of: "#media=", options: .backwards)?.lowerBound else {
             return ""
         }
