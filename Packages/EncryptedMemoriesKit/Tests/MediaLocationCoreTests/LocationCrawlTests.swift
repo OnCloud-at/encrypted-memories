@@ -70,6 +70,19 @@ private actor CrawlLatch {
     }
 }
 
+private actor WaitLog {
+    private(set) var values: [Duration] = []
+    func record(_ value: Duration) { values.append(value) }
+}
+
+/// Answers the yield question from a script and says "go on" when the script ends.
+private final class YieldScript: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [Bool]
+    init(_ answers: [Bool]) { self.answers = answers }
+    func next() -> Bool { lock.withLock { answers.isEmpty ? false : answers.removeFirst() } }
+}
+
 private actor CompletionLatch {
     private var completed = false
 
@@ -298,6 +311,62 @@ private func waitUntil(timeout: Duration = .seconds(5), _ condition: @MainActor 
         #expect(await probeReturned.isCompleted())
         #expect(await index.coordinates.isEmpty, "account A must not merge into account B's index")
         #expect(store.load().isEmpty, "account A must not persist through account B's configured store")
+    }
+
+    @Test func theWaitWhileYieldingGrowsForOnePhotoAndStartsAtTheBaseAgainForTheNext() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(dir)
+        let index = await PhotoLocationIndex()
+        let waits = WaitLog()
+        let script = YieldScript([true, true, true, false, true, true, false])
+        let crawl = LocationCrawl(throttle: .zero, backoff: .seconds(1))
+        let (lines, sink) = AsyncStream<String>.makeStream()
+
+        await crawl.start(
+            uids: [uid("a"), uid("b"), uid("c")], captureDates: [:], location: { _ in .noLocation },
+            index: index, store: store, shouldYield: { script.next() }, stateCanEndTheWait: { true },
+            waitWhileYielding: { await waits.record($0) }, log: { sink.yield($0) })
+        for await line in lines where line.contains("completed") || line.contains("FAILED") { break }
+
+        #expect(await waits.values == [.seconds(1), .seconds(2), .seconds(4), .seconds(1), .seconds(2)])
+    }
+
+    @Test func aWaitThatTheDeviceStateCannotEndStaysAtTheBaseInterval() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(dir)
+        let index = await PhotoLocationIndex()
+        let waits = WaitLog()
+        let script = YieldScript([true, true, true, false])
+        let crawl = LocationCrawl(throttle: .zero, backoff: .seconds(1))
+        let (lines, sink) = AsyncStream<String>.makeStream()
+
+        await crawl.start(
+            uids: [uid("a")], captureDates: [:], location: { _ in .noLocation },
+            index: index, store: store, shouldYield: { script.next() },
+            waitWhileYielding: { await waits.record($0) }, log: { sink.yield($0) })
+        for await line in lines where line.contains("completed") || line.contains("FAILED") { break }
+
+        #expect(await waits.values == [.seconds(1), .seconds(1), .seconds(1)])
+    }
+
+    @Test func seriousHeatStretchesThePauseBetweenTwoPhotosAndNothingElse() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(dir)
+        let index = await PhotoLocationIndex()
+        let pauses = WaitLog()
+        let script = YieldScript([false, true, false])
+        let crawl = LocationCrawl(throttle: .milliseconds(100), sleep: { await pauses.record($0) })
+        let (lines, sink) = AsyncStream<String>.makeStream()
+
+        await crawl.start(
+            uids: [uid("a"), uid("b"), uid("c")], captureDates: [:], location: { _ in .noLocation },
+            index: index, store: store, isThrottled: { script.next() }, log: { sink.yield($0) })
+        for await line in lines where line.contains("completed") || line.contains("FAILED") { break }
+
+        #expect(await pauses.values == [.milliseconds(100), .milliseconds(500), .milliseconds(100)])
     }
 
     @Test func crawlInsertsCoordinatesPersistsAndCompletes() async throws {

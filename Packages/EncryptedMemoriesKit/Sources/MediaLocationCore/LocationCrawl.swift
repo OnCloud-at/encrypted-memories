@@ -43,19 +43,24 @@ public actor LocationCrawl {
     private var accountUID: String?
     private let throttle: Duration
     private let backoff: Duration
+    private let sleep: @Sendable (Duration) async throws -> Void
     private let mergeEvery: Int
     private let saveEvery: Int
     private let logEvery: Int
+    /// The pause between two photos is this many times longer while the device is at serious heat.
+    static let heatThrottleFactor = 5
 
     public init(
         throttle: Duration = .milliseconds(40),
         backoff: Duration = .milliseconds(500),
         mergeEvery: Int = 50,
         saveEvery: Int = 250,
-        logEvery: Int = 500
+        logEvery: Int = 500,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.throttle = throttle
         self.backoff = backoff
+        self.sleep = sleep
         self.mergeEvery = max(1, mergeEvery)
         self.saveEvery = max(1, saveEvery)
         self.logEvery = max(1, logEvery)
@@ -73,6 +78,9 @@ public actor LocationCrawl {
         index: PhotoLocationIndex,
         store: PhotoLocationStore,
         shouldYield: @escaping @Sendable () async -> Bool = { false },
+        isThrottled: @escaping @Sendable () async -> Bool = { false },
+        stateCanEndTheWait: @escaping @Sendable () async -> Bool = { false },
+        waitWhileYielding: (@Sendable (Duration) async throws -> Void)? = nil,
         log: @escaping @Sendable (String) -> Void = { _ in },
         inventory: (@Sendable () async -> LocationCrawlInventory)? = nil
     ) async {
@@ -85,6 +93,8 @@ public actor LocationCrawl {
         self.accountUID = accountUID
         let throttle = throttle
         let backoff = backoff
+        let sleep = sleep
+        let waitWhileYielding = waitWhileYielding ?? sleep
         let mergeEvery = mergeEvery
         let saveEvery = saveEvery
         let logEvery = logEvery
@@ -192,16 +202,19 @@ public actor LocationCrawl {
             while true {
                 while nextIndex < pending.count {
                     guard await current() else { return }
+                    var yieldWait = LocationCrawlYieldWait(base: backoff)
                     while await shouldYield() {
                         guard await current() else { return }
                         if !loggedBackoff {
                             loggedBackoff = true
                             log(
-                                "[LocationCrawl] backing off (live demand) scanned=\(progress.scanned)/\(progress.total)"
+                                "[LocationCrawl] backing off scanned=\(progress.scanned)/\(progress.total)"
                             )
                         }
                         do {
-                            try await Task.sleep(for: backoff)
+                            // A wait that the device state can end early may be long. Any other wait is polled at the
+                            // base interval, so the crawl continues as soon as before.
+                            try await waitWhileYielding(await stateCanEndTheWait() ? yieldWait.next() : backoff)
                         } catch {
                             return
                         }
@@ -258,7 +271,7 @@ public actor LocationCrawl {
                         )
                     }
                     do {
-                        try await Task.sleep(for: throttle)
+                        try await sleep(await isThrottled() ? throttle * Self.heatThrottleFactor : throttle)
                     } catch {
                         return
                     }
@@ -327,5 +340,99 @@ public extension LocationCrawl {
                 return .failed(category: "\(ns.domain)#\(ns.code)")
             }
         }
+    }
+}
+
+/// The wait between two checks while the crawl yields for a reason that ends with a device state change, for example
+/// sustained heat. Such a wait cannot be late, so it checks less often: each wait doubles up to `growthLimit` times
+/// the base wait. A new photo starts at the base again.
+struct LocationCrawlYieldWait {
+    static let growthLimit = 8
+    private let base: Duration
+    private var following: Duration
+
+    init(base: Duration) {
+        self.base = base
+        following = base
+    }
+
+    mutating func next() -> Duration {
+        let wait = following
+        following = min(following * 2, base * Self.growthLimit)
+        return wait
+    }
+}
+
+/// What the GPS crawl does now: it follows the shared rule for background location work
+/// (`LibraryWorkloadGovernorPolicy`, workload `.backgroundLocationCrawl`) with the live runtime state and the grid's
+/// demand, and it yields to a host that pauses it. The rule alone decides which signal counts.
+struct LocationCrawlYield: Sendable {
+    let runtimeState: LibraryRuntimeState
+    let yieldsAlways: @Sendable () async -> Bool
+    let visibleDemand: @Sendable () async -> Bool
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let updates: @Sendable () -> AsyncStream<LibraryRuntimeSnapshot>
+    private let governor = LibraryWorkloadGovernorPolicy()
+
+    init(
+        runtimeState: LibraryRuntimeState,
+        yieldsAlways: @escaping @Sendable () async -> Bool,
+        visibleDemand: @escaping @Sendable () async -> Bool,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        updates: (@Sendable () -> AsyncStream<LibraryRuntimeSnapshot>)? = nil
+    ) {
+        self.runtimeState = runtimeState
+        self.yieldsAlways = yieldsAlways
+        self.visibleDemand = visibleDemand
+        self.sleep = sleep
+        self.updates = updates ?? { runtimeState.updates() }
+    }
+
+    func yields() async -> Bool {
+        if await yieldsAlways() { return true }
+        return await budget(hasVisibleMediaDemand: await visibleDemand()).shouldYield
+    }
+
+    /// Whether the crawl runs slowly: serious heat stretches the pause between two photos. Only the heat counts here,
+    /// so this check does not ask for the grid's demand.
+    func isThrottled() async -> Bool {
+        await budget(hasVisibleMediaDemand: false).isThrottled
+    }
+
+    /// Whether the device state alone keeps the crawl waiting, so that `waitForChange` ends the wait when the state
+    /// changes. A pausing host and the grid's demand are not part of the runtime state: their waits stay short.
+    func stateCanEndTheWait() async -> Bool {
+        if await yieldsAlways() { return false }
+        return !(await visibleDemand())
+    }
+
+    /// Waits at most `duration`, and returns early when the runtime state may have changed the answer, for example
+    /// when the device cools down. A host that pauses the crawl and the grid's demand report no change, so these
+    /// cases wait the full time.
+    func waitForChange(upTo duration: Duration) async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await sleep(duration) }
+            group.addTask {
+                // The stream starts with the current state, which may differ from the state that the last check saw.
+                var isCurrentState = true
+                for await _ in updates() {
+                    guard isCurrentState else { return }
+                    isCurrentState = false
+                    if !(await yields()) { return }
+                }
+            }
+            _ = try await group.next()
+            group.cancelAll()
+        }
+    }
+
+    private func budget(hasVisibleMediaDemand: Bool) async -> LibraryWorkloadBudget {
+        let snapshot = runtimeState.snapshot()
+        return governor.budget(
+            for: .backgroundLocationCrawl,
+            signals: LibraryWorkloadSignals(
+                thermalLevel: snapshot.thermalLevel, isLowPowerMode: snapshot.isLowPowerMode,
+                hasVisibleMediaDemand: hasVisibleMediaDemand,
+                hasActiveUserInitiatedTransfer: snapshot.activeUserTransferCount > 0))
     }
 }

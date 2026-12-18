@@ -67,6 +67,8 @@ public final class LocationCrawlSession {
     public private(set) var isStarted = false
     private let platform: Platform
     private let isEnabled: @MainActor () -> Bool
+    private let runtimeState: LibraryRuntimeState
+    private let sleep: @Sendable (Duration) async throws -> Void
     private var generation: UInt64 = 0
     private var startTask: Task<Void, Never>?
     private var privacyStopTask: Task<Void, Never>?
@@ -120,13 +122,17 @@ public final class LocationCrawlSession {
         index: PhotoLocationIndex = PhotoLocationIndex(),
         store: PhotoLocationStore = PhotoLocationStore(),
         crawl: LocationCrawl = LocationCrawl(),
-        isEnabled: @escaping @MainActor () -> Bool = { MapAndPlacesPolicy.isEnabled() }
+        isEnabled: @escaping @MainActor () -> Bool = { MapAndPlacesPolicy.isEnabled() },
+        runtimeState: LibraryRuntimeState = .shared,
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil
     ) {
         self.platform = platform
         self.index = index
         self.store = store
         self.crawl = crawl
         self.isEnabled = isEnabled
+        self.runtimeState = runtimeState
+        self.sleep = sleep ?? { try await Task.sleep(for: $0) }
     }
 
     /// The task that started the crawl last, for hosts that join it.
@@ -340,7 +346,9 @@ public final class LocationCrawlSession {
         let store = store
         let crawl = crawl
         let platform = platform
-        let governor = LibraryWorkloadGovernorPolicy()
+        let yieldPolicy = LocationCrawlYield(
+            runtimeState: runtimeState, yieldsAlways: start.yieldsAlways, visibleDemand: start.visibleDemand,
+            sleep: sleep)
         startTask = Task { [weak self, previousStarter, previousPrivacyStop, awaiting] in
             await previousPrivacyStop?.value
             await awaiting?.value
@@ -385,13 +393,10 @@ public final class LocationCrawlSession {
                 location: start.location,
                 index: index,
                 store: store,
-                shouldYield: { [yieldsAlways = start.yieldsAlways, visibleDemand = start.visibleDemand] in
-                    if await yieldsAlways() { return true }
-                    return governor.budget(
-                        for: .backgroundLocationCrawl,
-                        signals: LibraryWorkloadSignals(hasVisibleMediaDemand: await visibleDemand())
-                    ).shouldYield
-                },
+                shouldYield: { await yieldPolicy.yields() },
+                isThrottled: { await yieldPolicy.isThrottled() },
+                stateCanEndTheWait: { await yieldPolicy.stateCanEndTheWait() },
+                waitWhileYielding: { try await yieldPolicy.waitForChange(upTo: $0) },
                 log: start.log,
                 inventory: { @MainActor [weak self] in await self?.latestInventory() ?? LocationCrawlInventory() }
             )

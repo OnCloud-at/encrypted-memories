@@ -54,11 +54,16 @@ public struct LibraryWorkloadBudget: Sendable, Equatable {
     public var maxConcurrentItems: Int
     public var shouldYield: Bool
     public var allowsNetwork: Bool
+    /// The work continues, but stretches the pause between two items so that it keeps the device cooler.
+    public var isThrottled: Bool
 
-    public init(maxConcurrentItems: Int, shouldYield: Bool = false, allowsNetwork: Bool = true) {
+    public init(
+        maxConcurrentItems: Int, shouldYield: Bool = false, allowsNetwork: Bool = true, isThrottled: Bool = false
+    ) {
         self.maxConcurrentItems = max(0, maxConcurrentItems)
         self.shouldYield = shouldYield
         self.allowsNetwork = allowsNetwork
+        self.isThrottled = isThrottled
     }
 }
 
@@ -113,12 +118,14 @@ public struct LibraryWorkloadGovernorPolicy: Sendable, Equatable {
             return LibraryWorkloadBudget(maxConcurrentItems: base)
 
         case .backgroundLocationCrawl:
-            if signals.hasVisibleMediaDemand || signals.hasActiveUserInitiatedTransfer
-                || signals.thermalLevel >= .serious || signals.isLowPowerMode
-            {
+            // Visible thumbnails and critical heat (above) stop it. Serious heat only slows it, like the other
+            // background crawls that keep their lane at serious heat. Low Power Mode and a running transfer do not
+            // matter: a person who keeps Low Power Mode on, or whose first backup runs for days, would otherwise
+            // never get the places of the library.
+            if signals.hasVisibleMediaDemand {
                 return LibraryWorkloadBudget(maxConcurrentItems: 0, shouldYield: true)
             }
-            return LibraryWorkloadBudget(maxConcurrentItems: 1)
+            return LibraryWorkloadBudget(maxConcurrentItems: 1, isThrottled: signals.thermalLevel >= .serious)
 
         case .backgroundSemanticIndexing:
             // The lifecycle serializes native and semantic indexing. Serious pressure keeps that single lane

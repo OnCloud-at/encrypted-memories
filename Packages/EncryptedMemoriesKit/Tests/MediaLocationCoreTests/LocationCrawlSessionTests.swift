@@ -23,6 +23,105 @@ import Testing
         #expect(session.isStarted)
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func aCrawlWaitsWhileTheDeviceIsCriticallyHotAndResumesAtOnceWhenItCoolsDown() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
+        // A wait of one hour: only the change of the device state can end it.
+        let session = fixture.session(
+            crawl: LocationCrawl(throttle: .zero, backoff: .seconds(3600)), runtimeState: state)
+        session.updateInventory(fixture.items)
+        let (lines, sink) = AsyncStream<String>.makeStream()
+
+        session.start(items: fixture.items, fixture.start(log: { sink.yield($0) }))
+        // The crawl logs once when it waits, and once when it ends; the first of the two decides.
+        var verdict = ""
+        for await line in lines where ["backing off", "completed", "FAILED"].contains(where: line.contains) {
+            verdict = line
+            break
+        }
+        #expect(verdict.contains("backing off"))
+        #expect(fixture.probes.value() == 0)
+
+        state.update { $0.thermalLevel = .nominal }
+        for await line in lines where line.contains("completed") || line.contains("FAILED") {
+            verdict = line
+            break
+        }
+        #expect(verdict.contains("completed"))
+        #expect(fixture.probes.value() == fixture.items.count)
+        session.pause()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aCrawlKeepsGoingAtSeriousHeat() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .serious))
+        let pauses = PauseLog()
+        let session = fixture.session(
+            crawl: LocationCrawl(throttle: .milliseconds(10), sleep: { pauses.record($0) }), runtimeState: state)
+        session.updateInventory(fixture.items)
+        let (lines, sink) = AsyncStream<String>.makeStream()
+
+        session.start(items: fixture.items, fixture.start(log: { sink.yield($0) }))
+        var verdict = ""
+        for await line in lines where ["backing off", "completed", "FAILED"].contains(where: line.contains) {
+            verdict = line
+            break
+        }
+        #expect(verdict.contains("completed"))
+        #expect(fixture.probes.value() == fixture.items.count)
+        #expect(
+            pauses.values == Array(repeating: .milliseconds(50), count: fixture.items.count),
+            "serious heat stretches each pause to five times 10 ms")
+        session.pause()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aCrawlThatWaitsForHeatChecksLessOftenWhileItStaysHot() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
+        let waits = PauseLog()
+        let session = fixture.session(
+            crawl: LocationCrawl(throttle: .zero, backoff: .milliseconds(500)), runtimeState: state,
+            sleep: {
+                waits.record($0)
+                if waits.values.count == 5 { state.update { $0.thermalLevel = .nominal } }
+            })
+        session.updateInventory(fixture.items)
+        let (lines, sink) = AsyncStream<String>.makeStream()
+
+        session.start(items: fixture.items, fixture.start(log: { sink.yield($0) }))
+        for await line in lines where line.contains("completed") || line.contains("FAILED") { break }
+
+        #expect(waits.values == [.milliseconds(500), .seconds(1), .seconds(2), .seconds(4), .seconds(4)])
+        #expect(fixture.probes.value() == fixture.items.count)
+        session.pause()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aCrawlThatWaitsForTheGridChecksAtTheBaseIntervalSoItContinuesAsBefore() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let waits = PauseLog()
+        let session = fixture.session(
+            crawl: LocationCrawl(throttle: .zero, backoff: .milliseconds(500)), sleep: { waits.record($0) })
+        session.updateInventory(fixture.items)
+        let (lines, sink) = AsyncStream<String>.makeStream()
+
+        session.start(
+            items: fixture.items,
+            fixture.start(visibleDemand: { waits.values.count < 4 }, log: { sink.yield($0) }))
+        for await line in lines where line.contains("completed") || line.contains("FAILED") { break }
+
+        #expect(waits.values == Array(repeating: .milliseconds(500), count: 4))
+        #expect(fixture.probes.value() == fixture.items.count)
+        session.pause()
+    }
+
     @Test func theHostsAccountCheckRejectsAStaleStart() async throws {
         let fixture = Fixture()
         defer { fixture.remove() }
@@ -102,17 +201,28 @@ private struct Fixture {
         if configureStore { store.configure(accountUID: "acct", key: SymmetricKey(size: .bits256)) }
     }
 
-    func session(headStart: Duration = .milliseconds(1), requiresStoreSession: Bool = false) -> LocationCrawlSession {
+    func session(
+        headStart: Duration = .milliseconds(1), requiresStoreSession: Bool = false,
+        crawl: LocationCrawl = LocationCrawl(throttle: .zero),
+        runtimeState: LibraryRuntimeState = LibraryRuntimeState(),
+        sleep: (@Sendable (Duration) async throws -> Void)? = nil
+    ) -> LocationCrawlSession {
         LocationCrawlSession(
             platform: .init(headStart: headStart, requiresStoreSession: requiresStoreSession),
             index: PhotoLocationIndex(),
             store: store,
-            crawl: LocationCrawl(throttle: .zero),
-            isEnabled: { true }
+            crawl: crawl,
+            isEnabled: { true },
+            runtimeState: runtimeState,
+            sleep: sleep
         )
     }
 
-    func start(isCurrent: @escaping @MainActor () -> Bool = { true }) -> LocationCrawlSession.Start {
+    func start(
+        visibleDemand: @escaping @Sendable () async -> Bool = { false },
+        isCurrent: @escaping @MainActor () -> Bool = { true },
+        log: @escaping @Sendable (String) -> Void = { _ in }
+    ) -> LocationCrawlSession.Start {
         let probes = probes
         return LocationCrawlSession.Start(
             accountUID: "acct",
@@ -120,7 +230,8 @@ private struct Fixture {
                 _ = probes.increment()
                 return .found(latitude: 47.8, longitude: 13.0)
             },
-            visibleDemand: { false },
+            visibleDemand: visibleDemand,
+            log: log,
             isCurrent: isCurrent
         )
     }
@@ -163,4 +274,12 @@ private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool)
         try await Task.sleep(for: .milliseconds(10))
     }
     Issue.record("condition not met within \(timeout)")
+}
+
+/// The pauses between two photos, recorded instead of slept.
+private final class PauseLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [Duration] = []
+    var values: [Duration] { lock.withLock { recorded } }
+    func record(_ value: Duration) { lock.withLock { recorded.append(value) } }
 }
