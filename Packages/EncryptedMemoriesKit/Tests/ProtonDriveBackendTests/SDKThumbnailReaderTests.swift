@@ -105,6 +105,45 @@ import Testing
         #expect(downloads == [["volume~first~r1", "volume~second~r2"]])
     }
 
+    /// The native read delivers the nodes before the failing photo, through the call or through the callback. Those
+    /// photos are not read again: the reads are the batch, the bad photo and the photos after it.
+    @Test(arguments: [false, true])
+    func nodesThatArrivedBeforeTheFailureAreNotReadAgain(failureThroughCallback: Bool) async throws {
+        let client = FakeSDKThumbnailClient(
+            nodes: [first: node(first, revision: "r1"), second: node(second, revision: "r2")],
+            thumbnails: thumbnails((first, "r1", Data([1])), (second, "r2", Data([2]))), failingNodes: [bad],
+            deliversBeforeFailure: true, reportsFailureThroughCallback: failureThroughCallback)
+        let answers = try await read([first, bad, second], client: client)
+
+        #expect(answers[first] == .data(Data([1])))
+        #expect(answers[second] == .data(Data([2])))
+        #expect(reason(answers[bad]) != nil && reason(answers[bad]) != "not found")
+        let reads = await client.nodeReads
+        #expect(reads.first == ["volume~first", "volume~bad", "volume~second"])
+        #expect(Set(reads.dropFirst().map { $0.joined() }) == ["volume~bad", "volume~second"])
+        #expect(reads.count == 3)
+        let downloads = await client.downloads.map { Set($0.map(\.sdkCompatibleIdentifier)) }
+        #expect(downloads == [["volume~first~r1", "volume~second~r2"]])
+    }
+
+    /// Nodes that arrived before an error of the session are no answer: the error ends the read, and no photo gets an
+    /// answer or a refusal.
+    @Test func nodesThatArrivedBeforeAnErrorOfTheSessionAnswerNoPhoto() async throws {
+        let error = ProtonFailureTestFixture.api(httpCode: 401, wrapped: false)
+        let client = FakeSDKThumbnailClient(
+            nodes: [first: node(first, revision: "r1")], thumbnails: thumbnails((first, "r1", Data([1]))),
+            sessionFailures: [unauthorized: error], deliversBeforeFailure: true)
+        let answers = ThumbnailAnswerBox()
+        await #expect(throws: ProtonDriveSDKError.self) {
+            try await SDKThumbnailReader.read([first, unauthorized], type: .thumbnail, client: client) {
+                answers.set($0, $1)
+            }
+        }
+        #expect(answers.all.isEmpty)
+        #expect(await client.downloads.isEmpty)
+        #expect(await client.nodeReads.count == 1)
+    }
+
     /// Every photo of the batch fails its own read with an error of that photo. Each photo gets its own refusal, so
     /// that the feed stops asking for these photos. A batch of one photo is one refusal, and its read is not repeated.
     @Test func aBatchWhoseEveryPhotoFailsItsOwnReadRefusesEachPhoto() async throws {
@@ -295,6 +334,10 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
     private let offlineOnlyAlone: Bool
     /// A read that asks for one of these photos fails with this error of the request or of the session.
     private let sessionFailures: [PhotoUID: ProtonDriveSDKError]
+    /// A node read that fails delivers the nodes of the photos before the failing one first, as the native read does.
+    private let deliversBeforeFailure: Bool
+    /// The failure comes through the callback of the read, after the delivered nodes, and the call itself returns.
+    private let reportsFailureThroughCallback: Bool
     /// Nodes that every node read delivers in addition to the requested ones.
     private let alsoDeliversNodes: [PhotoUID]
     /// Answers that the download gives in addition to the requested revisions.
@@ -313,7 +356,8 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
     init(
         nodes: [PhotoUID: DriveNode], thumbnails: [String: Scripted], failingNodes: Set<PhotoUID> = [],
         cancellingNodes: Set<PhotoUID> = [], offlineNodes: Set<PhotoUID> = [], offlineOnlyAlone: Bool = false,
-        sessionFailures: [PhotoUID: ProtonDriveSDKError] = [:], alsoDeliversNodes: [PhotoUID] = [],
+        sessionFailures: [PhotoUID: ProtonDriveSDKError] = [:], deliversBeforeFailure: Bool = false,
+        reportsFailureThroughCallback: Bool = false, alsoDeliversNodes: [PhotoUID] = [],
         alsoAnswers: [(SDKRevisionUid, Scripted)] = []
     ) {
         self.nodes = nodes
@@ -323,6 +367,8 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
         self.offlineNodes = offlineNodes
         self.offlineOnlyAlone = offlineOnlyAlone
         self.sessionFailures = sessionFailures
+        self.deliversBeforeFailure = deliversBeforeFailure
+        self.reportsFailureThroughCallback = reportsFailureThroughCallback
         self.alsoDeliversNodes = alsoDeliversNodes
         self.alsoAnswers = alsoAnswers
     }
@@ -351,16 +397,35 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
         if nodeReadIsCancelled { throw CancellationError() }
         let requested = nodeUids.map { PhotoUID(volumeID: $0.volumeID, nodeID: $0.nodeID) }
         // The native read ends at the first failing photo in the order of the request.
+        var before: [PhotoUID] = []
+        func end(with error: any Error) throws {
+            if deliversBeforeFailure {
+                for uid in before { if let node = nodes[uid] { onNodeEnumerated(.success(node)) } }
+            }
+            if reportsFailureThroughCallback {
+                onNodeEnumerated(.failure(error))
+                return
+            }
+            throw error
+        }
         for uid in requested {
-            if failingNodes.contains(uid) { throw Self.nodeError }
-            if let failure = sessionFailures[uid] { throw failure }
+            if failingNodes.contains(uid) {
+                try end(with: Self.nodeError)
+                return
+            }
+            if let failure = sessionFailures[uid] {
+                try end(with: failure)
+                return
+            }
             if cancellingNodes.contains(uid) {
                 if requested.count == 1 { throw CancellationError() }
-                throw Self.nodeError
+                try end(with: Self.nodeError)
+                return
             }
             if offlineNodes.contains(uid), requested.count == 1 || !offlineOnlyAlone {
                 throw URLError(.notConnectedToInternet)
             }
+            before.append(uid)
         }
         for uid in requested + alsoDeliversNodes {
             if let node = nodes[uid] { onNodeEnumerated(.success(node)) }
