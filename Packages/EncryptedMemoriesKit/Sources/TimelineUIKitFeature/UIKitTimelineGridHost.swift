@@ -41,8 +41,8 @@
         /// display link and cancels ahead-warm so a hidden grid never competes with menus/transitions on screen;
         /// defaults to true so a grid that is always visible (e.g. a pushed collection detail) behaves as before.
         private let isActive: Bool
-        /// Extra points reserved between the safe-area top and the first row while a search scope picker is
-        /// presented above the grid. Zero on every surface that has no scope picker.
+        /// The minimum distance in points between the bottom edge of the search scope picker and the first row
+        /// while a picker is presented above the grid. Zero on every surface that has no scope picker.
         private let scopeBarGap: CGFloat
         /// The height of a host area above the first row, such as the On This Day memories. The rows move down by it.
         private let topAccessoryHeight: CGFloat
@@ -331,12 +331,13 @@
         private var lastInsetInputs: InsetInputs?
         private var lastInsetBounds: CGRect?
         private var insetFollowUpScheduled = false
-        /// Extra points reserved between the safe-area top and the first row while a search scope picker is
-        /// presented above this grid. Zero on every surface that has no scope picker.
+        /// The minimum distance in points between the bottom edge of the search scope picker and the first row
+        /// while a picker is presented above this grid. Zero on every surface that has no scope picker.
         private var scopeBarGap: CGFloat = 0
-        /// Total extra top padding currently baked into the engine's layout origin: the scope bar's measured
-        /// overhang below the safe-area top plus `scopeBarGap`. Unlike the content inset, this one moves the
-        /// rendered rows; see `updateScopeBarClearanceIfNeeded`.
+        /// Total extra top padding currently baked into the engine's layout origin: the distance that the
+        /// scope picker's bottom edge plus `scopeBarGap` reaches below the safe-area top. It is 2 points where
+        /// the picker ends 10 points above the safe-area top (iOS 26.5) and `scopeBarGap` where it ends at it.
+        /// Unlike the content inset, this one moves the rendered rows; see `updateScopeBarClearanceIfNeeded`.
         private var scopeBarClearance: CGFloat = 0
         /// The space of a host area above the first row, such as the On This Day memories, and its move.
         private var topAccessory = GridTopAccessoryMotion()
@@ -1090,24 +1091,27 @@
             scheduleInsetFollowUp()
         }
 
-        /// Measures the presented scope bar and folds the result plus `scopeBarGap` into `scopeBarClearance`,
-        /// the extra top padding baked into the engine's layout origin. Runs on every layout pass while a
+        /// Measures the presented scope picker and sets `scopeBarClearance`, the extra top padding baked into
+        /// the engine's layout origin, to the distance that the picker's bottom edge plus `scopeBarGap`
+        /// reaches below the safe-area top (`ScopePickerClearance`). Runs on every layout pass while a
         /// picker is present, but only acts on a real change. Because the origin shift moves every rendered
         /// row, the scroll offset is compensated by the same delta whenever the grid is scrolled below the
-        /// top anchor, keeping the visible rows put; at the top anchor the shift IS the gap, so it stands.
-        /// A picker that cannot be measured (the search field sits outside the top bar) contributes no
-        /// clearance at all, keeping the pre-#944 position.
+        /// top anchor, keeping the visible rows put; at the top anchor the shift is the clearance itself
+        /// (for example 2 points on iOS 26.5), so it stands. Without a counted picker (the search field
+        /// sits outside the top bar, or the bars hold only controls that are not the picker) the clearance is
+        /// zero, keeping the pre-#944 position.
         private func updateScopeBarClearanceIfNeeded() {
-            // An unmeasurable scope bar means no bar sits above this grid (the system placed the search
-            // field elsewhere, for example at the bottom). The steady state is no clearance at all: the
-            // pre-#944 position the grid held before any picker existed.
-            guard scopeBarGap > 0, window != nil, let scopeBarBottom = searchScopeBarBottom() else {
+            // No counted picker means no scope picker sits above this grid: the system placed the search
+            // field elsewhere (for example at the bottom), or the navigation bar holds only controls that
+            // are not the picker. The steady state is no clearance at all: the pre-#944 position the grid
+            // held before any picker existed.
+            guard scopeBarGap > 0, window != nil,
+                let clearance = ScopePickerClearance.clearance(
+                    for: scopeBarControls(), safeAreaTop: safeAreaInsets.top, gap: scopeBarGap)
+            else {
                 if scopeBarClearance != 0 { applyScopeBarClearance(0) }
                 return
             }
-            // A picker that ends above the safe-area top still counts: reserve only the
-            // missing difference to the minimum gap, never the whole gap on top of it.
-            let clearance = max(0, scopeBarBottom + scopeBarGap - safeAreaInsets.top)
             if clearance != scopeBarClearance { applyScopeBarClearance(clearance) }
         }
 
@@ -1162,11 +1166,44 @@
             applyTopAccessoryClearance(topAccessory.current)
         }
 
-        /// Measure the picker in the grid's coordinates. The navigation bar can include it in the safe area
-        /// or let it extend below that area. Only inspect the bars of controllers that contain this grid.
-        private func searchScopeBarBottom() -> CGFloat? {
-            let safeTop = safeAreaInsets.top
-            var result: CGFloat?
+        /// Decides which segmented control is the search scope picker and how far it pushes the first row
+        /// down. A pure function of the controls' frames in the grid's coordinates, so it holds on every
+        /// runtime.
+        enum ScopePickerClearance {
+            struct Control: Equatable {
+                let frame: CGRect
+                /// Whether a `UISearchBar` is an ancestor of the control.
+                let inSearchBar: Bool
+            }
+
+            /// The extra top padding for the first row: the missing difference between the lowest counted
+            /// control's bottom edge plus `gap` and the safe-area top. `nil` when no control counts. A control
+            /// counts when it has the shape of a picker and either starts at or below the safe-area top, or
+            /// sits above it inside the search bar and ends within `gap` points of it. A segmented control
+            /// above the safe-area top outside the search bar belongs to another feature and counts for
+            /// nothing. For a `gap` of zero or more, every counted control ends above the safe-area top by
+            /// less than `gap`, or below it, so the result is above zero and needs no clamp.
+            static func clearance(for controls: [Control], safeAreaTop: CGFloat, gap: CGFloat) -> CGFloat? {
+                var bottom: CGFloat?
+                for control in controls {
+                    let frame = control.frame
+                    guard frame.minY < safeAreaTop + 120, frame.width > frame.height, frame.height > 8 else {
+                        continue
+                    }
+                    let belowSafeAreaTop = frame.minY >= safeAreaTop - 1
+                    let pickerAboveSafeAreaTop = control.inSearchBar && frame.maxY > safeAreaTop - gap
+                    guard belowSafeAreaTop || pickerAboveSafeAreaTop else { continue }
+                    bottom = max(bottom ?? frame.maxY, frame.maxY)
+                }
+                return bottom.map { $0 + gap - safeAreaTop }
+            }
+        }
+
+        /// Collects the visible segmented controls of the navigation bars that contain this grid, with their
+        /// frames in the grid's coordinates. The navigation bar can include the picker in the safe area or
+        /// let it extend below that area.
+        private func scopeBarControls() -> [ScopePickerClearance.Control] {
+            var controls: [ScopePickerClearance.Control] = []
             var views: [(UIView, Int, Bool)] = []
             var responder: UIResponder? = self
             while let next = responder?.next {
@@ -1181,20 +1218,16 @@
                 // A collapsed search bar can still contain a full-size, completely clipped picker.
                 if view.clipsToBounds && view.bounds.isEmpty { continue }
                 if let control = view as? UISegmentedControl {
-                    let frame = control.convert(control.bounds, to: self)
-                    let meetsTop = inSearchBar && abs(frame.maxY - safeTop) <= 1
-                    if meetsTop || frame.maxY >= safeTop - 120, frame.minY < safeTop + 120,
-                        frame.width > frame.height, frame.height > 8
-                    {
-                        result = max(result ?? 0, frame.maxY)
-                    }
+                    controls.append(
+                        ScopePickerClearance.Control(
+                            frame: control.convert(control.bounds, to: self), inSearchBar: inSearchBar))
                 }
                 guard depth < 40, views.count < 400 else { continue }
                 for child in view.subviews {
                     views.append((child, depth + 1, inSearchBar || view is UISearchBar))
                 }
             }
-            return result
+            return controls
         }
 
         /// Stop the render loop and drop all in-flight warm work - used both when the view leaves its window and
