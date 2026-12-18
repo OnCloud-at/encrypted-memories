@@ -1148,6 +1148,52 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_includes hygiene_step("Test GitHub automation").fetch("run"), "python3 .github/scripts/test_package_test_retry.py"
   end
 
+  # The pieces that keep the hosted runs fast and stable (#1773): the retry and evidence scripts, the simulator choice and
+  # the hosted wait helpers, each with the test that the hygiene job runs. A change that removes one of them, or runs a test
+  # file in no job, fails here and names it.
+  SETUP_FILES = %w[
+    .github/workflows/pull-request.yml .github/workflows/nightly-ui-tests.yml .github/workflows/nightly-retry.yml
+    .github/workflows/duo-ui-tests.yml .github/workflows/failure-summary.yml .github/workflows/upgrade-retry.yml
+    .github/scripts/ci_failure_kind.py .github/scripts/run_with_timeout_retry.py .github/scripts/package_test_retry.py
+    .github/scripts/list_retried_tests.py .github/scripts/run_ui_tests_with_retry.sh .github/scripts/nightly_ui_evidence.py
+    .github/scripts/release_nightly_gate.py .github/scripts/self_hosted_runner.py .github/scripts/ios_simulator.py
+    .github/scripts/cancel_superseded_queue_run.py .github/scripts/queue_path_policy.py .github/scripts/check_test_rules.py
+    .github/scripts/capture_test_log.sh .github/scripts/run_with_runner_samples.sh .github/test-duration-baseline.json
+    scripts/verify-ios-app-tests.sh iOSUITests/UITestApplication.swift
+  ].freeze
+  SETUP_TESTS_IN_HYGIENE = %w[
+    test_pull_request_workflow.rb test_ci_failure_kind.py test_ci_health_summary.py test_run_with_timeout_retry.py
+    test_package_test_retry.py test_list_retried_tests.py test_run_ui_tests_with_retry.sh test_nightly_ui_evidence.py
+    test_release_nightly_gate.py test_self_hosted_runner.py test_ios_test_commands.py test_cancel_superseded_queue_run.py
+    test_queue_path_policy.py test_check_test_rules.py test_report_test_durations.py test_create_duo_simulator.py
+  ].freeze
+
+  def test_the_pieces_of_the_working_ci_setup_stay_in_place_and_every_test_file_runs
+    root = File.expand_path("../..", __dir__)
+    missing = SETUP_FILES.reject { |path| File.file?(File.join(root, path)) }
+    assert_empty missing, "These files keep the hosted runs fast and stable; restore or replace them: #{missing.join(", ")}"
+    hygiene = @workflow.fetch("jobs").fetch("repository-hygiene").fetch("steps").map { |step| step["run"].to_s }.join("\n")
+    absent = SETUP_TESTS_IN_HYGIENE.reject { |name| hygiene.include?(name) }
+    assert_empty absent, "The hygiene job no longer runs: #{absent.join(", ")}"
+    helpers = File.read(File.join(root, "iOSUITests/UITestApplication.swift"))
+    assert_match(/^let hostedUIWaitLimit: TimeInterval = 300$/, helpers, "the hosted UI wait limit is 300 seconds")
+    assert_includes helpers, "exists || waitForExistence(timeout: timeout)", "waitForHostedExistence checks at once, then waits"
+    assert_includes helpers, "!exists || waitForNonExistence(timeout: hostedUIWaitLimit)", "waitForHostedDisappearance checks at once"
+    # A test file runs when a workflow names it, when a file that runs names it, or when a workflow discovers its folder.
+    files = Dir[File.join(root, ".github/scripts/test_*"), File.join(root, "scripts/tests/test_*")].sort
+    texts = Dir[File.join(root, ".github/workflows/*.yml")].map { |path| File.read(path) }
+    runs = files.select { |path| texts.any? { |text| text.include?(File.basename(path)) } }
+    runs += files.select { |path| path.include?("/scripts/tests/") } if texts.any? { |text| text.include?("unittest discover -s scripts/tests") }
+    loop do
+      names = runs.map { |path| File.read(path) }.join("\n")
+      more = (files - runs).select { |path| names.include?(File.basename(path, ".*")) }
+      break if more.empty?
+
+      runs += more
+    end
+    assert_empty files - runs, "No job runs these test files: #{(files - runs).map { |path| path.delete_prefix("#{root}/") }.join(", ")}"
+  end
+
   def test_the_test_rule_tests_run_in_the_hygiene_job
     run = hygiene_step("Test GitHub automation").fetch("run")
     %w[test_check_test_rules.py test_report_test_durations.py].each do |file|
