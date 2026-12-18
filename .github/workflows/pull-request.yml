@@ -646,7 +646,7 @@ jobs:
   package-allocation:
     name: Check allocation for Package verification and style
     needs: package-verification
-    if: ${{ always() && github.event_name == 'merge_group' && needs.package-verification.result == 'cancelled' }}
+    if: ${{ always() && github.event_name == 'merge_group' && (needs.package-verification.result == 'cancelled' || needs.package-verification.result == 'abandoned') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: &allocation-read
@@ -684,7 +684,7 @@ jobs:
   ios-allocation:
     name: Check allocation for iOS verification
     needs: ios-verification
-    if: ${{ always() && github.event_name == 'merge_group' && needs.ios-verification.result == 'cancelled' }}
+    if: ${{ always() && github.event_name == 'merge_group' && (needs.ios-verification.result == 'cancelled' || needs.ios-verification.result == 'abandoned') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: *allocation-read
@@ -706,7 +706,7 @@ jobs:
   macos-allocation:
     name: Check allocation for macOS verification
     needs: macos-verification
-    if: ${{ always() && github.event_name == 'merge_group' && needs.macos-verification.result == 'cancelled' }}
+    if: ${{ always() && github.event_name == 'merge_group' && (needs.macos-verification.result == 'cancelled' || needs.macos-verification.result == 'abandoned') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: *allocation-read
@@ -868,7 +868,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           LINUX_RESULT: ${{ needs.swift-style-linux.outputs.style }}
           MACOS_RESULT: ${{ needs.package-verification.result == 'success' && needs.package-verification.outputs.style ||
-            needs.package-verification.result == 'cancelled' && needs.package-replacement.result == 'success' && needs.package-replacement.outputs.style || 'failure' }}
+            (needs.package-verification.result == 'cancelled' || needs.package-verification.result == 'abandoned') && needs.package-replacement.result == 'success' && needs.package-replacement.outputs.style || 'failure' }}
           WORKER_0: ${{ needs.package-verification.result }}
         run: |
           set -euo pipefail
@@ -896,9 +896,9 @@ jobs:
         if: ${{ always() }}
         env:
           PACKAGE_RESULT: &debug-verdict ${{ needs.package-verification.result == 'success' && needs.package-verification.outputs.tests ||
-            needs.package-verification.result == 'cancelled' && needs.package-replacement.result == 'success' && needs.package-replacement.outputs.tests || 'failure' }}
+            (needs.package-verification.result == 'cancelled' || needs.package-verification.result == 'abandoned') && needs.package-replacement.result == 'success' && needs.package-replacement.outputs.tests || 'failure' }}
           RELEASE_RESULT: &release-verdict ${{ needs.macos-verification.result == 'success' && needs.macos-verification.outputs.release ||
-            needs.macos-verification.result == 'cancelled' && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.release || 'failure' }}
+            (needs.macos-verification.result == 'cancelled' || needs.macos-verification.result == 'abandoned') && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.release || 'failure' }}
           WORKER_0: ${{ needs.package-verification.result }}
           WORKER_1: ${{ needs.macos-verification.result }}
         run: |
@@ -927,9 +927,9 @@ jobs:
           PACKAGE_RESULT: *debug-verdict
           RELEASE_RESULT: *release-verdict
           IOS_RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.architecture ||
-            needs.ios-verification.result == 'cancelled' && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.architecture || 'failure' }}
+            (needs.ios-verification.result == 'cancelled' || needs.ios-verification.result == 'abandoned') && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.architecture || 'failure' }}
           MACOS_RESULT: ${{ needs.macos-verification.result == 'success' && needs.macos-verification.outputs.architecture ||
-            needs.macos-verification.result == 'cancelled' && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.architecture || 'failure' }}
+            (needs.macos-verification.result == 'cancelled' || needs.macos-verification.result == 'abandoned') && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.architecture || 'failure' }}
           WORKER_0: ${{ needs.package-verification.result }}
           WORKER_1: ${{ needs.ios-verification.result }}
           WORKER_2: ${{ needs.macos-verification.result }}
@@ -960,7 +960,7 @@ jobs:
         if: ${{ always() }}
         env:
           RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.tests ||
-            needs.ios-verification.result == 'cancelled' && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.tests || 'failure' }}
+            (needs.ios-verification.result == 'cancelled' || needs.ios-verification.result == 'abandoned') && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.tests || 'failure' }}
           WORKER_0: ${{ needs.ios-verification.result }}
         run: |
           set -euo pipefail
@@ -1007,9 +1007,9 @@ jobs:
         if: ${{ always() }}
         env:
           SHELL_RESULT: ${{ needs.macos-verification.result == 'success' && needs.macos-verification.outputs.shell ||
-            needs.macos-verification.result == 'cancelled' && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.shell || 'failure' }}
+            (needs.macos-verification.result == 'cancelled' || needs.macos-verification.result == 'abandoned') && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.shell || 'failure' }}
           PROBES_RESULT: ${{ needs.macos-verification.result == 'success' && needs.macos-verification.outputs.upgrade_probes ||
-            needs.macos-verification.result == 'cancelled' && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.upgrade_probes || 'failure' }}
+            (needs.macos-verification.result == 'cancelled' || needs.macos-verification.result == 'abandoned') && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.upgrade_probes || 'failure' }}
           WORKER_0: ${{ needs.macos-verification.result }}
         run: |
           set -euo pipefail
@@ -1036,7 +1036,7 @@ jobs:
         if: ${{ always() }}
         env:
           RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.shell ||
-            needs.ios-verification.result == 'cancelled' && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.shell || 'failure' }}
+            (needs.ios-verification.result == 'cancelled' || needs.ios-verification.result == 'abandoned') && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.shell || 'failure' }}
           WORKER_0: ${{ needs.ios-verification.result }}
         run: |
           set -euo pipefail
