@@ -36,9 +36,9 @@ enum SDKThumbnailAnswer: Equatable, Sendable {
 /// read for the batch, and then starts one download for the revisions that it found:
 /// - A photo that the node read does not deliver is gone. It gets the answer "not found" and no download.
 /// - The native node read ends at the first photo whose own read fails (for example a missing key). When that
-///   failure is no cancellation and no error of the request or the session, the reader reads the photos one by one,
-///   so that photo gets its own refusal and its neighbours keep their thumbnails. When every photo fails its own
-///   read, each one gets its own refusal.
+///   failure is no cancellation and no error of the request or the session, the reader keeps the nodes that the read
+///   delivered before the failure and reads each other photo on its own, so that photo gets its own refusal and its
+///   neighbours keep their thumbnails. When every photo fails its own read, each one gets its own refusal.
 /// - The rule for every read: an error of the request or the session ends the read with that error and refuses no
 ///   photo, because the same read can succeed later and the feed asks again after its backoff; an error that names one
 ///   node refuses that photo. `ProtonFailureClassifier.isRequestLevelFailure` states which errors belong to the
@@ -107,16 +107,17 @@ enum SDKThumbnailReader {
     private static func activeRevisions(
         of uids: [PhotoUID], client: any SDKThumbnailClient
     ) async throws -> Nodes {
-        do {
-            return Nodes(revisions: try await readNodes(uids, client: client))
-        } catch {
-            if endsTheRead(error) { throw error }
-            // One photo: this failure is the failure of that photo.
-            if uids.count == 1, let only = uids.first {
-                return Nodes(failures: [only: error.localizedDescription])
-            }
-            return try await readNodesOneByOne(uids, client: client)
+        let batch = await readNodes(uids, client: client)
+        guard let error = batch.failure else { return Nodes(revisions: batch.revisions) }
+        if endsTheRead(error) { throw error }
+        // One photo: this failure is the failure of that photo.
+        if uids.count == 1, let only = uids.first {
+            return Nodes(failures: [only: error.localizedDescription])
         }
+        // A node that the read delivered before the failure is a complete answer. Only the other photos need a read.
+        var nodes = try await readNodesOneByOne(uids.filter { batch.revisions[$0] == nil }, client: client)
+        nodes.revisions.merge(batch.revisions) { first, _ in first }
+        return nodes
     }
 
     /// Cancellation, and an error of the request or the session, end the read. Neither says anything about one photo.
@@ -129,12 +130,12 @@ enum SDKThumbnailReader {
     ) async throws -> Nodes {
         let outcomes = try await BoundedConcurrency.throwingMap(uids, limit: isolatedReadLimit) {
             uid -> (PhotoUID, [PhotoUID: SDKRevisionUid]?, String) in
-            do {
-                return (uid, try await readNodes([uid], client: client), "")
-            } catch {
+            let read = await readNodes([uid], client: client)
+            if let error = read.failure {
                 if endsTheRead(error) { throw error }
                 return (uid, nil, error.localizedDescription)
             }
+            return (uid, read.revisions, "")
         }
         var nodes = Nodes()
         for (uid, revisions, reason) in outcomes {
@@ -147,21 +148,29 @@ enum SDKThumbnailReader {
         return nodes
     }
 
-    /// One node read. Only nodes of the requested photos count.
+    /// One node read. Only nodes of the requested photos count. The revisions are the nodes that arrived before the read
+    /// failed, if it failed; a caller that does not use them treats the failure as the failure of the whole read.
     private static func readNodes(
         _ uids: [PhotoUID], client: any SDKThumbnailClient
-    ) async throws -> [PhotoUID: SDKRevisionUid] {
+    ) async -> (revisions: [PhotoUID: SDKRevisionUid], failure: (any Error)?) {
         let collector = SDKEnumerationCollector<DriveNode>()
-        try await SDKCancellableOperation.run { token in
-            try await client.enumerateNodes(
-                nodeUids: uids.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) },
-                cancellationToken: token,
-                onNodeEnumerated: { collector.receive($0) })
-        } cancel: { token in
-            try? await client.cancelEnumerateNodes(cancellationToken: token)
+        var failure: (any Error)?
+        do {
+            try await SDKCancellableOperation.run { token in
+                try await client.enumerateNodes(
+                    nodeUids: uids.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) },
+                    cancellationToken: token,
+                    onNodeEnumerated: { collector.receive($0) })
+            } cancel: { token in
+                try? await client.cancelEnumerateNodes(cancellationToken: token)
+            }
+        } catch {
+            failure = error
         }
+        let received = collector.snapshot()
+        let requested = Set(uids)
         var revisions: [PhotoUID: SDKRevisionUid] = [:]
-        for node in try collector.collected() {
+        for node in received.elements {
             let found: (uid: SDKNodeUid, revision: SDKRevisionUid)
             switch node {
             case .photo(let node): found = (node.uid, node.activeRevision.uid)
@@ -169,8 +178,8 @@ enum SDKThumbnailReader {
             case .folder, .album: continue
             }
             let uid = PhotoUID(volumeID: found.uid.volumeID, nodeID: found.uid.nodeID)
-            if uids.contains(uid) { revisions[uid] = found.revision }
+            if requested.contains(uid) { revisions[uid] = found.revision }
         }
-        return revisions
+        return (revisions, failure ?? received.failure)
     }
 }
