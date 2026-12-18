@@ -124,6 +124,13 @@ actor ProtonRequestGovernor {
             case .storageUpload: storageUpload
             }
         }
+
+        /// How long a request waits before it counts as aged: the time that a maintenance request needs to reach the
+        /// user-initiated rank, the lowest rank that waiting alone can give.
+        var agedWaitLimit: TimeInterval {
+            starvationPromotionInterval
+                * Double(ProtonRequestPriority.maintenance.rawValue - ProtonRequestPriority.userInitiated.rawValue)
+        }
     }
 
     private struct Waiter {
@@ -157,6 +164,11 @@ actor ProtonRequestGovernor {
         let initialConcurrency: Int
         /// The last 429 or time-based recovery step; distant past once the scope has fully recovered.
         var lastRecoveryAt = Date.distantPast
+        /// The last time that an aged request took its turn ahead of immediate work.
+        var lastAgedTurnAt = Date.distantPast
+        /// Whether an immediate request has been admitted since the last aged turn. An aged turn needs one, so a long
+        /// aged request that outlasts the interval cannot pass its slot on to the next aged request.
+        var immediateAdmittedSinceAgedTurn = false
 
         init(configuration: Configuration.Scope) {
             concurrencyLimit = max(1, configuration.initialConcurrency)
@@ -497,8 +509,9 @@ actor ProtonRequestGovernor {
                 return
             }
 
-            let index = bestWaiterIndex(in: state.waiters, now: timestamp)
+            let index = nextWaiterIndex(in: &state, now: timestamp)
             let waiter = state.waiters.remove(at: index)
+            if waiter.priority == .immediate { state.immediateAdmittedSinceAgedTurn = true }
             workMeasurements.recordQueueWait(
                 scope.measurementQueue, since: waiter.measurementEnqueuedAt, cancelled: false)
             state.inFlight += 1
@@ -523,6 +536,29 @@ actor ProtonRequestGovernor {
             wakeTasks[scope]?.cancel()
             wakeTasks[scope] = nil
         }
+    }
+
+    /// Immediate work goes first, and waiting lifts every other request only to the user-initiated rank, so a steady
+    /// flow of immediate work would defer the others without end. An aged request therefore takes one turn ahead of
+    /// immediate work per promotion interval, the oldest first, and only after an immediate request had its own turn
+    /// since the last aged one. The turn changes no admission limit, cooldown or suspension: it only chooses among
+    /// the waiters that this scope may admit, and it adds no request.
+    private func nextWaiterIndex(in state: inout ScopeState, now timestamp: Date) -> Int {
+        let best = bestWaiterIndex(in: state.waiters, now: timestamp)
+        guard state.waiters[best].priority == .immediate,
+            state.immediateAdmittedSinceAgedTurn,
+            timestamp.timeIntervalSince(state.lastAgedTurnAt) >= configuration.starvationPromotionInterval
+        else { return best }
+        let aged = state.waiters.indices.filter {
+            state.waiters[$0].priority != .immediate
+                && timestamp.timeIntervalSince(state.waiters[$0].enqueuedAt) >= configuration.agedWaitLimit
+        }
+        guard let oldest = aged.min(by: { state.waiters[$0].sequence < state.waiters[$1].sequence }) else {
+            return best
+        }
+        state.lastAgedTurnAt = timestamp
+        state.immediateAdmittedSinceAgedTurn = false
+        return oldest
     }
 
     private func bestWaiterIndex(in waiters: [Waiter], now timestamp: Date) -> Int {

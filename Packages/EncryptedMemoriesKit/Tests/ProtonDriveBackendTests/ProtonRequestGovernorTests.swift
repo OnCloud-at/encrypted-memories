@@ -104,6 +104,79 @@ struct ProtonRequestGovernorTests {
         #expect(await order.values == ["immediate", "background"])
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func agedWorkIsAdmittedWhileImmediateRequestsKeepArriving() async throws {
+        let script = AgedQueueScript()
+        let current = try await script.holdTheSlot()
+        await script.enqueue("maintenance", .maintenance)
+        // One immediate request is always waiting when the slot frees: the clock moves 10 s per round.
+        var permit = current
+        for round in 1...3 {
+            await script.enqueue("immediate-\(round)", .immediate)
+            await script.advance(10)
+            permit = await script.release(permit)
+        }
+        // Younger requests keep their lead until the waiting work is 30 s old, then it takes one turn.
+        #expect(await script.admissions.labels == ["immediate-1", "immediate-2", "maintenance"])
+        _ = await script.release(permit)
+        #expect(await script.admissions.labels == ["immediate-1", "immediate-2", "maintenance", "immediate-3"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func agedWorkTakesOneTurnPerIntervalAheadOfImmediateRequests() async throws {
+        let script = AgedQueueScript()
+        let held = try await script.holdTheSlot()
+        for number in 1...3 { await script.enqueue("aged-\(number)", .background) }
+        await script.advance(40)
+
+        // With no immediate request waiting, aged work takes its place in the ordinary order and keeps the turn.
+        var permit = await script.release(held)
+        for number in 1...3 { await script.enqueue("immediate-\(number)", .immediate) }
+
+        // Now one aged request goes ahead of the immediate ones; the next turn waits for the interval.
+        permit = await script.release(permit)
+        permit = await script.release(permit)
+        permit = await script.release(permit)
+        await script.advance(10)
+        permit = await script.release(permit)
+        _ = await script.release(permit)
+        #expect(
+            await script.admissions.labels
+                == ["aged-1", "aged-2", "immediate-1", "immediate-2", "aged-3", "immediate-3"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anAgedRequestThatRunsLongDoesNotPassItsSlotToTheNextAgedRequest() async throws {
+        let script = AgedQueueScript()
+        let held = try await script.holdTheSlot()
+        for number in 1...2 { await script.enqueue("aged-\(number)", .background) }
+        await script.advance(40)
+        await script.enqueue("immediate-1", .immediate)
+        await script.enqueue("immediate-2", .immediate)
+
+        // The first aged request takes its turn and outlasts the interval. Its slot then goes to the immediate
+        // request that waited for it, and only the next slot goes to the second aged request.
+        var permit = await script.release(held)
+        await script.advance(25)
+        permit = await script.release(permit)
+        permit = await script.release(permit)
+        _ = await script.release(permit)
+        #expect(await script.admissions.labels == ["aged-1", "immediate-1", "aged-2", "immediate-2"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theAgedTurnGoesToDeferredWorkAndNotToAnOlderImmediateRequest() async throws {
+        let script = AgedQueueScript()
+        let held = try await script.holdTheSlot()
+        await script.enqueue("immediate", .immediate)
+        await script.enqueue("maintenance", .maintenance)
+        await script.advance(30)
+
+        let permit = await script.release(held)
+        _ = await script.release(permit)
+        #expect(await script.admissions.labels == ["maintenance", "immediate"])
+    }
+
     @Test func rateLimitReducesConcurrencyAndSuccessesRecoverIt() async throws {
         let governor = ProtonRequestGovernor(
             configuration: Self.configuration(
@@ -438,7 +511,7 @@ struct ProtonRequestGovernorTests {
         #expect(ProtonRetryAfter.seconds(from: date, now: now) == 10)
     }
 
-    private static func configuration(
+    fileprivate static func configuration(
         initial: Int,
         maximum: Int,
         successWindow: Int = 32,
@@ -474,6 +547,102 @@ struct ProtonRequestGovernorTests {
 private actor OrderRecorder {
     private(set) var values: [String] = []
     func append(_ value: String) { values.append(value) }
+}
+
+/// One scope with a single slot. Requests queue in a known order, the clock is a test clock, and each wait is for an
+/// event of the governor, never for time.
+private final class AgedQueueScript {
+    let admissions = AdmissionLog()
+    private let clock = TestClock()
+    private let events = EventCounter()
+    private let governor: ProtonRequestGovernor
+    /// The measurement clock ticks once when a request queues and once when it is admitted.
+    private var ticks = 0
+
+    init() {
+        let clock = clock
+        let events = events
+        governor = ProtonRequestGovernor(
+            configuration: ProtonRequestGovernorTests.configuration(initial: 1, maximum: 1), now: { clock.now },
+            workMeasurements: SupportWorkMeasurements(now: {
+                events.tick()
+                return .zero
+            }))
+    }
+
+    func holdTheSlot() async throws -> ProtonRequestGovernor.Permit {
+        let permit = try await governor.acquire(scope: .api, priority: .immediate)
+        ticks += 2
+        return permit
+    }
+
+    func enqueue(_ label: String, _ priority: ProtonRequestPriority) async {
+        let governor = governor
+        let admissions = admissions
+        Task { await admissions.record(label, try await governor.acquire(scope: .api, priority: priority)) }
+        ticks += 1
+        await events.wait(for: ticks)
+    }
+
+    func advance(_ seconds: TimeInterval) async {
+        clock.now = clock.now.addingTimeInterval(seconds)
+    }
+
+    /// Finishes a request and returns the permit of the request that the governor admits next.
+    func release(_ permit: ProtonRequestGovernor.Permit) async -> ProtonRequestGovernor.Permit {
+        let next = await admissions.labels.count + 1
+        ticks += 1
+        await governor.finish(permit, statusCode: 200)
+        await admissions.wait(forCount: next)
+        return await admissions.permits[next - 1]
+    }
+}
+
+private actor AdmissionLog {
+    private(set) var labels: [String] = []
+    private(set) var permits: [ProtonRequestGovernor.Permit] = []
+    private var waiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    func record(_ label: String, _ permit: ProtonRequestGovernor.Permit) {
+        labels.append(label)
+        permits.append(permit)
+        let ready = waiters.filter { $0.count <= labels.count }
+        waiters.removeAll { $0.count <= labels.count }
+        ready.forEach { $0.continuation.resume() }
+    }
+
+    func wait(forCount count: Int) async {
+        guard labels.count < count else { return }
+        await withCheckedContinuation { waiters.append((count, $0)) }
+    }
+}
+
+/// Counts the ticks of the measurement clock, so a test waits for an event instead of a time.
+private final class EventCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    private var waiters: [(target: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    func tick() {
+        let ready = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            count += 1
+            let ready = waiters.filter { $0.target <= count }
+            waiters.removeAll { $0.target <= count }
+            return ready.map(\.continuation)
+        }
+        ready.forEach { $0.resume() }
+    }
+
+    func wait(for target: Int) async {
+        await withCheckedContinuation { continuation in
+            let resumeNow = lock.withLock {
+                if count >= target { return true }
+                waiters.append((target, continuation))
+                return false
+            }
+            if resumeNow { continuation.resume() }
+        }
+    }
 }
 
 private final class TestClock: @unchecked Sendable {
