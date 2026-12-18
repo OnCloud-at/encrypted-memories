@@ -27,7 +27,8 @@ final class MobileConfettiMotion {
 
         manager.deviceMotionUpdateInterval = 1.0 / 30.0
         isRunning = true
-        manager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: updatesQueue) { [weak self] motion, _ in
+        manager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: updatesQueue) {
+            @Sendable [weak self] motion, _ in
             guard let roll = motion?.attitude.roll else { return }
             Task { @MainActor [weak self] in
                 self?.apply(roll: roll)

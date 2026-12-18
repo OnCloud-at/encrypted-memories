@@ -20,7 +20,7 @@ final class PhotoBackupContinuedTask {
         makeIdentifier: { Self.identifierPrefix + UUID().uuidString },
         register: { identifier in
             // Continued processing registrations are exempt from the rule to register before the launch ends.
-            BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+            BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { @Sendable task in
                 Task { @MainActor in PhotoBackupContinuedTask.shared.launch(task, identifier: identifier) }
             }
         },
@@ -71,7 +71,7 @@ final class PhotoBackupContinuedTask {
                 }
                 shown = card
             })
-        task.expirationHandler = {
+        task.expirationHandler = { @Sendable in
             BackgroundWorkLog.system.expirationReceived(.continuedBackup)
             Task { @MainActor in session.expire() }
         }

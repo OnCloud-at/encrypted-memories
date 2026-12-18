@@ -50,14 +50,19 @@ public final class AppleSmartSearchBackgroundCoordinator {
     public func register() {
         #if os(iOS)
             guard !didRegister else { return }
+            // The system runs the launch handler on a queue that it chooses, so the closure is Sendable and not
+            // isolated to the main actor. It reaches the coordinator only through the explicit hop below.
             didRegister = BGTaskScheduler.shared.register(
                 forTaskWithIdentifier: Self.processingTaskIdentifier, using: nil
-            ) { task in
+            ) { @Sendable task in
                 guard let task = task as? BGProcessingTask else {
                     task.setTaskCompleted(success: false)
                     return
                 }
-                Task { @MainActor in Self.shared.handle(task) }
+                // BGTask is not Sendable, and the system can still read or clear its expirationHandler during the hop.
+                // This relies on the atomic properties of BGTask and on setTaskCompleted, as the window completion does.
+                nonisolated(unsafe) let launched = task
+                Task { @MainActor in Self.shared.handle(launched) }
             }
             if !didRegister { logger.error("Smart Search background registration failed") }
         #endif
@@ -314,7 +319,8 @@ public final class AppleSmartSearchBackgroundCoordinator {
                 await finish(result)
             }
             processing[id] = operation
-            task.expirationHandler = {
+            // The system calls the expiration handler on an unspecified queue. It touches only thread-safe state.
+            task.expirationHandler = { @Sendable in
                 BackgroundWorkLog.system.expirationReceived(.smartSearch)
                 completion.markExpired()
                 operation.cancel()
