@@ -246,7 +246,10 @@ struct AlbumSidebarCover: View {
             guard let coverUID else { return }
             coverImage = thumbnailFeed.memoryImage(for: coverUID)
             if coverImage == nil {
-                coverImage = await thumbnailFeed.analysisImage(for: coverUID)
+                let analysed = await thumbnailFeed.analysisImage(for: coverUID)
+                // A cancelled read answers nil; it must not blank a cover that the task of the new key set.
+                guard !Task.isCancelled else { return }
+                coverImage = analysed
             }
         }
     }
