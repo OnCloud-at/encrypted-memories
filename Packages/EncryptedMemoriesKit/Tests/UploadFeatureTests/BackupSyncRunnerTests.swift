@@ -9414,7 +9414,7 @@ extension BackupSyncRunnerTests {
     /// again: a caller that drains again at once would read the same failure about once per second.
     func testAFailedSummaryReadEndsThePassAsUnknown() async throws {
         let entry = seedEntry("waiting.jpg")
-        let fault = try SQLiteReadInterrupt(in: queueStore!, matching: "GROUP BY state, source_kind, check_reason")
+        let fault = try SQLiteReadInterrupt(in: queueStore!, matching: "GROUP BY state, source_kind, last_error")
         let runner = makeRunner()
         _ = await runner.runUntilDrained()
         fault.stop()
