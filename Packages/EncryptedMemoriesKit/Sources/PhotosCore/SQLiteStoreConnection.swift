@@ -22,6 +22,19 @@ public enum SQLiteBinding {
         blob(statement, index, value) == SQLITE_OK
     }
 
+    /// The SQLite plan of `sql` on `db`, one line per plan step joined with " | ". Empty when the statement does not
+    /// prepare. It binds nothing and runs nothing; the stores' tests read plans through it.
+    public static func queryPlan(of sql: String, in db: OpaquePointer?) -> String {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN " + sql, -1, &stmt, nil) == SQLITE_OK else { return "" }
+        defer { sqlite3_finalize(stmt) }
+        var lines: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let detail = sqlite3_column_text(stmt, 3) { lines.append(String(cString: detail)) }
+        }
+        return lines.joined(separator: " | ")
+    }
+
     /// Binds `value` as a BLOB, or SQL NULL for nil. SQLite copies the bytes before the call returns.
     public static func blob(_ statement: OpaquePointer?, _ index: Int32, _ value: Data?) -> Int32 {
         guard let value else { return sqlite3_bind_null(statement, index) }

@@ -1305,16 +1305,7 @@ public final class TimelineMetadataStore {
 
     /// Returns the SQLite plan for the ordered timeline load.
     func timelineLoadQueryPlan() -> String {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN " + Self.timelineLoadSQL, -1, &stmt, nil) == SQLITE_OK else {
-            return ""
-        }
-        defer { sqlite3_finalize(stmt) }
-        var lines: [String] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let detail = sqlite3_column_text(stmt, 3) { lines.append(String(cString: detail)) }
-        }
-        return lines.joined(separator: " | ")
+        SQLiteBinding.queryPlan(of: Self.timelineLoadSQL, in: db)
     }
 
     /// Returns the on-disk `schema_info` rows.
