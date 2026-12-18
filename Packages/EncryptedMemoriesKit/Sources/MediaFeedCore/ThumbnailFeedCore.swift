@@ -712,6 +712,9 @@ public actor ThumbnailFeedCore {
         if case .decoded(let cached) = await backgroundThumbnailDecodeResult(for: uid) {
             return cached
         }
+        // A cancelled caller gets `.missing` from the background read whatever the disk holds; it must not start a load,
+        // and its caller does not use an image.
+        guard !Task.isCancelled else { return nil }
         guard !unfetchable.contains(uid) else { return nil }
 
         let cache = self.cache
@@ -765,6 +768,22 @@ public actor ThumbnailFeedCore {
     /// that may still arrive from bytes that are present but cannot be decoded.
     public nonisolated func backgroundThumbnailDecodeResult(for uid: PhotoUID) async -> BackgroundThumbnailDecodeResult
     {
+        let cache = self.cache
+        let maxPixels = configuration.targetPixels
+        return await backgroundThumbnailDecodeResult(for: uid) { uid in
+            guard let data = cache.diskData(for: uid) else { return (false, nil) }
+            // The read and decrypt are done; a cancelled reader skips the downsample.
+            guard !Task.isCancelled else { return nil }
+            return (true, ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels))
+        }
+    }
+
+    /// `readDisk` reads, decrypts and downsamples the stored thumbnail off the caller's task. It answers nil when its
+    /// task was cancelled before it finished: a cancelled reader gets `.missing` and records nothing about the disk.
+    package nonisolated func backgroundThumbnailDecodeResult(
+        for uid: PhotoUID,
+        readDisk: @escaping @Sendable (PhotoUID) -> (dataPresent: Bool, image: DecodedThumbnail?)?
+    ) async -> BackgroundThumbnailDecodeResult {
         guard readAllowed(uid) else { return .missing }
         let cache = self.cache
         let generation = cache.captureWriterGeneration()
@@ -782,11 +801,20 @@ public actor ThumbnailFeedCore {
             return .decoded(image)
         }
 
-        let maxPixels = configuration.targetPixels
-        let result = await Task.detached(priority: .utility) { () -> (dataPresent: Bool, image: DecodedThumbnail?) in
-            guard let data = cache.diskData(for: uid) else { return (false, nil) }
-            return (true, ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels))
-        }.value
+        guard !Task.isCancelled else { return .missing }
+        // The handler is in place before the read starts, and a cancel that arrives first still stops the read.
+        let reader = CancellableReadBox<(dataPresent: Bool, image: DecodedThumbnail?)?>()
+        let answer = await withTaskCancellationHandler {
+            let read = Task.detached(priority: .utility) { () -> (dataPresent: Bool, image: DecodedThumbnail?)? in
+                guard !Task.isCancelled else { return nil }
+                return readDisk(uid)
+            }
+            reader.set(read)
+            return await read.value
+        } onCancel: {
+            reader.cancel()
+        }
+        guard let result = answer else { return .missing }
         guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
             decoded.removeAll()
             return .missing
@@ -4265,6 +4293,29 @@ private struct DecodedTile: @unchecked Sendable {
     let durationMs: Double
     let decodePixelCap: Int
     let isUpgrade: Bool
+}
+
+/// The task of a read that its caller can cancel: a cancel that arrives before the task is set cancels it when it is set.
+private final class CancellableReadBox<Success: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Success, Never>?
+    private var cancelled = false
+
+    func set(_ newTask: Task<Success, Never>) {
+        let cancelNow = lock.withLock { () -> Bool in
+            task = newTask
+            return cancelled
+        }
+        if cancelNow { newTask.cancel() }
+    }
+
+    func cancel() {
+        let current = lock.withLock { () -> Task<Success, Never>? in
+            cancelled = true
+            return task
+        }
+        current?.cancel()
+    }
 }
 
 private final class ByteBox: @unchecked Sendable {

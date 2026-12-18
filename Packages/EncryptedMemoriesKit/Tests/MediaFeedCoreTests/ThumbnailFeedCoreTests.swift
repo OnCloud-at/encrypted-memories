@@ -826,6 +826,14 @@ private final class ValueBox<T: Sendable>: @unchecked Sendable {
     func set(_ value: T) { lock.withLock { stored = value } }
 }
 
+/// One action that a test sets after it has started the task that runs it.
+private final class ActionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var action: (@Sendable () -> Void)?
+    func set(_ newAction: @escaping @Sendable () -> Void) { lock.withLock { action = newAction } }
+    func run() { lock.withLock { action }?() }
+}
+
 private final class FlagBox: @unchecked Sendable {
     private let lock = NSLock()
     private var flag = false
@@ -4487,6 +4495,94 @@ struct ThumbnailFeedCoreTests {
         #expect(feed.memoryDecoded(for: present) == nil)
         #expect(await feed.backgroundCachedDecoded(for: missing) == nil)
         #expect(await loader.requestCount() == 0)
+    }
+
+    @Test func aBackgroundDecodeThatIsCancelledBeforeItStartsReadsNothing() async {
+        let uid = Self.uid("background-cancelled-before-start")
+        let cache = Self.cache("background-cancelled-before-start")
+        cache.storeToDisk(Self.pngData(width: 24, height: 12), for: uid)
+        let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
+        let reads = Counter()
+        let gate = LocalGate()
+
+        let cancelled = Task {
+            await gate.wait()
+            return await feed.backgroundThumbnailDecodeResult(for: uid) { _ in
+                reads.increment()
+                return (true, nil)
+            }
+        }
+        cancelled.cancel()
+        await gate.open()
+
+        guard case .missing = await cancelled.value else {
+            Issue.record("a cancelled reader gets no answer for a stored thumbnail")
+            return
+        }
+        #expect(reads.value() == 0)
+        guard case .decoded = await feed.backgroundThumbnailDecodeResult(for: uid) else {
+            Issue.record("the next reader still decodes the stored thumbnail")
+            return
+        }
+    }
+
+    @Test func aBackgroundDecodeThatIsCancelledWhileItReadsStopsItsReader() async {
+        let uid = Self.uid("background-cancelled-while-reading")
+        let cache = Self.cache("background-cancelled-while-reading")
+        cache.storeToDisk(Self.pngData(width: 24, height: 12), for: uid)
+        let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
+        let start = LocalGate()
+        let cancelCaller = ActionBox()
+        let readerSawCancel = FlagBox()
+
+        let decode = Task {
+            await start.wait()
+            return await feed.backgroundThumbnailDecodeResult(for: uid) { _ in
+                // The caller is cancelled while its reader runs; the reader sees that as soon as the cancel has arrived.
+                // The loop ends with the cancel and holds the thread for a few instructions; the bound ends it when
+                // a cancel never arrives, and the test then fails.
+                cancelCaller.run()
+                var checks = 0
+                while !Task.isCancelled, checks < 50_000_000 { checks += 1 }
+                if Task.isCancelled {
+                    readerSawCancel.set()
+                    return nil
+                }
+                return (true, nil)
+            }
+        }
+        cancelCaller.set { decode.cancel() }
+        await start.open()
+
+        guard case .missing = await decode.value else {
+            Issue.record("a reader cancelled while it reads gets no answer")
+            return
+        }
+        #expect(readerSawCancel.isSet)
+        guard case .decoded = await feed.backgroundThumbnailDecodeResult(for: uid) else {
+            Issue.record("the next reader still decodes the stored thumbnail")
+            return
+        }
+    }
+
+    @Test func aCancelledAnalysisDecodeStartsNoLoad() async {
+        let uid = Self.uid("analysis-cancelled")
+        let cache = Self.cache("analysis-cancelled")
+        cache.storeToDisk(Self.pngData(width: 24, height: 12), for: uid)
+        let loader = RecordingLoader()
+        let feed = ThumbnailFeedCore(cache: cache, loader: loader, configuration: Self.configuration())
+        let start = LocalGate()
+
+        let cancelled = Task {
+            await start.wait()
+            return await feed.analysisDecoded(for: uid)
+        }
+        cancelled.cancel()
+        await start.open()
+
+        #expect(await cancelled.value == nil)
+        #expect(await loader.requestCount() == 0)
+        #expect(await feed.analysisDecoded(for: uid) != nil)
     }
 
     @Test func oldFeedCannotPublishThumbnailAfterAccountSwitch() async {

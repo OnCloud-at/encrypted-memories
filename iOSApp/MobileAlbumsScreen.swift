@@ -266,7 +266,10 @@ struct MobileAlbumCover: View {
             guard let coverUID, let feed = model.thumbnailFeed else { return }
             coverImage = feed.memoryImage(for: coverUID)
             if coverImage == nil {
-                coverImage = await feed.analysisImage(for: coverUID)
+                let analysed = await feed.analysisImage(for: coverUID)
+                // A cancelled read answers nil; it must not blank a cover that the task of the new key set.
+                guard !Task.isCancelled else { return }
+                coverImage = analysed
             }
         }
     }
