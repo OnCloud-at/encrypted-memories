@@ -768,7 +768,7 @@ final class MobileLibraryUITests: XCTestCase {
         for query in ["Spring", "Winter", "Summer"] {
             if !keyboard.exists { searchField.tap() }
             XCTAssertTrue(keyboard.waitForHostedExistence())
-            searchField.typeText(query)
+            XCTAssertTrue(searchField.typeHostedText(query), "The field must hold \(query) before the search is sent")
             submitSearch(searchField, using: keyboard)
             let clear = searchField.buttons.firstMatch
             XCTAssertTrue(clear.waitForHostedExistence())

@@ -48,7 +48,7 @@ final class MobileVerticalBarsUITests: XCTestCase {
         createEntry.tap()
         XCTAssertTrue(name.waitForHostedExistence())
         name.tap()
-        name.typeText("Toolbar Album")
+        XCTAssertTrue(name.typeHostedText("Toolbar Album"), "The name field must hold the album name before Create")
         XCTAssertTrue(create.isEnabled)
         XCTAssertTrue(create.isHittable)
         create.tap()
