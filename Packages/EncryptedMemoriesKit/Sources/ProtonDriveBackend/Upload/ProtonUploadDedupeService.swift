@@ -717,8 +717,10 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         await progress(.init(phase: .loading))
         let eventID = try await session.latestVolumeEventID(volumeID: material.context.volumeID)
         var sourceIDs = Set<String>()
+        var relationshipGroups = RemotePhotoRelationshipGroups()
         try await session.forEachPhotosListPage(volumeID: material.context.volumeID) { page in
             try Task.checkCancellation()
+            relationshipGroups.append(photos: page)
             for photo in page {
                 sourceIDs.insert(photo.linkID)
                 sourceIDs.formUnion(photo.relatedPhotos.map(\.linkID))
@@ -742,6 +744,9 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         else {
             throw UploadError.internalFailure(.duplicateIndexCheckpointNotSaved)
         }
+        // A build that continues an interrupted one lists again for its proof pass, so it keeps no groups.
+        let resumedBuild = build.cursor > 0
+        if resumedBuild { relationshipGroups = RemotePhotoRelationshipGroups() }
         var lineageBuildReady = lineageStore?.prepareBuild(build, hashKeyEpoch: material.epoch) == true
         await progress(.init(phase: .indexing, completed: build.cursor, total: ids.count))
         for start in stride(from: build.cursor, to: ids.count, by: remoteMetadataWindow) {
@@ -797,16 +802,25 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             hashKeyEpoch: material.epoch,
             buildID: build.buildID
         )
-        // The first pass establishes the deterministic checkpoint source. Re-read the relationship
-        // pages after metadata is staged, but retain only the proof accumulator rather than the full
-        // remote listing. Cross-page ambiguity remains global inside the accumulator.
+        // The first pass establishes the deterministic checkpoint source. The proof pass needs the relationships
+        // of the library after the metadata is staged. When no event followed the event of the first pass, the
+        // library is taken as unchanged (an assumption: the event feed does not lag the listing) and the groups of the
+        // first pass stand for a new listing. Every other case lists the relationship pages again and retains only
+        // the proof accumulator rather than the full remote listing. Cross-page ambiguity remains global inside the
+        // accumulator.
         var proofAccumulator = RemotePhotoAssetProofBuilder.Accumulator(hashKeyEpoch: material.epoch)
-        try await session.forEachPhotosListPage(volumeID: material.context.volumeID) { page in
-            try Task.checkCancellation()
-            proofAccumulator.append(
-                photos: page,
-                externalIdentitiesByLinkID: externalIdentities
-            )
+        if try await libraryUnchanged(
+            since: eventID, resumedBuild: resumedBuild, volumeID: material.context.volumeID, session: session)
+        {
+            proofAccumulator.append(groups: relationshipGroups, externalIdentitiesByLinkID: externalIdentities)
+        } else {
+            try await session.forEachPhotosListPage(volumeID: material.context.volumeID) { page in
+                try Task.checkCancellation()
+                proofAccumulator.append(
+                    photos: page,
+                    externalIdentitiesByLinkID: externalIdentities
+                )
+            }
         }
         let remoteAssetRecords = proofAccumulator.finish()
         let checkpoint = UploadRemoteContentIndexCheckpoint(eventID: eventID, refreshedAt: Date())
@@ -833,6 +847,25 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         DebugLog.log(
             "[Dedupe] remote content index rebuilt links=\(ids.count)"
         )
+    }
+
+    /// Whether the groups of the first listing pass stand for a new listing: the event feed holds no event after
+    /// `eventID`. A request that fails answers no, so the caller lists again. This assumes that the event feed does
+    /// not lag the listing: a change that is in the listing is in the feed already. If the feed lagged, a change
+    /// after the first pass could be missing from the groups until its event arrives. An event after the checkpoint
+    /// is read by the next event update, as for any change after the proof pass.
+    private static func libraryUnchanged(
+        since eventID: String, resumedBuild: Bool, volumeID: String, session: DriveSession
+    ) async throws -> Bool {
+        do {
+            let page = try await session.fetchVolumeEvents(volumeID: volumeID, since: eventID)
+            return RemotePhotoRelationshipGroups.replaysFirstPass(
+                resumedBuild: resumedBuild, since: eventID, page: page)
+        } catch {
+            try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
+            DebugLog.log("[Dedupe] event check for the proof pass failed; listing again")
+            return false
+        }
     }
 
     private static func applyRemoteEvents(

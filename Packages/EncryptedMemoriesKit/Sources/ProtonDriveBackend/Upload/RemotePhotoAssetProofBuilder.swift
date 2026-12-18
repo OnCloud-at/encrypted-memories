@@ -80,28 +80,46 @@ enum RemotePhotoAssetProofBuilder {
             externalIdentitiesByLinkID: [String: UploadBackupExternalIdentity]
         ) {
             for photo in photos {
-                let linkIDs = [photo.linkID] + photo.relatedPhotos.map(\.linkID)
-                guard Set(linkIDs).count == linkIDs.count,
-                    let identity = externalIdentitiesByLinkID[photo.linkID]
-                else {
-                    continue
-                }
-                let allResourcesMatch = linkIDs.allSatisfy { linkID in
-                    externalIdentitiesByLinkID[linkID] == identity
-                }
-                guard allResourcesMatch else { continue }
-                guard seen.insert(identity).inserted else {
-                    ambiguous.insert(identity)
-                    continue
-                }
-                result.append(
-                    UploadRemoteAssetIndexRecord(
-                        externalIdentity: identity,
-                        resourceCount: linkIDs.count,
-                        remoteLinkIDs: linkIDs,
-                        hashKeyEpoch: hashKeyEpoch
-                    ))
+                append(
+                    linkIDs: [photo.linkID] + photo.relatedPhotos.map(\.linkID),
+                    externalIdentitiesByLinkID: externalIdentitiesByLinkID)
             }
+        }
+
+        mutating func append(
+            groups: RemotePhotoRelationshipGroups,
+            externalIdentitiesByLinkID: [String: UploadBackupExternalIdentity]
+        ) {
+            groups.forEachGroup { linkIDs in
+                append(linkIDs: linkIDs, externalIdentitiesByLinkID: externalIdentitiesByLinkID)
+            }
+        }
+
+        /// One photo: its link ID first, then the link IDs of its related files.
+        private mutating func append(
+            linkIDs: [String],
+            externalIdentitiesByLinkID: [String: UploadBackupExternalIdentity]
+        ) {
+            guard Set(linkIDs).count == linkIDs.count,
+                let identity = externalIdentitiesByLinkID[linkIDs[0]]
+            else {
+                return
+            }
+            let allResourcesMatch = linkIDs.allSatisfy { linkID in
+                externalIdentitiesByLinkID[linkID] == identity
+            }
+            guard allResourcesMatch else { return }
+            guard seen.insert(identity).inserted else {
+                ambiguous.insert(identity)
+                return
+            }
+            result.append(
+                UploadRemoteAssetIndexRecord(
+                    externalIdentity: identity,
+                    resourceCount: linkIDs.count,
+                    remoteLinkIDs: linkIDs,
+                    hashKeyEpoch: hashKeyEpoch
+                ))
         }
 
         func finish() -> [UploadRemoteAssetIndexRecord] {
