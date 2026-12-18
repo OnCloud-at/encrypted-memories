@@ -148,7 +148,7 @@
                     }
                     return nil
                 }
-                if media is any OriginalByteStreamProvider,
+                if ViewerOriginalFallback.streamsAfterFailedPreview(error), media is any OriginalByteStreamProvider,
                     let image = await streamedImage(for: uid, maxPixelSize: maxPixelSize)
                 {
                     guard !Task.isCancelled else { return nil }

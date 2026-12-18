@@ -1792,6 +1792,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     switch answer {
                     case .data(let data): onLoaded(uid, data)
                     case .unavailable(let reason): failures.recordItem(uid, reason: reason)
+                    case .notFound: failures.recordItem(uid, reason: SDKThumbnailReader.notFoundReason)
                     }
                 }
             }
@@ -1963,16 +1964,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     private func singleThumbnail(_ uid: PhotoUID, type: ThumbnailData.ThumbnailType) async throws -> Data {
-        let box = DataBox()
         try await withViewerPriorityScope {
             try await ProtonRequestContext.$priority.withValue(.immediate) {
-                try await SDKThumbnailReader.read([uid], type: type, client: photosClient) { _, answer in
-                    if case .data(let data) = answer { box.set(data) }
-                }
+                try await SDKThumbnailReader.readOne(uid, type: type, client: photosClient)
             }
         }
-        guard let data = box.value else { throw CocoaError(.fileReadUnknown) }
-        return data
     }
 
     // MARK: - Photos root resolution
@@ -3403,14 +3399,6 @@ private struct DriveEventScopeAccessLostError: LocalizedError, LibraryChangeTerm
     var errorDescription: String? {
         L10n.string("error.no_photos_library")
     }
-}
-
-/// Thread-safe one-shot data holder for the SDK thumbnail callback.
-private final class DataBox: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _data: Data?
-    func set(_ data: Data) { lock.withLock { _data = data } }
-    var value: Data? { lock.withLock { _data } }
 }
 
 /// Thread-safe collector for per-item and stream-level failures of one thumbnail batch.

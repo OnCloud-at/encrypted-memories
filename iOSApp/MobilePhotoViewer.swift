@@ -136,8 +136,10 @@ struct MobilePhotoViewer: View {
         if items.indices.contains(startIndex) { visibleThumbnail?.select(items[startIndex].uid) }
         _visibleThumbnail = State(initialValue: visibleThumbnail)
         // Seed/reuse the E2EE originals cache via the shared helper, injected as a closure so the viewer
-        // adapter stays decoupled from the cache layer. When the viewer decrypts an original (a no-preview
-        // item), it lands in the encrypted cache and later opens / shares reuse it before the network.
+        // adapter stays decoupled from the cache layer. When the preview of a photo fails, the viewer streams the original;
+        // when that fails, or when the library no longer holds the photo, it reads this provider, which answers from
+        // the cache first and stores an original that it had to download. A streamed original is not stored. Share and
+        // export do not use this provider: they read the originals from the network.
         // Pending photos that are not in Proton yet open from Apple Photos; everything else from Proton.
         let media = libraryModel.viewerMedia
         let originalFetch: (@Sendable (PhotoUID) async throws -> Data)?
