@@ -571,8 +571,12 @@ private actor HeldWarmStartRepository: PhotosRepository, LibraryChangeTokenProvi
     private var probes = 0
     private(set) var cachedReads = 0
     private(set) var fullLoads = 0
+    /// One signal per change of the awaited state, so a wait suspends until the state changes and never polls.
+    private let changes: AsyncStream<Void>
+    private let signalChange: AsyncStream<Void>.Continuation
 
     init(correction: WarmStartCorrection) {
+        (changes, signalChange) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         let date = Date(timeIntervalSince1970: 1_000)
         let first = PhotoItem(
             uid: .init(volumeID: "fixture", nodeID: "first"), captureTime: date, mediaType: "image/jpeg")
@@ -608,8 +612,10 @@ private actor HeldWarmStartRepository: PhotosRepository, LibraryChangeTokenProvi
     }
     func libraryChangeToken() async throws -> String {
         probes += 1
+        signalChange.yield()
         if cachedReads > 0, !seedProbeHeld {
             seedProbeHeld = true
+            signalChange.yield()
             await withCheckedContinuation { heldProbe = $0 }
         }
         return corrected ? correctedToken : "a#media=1#order=1"
@@ -632,14 +638,13 @@ private actor HeldWarmStartRepository: PhotosRepository, LibraryChangeTokenProvi
                 items: corrected ? correctedItems : originalItems)
         ]
     }
+    /// Suspends until the state holds, or until the test is cancelled by its time limit; then it returns false.
     func waitUntilSeedProbeIsHeld() async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while !seedProbeHeld, ContinuousClock.now < deadline { await Task.yield() }
+        for await _ in changes where seedProbeHeld { return true }
         return seedProbeHeld
     }
     func waitForProbes(_ count: Int) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(3)
-        while probes < count, ContinuousClock.now < deadline { await Task.yield() }
+        for await _ in changes where probes >= count { return true }
         return probes >= count
     }
 }
