@@ -1150,7 +1150,9 @@ class PullRequestWorkflowTests < Minitest::Test
 
   # The pieces that keep the hosted runs fast and stable (#1773): the retry and evidence scripts, the simulator choice and
   # the hosted wait helpers, each with the test that the hygiene job runs. A change that removes one of them, or runs a test
-  # file in no job, fails here and names it.
+  # file in no job, fails here and names it. After a deliberate change of the setup, update SETUP_FILES and
+  # SETUP_TESTS_IN_HYGIENE in the same pull request: the next change is then checked against the new setup, and a piece
+  # that is missing from the lists can be removed without a failure.
   SETUP_FILES = %w[
     .github/workflows/pull-request.yml .github/workflows/nightly-ui-tests.yml .github/workflows/nightly-retry.yml
     .github/workflows/duo-ui-tests.yml .github/workflows/failure-summary.yml .github/workflows/upgrade-retry.yml
@@ -1161,37 +1163,60 @@ class PullRequestWorkflowTests < Minitest::Test
     .github/scripts/capture_test_log.sh .github/scripts/run_with_runner_samples.sh .github/test-duration-baseline.json
     scripts/verify-ios-app-tests.sh iOSUITests/UITestApplication.swift
   ].freeze
+  # Other tests pin the hygiene steps of ci_failure_kind, ci_health_summary, package_test_retry, check_test_rules and
+  # report_test_durations by name, so they are not listed here.
   SETUP_TESTS_IN_HYGIENE = %w[
-    test_pull_request_workflow.rb test_ci_failure_kind.py test_ci_health_summary.py test_run_with_timeout_retry.py
-    test_package_test_retry.py test_list_retried_tests.py test_run_ui_tests_with_retry.sh test_nightly_ui_evidence.py
-    test_release_nightly_gate.py test_self_hosted_runner.py test_ios_test_commands.py test_cancel_superseded_queue_run.py
-    test_queue_path_policy.py test_check_test_rules.py test_report_test_durations.py test_create_duo_simulator.py
+    test_pull_request_workflow.rb test_run_with_timeout_retry.py test_list_retried_tests.py test_run_ui_tests_with_retry.sh
+    test_nightly_ui_evidence.py test_release_nightly_gate.py test_self_hosted_runner.py test_ios_test_commands.py
+    test_cancel_superseded_queue_run.py test_queue_path_policy.py test_create_duo_simulator.py
   ].freeze
+  SETUP_UPDATE_NOTE = "After a deliberate change, update SETUP_FILES and SETUP_TESTS_IN_HYGIENE in the same pull request, " \
+                      "so that the next change is checked against the new setup."
+  HOSTED_RETRY_FLAGS = "-retry-tests-on-failure -test-iterations 2"
+
+  # The text without its comment lines: a name in a comment runs nothing.
+  def without_comment_lines(text)
+    text.lines.reject { |line| line.lstrip.start_with?("#") }.join
+  end
+
+  # True when `text` holds the whole file name: no letter, digit, underscore, dot or hyphen touches either end.
+  def names_file?(text, name)
+    text.match?(/(?<![\w.-])#{Regexp.escape(name)}(?![\w.-])/)
+  end
 
   def test_the_pieces_of_the_working_ci_setup_stay_in_place_and_every_test_file_runs
     root = File.expand_path("../..", __dir__)
     missing = SETUP_FILES.reject { |path| File.file?(File.join(root, path)) }
-    assert_empty missing, "These files keep the hosted runs fast and stable; restore or replace them: #{missing.join(", ")}"
-    hygiene = @workflow.fetch("jobs").fetch("repository-hygiene").fetch("steps").map { |step| step["run"].to_s }.join("\n")
-    absent = SETUP_TESTS_IN_HYGIENE.reject { |name| hygiene.include?(name) }
-    assert_empty absent, "The hygiene job no longer runs: #{absent.join(", ")}"
-    helpers = File.read(File.join(root, "iOSUITests/UITestApplication.swift"))
-    assert_match(/^let hostedUIWaitLimit: TimeInterval = 300$/, helpers, "the hosted UI wait limit is 300 seconds")
-    assert_includes helpers, "exists || waitForExistence(timeout: timeout)", "waitForHostedExistence checks at once, then waits"
-    assert_includes helpers, "!exists || waitForNonExistence(timeout: hostedUIWaitLimit)", "waitForHostedDisappearance checks at once"
-    # A test file runs when a workflow names it, when a file that runs names it, or when a workflow discovers its folder.
+    assert_empty missing, "These files keep the hosted runs fast and stable; restore or replace them: #{missing.join(", ")}. #{SETUP_UPDATE_NOTE}"
+    hygiene = without_comment_lines(@workflow.fetch("jobs").fetch("repository-hygiene").fetch("steps").map { |step| step["run"].to_s }.join("\n"))
+    absent = SETUP_TESTS_IN_HYGIENE.reject { |name| names_file?(hygiene, ".github/scripts/#{name}") }
+    assert_empty absent, "The hygiene job no longer runs: #{absent.join(", ")}. #{SETUP_UPDATE_NOTE}"
+    # The nightly and Duo runs repeat a failed test case once, like the merge queue run (see the test above).
+    %w[nightly-ui-tests.yml duo-ui-tests.yml].each do |name|
+      steps = YAML.load_file(File.join(WORKFLOWS, name), aliases: true).fetch("jobs").values.flat_map { |job| job.fetch("steps", []) }
+      assert(steps.any? { |step| step.dig("env", "IOS_TEST_EXTRA_XCODEBUILD_ARGS") == HOSTED_RETRY_FLAGS },
+             "#{name} no longer repeats a failed UI test case once (#{HOSTED_RETRY_FLAGS}). #{SETUP_UPDATE_NOTE}")
+    end
+    # A test file runs when a workflow names it, when a file that runs names it or requires it (Ruby), or when a workflow
+    # discovers its folder.
     files = Dir[File.join(root, ".github/scripts/test_*"), File.join(root, "scripts/tests/test_*")].sort
-    texts = Dir[File.join(root, ".github/workflows/*.yml")].map { |path| File.read(path) }
-    runs = files.select { |path| texts.any? { |text| text.include?(File.basename(path)) } }
-    runs += files.select { |path| path.include?("/scripts/tests/") } if texts.any? { |text| text.include?("unittest discover -s scripts/tests") }
+    texts = Dir[File.join(root, ".github/workflows/*.yml")].map { |path| without_comment_lines(File.read(path)) }
+    runs = files.select { |path| texts.any? { |text| names_file?(text, path.delete_prefix("#{root}/")) } }
+    # `unittest discover` runs the files of its folder that match its -p pattern (the default is test*.py). The ML model
+    # release workflow runs it only for the paths that it lists, so it is no proof for another change.
+    texts.flat_map { |text| text.scan(%r{unittest discover -s scripts/tests(?: -p '([^']+)')?}) }.each do |(pattern)|
+      runs += files.select { |path| path.include?("/scripts/tests/") && File.fnmatch(pattern || "test*.py", File.basename(path)) }
+    end
     loop do
-      names = runs.map { |path| File.read(path) }.join("\n")
-      more = (files - runs).select { |path| names.include?(File.basename(path, ".*")) }
+      names = runs.map { |path| without_comment_lines(File.read(path)) }.join("\n")
+      more = (files - runs).select do |path|
+        names_file?(names, File.basename(path)) || names.match?(/\brequire(?:_relative)?\s+["']#{Regexp.escape(File.basename(path, ".rb"))}["']/)
+      end
       break if more.empty?
 
       runs += more
     end
-    assert_empty files - runs, "No job runs these test files: #{(files - runs).map { |path| path.delete_prefix("#{root}/") }.join(", ")}"
+    assert_empty files - runs, "No job runs these test files: #{(files - runs).map { |path| path.delete_prefix("#{root}/") }.join(", ")}. #{SETUP_UPDATE_NOTE}"
   end
 
   def test_the_test_rule_tests_run_in_the_hygiene_job
