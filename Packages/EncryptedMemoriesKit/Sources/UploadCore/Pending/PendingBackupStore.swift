@@ -146,7 +146,8 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                 if duties.completed.contains(handoff.remote) { return true }
                 guard
                     writeTrashMetadata(
-                        for: handoff.key, remote: handoff.remote, completed: false, generation: state.generation)
+                        for: handoff.key, remote: handoff.remote, completed: false, generation: state.generation),
+                    writeTrashProof(for: handoff.key, remote: handoff.remote)
                 else { return false }
                 // The delete of an unfinished edit still owes the trash of the earlier upload. That photo stays the
                 // state's photo; its completed trash moves on to this handoff, see `completeEffectResult`.
@@ -463,7 +464,17 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                     // A delete that could not tell its photo names none: the photo that the state still knows can be
                     // another one, and it never goes to the trash on an unknown.
                     let canReuse = !request.remoteUnknown && request.checkingRevision == nil
-                    let remote = request.remote ?? durable ?? (canReuse ? previous?.remote : nil)
+                    // The stored photo carries over only with proof of this device's own upload: a restored copy that
+                    // the duplicate check only found must not become the target of a new delete.
+                    var reusable: PhotoUID?
+                    if canReuse, let prior = previous?.remote {
+                        switch ownUploadProofLocked(for: request.key, remote: prior) {
+                        case .proven: reusable = prior
+                        case .unproven: break
+                        case .unreadable: return false
+                        }
+                    }
+                    let remote = request.remote ?? durable ?? reusable
                     // A photo that this path trashed stays trashed, unless a restore of it may already have
                     // happened. Otherwise a known remote photo must go to the Proton trash.
                     let alreadyTrashed =
@@ -525,6 +536,14 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                             writeTrashMetadata(
                                 for: request.key, remote: commit, completed: false, generation: state.generation)
                         else { return false }
+                    }
+                    // Every photo here is this device's own upload (an uploaded handoff), was named by the caller
+                    // from its replacement journal (an upload of this device, or an earlier copy of the same photo that
+                    // it adopted, #194), or was proven before. The record outlives a handoff row that a later upload
+                    // replaces.
+                    let reused = remote == reusable ? reusable : nil
+                    for proven in owedCommits.union([request.remote, reused].compactMap { $0 }) {
+                        guard writeTrashProof(for: request.key, remote: proven) else { return false }
                     }
                     states.append(state)
                 }
@@ -588,26 +607,38 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
         at date: Date
     ) -> PendingSourceState? {
         standaloneWrite(refusing: nil) {
-            guard
-                execute(
-                    """
-                    UPDATE source_state
-                    SET needs_remote_trash=1, remote_volume_id=?, remote_link_id=?, remote_trashed=0, listed_in_trash=0,
-                        attempts=0, next_attempt_at=?, updated_at=?
-                    WHERE source_kind=? AND source_id=? AND generation=? AND desired='excluded' AND needs_remote_trash=0
-                      AND remote_op IS NULL AND remote_volume_id IS NULL AND remote_link_id IS NULL;
-                    """,
-                    bind: { stmt in
-                        try connection.bindText(stmt, 1, remote.volumeID)
-                        try connection.bindText(stmt, 2, remote.nodeID)
-                        sqlite3_bind_double(stmt, 3, date.timeIntervalSince1970)
-                        sqlite3_bind_double(stmt, 4, date.timeIntervalSince1970)
-                        try bindKey(stmt, key, from: 5)
-                        sqlite3_bind_int64(stmt, 7, generation)
-                    })
-            else { return nil }
+            guard transaction({ takeEarlierUploadLocked(remote, of: key, generation: generation, at: date) }) else {
+                return nil
+            }
             return sourceStateLocked(key).state
         }
+    }
+
+    private func takeEarlierUploadLocked(
+        _ remote: PhotoUID, of key: PendingSourceKey, generation: Int64, at date: Date
+    ) -> Bool {
+        guard
+            execute(
+                """
+                UPDATE source_state
+                SET needs_remote_trash=1, remote_volume_id=?, remote_link_id=?, remote_trashed=0, listed_in_trash=0,
+                    attempts=0, next_attempt_at=?, updated_at=?
+                WHERE source_kind=? AND source_id=? AND generation=? AND desired='excluded' AND needs_remote_trash=0
+                  AND remote_op IS NULL AND remote_volume_id IS NULL AND remote_link_id IS NULL;
+                """,
+                bind: { stmt in
+                    try connection.bindText(stmt, 1, remote.volumeID)
+                    try connection.bindText(stmt, 2, remote.nodeID)
+                    sqlite3_bind_double(stmt, 3, date.timeIntervalSince1970)
+                    sqlite3_bind_double(stmt, 4, date.timeIntervalSince1970)
+                    try bindKey(stmt, key, from: 5)
+                    sqlite3_bind_int64(stmt, 7, generation)
+                })
+        else { return false }
+        // The caller names the photo from the replacement journal: an upload of this device, or an earlier copy of the
+        // same photo that it adopted (#194). The record exists only for a photo that this call took as the target, and
+        // it commits with it.
+        return sqlite3_changes(db) == 0 || writeTrashProof(for: key, remote: remote)
     }
 
     /// Writes desired = included for excluded sources in one transaction and returns the new states.
@@ -763,45 +794,78 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                 !state.needsRemoteTrash, !state.needsRemoteRestore, state.remoteOperation == nil,
                 let previous = state.remote
             else { return true }
-            guard case .readable(let latest) = latestHandoffLocked(key),
-                let duties = trashDutiesLocked(for: key, generation: state.generation)
-            else {
+            switch nextTrashTargetLocked(for: key, generation: state.generation, after: previous) {
+            case .unreadable:
                 result = .unreadable
                 return true
+            case .none: return true
+            case .target(let target):
+                guard scheduleTrashTargetLocked(target, for: key, at: date) else { return false }
             }
-            let target: PhotoUID?
-            if let latest, latest.kind == .uploaded, latest.remote != previous,
-                !duties.completed.contains(latest.remote),
-                duties.owed.contains(latest.remote) || !duties.generationKnown
-            {
-                target = latest.remote
-            } else {
-                target =
-                    duties.owed.filter { $0 != previous }.sorted {
-                        ($0.volumeID, $0.nodeID) < ($1.volumeID, $1.nodeID)
-                    }.first
-            }
-            guard let target else { return true }
-            guard
-                execute(
-                    """
-                    UPDATE source_state
-                    SET needs_remote_trash=1, needs_remote_restore=0, remote_volume_id=?, remote_link_id=?,
-                        remote_trashed=0, listed_in_trash=0, attempts=0, next_attempt_at=?, updated_at=?
-                    WHERE source_kind=? AND source_id=? AND desired='excluded';
-                    """,
-                    bind: { stmt in
-                        try connection.bindText(stmt, 1, target.volumeID)
-                        try connection.bindText(stmt, 2, target.nodeID)
-                        sqlite3_bind_double(stmt, 3, date.timeIntervalSince1970)
-                        sqlite3_bind_double(stmt, 4, date.timeIntervalSince1970)
-                        try bindKey(stmt, key, from: 5)
-                    })
-            else { return false }
             result = .scheduled
             return true
         }
         return committed ? result : .unreadable
+    }
+
+    private enum NextTrash {
+        case target(PhotoUID)
+        case none, unreadable
+    }
+
+    /// The photo that the same delete still owes after `previous`: the latest uploaded handoff of a legacy or owed
+    /// duty, else the first owed duty that this device's own upload, or an adopted earlier copy of the same photo
+    /// (#194), proves. An older build can have stored a duty for a copy that only another device uploaded; such a duty
+    /// never becomes the target.
+    private func nextTrashTargetLocked(
+        for key: PendingSourceKey, generation: Int64, after previous: PhotoUID
+    ) -> NextTrash {
+        guard case .readable(let latest) = latestHandoffLocked(key),
+            let duties = trashDutiesLocked(for: key, generation: generation)
+        else { return .unreadable }
+        if let latest, latest.kind == .uploaded, latest.remote != previous,
+            !duties.completed.contains(latest.remote),
+            duties.owed.contains(latest.remote) || !duties.generationKnown
+        {
+            return .target(latest.remote)
+        }
+        let owed = duties.owed.filter { $0 != previous }.sorted {
+            ($0.volumeID, $0.nodeID) < ($1.volumeID, $1.nodeID)
+        }
+        for candidate in owed {
+            switch ownUploadProofLocked(for: key, remote: candidate) {
+            case .proven: return .target(candidate)
+            case .unproven: continue
+            case .unreadable: return .unreadable
+            }
+        }
+        return .none
+    }
+
+    /// Makes `target` the photo of the due trash. The record of the proof goes with it, because the handoff row that
+    /// proved the photo can be replaced by a later upload of the same revision. Without a date the due time stays.
+    private func scheduleTrashTargetLocked(_ target: PhotoUID, for key: PendingSourceKey, at date: Date?) -> Bool {
+        guard writeTrashProof(for: key, remote: target) else { return false }
+        return execute(
+            """
+            UPDATE source_state
+            SET needs_remote_trash=1, needs_remote_restore=0, remote_volume_id=?, remote_link_id=?,
+                remote_trashed=0, listed_in_trash=0, attempts=0, next_attempt_at=COALESCE(?, next_attempt_at),
+                updated_at=COALESCE(?, updated_at)
+            WHERE source_kind=? AND source_id=? AND desired='excluded';
+            """,
+            bind: { stmt in
+                try connection.bindText(stmt, 1, target.volumeID)
+                try connection.bindText(stmt, 2, target.nodeID)
+                if let date {
+                    sqlite3_bind_double(stmt, 3, date.timeIntervalSince1970)
+                    sqlite3_bind_double(stmt, 4, date.timeIntervalSince1970)
+                } else {
+                    sqlite3_bind_null(stmt, 3)
+                    sqlite3_bind_null(stmt, 4)
+                }
+                try bindKey(stmt, key, from: 5)
+            })
     }
 
     /// Versioned integer metadata adds no schema objects. A generation marker means its initial
@@ -908,8 +972,93 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
         return writeTrashMetadata(key: Self.trashMetadataPrefix(for: key) + "v1:generation", generation: nextGeneration)
     }
 
+    /// Whether this device itself uploaded the Proton photo of a source, or adopted it as an earlier copy of the same
+    /// photo (#194). A trash only ever runs for such a photo.
+    private enum OwnUploadProof {
+        case proven, unproven, unreadable
+    }
+
+    private static func trashProofPrefix(for key: PendingSourceKey) -> String {
+        "pending-trash-proof:" + Data(key.kind.rawValue.utf8).base64EncodedString() + ":"
+            + Data(key.identifier.utf8).base64EncodedString() + ":"
+    }
+
+    /// The proof is a stored handoff of this device's own upload, or the record that a delete wrote when its caller
+    /// named the photo from the replacement journal. A duty that an older build stored carries neither: that build
+    /// also kept a copy that the duplicate check only found. A failed read is `unreadable`, never `unproven`.
+    private func ownUploadProofLocked(for key: PendingSourceKey, remote: PhotoUID) -> OwnUploadProof {
+        var found = false
+        guard
+            query(
+                """
+                SELECT 1 FROM handoff
+                WHERE source_kind=? AND source_id=? AND remote_link_id=? AND kind='uploaded' LIMIT 1;
+                """,
+                bind: { stmt in
+                    try self.bindKey(stmt, key)
+                    try self.connection.bindText(stmt, 3, remote.nodeID)
+                },
+                row: { _ in found = true })
+        else { return .unreadable }
+        if found { return .proven }
+        guard
+            query(
+                "SELECT 1 FROM pending_info WHERE key=? LIMIT 1;",
+                bind: { stmt in
+                    try self.connection.bindText(stmt, 1, Self.trashProofKey(for: key, remote: remote))
+                },
+                row: { _ in found = true })
+        else { return .unreadable }
+        return found ? .proven : .unproven
+    }
+
+    private static func trashProofKey(for key: PendingSourceKey, remote: PhotoUID) -> String {
+        trashProofPrefix(for: key) + Data(remote.nodeID.utf8).base64EncodedString()
+    }
+
+    private func writeTrashProof(for key: PendingSourceKey, remote: PhotoUID) -> Bool {
+        writeTrashMetadata(key: Self.trashProofKey(for: key, remote: remote), generation: 1)
+    }
+
+    /// Ends the trash duty of a photo that no proof of this device's own upload backs: the photo is never sent to the
+    /// trash. Only the same generation and photo are changed, and an outstanding operation binding goes with the duty.
+    /// A trash that an older build may already have sent keeps its photo as the restore target, because the answer of
+    /// Proton for a restore of a photo outside the trash is final. A later trash of the same delete that this device's
+    /// own upload, or an adopted earlier copy of the same photo (#194), proves takes over, as after a completed trash.
+    /// Then that later photo is the restore target and the kept one is not: a restore brings back only the later
+    /// photo, and the kept one stays in the Proton trash until it is emptied. No photo is lost.
+    private func dropUnprovenTrashLocked(_ state: PendingSourceState) -> Bool {
+        guard let remote = state.remote else { return true }
+        guard
+            execute(
+                """
+                UPDATE source_state
+                SET needs_remote_trash=0, remote_trashed=CASE WHEN remote_op='remoteTrash' THEN 1 ELSE 0 END,
+                    remote_volume_id=CASE WHEN remote_op='remoteTrash' THEN remote_volume_id END,
+                    remote_link_id=CASE WHEN remote_op='remoteTrash' THEN remote_link_id END,
+                    listed_in_trash=1, remote_op=NULL, attempts=0
+                WHERE source_kind=? AND source_id=? AND generation=? AND desired='excluded' AND needs_remote_trash=1
+                  AND remote_link_id=?
+                  AND (remote_op IS NULL OR remote_op IN (\(Self.sqlList(PendingSourceEffect.self))));
+                """,
+                bind: { stmt in
+                    try bindKey(stmt, state.key)
+                    sqlite3_bind_int64(stmt, 3, state.generation)
+                    try connection.bindText(stmt, 4, remote.nodeID)
+                })
+        else { return false }
+        guard sqlite3_changes(db) > 0 else { return true }
+        guard clearOperationBinding(for: state.key) else { return false }
+        switch nextTrashTargetLocked(for: state.key, generation: state.generation, after: remote) {
+        case .none: return true
+        case .unreadable: return false
+        case .target(let target): return scheduleTrashTargetLocked(target, for: state.key, at: nil)
+        }
+    }
+
     /// Marks a trash or restore request as sent, right before the reconciler dispatches it. Only states that
     /// still want this effect for the same generation are marked; the reconciler dispatches exactly those.
+    /// A trash of a photo without proof of this device's own upload is not sent: its duty ends and the photo stays.
     /// Until a confirmed completion clears the marker, new decisions treat the request as possibly done.
     public func beginRemoteOperation(
         _ effect: PendingSourceEffect,
@@ -923,6 +1072,15 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                 ? "desired='excluded' AND needs_remote_trash=1" : "desired='included' AND needs_remote_restore=1"
             let committed = transaction {
                 for state in states {
+                    if effect == .remoteTrash, let remote = state.remote {
+                        switch ownUploadProofLocked(for: state.key, remote: remote) {
+                        case .proven: break
+                        case .unreadable: return false
+                        case .unproven:
+                            guard dropUnprovenTrashLocked(state) else { return false }
+                            continue
+                        }
+                    }
                     guard
                         execute(
                             """
@@ -996,13 +1154,20 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
     /// Deletes the row of an included source once it owes nothing: no queue sync, no remote trash or restore, and no
     /// remote operation in flight. A row with any open effect stays.
     private func deleteSettledIncludedLocked(_ key: PendingSourceKey) -> Bool {
-        execute(
-            """
-            DELETE FROM source_state
-            WHERE source_kind=? AND source_id=? AND desired='included' AND remote_op IS NULL
-              AND needs_queue_sync=0 AND needs_remote_trash=0 AND needs_remote_restore=0;
-            """
-        ) { try bindKey($0, key) }
+        guard
+            execute(
+                """
+                DELETE FROM source_state
+                WHERE source_kind=? AND source_id=? AND desired='included' AND remote_op IS NULL
+                  AND needs_queue_sync=0 AND needs_remote_trash=0 AND needs_remote_restore=0;
+                """,
+                bind: { try bindKey($0, key) })
+        else { return false }
+        guard sqlite3_changes(db) > 0 else { return true }
+        // The record of a named own upload ends with the row that used it.
+        return execute("DELETE FROM pending_info WHERE key GLOB ?;") { stmt in
+            try connection.bindText(stmt, 1, Self.trashProofPrefix(for: key) + "*")
+        }
     }
 
     private func clearOperationBinding(for key: PendingSourceKey) -> Bool {

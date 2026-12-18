@@ -2016,10 +2016,15 @@ struct MainView: View {
         let locationOwner = OfflineLibraryManager.shared.captureLocationOwner()
         Task {
             defer { isTrashMutating = false }
-            guard model.facade === facade else {
-                trashActionFailureMessage = String(localized: "alert.trash_failed_message")
-                return
+            // A changed account ends the action with the same failure notice as a failed trash.
+            @MainActor func facadeIsCurrent() -> Bool {
+                guard model.facade === facade else {
+                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                    return false
+                }
+                return true
             }
+            guard facadeIsCurrent() else { return }
             if items.count != request.items.count {
                 guard let pending = request.pending, await excludeFromBackup(pending) else {
                     trashActionFailureMessage = String(localized: "alert.trash_failed_message")
@@ -2034,22 +2039,13 @@ struct MainView: View {
             }
             do {
                 try await backend.trash(uids)
-                guard model.facade === facade else {
-                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
-                    return
-                }
+                guard facadeIsCurrent() else { return }
                 await timelineModel.commitTrash(items)
-                guard model.facade === facade else {
-                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
-                    return
-                }
+                guard facadeIsCurrent() else { return }
                 // A copy trashed in the viewer of a group, or anywhere else, leaves the Duplicates screen at once.
                 duplicates?.didTrashElsewhere(uids)
                 if mapClusterPresentation != nil { await mapClusterModel.commitTrash(items) }
-                guard model.facade === facade else {
-                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
-                    return
-                }
+                guard facadeIsCurrent() else { return }
                 await OfflineLibraryManager.shared.reconcileLocations(
                     items: timelineModel.wholeLibraryItemsForLocations,
                     owner: locationOwner,
@@ -2057,15 +2053,9 @@ struct MainView: View {
                     recrawlRestoredItems: false,
                     isCurrent: { model.facade === facade }
                 )
-                guard model.facade === facade else {
-                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
-                    return
-                }
+                guard facadeIsCurrent() else { return }
                 await reloadFavorites(trashed: Set(uids), isCurrent: { model.facade === facade })
-                guard model.facade === facade else {
-                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
-                    return
-                }
+                guard facadeIsCurrent() else { return }
                 selectionMode = false
                 selectedUIDs = []
                 if closeViewer { closePhoto() }

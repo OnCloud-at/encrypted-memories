@@ -31,7 +31,7 @@ final class StorageFaultSweepTests: XCTestCase {
         // 174 points before two changes of the queue reads: +2 for the second statement of the pass's summary (read in
         // two statements) and +3 for the probe of each claim (the claim counted the due rows first).
         "backup.runUntilDrained": 179, "backup.executionLock": 9, "manualUpload.library": 14,
-        "pending.excludeAndTrash": 31,
+        "pending.excludeAndTrash": 33,
         "albumSync.refusals.writeBack": 8,
         "albumSync.mapping.upsert": 2, "albumSync.selections.write": 3, "albumSync.lastRun.write": 1,
     ]

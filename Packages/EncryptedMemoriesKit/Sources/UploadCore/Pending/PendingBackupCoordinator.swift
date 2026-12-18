@@ -2411,8 +2411,17 @@ public actor PendingBackupCoordinator {
             return
         }
         let dispatched = states.filter { marked.contains($0.key) }
+        // The store ends the duty of a trash that this device's own upload does not prove; show that state.
+        let skipped = states.filter { !marked.contains($0.key) }.map(\.key)
+        if effect == .remoteTrash, !skipped.isEmpty {
+            reloadSourceStates(skipped)
+            // A later trash of the same delete that the store scheduled instead is due at once.
+            if skipped.contains(where: { sourceStates[$0]?.needsRemoteTrash == true }) { reconcileAgain = true }
+            listsDirty = true
+            scheduleMembershipPublish()
+        }
         guard !dispatched.isEmpty else {
-            reloadSourceStates(states.map(\.key))
+            if effect != .remoteTrash { reloadSourceStates(states.map(\.key)) }
             return
         }
         let uids = dispatched.compactMap { Self.normalized($0.remote, volume: volume) }

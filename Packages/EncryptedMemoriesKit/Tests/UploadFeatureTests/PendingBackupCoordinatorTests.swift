@@ -383,6 +383,228 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         }
     }
 
+    /// After an update, a trash duty that an older build stored runs only for this device's own upload. The copy that
+    /// another device uploaded stays in Proton, and its duty ends without a visible failure.
+    func testAStoredTrashDutyOfAnOlderBuildTrashesOnlyThisDevicesOwnUpload() async throws {
+        await coordinator.close()
+        let foundKey = key("found-copy-source")
+        let ownKey = key("own-upload-source")
+        let found = PhotoUID(volumeID: "vol", nodeID: "found-copy")
+        let own = PhotoUID(volumeID: "vol", nodeID: "own-upload")
+        let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+        for (sourceKey, photo, kind) in [(foundKey, found, PendingHandoffKind.deduplicated), (ownKey, own, .uploaded)] {
+            XCTAssertEqual(
+                store.recordHandoff(
+                    PendingHandoff(key: sourceKey, revision: revision, remote: photo, kind: kind, createdAt: date)),
+                .recorded)
+            XCTAssertNotNil(
+                store.exclude([PendingExclusionRequest(key: sourceKey, presentation: info, remote: photo)], at: date))
+        }
+        // The older build wrote no record of the photos that a delete named.
+        try dropProofRecords()
+        metadata.set(foundKey, info)
+        coordinator = makeCoordinator()
+
+        await coordinator.start()
+
+        XCTAssertEqual(effects.trashed, [[own]], "only this device's own upload goes to the Proton trash")
+        let kept = try XCTUnwrap(store.sourceState(for: foundKey))
+        XCTAssertNil(kept.remote)
+        XCTAssertFalse(kept.needsRemoteTrash)
+        XCTAssertTrue(try XCTUnwrap(store.sourceState(for: ownKey)).remoteTrashed)
+        _ = try await awaitSnapshot("the kept copy is listed as deleted without a trash") {
+            $0.trashTiles.contains { $0.key == foundKey }
+        }
+    }
+
+    /// A read that fails says nothing about the proof: the duty stays as it is and nothing is sent, so the next
+    /// pass decides again. Both reads of the proof, the handoff row and the record of a named photo, are covered.
+    func testAnUnreadableProofOfAnOwnUploadNeitherSendsNorClearsATrashDuty() async throws {
+        await coordinator.close()
+        let sourceKey = key("unreadable-proof")
+        let found = PhotoUID(volumeID: "vol", nodeID: "found-copy")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: sourceKey, revision: revision, remote: found, kind: .deduplicated, createdAt: date)),
+            .recorded)
+        let stored = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: sourceKey, presentation: nil, remote: found)], at: date)?.first)
+        try dropProofRecords()
+        let reads = ["AND kind='uploaded' LIMIT 1", "SELECT 1 FROM pending_info WHERE key=? LIMIT 1"]
+
+        for read in reads {
+            let failure = KeyedReadFailure(matching: read, limit: 1)
+            try failure.install(on: store)
+            defer { failure.remove(from: store) }
+            XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [stored]), read)
+            XCTAssertEqual(failure.count, 1, read)
+            XCTAssertEqual(store.sourceState(for: sourceKey), stored, "an unreadable proof changes nothing: \(read)")
+        }
+
+        // A restored copy: its delete reuses the stored photo only with proof, and a failed read fails the delete.
+        XCTAssertNotNil(store.include([sourceKey], at: date))
+        let restored = try XCTUnwrap(store.sourceState(for: sourceKey))
+        for read in reads {
+            let failure = KeyedReadFailure(matching: read, limit: 1)
+            try failure.install(on: store)
+            defer { failure.remove(from: store) }
+            let deleted = store.exclude(
+                [PendingExclusionRequest(key: sourceKey, presentation: nil, remote: nil)], at: date)
+            XCTAssertNil(deleted, read)
+            XCTAssertEqual(failure.count, 1, read)
+            XCTAssertEqual(store.sourceState(for: sourceKey), restored, "a failed delete changes nothing: \(read)")
+        }
+
+        // A later duty of an older build: a failed read of the proof is reported and schedules nothing.
+        let own = PhotoUID(volumeID: "vol", nodeID: "own-upload")
+        let laterKey = key("unreadable-later")
+        let laterStored = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: laterKey, presentation: nil, remote: own)], at: date)?.first)
+        XCTAssertTrue(
+            store.completeEffect(
+                .remoteTrash, for: laterKey, generation: laterStored.generation, remoteLinkID: own.nodeID, at: date))
+        try dropProofRecords()
+        let encode = { (text: String) in Data(text.utf8).base64EncodedString() }
+        let owed =
+            "pending-trash:\(encode(laterKey.kind.rawValue)):\(encode(laterKey.identifier)):v1:\(encode(found.volumeID)):"
+            + "\(encode(found.nodeID)):owed"
+        try withSQLiteDatabase(at: storeURL) {
+            XCTAssertEqual(
+                sqlite3_exec(
+                    $0, "INSERT INTO pending_info(key, value) VALUES('\(owed)', \(laterStored.generation));", nil, nil,
+                    nil), SQLITE_OK)
+        }
+        let beforeResume = try XCTUnwrap(store.sourceState(for: laterKey))
+        for read in reads {
+            let failure = KeyedReadFailure(matching: read, limit: 1)
+            try failure.install(on: store)
+            defer { failure.remove(from: store) }
+            XCTAssertEqual(store.resumeLaterTrash(for: laterKey, at: date), .unreadable, read)
+            XCTAssertEqual(failure.count, 1, read)
+            XCTAssertEqual(store.sourceState(for: laterKey), beforeResume, "nothing is scheduled: \(read)")
+        }
+
+        // The next trash of a dropped duty cannot be read: the drop is undone, and the next pass decides again.
+        let droppedKey = key("unreadable-next")
+        let droppedStored = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: droppedKey, presentation: nil, remote: found)], at: date)?
+                .first)
+        try dropProofRecords()
+        let nextRead = KeyedReadFailure(matching: Self.latestHandoffRead, limit: 1)
+        try nextRead.install(on: store)
+        defer { nextRead.remove(from: store) }
+        XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [droppedStored]))
+        XCTAssertEqual(nextRead.count, 1)
+        XCTAssertEqual(store.sourceState(for: droppedKey), droppedStored, "the duty is not cleared on a failed read")
+    }
+
+    /// A trash that loses its proof while its operation is marked ends with that marker, so nothing waits on a
+    /// result that never comes. An operation that this build does not know is left alone. A trash that an older
+    /// build may already have sent keeps its photo as the restore target, and no delete takes that photo again.
+    func testAnUnprovenTrashEndsItsOperationBindingAndNeverTouchesAnUnknownOne() async throws {
+        await coordinator.close()
+        let sourceKey = key("operation-binding")
+        let own = PhotoUID(volumeID: "vol", nodeID: "own-upload")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: sourceKey, revision: revision, remote: own, kind: .uploaded, createdAt: date)),
+            .recorded)
+        let stored = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: sourceKey, presentation: nil, remote: own)], at: date)?.first)
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [sourceKey])
+        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 1)
+        try dropProofRecords()
+        try withSQLiteDatabase(at: storeURL) {
+            XCTAssertEqual(sqlite3_exec($0, "DELETE FROM handoff;", nil, nil, nil), SQLITE_OK)
+        }
+
+        XCTAssertTrue(Self.setColumns("remote_op='unknown-effect'", of: sourceKey.identifier, at: storeURL))
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [])
+        let keptDuties = try rawCount(
+            "SELECT COUNT(*) FROM source_state WHERE needs_remote_trash=1 AND remote_op='unknown-effect';")
+        XCTAssertEqual(keptDuties, 1, "an operation of an unknown kind keeps its duty")
+        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 1)
+
+        XCTAssertTrue(Self.setColumns("remote_op='remoteTrash'", of: sourceKey.identifier, at: storeURL))
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [])
+        let kept = try XCTUnwrap(store.sourceState(for: sourceKey))
+        XCTAssertNil(kept.remoteOperation)
+        XCTAssertFalse(kept.needsRemoteTrash)
+        XCTAssertEqual(kept.remote, own, "the request may have run, so a restore still finds the photo")
+        XCTAssertTrue(kept.remoteTrashed)
+        XCTAssertTrue(kept.listedInTrash)
+        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 0)
+
+        let restored = try XCTUnwrap(store.include([sourceKey], at: date)?.first)
+        XCTAssertTrue(restored.needsRemoteRestore)
+        XCTAssertEqual(restored.remote, own)
+        let deletedAgain = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: sourceKey, presentation: nil, remote: nil)], at: date)?.first)
+        XCTAssertNil(deletedAgain.remote, "a photo without proof is never the target of a new delete")
+        XCTAssertFalse(deletedAgain.needsRemoteTrash)
+
+        // The same delete also owes a proven later trash: it replaces the kept photo as the restore target.
+        let laterKey = key("operation-later")
+        let sent = PhotoUID(volumeID: "vol", nodeID: "possibly-sent")
+        let later = PhotoUID(volumeID: "vol", nodeID: "own-commit")
+        let owing = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: laterKey, presentation: nil, remote: sent)], at: date)?.first)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: laterKey, revision: revision, remote: later, kind: .uploaded, createdAt: date),
+                trashesExcluded: true), .excludedRemoteNeedsTrash)
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [owing]), [laterKey])
+        try dropProofRecords()
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [owing]), [])
+        let taken = try XCTUnwrap(store.sourceState(for: laterKey))
+        XCTAssertEqual(taken.remote, later, "a restore brings back the later photo only")
+        XCTAssertTrue(taken.needsRemoteTrash)
+        XCTAssertNil(taken.remoteOperation)
+        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation WHERE source_id='operation-later';"), 0)
+    }
+
+    /// The unproven trash of an older build ends, and a later trash of the same delete that this device's own upload
+    /// proves goes on at once.
+    func testAProvenLaterTrashFollowsAnUnprovenOneOfTheSameDelete() async throws {
+        await coordinator.close()
+        let sourceKey = key("unproven-then-proven")
+        let unproven = PhotoUID(volumeID: "vol", nodeID: "journal-copy")
+        let proven = PhotoUID(volumeID: "vol", nodeID: "own-commit")
+        XCTAssertNotNil(
+            store.exclude([PendingExclusionRequest(key: sourceKey, presentation: nil, remote: unproven)], at: date))
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: sourceKey, revision: revision, remote: proven, kind: .uploaded, createdAt: date),
+                trashesExcluded: true), .excludedRemoteNeedsTrash)
+        try dropProofRecords()
+        coordinator = makeCoordinator()
+
+        await coordinator.start()
+
+        XCTAssertEqual(effects.trashed, [[proven]], "the photo without proof stays, the proven commit goes")
+        let state = try XCTUnwrap(store.sourceState(for: sourceKey))
+        XCTAssertEqual(state.remote, proven)
+        XCTAssertTrue(state.remoteTrashed)
+    }
+
+    private func dropProofRecords() throws {
+        try withSQLiteDatabase(at: storeURL) {
+            XCTAssertEqual(
+                sqlite3_exec($0, "DELETE FROM pending_info WHERE key GLOB 'pending-trash-proof:*';", nil, nil, nil),
+                SQLITE_OK)
+        }
+    }
+
+    private func rawCount(_ sql: String) throws -> Int32 {
+        try withSQLiteDatabase(at: storeURL) { db in
+            var stmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+            return sqlite3_column_int(stmt, 0)
+        }
+    }
+
     // MARK: - Confirmed Proton restore (#829)
 
     func testConfirmedRemoteRestoreOfPhotoSendsNoSecondRestore() async throws {
@@ -3980,6 +4202,13 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         try await pollWhileFalse { delays.values.contains(.seconds(500)) }
         XCTAssertTrue(delays.values.contains(.seconds(500)), "the initial retry is held before the fault")
         // The store now owes photo B. Its queue completion must succeed before the read fault starts.
+        // Photo B is this device's own upload, and its handoff arrives while the trash of photo A is due.
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("s"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "b"),
+                    kind: .uploaded, createdAt: date), trashesExcluded: true),
+            .excludedRemoteNeedsTrash)
         XCTAssertTrue(
             Self.setColumns("remote_link_id='b', next_attempt_at=\(date.timeIntervalSince1970)", of: "s", at: url))
         gate.open()

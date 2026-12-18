@@ -379,6 +379,9 @@ public final class PendingGridSession {
         photoBackup?.onLibraryChange = nil
         photoBackup?.onCatalogPageWritten = nil
         await coordinator.close()
+        // The startup pass is a child of this task, so the cancellation above reaches the request that it awaits:
+        // the async URLSession calls cancel with their task, and a cancelled trash or restore counts as a retry, so
+        // its duty stays. The coordinator is closed already, so the pass ends at its next check.
         await task?.value
         presenter.reset()
         pendingSnapshot = .empty
