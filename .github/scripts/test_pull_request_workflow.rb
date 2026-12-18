@@ -1273,16 +1273,20 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_equal "#{platform}-allocation", replacement.fetch("needs")
       %w[steps outputs runs-on timeout-minutes].each { |key| assert_equal primary.fetch(key), replacement.fetch(key) }
       refute replacement.key?("continue-on-error")
-      # Run 49899391604 skipped the Linux check when GitHub cancelled the unassigned iOS job.
-      # Exercise both status values. Only the read-only check can cross a cancellation.
-      %w[merge_group pull_request workflow_dispatch].product(%w[cancelled failure success skipped], [true, false]).each do |event, result, cancelled|
+      # A job that GitHub never assigned a runner to has the result "abandoned" in the needs context, not "cancelled":
+      # the log of the result job iOS app tests in run 49899391604 prints WORKER_0: abandoned. A job that reached
+      # its time limit or ended with the run has "cancelled". Both values must reach the read-only check, and only
+      # the read-only check can cross a cancellation.
+      statuses = %w[cancelled abandoned failure success skipped]
+      %w[merge_group pull_request workflow_dispatch].product(statuses, [true, false]).each do |event, result, cancelled|
         context = {"github.event_name" => event, "github.run_attempt" => "1", "needs.#{platform}-verification.result" => result,
                    "cancelled()" => cancelled, "success()" => result == "success"}
         condition = proof.fetch("if")
         # Without a status function GitHub requires successful dependencies.
         eligible = result == "success" || condition.match?(/\b(?:always|cancelled|success|failure)\(\)/)
-        assert_equal (event == "merge_group" && result == "cancelled"), eligible && evaluate(condition, context), context.inspect
-        assert_equal (event == "merge_group" && result == "cancelled"), eligible && evaluate(condition, context.except("github.run_attempt"))
+        expected = event == "merge_group" && %w[cancelled abandoned].include?(result)
+        assert_equal expected, eligible && evaluate(condition, context), context.inspect
+        assert_equal expected, eligible && evaluate(condition, context.except("github.run_attempt"))
       end
       %w[1 2].product([true, false]).each do |attempt, cancelled|
         context = {"github.run_attempt" => attempt, "cancelled()" => cancelled}
@@ -1312,12 +1316,13 @@ class PullRequestWorkflowTests < Minitest::Test
         assert_includes gate.fetch("needs"), "#{platform}-verification"
         assert_includes gate.fetch("needs"), "#{platform}-replacement"
         expression = gate.fetch("steps").first.fetch("env").fetch(key)
-        states = %w[success failure cancelled skipped]
+        states = %w[success failure cancelled abandoned skipped]
         values = [nil, "", "success", "failure"]
         states.product(states, values, values).each do |primary, replacement, first, second|
           context = {"needs.#{platform}-verification.result" => primary, "needs.#{platform}-replacement.result" => replacement,
                      "needs.#{platform}-verification.outputs.#{output}" => first, "needs.#{platform}-replacement.outputs.#{output}" => second}
-          expected = (primary == "success" && first == "success") || (primary == "cancelled" && replacement == "success" && second == "success")
+          expected = (primary == "success" && first == "success") ||
+                     (%w[cancelled abandoned].include?(primary) && replacement == "success" && second == "success")
           assert_equal expected, evaluate(expression, context) == "success", "#{id}: #{context}"
         end
       end
