@@ -74,7 +74,7 @@ final class PhotoBackupBackgroundCoordinator {
         let processingRegistered = scheduler.register(
             forTaskWithIdentifier: Self.processingTaskIdentifier,
             using: nil
-        ) { task in
+        ) { @Sendable task in
             guard let processingTask = task as? BGProcessingTask else {
                 task.setTaskCompleted(success: false)
                 return
@@ -87,7 +87,7 @@ final class PhotoBackupBackgroundCoordinator {
         let refreshRegistered = scheduler.register(
             forTaskWithIdentifier: Self.refreshTaskIdentifier,
             using: nil
-        ) { task in
+        ) { @Sendable task in
             guard let refreshTask = task as? BGAppRefreshTask else {
                 task.setTaskCompleted(success: false)
                 return
@@ -323,7 +323,7 @@ final class PhotoBackupBackgroundCoordinator {
 
         // The window's work submits the next request when it returns, after an expiry too, and the window's start
         // submitted one already.
-        task.expirationHandler = {
+        task.expirationHandler = { @Sendable in
             BackgroundWorkLog.system.expirationReceived(.photoBackup)
             Task { @MainActor in
                 attempt.expire()
@@ -359,7 +359,7 @@ final class PhotoBackupBackgroundCoordinator {
                 (outcome.afterTheEndWait(didExpire: attempt.didExpire), nil)
             }
         }
-        task.expirationHandler = {
+        task.expirationHandler = { @Sendable in
             BackgroundWorkLog.system.expirationReceived(.libraryRefresh)
             Task { @MainActor in
                 attempt.didExpire = true
