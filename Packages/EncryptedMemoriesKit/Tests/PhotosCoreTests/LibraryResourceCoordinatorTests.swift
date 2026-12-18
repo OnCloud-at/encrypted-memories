@@ -1,3 +1,4 @@
+import SQLiteTestSupport
 import XCTest
 
 @testable import PhotosCore

@@ -1,4 +1,5 @@
 import Foundation
+import SQLiteTestSupport
 
 /// Holds the answer of the requests that `hold(whenRequest:)` matches until `release(status:body:)`, so a test can
 /// run other work while one request of the code under test is still on its way. Every other request falls through to
@@ -9,14 +10,23 @@ final class HeldRequestGate: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var matcher: (@Sendable (URLRequest) -> Bool)?
     nonisolated(unsafe) private static var holding: HeldRequestGate?
+    nonisolated(unsafe) private static var holdSignal = AsyncTestSignal()
 
     static var isHolding: Bool { lock.withLock { holding != nil } }
+
+    /// Waits for the current or next held request. The limit only ends a hung test.
+    static func waitForHold(limit: Duration = AsyncTestSignal.hangLimit) async -> Bool {
+        let (signal, isHolding) = lock.withLock { (holdSignal, holding != nil) }
+        if isHolding { return true }
+        return await signal.wait(limit: limit)
+    }
 
     /// Releases nothing; a held request ends when its task is cancelled.
     static func reset() {
         lock.withLock {
             matcher = nil
             holding = nil
+            holdSignal = AsyncTestSignal()
         }
     }
 
@@ -30,15 +40,30 @@ final class HeldRequestGate: URLProtocol {
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-    override func startLoading() { Self.lock.withLock { Self.holding = self } }
+    override func startLoading() {
+        let signal = Self.lock.withLock { () -> AsyncTestSignal in
+            Self.holding = self
+            return Self.holdSignal
+        }
+        signal.fire()
+    }
     override func stopLoading() {
-        Self.lock.withLock { if Self.holding === self { Self.holding = nil } }
+        Self.lock.withLock {
+            guard Self.holding === self else { return }
+            Self.holding = nil
+            Self.holdSignal = AsyncTestSignal()
+        }
     }
 
     /// Answers the held request with `status` and `body`. Later matching requests are held again.
     static func release(status: Int = 200, body: String) {
         let pending = lock.withLock { () -> HeldRequestGate? in
-            defer { holding = nil }
+            defer {
+                if holding != nil {
+                    holding = nil
+                    holdSignal = AsyncTestSignal()
+                }
+            }
             return holding
         }
         guard let pending, let url = pending.request.url else { return }

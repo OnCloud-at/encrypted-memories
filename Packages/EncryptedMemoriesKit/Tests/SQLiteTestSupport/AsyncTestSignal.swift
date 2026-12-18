@@ -1,14 +1,17 @@
 import Foundation
-import XCTest
 
-/// A one-shot event that a test awaits instead of a wall-clock limit: the test continues when the event happens, so a
-/// slow machine only makes it slower. `wait(limit:)` has an upper bound that only ends a hung test.
-final class AsyncTestSignal: @unchecked Sendable {
+/// A one-shot event with a watchdog. The event, not the clock, releases a successful wait.
+public final class AsyncTestSignal: @unchecked Sendable {
+    /// The limit only ends a hung test. Machine load never reaches it.
+    public static let hangLimit: Duration = .seconds(300)
+
     private let lock = NSLock()
     private var fired = false
     private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
-    func fire() {
+    public init() {}
+
+    public func fire() {
         let resumed = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             fired = true
             defer { waiters = [:] }
@@ -17,8 +20,10 @@ final class AsyncTestSignal: @unchecked Sendable {
         resumed.forEach { $0.resume() }
     }
 
+    public var hasFired: Bool { lock.withLock { fired } }
+
     /// Returns when the event has happened, or when the awaiting task is cancelled.
-    func wait() async {
+    public func wait() async {
         let id = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -34,16 +39,15 @@ final class AsyncTestSignal: @unchecked Sendable {
         }
     }
 
-    var hasFired: Bool { lock.withLock { fired } }
-
-    /// False when the event did not happen within `limit`. Use a limit that only a hung test can reach.
-    func wait(limit: Duration) async -> Bool {
+    /// Returns false only when the watchdog ends a hung wait. Use a limit that only a hung test can reach.
+    public func wait(limit: Duration) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
             group.addTask {
                 await self.wait()
                 return true
             }
             group.addTask {
+                // test-rule-exception: this sleep is only a hang watchdog; the event controls successful waits.
                 try? await Task.sleep(for: limit)
                 return false
             }
@@ -51,17 +55,5 @@ final class AsyncTestSignal: @unchecked Sendable {
             group.cancelAll()
             return first && hasFired
         }
-    }
-}
-
-extension XCTestCase {
-    /// The limit only ends a hung test. Machine load never reaches it.
-    static let hangLimit: Duration = .seconds(300)
-
-    func awaitEvent(
-        _ signal: AsyncTestSignal, _ description: String, file: StaticString = #filePath, line: UInt = #line
-    ) async {
-        let happened = await signal.wait(limit: Self.hangLimit)
-        XCTAssertTrue(happened, "\(description) did not happen", file: file, line: line)
     }
 }
