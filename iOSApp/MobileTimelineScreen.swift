@@ -205,12 +205,18 @@ struct MobileTimelineScreen: View {
                 .onChange(of: activeSearchSuggestion) { _, suggestion in
                     // The search tab replaces the selected suggestion with its current version after a library
                     // change. The grid follows it while the committed text still shows its title.
-                    guard
-                        let suggestion = SmartSearchDiscoveryModel.answeringSuggestion(
-                            suggestion, for: normalizedCommittedSearchText),
-                        committedSuggestion?.id == suggestion.id
-                    else { return }
-                    committedSuggestion = suggestion
+                    if let current = SmartSearchDiscoveryModel.answeringSuggestion(
+                        suggestion, for: normalizedCommittedSearchText),
+                        committedSuggestion?.id == current.id
+                    {
+                        committedSuggestion = current
+                    } else if committedSuggestion == nil,
+                        SmartSearchDiscoveryModel.usesSuggestionResults(in: searchScope),
+                        SmartSearchDiscoveryModel.answeringSuggestion(suggestion, for: searchText) != nil
+                    {
+                        // A saved row was searched as text before its result set existed. Commit the result set.
+                        scheduleSearchCommit(searchText)
+                    }
                 }
                 .onDisappear {
                     searchDebounceTask?.cancel()

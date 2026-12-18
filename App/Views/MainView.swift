@@ -2274,6 +2274,7 @@ struct MainView: View {
                     smartSearch: model.smartSearch,
                     libraryIsSettled: librarySettled && !backgroundLibraryActivityActive,
                     cacheContentIsSettled: suggestionCacheContentReady,
+                    firstPaintIsSettled: firstPaintContentReady,
                     placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil,
                     locationEvidence: mapAndPlacesEnabled
                         ? OfflineLibraryManager.shared.locationIndex.placeEvidence() : nil
@@ -2337,11 +2338,17 @@ struct MainView: View {
             placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil
         ) + "|librarySettled:\(librarySettled)|thumbnailWork:\(backgroundLibraryActivityActive)"
             + "|cacheContentSettled:\(suggestionCacheContentReady)"
+            + "|firstPaintSettled:\(firstPaintContentReady)"
             + "|mapAndPlaces:\(mapAndPlacesEnabled)"
     }
 
     private var suggestionCacheContentReady: Bool {
-        favoritesLoaded && timelineModel.initialLibraryLoadState.knownCount != nil
+        favoritesLoaded && firstPaintContentReady
+    }
+
+    /// The saved rows carry no result set, so they need only the known library, not the favorites.
+    private var firstPaintContentReady: Bool {
+        timelineModel.initialLibraryLoadState.knownCount != nil
     }
 
     private var searchDiscoveryContent: SmartSearchContentIdentity {

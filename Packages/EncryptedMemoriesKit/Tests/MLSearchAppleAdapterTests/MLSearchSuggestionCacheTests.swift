@@ -36,6 +36,22 @@ import Testing
         #expect(throws: (any Error).self) { try cache(root, password: "other").load(identity: identity()) }
     }
 
+    @Test func firstPaintRowsAreSealedForTheirAccountAndLeaveWithTheSnapshot() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rows = Data("private suggestion title".utf8)
+        try cache(root).save(Data("snapshot".utf8), identity: identity())
+        try cache(root).saveFirstPaint(rows)
+        let file = root.appendingPathComponent("suggestions-first-paint-v1.enc")
+        #expect(try Data(contentsOf: file).range(of: rows) == nil)
+        #expect(try cache(root).loadFirstPaint() == rows)
+        #expect(throws: (any Error).self) { try cache(root, account: "other").loadFirstPaint() }
+        #expect(throws: (any Error).self) { try cache(root, password: "other").loadFirstPaint() }
+        try cache(root).remove()
+        #expect(try cache(root).loadFirstPaint() == nil)
+        #expect(try cache(root).load(identity: identity()) == nil)
+    }
+
     @Test func corruptOrPurgedCacheCannotRestorePrivateRows() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

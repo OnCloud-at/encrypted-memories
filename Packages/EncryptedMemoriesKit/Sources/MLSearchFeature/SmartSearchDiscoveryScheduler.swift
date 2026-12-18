@@ -24,9 +24,12 @@ public final class SmartSearchDiscoveryScheduler {
         let cacheKey: String
         let libraryIsSettled: Bool
         let cacheContentIsSettled: Bool
+        /// The local library is known and its account scope is open, so saved rows can be checked against it.
+        let firstPaintIsSettled: Bool
         let indexedAssetCount: @Sendable () async -> Int
         let searchEvidence: (@Sendable () async throws -> MLSearchBatchResults)?
         let cacheAccess: (@Sendable () async -> MLSearchSuggestionCacheAccess?)?
+        let firstPaintAccess: (@Sendable () async -> MLSearchFirstPaintAccess?)?
 
         /// A metadata-only pass must not consume the later full-curation wakeup.
         var generationKey: String {
@@ -63,12 +66,26 @@ public final class SmartSearchDiscoveryScheduler {
     @ObservationIgnored private var pendingPersistenceKey: String?
     @ObservationIgnored private var failedPersistenceKey: String?
     @ObservationIgnored private var persistenceWriteFailures = 0
+    @ObservationIgnored private var firstPaintTask: Task<Void, Never>?
+    @ObservationIgnored private var firstPaintSaveTask: Task<Void, Never>?
+    /// The search state whose saved rows were read and judged, so a later input does not read the file again.
+    @ObservationIgnored private var firstPaintJudgedIdentity: String?
+    /// The content whose restored rows were written to the first-paint record, once.
+    @ObservationIgnored private var firstPaintWrittenContentKey: String?
 
     #if DEBUG
         private(set) var curationRunCount = 0
         private(set) var metadataPassCount = 0
         private(set) var placeClusteringCount = 0
         func waitForRefreshForTesting() async { await task?.value }
+        /// The saved-row reads and writes since the last wait, also after a reset dropped them.
+        @ObservationIgnored private var firstPaintTasksForTesting: [Task<Void, Never>] = []
+        /// Ends when every saved-row read and write that started since the last wait has finished.
+        func waitForFirstPaintForTesting() async {
+            let tasks = firstPaintTasksForTesting
+            firstPaintTasksForTesting = []
+            for task in tasks { await task.value }
+        }
         var cachedEvidenceAssetCount: Int { evidence?.scannedUIDs.count ?? 0 }
         var libraryRowBuildCount: Int { libraryRows.buildCount }
     #endif
@@ -145,25 +162,30 @@ public final class SmartSearchDiscoveryScheduler {
     public func update(
         sections: [TimelineSection], timelineRevision: UInt64, favoriteUIDs: Set<PhotoUID>,
         coordinates: [PhotoCoordinate], smartSearch: MLSmartSearchController?, libraryIsSettled: Bool = true,
-        cacheContentIsSettled: Bool = true, placeRevision: Int? = nil, locationEvidence: PhotoPlaceEvidence? = nil
+        cacheContentIsSettled: Bool = true, firstPaintIsSettled: Bool = false, placeRevision: Int? = nil,
+        locationEvidence: PhotoPlaceEvidence? = nil
     ) {
         let lifecycle = smartSearch?.lifecycleActor
         let searchEvidence: (@Sendable () async throws -> MLSearchBatchResults)?
         let cacheAccess: (@Sendable () async -> MLSearchSuggestionCacheAccess?)?
+        let firstPaintAccess: (@Sendable () async -> MLSearchFirstPaintAccess?)?
         if let lifecycle {
             searchEvidence = { try await lifecycle.searchSuggestionEvidence() }
             cacheAccess = { await lifecycle.suggestionCacheAccess() }
+            firstPaintAccess = { await lifecycle.firstPaintAccess() }
         } else {
             searchEvidence = nil
             cacheAccess = nil
+            firstPaintAccess = nil
         }
         update(
             sections: sections, timelineRevision: timelineRevision, favoriteUIDs: favoriteUIDs,
             coordinates: coordinates, smartSearch: smartSearch, snapshot: smartSearch?.snapshot,
             indexedAssetCount: { await lifecycle?.semanticIndexedAssetCount() ?? 0 },
             searchEvidence: searchEvidence, libraryIsSettled: libraryIsSettled,
-            cacheContentIsSettled: cacheContentIsSettled,
-            cacheAccess: cacheAccess, placeRevision: placeRevision, locationEvidence: locationEvidence)
+            cacheContentIsSettled: cacheContentIsSettled, firstPaintIsSettled: firstPaintIsSettled,
+            cacheAccess: cacheAccess, firstPaintAccess: firstPaintAccess, placeRevision: placeRevision,
+            locationEvidence: locationEvidence)
     }
 
     func update(
@@ -171,8 +193,9 @@ public final class SmartSearchDiscoveryScheduler {
         coordinates: [PhotoCoordinate], smartSearch: MLSmartSearchController? = nil,
         snapshot: MLSmartSearchSnapshot?, indexedAssetCount: @escaping @Sendable () async -> Int,
         searchEvidence: (@Sendable () async throws -> MLSearchBatchResults)?, libraryIsSettled: Bool = true,
-        cacheContentIsSettled: Bool = true,
+        cacheContentIsSettled: Bool = true, firstPaintIsSettled: Bool = false,
         cacheAccess: (@Sendable () async -> MLSearchSuggestionCacheAccess?)? = nil,
+        firstPaintAccess: (@Sendable () async -> MLSearchFirstPaintAccess?)? = nil,
         placeRevision: Int? = nil, locationEvidence: PhotoPlaceEvidence? = nil
     ) {
         // Coordinates and eligibility must describe the same classified snapshot during a crawl.
@@ -186,6 +209,7 @@ public final class SmartSearchDiscoveryScheduler {
                 coordinateCount: coordinates.count, smartSearch: smartSearch, snapshot: snapshot,
                 placeRevision: placeRevision
             ) + "|librarySettled:\(libraryIsSettled)|cacheContentSettled:\(cacheContentIsSettled)"
+            + "|firstPaintSettled:\(firstPaintIsSettled)"
         guard input?.key != key else { return }
         let contentKey = Self.contentKey(
             timelineRevision: timelineRevision, favoriteUIDs: favoriteUIDs, coordinateCount: coordinates.count,
@@ -230,6 +254,15 @@ public final class SmartSearchDiscoveryScheduler {
                     affectedUIDs: affectedUIDs, favoritesChanged: previous.favorites != favoriteUIDs,
                     locationsChanged: locationEvidence == nil && previous.coordinates != coordinates)
             }
+        } else if let previous = input, let paint = discovery.firstPaint {
+            // Saved rows that are shown before the first result follow the library at once: a removed photo
+            // withdraws its rows, and a lost scope or another search state withdraws them all.
+            if !firstPaintIsSettled || paint.identity != SmartSearchFirstPaint.identity(snapshot: snapshot) {
+                discovery.clearFirstPaint()
+                firstPaintJudgedIdentity = nil
+            } else if previous.revision != timelineRevision {
+                discovery.invalidateFirstPaint(affectedUIDs: Self.changedPhotos(from: previous.sections, to: sections))
+            }
         }
         let runtime = runtimeState.snapshot()
         eligible =
@@ -253,8 +286,9 @@ public final class SmartSearchDiscoveryScheduler {
             coordinates: coordinates, locationEvidence: locationEvidence, controller: smartSearch, snapshot: snapshot,
             key: key,
             contentKey: contentKey, visualKey: visualKey, cacheKey: cacheKey, libraryIsSettled: libraryIsSettled,
-            cacheContentIsSettled: cacheContentIsSettled,
-            indexedAssetCount: indexedAssetCount, searchEvidence: searchEvidence, cacheAccess: cacheAccess)
+            cacheContentIsSettled: cacheContentIsSettled, firstPaintIsSettled: firstPaintIsSettled,
+            indexedAssetCount: indexedAssetCount, searchEvidence: searchEvidence, cacheAccess: cacheAccess,
+            firstPaintAccess: firstPaintAccess)
         failedKey = nil
         if input?.contentKey != waitingForPlaceKey { waitingForPlaceKey = nil }
         retryCount = 0
@@ -268,6 +302,7 @@ public final class SmartSearchDiscoveryScheduler {
             }
         }
         prepareCacheIfNeeded()
+        prepareFirstPaintIfNeeded()
         schedule(after: debounce)
     }
 
@@ -329,6 +364,13 @@ public final class SmartSearchDiscoveryScheduler {
         pendingPersistenceKey = nil
         failedPersistenceKey = nil
         persistenceWriteFailures = 0
+        // A cancelled read never shows its rows: the read checks for cancellation after every wait.
+        firstPaintTask?.cancel()
+        firstPaintTask = nil
+        firstPaintSaveTask?.cancel()
+        firstPaintSaveTask = nil
+        firstPaintJudgedIdentity = nil
+        firstPaintWrittenContentKey = nil
         task = nil
         observer = nil
         input = nil
@@ -385,6 +427,7 @@ public final class SmartSearchDiscoveryScheduler {
         } else {
             prepareCacheIfNeeded()
         }
+        prepareFirstPaintIfNeeded()
         eligible =
             input?.libraryIsSettled == true && input?.cacheContentIsSettled == true
             && Self.permitsAutomaticGeneration(input?.snapshot)
@@ -570,6 +613,20 @@ public final class SmartSearchDiscoveryScheduler {
                         self.evidenceKey = saved.evidence == nil ? nil : input.visualKey
                     }
                     if prepared.exact { self.completedKey = input.contentKey }
+                    if prepared.exact, let snapshot = prepared.snapshot,
+                        self.firstPaintWrittenContentKey != input.contentKey
+                    {
+                        // A launch after an update has the full snapshot but no early rows yet: write them once.
+                        self.firstPaintWrittenContentKey = input.contentKey
+                        self.firstPaintSaveTask?.cancel()
+                        let write = Task { [weak self] () -> Void in
+                            await self?.persistFirstPaint(from: snapshot, input: input)
+                        }
+                        self.firstPaintSaveTask = write
+                        #if DEBUG
+                            self.firstPaintTasksForTesting.append(write)
+                        #endif
+                    }
                     if prepared.exact { PhotoDiagnostics.shared.increment("ml.suggestions.snapshotRestored") }
                 }
             case .failure(let error):
@@ -579,6 +636,101 @@ public final class SmartSearchDiscoveryScheduler {
                 }
             }
             self.schedule(after: self.debounce)
+        }
+    }
+
+    /// Shows the saved rows of the last completed result at once. It waits for neither the favorites, nor a model
+    /// session, nor the fingerprint of the whole library: the rows carry no result set, and a row is shown only
+    /// while the local library still holds all its previews. The full restore or the first refresh replaces them.
+    private func prepareFirstPaintIfNeeded() {
+        guard firstPaintTask == nil, let input, input.firstPaintIsSettled, let access = input.firstPaintAccess,
+            !discovery.hasComputed, discovery.firstPaint == nil,
+            input.sections.contains(where: { !$0.items.isEmpty })
+        else { return }
+        let identity = SmartSearchFirstPaint.identity(snapshot: input.snapshot)
+        guard firstPaintJudgedIdentity != identity else { return }
+        let sections = input.sections
+        let revision = input.revision
+        let read = Task(priority: .userInitiated) { [weak self] in
+            guard let lease = await access() else {
+                // The lifecycle refused the read. The next input asks again.
+                guard let self, !Task.isCancelled else { return }
+                self.firstPaintTask = nil
+                return
+            }
+            let data = lease.data
+            let decoded = await SmartSearchDiscoveryModel.background(priority: .userInitiated) {
+                Result { () throws -> SmartSearchFirstPaint? in
+                    guard let data, let paint = try SmartSearchFirstPaint.decode(from: data, identity: identity)
+                    else { return nil }
+                    return paint.keeping(previewsIn: Self.library(holding: paint.previewUIDs, in: sections))
+                }
+            }
+            let leaseIsCurrent = await lease.isCurrent()
+            guard let self, !Task.isCancelled else { return }
+            self.firstPaintTask = nil
+            guard leaseIsCurrent else { return }
+            guard case .success(let judged) = decoded else {
+                self.firstPaintJudgedIdentity = identity
+                PhotoDiagnostics.shared.increment("ml.suggestions.firstPaintDecodeFailed")
+                return
+            }
+            // A scope that closed or a search state that changed during the read reads again when it returns.
+            guard let current = self.input, current.firstPaintIsSettled,
+                SmartSearchFirstPaint.identity(snapshot: current.snapshot) == identity
+            else { return }
+            self.firstPaintJudgedIdentity = identity
+            guard var paint = judged else { return }
+            if current.revision != revision {
+                // The library changed while the record was read: a photo that left must not show.
+                guard
+                    let kept = paint.removing(
+                        photos: Self.changedPhotos(from: sections, to: current.sections))
+                else { return }
+                paint = kept
+            }
+            if self.discovery.installFirstPaint(paint) {
+                PhotoDiagnostics.shared.emit("SearchSuggestions", ["event": "firstPaintShown"], throttleSeconds: 10)
+            }
+        }
+        firstPaintTask = read
+        #if DEBUG
+            firstPaintTasksForTesting.append(read)
+        #endif
+    }
+
+    /// The photos of `wanted` that the library holds. It stops at the last one.
+    nonisolated private static func library(
+        holding wanted: Set<PhotoUID>, in sections: [TimelineSection]
+    ) -> Set<PhotoUID> {
+        var found = Set<PhotoUID>()
+        guard !wanted.isEmpty else { return found }
+        for section in sections {
+            for item in section.items where wanted.contains(item.uid) {
+                found.insert(item.uid)
+                if found.count == wanted.count { return found }
+            }
+        }
+        return found
+    }
+
+    /// Writes the saved rows of a completed result. The full snapshot stays the record of truth, so a failed write
+    /// only costs the early rows of the next launch.
+    private func persistFirstPaint(
+        from snapshot: SmartSearchDiscoveryModel.PersistedSnapshot, input: Input
+    ) async {
+        guard let access = input.firstPaintAccess, let lease = await access() else { return }
+        let identity = SmartSearchFirstPaint.identity(snapshot: input.snapshot)
+        let encoded = await SmartSearchDiscoveryModel.background { [snapshot] in
+            Result { try SmartSearchFirstPaint.make(from: snapshot, identity: identity).encoded() }
+        }
+        guard !Task.isCancelled else { return }
+        do {
+            try await lease.save(encoded.get())
+        } catch is CancellationError {
+        } catch MLSmartSearchQueryError.staleEpoch {
+        } catch {
+            PhotoDiagnostics.shared.increment("ml.suggestions.firstPaintWriteFailed")
         }
     }
 
@@ -606,6 +758,7 @@ public final class SmartSearchDiscoveryScheduler {
             Self.recordPersistence(action: "save", result: "saved", started: started)
             PhotoDiagnostics.shared.emitDebug(
                 "SearchSuggestions", ["cache": "saved", "rows": "\(snapshot.candidates.count)"])
+            await persistFirstPaint(from: snapshot, input: input)
             return true
         } catch is CancellationError {
             return false
@@ -740,8 +893,9 @@ public final class SmartSearchDiscoveryScheduler {
         #endif
         let previous = discovery
         // Build later updates privately. Entering Search during cancellation keeps the published rows usable.
+        // Saved rows on screen stay until the replacement has previews, as rows that were computed earlier do.
         let model =
-            previous.hasComputed ? makeModel() : previous
+            previous.hasComputed || previous.firstPaint != nil ? makeModel() : previous
         model.reusePlaceNames(from: previous)
         #if DEBUG
             model.metadataDidRunForTesting = { [weak self] in self?.metadataPassCount += 1 }
@@ -832,5 +986,7 @@ public final class SmartSearchDiscoveryScheduler {
         task?.cancel()
         observer?.cancel()
         cacheTask?.cancel()
+        firstPaintTask?.cancel()
+        firstPaintSaveTask?.cancel()
     }
 }

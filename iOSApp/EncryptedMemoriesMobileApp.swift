@@ -358,6 +358,7 @@ private struct MobileMainTabView: View {
             placeRevision: mapAndPlacesEnabled ? libraryModel.locationIndex.placeRevision : nil
         ) + "|librarySettled:\(libraryModel.allowsAutomaticSuggestionRefresh)"
             + "|cacheContentSettled:\(libraryModel.allowsSuggestionCacheRestore)"
+            + "|firstPaintSettled:\(libraryModel.allowsFirstPaintSuggestions)"
             + "|mapAndPlaces:\(mapAndPlacesEnabled)"
     }
 
@@ -444,6 +445,7 @@ private struct MobileMainTabView: View {
                     smartSearch: libraryModel.smartSearch,
                     libraryIsSettled: libraryModel.allowsAutomaticSuggestionRefresh,
                     cacheContentIsSettled: libraryModel.allowsSuggestionCacheRestore,
+                    firstPaintIsSettled: libraryModel.allowsFirstPaintSuggestions,
                     placeRevision: mapAndPlacesEnabled ? libraryModel.locationIndex.placeRevision : nil,
                     locationEvidence: mapAndPlacesEnabled ? libraryModel.locationIndex.placeEvidence() : nil
                 )
@@ -616,6 +618,8 @@ private struct MobileSearchTabScreen: View {
     @State private var historySuggestions: [String: TimelineSearchSuggestion] = [:]
     @State private var recentRepresentatives: [String: PhotoUID] = [:]
     @State private var activeSuggestion: TimelineSearchSuggestion?
+    /// A saved row that was selected before its result set existed. Its title runs as text until then.
+    @State private var pendingSavedSuggestion: TimelineSearchSuggestion?
     private var discovery: SmartSearchDiscoveryModel { libraryModel.searchSuggestions.discovery }
 
     var body: some View {
@@ -656,7 +660,11 @@ private struct MobileSearchTabScreen: View {
             if let activeSuggestion, !activeSuggestion.owns(searchText: text) {
                 self.activeSuggestion = nil
             }
+            if let pendingSavedSuggestion, !pendingSavedSuggestion.owns(searchText: text) {
+                self.pendingSavedSuggestion = nil
+            }
         }
+        .onChange(of: discovery.hasComputed) { _, _ in rebindActiveSuggestion() }
         .onChange(of: discoveryContent) { _, _ in rebindActiveSuggestion() }
         .onChange(of: libraryModel.smartSearch?.snapshot) { _, _ in rebindActiveSuggestion() }
         .onChange(of: discovery.settledGeneration) { _, _ in rebindActiveSuggestion() }
@@ -726,6 +734,7 @@ private struct MobileSearchTabScreen: View {
     /// Keeps a selected suggestion current after a library change, a search availability change or a finished
     /// refresh. A suggestion that can no longer work is left; this clears only its title, never typed text.
     private func rebindActiveSuggestion() {
+        upgradePendingSavedSuggestion()
         guard let activeSuggestion else { return }
         switch discovery.rebind(
             activeSuggestion, content: discoveryContent, snapshot: libraryModel.smartSearch?.snapshot)
@@ -763,11 +772,31 @@ private struct MobileSearchTabScreen: View {
         if suggestion.matchingUIDs != nil {
             activeSuggestion = suggestion
             historySuggestions[suggestion.query] = suggestion
+            pendingSavedSuggestion = nil
         } else {
+            // A saved row has no result set yet. Its title runs as text, and the result set takes over as soon as
+            // the suggestions are computed or restored.
             activeSuggestion = nil
+            pendingSavedSuggestion = suggestion
         }
         searchText = suggestion.query
         record(suggestion.query)
+    }
+
+    /// The result set of a saved row that was selected early, once the suggestions have it and the field still
+    /// shows its title.
+    private func upgradePendingSavedSuggestion() {
+        guard let pending = pendingSavedSuggestion else { return }
+        guard pending.owns(searchText: searchText) else {
+            pendingSavedSuggestion = nil
+            return
+        }
+        guard
+            let current = discovery.resolvableSuggestions(
+                content: discoveryContent, snapshot: libraryModel.smartSearch?.snapshot
+            ).first(where: { $0.id == pending.id })
+        else { return }
+        select(current)
     }
 
     private func selectRecent(_ entry: MobileSearchRecentEntry) {

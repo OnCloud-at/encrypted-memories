@@ -1040,6 +1040,82 @@ import Testing
         await harness.lifecycle.shutdown()
     }
 
+    /// The saved rows of a cold start wait for the saved state only: neither for a model session nor for the start.
+    @Test func firstPaintRowsNeedTheSavedStateButNoModel() async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "first-paint-model", payload: payload)
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry]), payloads: [url: payload], assets: [uid("a")],
+            suggestionCacheEnabled: true)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let early = Task { await harness.lifecycle.firstPaintAccess() }
+        await harness.lifecycle.start()
+        let lease = try #require(await early.value, "a read before the start waits for the saved state")
+        try await lease.save(Data("rows".utf8))
+        harness.provider.blockNextSessionLoad()
+        let activation = Task { await harness.lifecycle.enable(with: entry.id) }
+        #expect(await waitUntil { harness.provider.sessionLoadStarted })
+        #expect(await harness.lifecycle.suggestionCacheAccess() == nil, "the full snapshot waits for the model")
+        #expect(await harness.lifecycle.firstPaintAccess()?.data == Data("rows".utf8))
+        harness.provider.releaseBlockedSessionLoad()
+        await activation.value
+        await harness.lifecycle.shutdown()
+    }
+
+    /// A purge whose journal could not be written leaves the files on disk. Its saved rows stay closed.
+    @Test func anUnfinishedPurgeKeepsTheSavedRowsClosed() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ml-lifecycle-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let flaky = FlakyStateStore(layout: MLModelInstallLayout(rootDirectory: root))
+        let harness = try makeHarness(
+            catalog: .init(entries: []), payloads: [:], assets: [], root: root, stateStoreOverride: flaky,
+            suggestionCacheEnabled: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        await harness.lifecycle.start()
+        let lease = try #require(await harness.lifecycle.firstPaintAccess())
+        try await lease.save(Data("rows".utf8))
+        flaky.setFailing(true)
+        await harness.lifecycle.disableAndPurge()
+        #expect(
+            FileManager.default.fileExists(
+                atPath: root.appendingPathComponent("suggestions-first-paint-v1.enc").path))
+        #expect(await harness.lifecycle.firstPaintAccess() == nil)
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test(arguments: ["shutdown", "purge", "modelSwitch"])
+    func firstPaintRowsCannotOutliveTheirState(_ retirement: String) async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "first-paint-a", payload: payload)
+        let (other, otherURL) = downloadableEntry(id: "first-paint-b", payload: payload)
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry, other]), payloads: [url: payload, otherURL: payload], assets: [uid("a")],
+            suggestionCacheEnabled: true)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        let lease = try #require(await harness.lifecycle.firstPaintAccess())
+        try await lease.save(Data("rows".utf8))
+        #expect(await harness.lifecycle.firstPaintAccess()?.data == Data("rows".utf8))
+        switch retirement {
+        case "shutdown": await harness.lifecycle.shutdown()
+        case "purge": await harness.lifecycle.disableAndPurge()
+        default: await harness.lifecycle.select(other.id)
+        }
+        #expect(await !lease.isCurrent())
+        do {
+            try await lease.save(Data("stale".utf8))
+            Issue.record("a retired lease wrote saved rows after \(retirement)")
+        } catch MLSmartSearchQueryError.staleEpoch {}
+        #expect(await harness.lifecycle.firstPaintAccess()?.data == nil)
+        #expect(
+            !FileManager.default.fileExists(
+                atPath: harness.layout.rootDirectory.appendingPathComponent("suggestions-first-paint-v1.enc").path)
+                || retirement == "shutdown")
+        await harness.lifecycle.shutdown()
+    }
+
     @Test(arguments: [false, true]) func changedInventoryRevisionRejectsInFlightSuggestionEvidence(
         hydrating: Bool
     ) async throws {

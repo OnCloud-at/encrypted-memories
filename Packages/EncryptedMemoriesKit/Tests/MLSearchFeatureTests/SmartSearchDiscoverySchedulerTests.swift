@@ -1054,6 +1054,172 @@ import TimelineCore
         func save(_ data: Data) { self.data = data }
     }
 
+    private actor FirstPaintStore {
+        var data: Data?
+        var saves = 0
+        init(_ data: Data? = nil) { self.data = data }
+        func access() -> MLSearchFirstPaintAccess {
+            MLSearchFirstPaintAccess(data: data, isCurrent: { true }, save: { await self.save($0) })
+        }
+        private func save(_ data: Data) {
+            saves += 1
+            self.data = data
+        }
+        func clear() { data = nil }
+    }
+
+    /// One photo on each of 24 days of a past summer: enough for a season row.
+    private static let summerItems: [PhotoItem] = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        return (0..<24).map { index in
+            let day = DateComponents(year: 2023, month: 7, day: 1 + index, hour: 12)
+            return PhotoItem(
+                uid: PhotoUID(volumeID: "v", nodeID: "\(index)"), captureTime: calendar.date(from: day)!,
+                mediaType: "image/jpeg")
+        }
+    }()
+
+    /// A cold start shows the saved rows before the favorites and the full snapshot are read, and the full restore
+    /// replaces them with rows that carry their result sets. A launch that has only the full snapshot writes the
+    /// saved rows once.
+    @Test func coldStartShowsSavedRowsBeforeTheFavoritesAndTheFullRestore() async throws {
+        let cache = SnapshotCache()
+        let store = FirstPaintStore()
+        let items = Self.summerItems
+        func apply(
+            _ scheduler: SmartSearchDiscoveryScheduler, cacheContentIsSettled: Bool, libraryIsSettled: Bool
+        ) {
+            scheduler.update(
+                sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+                timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                indexedAssetCount: { 0 }, searchEvidence: nil, libraryIsSettled: libraryIsSettled,
+                cacheContentIsSettled: cacheContentIsSettled, firstPaintIsSettled: true,
+                cacheAccess: { await cache.access() }, firstPaintAccess: { await store.access() })
+        }
+        let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in nil }
+        apply(first, cacheContentIsSettled: true, libraryIsSettled: true)
+        try await waitUntilHangLimit { first.discovery.lastRefreshCompleted && !first.isRefreshing }
+        let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
+        let computed = first.discovery.forYou(content: content, snapshot: .disabled)
+        let expected = computed.filter { SmartSearchFirstPaint.isEligible($0) && !$0.representativeUIDs.isEmpty }
+        try #require(!expected.isEmpty)
+        try #require(await store.saves == 1)
+        first.reset()
+        let readsBeforeRelaunch = await cache.reads
+
+        let runtime = LibraryRuntimeState()
+        let relaunched = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+        defer { relaunched.reset() }
+        apply(relaunched, cacheContentIsSettled: false, libraryIsSettled: false)
+        await relaunched.waitForFirstPaintForTesting()
+        let shown = relaunched.discovery.forYou(content: content, snapshot: .disabled)
+        #expect(shown.map(\.id) == expected.map(\.id))
+        #expect(shown.allSatisfy { $0.matchingUIDs == nil })
+        #expect(!relaunched.discovery.hasComputed)
+        #expect(await cache.reads == readsBeforeRelaunch, "the full snapshot waits for the favorites")
+
+        await store.clear()
+        apply(relaunched, cacheContentIsSettled: true, libraryIsSettled: false)
+        try await waitUntilHangLimit { relaunched.discovery.hasComputed }
+        #expect(relaunched.discovery.firstPaint == nil)
+        #expect(relaunched.discovery.forYou(content: content, snapshot: .disabled) == computed)
+        await relaunched.waitForFirstPaintForTesting()
+        #expect(await store.saves == 2, "an exact restore writes missing saved rows")
+        #expect(await store.data != nil)
+    }
+
+    enum SavedRowsLeave: String, CaseIterable {
+        case photoDeleted, photoMissingAtLaunch, photoDeletedDuringRead, scopeLost, scopeLostDuringRead
+        case searchStateChanged, accountReset
+    }
+
+    /// Saved rows never show a photo that left the library, and leave with the scope, the search state or the
+    /// account. Each removal takes effect in the same call that reports it.
+    @Test(arguments: SavedRowsLeave.allCases) func savedRowsLeaveWithTheirPhotoScopeOrAccount(
+        _ change: SavedRowsLeave
+    ) async throws {
+        let items = (0..<8).map {
+            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
+        }
+        func row(_ id: String, _ previews: [PhotoUID]) -> TimelineSearchSuggestion {
+            TimelineSearchSuggestion(
+                id: id, query: id, title: id, subtitle: nil, systemImage: "photo", kind: .trip,
+                matchingUIDs: Set(previews), representativeUIDs: previews)
+        }
+        let saved = SmartSearchDiscoveryModel.PersistedSnapshot(
+            candidates: [row("a", [items[0].uid, items[1].uid]), row("b", [items[2].uid])], forYouIDs: ["a", "b"],
+            chipIDs: [], showsSmartSearchHint: true, visualAvailability: nil, visualCompletedWhenReady: false,
+            placeNames: [:], placeNamesLocale: "x")
+        let store = FirstPaintStore(
+            try SmartSearchFirstPaint.make(from: saved, identity: SmartSearchFirstPaint.identity(snapshot: .disabled))
+                .encoded())
+        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
+            nil
+        }
+        defer { scheduler.reset() }
+        func apply(
+            _ library: [PhotoItem], revision: UInt64, snapshot: MLSmartSearchSnapshot = .disabled,
+            settled: Bool = true, from source: FirstPaintStore? = nil
+        ) {
+            let source = source ?? store
+            scheduler.update(
+                sections: [TimelineSection(id: "all", date: Date(), title: "", items: library)],
+                timelineRevision: revision, favoriteUIDs: [], coordinates: [], snapshot: snapshot,
+                indexedAssetCount: { 0 }, searchEvidence: nil, libraryIsSettled: false, cacheContentIsSettled: false,
+                firstPaintIsSettled: settled, firstPaintAccess: { await source.access() })
+        }
+        func shown(_ snapshot: MLSmartSearchSnapshot = .disabled) -> [String] {
+            scheduler.discovery.forYou(
+                content: SmartSearchContentIdentity(timelineRevision: 0, favoriteUIDs: []), snapshot: snapshot
+            ).map(\.id)
+        }
+        let withoutB = items.filter { $0.uid != items[2].uid }
+        if change == .photoMissingAtLaunch {
+            apply(withoutB, revision: 1)
+            await scheduler.waitForFirstPaintForTesting()
+            #expect(shown() == ["a"], "a row whose preview the library lacks is not shown")
+            return
+        }
+        apply(items, revision: 1)
+        if change == .photoDeletedDuringRead || change == .scopeLostDuringRead {
+            if change == .photoDeletedDuringRead {
+                apply(withoutB, revision: 2)
+            } else {
+                apply(items, revision: 1, settled: false)
+            }
+            await scheduler.waitForFirstPaintForTesting()
+            #expect(shown() == (change == .photoDeletedDuringRead ? ["a"] : []))
+            return
+        }
+        if change == .accountReset {
+            // Another account has no saved rows. The read of the earlier account must not show its rows.
+            scheduler.reset()
+            apply(items, revision: 1, from: FirstPaintStore())
+            await scheduler.waitForFirstPaintForTesting()
+            #expect(shown().isEmpty, "a read that a reset retired never shows its rows")
+            return
+        }
+        await scheduler.waitForFirstPaintForTesting()
+        try #require(shown() == ["a", "b"])
+        switch change {
+        case .photoDeleted:
+            apply(withoutB, revision: 2)
+            #expect(shown() == ["a"])
+        case .scopeLost:
+            apply(items, revision: 1, settled: false)
+            #expect(shown().isEmpty)
+            #expect(scheduler.discovery.firstPaint == nil)
+        case .searchStateChanged:
+            let enabled = visualSnapshot(settled: 8, ready: true)
+            apply(items, revision: 1, snapshot: enabled)
+            #expect(shown(enabled).isEmpty)
+            #expect(scheduler.discovery.firstPaint == nil)
+        case .photoMissingAtLaunch, .photoDeletedDuringRead, .scopeLostDuringRead, .accountReset:
+            break
+        }
+    }
+
     @Test func indexProgressDoesNotRearmAnExhaustedPersistenceWrite() async throws {
         let cache = SnapshotCache()
         await cache.failNextSave(count: 100)
