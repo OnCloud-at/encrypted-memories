@@ -27,6 +27,10 @@ import TimelineCore
             visualAvailability: nil, visualCompletedWhenReady: false, placeNames: [:], placeNamesLocale: "x")
     }
 
+    private static let off = MLSearchFirstPaintState(isEnabled: false, selectedModelID: nil, activatedRevision: nil)
+    private static let visual = MLSearchFirstPaintState(
+        isEnabled: true, selectedModelID: MLModelID("visual-model"), activatedRevision: "rev1")
+
     @Test func theRecordHoldsNoResultSetAndOnlyRowsThatTheLibraryCanConfirm() throws {
         let previews = [uid("1"), uid("2"), uid("3")]
         let all: Set = [uid("1"), uid("2"), uid("3"), uid("4")]
@@ -42,15 +46,27 @@ import TimelineCore
         ]
         let saved = snapshot(
             rows, forYou: rows.prefix(6).map(\.id), chips: rows.suffix(2).map(\.id))
-        let paint = SmartSearchFirstPaint.make(from: saved, identity: "id")
+        let paint = SmartSearchFirstPaint.make(from: saved, state: Self.visual)
         #expect(paint.forYouIDs == ["concept", "trip"])
         #expect(paint.chipIDs == ["media:\(PhotoTag.videos.rawValue)"])
         #expect(paint.rows.allSatisfy { $0.matchingUIDs == nil })
         #expect(paint.rows.allSatisfy { $0.representativeUIDs == [uid("1"), uid("2")] })
 
-        let decoded = try #require(try SmartSearchFirstPaint.decode(from: paint.encoded(), identity: "id"))
+        let decoded = try #require(try SmartSearchFirstPaint.decode(from: paint.encoded(), state: Self.visual))
         #expect(decoded == paint)
-        #expect(try SmartSearchFirstPaint.decode(from: paint.encoded(), identity: "other") == nil)
+        let newRevision = MLSearchFirstPaintState(
+            isEnabled: true, selectedModelID: MLModelID("visual-model"), activatedRevision: "rev2")
+        #expect(try SmartSearchFirstPaint.decode(from: paint.encoded(), state: newRevision) == nil)
+        // A descriptor that changed alone, with the same revision, makes the record unusable.
+        let newDescriptor = MLSearchFirstPaintState(
+            isEnabled: true, selectedModelID: MLModelID("visual-model"), activatedRevision: "rev1",
+            activatedDescriptor: MLModelDescriptor(identifier: "visual-model", version: 2, embeddingDimension: 3))
+        #expect(try SmartSearchFirstPaint.decode(from: paint.encoded(), state: newDescriptor) == nil)
+        #expect(try SmartSearchFirstPaint.decode(from: paint.encoded(), state: Self.off) == nil)
+        let older = SmartSearchFirstPaint(
+            version: SmartSearchFirstPaint.version + 1, state: Self.visual, language: paint.language,
+            rows: paint.rows, forYouIDs: paint.forYouIDs, chipIDs: paint.chipIDs)
+        #expect(try SmartSearchFirstPaint.decode(from: older.encoded(), state: Self.visual) == nil)
     }
 
     @Test func aRowIsShownOnlyWhileTheLibraryHoldsEveryPreview() throws {
@@ -59,46 +75,116 @@ import TimelineCore
             row("b", kind: .trip, representatives: [uid("3")]),
             row("c", kind: .trip, representatives: []),
         ]
-        let paint = SmartSearchFirstPaint.make(from: snapshot(rows), identity: "id")
+        let paint = SmartSearchFirstPaint.make(from: snapshot(rows), state: Self.off)
         let kept = try #require(paint.keeping(previewsIn: [uid("1"), uid("2")]))
         #expect(kept.forYouIDs == ["a"], "a row without a preview or with a removed preview is not shown")
         #expect(kept.removing(photos: [uid("2")]) == nil, "no row stays")
     }
 
+    /// The photo of the last For You row leaves: the chip rows that do not show it stay.
+    @Test func chipRowsStayWhenTheLastForYouRowLeaves() throws {
+        let rows = [
+            row("trip", kind: .trip, representatives: [uid("1")]),
+            row("media:\(PhotoTag.videos.rawValue)", kind: .mediaType, representatives: [uid("2")]),
+        ]
+        let paint = SmartSearchFirstPaint.make(
+            from: snapshot(rows, forYou: ["trip"], chips: [rows[1].id]), state: Self.off)
+        let kept = try #require(paint.removing(photos: [uid("1")]))
+        #expect(kept.forYouIDs.isEmpty)
+        #expect(kept.chipIDs == [rows[1].id])
+    }
+
     @Test func anEditedFileCannotBringAResultSetOrAnIneligibleRow() throws {
         let forged = SmartSearchFirstPaint(
-            version: SmartSearchFirstPaint.version, identity: "id", language: SmartSearchFirstPaint.currentLanguage,
+            version: SmartSearchFirstPaint.version, state: Self.off, language: SmartSearchFirstPaint.currentLanguage,
             rows: [
                 row("place", kind: .place, matching: [uid("1")], representatives: [uid("1")]),
                 row("trip", kind: .trip, matching: [uid("1")], representatives: [uid("1"), uid("2"), uid("3")]),
             ],
             forYouIDs: ["place", "trip"], chipIDs: [])
-        let decoded = try #require(try SmartSearchFirstPaint.decode(from: forged.encoded(), identity: "id"))
+        let decoded = try #require(try SmartSearchFirstPaint.decode(from: forged.encoded(), state: Self.off))
         #expect(decoded.forYouIDs == ["trip"])
         #expect(decoded.rows.allSatisfy { $0.matchingUIDs == nil && $0.representativeUIDs.count <= 2 })
     }
 
-    @MainActor @Test func aSavedRowShowsOnlyBeforeTheFirstResultAndOnlyForItsSearchState() throws {
+    /// A saved row shows only for its search state. Its title runs as text and is a saved selection until the
+    /// exact restore gives it a result set; then the restored rows replace every saved row.
+    @MainActor @Test func aSavedRowShowsForItsSearchStateUntilTheExactResultReplacesIt() throws {
         let model = SmartSearchDiscoveryModel(refreshPolicy: .background) { _, _ in nil }
-        let paint = SmartSearchFirstPaint.make(
-            from: snapshot([row("trip", kind: .trip, representatives: [uid("1")])]),
-            identity: SmartSearchFirstPaint.identity(snapshot: nil))
+        let saved = row("trip", kind: .trip, representatives: [uid("1")])
+        let paint = SmartSearchFirstPaint.make(from: snapshot([saved]), state: Self.off)
         let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
         #expect(model.installFirstPaint(paint))
-        #expect(model.forYou(content: content, snapshot: nil).map(\.id) == ["trip"])
+        let shown = try #require(model.forYou(content: content, snapshot: nil).first)
         #expect(model.forYou(content: content, snapshot: .modelSelectedForTesting).isEmpty)
-        #expect(
-            model.commitDecision(for: "trip", content: content, snapshot: nil, scope: .all) == .deferUntilRefresh)
+        #expect(model.commitDecision(for: "trip", content: content, snapshot: nil, scope: .all) == .savedRow(shown))
         #expect(model.commitDecision(for: "trip", content: content, snapshot: nil, scope: .text) == .text)
+        #expect(model.savedSelection(shown, text: "trip", content: content, snapshot: nil, scope: .all) == .waiting)
+        #expect(model.savedSelection(shown, text: "trips", content: content, snapshot: nil, scope: .all) == .ended)
 
         let full = row("trip", kind: .trip, matching: [uid("1"), uid("2")], representatives: [uid("1")])
         model.restore(snapshot([full]), content: content, isExactContent: true)
         #expect(model.firstPaint == nil)
         #expect(model.forYou(content: content, snapshot: nil) == [full])
+        #expect(
+            model.savedSelection(shown, text: "trip", content: content, snapshot: nil, scope: .all) == .resolved(full))
         #expect(!model.installFirstPaint(paint), "computed rows are never replaced by saved rows")
     }
-}
 
+    /// Saved rows never make the list longer than a computed list can be, and a suggestion without a result set is
+    /// a saved row only when the saved rows hold it.
+    @MainActor @Test func savedRowsKeepTheLimitAndAreRecognized() throws {
+        let model = SmartSearchDiscoveryModel(refreshPolicy: .background) { _, _ in nil }
+        let rows = (0..<14).map { row("trip:\($0)", kind: .trip, representatives: [uid("\($0)")]) }
+        #expect(model.installFirstPaint(SmartSearchFirstPaint.make(from: snapshot(rows), state: Self.off)))
+        let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
+        let shown = model.forYou(content: content, snapshot: nil)
+        #expect(shown.count == SmartSearchDiscoveryModel.forYouLimit)
+        #expect(model.savedRow(for: shown[0], snapshot: nil) == shown[0])
+        #expect(model.savedRow(for: row("trip:99", kind: .trip), snapshot: nil) == nil)
+        let structured = row("trip:0", kind: .trip, matching: [uid("0")], representatives: [uid("0")])
+        #expect(model.savedRow(for: structured, snapshot: nil) == nil, "a suggestion with a result set is no saved row")
+    }
+
+    /// A provisional restore keeps the saved rows that it lacks; a row it has takes the saved row's place.
+    @MainActor @Test func aProvisionalRestoreKeepsTheSavedRowsThatItLacks() throws {
+        let model = SmartSearchDiscoveryModel(refreshPolicy: .background) { _, _ in nil }
+        let rows = [
+            row("trip", kind: .trip, representatives: [uid("1")]),
+            row("season", kind: .season, representatives: [uid("2")]),
+        ]
+        #expect(model.installFirstPaint(SmartSearchFirstPaint.make(from: snapshot(rows), state: Self.off)))
+        let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
+        let restored = row("season", kind: .season, matching: [uid("2"), uid("3")], representatives: [uid("2")])
+        model.restore(snapshot([restored]), content: content, isExactContent: false)
+        let shown = model.forYou(content: content, snapshot: nil)
+        #expect(shown.map(\.id) == ["trip", "season"])
+        #expect(shown.last == restored)
+    }
+
+    /// A pass that cannot compute visual concepts keeps the saved concept rows; the metadata rows it computes
+    /// replace the saved ones of their kinds.
+    @MainActor @Test func aMetadataPassKeepsTheSavedConceptRows() async throws {
+        let model = SmartSearchDiscoveryModel(refreshPolicy: .background) { _, _ in nil }
+        let items = (0..<8).map {
+            PhotoItem(uid: uid("\($0)"), captureTime: Date(timeIntervalSince1970: 0), mediaType: "image/jpeg")
+        }
+        let rows = [
+            row("concept:dogs", kind: .concept, representatives: [items[1].uid]),
+            row("trip:gone", kind: .trip, representatives: [items[2].uid]),
+        ]
+        #expect(model.installFirstPaint(SmartSearchFirstPaint.make(from: snapshot(rows), state: Self.visual)))
+        let snapshot = MLSmartSearchSnapshot.modelSelectedForTesting
+        await model.refresh(
+            sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)], timelineRevision: 1,
+            favoriteUIDs: [], coordinates: [], snapshot: snapshot, indexedAssetCount: { 0 }, search: nil,
+            includeVisualConcepts: false, metadataOnly: true)
+        let shown = model.forYou(
+            content: SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: []), snapshot: snapshot)
+        #expect(shown.contains { $0.id == "concept:dogs" })
+        #expect(!shown.contains { $0.id == "trip:gone" }, "the metadata pass computed the trips")
+    }
+}
 extension MLSmartSearchSnapshot {
     /// Smart Search on with a model: another search state than the one the saved rows were made for.
     fileprivate static var modelSelectedForTesting: MLSmartSearchSnapshot {

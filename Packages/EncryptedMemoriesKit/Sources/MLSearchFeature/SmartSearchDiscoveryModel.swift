@@ -66,6 +66,19 @@ public enum SmartSearchSuggestionCommitDecision: Equatable {
     case deferUntilRefresh
     /// No suggestion owns the text: it is ordinary typed text.
     case text
+    /// A saved row owns the text before its result set exists: run the text now, and switch to the row's result
+    /// set when `savedSelection` resolves it.
+    case savedRow(TimelineSearchSuggestion)
+}
+
+/// What a host does with a saved row that was selected before its result set existed.
+public enum SmartSearchSavedSelection: Equatable {
+    /// The current version of the row, with its result set: switch to it.
+    case resolved(TimelineSearchSuggestion)
+    /// The row can still resolve: keep the text search and wait.
+    case waiting
+    /// The row cannot resolve any more: keep the text search and stop waiting.
+    case ended
 }
 
 /// What a host does with the field's text after the search scope changed. A suggestion's result set answers only
@@ -117,9 +130,13 @@ public final class SmartSearchDiscoveryModel {
     public private(set) var forYou: [TimelineSearchSuggestion] = []
     public private(set) var chips: [TimelineSearchSuggestion] = []
     public private(set) var hasComputed = false
-    /// Saved rows without result sets, shown while nothing is computed or restored. The first restore or publish
-    /// replaces them.
+    /// Saved rows without result sets. A saved row stays until a result computes its kind: the exact restore, or a
+    /// refresh stage that computes that kind.
     private(set) var firstPaint: SmartSearchFirstPaint?
+    /// The kinds that a result of this model computed, so saved rows of these kinds do not come back.
+    @ObservationIgnored private var computedFirstPaintKinds: Set<TimelineSearchSuggestionKind> = []
+    /// A complete result exists, so no saved row is shown any more.
+    @ObservationIgnored private var replacedFirstPaint = false
     /// Library content the published suggestions were computed from.
     public private(set) var computedContent: SmartSearchContentIdentity?
     /// Library content of the last refresh that ran every stage to its end. Rows are published stage by stage,
@@ -253,13 +270,46 @@ public final class SmartSearchDiscoveryModel {
         self.firstPaint = firstPaint.removing(photos: affectedUIDs)
     }
 
+    /// Takes over the saved rows on screen when this model replaces `previous`, without the kinds it computed.
+    func adoptFirstPaint(from previous: SmartSearchDiscoveryModel) {
+        guard previous !== self, !replacedFirstPaint, let paint = previous.firstPaint else { return }
+        firstPaint = computedFirstPaintKinds.isEmpty ? paint : paint.retiring(kinds: computedFirstPaintKinds)
+    }
+
+    /// A result computed these kinds: their saved rows leave.
+    private func retireFirstPaint(kinds: Set<TimelineSearchSuggestionKind>) {
+        computedFirstPaintKinds.formUnion(kinds)
+        guard let firstPaint else { return }
+        self.firstPaint = firstPaint.retiring(kinds: kinds)
+    }
+
+    /// A complete result exists: no saved row stays.
+    private func replaceFirstPaint() {
+        replacedFirstPaint = true
+        firstPaint = nil
+    }
+
     private func firstPaintRows(
         snapshot: MLSmartSearchSnapshot?, _ rows: (SmartSearchFirstPaint) -> [TimelineSearchSuggestion]
     ) -> [TimelineSearchSuggestion] {
-        guard !hasComputed, let firstPaint,
-            firstPaint.identity == SmartSearchFirstPaint.identity(snapshot: snapshot)
-        else { return [] }
+        guard let firstPaint, firstPaint.matches(snapshot) else { return [] }
         return rows(firstPaint)
+    }
+
+    /// The most For You rows a landing shows. A computed list never has more; the merge with saved rows keeps it.
+    nonisolated static let forYouLimit = 10
+
+    /// Saved rows keep their place; a computed row with the same identifier takes it. The other computed rows
+    /// follow, so no row on screen moves while saved rows remain. The list never exceeds `limit`.
+    private static func merged(
+        computed: [TimelineSearchSuggestion], saved: [TimelineSearchSuggestion], limit: Int? = nil
+    ) -> [TimelineSearchSuggestion] {
+        guard !saved.isEmpty else { return computed }
+        let computedByID = Dictionary(computed.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        let kept = saved.map { computedByID[$0.id] ?? $0 }.filter { seen.insert($0.id).inserted }
+        let rows = kept + computed.filter { seen.insert($0.id).inserted }
+        return limit.map { Array(rows.prefix($0)) } ?? rows
     }
 
     func restorePlaceNames(from snapshot: PersistedSnapshot) {
@@ -282,7 +332,9 @@ public final class SmartSearchDiscoveryModel {
         showsSmartSearchHint = snapshot.showsSmartSearchHint
         computedContent = content
         hasComputed = true
-        firstPaint = nil
+        // The exact result replaces every saved row. A provisional one replaces only the rows it has: a saved row
+        // that it lacks stays while its previews are in the library.
+        if isExactContent { replaceFirstPaint() }
         settledContent = isExactContent ? content : nil
         settledBeforeInvalidation = nil
         settledVisualAvailability = isExactContent ? snapshot.visualAvailability : nil
@@ -383,7 +435,11 @@ public final class SmartSearchDiscoveryModel {
     public nonisolated static func scopeChangeCommit(
         suggestionAnswersText: Bool, decision: SmartSearchSuggestionCommitDecision
     ) -> SmartSearchScopeChangeCommit {
-        let suggestionOwnsText = decision != .text
+        let suggestionOwnsText: Bool
+        switch decision {
+        case .text, .savedRow: suggestionOwnsText = false
+        case .structured, .deferUntilRefresh: suggestionOwnsText = true
+        }
         return SmartSearchScopeChangeCommit(
             recommit: suggestionAnswersText || suggestionOwnsText, clearsSemanticQuery: suggestionOwnsText)
     }
@@ -448,16 +504,18 @@ public final class SmartSearchDiscoveryModel {
         content: SmartSearchContentIdentity,
         snapshot: MLSmartSearchSnapshot?
     ) -> [TimelineSearchSuggestion] {
-        let rows = displayable(forYou, content: content, snapshot: snapshot)
-        return rows.isEmpty ? firstPaintRows(snapshot: snapshot) { $0.forYouRows() } : rows
+        Self.merged(
+            computed: displayable(forYou, content: content, snapshot: snapshot),
+            saved: firstPaintRows(snapshot: snapshot) { $0.forYouRows() }, limit: Self.forYouLimit)
     }
 
     public func chips(
         content: SmartSearchContentIdentity,
         snapshot: MLSmartSearchSnapshot?
     ) -> [TimelineSearchSuggestion] {
-        let rows = displayable(chips, content: content, snapshot: snapshot)
-        return rows.isEmpty ? firstPaintRows(snapshot: snapshot) { $0.chipRows() } : rows
+        Self.merged(
+            computed: displayable(chips, content: content, snapshot: snapshot),
+            saved: firstPaintRows(snapshot: snapshot) { $0.chipRows() })
     }
 
     private func displayable(
@@ -505,23 +563,52 @@ public final class SmartSearchDiscoveryModel {
         snapshot: MLSmartSearchSnapshot?,
         scope: MLSearchScope
     ) -> SmartSearchSuggestionCommitDecision {
-        // A saved row that is shown before the first result has no result set yet: keep its text and decide
-        // after the first publish or restore.
-        let savedRows = firstPaintRows(snapshot: snapshot) { $0.forYouRows() + $0.chipRows() }
-        if Self.usesSuggestionResults(in: scope), savedRows.contains(where: { $0.owns(searchText: text) }) {
-            return .deferUntilRefresh
-        }
         // A visual concept cannot work while visual search is unavailable, so its title is ordinary text at once.
         let isCurrent = publishedKind(owning: text).map { kind in
             (kind == .concept && !Self.visualConceptsAvailable(snapshot)) || isDecisive(for: kind, content: content)
         }
-        return Self.commitDecision(
+        let decision = Self.commitDecision(
             for: text,
             displayable: resolvableSuggestions(content: content, snapshot: snapshot),
             published: lastPublished,
             isCurrent: isCurrent ?? true,
             scope: scope
         )
+        // A saved row has no result set yet. Its title runs as text, and its result set takes over later.
+        guard decision == .text, Self.usesSuggestionResults(in: scope),
+            let saved = firstPaintRows(snapshot: snapshot, { $0.forYouRows() + $0.chipRows() })
+                .first(where: { $0.owns(searchText: text) })
+        else { return decision }
+        return .savedRow(saved)
+    }
+
+    /// The saved row that a suggestion without a result set is, or nil when it is none. A host that selects such a
+    /// suggestion runs its title as text and applies `savedSelection` while it waits.
+    public func savedRow(
+        for suggestion: TimelineSearchSuggestion, snapshot: MLSmartSearchSnapshot?
+    ) -> TimelineSearchSuggestion? {
+        guard suggestion.matchingUIDs == nil else { return nil }
+        return firstPaintRows(snapshot: snapshot) { $0.forYouRows() + $0.chipRows() }
+            .first { $0.id == suggestion.id }
+    }
+
+    /// What a host does with a saved row that was selected before its result set existed: switch to the result
+    /// set when the same row resolves (the field shows the current title then), keep waiting while it can still
+    /// resolve, and stop when the field no longer shows its title, the scope does not use result sets, or the
+    /// current result no longer has the row.
+    public func savedSelection(
+        _ saved: TimelineSearchSuggestion, text: String, content: SmartSearchContentIdentity,
+        snapshot: MLSmartSearchSnapshot?, scope: MLSearchScope
+    ) -> SmartSearchSavedSelection {
+        guard Self.usesSuggestionResults(in: scope), saved.owns(searchText: text),
+            saved.kind != .concept || Self.visualConceptsAvailable(snapshot)
+        else { return .ended }
+        if let current = resolvableSuggestions(content: content, snapshot: snapshot).first(where: {
+            $0.id == saved.id
+        }) {
+            return .resolved(current)
+        }
+        return hasComputed && isDecisive(for: saved.kind, content: content) ? .ended : .waiting
     }
 
     /// `rebind` for the published state of this model.
@@ -670,6 +757,8 @@ public final class SmartSearchDiscoveryModel {
         #endif
         metadata = newMetadata
         publish(content: content)
+        // The metadata rows are computed now. Saved rows of other kinds stay until a stage computes them.
+        retireFirstPaint(kinds: [.date, .trip, .season, .mediaType])
         previewsDidPublish?()
 
         // The scheduler's first publication must not wait for network-backed place names before its gate.
@@ -731,6 +820,7 @@ public final class SmartSearchDiscoveryModel {
                 guard !Task.isCancelled, generation == refreshGeneration else { return }
                 concepts = newConcepts
                 publish(content: content)
+                retireFirstPaint(kinds: [.concept])
                 previewsDidPublish?()
             } else {
                 concepts = []
@@ -799,6 +889,9 @@ public final class SmartSearchDiscoveryModel {
         content: SmartSearchContentIdentity, visualAvailable: Bool, ranVisualStages: Bool, indexingReady: Bool
     ) {
         lastRefreshCompleted = !visualAvailable || ranVisualStages
+        // A complete result replaces every saved row. A pass without the visual stages cannot compute visual
+        // concepts, so their saved rows stay.
+        if lastRefreshCompleted { replaceFirstPaint() }
         if ranVisualStages {
             settledVisualAvailability = visualAvailable
             if visualAvailable && indexingReady {
@@ -853,7 +946,7 @@ public final class SmartSearchDiscoveryModel {
                 byKind[.season] ?? [],
                 byKind[.favorites] ?? [],
             ],
-            limit: 10,
+            limit: Self.forYouLimit,
             perKind: 3
         )
         chips = metadata.chips
@@ -867,7 +960,6 @@ public final class SmartSearchDiscoveryModel {
             rows: candidates, previous: lastPublished, keepsPlaces: true, keepsConcepts: true)
         computedContent = content
         hasComputed = true
-        firstPaint = nil
     }
 
     /// The resolved rows of a publish, followed by the earlier place and concept entries that no new row

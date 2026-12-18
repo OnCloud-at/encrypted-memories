@@ -1054,16 +1054,58 @@ import TimelineCore
         func save(_ data: Data) { self.data = data }
     }
 
+    nonisolated private static let offState = MLSearchFirstPaintState(
+        isEnabled: false, selectedModelID: nil, activatedRevision: nil)
+    nonisolated private static let visualState = MLSearchFirstPaintState(
+        isEnabled: true, selectedModelID: MLModelID("visual-model"), activatedRevision: "rev1")
+
+    /// The lifecycle's first-paint record and lease, with the search state that the lifecycle reports. A lease is
+    /// current while the lifecycle's state equals the state it was granted for.
     private actor FirstPaintStore {
         var data: Data?
         var saves = 0
-        init(_ data: Data? = nil) { self.data = data }
-        func access() -> MLSearchFirstPaintAccess {
-            MLSearchFirstPaintAccess(data: data, isCurrent: { true }, save: { await self.save($0) })
-        }
-        private func save(_ data: Data) {
-            saves += 1
+        private(set) var state: MLSearchFirstPaintState
+        private var current: Bool
+        /// Runs once, inside the next answer about the lease, after the answer was read: a state change and an input
+        /// that arrive while the check runs.
+        private var duringNextCheck: (@MainActor @Sendable () async -> Void)?
+
+        init(_ data: Data? = nil, state: MLSearchFirstPaintState = offState, current: Bool = true) {
             self.data = data
+            self.state = state
+            self.current = current
+        }
+
+        func access(readsRecord: Bool) -> MLSearchFirstPaintAccess {
+            let leaseState = state
+            return MLSearchFirstPaintAccess(
+                data: readsRecord ? data : nil, state: leaseState,
+                isCurrent: { await self.isCurrent(leaseState) },
+                save: { payload in
+                    guard await self.isCurrentNow(leaseState) else { throw MLSmartSearchQueryError.staleEpoch }
+                    await self.save(payload)
+                })
+        }
+
+        private func isCurrentNow(_ leaseState: MLSearchFirstPaintState) -> Bool { current && state == leaseState }
+
+        /// Reads the answer first, then runs the hook, so the answer can be older than the state afterwards.
+        private func isCurrent(_ leaseState: MLSearchFirstPaintState) async -> Bool {
+            let answer = isCurrentNow(leaseState)
+            if let hook = duringNextCheck {
+                duringNextCheck = nil
+                await hook()
+            }
+            return answer
+        }
+
+        func runDuringNextCheck(_ hook: @escaping @MainActor @Sendable () async -> Void) { duringNextCheck = hook }
+        func retire() { current = false }
+        /// The lifecycle activates another model revision: leases of the earlier state end.
+        func changeState(to next: MLSearchFirstPaintState) { state = next }
+        private func save(_ payload: Data) {
+            saves += 1
+            data = payload
         }
         func clear() { data = nil }
     }
@@ -1095,11 +1137,11 @@ import TimelineCore
                 timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
                 indexedAssetCount: { 0 }, searchEvidence: nil, libraryIsSettled: libraryIsSettled,
                 cacheContentIsSettled: cacheContentIsSettled, firstPaintIsSettled: true,
-                cacheAccess: { await cache.access() }, firstPaintAccess: { await store.access() })
+                cacheAccess: { await cache.access() }, firstPaintAccess: { await store.access(readsRecord: $0) })
         }
         let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in nil }
         apply(first, cacheContentIsSettled: true, libraryIsSettled: true)
-        try await waitUntilHangLimit { first.discovery.lastRefreshCompleted && !first.isRefreshing }
+        await first.settleForTesting()
         let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
         let computed = first.discovery.forYou(content: content, snapshot: .disabled)
         let expected = computed.filter { SmartSearchFirstPaint.isEligible($0) && !$0.representativeUIDs.isEmpty }
@@ -1121,7 +1163,7 @@ import TimelineCore
 
         await store.clear()
         apply(relaunched, cacheContentIsSettled: true, libraryIsSettled: false)
-        try await waitUntilHangLimit { relaunched.discovery.hasComputed }
+        await relaunched.settleForTesting()
         #expect(relaunched.discovery.firstPaint == nil)
         #expect(relaunched.discovery.forYou(content: content, snapshot: .disabled) == computed)
         await relaunched.waitForFirstPaintForTesting()
@@ -1129,13 +1171,247 @@ import TimelineCore
         #expect(await store.data != nil)
     }
 
-    enum SavedRowsLeave: String, CaseIterable {
-        case photoDeleted, photoMissingAtLaunch, photoDeletedDuringRead, scopeLost, scopeLostDuringRead
-        case searchStateChanged, accountReset
+    /// A record is written only for the search state that computed the result: after Smart Search was turned on
+    /// or another model was chosen, the lifecycle reports another state and the write is dropped.
+    @Test func savedRowsAreWrittenOnlyForTheStateThatComputedThem() async throws {
+        let cache = SnapshotCache()
+        let store = FirstPaintStore(state: Self.visualState)
+        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
+            nil
+        }
+        defer { scheduler.reset() }
+        scheduler.update(
+            sections: [TimelineSection(id: "all", date: Date(), title: "", items: Self.summerItems)],
+            timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled, indexedAssetCount: { 0 },
+            searchEvidence: nil, cacheAccess: { await cache.access() },
+            firstPaintAccess: { await store.access(readsRecord: $0) })
+        await scheduler.settleForTesting()
+        try #require(await cache.saves == 1)
+        #expect(await store.saves == 0)
     }
 
-    /// Saved rows never show a photo that left the library, and leave with the scope, the search state or the
-    /// account. Each removal takes effect in the same call that reports it.
+    /// The state that rows were computed for decides where they are written. After a new model revision was
+    /// activated while the result was computed, the write is refused, for a computed result and for an exact restore.
+    /// The model stays the same, so only the revision tells the states apart.
+    @Test(arguments: [false, true])
+    func savedRowsAreNotWrittenUnderALaterRevision(afterExactRestore: Bool) async throws {
+        let probe = EvidenceProbe()
+        let cache = SnapshotCache()
+        let items = (0..<8).map {
+            PhotoItem(uid: PhotoUID(volumeID: "v", nodeID: "\($0)"), captureTime: Date(), mediaType: "image/jpeg")
+        }
+        let sections = [TimelineSection(id: "all", date: Date(), title: "", items: items)]
+        let conceptUIDs = items.map(\.uid)
+        let sensitive = items[0].uid
+        @Sendable func evidence() async -> MLSearchBatchResults {
+            await probe.query(sensitive: sensitive, conceptUIDs: conceptUIDs)
+        }
+        /// `whenRead` runs after the write lease of a restore was taken and the saved result is read; `whenScanned`
+        /// runs while a result is computed, after its write lease was taken.
+        func apply(
+            _ scheduler: SmartSearchDiscoveryScheduler, store: FirstPaintStore,
+            whenRead: (@Sendable () async -> Void)? = nil, whenScanned: (@Sendable () async -> Void)? = nil
+        ) {
+            scheduler.update(
+                sections: sections, timelineRevision: 1, favoriteUIDs: Set(conceptUIDs), coordinates: [],
+                snapshot: visualSnapshot(settled: 8, ready: true), indexedAssetCount: { 8 },
+                searchEvidence: { @Sendable in
+                    await whenScanned?()
+                    return await evidence()
+                },
+                cacheAccess: { @Sendable in
+                    let access = await cache.access()
+                    await whenRead?()
+                    return access
+                },
+                firstPaintAccess: { await store.access(readsRecord: $0) })
+        }
+        let laterRevision = MLSearchFirstPaintState(
+            isEnabled: true, selectedModelID: MLModelID("visual-model"), activatedRevision: "rev2")
+        let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in nil }
+        defer { first.reset() }
+        let firstStore = FirstPaintStore(state: Self.visualState)
+        if afterExactRestore {
+            apply(first, store: firstStore)
+            await first.settleForTesting()
+            try #require(await cache.saves == 1)
+            try #require(await firstStore.saves == 1)
+            first.reset()
+            let store = FirstPaintStore(state: Self.visualState)
+            let runtime = LibraryRuntimeState()
+            runtime.update { $0.activeSearchCount = 1 }
+            let relaunched = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+            defer { relaunched.reset() }
+            apply(relaunched, store: store, whenRead: { await store.changeState(to: laterRevision) })
+            await relaunched.settleForTesting()
+            try #require(relaunched.discovery.hasComputed)
+            #expect(await store.saves == 0, "rows restored for the earlier revision are not written for the later one")
+        } else {
+            apply(first, store: firstStore, whenScanned: { await firstStore.changeState(to: laterRevision) })
+            await first.settleForTesting()
+            try #require(await cache.saves == 1)
+            #expect(await firstStore.saves == 0, "rows of the earlier revision are not written for the later one")
+        }
+    }
+
+    enum SavedRowsStay: String, CaseIterable {
+        case modelListArrives, metadataPassInPlace, passInPrivateModel, completeResult
+    }
+
+    /// Saved rows stay through the paths that replace the model that shows them, until a result computes them:
+    /// the model list that arrives and changes the persisted key, a pass that publishes in place, and a pass that
+    /// a private model publishes. A complete result replaces every saved row, and the replacing model never brings
+    /// them back.
+    @Test(arguments: SavedRowsStay.allCases) func savedRowsStayUntilAResultComputesThem(
+        _ path: SavedRowsStay
+    ) async throws {
+        let items = Self.summerItems
+        func row(
+            _ id: String, _ kind: TimelineSearchSuggestionKind, _ preview: PhotoItem, previews: Bool = true
+        ) -> TimelineSearchSuggestion {
+            TimelineSearchSuggestion(
+                id: id, query: id, title: id, subtitle: nil, systemImage: "photo", kind: kind,
+                matchingUIDs: [preview.uid], representativeUIDs: previews ? [preview.uid] : [])
+        }
+        let modelID = path == .modelListArrives ? MLModelCatalog.builtIn.entries[0].id : MLModelID("visual-model")
+        func snapshot(models: [MLModelCatalogEntry]) -> MLSmartSearchSnapshot {
+            MLSmartSearchSnapshot(
+                isEnabled: true, selectedModelID: modelID, phase: .selectingModel, installedModelBytes: 0,
+                availableModels: models, isSearchAvailable: false, indexingState: .idle)
+        }
+        let withoutList = snapshot(models: [])
+        let ready = visualSnapshot(settled: 8, ready: true)
+        let state = MLSearchFirstPaintState(isEnabled: true, selectedModelID: modelID, activatedRevision: "rev1")
+        let saved = SmartSearchDiscoveryModel.PersistedSnapshot(
+            candidates: [row("concept:dogs", .concept, items[0]), row("trip:saved", .trip, items[1])],
+            forYouIDs: ["concept:dogs", "trip:saved"], chipIDs: [], showsSmartSearchHint: false,
+            visualAvailability: nil, visualCompletedWhenReady: false, placeNames: [:], placeNamesLocale: "x")
+        let store = FirstPaintStore(try SmartSearchFirstPaint.make(from: saved, state: state).encoded(), state: state)
+        let cache = SnapshotCache()
+        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
+            nil
+        }
+        defer { scheduler.reset() }
+        let cacheAccess: (@Sendable () async -> MLSearchSuggestionCacheAccess?)? =
+            path == .modelListArrives ? { @Sendable in await cache.access() } : nil
+        func apply(_ snapshot: MLSmartSearchSnapshot?, libraryIsSettled: Bool, cacheContentIsSettled: Bool) {
+            scheduler.update(
+                sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+                timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: snapshot, indexedAssetCount: { 0 },
+                searchEvidence: nil, libraryIsSettled: libraryIsSettled, cacheContentIsSettled: cacheContentIsSettled,
+                firstPaintIsSettled: true, cacheAccess: cacheAccess,
+                firstPaintAccess: { await store.access(readsRecord: $0) })
+        }
+        func shown(_ snapshot: MLSmartSearchSnapshot?) -> [String] {
+            scheduler.discovery.forYou(
+                content: SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: []), snapshot: snapshot
+            ).map(\.id)
+        }
+        switch path {
+        case .modelListArrives:
+            // A provisional restore makes the model computed; then the model list changes the persisted key.
+            let withList = snapshot(models: [MLModelCatalog.builtIn.entries[0]])
+            let key =
+                "true|"
+                + SmartSearchDiscoveryModel.visualEvidenceKey(
+                    timelineRevision: 0, snapshot: withoutList, indexingKey: "persisted")
+            let restored = SmartSearchDiscoveryModel.PersistedSnapshot(
+                candidates: [row("trip:restored", .trip, items[2], previews: false)],
+                forYouIDs: ["trip:restored"], chipIDs: [], showsSmartSearchHint: false, visualAvailability: nil,
+                visualCompletedWhenReady: false, placeNames: [:], placeNamesLocale: "x")
+            await cache.save(
+                try SmartSearchDiscoveryPersistence(
+                    version: SmartSearchDiscoveryPersistence.version, modelKey: key, fingerprint: Data(),
+                    snapshot: restored, evidence: nil
+                ).encoded())
+            apply(withoutList, libraryIsSettled: false, cacheContentIsSettled: false)
+            await scheduler.settleForTesting()
+            try #require(shown(withoutList).contains("concept:dogs"))
+            apply(withoutList, libraryIsSettled: false, cacheContentIsSettled: true)
+            await scheduler.settleForTesting()
+            try #require(scheduler.discovery.hasComputed, "a provisional restore makes the model computed")
+            apply(withList, libraryIsSettled: false, cacheContentIsSettled: true)
+            await scheduler.settleForTesting()
+            #expect(shown(withList).contains("concept:dogs"), "the list that arrives keeps the saved concept row")
+        case .metadataPassInPlace, .passInPrivateModel:
+            // While a model is selected, but not ready, the pass publishes in place; with a ready index and no
+            // visual evidence yet it publishes through a private model.
+            let current = path == .metadataPassInPlace ? withoutList : ready
+            apply(current, libraryIsSettled: false, cacheContentIsSettled: false)
+            await scheduler.settleForTesting()
+            try #require(shown(current) == ["concept:dogs", "trip:saved"])
+            apply(current, libraryIsSettled: true, cacheContentIsSettled: true)
+            await scheduler.settleForTesting()
+            try #require(scheduler.discovery.hasComputed)
+            #expect(shown(current).contains("concept:dogs"), "a pass without visual stages keeps saved concepts")
+            #expect(!shown(current).contains("trip:saved"), "the metadata that the pass computed replaces saved trips")
+        case .completeResult:
+            let off = MLSearchFirstPaintState(isEnabled: false, selectedModelID: nil, activatedRevision: nil)
+            let offStore = FirstPaintStore(
+                try SmartSearchFirstPaint.make(from: saved, state: off).encoded(), state: off)
+            func applyOff(libraryIsSettled: Bool) {
+                scheduler.update(
+                    sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+                    timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                    indexedAssetCount: { 0 }, searchEvidence: nil, libraryIsSettled: libraryIsSettled,
+                    cacheContentIsSettled: libraryIsSettled, firstPaintIsSettled: true,
+                    firstPaintAccess: { await offStore.access(readsRecord: $0) })
+            }
+            applyOff(libraryIsSettled: false)
+            await scheduler.settleForTesting()
+            try #require(shown(.disabled).contains("trip:saved"))
+            applyOff(libraryIsSettled: true)
+            await scheduler.settleForTesting()
+            try #require(scheduler.discovery.lastRefreshCompleted)
+            #expect(scheduler.discovery.firstPaint == nil, "a complete result replaces every saved row")
+            #expect(!shown(.disabled).contains("trip:saved"))
+        }
+    }
+
+    /// An input that arrives while the lease of the rows on screen is checked is checked again: the answer of the
+    /// first check can be older than that input.
+    @Test func aCheckThatAnInputInterruptedChecksAgain() async throws {
+        let items = Self.summerItems
+        let row = TimelineSearchSuggestion(
+            id: "a", query: "a", title: "a", subtitle: nil, systemImage: "photo", kind: .trip,
+            matchingUIDs: [items[0].uid], representativeUIDs: [items[0].uid])
+        let saved = SmartSearchDiscoveryModel.PersistedSnapshot(
+            candidates: [row], forYouIDs: ["a"], chipIDs: [], showsSmartSearchHint: false, visualAvailability: nil,
+            visualCompletedWhenReady: false, placeNames: [:], placeNamesLocale: "x")
+        let store = FirstPaintStore(
+            try SmartSearchFirstPaint.make(from: saved, state: Self.offState).encoded(), state: Self.offState)
+        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
+            nil
+        }
+        defer { scheduler.reset() }
+        func apply(revision: UInt64) {
+            scheduler.update(
+                sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+                timelineRevision: revision, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                indexedAssetCount: { 0 }, searchEvidence: nil, libraryIsSettled: false, cacheContentIsSettled: false,
+                firstPaintIsSettled: true, firstPaintAccess: { await store.access(readsRecord: $0) })
+        }
+        apply(revision: 1)
+        await scheduler.waitForFirstPaintForTesting()
+        try #require(scheduler.discovery.firstPaint != nil)
+        await store.runDuringNextCheck {
+            await store.retire()
+            apply(revision: 3)
+        }
+        apply(revision: 2)
+        await scheduler.waitForFirstPaintForTesting()
+        #expect(scheduler.discovery.firstPaint == nil, "the input that arrived during the check is checked")
+    }
+
+    enum SavedRowsLeave: String, CaseIterable {
+        case photoDeleted, photoMissingAtLaunch, photoDeletedDuringRead, scopeLost, scopeLostDuringRead
+        case searchStateChanged, searchStateChangedDuringRead, accountReset, leaseRetiredDuringRead
+        case leaseEndedWhileShown
+    }
+
+    /// Saved rows never show a photo that left the library, and leave with the scope, the search state, the lease
+    /// or the account. A removal that an input reports takes effect in the same call. An input that arrives during
+    /// a read is read again.
     @Test(arguments: SavedRowsLeave.allCases) func savedRowsLeaveWithTheirPhotoScopeOrAccount(
         _ change: SavedRowsLeave
     ) async throws {
@@ -1151,9 +1427,11 @@ import TimelineCore
             candidates: [row("a", [items[0].uid, items[1].uid]), row("b", [items[2].uid])], forYouIDs: ["a", "b"],
             chipIDs: [], showsSmartSearchHint: true, visualAvailability: nil, visualCompletedWhenReady: false,
             placeNames: [:], placeNamesLocale: "x")
+        let visual = visualSnapshot(settled: 8, ready: true)
+        let state = change == .searchStateChangedDuringRead ? Self.visualState : Self.offState
         let store = FirstPaintStore(
-            try SmartSearchFirstPaint.make(from: saved, identity: SmartSearchFirstPaint.identity(snapshot: .disabled))
-                .encoded())
+            try SmartSearchFirstPaint.make(from: saved, state: state).encoded(), state: state,
+            current: change != .leaseRetiredDuringRead)
         let scheduler = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
             nil
         }
@@ -1167,7 +1445,7 @@ import TimelineCore
                 sections: [TimelineSection(id: "all", date: Date(), title: "", items: library)],
                 timelineRevision: revision, favoriteUIDs: [], coordinates: [], snapshot: snapshot,
                 indexedAssetCount: { 0 }, searchEvidence: nil, libraryIsSettled: false, cacheContentIsSettled: false,
-                firstPaintIsSettled: settled, firstPaintAccess: { await source.access() })
+                firstPaintIsSettled: settled, firstPaintAccess: { await source.access(readsRecord: $0) })
         }
         func shown(_ snapshot: MLSmartSearchSnapshot = .disabled) -> [String] {
             scheduler.discovery.forYou(
@@ -1175,31 +1453,44 @@ import TimelineCore
             ).map(\.id)
         }
         let withoutB = items.filter { $0.uid != items[2].uid }
-        if change == .photoMissingAtLaunch {
+        switch change {
+        case .photoMissingAtLaunch:
             apply(withoutB, revision: 1)
             await scheduler.waitForFirstPaintForTesting()
             #expect(shown() == ["a"], "a row whose preview the library lacks is not shown")
             return
-        }
-        apply(items, revision: 1)
-        if change == .photoDeletedDuringRead || change == .scopeLostDuringRead {
-            if change == .photoDeletedDuringRead {
-                apply(withoutB, revision: 2)
-            } else {
-                apply(items, revision: 1, settled: false)
+        case .photoDeletedDuringRead, .scopeLostDuringRead, .searchStateChangedDuringRead:
+            // The controller reports Smart Search off until the lifecycle has started.
+            apply(items, revision: 1)
+            switch change {
+            case .photoDeletedDuringRead: apply(withoutB, revision: 2)
+            case .scopeLostDuringRead: apply(items, revision: 1, settled: false)
+            default: apply(items, revision: 1, snapshot: visual)
             }
             await scheduler.waitForFirstPaintForTesting()
-            #expect(shown() == (change == .photoDeletedDuringRead ? ["a"] : []))
+            switch change {
+            case .photoDeletedDuringRead: #expect(shown() == ["a"])
+            case .scopeLostDuringRead: #expect(shown().isEmpty)
+            default: #expect(shown(visual) == ["a", "b"], "the input during the read is read again")
+            }
             return
-        }
-        if change == .accountReset {
+        case .accountReset:
             // Another account has no saved rows. The read of the earlier account must not show its rows.
+            apply(items, revision: 1)
             scheduler.reset()
             apply(items, revision: 1, from: FirstPaintStore())
             await scheduler.waitForFirstPaintForTesting()
             #expect(shown().isEmpty, "a read that a reset retired never shows its rows")
             return
+        case .leaseRetiredDuringRead:
+            apply(items, revision: 1)
+            await scheduler.waitForFirstPaintForTesting()
+            #expect(shown().isEmpty, "a read whose lease ended shows nothing")
+            return
+        default:
+            break
         }
+        apply(items, revision: 1)
         await scheduler.waitForFirstPaintForTesting()
         try #require(shown() == ["a", "b"])
         switch change {
@@ -1211,12 +1502,17 @@ import TimelineCore
             #expect(shown().isEmpty)
             #expect(scheduler.discovery.firstPaint == nil)
         case .searchStateChanged:
-            let enabled = visualSnapshot(settled: 8, ready: true)
-            apply(items, revision: 1, snapshot: enabled)
-            #expect(shown(enabled).isEmpty)
+            apply(items, revision: 1, snapshot: visual)
+            #expect(shown(visual).isEmpty)
             #expect(scheduler.discovery.firstPaint == nil)
-        case .photoMissingAtLaunch, .photoDeletedDuringRead, .scopeLostDuringRead, .accountReset:
-            break
+        case .leaseEndedWhileShown:
+            // A new model revision ends the lease of the rows on screen; the next input withdraws them.
+            await store.retire()
+            apply(items, revision: 2)
+            await scheduler.waitForFirstPaintForTesting()
+            #expect(shown().isEmpty)
+        default:
+            Issue.record("unhandled case \(change)")
         }
     }
 

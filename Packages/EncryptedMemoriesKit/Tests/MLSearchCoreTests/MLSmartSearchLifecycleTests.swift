@@ -1041,6 +1041,7 @@ import Testing
     }
 
     /// The saved rows of a cold start wait for the saved state only: neither for a model session nor for the start.
+    /// A lease for a write does not read the record.
     @Test func firstPaintRowsNeedTheSavedStateButNoModel() async throws {
         let payload = Data("model".utf8)
         let (entry, url) = downloadableEntry(id: "first-paint-model", payload: payload)
@@ -1048,10 +1049,15 @@ import Testing
             catalog: .init(entries: [entry]), payloads: [url: payload], assets: [uid("a")],
             suggestionCacheEnabled: true)
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let (waiting, waiter) = AsyncStream<Void>.makeStream()
+        await harness.lifecycle.onStateRestoreWaiterForTesting { waiter.yield() }
         let early = Task { await harness.lifecycle.firstPaintAccess() }
+        var waits = waiting.makeAsyncIterator()
+        _ = await waits.next()
         await harness.lifecycle.start()
         let lease = try #require(await early.value, "a read before the start waits for the saved state")
         try await lease.save(Data("rows".utf8))
+        #expect(await harness.lifecycle.firstPaintAccess(readsRecord: false)?.data == nil)
         harness.provider.blockNextSessionLoad()
         let activation = Task { await harness.lifecycle.enable(with: entry.id) }
         #expect(await waitUntil { harness.provider.sessionLoadStarted })
@@ -1059,6 +1065,99 @@ import Testing
         #expect(await harness.lifecycle.firstPaintAccess()?.data == Data("rows".utf8))
         harness.provider.releaseBlockedSessionLoad()
         await activation.value
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test func aCorruptSavedStateKeepsTheSavedRowsClosed() async throws {
+        let harness = try makeHarness(
+            catalog: .init(entries: []), payloads: [:], assets: [], suggestionCacheEnabled: true)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        try Data("not-json".utf8).write(to: harness.layout.stateFileURL)
+        await harness.lifecycle.start()
+        #expect(await harness.lifecycle.firstPaintAccess() == nil)
+        await harness.lifecycle.shutdown()
+    }
+
+    /// A lease names the search state that it was granted for. After Smart Search was turned on it cannot write.
+    @Test func aLeaseOfAnEarlierSearchStateCannotWrite() async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "first-paint-state", payload: payload)
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry]), payloads: [url: payload], assets: [uid("a")],
+            suggestionCacheEnabled: true)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        await harness.lifecycle.start()
+        let lease = try #require(await harness.lifecycle.firstPaintAccess(readsRecord: false))
+        #expect(lease.state.isEnabled == false)
+        await harness.lifecycle.enable(with: entry.id)
+        #expect(await !lease.isCurrent())
+        do {
+            try await lease.save(Data("rows of Smart Search off".utf8))
+            Issue.record("a lease of an earlier search state wrote saved rows")
+        } catch MLSmartSearchQueryError.staleEpoch {}
+        await harness.lifecycle.shutdown()
+    }
+
+    /// Saved concept rows passed the sensitive-photo check of their model revision. A new revision of the same
+    /// model retires their record and every lease for it.
+    @Test func aNewModelRevisionRetiresTheSavedRows() async throws {
+        let payloadV1 = Data("model-v1".utf8)
+        let payloadV2 = Data("model-v2".utf8)
+        let (entryV1, urlV1) = downloadableEntry(id: "model", payload: payloadV1, revision: "rev1")
+        let (entryV2, urlV2) = downloadableEntry(id: "model", payload: payloadV2, revision: "rev2")
+        let catalogProvider = RecordingCatalogProvider(MLModelCatalog(entries: [entryV1]))
+        let harness = try makeHarness(
+            catalog: MLModelCatalog(entries: [entryV1]), payloads: [urlV1: payloadV1, urlV2: payloadV2],
+            assets: [uid("asset")], catalogProvider: catalogProvider, catalogRefreshInterval: .zero,
+            suggestionCacheEnabled: true)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entryV1.id)
+        let updates = await harness.lifecycle.snapshots()
+        for await snapshot in updates {
+            if case .ready(let coverage) = snapshot.phase, coverage.isComplete, coverage.total == 1 { break }
+        }
+        let lease = try #require(await harness.lifecycle.firstPaintAccess())
+        #expect(lease.state.activatedRevision == "rev1")
+        #expect(lease.state.activatedDescriptor == entryV1.descriptor)
+        try await lease.save(Data("rows".utf8))
+        await catalogProvider.replace(MLModelCatalog(entries: [entryV2]))
+        await harness.lifecycle.noteConditionsChanged()
+        for await snapshot in updates {
+            if case .ready(let coverage) = snapshot.phase, coverage.isComplete,
+                await harness.lifecycle.firstPaintAccess(readsRecord: false)?.state.activatedRevision == "rev2"
+            {
+                break
+            }
+        }
+        #expect(await !lease.isCurrent())
+        let current = await harness.lifecycle.firstPaintAccess(readsRecord: false)
+        #expect(current?.state.activatedDescriptor == entryV2.descriptor)
+        #expect(
+            !FileManager.default.fileExists(
+                atPath: harness.layout.rootDirectory.appendingPathComponent("suggestions-first-paint-v1.enc").path))
+        await harness.lifecycle.shutdown()
+    }
+
+    /// A switch to another model and back to the first one, on the same revision, makes the search state equal
+    /// again. A lease of the first stay stays retired.
+    @Test func aSwitchAndBackKeepsEarlierLeasesRetired() async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "first-paint-a", payload: payload)
+        let (other, otherURL) = downloadableEntry(id: "first-paint-b", payload: payload)
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry, other]), payloads: [url: payload, otherURL: payload], assets: [uid("a")],
+            suggestionCacheEnabled: true)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        let lease = try #require(await harness.lifecycle.firstPaintAccess())
+        await harness.lifecycle.select(other.id)
+        await harness.lifecycle.select(entry.id)
+        let back = try #require(await harness.lifecycle.firstPaintAccess(readsRecord: false))
+        #expect(back.state.selectedModelID == lease.state.selectedModelID)
+        #expect(await !lease.isCurrent())
+        #expect(await back.isCurrent())
         await harness.lifecycle.shutdown()
     }
 
@@ -1084,7 +1183,7 @@ import Testing
         await harness.lifecycle.shutdown()
     }
 
-    @Test(arguments: ["shutdown", "purge", "modelSwitch"])
+    @Test(arguments: ["shutdown", "purge", "purgeWhileOff", "modelSwitch"])
     func firstPaintRowsCannotOutliveTheirState(_ retirement: String) async throws {
         let payload = Data("model".utf8)
         let (entry, url) = downloadableEntry(id: "first-paint-a", payload: payload)
@@ -1094,13 +1193,14 @@ import Testing
             suggestionCacheEnabled: true)
         defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
         await harness.lifecycle.start()
-        await harness.lifecycle.enable(with: entry.id)
+        // A purge while Smart Search is off keeps the search state the same.
+        if retirement != "purgeWhileOff" { await harness.lifecycle.enable(with: entry.id) }
         let lease = try #require(await harness.lifecycle.firstPaintAccess())
         try await lease.save(Data("rows".utf8))
         #expect(await harness.lifecycle.firstPaintAccess()?.data == Data("rows".utf8))
         switch retirement {
         case "shutdown": await harness.lifecycle.shutdown()
-        case "purge": await harness.lifecycle.disableAndPurge()
+        case "purge", "purgeWhileOff": await harness.lifecycle.disableAndPurge()
         default: await harness.lifecycle.select(other.id)
         }
         #expect(await !lease.isCurrent())

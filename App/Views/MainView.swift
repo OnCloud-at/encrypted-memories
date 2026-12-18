@@ -114,6 +114,8 @@ struct MainView: View {
     @State private var pendingSuggestionText: String?
     /// Bounds the wait for `pendingSuggestionText`; cancelled when the text changes or is decided.
     @State private var pendingSuggestionDeadlineTask: Task<Void, Never>?
+    /// A saved row that was chosen before its result set existed. Its title runs as text until the row resolves.
+    @State private var pendingSavedSuggestion: TimelineSearchSuggestion?
     // Shared-element transition between a photo and its grid cell.
     @State private var gridProxy = GridProxy<PhotoUID>()
     @State private var mapClusterGridProxy = GridProxy<PhotoUID>()
@@ -2153,6 +2155,9 @@ struct MainView: View {
             }
         case .text:
             scheduleTextCommit(value)
+        case .savedRow(let saved):
+            pendingSavedSuggestion = saved
+            scheduleTextCommit(value)
         }
     }
 
@@ -2193,6 +2198,26 @@ struct MainView: View {
         pendingSuggestionDeadlineTask?.cancel()
         pendingSuggestionDeadlineTask = nil
         pendingSuggestionText = nil
+        pendingSavedSuggestion = nil
+    }
+
+    /// Applies the shared decision for a saved row that was chosen before its result set existed.
+    private func resolvePendingSavedSuggestion() {
+        guard let saved = pendingSavedSuggestion else { return }
+        switch searchDiscovery.savedSelection(
+            saved, text: searchText, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot,
+            scope: searchScope)
+        {
+        case .resolved(let current):
+            pendingSavedSuggestion = nil
+            // The field shows the current title of the row, as on iPhone and iPad.
+            if !current.owns(searchText: searchText) { searchText = current.query }
+            commitSuggestion(current, text: current.query)
+        case .ended:
+            pendingSavedSuggestion = nil
+        case .waiting:
+            break
+        }
     }
 
     /// Decides a deferred search text as soon as the published suggestions are final for the kind that owned
@@ -2250,14 +2275,17 @@ struct MainView: View {
             .onChange(of: searchDiscovery.settledGeneration) { _, _ in
                 rebindCommittedSuggestion()
                 resolvePendingSuggestionText()
+                resolvePendingSavedSuggestion()
             }
             .onChange(of: ObjectIdentifier(searchDiscovery)) { _, _ in
                 rebindCommittedSuggestion()
                 resolvePendingSuggestionText()
+                resolvePendingSavedSuggestion()
             }
             // The first publish already decides a deferred title that no place or visual concept owned.
             .onChange(of: searchDiscovery.isCurrent(content: searchDiscoveryContent)) { _, _ in
                 resolvePendingSuggestionText()
+                resolvePendingSavedSuggestion()
             }
             .onChange(of: searchText) { _, _ in updateSearchActivity() }
             .onChange(of: scenePhase) { _, _ in updateSearchActivity() }

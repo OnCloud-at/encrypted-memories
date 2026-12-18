@@ -660,9 +660,7 @@ private struct MobileSearchTabScreen: View {
             if let activeSuggestion, !activeSuggestion.owns(searchText: text) {
                 self.activeSuggestion = nil
             }
-            if let pendingSavedSuggestion, !pendingSavedSuggestion.owns(searchText: text) {
-                self.pendingSavedSuggestion = nil
-            }
+            upgradePendingSavedSuggestion()
         }
         .onChange(of: discovery.hasComputed) { _, _ in rebindActiveSuggestion() }
         .onChange(of: discoveryContent) { _, _ in rebindActiveSuggestion() }
@@ -777,26 +775,24 @@ private struct MobileSearchTabScreen: View {
             // A saved row has no result set yet. Its title runs as text, and the result set takes over as soon as
             // the suggestions are computed or restored.
             activeSuggestion = nil
-            pendingSavedSuggestion = suggestion
+            pendingSavedSuggestion = discovery.savedRow(
+                for: suggestion, snapshot: libraryModel.smartSearch?.snapshot)
         }
         searchText = suggestion.query
         record(suggestion.query)
     }
 
-    /// The result set of a saved row that was selected early, once the suggestions have it and the field still
-    /// shows its title.
+    /// Applies the shared decision for a saved row that was selected before its result set existed.
     private func upgradePendingSavedSuggestion() {
         guard let pending = pendingSavedSuggestion else { return }
-        guard pending.owns(searchText: searchText) else {
-            pendingSavedSuggestion = nil
-            return
+        switch discovery.savedSelection(
+            pending, text: searchText, content: discoveryContent, snapshot: libraryModel.smartSearch?.snapshot,
+            scope: searchScope)
+        {
+        case .resolved(let current): select(current)
+        case .ended: pendingSavedSuggestion = nil
+        case .waiting: break
         }
-        guard
-            let current = discovery.resolvableSuggestions(
-                content: discoveryContent, snapshot: libraryModel.smartSearch?.snapshot
-            ).first(where: { $0.id == pending.id })
-        else { return }
-        select(current)
     }
 
     private func selectRecent(_ entry: MobileSearchRecentEntry) {

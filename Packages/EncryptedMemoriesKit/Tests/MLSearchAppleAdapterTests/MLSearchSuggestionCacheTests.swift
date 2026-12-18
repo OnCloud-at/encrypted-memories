@@ -52,6 +52,20 @@ import Testing
         #expect(try cache(root).load(identity: identity()) == nil)
     }
 
+    /// A record above its limit is neither read nor written.
+    @Test func anOversizedFirstPaintRecordIsNeitherReadNorWritten() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let limit = MLSearchSuggestionCache.maximumFirstPaintBytes
+        #expect(throws: MLSearchSuggestionCache.CacheError.tooLarge) {
+            try cache(root).saveFirstPaint(Data(repeating: 1, count: limit))
+        }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(repeating: 1, count: limit + 1)
+            .write(to: root.appendingPathComponent("suggestions-first-paint-v1.enc"))
+        #expect(throws: MLSearchSuggestionCache.CacheError.tooLarge) { try cache(root).loadFirstPaint() }
+    }
+
     @Test func corruptOrPurgedCacheCannotRestorePrivateRows() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
