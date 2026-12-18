@@ -55,6 +55,20 @@ extension XCUIElement {
         exists || waitForExistence(timeout: timeout)
     }
 
+    /// A loaded runner can drop the last key of an entry: a search for "Spring" was recorded as "Sprin".
+    /// Type the text, then type only the missing rest while the field holds the start of it. The field must hold
+    /// the whole text before the caller goes on. A field with other text fails at once.
+    func typeHostedText(_ text: String) -> Bool {
+        typeText(text)
+        for _ in 0..<text.count {
+            let typed = value as? String ?? ""
+            if typed == text { return true }
+            guard !typed.isEmpty, text.hasPrefix(typed) else { return false }
+            typeText(String(text.dropFirst(typed.count)))
+        }
+        return (value as? String) == text
+    }
+
     /// Use after an action closes a visible control. Also check the destination.
     /// A single missing snapshot cannot confirm a dialog decision.
     func waitForHostedDisappearance() -> Bool {
