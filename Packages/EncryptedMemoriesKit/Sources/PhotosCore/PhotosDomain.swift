@@ -329,9 +329,16 @@ public protocol ProvisionalThumbnailAuthorizing: Sendable {
     func endProvisionalThumbnailAccess(_ lease: UUID) async
 }
 
+/// The library does not hold the photo (any more): the read of its node delivered nothing. Another read of the same
+/// node cannot show it either, so a caller may skip a route that needs the node, such as a stream of the original.
+public struct PhotoNodeNotFoundError: Error, Equatable, Sendable {
+    public init() {}
+}
+
 /// Loads full-resolution original bytes without creating an app-owned plaintext cache file.
 public protocol FullMediaProvider: Sendable {
-    /// Larger preview image bytes (shown immediately in the viewer before the original arrives).
+    /// Larger preview image bytes (shown immediately in the viewer before the original arrives). Throws
+    /// ``PhotoNodeNotFoundError`` when the library no longer holds the photo.
     func preview(for uid: PhotoUID) async throws -> Data
     /// Decrypts the original into RAM for viewer/cache consumers, reporting progress (0…1). Export paths must use
     /// `OriginalFileProvider` so a large original is never materialized as one `Data` value.

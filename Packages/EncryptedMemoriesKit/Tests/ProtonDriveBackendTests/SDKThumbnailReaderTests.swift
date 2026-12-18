@@ -67,20 +67,38 @@ import Testing
         #expect(answers[second] == .data(Data([2])))
     }
 
-    /// The native read skips a node that it does not find. The photo gets the refusal "not found", so the feed
+    /// The native read skips a node that it does not find. The photo gets the answer `notFound`, so the feed
     /// stops asking for it.
     @Test func aPhotoWithoutANodeIsRefusedAsNotFoundAndIsNotDownloaded() async throws {
         let client = FakeSDKThumbnailClient(
             nodes: [second: node(second, revision: "r2")], thumbnails: thumbnails((second, "r2", Data([2]))))
         let answers = try await read([first, second], client: client)
 
-        #expect(answers[first] == .unavailable("not found"))
+        #expect(answers[first] == .notFound)
         #expect(answers[second] == .data(Data([2])))
         #expect(await client.downloads.map { $0.map(\.sdkCompatibleIdentifier) } == [["volume~second~r2"]])
 
         let none = FakeSDKThumbnailClient(nodes: [:], thumbnails: [:])
-        #expect(try await read([first], client: none) == [first: .unavailable("not found")])
+        #expect(try await read([first], client: none) == [first: .notFound])
         #expect(await none.downloads.isEmpty)
+    }
+
+    /// The viewer tells a gone photo from a photo without a thumbnail: only the first cannot be streamed either.
+    @Test func theSingleReadNamesAGonePhotoAndNoOtherRefusal() async throws {
+        let none = FakeSDKThumbnailClient(nodes: [:], thumbnails: [:])
+        await #expect(throws: PhotoNodeNotFoundError.self) {
+            _ = try await SDKThumbnailReader.readOne(first, type: .preview, client: none)
+        }
+
+        var scripted = thumbnails((second, "r2", Data([2])))
+        scripted[revision(first, "r1").sdkCompatibleIdentifier] = .failure("ThumbnailNotFound")
+        let client = FakeSDKThumbnailClient(
+            nodes: [first: node(first, revision: "r1"), second: node(second, revision: "r2")], thumbnails: scripted)
+        let refusal = await #expect(throws: CocoaError.self) {
+            _ = try await SDKThumbnailReader.readOne(first, type: .preview, client: client)
+        }
+        #expect(refusal?.code == .fileReadUnknown)
+        #expect(try await SDKThumbnailReader.readOne(second, type: .preview, client: client) == Data([2]))
     }
 
     /// One photo whose own node read fails ends the native read of the whole batch. Its neighbours still get their
@@ -95,7 +113,6 @@ import Testing
         #expect(answers[second] == .data(Data([2])))
         // The refusal names the failure of that photo. It is not the refusal of a photo that is gone.
         #expect(reason(answers[bad]) != nil)
-        #expect(reason(answers[bad]) != "not found")
         // One read of the batch, then one read for each photo, and one download for the two good photos.
         let reads = await client.nodeReads
         #expect(reads.first == ["volume~first", "volume~bad", "volume~second"])
@@ -111,8 +128,7 @@ import Testing
         let client = FakeSDKThumbnailClient(nodes: [:], thumbnails: [:], failingNodes: [bad, otherBad])
         let answers = try await read([bad, otherBad], client: client)
 
-        #expect(reason(answers[bad]) != nil && reason(answers[bad]) != "not found")
-        #expect(reason(answers[otherBad]) != nil && reason(answers[otherBad]) != "not found")
+        #expect(reason(answers[bad]) != nil && reason(answers[otherBad]) != nil)
         #expect(await client.downloads.isEmpty)
 
         let single = FakeSDKThumbnailClient(nodes: [:], thumbnails: [:], failingNodes: [bad])
@@ -176,7 +192,7 @@ import Testing
             nodes: [:], thumbnails: [:],
             sessionFailures: [unauthorized: ProtonFailureTestFixture.api(httpCode: 403, wrapped: false)])
         let refusal = try await read([unauthorized], client: forbidden)
-        #expect(reason(refusal[unauthorized]) != nil && reason(refusal[unauthorized]) != "not found")
+        #expect(reason(refusal[unauthorized]) != nil)
     }
 
     /// The batch fails for the error of one photo, and then the read of another photo fails on the network. That

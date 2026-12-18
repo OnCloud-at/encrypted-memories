@@ -259,6 +259,28 @@ private actor HeldPreviewProbe: FullMediaProvider {
     }
 }
 
+/// A preview that always fails with `previewError`, and an original stream that never delivers: it counts the streams.
+private actor FailedPreviewProbe: FullMediaProvider, OriginalByteStreamProvider {
+    private let previewError: any Error
+    private(set) var streams = 0
+
+    init(previewError: any Error) { self.previewError = previewError }
+
+    func preview(for uid: PhotoUID) async throws -> Data { throw previewError }
+
+    func originalData(for uid: PhotoUID, onProgress: @escaping @Sendable (Double) -> Void) async throws -> Data {
+        throw CocoaError(.fileReadUnknown)
+    }
+
+    func streamOriginalBytes(
+        for uid: PhotoUID, onChunk: @escaping @Sendable (Data) async throws -> Void,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        streams += 1
+        throw CocoaError(.fileReadUnknown)
+    }
+}
+
 private struct ViewerImagePageProbe: View {
     let visibility: ViewerPageVisibility
     let store: UIKitViewerImageStore
@@ -473,6 +495,21 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
         let freshImage = await fresh.value
         #expect(freshImage != nil)
         #expect(await provider.requests == 2, "nothing was kept from the earlier load")
+    }
+
+    /// A photo that the library no longer holds cannot be streamed either, so the viewer reads the cached original at
+    /// once. Any other preview failure still tries the stream first.
+    @Test(arguments: [true, false]) func aMissingPhotoSkipsTheStreamAndKeepsTheCachedOriginal(gone: Bool) async throws {
+        let original = try #require(makeViewerImage(size: CGSize(width: 120, height: 80)).pngData())
+        let probe = FailedPreviewProbe(
+            previewError: gone ? PhotoNodeNotFoundError() : CocoaError(.fileReadUnknown))
+        let store = UIKitViewerImageStore(
+            thumbnailProvider: { _ in nil }, media: probe, originalDataOverride: { _ in original })
+
+        let shown = await store.displayImage(for: uid("missing-photo-\(gone)"), maxPixelSize: 512)
+
+        #expect(shown?.source == "originalFallback", "the cached original shows the photo")
+        #expect(await probe.streams == (gone ? 0 : 1))
     }
 
     @Test func livePhotoPreloadsMotionOnlyWhenItsPageBecomesCurrent() async throws {
