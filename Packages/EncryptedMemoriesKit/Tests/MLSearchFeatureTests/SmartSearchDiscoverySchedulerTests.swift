@@ -1719,6 +1719,240 @@ import TimelineCore
         #expect(await probe.placeCalls == 1, "unchanged place cells must not request their names again after relaunch")
     }
 
+    #if DEBUG
+        /// One photo on each of 24 days of a past summer: enough for a season row with previews.
+        private static let warmSummerItems: [PhotoItem] = {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            return (0..<24).map { index in
+                PhotoItem(
+                    uid: PhotoUID(volumeID: "v", nodeID: "\(index)"),
+                    captureTime: calendar.date(from: DateComponents(year: 2023, month: 7, day: 1 + index, hour: 12))!,
+                    mediaType: "image/jpeg")
+            }
+        }()
+
+        private actor PreviewWarmProbe {
+            struct Call {
+                let uids: [PhotoUID]
+                /// The previews of the rows that were on screen when the warm-up started.
+                let shown: Set<PhotoUID>
+            }
+            var calls: [Call] = []
+            func record(_ uids: [PhotoUID], shown: Set<PhotoUID>) { calls.append(Call(uids: uids, shown: shown)) }
+            func clear() { calls = [] }
+        }
+
+        /// The previews of the first six rows with two previews each, in order and once each: what a landing shows on
+        /// its first screen.
+        private static func firstScreenPreviews(of rows: [TimelineSearchSuggestion]) -> [PhotoUID] {
+            var previews: [PhotoUID] = []
+            for row in rows.prefix(6) {
+                for uid in row.representativeUIDs.prefix(2) where !previews.contains(uid) { previews.append(uid) }
+            }
+            return previews
+        }
+
+        enum WarmedRows: String, CaseIterable { case metadata, concepts, places, relaunch }
+
+        /// Every row set goes on screen with its previews decoded from the cache: each preview of the first screen was
+        /// warmed while it was not shown yet, for rows of each step and for the rows that a relaunch restores. A
+        /// preview is decoded once.
+        @Test(arguments: WarmedRows.allCases) func previewsAreDecodedBeforeTheirRowsShow(
+            _ rows: WarmedRows
+        ) async throws {
+            let probe = EvidenceProbe()
+            let cache = SnapshotCache()
+            let warm = PreviewWarmProbe()
+            // One photo on each of 24 days of a past summer gives metadata rows. The concept rows and the place rows
+            // use other photos than those that the season row shows.
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .current
+            let items = (0..<24).map { index in
+                PhotoItem(
+                    uid: PhotoUID(volumeID: "v", nodeID: "\(index)"),
+                    captureTime: calendar.date(from: DateComponents(year: 2023, month: 7, day: 1 + index, hour: 12))!,
+                    mediaType: "image/jpeg")
+            }
+            let sections = [TimelineSection(id: "all", date: Date(), title: "", items: items)]
+            let visual = rows != .metadata
+            let conceptUIDs = rows == .places ? [] : Array(items.prefix(12).map(\.uid))
+            let coordinates =
+                rows == .concepts
+                ? []
+                : items.suffix(6).map {
+                    PhotoCoordinate(uid: $0.uid, latitude: 48.2, longitude: 16.3, date: $0.captureTime)
+                }
+            let sensitive = items[10].uid
+            @Sendable func evidence() async -> MLSearchBatchResults {
+                await probe.query(
+                    sensitive: sensitive, conceptUIDs: conceptUIDs, scanned: Set(items.map(\.uid)))
+            }
+            func apply(_ scheduler: SmartSearchDiscoveryScheduler) {
+                scheduler.update(
+                    sections: sections, timelineRevision: 1, favoriteUIDs: [], coordinates: coordinates,
+                    snapshot: visual ? visualSnapshot(settled: 8, ready: true) : .disabled,
+                    indexedAssetCount: { visual ? 8 : 0 },
+                    searchEvidence: visual ? { @Sendable in await evidence() } : nil,
+                    cacheAccess: { await cache.access() },
+                    previewWarmer: { uids in
+                        let shown = await MainActor.run {
+                            Set(Self.firstScreenPreviews(of: scheduler.discovery.forYou))
+                        }
+                        await warm.record(uids, shown: shown)
+                    })
+            }
+            func expectWarmedBeforeShown(_ scheduler: SmartSearchDiscoveryScheduler) async {
+                let expected = Self.firstScreenPreviews(of: scheduler.discovery.forYou)
+                #expect(!expected.isEmpty)
+                let calls = await warm.calls
+                for uid in expected {
+                    #expect(
+                        calls.filter { $0.uids.contains(uid) }.count == 1,
+                        "\(uid.nodeID) is decoded once")
+                    #expect(calls.contains { $0.uids.contains(uid) && !$0.shown.contains(uid) }, "\(uid.nodeID)")
+                }
+            }
+            let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
+                await probe.placeName()
+            }
+            apply(first)
+            await first.settleForTesting()
+            try #require(first.discovery.lastRefreshCompleted)
+            switch rows {
+            case .metadata: try #require(first.discovery.forYou.contains { $0.kind == .season })
+            case .concepts: try #require(first.discovery.forYou.contains { $0.kind == .concept })
+            case .places: try #require(first.discovery.forYou.contains { $0.kind == .place })
+            case .relaunch: try #require(first.discovery.forYou.contains { $0.kind == .concept })
+            }
+            if rows != .relaunch {
+                await expectWarmedBeforeShown(first)
+                first.reset()
+                return
+            }
+            first.reset()
+            await warm.clear()
+            let runtime = LibraryRuntimeState()
+            runtime.update { $0.activeSearchCount = 1 }
+            let relaunched = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+            defer { relaunched.reset() }
+            apply(relaunched)
+            await relaunched.settleForTesting()
+            try #require(relaunched.discovery.hasComputed)
+            await expectWarmedBeforeShown(relaunched)
+        }
+
+        /// A restore that does not show its rows decodes nothing, and a later restore does not decode again.
+        @Test func aRestoreThatIsSkippedDecodesNothing() async throws {
+            let cache = SnapshotCache()
+            let warm = PreviewWarmProbe()
+            let items = Self.warmSummerItems
+            func apply(
+                _ scheduler: SmartSearchDiscoveryScheduler, library: [PhotoItem], revision: UInt64,
+                decoding: Bool = true
+            ) {
+                var warmer: SmartSearchDiscoveryModel.PreviewWarmer?
+                if decoding { warmer = { @Sendable uids in await warm.record(uids, shown: []) } }
+                scheduler.update(
+                    sections: [TimelineSection(id: "all", date: Date(), title: "", items: library)],
+                    timelineRevision: revision, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                    indexedAssetCount: { 0 }, searchEvidence: nil, cacheAccess: { await cache.access() },
+                    previewWarmer: warmer)
+            }
+            let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
+                nil
+            }
+            apply(first, library: items, revision: 1)
+            await first.settleForTesting()
+            first.reset()
+            await warm.clear()
+            let runtime = LibraryRuntimeState()
+            runtime.update { $0.activeSearchCount = 1 }
+            let relaunched = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+            defer { relaunched.reset() }
+            apply(relaunched, library: items, revision: 1)
+            await relaunched.settleForTesting()
+            try #require(relaunched.discovery.hasComputed)
+            let restored = await warm.calls.count
+            try #require(restored == 1)
+            let added = PhotoItem(
+                uid: PhotoUID(volumeID: "v", nodeID: "new"), captureTime: Date(), mediaType: "image/jpeg")
+            let changed = items + [added]
+            apply(relaunched, library: changed, revision: 2)
+            await relaunched.settleForTesting()
+            #expect(
+                await warm.calls.count == restored, "a restore of an older result into rows that show decodes nothing")
+
+            // No preview was decoded before in this scheduler: rows that show still keep an older restore from decoding.
+            let searching = LibraryRuntimeState()
+            let computing = SmartSearchDiscoveryScheduler(runtimeState: searching, debounce: .zero) { _, _ in nil }
+            defer { computing.reset() }
+            apply(computing, library: items, revision: 1, decoding: false)
+            await computing.settleForTesting()
+            try #require(computing.discovery.hasComputed)
+            // A search in progress blocks the refresh, so only the restore of the older result can decode.
+            searching.update { $0.activeSearchCount = 1 }
+            apply(computing, library: changed, revision: 2)
+            await computing.settleForTesting()
+            #expect(await warm.calls.count == restored, "rows that show decode nothing for an older restore")
+        }
+
+        /// The account that left during the decode of a restore shows nothing: the restore checks again after the wait.
+        @Test func aRestoreThatTheAccountLeftDuringTheDecodeShowsNothing() async throws {
+            let cache = SnapshotCache()
+            let items = Self.warmSummerItems
+            func apply(_ scheduler: SmartSearchDiscoveryScheduler, warmer: SmartSearchDiscoveryModel.PreviewWarmer?) {
+                scheduler.update(
+                    sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+                    timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                    indexedAssetCount: { 0 }, searchEvidence: nil, cacheAccess: { await cache.access() },
+                    previewWarmer: warmer)
+            }
+            let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
+                nil
+            }
+            apply(first, warmer: nil)
+            await first.settleForTesting()
+            first.reset()
+            let runtime = LibraryRuntimeState()
+            runtime.update { $0.activeSearchCount = 1 }
+            let relaunched = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+            defer { relaunched.reset() }
+            let warm = PreviewWarmProbe()
+            apply(relaunched) { uids in
+                await warm.record(uids, shown: [])
+                await MainActor.run { relaunched.reset() }
+            }
+            await relaunched.settleForTesting()
+            try #require(await warm.calls.count == 1, "the restore reached the decode")
+            #expect(
+                !relaunched.discovery.hasComputed, "a restore that the reset overtook during the decode shows nothing")
+        }
+
+        /// A publish waits for the previews no longer than the timeout: the rows show although a decode does not end.
+        @Test func aSlowWarmDoesNotHoldTheRows() async throws {
+            let scheduler = SmartSearchDiscoveryScheduler(
+                runtimeState: LibraryRuntimeState(), debounce: .zero, previewWarmTimeout: .zero
+            ) { _, _ in nil }
+            defer { scheduler.reset() }
+            let (stalled, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+            let started = PreviewWarmProbe()
+            scheduler.update(
+                sections: [TimelineSection(id: "all", date: Date(), title: "", items: Self.warmSummerItems)],
+                timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled, indexedAssetCount: { 0 },
+                searchEvidence: nil,
+                previewWarmer: { uids in
+                    await started.record(uids, shown: [])
+                    // The decode ends only when the publish stops waiting for it.
+                    for await _ in stalled {}
+                })
+            await scheduler.settleForTesting()
+            #expect(scheduler.discovery.hasComputed)
+            #expect(await started.calls.isEmpty == false)
+        }
+    #endif
+
     private actor EvidenceProbe {
         var calls = 0
         var placeCalls = 0

@@ -1048,6 +1048,71 @@ struct ThumbnailFeedCoreTests {
         await feed.stopPrefetchAndWait()
     }
 
+    /// A surface that is about to show thumbnails decodes them from the disk cache without a download. A miss never
+    /// marks the disk tier as lacking the photo, and a hit marks it as present.
+    @Test func warmingDecodesFromTheDiskCacheOnlyAndNeverMarksAPhotoAbsent() async throws {
+        let cached = Self.uid("warm-cached")
+        let missing = Self.uid("warm-missing")
+        let cache = Self.cache("warm-cached-only")
+        cache.storeToDisk(Self.pngData(width: 24, height: 24), for: cached)
+        let loader = RecordingLoader()
+        let feed = ThumbnailFeedCore(cache: cache, loader: loader, configuration: Self.configuration())
+        await feed.setPrefetchEnabled(false)
+        // A download that finished a moment ago marked the photo as present; a read of the cache that started
+        // before it finds nothing.
+        feed.diskPresence.set(missing, present: true)
+        await feed.warmCachedDecoded([missing, cached])
+        #expect(feed.memoryDecoded(for: cached) != nil)
+        #expect(feed.memoryDecoded(for: missing) == nil)
+        #expect(feed.diskPresence.isPresent(cached), "a hit marks the photo as present")
+        #expect(feed.diskPresence.isPresent(missing), "a miss does not overwrite a presence that a download set")
+        #expect(await loader.requestCount() == 0, "warming starts no download")
+        await feed.stopPrefetchAndWait()
+    }
+
+    /// The decode takes a permit of the feed-wide pool, so it never runs beside more decodes than the grid allows.
+    @Test func warmingWaitsForAPermitOfTheDecodePool() async throws {
+        let uid = Self.uid("warm-permit")
+        let cache = Self.cache("warm-permit")
+        cache.storeToDisk(Self.pngData(width: 24, height: 24), for: uid)
+        let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
+        await feed.setPrefetchEnabled(false)
+        let pool = feed.decodePermits
+        var held = 0
+        while held < Self.configuration().maxConcurrentDecodes {
+            #expect(await pool.acquire(priority: .visibleNow))
+            held += 1
+        }
+        let (finished, signal) = AsyncStream<Void>.makeStream()
+        let warming = Task {
+            await feed.warmCachedDecoded([uid])
+            signal.finish()
+        }
+        // Either the warm-up queues for a permit, or it ends without one, which the test reports.
+        let queued = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                await pool.waitUntilQueued()
+                return true
+            }
+            group.addTask {
+                for await _ in finished {}
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        #expect(queued, "the warm-up decodes only with a permit of the pool")
+        #expect(feed.memoryDecoded(for: uid) == nil)
+        while held > 0 {
+            await pool.release()
+            held -= 1
+        }
+        await warming.value
+        #expect(feed.memoryDecoded(for: uid) != nil)
+        await feed.stopPrefetchAndWait()
+    }
+
     @Test func visibleThumbnailAccessEndsWithTheFeedStopAndTheCacheClear() async throws {
         let duplicate = Self.uid("duplicates-access-fences")
         let cache = Self.cache("duplicates-access-fences")

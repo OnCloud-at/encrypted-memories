@@ -78,6 +78,11 @@ public final class SmartSearchDiscoveryScheduler {
     @ObservationIgnored private var firstPaintWriteLease: MLSearchFirstPaintAccess?
     /// The content whose restored rows were written to the first-paint record, once.
     @ObservationIgnored private var firstPaintWrittenContentKey: String?
+    @ObservationIgnored private var previewWarmer: SmartSearchDiscoveryModel.PreviewWarmer?
+    /// The previews that were already decoded, so a later stage or a restore does not decode them again.
+    @ObservationIgnored private var warmedPreviews: Set<PhotoUID> = []
+    /// How long a publish waits for the previews to decode. The grid goes first; rows are never held longer.
+    @ObservationIgnored private let previewWarmTimeout: Duration
 
     #if DEBUG
         private(set) var curationRunCount = 0
@@ -116,12 +121,14 @@ public final class SmartSearchDiscoveryScheduler {
         runtimeState: LibraryRuntimeState = .shared,
         debounce: Duration = .milliseconds(250),
         retryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(4)],
+        previewWarmTimeout: Duration = .milliseconds(300),
         placeName: @escaping SmartSearchDiscoveryModel.PlaceNameResolver
     ) {
         precondition(!retryDelays.isEmpty, "a failed suggestion save needs at least one retry delay")
         self.runtimeState = runtimeState
         self.debounce = debounce
         self.retryDelays = retryDelays
+        self.previewWarmTimeout = previewWarmTimeout
         self.placeName = placeName
         let libraryRows = SmartSearchLibraryRowsCache()
         self.libraryRows = libraryRows
@@ -185,7 +192,7 @@ public final class SmartSearchDiscoveryScheduler {
         sections: [TimelineSection], timelineRevision: UInt64, favoriteUIDs: Set<PhotoUID>,
         coordinates: [PhotoCoordinate], smartSearch: MLSmartSearchController?, libraryIsSettled: Bool = true,
         cacheContentIsSettled: Bool = true, firstPaintIsSettled: Bool = false, placeRevision: Int? = nil,
-        locationEvidence: PhotoPlaceEvidence? = nil
+        locationEvidence: PhotoPlaceEvidence? = nil, previewWarmer: SmartSearchDiscoveryModel.PreviewWarmer? = nil
     ) {
         let lifecycle = smartSearch?.lifecycleActor
         let searchEvidence: (@Sendable () async throws -> MLSearchBatchResults)?
@@ -207,7 +214,7 @@ public final class SmartSearchDiscoveryScheduler {
             searchEvidence: searchEvidence, libraryIsSettled: libraryIsSettled,
             cacheContentIsSettled: cacheContentIsSettled, firstPaintIsSettled: firstPaintIsSettled,
             cacheAccess: cacheAccess, firstPaintAccess: firstPaintAccess, placeRevision: placeRevision,
-            locationEvidence: locationEvidence)
+            locationEvidence: locationEvidence, previewWarmer: previewWarmer)
     }
 
     func update(
@@ -218,8 +225,11 @@ public final class SmartSearchDiscoveryScheduler {
         cacheContentIsSettled: Bool = true, firstPaintIsSettled: Bool = false,
         cacheAccess: (@Sendable () async -> MLSearchSuggestionCacheAccess?)? = nil,
         firstPaintAccess: (@Sendable (_ readsRecord: Bool) async -> MLSearchFirstPaintAccess?)? = nil,
-        placeRevision: Int? = nil, locationEvidence: PhotoPlaceEvidence? = nil
+        placeRevision: Int? = nil, locationEvidence: PhotoPlaceEvidence? = nil,
+        previewWarmer: SmartSearchDiscoveryModel.PreviewWarmer? = nil
     ) {
+        // The thumbnail source can be replaced without any other input changing, so it is taken on every call.
+        self.previewWarmer = previewWarmer
         // Coordinates and eligibility must describe the same classified snapshot during a crawl.
         let coordinates = locationEvidence?.coordinates ?? coordinates
         if let input, input.controller !== smartSearch { reset() }
@@ -334,6 +344,26 @@ public final class SmartSearchDiscoveryScheduler {
         schedule(after: debounce)
     }
 
+    /// The decode of previews that a publish waits for: each preview once, and at most `previewWarmTimeout`.
+    private var warmer: SmartSearchDiscoveryModel.PreviewWarmer? {
+        guard let warm = previewWarmer else { return nil }
+        let timeout = previewWarmTimeout
+        return { [weak self] uids in
+            let fresh = await MainActor.run { self?.markWarmed(uids) ?? [] }
+            guard !fresh.isEmpty else { return }
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await warm(fresh) }
+                group.addTask { try? await Task.sleep(for: timeout) }
+                await group.next()
+                group.cancelAll()
+            }
+        }
+    }
+
+    private func markWarmed(_ uids: [PhotoUID]) -> [PhotoUID] {
+        uids.filter { warmedPreviews.insert($0).inserted }
+    }
+
     /// Photos of `previous` that `current` removed or changed as suggestions see them. Consecutive timelines
     /// share long unchanged runs at both ends; only the differing middle is indexed. Each timeline must hold a
     /// photo once, as `TimelineContentProjection` guarantees for both hosts.
@@ -403,6 +433,8 @@ public final class SmartSearchDiscoveryScheduler {
         firstPaintCheckTask?.cancel()
         firstPaintCheckTask = nil
         firstPaintWrittenContentKey = nil
+        previewWarmer = nil
+        warmedPreviews = []
         task = nil
         observer = nil
         input = nil
@@ -587,6 +619,15 @@ public final class SmartSearchDiscoveryScheduler {
             guard let self, owner == self.cacheGeneration, !Task.isCancelled,
                 self.input?.cacheKey == input.cacheKey
             else { return }
+            // Restored rows show with their previews already decoded from the encrypted cache. The wait comes after
+            // the checks above, only for rows that the restore will show, and the checks run again after it.
+            if let warm = self.warmer, case .success(let ready) = prepared,
+                let rows = ready.snapshot?.forYouRows, ready.exact || !self.discovery.hasComputed
+            {
+                await warm(SmartSearchDiscoveryModel.previewUIDs(of: rows))
+                guard owner == self.cacheGeneration, !Task.isCancelled, self.input?.cacheKey == input.cacheKey
+                else { return }
+            }
             self.cacheTask = nil
             self.preparedCacheKey = input.cacheKey
             // Do not retain a second copy of the serialized payload alongside the decoded rows.
@@ -940,7 +981,7 @@ public final class SmartSearchDiscoveryScheduler {
                 await discovery.refresh(
                     sections: input.sections, timelineRevision: input.revision, favoriteUIDs: input.favorites,
                     coordinates: [], snapshot: input.snapshot, indexedAssetCount: { 0 }, search: nil,
-                    includeVisualConcepts: false, metadataOnly: true)
+                    includeVisualConcepts: false, metadataOnly: true, warmPreviews: warmer)
             } else {
                 // This pass never replaces invalidated rows. The kept rows are final, so a selection stops waiting.
                 discovery.settleRetainedRows()
@@ -989,7 +1030,7 @@ public final class SmartSearchDiscoveryScheduler {
             coordinates: input.coordinates, snapshot: input.snapshot, indexedAssetCount: { covered },
             search: nil, includeVisualConcepts: false,
             metadataOnly: SmartSearchDiscoveryModel.visualConceptsAvailable(input.snapshot),
-            locationEvidence: input.locationEvidence
+            locationEvidence: input.locationEvidence, warmPreviews: warmer
         )
         guard !Task.isCancelled else { return false }
         if model.lastRefreshWaitsForPlaces {
@@ -1050,7 +1091,7 @@ public final class SmartSearchDiscoveryScheduler {
                 else { return }
                 self.present(model)
             },
-            locationEvidence: input.locationEvidence
+            locationEvidence: input.locationEvidence, warmPreviews: warmer
         )
         guard !Task.isCancelled else { return false }
         if model.lastRefreshWaitsForPlaces {

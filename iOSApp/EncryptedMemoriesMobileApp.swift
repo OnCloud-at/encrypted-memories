@@ -447,7 +447,10 @@ private struct MobileMainTabView: View {
                     cacheContentIsSettled: libraryModel.allowsSuggestionCacheRestore,
                     firstPaintIsSettled: libraryModel.allowsFirstPaintSuggestions,
                     placeRevision: mapAndPlacesEnabled ? libraryModel.locationIndex.placeRevision : nil,
-                    locationEvidence: mapAndPlacesEnabled ? libraryModel.locationIndex.placeEvidence() : nil
+                    locationEvidence: mapAndPlacesEnabled ? libraryModel.locationIndex.placeEvidence() : nil,
+                    previewWarmer: libraryModel.thumbnailFeed.map { feed -> SmartSearchDiscoveryModel.PreviewWarmer in
+                        { await feed.warmCachedImages($0) }
+                    }
                 )
             }
             .onChange(of: selection, initial: true) { _, _ in updateSearchActivity() }
