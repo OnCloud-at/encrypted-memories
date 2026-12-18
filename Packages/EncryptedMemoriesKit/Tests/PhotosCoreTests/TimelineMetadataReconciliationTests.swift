@@ -70,6 +70,39 @@ final class TimelineMetadataReconciliationTests: XCTestCase {
         XCTAssertEqual(reconciliation.heldSnapshotCount, 1, "one check per runtime change")
     }
 
+    func testANewPassWaitsOnlyWhileTheAppIsSuspendedOrTheDeviceIsCriticallyHot() {
+        for opportunity in [
+            LibraryExecutionOpportunity.foregroundActive, .foregroundInactive, .backgroundPermitted, .suspended,
+        ] {
+            for thermalLevel in [LibraryThermalLevel.nominal, .fair, .serious, .critical] {
+                let snapshot = LibraryRuntimeSnapshot(thermalLevel: thermalLevel, executionOpportunity: opportunity)
+                XCTAssertEqual(
+                    TimelineMetadataReconciliation.passMayRun(snapshot),
+                    opportunity != .suspended && thermalLevel != .critical,
+                    "\(opportunity) at \(thermalLevel)")
+            }
+        }
+    }
+
+    func testAPassStartsAfterTheDeviceCoolsDownFromCriticalHeat() async {
+        let state = LibraryRuntimeState(
+            initial: LibraryRuntimeSnapshot(thermalLevel: .critical, executionOpportunity: .foregroundActive))
+        let reconciliation = TimelineMetadataReconciliation(runtimeState: state, taskPriority: .userInitiated)
+        let log = PassLog()
+        reconciliation.schedule(inventory(2, library: "first")) { await log.start($0) }
+        await awaitHeldSnapshots(1, in: reconciliation)
+        reconciliation.schedule(inventory(2, library: "second")) { await log.start($0) }
+        await awaitHeldSnapshots(2, in: reconciliation)
+        let held = await log.count
+        XCTAssertEqual(held, 0, "no pass starts while the device is critically hot")
+
+        state.update { $0.thermalLevel = .serious }
+        await awaitWindowEvent(log.started, "the pass after the device cooled down")
+        await joinCurrentPass(reconciliation)
+        let libraries = await log.libraries
+        XCTAssertEqual(libraries, ["second"], "only the newest library runs; the replaced one never started")
+    }
+
     func testAForegroundPassTakesNoPermit() async {
         for opportunity in [LibraryExecutionOpportunity.foregroundActive, .foregroundInactive] {
             let state = runtimeState(opportunity)

@@ -111,9 +111,10 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
         await current?.value
     }
 
-    /// A pass waits while the app is suspended. A foreground app runs it, also when inactive; a background window of
-    /// iOS runs it under the coordinator's permit. The runtime state yields its current snapshot first, so a change
-    /// between the check and the subscription cannot be missed. Returns the opportunity, or nil after cancellation.
+    /// A pass waits while the app is suspended and while the device is critically hot. A foreground app runs it,
+    /// also when inactive; a background window of iOS runs it under the coordinator's permit. The runtime state
+    /// yields its current snapshot first, so a change between the check and the subscription cannot be missed.
+    /// Returns the opportunity, or nil after cancellation.
     private func waitUntilAPassMayRun() async -> LibraryExecutionOpportunity? {
         for await snapshot in runtimeState.updates() {
             if Self.passMayRun(snapshot) { return snapshot.executionOpportunity }
@@ -122,8 +123,12 @@ public final class TimelineMetadataReconciliation: @unchecked Sendable {
         return nil
     }
 
-    private static func passMayRun(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
-        snapshot.executionOpportunity != .suspended
+    /// At critical heat the system asks the app to stop all work that it can defer, and backup, the thumbnail crawl
+    /// and Smart Search have stopped or slowed down by then. A new pass would add its metadata requests and
+    /// decryption to that load, so it waits for the next runtime change. A running pass is never interrupted: it keeps
+    /// its pages, and the owed inventory stays for the pass that follows. The grid keeps its fallback order meanwhile.
+    static func passMayRun(_ snapshot: LibraryRuntimeSnapshot) -> Bool {
+        snapshot.executionOpportunity != .suspended && snapshot.thermalLevel != .critical
     }
 
     /// In a background window a pass runs only under the coordinator's single heavy permit, so a waiting backup item
