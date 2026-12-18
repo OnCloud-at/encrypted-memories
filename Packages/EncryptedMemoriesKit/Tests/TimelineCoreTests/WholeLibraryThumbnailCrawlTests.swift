@@ -116,19 +116,32 @@ import Testing
 
         /// Waits until the expected thumbnails are on disk and the feed, the coordinator and the counters have been
         /// quiet for a quarter second. A crawl start runs after a detached sort, so an empty queue alone proves nothing.
-        func waitUntilIdle(expecting expected: [PhotoUID] = []) async throws {
-            let deadline = ContinuousClock.now + .seconds(20)
+        /// A slow machine only makes the crawl take longer, so the wait ends early only when the crawl makes no
+        /// progress for `stalledCheckLimit` checks; the time limit of the test bounds everything else.
+        func waitUntilIdle(
+            expecting expected: [PhotoUID] = [], sourceLocation: SourceLocation = #_sourceLocation
+        ) async throws {
+            let stalledCheckLimit = 400
             var quietChecks = 0
+            var stalledChecks = 0
             var last = (probes: -1, requests: -1)
-            while ContinuousClock.now < deadline, quietChecks < 5 {
+            var busy = false
+            while quietChecks < 5, stalledChecks < stalledCheckLimit {
                 let now = (probes: probes.value, requests: await loader.totalRequests)
-                let busy = await feed.hasPendingThumbnailWork() || updates.state.isActive
+                busy = await feed.hasPendingThumbnailWork() || updates.state.isActive
                 let stored = expected.allSatisfy { cache.hasUsableDiskData($0) }
                 quietChecks = stored && !busy && now == last ? quietChecks + 1 : 0
+                stalledChecks = now == last ? stalledChecks + 1 : 0
                 last = now
                 try await Task.sleep(for: .milliseconds(50))
             }
-            try #require(quietChecks >= 5, "The crawl did not settle within 20 seconds")
+            let missing = expected.filter { !cache.hasUsableDiskData($0) }.count
+            let state =
+                "missing on disk \(missing) of \(expected.count), busy \(busy), probes \(last.probes), "
+                + "requests \(last.requests), quiet checks \(quietChecks)"
+            try #require(
+                quietChecks >= 5, Comment(rawValue: "The crawl stopped making progress: \(state)"),
+                sourceLocation: sourceLocation)
             try await feed.waitForPrefetchToFinish()
         }
 
