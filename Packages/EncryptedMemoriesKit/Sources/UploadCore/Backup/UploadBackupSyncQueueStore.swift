@@ -423,65 +423,24 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         // The update statement ends after the transaction, as before.
         defer { sqlite3_finalize(updateStmt) }
         let committed = connection.immediateTransaction {
-            var selected: [UploadBackupClaimedEntry] = []
-            var selectStmt: OpaquePointer?
-            let listColumn =
-                readsList
-                ? """
-                ,
-                       EXISTS(SELECT 1 FROM temp.backup_local_read_failure h
-                              WHERE h.source_kind = backup_sync_queue.source_kind
-                                AND h.source_id = backup_sync_queue.source_id) AS local_read_failed
-                """ : ""
-            let selectSQL = """
-                SELECT \(Self.entryColumns)\(listColumn)
-                FROM backup_sync_queue
-                WHERE state IN (\(Self.runnableStateList))
-                  AND updated_at <= ?\(exclusion.clause)
-                ORDER BY \(readsList ? "local_read_failed ASC, " : "")revision_us DESC, updated_at ASC
-                LIMIT ?;
-                """
-            let prepared = sqlite3_prepare_v2(db, selectSQL, -1, &selectStmt, nil) == SQLITE_OK
-            if readsList, !prepared {
-                sqlite3_finalize(selectStmt)
-                listReadFailed = true
-                return false
-            }
-            guard requireOperational(prepared) else {
-                return false
-            }
-            sqlite3_bind_double(selectStmt, 1, claimedAt.timeIntervalSince1970)
-            // An exclusion that does not bind must not hide every row of its kind (#1194).
-            guard let limitParameter = try? bind(exclusion, to: selectStmt, from: 2) else {
-                sqlite3_finalize(selectStmt)
-                return false
-            }
-            sqlite3_bind_int(selectStmt, limitParameter, Int32(clamping: clampedLimit))
-            var selectResult = sqlite3_step(selectStmt)
-            while selectResult == SQLITE_ROW {
-                guard let source = sourceFromColumns(selectStmt, kindColumn: 0, idColumn: 1, resourceColumn: 2)
-                else {
-                    connection.markFailed()
-                    sqlite3_finalize(selectStmt)
+            let selected: [UploadBackupClaimedEntry]
+            if readsList {
+                let sql = Self.claimSelectSQL(
+                    stateFilter: "state IN (\(Self.runnableStateList))", dueTerm: "updated_at", exclusion: exclusion,
+                    readsList: true)
+                switch readClaimRows(
+                    sql: sql, claimedAt: claimedAt, exclusion: exclusion, limit: clampedLimit, readsList: true)
+                {
+                case .rows(let rows): selected = rows
+                case .listReadFailed:
+                    listReadFailed = true
                     return false
+                case .failed: return false
                 }
-                let revision = UploadBackupRevision(rawValue: sqlite3_column_int64(selectStmt, 3))
-                guard let entry = row(selectStmt, source: source, revision: revision, offset: 4) else {
-                    sqlite3_finalize(selectStmt)
-                    return false
-                }
-                let localReadFailure: StoreLookup<Void> =
-                    readsList ? (sqlite3_column_int(selectStmt, 11) != 0 ? .found(()) : .absent) : .unknown
-                selected.append(UploadBackupClaimedEntry(entry: entry, localReadFailure: localReadFailure))
-                selectResult = sqlite3_step(selectStmt)
-            }
-            sqlite3_finalize(selectStmt)
-            if readsList, selectResult != SQLITE_DONE {
-                listReadFailed = true
-                return false
-            }
-            guard requireOperational(selectResult == SQLITE_DONE) else {
-                return false
+            } else {
+                guard let rows = selectRunnable(limit: clampedLimit, claimedAt: claimedAt, exclusion: exclusion)
+                else { return false }
+                selected = rows
             }
 
             guard !selected.isEmpty else { return true }
@@ -521,6 +480,204 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             return true
         }
         return (committed ? claimed : nil, listReadFailed)
+    }
+
+    /// The most due rows that one claim sorts. More due rows are read state by state in index order instead.
+    static let sortedClaimDueLimit = 256
+
+    private enum ClaimRead {
+        case rows([UploadBackupClaimedEntry])
+        /// The read of a list-ordered claim failed; only the list is dropped, the queue is not marked failed.
+        case listReadFailed
+        case failed
+    }
+
+    /// The claim order is newest revision first, then the oldest update. `dueTerm` is `updated_at` or `+updated_at`: the
+    /// unary plus keeps the due test from choosing the `updated_at` index, so the read of one state follows
+    /// `backup_sync_queue_priority_idx` and stops after `LIMIT` due rows instead of sorting every due row.
+    private static func claimSelectSQL(
+        stateFilter: String, dueTerm: String, exclusion: SourceExclusion, readsList: Bool
+    ) -> String {
+        let listColumn =
+            readsList
+            ? """
+            ,
+                   EXISTS(SELECT 1 FROM temp.backup_local_read_failure h
+                          WHERE h.source_kind = backup_sync_queue.source_kind
+                            AND h.source_id = backup_sync_queue.source_id) AS local_read_failed
+            """ : ""
+        return """
+            SELECT \(entryColumns)\(listColumn)
+            FROM backup_sync_queue
+            WHERE \(stateFilter)
+              AND \(dueTerm) <= ?\(exclusion.clause)
+            ORDER BY \(readsList ? "local_read_failed ASC, " : "")revision_us DESC, updated_at ASC
+            LIMIT ?;
+            """
+    }
+
+    /// Call inside the claim transaction. One select of claim candidates; a failure marks the queue failed, except
+    /// that a failed list-ordered read only reports `listReadFailed`.
+    private func readClaimRows(
+        sql: String, claimedAt: Date, exclusion: SourceExclusion, limit: Int, readsList: Bool
+    ) -> ClaimRead {
+        var selectStmt: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(db, sql, -1, &selectStmt, nil) == SQLITE_OK
+        if readsList, !prepared {
+            sqlite3_finalize(selectStmt)
+            return .listReadFailed
+        }
+        guard requireOperational(prepared) else { return .failed }
+        sqlite3_bind_double(selectStmt, 1, claimedAt.timeIntervalSince1970)
+        // An exclusion that does not bind must not hide every row of its kind (#1194).
+        guard let limitParameter = try? bind(exclusion, to: selectStmt, from: 2) else {
+            sqlite3_finalize(selectStmt)
+            return .failed
+        }
+        sqlite3_bind_int(selectStmt, limitParameter, Int32(clamping: limit))
+        var selected: [UploadBackupClaimedEntry] = []
+        var selectResult = sqlite3_step(selectStmt)
+        while selectResult == SQLITE_ROW {
+            guard let source = sourceFromColumns(selectStmt, kindColumn: 0, idColumn: 1, resourceColumn: 2)
+            else {
+                connection.markFailed()
+                sqlite3_finalize(selectStmt)
+                return .failed
+            }
+            let revision = UploadBackupRevision(rawValue: sqlite3_column_int64(selectStmt, 3))
+            guard let entry = row(selectStmt, source: source, revision: revision, offset: 4) else {
+                sqlite3_finalize(selectStmt)
+                return .failed
+            }
+            let localReadFailure: StoreLookup<Void> =
+                readsList ? (sqlite3_column_int(selectStmt, 11) != 0 ? .found(()) : .absent) : .unknown
+            selected.append(UploadBackupClaimedEntry(entry: entry, localReadFailure: localReadFailure))
+            selectResult = sqlite3_step(selectStmt)
+        }
+        sqlite3_finalize(selectStmt)
+        if readsList, selectResult != SQLITE_DONE { return .listReadFailed }
+        guard requireOperational(selectResult == SQLITE_DONE) else { return .failed }
+        return .rows(selected)
+    }
+
+    /// How one claim reads its candidates, chosen from capped counts of the due rows.
+    enum ClaimReadPlan: Equatable {
+        /// No row is due.
+        case none
+        /// One select over the three runnable states: at most `sortedClaimDueLimit` rows are due, so sorting them is
+        /// cheap, or a file claim filter is present and the claim keeps the read of before.
+        case single
+        /// One select per state, merged in claim order. A state in `walking` follows the revision index, which already
+        /// holds the order; every other state is sorted as `single` does.
+        case byState(walking: [String])
+    }
+
+    /// Call inside the claim transaction. The claim takes the first `limit` due rows of the three runnable states in claim
+    /// order. Nil when a read failed.
+    private func selectRunnable(
+        limit: Int, claimedAt: Date, exclusion: SourceExclusion
+    ) -> [UploadBackupClaimedEntry]? {
+        guard let plan = claimReadPlanLocked(claimedAt: claimedAt, admittingFiles: exclusion.files) else { return nil }
+        switch plan {
+        case .none:
+            return []
+        case .single:
+            let sql = Self.claimSelectSQL(
+                stateFilter: "state IN (\(Self.runnableStateList))", dueTerm: "updated_at", exclusion: exclusion,
+                readsList: false)
+            guard
+                case .rows(let rows) = readClaimRows(
+                    sql: sql, claimedAt: claimedAt, exclusion: exclusion, limit: limit, readsList: false)
+            else { return nil }
+            return rows
+        case .byState(let walking):
+            // Each state is read alone, in claim order, with its own `LIMIT`; the first `limit` rows of the merged
+            // answers are the first `limit` rows of the union.
+            var candidates: [UploadBackupClaimedEntry] = []
+            for state in Self.runnableStates {
+                let sql = Self.runnableStateSQL(state: state, walking: walking.contains(state), exclusion: exclusion)
+                guard
+                    case .rows(let rows) = readClaimRows(
+                        sql: sql, claimedAt: claimedAt, exclusion: exclusion, limit: limit, readsList: false)
+                else { return nil }
+                candidates += rows
+            }
+            let ordered = candidates.enumerated().sorted { left, right in
+                let (a, b) = (left.element.entry, right.element.entry)
+                if a.revision.rawValue != b.revision.rawValue { return a.revision.rawValue > b.revision.rawValue }
+                if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
+                return left.offset < right.offset
+            }
+            return ordered.prefix(limit).map(\.element)
+        }
+    }
+
+    /// Which read a claim uses, and what each read costs:
+    /// - With a file claim filter (the macOS folder queue) the claim keeps the one select that sorts every due row, and
+    ///   runs no count. The filter can refuse many due rows (a blocked volume), and a walk of the revision index would
+    ///   look up each refused row one by one. This read costs what it cost before.
+    /// - Up to `sortedClaimDueLimit` due rows run the same select. The count that tells this reads at most
+    ///   `sortedClaimDueLimit + 1` index entries.
+    /// - More due rows would sort a long first backup on every claim, so each state is read in revision order instead.
+    ///   A state follows the revision index only when at most `sortedClaimDueLimit` of its rows are not due yet: the
+    ///   walk passes those rows, and a state with more of them keeps the sorted read.
+    ///
+    /// Both counts read index entries only and ignore the excluded sources: the sources that the exclusion names are
+    /// the few that run now, so they change a count by a handful of rows at most.
+    private func claimReadPlanLocked(claimedAt: Date, admittingFiles files: BackupFileClaimFilter?) -> ClaimReadPlan? {
+        if files != nil { return .single }
+        let cap = Self.sortedClaimDueLimit + 1
+        guard
+            let due = cappedCount(
+                """
+                SELECT COUNT(*) FROM (
+                  SELECT 1 FROM backup_sync_queue WHERE state IN (\(Self.runnableStateList))
+                    AND updated_at <= ? LIMIT \(cap));
+                """, claimedAt: claimedAt)
+        else { return nil }
+        if due == 0 { return ClaimReadPlan.none }
+        if due <= Self.sortedClaimDueLimit { return .single }
+        var walking: [String] = []
+        for state in Self.runnableStates {
+            guard
+                let later = cappedCount(
+                    "SELECT COUNT(*) FROM (SELECT 1 FROM backup_sync_queue WHERE state='\(state)' AND updated_at > ? LIMIT \(cap));",
+                    claimedAt: claimedAt)
+            else { return nil }
+            if later <= Self.sortedClaimDueLimit { walking.append(state) }
+        }
+        return .byState(walking: walking)
+    }
+
+    /// The read of one runnable state. `+updated_at` keeps the due test from choosing the `updated_at` index, so the
+    /// read follows `backup_sync_queue_priority_idx` and stops after `LIMIT` due rows.
+    private static func runnableStateSQL(state: String, walking: Bool, exclusion: SourceExclusion) -> String {
+        claimSelectSQL(
+            stateFilter: "state='\(state)'", dueTerm: walking ? "+updated_at" : "updated_at", exclusion: exclusion,
+            readsList: false)
+    }
+
+    /// The read plan of a claim at `claimedAt`, as the claim would choose it now. For tests.
+    func claimReadPlan(claimedAt: Date, admittingFiles files: BackupFileClaimFilter? = nil) -> ClaimReadPlan? {
+        connection.withLock { claimReadPlanLocked(claimedAt: claimedAt, admittingFiles: files) }
+    }
+
+    /// The SQLite plan of the read of one runnable state. For tests.
+    func runnableReadPlan(of state: String, walking: Bool) -> String {
+        connection.withLock {
+            SQLiteBinding.queryPlan(
+                of: Self.runnableStateSQL(state: state, walking: walking, exclusion: SourceExclusion([])), in: db)
+        }
+    }
+
+    /// The count of a `COUNT(*)` read with `claimedAt` as its one parameter. Nil when the read failed.
+    private func cappedCount(_ sql: String, claimedAt: Date) -> Int? {
+        var stmt: OpaquePointer?
+        guard requireOperational(sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK) else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, claimedAt.timeIntervalSince1970)
+        guard requireOperational(sqlite3_step(stmt) == SQLITE_ROW) else { return nil }
+        return Int(sqlite3_column_int(stmt, 0))
     }
 
     /// Streams the rows that keep the backup incomplete, newest revision first, until `body` returns false.

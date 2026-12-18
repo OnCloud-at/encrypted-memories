@@ -664,14 +664,7 @@ public final class TimelineOrderMetadataStore {
     }
 
     public func workQueryPlan() -> String {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "EXPLAIN QUERY PLAN " + Self.workSQL, -1, &stmt, nil) == SQLITE_OK else {
-            return ""
-        }
-        defer { sqlite3_finalize(stmt) }
-        var lines: [String] = []
-        while sqlite3_step(stmt) == SQLITE_ROW { if let line = string(stmt, 3) { lines.append(line) } }
-        return lines.joined(separator: " | ")
+        SQLiteBinding.queryPlan(of: Self.workSQL, in: db)
     }
 
     /// Binds the key of `uid` to parameters 1 and 2. A failed bind leaves its parameter NULL, so the caller must not
