@@ -436,6 +436,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         await sharedAlbumSnapshotCache.invalidateAll()
         await presentationNodeReads.invalidateAndJoin()
         await accountInfoRefreshes.invalidateAndJoin()
+        await streamSource?.shutdown()
 
         let timelineTask = timelineLoadTask?.task
         timelineLoadTask = nil

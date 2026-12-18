@@ -86,6 +86,9 @@ actor PhotoVideoStreamSource {
 
     private var shareKey: UnlockableKey?
     private var nodeKeyCache: [String: UnlockableKey] = [:]
+    /// Link reads that run now. A caller that asks for the same link, with the same priority and cause, while a read
+    /// runs waits for that read. Nothing is kept after the read ended, so every later caller asks the server again.
+    private let linkReads = SharedInFlightOperations<LinkReadKey, LinkBody>()
 
     /// How long after `prefetchEncrypted` resolved a clip the next `prepare` of the same clip reuses that answer.
     /// The block addresses in the answer age with it; the lifetime of Proton block URLs is not stated in this
@@ -385,10 +388,30 @@ actor PhotoVideoStreamSource {
         return key
     }
 
+    /// Ends the link reads that run now and waits until they ended, before the account shuts down. A caller that waits
+    /// for one of them gets an error.
+    func shutdown() async {
+        await linkReads.invalidateAndJoin()
+    }
+
+    #if DEBUG
+        /// Returns once `count` link reads wait for an answer. A test starts the next caller only after that.
+        func waitUntilLinkReadsWait(_ count: Int) async { await linkReads.waitUntilCallersWait(count) }
+
+        var waitingLinkReads: Int { get async { await linkReads.waitingCallers } }
+    #endif
+
     // MARK: - Endpoints
 
-    private func fetchLink(_ linkID: String) async throws -> LinkBody {
-        try await session.getJSON("/drive/shares/\(shareID)/links/\(linkID)", as: LinkResponse.self).link
+    /// One link read. Callers that overlap in time share one request and its answer, or its error: a refusal reaches
+    /// every caller that joined, and a caller that starts after the read ended sends its own request. The key holds the
+    /// priority and the cause, so a caller never joins a request with another priority or accounting.
+    func fetchLink(_ linkID: String) async throws -> LinkBody {
+        let key = LinkReadKey(
+            linkID: linkID, priority: ProtonRequestContext.priority, cause: ProtonRequestContext.cause)
+        return try await linkReads.run(key) { [session, shareID] in
+            try await session.getJSON("/drive/shares/\(shareID)/links/\(linkID)", as: LinkResponse.self).link
+        }
     }
 
     /// Pages through the revision's blocks (FromBlockIndex is 1-based) until all are collected.
@@ -466,6 +489,12 @@ private struct ShareBootstrap: Decodable {
         case key = "Key"
         case passphrase = "Passphrase"
     }
+}
+
+private struct LinkReadKey: Hashable, Sendable {
+    let linkID: String
+    let priority: ProtonRequestPriority
+    let cause: ProtonRequestCause?
 }
 
 private struct LinkResponse: Decodable {

@@ -15,6 +15,9 @@ actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable> {
 
     private var flights: [UUID: Flight] = [:]
     private var current: [Key: UUID] = [:]
+    #if DEBUG
+        private var callerCountWatchers: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    #endif
 
     func run(
         _ key: Key,
@@ -33,6 +36,17 @@ actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable> {
 
     /// The callers that wait now, over all running operations.
     var waitingCallers: Int { flights.values.reduce(0) { $0 + $1.waiters.count } }
+
+    #if DEBUG
+        /// Returns once `count` callers wait, without a clock. It lets a test start the next caller only after the
+        /// previous one joined.
+        func waitUntilCallersWait(_ count: Int) async {
+            if waitingCallers >= count { return }
+            await withCheckedContinuation { continuation in
+                callerCountWatchers.append((count, continuation))
+            }
+        }
+    #endif
 
     func invalidate() {
         current.removeAll()
@@ -71,6 +85,12 @@ actor SharedInFlightOperations<Key: Hashable & Sendable, Value: Sendable> {
         if Task.isCancelled {
             cancelWaiter(waiterID)
         }
+        #if DEBUG
+            let waiting = waitingCallers
+            let ready = callerCountWatchers.filter { $0.count <= waiting }
+            callerCountWatchers.removeAll { $0.count <= waiting }
+            for watcher in ready { watcher.continuation.resume() }
+        #endif
     }
 
     private func cancelWaiter(_ waiterID: UUID) {
