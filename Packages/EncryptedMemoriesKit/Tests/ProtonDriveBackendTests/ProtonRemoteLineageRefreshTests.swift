@@ -59,6 +59,93 @@ extension DriveSessionStubSuite {
             #expect(!exported.contains("bad-decrypt") && !exported.contains("good"))
         }
 
+        enum EventFeed: CaseIterable, Sendable {
+            case quiet, resumedBuildOnQuietFeed, oneEvent, moreEvents, refresh, otherCursor, failingRequest
+        }
+
+        /// The proof pass of a rebuild reads the relationships of the first listing pass only when no event followed
+        /// the event of that pass. Every other answer lists the library again. Both ways store the same proofs.
+        @Test(arguments: EventFeed.allCases)
+        func theProofPassListsAgainUnlessTheEventFeedIsQuiet(feed: EventFeed) async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let content = try #require(
+                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
+            defer { content.close() }
+            let keys = try LineageKeys()
+            let stamp = "2026-07-10T07:00:00.123Z"
+            func attributes(_ cloudID: String) -> String {
+                #"{"Common":{"Digests":{"SHA1":"abcd"}},"iOS.photos":{"ICloudID":"\#(cloudID)","ModificationTime":"\#(stamp)"}}"#
+            }
+            StubURLProtocol.reset()
+            StubURLProtocol.route("GET /drive/volumes/vol1/events/latest", json: #"{"Code":1000,"EventID":"one"}"#)
+            let listed: [[String: Any]] = [
+                ["LinkID": "live", "CaptureTime": 2, "Tags": [3], "RelatedPhotos": [["LinkID": "live-video"]]],
+                ["LinkID": "simple", "CaptureTime": 1, "Tags": [], "RelatedPhotos": []],
+            ]
+            let listing = try JSONSerialization.data(withJSONObject: ["Code": 1000, "Photos": listed])
+            StubURLProtocol.route(
+                "GET /drive/volumes/vol1/photos", json: String(decoding: listing, as: UTF8.self))
+            try routeMetadata([
+                try keys.activePhoto("live", attributes: attributes("cloud-live")),
+                try keys.activePhoto("live-video", attributes: attributes("cloud-live")),
+                try keys.activePhoto("simple", attributes: attributes("cloud-simple")),
+            ])
+            let event =
+                #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"live-video","Type":2,"State":1}}"#
+            switch feed {
+            case .quiet, .resumedBuildOnQuietFeed:
+                routeEventPage(from: "one", json: #"{"Code":1000,"EventID":"one","More":0,"Refresh":0,"Events":[]}"#)
+            case .oneEvent:
+                routeEventPage(
+                    from: "one", json: #"{"Code":1000,"EventID":"two","More":0,"Refresh":0,"Events":[\#(event)]}"#)
+            case .moreEvents:
+                routeEventPage(from: "one", json: #"{"Code":1000,"EventID":"one","More":1,"Refresh":0,"Events":[]}"#)
+            case .refresh:
+                routeEventPage(from: "one", json: #"{"Code":1000,"EventID":"one","More":0,"Refresh":1,"Events":[]}"#)
+            case .otherCursor:
+                routeEventPage(from: "one", json: #"{"Code":1000,"EventID":"two","More":0,"Refresh":0,"Events":[]}"#)
+            case .failingRequest:
+                StubURLProtocol.route("GET /drive/volumes/vol1/events/one", status: 404, json: #"{"Code":2501}"#)
+            }
+
+            let modified = try #require(InternetDateParser().date(from: stamp))
+            let live = UploadBackupExternalIdentity(identifier: "cloud-live", modificationDate: modified)
+            let simple = UploadBackupExternalIdentity(identifier: "cloud-simple", modificationDate: modified)
+            if feed == .resumedBuildOnQuietFeed {
+                // An earlier run staged the window of the first link and stopped.
+                var hasher = SHA256()
+                for id in ["live", "live-video", "simple"] {
+                    hasher.update(data: Data(id.utf8))
+                    hasher.update(data: Data([0]))
+                }
+                let build = try #require(
+                    content.beginRemoteContentIndexBuild(
+                        hashKeyEpoch: "epoch", eventID: "one",
+                        sourceFingerprint: hasher.finalize().map { String(format: "%02x", $0) }.joined(), total: 3,
+                        updatedAt: Date()))
+                #expect(
+                    content.appendRemoteContentIndexBuild(
+                        records: [], unresolvedIssues: [],
+                        externalIdentities: [
+                            UploadRemoteExternalIdentityRecord(remoteLinkID: "live", externalIdentity: live)
+                        ],
+                        hashKeyEpoch: "epoch", buildID: build.buildID, nextCursor: 1, updatedAt: Date()))
+            }
+
+            try await ProtonUploadDedupeService.refreshRemoteContentIndex(
+                material: Self.material(rootKey: keys.root), session: makeSession(), crypto: keys.crypto,
+                store: content, lineageStore: nil, progress: { _ in })
+
+            let listRequests = StubURLProtocol.requests().filter { $0.path.hasPrefix("/drive/volumes/vol1/photos") }
+            #expect(listRequests.count == (feed == .quiet ? 1 : 2))
+            #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "one")
+            let proofs = content.remoteAssetRecords(for: [live, simple], hashKeyEpoch: "epoch")
+            #expect(proofs[live]?.remoteLinkIDs == ["live", "live-video"] && proofs[live]?.resourceCount == 2)
+            #expect(proofs[simple]?.remoteLinkIDs == ["simple"] && proofs[simple]?.resourceCount == 1)
+        }
+
         /// An event page with several photos unlocks the parent key once for the whole page, not once per photo.
         @Test func anEventPageUnlocksTheRootKeyOncePerPageNotOncePerPhoto() async throws {
             let fixture = try RepairFixture(unresolved: [])
