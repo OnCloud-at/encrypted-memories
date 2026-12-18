@@ -315,6 +315,13 @@ struct VolumeEventPage: Decodable {
         case refresh = "Refresh"
     }
 
+    init(events: [Item], eventID: String, hasMore: Bool, requiresRefresh: Bool) {
+        self.events = events
+        self.eventID = eventID
+        self.hasMore = hasMore
+        self.requiresRefresh = requiresRefresh
+    }
+
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         events = try values.decodeIfPresent([Item].self, forKey: .events) ?? []
