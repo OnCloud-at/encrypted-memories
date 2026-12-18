@@ -1816,23 +1816,33 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         let count: Int
     }
 
-    /// Counts every row of the queue in one grouped read and hands each row to `visit`, which `summary()` and
-    /// `queueCounts()` both use. A visit that returns false ends the read at that row (false); nil when the read could
-    /// not run; true after the last row. Call it with the connection lock held.
+    /// The states whose rows carry a stored reason and a source kind that the counts keep apart: a waiting or checking row.
+    private static let checkStateList =
+        "'\(UploadBackupSyncQueueState.discovered.rawValue)', "
+        + "'\(UploadBackupSyncQueueState.checking.rawValue)'"
+
+    /// Counts every row of the queue and hands each row to `visit`, which `summary()` and `queueCounts()` both use.
+    /// The rows of a waiting or checking state are grouped by source kind and stored reason. The counts of every other
+    /// state need neither, so they come from the state index alone and the stored errors of the rest of the queue stay
+    /// unread. A visit that returns false ends the read at that row (false); nil when the read could not run; true
+    /// after the last row. Call it with the connection lock held.
     private func aggregateRowsLocked(_ visit: (AggregateRow) -> Bool) -> Bool? {
+        let counts = """
+            SELECT state, NULL, NULL, COUNT(*) FROM backup_sync_queue
+            WHERE state NOT IN (\(Self.checkStateList)) GROUP BY state;
+            """
+        let checks = """
+            SELECT state, source_kind, last_error, COUNT(*) FROM backup_sync_queue
+            WHERE state IN (\(Self.checkStateList)) GROUP BY state, source_kind, last_error;
+            """
+        guard let countsCompleted = aggregateRowsLocked(sql: counts, visit) else { return nil }
+        guard countsCompleted else { return false }
+        return aggregateRowsLocked(sql: checks, visit)
+    }
+
+    private func aggregateRowsLocked(sql: String, _ visit: (AggregateRow) -> Bool) -> Bool? {
         var stmt: OpaquePointer?
-        guard
-            requireOperational(
-                sqlite3_prepare_v2(
-                    db,
-                    """
-                    SELECT state, source_kind,
-                           CASE WHEN state IN ('discovered','checking') THEN last_error END AS check_reason, COUNT(*)
-                    FROM backup_sync_queue GROUP BY state, source_kind, check_reason;
-                    """,
-                    -1, &stmt, nil
-                ) == SQLITE_OK)
-        else { return nil }
+        guard requireOperational(sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK) else { return nil }
         defer { sqlite3_finalize(stmt) }
         var stepResult = sqlite3_step(stmt)
         while stepResult == SQLITE_ROW {

@@ -48,7 +48,7 @@ final class UploadBackupSyncQueueManifestRecoveryTests: XCTestCase {
     private func makeUnknownStateQueue() throws -> SQLiteReadInterrupt {
         store = try makeStore(file: "unknown-state.sqlite")
         XCTAssertTrue(store!.upsert(entry("unknown")))
-        XCTAssertTrue(store!.upsert(entry("known")))
+        XCTAssertTrue(store!.upsert(entry("known", state: .completed)))
         var handle: OpaquePointer?
         let url = tempDir.appendingPathComponent("unknown-state.sqlite")
         XCTAssertEqual(sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
@@ -60,7 +60,7 @@ final class UploadBackupSyncQueueManifestRecoveryTests: XCTestCase {
         sqlite3_close(handle)
         // A temporary failure behind the unknown state: the interrupt armed by the second row also ends the step that
         // returns it, so only the unknown row comes back before it.
-        return try SQLiteReadInterrupt(in: store!, matching: "GROUP BY state, source_kind", afterRows: 2)
+        return try SQLiteReadInterrupt(in: store!, matching: "SELECT state, NULL, NULL", afterRows: 2)
     }
 
     func testAnUnknownStateBeforeATemporaryStepFailureStaysALastingFailure() throws {
@@ -136,6 +136,7 @@ final class UploadBackupSyncQueueManifestRecoveryTests: XCTestCase {
         let source = entry("known").source
         let readers: [(String, (UploadBackupSyncQueueManifestStore) -> Bool)] = [
             ("SELECT state, source_kind", { $0.summary() == nil }),
+            ("SELECT state, NULL, NULL", { $0.summary() == nil }),
             ("SELECT COUNT(*) FROM backup_sync_queue", { $0.count() == nil }),
             ("SELECT value FROM backup_sync_queue_info WHERE key=?", { $0.catalogReplayState() == nil }),
             (
