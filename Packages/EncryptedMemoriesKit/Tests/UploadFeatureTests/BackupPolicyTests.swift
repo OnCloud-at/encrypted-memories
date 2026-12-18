@@ -188,19 +188,23 @@ final class LibraryWorkloadGovernorPolicyTests: XCTestCase {
             ).maxConcurrentItems, 1)
     }
 
-    func testBackgroundLocationYieldsToVisibleMediaAndActiveTransfers() {
+    func testBackgroundLocationStopsForVisibleMediaAndCriticalHeatAndOnlySlowsAtSeriousHeat() {
         let policy = LibraryWorkloadGovernorPolicy()
+        func budget(_ signals: LibraryWorkloadSignals = .unconstrained) -> LibraryWorkloadBudget {
+            policy.budget(for: .backgroundLocationCrawl, signals: signals)
+        }
 
-        XCTAssertFalse(policy.budget(for: .backgroundLocationCrawl).shouldYield)
-        XCTAssertTrue(
-            policy.budget(
-                for: .backgroundLocationCrawl,
-                signals: LibraryWorkloadSignals(hasVisibleMediaDemand: true)
-            ).shouldYield)
-        XCTAssertTrue(
-            policy.budget(
-                for: .backgroundLocationCrawl,
-                signals: LibraryWorkloadSignals(hasActiveUserInitiatedTransfer: true)
-            ).shouldYield)
+        XCTAssertEqual(budget(), LibraryWorkloadBudget(maxConcurrentItems: 1))
+        XCTAssertEqual(
+            budget(LibraryWorkloadSignals(thermalLevel: .fair)), LibraryWorkloadBudget(maxConcurrentItems: 1))
+        XCTAssertEqual(
+            budget(LibraryWorkloadSignals(thermalLevel: .serious)),
+            LibraryWorkloadBudget(maxConcurrentItems: 1, isThrottled: true), "serious heat slows the crawl")
+        XCTAssertTrue(budget(LibraryWorkloadSignals(thermalLevel: .critical)).shouldYield)
+        XCTAssertTrue(budget(LibraryWorkloadSignals(hasVisibleMediaDemand: true)).shouldYield)
+        // A permanent Low Power Mode or a long first backup must not keep the Map index from ever finishing.
+        XCTAssertEqual(
+            budget(LibraryWorkloadSignals(isLowPowerMode: true, hasActiveUserInitiatedTransfer: true)),
+            LibraryWorkloadBudget(maxConcurrentItems: 1))
     }
 }
