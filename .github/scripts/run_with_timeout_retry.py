@@ -3,7 +3,8 @@
 
 Usage: run_with_timeout_retry.py <minutes> <command> [argument...]
 
-An attempt that reached the limit ends with its whole process group (TERM, then KILL after 10 seconds). Only that case is
+An attempt that reached the limit ends with its whole process group: TERM, up to 10 seconds for every member to end (xcodebuild
+closes its result bundle then), and KILL for a member that is still alive. Only that case is
 retried, once: a command that ends by itself keeps its exit status, so a failed test is never run again by this script.
 A second attempt that reaches the limit ends the script with exit status 124. The result bundle that
 IOS_TEST_RESULT_BUNDLE_PATH names is moved aside before the retry, because xcodebuild refuses to write over a bundle.
@@ -16,6 +17,7 @@ import sys
 import time
 
 KILL_GRACE_SECONDS = 10
+POLL_SECONDS = 0.05
 TIMEOUT_STATUS = 124
 
 
@@ -49,6 +51,34 @@ def signal_group(process, signum):
         raise
 
 
+def group_gone(process):
+    """True when no live member of the process group is left. The leader is reaped first, so that it no longer counts."""
+    process.poll()
+    try:
+        os.killpg(process.pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        # macOS refuses the probe for a group that has only exited members, and for a leader that is exiting right now.
+        # Once the leader is reaped nothing alive is left; before that the caller keeps polling.
+        return process.returncode is not None
+    return False
+
+
+def end_group(process):
+    """End the process group of the command: TERM, up to KILL_GRACE_SECONDS for every member to end, then KILL.
+
+    The leader (a shell script) ends on TERM at once, and the real work (xcodebuild) runs in a child. KILL right after the
+    leader would take the grace away from that child and leave its result bundle without screenshots and hierarchies.
+    The last KILL also covers a child that outlives its leader, and it raises when the end of the group is not confirmed."""
+    if not signal_group(process, signal.SIGTERM):
+        return
+    deadline = time.monotonic() + KILL_GRACE_SECONDS
+    while not group_gone(process) and time.monotonic() < deadline:
+        time.sleep(POLL_SECONDS)
+    signal_group(process, signal.SIGKILL)
+
+
 def run_attempt(command, seconds):
     """The exit status of the command, or None when it reached the limit and its process group was ended."""
     process = subprocess.Popen(command, start_new_session=True)
@@ -56,13 +86,7 @@ def run_attempt(command, seconds):
         return process.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
         pass
-    if signal_group(process, signal.SIGTERM):
-        try:
-            process.wait(timeout=KILL_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
-            pass
-        # A child can outlive its leader, even when the leader exited on TERM.
-        signal_group(process, signal.SIGKILL)
+    end_group(process)
     process.wait()
     return None
 
