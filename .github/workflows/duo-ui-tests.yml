@@ -22,6 +22,8 @@ on:
       - "scripts/build-paths.sh"
       - ".github/scripts/nightly_ui_evidence.py"
       - ".github/scripts/run_ui_tests_with_retry.sh"
+      - ".github/scripts/stop_after_failed_cases.py"
+      - ".github/scripts/run_with_timeout_retry.py"
       - ".github/scripts/create_duo_simulator.py"
       - ".github/scripts/ios_simulator.py"
       - ".github/workflows/duo-ui-tests.yml"

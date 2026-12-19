@@ -96,6 +96,8 @@ UI_TOOLING = (
     ".github/scripts/release_upgrade_config.json",
     ".github/scripts/runner_state.sh",
     ".github/scripts/run_ui_tests_with_retry.sh",
+    ".github/scripts/run_with_timeout_retry.py",
+    ".github/scripts/stop_after_failed_cases.py",
     ".github/scripts/test_queue_path_policy.py",
     ".github/scripts/verify_xcode_toolchain.sh",
     "App/Info.plist",

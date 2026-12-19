@@ -2,12 +2,21 @@
 # Run the iOS UI tests, and run them once more when the XCTest runner failed to bootstrap before any test case started.
 # Usage: run_ui_tests_with_retry.sh <command> [arguments...]
 # A failed test, a wait that ran out of time and any other failure are never retried.
+# The command ends after UI_TEST_FAIL_FAST_AFTER (default 8) different failed test cases in a row, with exit status 123
+# (stop_after_failed_cases.py). A broad regression then ends in minutes with the names of the failed cases and not after the
+# whole suite. 0 turns this off. Waits and retries of the tests do not change.
 set -uo pipefail
 
 # How often the command may be repeated. A later change of the policy is this line.
 max_retries="${UI_TEST_MAX_RETRIES:-1}"
 if [[ ! "$max_retries" =~ ^(0|[1-9][0-9]*)$ ]]; then
   echo "UI_TEST_MAX_RETRIES must be a whole number." >&2
+  exit 64
+fi
+# After this many different failed test cases in a row (no passed case in between) the run ends. 0 never ends it.
+fail_fast_after="${UI_TEST_FAIL_FAST_AFTER:-8}"
+if [[ ! "$fail_fast_after" =~ ^(0|[1-9][0-9]*)$ ]]; then
+  echo "UI_TEST_FAIL_FAST_AFTER must be a whole number." >&2
   exit 64
 fi
 if [[ $# -eq 0 ]]; then
@@ -56,7 +65,7 @@ attempt=1
 retried=false
 while true; do
   log="$logs/ios-ui-attempt$attempt.log"
-  "$@" 2>&1 | tee "$log"
+  python3 -I "$(dirname "${BASH_SOURCE[0]}")/stop_after_failed_cases.py" "$fail_fast_after" "$@" 2>&1 | tee "$log"
   statuses=("${PIPESTATUS[@]}")
   status=${statuses[0]}
   # Include case retries inside a successful xcodebuild run. The result bundle remains authoritative.

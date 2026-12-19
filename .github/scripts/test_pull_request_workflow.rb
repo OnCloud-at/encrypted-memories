@@ -706,7 +706,7 @@ class PullRequestWorkflowTests < Minitest::Test
     end
     %w[iOSApp/** iOSWidget/** project.yml scripts/verify-ios-app-tests.sh scripts/build-paths.sh
        .github/scripts/run_ui_tests_with_retry.sh .github/scripts/nightly_ui_evidence.py
-       .github/scripts/ios_simulator.py
+       .github/scripts/ios_simulator.py .github/scripts/stop_after_failed_cases.py .github/scripts/run_with_timeout_retry.py
        .github/workflows/duo-ui-tests.yml].each do |path|
       assert_includes paths, path
     end
@@ -1160,6 +1160,7 @@ class PullRequestWorkflowTests < Minitest::Test
     .github/scripts/list_retried_tests.py .github/scripts/run_ui_tests_with_retry.sh .github/scripts/nightly_ui_evidence.py
     .github/scripts/release_nightly_gate.py .github/scripts/self_hosted_runner.py .github/scripts/ios_simulator.py
     .github/scripts/cancel_superseded_queue_run.py .github/scripts/queue_path_policy.py .github/scripts/check_test_rules.py
+    .github/scripts/stop_after_failed_cases.py
     .github/scripts/capture_test_log.sh .github/scripts/run_with_runner_samples.sh .github/test-duration-baseline.json
     scripts/verify-ios-app-tests.sh iOSUITests/UITestApplication.swift
   ].freeze

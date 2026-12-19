@@ -245,6 +245,17 @@ It lists the longest interval per test and omits the element text. Check the wai
 A slow runner can also cause this pattern. These warnings do not change the test result.
 The result bundle determines the verdict. The timing report cannot trigger a retry or change that verdict.
 
+The UI wrapper also ends a run that has a broad regression. After 8 different failed test cases in a row (no passed case
+in between; `UI_TEST_FAIL_FAST_AFTER`, and 0 turns this off) it ends the test command with its process group and exits with
+status 123 (`.github/scripts/stop_after_failed_cases.py`). The group gets TERM and up to 10 seconds to shut down
+before KILL. A case that fails again in its repeat counts once. A failed wait takes up to 300 seconds, and the iPhone
+Duo runs each failed case twice, so the stop comes in time only when the series begins early enough; otherwise the step
+still reaches its limit. The error annotation and the summary name the failed cases. The result bundle can be incomplete.
+On a hosted runner the job counts as a real failure and no retry starts. A failed job on the self-hosted Mac, a stop included, is
+run again on hosted runners, except for a full disk, which is never retried; the re-run report does not list the names of the stop. A normal failure of a few
+tests never reaches the limit. The wrapper is used by the nightly, the Duo and the manual queue workflows; the local gate
+command does not use it.
+
 `./scripts/verify-ios-app-tests.sh ui` runs the UI tests. They launch the app in the simulator on an offline test
 account and tap through it. They need no Proton account and no network. Add a UI test when you add a user action.
 On the iOS 26.5 runtime XCTest reports elements as not hittable that a touch reaches; tap such an element by coordinate with

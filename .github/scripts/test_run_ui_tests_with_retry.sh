@@ -17,6 +17,7 @@ trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 mkdir "$work/bin"
 printf '#!/bin/sh\nexit 0\n' > "$work/bin/xcrun"
 chmod +x "$work/bin/xcrun"
+real_python="$(command -v python3)"
 export PATH="$work/bin:$PATH"
 failures=0
 # The hygiene job runs this test inside a step that has a real step summary and step output. No call of the test
@@ -206,12 +207,229 @@ contains 'case retry names the journey' "$case_dir/summary" 'Photo.Menu testOpen
 lacks 'no second launch of the suite' "$case_dir/output" 'retried=true'
 
 new_case failed_report
-printf '#!/usr/bin/env bash\nexit 2\n' > "$case_dir/bin/python3"
+# Only the timing report breaks; every other script of the wrapper runs with the real interpreter.
+printf '#!/usr/bin/env bash\n[[ "$*" == *report_test_durations* ]] && exit 2\nexec %q "$@"\n' "$real_python" > "$case_dir/bin/python3"
 chmod +x "$case_dir/bin/python3"
 printf '65|%s failed (1.2 seconds).\n' "$row" > "$case_dir/script"
 run_case
 expect 'the UI result survives a broken timing report' 65 "$status"
 contains 'unavailable timing report' "$case_dir/stdout" 'UI timing report unavailable'
+
+# 6. Fail fast: the run ends after a number of different failed test cases in a row (stop_after_failed_cases.py).
+case_line() { # test method, result
+  printf "Test Case '-[EncryptedMemoriesMobileUITests.MobileLibraryUITests %s]' %s (301.250 seconds).\n" "$1" "$2"
+}
+# The fake command prints the lines of "$case_dir/stream". With a mode (third argument) it then waits and prints a last line that
+# must never show: "hang" is a shell and a sleep that both end on TERM, "grace" leaves a child that needs one second after TERM.
+# A fourth argument is one more environment assignment for the run.
+fail_fast_case() { # name, limit, [mode], [assignment]; the lines are on stdin
+  new_case "$1"
+  cat > "$case_dir/stream"
+  cat > "$case_dir/fake-tests" <<FAKE
+#!/usr/bin/env bash
+echo "attempt" >> "$case_dir/calls"
+if [[ "\${FAKE_MODE:-}" == grace ]]; then
+  # The leader ends on TERM at once; the child cleans up like xcodebuild that closes its result bundle. The lines come after
+  # the child has installed its trap.
+  ( trap 'echo "child got TERM"; sleep 1; echo "child cleanup done"; exit 0' TERM; : > "$case_dir/child-ready"; for _ in \$(seq 150); do sleep 0.2; done ) &
+  until [[ -e "$case_dir/child-ready" ]]; do sleep 0.05; done
+fi
+cat "$case_dir/stream"
+if [[ "\${FAKE_MODE:-}" == hang ]]; then sleep 30; echo "NEVER SEEN"; fi
+if [[ "\${FAKE_MODE:-}" == grace ]]; then wait; echo "NEVER SEEN"; fi
+exit "\${FAKE_STATUS:-65}"
+FAKE
+  chmod +x "$case_dir/fake-tests"
+  run_case UI_TEST_FAIL_FAST_AFTER="$2" ${3:+FAKE_MODE=$3} ${4:+"$4"}
+}
+fail_fast_case stops 3 hang < <(case_line testA failed; case_line testB failed; case_line testC failed)
+expect 'fail fast: exit status' 123 "$status"; expect 'fail fast: one attempt' 1 "$(attempts)"
+contains 'fail fast: names the cases' "$case_dir/stdout" 'MobileLibraryUITests/testA; MobileLibraryUITests/testB; MobileLibraryUITests/testC'
+contains 'fail fast: annotation' "$case_dir/stdout" '::error title=UI tests stopped after 3 failed cases in a row::'
+contains 'fail fast: summary' "$case_dir/summary" 'stopped after 3 different failed test cases in a row'
+lacks 'fail fast: the hung command is ended' "$case_dir/stdout" 'NEVER SEEN'
+lacks 'fail fast: the log has no later output' "$case_dir/temp/ios-ui-attempt1.log" 'NEVER SEEN'
+lacks 'fail fast: no retry warning' "$case_dir/stdout" 'were retried'
+
+# The shell leader ends on TERM at once; its child gets the grace to clean up before KILL (the output is in the log).
+fail_fast_case grace 3 grace < <(case_line testA failed; case_line testB failed; case_line testC failed)
+expect 'fail fast: grace: exit status' 123 "$status"
+contains 'fail fast: grace: the child got TERM' "$case_dir/temp/ios-ui-attempt1.log" 'child got TERM'
+contains 'fail fast: grace: the child cleaned up before KILL' "$case_dir/temp/ios-ui-attempt1.log" 'child cleanup done'
+lacks 'fail fast: grace: the leader does not go on' "$case_dir/stdout" 'NEVER SEEN'
+
+# A job summary that cannot be written never keeps the command alive or changes the result.
+fail_fast_case summary_fails 3 hang "GITHUB_STEP_SUMMARY=$case_dir/no/such/folder/summary" \
+  < <(case_line testA failed; case_line testB failed; case_line testC failed)
+expect 'fail fast: unwritable summary: exit status' 123 "$status"
+lacks 'fail fast: unwritable summary: the hung command is ended' "$case_dir/stdout" 'NEVER SEEN'
+contains 'fail fast: unwritable summary: said so' "$case_dir/stdout" 'The job summary cannot be written'
+
+# The command can end by itself at the moment of the stop; the stop still counts and nothing crashes.
+fail_fast_case ends_itself 3 "" < <(case_line testA failed; case_line testB failed; case_line testC failed)
+expect 'fail fast: a command that ended by itself' 123 "$status"
+lacks 'fail fast: no traceback' "$case_dir/stdout" 'Traceback'
+# On macOS the signal for a leader that exits at this moment, or for a group of exited processes, fails with a permission
+# error. That race cannot be forced with a real command, so the failing signal is simulated. A leader that ends within the
+# grace is no error; a leader that stays alive although the signal is refused is raised.
+stop_probe() { # "ends" for a leader that ends, "lives" for a leader that stays
+  "$real_python" -I -c "
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import stop_after_failed_cases as stop
+def refused(process, signum):
+    raise PermissionError(1, 'Operation not permitted')
+class Leader:
+    pid = 1
+    def wait(self, timeout):
+        if sys.argv[2] == 'lives':
+            raise subprocess.TimeoutExpired('leader', timeout)
+        return 0
+stop.signal_group = refused
+stop.group_gone = lambda process: True
+try:
+    stop.stop_command(Leader())
+    print('survived')
+except PermissionError:
+    print('raised')" "$here" "$1" 2>&1
+}
+expect 'fail fast: a refused signal for a leader that ends is not an error' survived "$(stop_probe ends)"
+expect 'fail fast: a refused signal for a live leader is not hidden' raised "$(stop_probe lives)"
+
+# A member that ignores TERM gets KILL, and only after the grace period (bounded: the grace is 0.3 seconds here).
+survivor="$("$real_python" -I - "$here" <<'PY' 2>&1
+import os, signal, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import stop_after_failed_cases as stop
+stop.KILL_GRACE_SECONDS = 0.3
+# The leader ends on TERM at once. The child ignores TERM, so only KILL ends it.
+process = subprocess.Popen(["bash", "-c", "(trap '' TERM; echo ready; sleep 30) & wait"], stdout=subprocess.PIPE, start_new_session=True)
+try:
+    assert process.stdout.readline() == b"ready\n"
+    began = time.monotonic()
+    stop.stop_command(process)
+    elapsed = time.monotonic() - began
+    for _ in range(40):  # KILL needs a moment to take effect
+        try:
+            os.killpg(process.pid, 0)
+            alive = True
+            time.sleep(0.05)
+        except (ProcessLookupError, PermissionError):
+            alive = False
+            break
+    print("killed after the grace" if not alive and elapsed >= 0.3 else f"wrong: alive={alive} elapsed={elapsed:.2f}")
+finally:
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except OSError:
+        pass
+PY
+)"
+expect 'fail fast: a member that ignores TERM gets KILL after the grace' 'killed after the grace' "$survivor"
+
+# stop_command checks the group again after a refused signal, and group_gone reads a refused probe by the state of the leader.
+refused="$("$real_python" -I - "$here" <<'PY' 2>&1
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import stop_after_failed_cases as stop
+class Leader:
+    pid = 1
+    returncode = 0
+    def poll(self): return 0
+    def wait(self, timeout): return 0
+def second_pass(group_is_gone):
+    calls = []
+    def end_group(process):
+        calls.append(1)
+        if len(calls) == 1:
+            raise PermissionError(1, "Operation not permitted")
+    stop.end_group = end_group
+    stop.group_gone = lambda process: group_is_gone
+    stop.stop_command(Leader())
+    return len(calls)
+print("second pass", second_pass(False), second_pass(True))
+import os
+def probe(error, returncode):
+    leader = Leader()
+    leader.returncode = returncode
+    def killpg(pid, signum):
+        if error is not None:
+            raise error
+    os.killpg = killpg
+    # group_gone is the real function again (second_pass replaced it)
+    import importlib
+    return importlib.reload(stop).group_gone(leader)
+print("probe", probe(PermissionError, None), probe(PermissionError, 0), probe(ProcessLookupError, None), probe(None, 0))
+PY
+)"
+expect 'fail fast: the second pass of the stop and the refused probe' 'second pass 2 1
+probe False True True False' "$refused"
+
+# A signal that arrives while the command starts, and a signal that arrives later, both end the command through the stop.
+early="$("$real_python" -I - "$here" <<'PY' 2>&1
+import os, signal, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import stop_after_failed_cases as stop
+launch = subprocess.Popen
+started = []
+def popen(*args, **kwargs):
+    process = launch(*args, **kwargs)
+    started.append(process)
+    os.kill(os.getpid(), signal.SIGTERM)  # the signal arrives before main knows the process
+    return process
+subprocess.Popen = popen
+status = stop.main(["x", "0", "sleep", "5"])
+started[0].wait()
+print("early signal: status", status, "command ended", started[0].poll() is not None)
+PY
+)"
+expect 'fail fast: a signal while the command starts ends it' 'early signal: status 143 command ended True' "$early"
+late="$("$real_python" -I - "$here" <<'PY' 2>&1
+import os, signal, sys, threading
+sys.path.insert(0, sys.argv[1])
+import stop_after_failed_cases as stop
+real_end = stop.end_group
+calls = []
+def end_group(process):
+    real_end(process)
+    calls.append(1)
+    if len(calls) == 1:
+        raise PermissionError(1, "Operation not permitted")  # the refusal of a leader that exits right now
+stop.end_group = end_group
+threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGTERM)).start()
+try:
+    stop.main(["x", "0", "bash", "-c", "echo go; sleep 5"])
+except SystemExit as stopped:
+    print("late signal: exit", stopped.code, "end_group calls", len(calls))
+PY
+)"
+expect 'fail fast: a signal later takes the same path as the stop' 'go
+late signal: exit 143 end_group calls 1' "$late"
+
+# The wrapper forwards TERM: the command runs in its own process group, so the group of the step does not reach it.
+sleeper="$work/term-forward"
+rm -rf "$sleeper"; mkdir -p "$sleeper"
+"$real_python" -I "$here/stop_after_failed_cases.py" 0 bash -c 'echo $$ > "$0"; exec sleep 30' "$sleeper/pid" > "$sleeper/out" 2>&1 &
+forwarder=$!
+for _ in $(seq 100); do [[ -s "$sleeper/pid" ]] && break; sleep 0.1; done
+[[ -s "$sleeper/pid" ]] || fail 'fail fast: forward: the command did not start'
+kill -TERM "$forwarder"
+wait "$forwarder"; expect 'fail fast: forward: exit status of the signal' 143 "$?"
+if kill -0 "$(cat "$sleeper/pid")" 2>/dev/null; then fail 'fail fast: forward: the command survived the signal'; kill -KILL "$(cat "$sleeper/pid")" 2>/dev/null; fi
+
+# A pass ends a series; a case that fails again in its iteration counts once; 0 and a larger limit never stop the run.
+fail_fast_case pass_resets 3 "" < <(case_line testA failed; case_line testB failed; case_line testC passed; case_line testD failed; case_line testE failed)
+expect 'pass resets: the exit status of the command' 65 "$status"
+lacks 'pass resets: no stop' "$case_dir/stdout" 'UI tests stopped'
+fail_fast_case iterations 3 "" < <(case_line testA failed; case_line testA failed; case_line testA failed; case_line testB failed)
+expect 'iterations of one case count once' 65 "$status"
+fail_fast_case off 0 "" < <(case_line testA failed; case_line testB failed; case_line testC failed; case_line testD failed)
+expect 'limit 0 never stops' 65 "$status"
+lacks 'limit 0: no stop' "$case_dir/stdout" 'UI tests stopped'
+new_case bad_limit
+printf '0|ok\n' > "$case_dir/script"
+run_case UI_TEST_FAIL_FAST_AFTER=many
+expect 'a limit that is no number is refused' 64 "$status"; expect 'bad limit: no run' 0 "$(attempts)"
 
 # 4. Other failures are not retried and keep their exit code: a failed test, a timeout, a snapshot stall.
 for failure in "Test Case '-[Suite testTwo]' failed (30.1 seconds)." \
