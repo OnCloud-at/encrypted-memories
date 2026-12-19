@@ -15,7 +15,9 @@ final class MobileGridSelectionController {
     var isExporting = false
     var isFavoriting = false
     var isTrashing = false
-    var showTrashConfirm = false
+    /// The running trash action, so a test can await its end instead of polling a state.
+    private(set) var trashTask: Task<Void, Never>?
+    var trashRequest: MobileLibraryModel.TrashRequest?
     var actionError: MobileSelectionError?
     private var exportTask: Task<Void, Never>?
 
@@ -98,17 +100,23 @@ final class MobileGridSelectionController {
         }
     }
 
+    func requestTrash(in model: MobileLibraryModel) {
+        guard !selected.isEmpty, !isBusy else { return }
+        trashRequest = model.prepareTrash(selected)
+    }
+
     func performTrash(
+        _ request: MobileLibraryModel.TrashRequest, in model: MobileLibraryModel,
         failureMessage: String = String(localized: "selection.trash_failed"),
-        _ action: @escaping @MainActor (Set<PhotoUID>) async throws -> Void
+        onSuccess: @escaping @MainActor (Set<PhotoUID>) async -> Void = { _ in }
     ) {
-        let uids = selected
-        guard !uids.isEmpty, !isBusy else { return }
+        guard !request.uids.isEmpty, !isBusy else { return }
         isTrashing = true
-        Task {
+        trashTask = Task {
             defer { isTrashing = false }
             do {
-                try await action(uids)
+                try await model.trashItems(request)
+                await onSuccess(request.uids)
                 finish()
             } catch {
                 actionError = MobileSelectionError(message: failureMessage)
@@ -186,7 +194,7 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
     let trashTitle: String
     let trashMessage: String
     let trashConfirm: String
-    let onConfirmTrash: () -> Void
+    let onConfirmTrash: (MobileLibraryModel.TrashRequest) -> Void
 
     func body(content: Content) -> some View {
         content
@@ -213,15 +221,15 @@ private struct MobileSelectionAlertsModifier: ViewModifier {
             .alert(
                 trashTitle,
                 isPresented: Binding(
-                    get: { selection.showTrashConfirm },
-                    set: { selection.showTrashConfirm = $0 }
-                )
-            ) {
+                    get: { selection.trashRequest != nil },
+                    set: { if !$0 { selection.trashRequest = nil } }
+                ), presenting: selection.trashRequest
+            ) { request in
                 Button(trashConfirm, role: .destructive) {
-                    onConfirmTrash()
+                    onConfirmTrash(request)
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) {}
-            } message: {
+            } message: { _ in
                 Text(trashMessage)
             }
             .alert(
@@ -244,7 +252,7 @@ extension View {
         trashTitle: String = String(localized: "selection.trash_title"),
         trashMessage: String = String(localized: "selection.trash_message"),
         trashConfirm: String = String(localized: "selection.trash_confirm"),
-        onConfirmTrash: @escaping () -> Void
+        onConfirmTrash: @escaping (MobileLibraryModel.TrashRequest) -> Void
     ) -> some View {
         modifier(
             MobileSelectionAlertsModifier(

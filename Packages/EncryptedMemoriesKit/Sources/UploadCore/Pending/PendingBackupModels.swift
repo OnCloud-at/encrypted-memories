@@ -289,6 +289,19 @@ public struct PendingExclusionRequest: Sendable, Equatable {
     /// stored state still names; only a durable commit of the deleted revision goes to the trash.
     public let remoteUnknown: Bool
 
+    /// A preview can identify this device's own upload if it commits during a multi-photo delete.
+    /// It cannot identify a found copy, a previous remote or another revision.
+    let checkingRevision: UploadBackupRevision?
+
+    init(checking key: PendingSourceKey, revision: UploadBackupRevision, presentation: PendingPresentationMetadata) {
+        self.key = key
+        self.presentation = presentation
+        self.checkingRevision = revision
+        self.revision = nil
+        remote = nil
+        remoteUnknown = false
+    }
+
     public init(
         key: PendingSourceKey,
         presentation: PendingPresentationMetadata?,
@@ -301,6 +314,7 @@ public struct PendingExclusionRequest: Sendable, Equatable {
         self.remote = remote
         self.revision = revision
         self.remoteUnknown = remoteUnknown
+        self.checkingRevision = nil
     }
 }
 

@@ -10,12 +10,12 @@ final class UploadBackupSyncQueueTests: XCTestCase {
     struct RemoteProofResolver: UploadIdentityResolving {
         let proofs: [UploadBackupExternalIdentity: UploadRemoteAssetIndexRecord]
         /// Runs while the engine awaits the proofs, before they return.
-        var whileProving: (@Sendable () -> Void)?
+        var whileProving: (@Sendable () async throws -> Void)?
 
         func remoteAssetProofs(
             for identities: [UploadBackupExternalIdentity]
         ) async throws -> [UploadBackupExternalIdentity: UploadRemoteAssetIndexRecord] {
-            whileProving?()
+            try await whileProving?()
             return proofs.filter { identities.contains($0.key) }
         }
 

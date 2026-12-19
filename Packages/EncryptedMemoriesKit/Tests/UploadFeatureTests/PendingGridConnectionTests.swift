@@ -8,6 +8,190 @@ import UploadCore
 @testable import PhotoLibraryBackupAdapter
 
 @Suite @MainActor struct PendingGridConnectionTests {
+    #if DEBUG
+        @Test func aFreshControllerDoesNotAuthorizeExcludedPhotosOutsideTheCurrentSelection() async throws {
+            let fixture = try Fixture(withPhotoEngine: true, limitedSelection: ["allowed", "pending"])
+            defer { fixture.remove() }
+            fixture.controller.setEnabledForTesting()
+            let catalog = try #require(
+                PhotoLibraryCatalogManifestStore(
+                    url: fixture.directory.appendingPathComponent(PhotoLibraryBackupController.catalogDatabaseFileName))
+            )
+            let date = Date()
+            let keys = ["allowed", "withdrawn", "pending", "lost"].map {
+                PendingSourceKey(kind: .photoLibraryAsset, identifier: $0)
+            }
+            let entries = keys.map { key in
+                let info = PhotoBackupAssetInfo(
+                    localIdentifier: key.identifier, creationDate: date, modificationDate: date,
+                    pixelWidth: 160, pixelHeight: 160, durationSeconds: 0, isLivePhoto: false, isVideo: false,
+                    resources: [.init(role: .originalPhoto, originalFilename: "photo.heic", mimeType: "image/heic")])
+                return PhotoLibraryCatalogMapper.entry(for: info, observedAt: date)
+            }
+            try #require(catalog.upsertBatch(entries))
+            let requests = zip(keys.prefix(2), entries).map { key, entry in
+                PendingExclusionRequest(
+                    key: key, presentation: PhotoLibraryPendingMetadataProvider.metadata(for: entry), remote: nil)
+            }
+            _ = try #require(fixture.store.exclude(requests, at: date))
+            let queue = try #require(fixture.controller.pendingQueue as? UploadBackupSyncQueueManifestStore)
+            for key in keys.suffix(2) {
+                try #require(
+                    queue.upsert(
+                        .init(
+                            source: .init(kind: key.kind, identifier: key.identifier),
+                            revision: .init(rawValue: 1), originalFilename: "photo", state: .discovered, updatedAt: date
+                        )))
+            }
+            let session = try #require(
+                PendingGridSession(store: fixture.store, photoBackup: fixture.controller, remote: NoRemoteEffects()))
+            let (snapshots, observer) = AsyncStream.makeStream(of: PendingBackupSnapshot.self)
+            session.onPendingChange = { observer.yield($0) }
+            session.start()
+            var changes = snapshots.makeAsyncIterator()
+            let first = try #require(await changes.next())
+            #expect(first.trashTiles.map(\.key) == [keys[0]])
+            #expect(first.excludedTiles.map(\.key) == [keys[0]])
+            #expect(first.tiles.map(\.key) == [keys[2]])
+            #expect(queue.count() == 2)
+            #expect(fixture.store.sourceState(for: keys[1])?.desired == .excluded)
+            #expect(try catalog.entry(for: keys[1].identifier) != nil)
+            await session.close()
+            await fixture.controller.shutdown()
+            fixture.store.close()
+            catalog.close()
+        }
+
+        @Test func aTrashConfirmationKeepsThePhotosThatWereWaitingWhenItOpened() async throws {
+            let fixture = try Fixture(withPhotoEngine: true)
+            defer { fixture.remove() }
+            fixture.controller.setEnabledForTesting()
+            fixture.controller.setAccessStateForTesting(.limited)
+            let recorder = try #require(fixture.controller.pendingRecorder)
+            let queue = try #require(fixture.controller.pendingQueue as? UploadBackupSyncQueueManifestStore)
+            let batch = UUID()
+            let date = Date(timeIntervalSince1970: 1_000)
+            let revision = UploadBackupRevision(rawValue: 1)
+            let keys = ["found", "uploaded"].map { PendingSourceKey(kind: .photoLibraryAsset, identifier: $0) }
+            let photos = keys.map {
+                UploadBackupAssetSnapshot(
+                    source: .init(kind: $0.kind, identifier: $0.identifier), revision: revision, resourceCount: 1)
+            }
+            let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+            await recorder.beginPhotoCheck(batch, additions: photos, metadata: ["found": info, "uploaded": info])
+            let session = try #require(
+                PendingGridSession(store: fixture.store, photoBackup: fixture.controller, remote: NoRemoteEffects()))
+            let (snapshots, observer) = AsyncStream.makeStream(of: Int.self)
+            session.onPendingChange = { observer.yield($0.previews.count) }
+            session.start()
+            var changes = snapshots.makeAsyncIterator()
+            try #require(await changes.next() == 2)
+            await session.presenter.waitUntilIdle()
+            try #require(Set(session.presenter.visiblePreviews.keys) == Set(keys))
+            let selection = session.prepareDeletion(keys.map(\.localUID))
+
+            // Both the coordinator and the grid replace their previews while the alert stays open.
+            for key in keys {
+                let uploaded = key.identifier == "uploaded"
+                let handoff = PendingHandoff(
+                    key: key, revision: revision, remote: .init(volumeID: "volume", nodeID: key.identifier),
+                    kind: uploaded ? .uploaded : .deduplicated, createdAt: date)
+                try #require(fixture.store.recordHandoff(handoff, trashesExcluded: uploaded) == .recorded)
+                try #require(
+                    queue.upsert(
+                        .init(
+                            source: .init(kind: key.kind, identifier: key.identifier),
+                            revision: revision, originalFilename: "photo",
+                            state: uploaded ? .completed : .alreadyBackedUp,
+                            updatedAt: date)))
+            }
+            await recorder.endPhotoCheck(batch, written: Set(keys.map(\.identifier)))
+            while let count = await changes.next(), count != 0 {}
+            await session.presenter.waitUntilIdle()
+            try #require(session.presenter.visiblePreviews.isEmpty)
+            var offeredAfterStaleDelete = false
+            let current = await session.delete(
+                selection,
+                offerUndo: { offeredAfterStaleDelete = true },
+                isCurrent: { false }
+            )
+            #expect(!current)
+            #expect(offeredAfterStaleDelete, "a delete that took effect offers undo when the host is no longer current")
+            let found = try #require(fixture.store.sourceState(for: keys[0]))
+            #expect(found.desired == .excluded)
+            #expect(found.remote == nil)
+            #expect(!found.needsRemoteTrash && !found.remoteTrashed)
+            let uploaded = try #require(fixture.store.sourceState(for: keys[1]))
+            #expect(uploaded.remote?.nodeID == "uploaded")
+            #expect(uploaded.needsRemoteTrash || uploaded.remoteTrashed)
+            await session.close()
+            let replacement = try #require(
+                PendingGridSession(store: fixture.store, photoBackup: fixture.controller, remote: NoRemoteEffects()))
+            #expect(await replacement.delete(selection) == false)
+            #expect(fixture.store.sourceState(for: keys[0])?.generation == found.generation)
+            await replacement.close()
+            await fixture.controller.shutdown()
+            fixture.store.close()
+        }
+
+        @Test func thePresenterShowsWaitingPhotosBeforeStartupFinishesOlderWork() async throws {
+            let fixture = try Fixture(withPhotoEngine: true)
+            defer { fixture.remove() }
+            fixture.controller.setEnabledForTesting()
+            fixture.controller.setAccessStateForTesting(.limited)
+            let recorder = try #require(fixture.controller.pendingRecorder)
+            let batch = UUID()
+            let key = PendingSourceKey(kind: .photoLibraryAsset, identifier: "insert")
+            let photo = UploadBackupAssetSnapshot(
+                source: .init(kind: key.kind, identifier: key.identifier), revision: .init(rawValue: 1),
+                resourceCount: 1)
+            let date = Date(timeIntervalSince1970: 1_000)
+            let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+            await recorder.beginPhotoCheck(batch, additions: [photo], metadata: [key.identifier: info])
+
+            let old = PendingSourceKey(kind: .fileURL, identifier: fixture.directory.appendingPathComponent("old").path)
+            _ = try #require(fixture.store.exclude([.init(key: old, presentation: nil, remote: nil)], at: date))
+            let queue = try #require(
+                UploadBackupSyncQueueManifestStore(url: fixture.directory.appendingPathComponent("files.sqlite")))
+            let (removed, removal) = AsyncStream.makeStream(of: [String].self)
+            let finish = BackupUploadTestLatch()
+            let files = PendingFileSource(
+                queue: queue, metadata: AllFilesMetadata(),
+                removeFromBackup: { paths in
+                    removal.yield(paths)
+                    await finish.wait()
+                    await recorder.endPhotoCheck(batch)
+                    return true
+                }, returnToBackup: { _ in [] })
+            let session = try #require(
+                PendingGridSession(
+                    store: fixture.store, photoBackup: fixture.controller, remote: NoRemoteEffects(), files: files))
+            let (observed, observer) = AsyncStream.makeStream(of: Bool.self)
+            session.onPendingChange = { snapshot in
+                observer.yield(snapshot.tiles.map(\.key) == [key] && snapshot.tiles.first?.badge == .waiting)
+            }
+            session.start()
+            var changes = observed.makeAsyncIterator()
+            var removals = removed.makeAsyncIterator()
+            let sawWaitingPhoto = await changes.next()
+            #expect(sawWaitingPhoto == true)
+            #expect(await removals.next() == [old.identifier])
+            await session.presenter.waitUntilIdle()
+            #expect(session.presenter.current.items.map(\.uid) == [key.localUID])
+            #expect(session.presenter.current.uploadBadges[key.localUID] == .waiting)
+            #expect(Set(session.presenter.visiblePreviews.keys) == [key])
+            await finish.signal()
+            if sawWaitingPhoto == true { #expect(await changes.next() == false) }
+            await session.presenter.waitUntilIdle()
+            #expect(session.presenter.current.items.isEmpty)
+            #expect(session.presenter.visiblePreviews.isEmpty)
+            await session.close()
+            await fixture.controller.shutdown()
+            fixture.store.close()
+            queue.close()
+        }
+    #endif
+
     @Test func joinedMetadataAnswersKeepTheFirstAnswerOfAKeyThatBothList() {
         let listed = PendingSourceKey(kind: .fileURL, identifier: "listed")
         let failed = PendingSourceKey(kind: .fileURL, identifier: "failed")
@@ -963,13 +1147,24 @@ private struct Fixture {
     let store: PendingBackupManifestStore
     let controller: PhotoLibraryBackupController
 
-    init(pendingStoreInController: Bool = true, withPhotoEngine: Bool = false) throws {
+    init(
+        pendingStoreInController: Bool = true, withPhotoEngine: Bool = false, limitedSelection: Set<String>? = nil
+    )
+        throws
+    {
         defaults = try #require(UserDefaults(suiteName: suite))
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(suite, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         store = try #require(PendingGridSession.openStore(accountDataDirectory: directory, policy: .conservative))
+        var configuration = PhotoLibraryBackupController.Configuration(
+            accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults)
+        configuration.accessiblePhotos = { ids in limitedSelection?.intersection(ids) ?? Set(ids) }
+        if limitedSelection != nil {
+            configuration.currentAccessState = { .limited }
+            configuration.makeChangeMonitor = { .withoutPhotoLibrary(tokenURL: $0) }
+        }
         controller = PhotoLibraryBackupController(
-            configuration: .init(accountDataDirectory: directory, databasePolicy: .conservative, defaults: defaults),
+            configuration: configuration,
             identityResolver: withPhotoEngine ? FakeIdentityResolver() : nil,
             uploader: MockUploader(),
             pendingStore: pendingStoreInController ? store : nil,

@@ -121,17 +121,15 @@ final class PendingBackupRunnerHandoffReachabilityTests: XCTestCase {
             pending.completeEffect(
                 .remoteTrash, for: key, generation: generation, remoteLinkID: original.remote.nodeID, at: clock.now))
         let latest = try XCTUnwrap(pending.sourceStateRead(for: key).state)
-        XCTAssertEqual(latest.remote?.nodeID, "runner-C")
-        XCTAssertTrue(latest.needsRemoteTrash)
-        XCTAssertEqual(pending.beginRemoteOperation(.remoteTrash, for: [latest]), [key])
-        XCTAssertTrue(
-            pending.completeEffect(
-                .remoteTrash, for: key, generation: generation, remoteLinkID: "runner-C", at: clock.now))
+        XCTAssertEqual(latest.remote, original.remote)
+        XCTAssertTrue(latest.remoteTrashed)
+        XCTAssertFalse(latest.needsRemoteTrash)
+        XCTAssertEqual(pending.beginRemoteOperation(.remoteTrash, for: [latest]), [])
         let remaining = pending.dueSourceStatesRead(by: clock.now)
         XCTAssertTrue(remaining.complete)
-        XCTAssertEqual(
-            remaining.states.filter { $0.key == key && $0.needsRemoteTrash }.compactMap { $0.remote?.nodeID },
-            ["runner-B"], "the runner-generated B handoff must remain due after A and C complete")
+        XCTAssertTrue(
+            remaining.states.filter { $0.key == key && $0.needsRemoteTrash }.isEmpty,
+            "a deduplicated copy must not gain trash authority after the own upload completes")
     }
 
     /// A photo that the person deletes while the backup checks Proton for it before queueing gets no row from that

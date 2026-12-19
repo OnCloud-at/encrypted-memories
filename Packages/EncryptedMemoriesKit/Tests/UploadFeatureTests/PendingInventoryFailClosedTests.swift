@@ -800,12 +800,16 @@ private final class CancellationProbe: @unchecked Sendable {
 }
 
 /// The real queue store, with a record of the identifier set of every complete keyed read.
-private final class CountingDecisionReads: UploadBackupSyncQueueObserving, @unchecked Sendable {
+final class CountingDecisionReads: UploadBackupSyncQueueObserving, @unchecked Sendable {
     private let inner: UploadBackupSyncQueueManifestStore
     private let lock = NSLock()
     private var recorded: [Set<String>] = []
+    private let afterInventory: @Sendable () -> Void
 
-    init(_ inner: UploadBackupSyncQueueManifestStore) { self.inner = inner }
+    init(_ inner: UploadBackupSyncQueueManifestStore, afterInventory: @escaping @Sendable () -> Void = {}) {
+        self.inner = inner
+        self.afterInventory = afterInventory
+    }
 
     var identifierSets: [Set<String>] { lock.withLock { recorded } }
 
@@ -815,7 +819,12 @@ private final class CountingDecisionReads: UploadBackupSyncQueueObserving, @unch
         inner.setChangeObserver(observer)
     }
     func changes() -> AsyncStream<UploadBackupSyncQueueChange> { inner.changes() }
-    func decisionUnsettledRows() throws -> [UploadBackupQueueRowState] { try inner.decisionUnsettledRows() }
+    func decisionUnsettledRows() throws -> [UploadBackupQueueRowState] {
+        let rows = try inner.decisionUnsettledRows()
+        afterInventory()
+        return rows
+    }
+    func decisionUncheckedRows() throws -> [UploadBackupQueueRowState] { try inner.decisionUncheckedRows() }
     func backedUpRevisions(kind: UploadSourceIdentity.Kind) -> [String: UploadBackupRevision] {
         inner.backedUpRevisions(kind: kind)
     }

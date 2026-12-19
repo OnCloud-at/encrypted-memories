@@ -147,9 +147,14 @@ struct MainView: View {
     @State private var pendingExportZipName: String?
     /// Above this many selected items, downloading a ZIP asks for confirmation first.
     private let largeExportThreshold = 50
-    @State private var pendingTrashItems: [PhotoItem] = []
-    @State private var closeViewerAfterTrash = false
-    @State private var confirmTrash = false
+    private struct TrashRequest {
+        let items: [PhotoItem]
+        let closeViewer: Bool
+        let pending: PendingGridSession.Deletion?
+        weak var facade: ProtonClientFacade?
+    }
+
+    @State private var trashRequest: TrashRequest?
     @State private var confirmAlbumPhotoAction = false
     @State private var confirmEmptyTrash = false
     @State private var isTrashMutating = false
@@ -605,20 +610,18 @@ struct MainView: View {
                 picker: picker, feed: feed, uploadBadges: timelineModel.pendingPresentation.uploadBadges,
                 makeGridModel: { TimelineViewModel(repository: backend, feed: feed.feedCore, library: backend) })
         }
-        .alert(trashConfirmationTitle, isPresented: $confirmTrash) {
+        .alert(
+            trashConfirmationTitle,
+            isPresented: Binding(
+                get: { trashRequest != nil }, set: { if !$0 { trashRequest = nil } }),
+            presenting: trashRequest
+        ) { request in
             Button("alert.move_to_trash", role: .destructive) {
-                let items = pendingTrashItems
-                let shouldClose = closeViewerAfterTrash
-                pendingTrashItems = []
-                closeViewerAfterTrash = false
-                trashPhotos(items, closeViewer: shouldClose)
+                trashPhotos(request)
             }
-            Button(L10n.string("action.cancel"), role: .cancel) {
-                pendingTrashItems = []
-                closeViewerAfterTrash = false
-            }
-        } message: {
-            Text(trashConfirmationMessage)
+            Button(L10n.string("action.cancel"), role: .cancel) {}
+        } message: { request in
+            Text(trashConfirmationMessage(count: request.items.count))
         }
         .confirmationDialog(
             L10n.string("albums.remove_photos_title"),
@@ -1315,20 +1318,27 @@ struct MainView: View {
 
     /// Takes photos that are not backed up yet out of the backup; they stay in Apple Photos. The deletion can
     /// be undone from the notice and with Edit > Undo.
-    private func excludeFromBackup(_ uids: [PhotoUID]) async -> Bool {
-        guard let session = model.pendingGrid, await session.delete(uids) else { return false }
+    private func excludeFromBackup(_ deletion: PendingGridSession.Deletion) async -> Bool {
+        guard let session = model.pendingGrid else { return false }
+        let uids = deletion.uids
         let undo: @MainActor () -> Void = { [weak session] in
             guard let session else { return }
             Task { await session.restore(uids) }
         }
-        undoManager?.registerUndo(withTarget: model) { _ in undo() }
-        undoManager?.setActionName(L10n.string("pending.delete_notice"))
-        undoNotice = UndoNoticeContent(message: L10n.string("pending.delete_notice"), systemImage: "icloud.slash") {
-            [undoManager] in
-            undoManager?.removeAllActions(withTarget: model)
-            undo()
-        }
-        return true
+        return await session.delete(
+            deletion,
+            offerUndo: {
+                undoManager?.registerUndo(withTarget: model) { _ in undo() }
+                undoManager?.setActionName(L10n.string("pending.delete_notice"))
+                undoNotice = UndoNoticeContent(
+                    message: L10n.string("pending.delete_notice"), systemImage: "icloud.slash"
+                ) { [undoManager] in
+                    undoManager?.removeAllActions(withTarget: model)
+                    undo()
+                }
+            },
+            isCurrent: { session === model.pendingGrid && model.facade === facade }
+        )
     }
 
     /// Registers this window's thumbnail feed with the shared offline-cache manager, so the Settings
@@ -1997,18 +2007,27 @@ struct MainView: View {
         await reloadFavorites(trashed: trashed, isCurrent: { model.isCurrentDuplicatesAccount(account) })
     }
 
-    private func trashPhotos(_ items: [PhotoItem], closeViewer: Bool) {
-        guard !items.isEmpty, !isTrashMutating else { return }
-        let local = items.filter(\.uid.isLocalPending).map(\.uid)
-        let items = items.filter { !$0.uid.isLocalPending }
+    private func trashPhotos(_ request: TrashRequest) {
+        guard request.facade === facade, !request.items.isEmpty, !isTrashMutating else { return }
+        let closeViewer = request.closeViewer
+        let items = request.items.filter { !$0.uid.isLocalPending }
         let uids = items.map(\.uid)
         isTrashMutating = true
         // The account configuration this trash belongs to; a later sign-in rejects its location clean-up.
         let locationOwner = OfflineLibraryManager.shared.captureLocationOwner()
         Task {
             defer { isTrashMutating = false }
-            if !local.isEmpty {
-                guard await excludeFromBackup(local) else {
+            // A changed account ends the action with the same failure notice as a failed trash.
+            @MainActor func facadeIsCurrent() -> Bool {
+                guard model.facade === facade else {
+                    trashActionFailureMessage = String(localized: "alert.trash_failed_message")
+                    return false
+                }
+                return true
+            }
+            guard facadeIsCurrent() else { return }
+            if items.count != request.items.count {
+                guard let pending = request.pending, await excludeFromBackup(pending) else {
                     trashActionFailureMessage = String(localized: "alert.trash_failed_message")
                     return
                 }
@@ -2021,17 +2040,23 @@ struct MainView: View {
             }
             do {
                 try await backend.trash(uids)
+                guard facadeIsCurrent() else { return }
                 await timelineModel.commitTrash(items)
+                guard facadeIsCurrent() else { return }
                 // A copy trashed in the viewer of a group, or anywhere else, leaves the Duplicates screen at once.
                 duplicates?.didTrashElsewhere(uids)
                 if mapClusterPresentation != nil { await mapClusterModel.commitTrash(items) }
+                guard facadeIsCurrent() else { return }
                 await OfflineLibraryManager.shared.reconcileLocations(
                     items: timelineModel.wholeLibraryItemsForLocations,
                     owner: locationOwner,
                     metadata: backend,
-                    recrawlRestoredItems: false
+                    recrawlRestoredItems: false,
+                    isCurrent: { model.facade === facade }
                 )
-                await reloadFavorites(trashed: Set(uids))
+                guard facadeIsCurrent() else { return }
+                await reloadFavorites(trashed: Set(uids), isCurrent: { model.facade === facade })
+                guard facadeIsCurrent() else { return }
                 selectionMode = false
                 selectedUIDs = []
                 if closeViewer { closePhoto() }
@@ -2488,19 +2513,21 @@ struct MainView: View {
 
     private func requestTrash(_ items: [PhotoItem], closeViewer: Bool) {
         guard !items.isEmpty else { return }
-        pendingTrashItems = items
-        closeViewerAfterTrash = closeViewer
-        confirmTrash = true
+        let local = items.filter(\.uid.isLocalPending).map(\.uid)
+        trashRequest = TrashRequest(
+            items: items, closeViewer: closeViewer,
+            pending: local.isEmpty ? nil : model.pendingGrid?.prepareDeletion(local), facade: facade)
     }
 
     private var trashConfirmationTitle: String {
-        pendingTrashItems.count == 1
+        let count = trashRequest?.items.count ?? 0
+        return count == 1
             ? String(localized: "alert.trash_confirmation_title_one")
-            : String(localized: "alert.trash_confirmation_title_other \(pendingTrashItems.count)")
+            : String(localized: "alert.trash_confirmation_title_other \(count)")
     }
 
-    private var trashConfirmationMessage: String {
-        pendingTrashItems.count == 1
+    private func trashConfirmationMessage(count: Int) -> String {
+        count == 1
             ? String(localized: "alert.trash_confirmation_message_one")
             : String(localized: "alert.trash_confirmation_message_other")
     }

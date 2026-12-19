@@ -234,7 +234,7 @@ final class PhotoChangeOperationsProbe: @unchecked Sendable {
     private var details = 0
     private var returnsDetails = true
     private var changes: Set<String> = ["changed"]
-    /// The identifiers that each change event lists as inserted or changed.
+    /// The identifiers that each change event lists as inserted.
     var reportedChanges: Set<String> {
         get { lock.withLock { changes } }
         set { lock.withLock { changes = newValue } }
@@ -269,7 +269,8 @@ final class PhotoChangeOperationsProbe: @unchecked Sendable {
                 lock.withLock {
                     details += 1
                     return returnsDetails
-                        ? .init(assets: assets, changed: changes, deleted: [], requiresFullRescan: false) : nil
+                        ? .init(assets: assets, inserted: changes, changed: [], deleted: [], requiresFullRescan: false)
+                        : nil
                 }
             })
     }

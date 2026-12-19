@@ -6,6 +6,7 @@ import MLSearchCore
 import MediaByteCache
 import MediaCacheUIKitAdapter
 import Observation
+import PhotoLibraryBackupAdapter
 import PhotosCore
 import Testing
 import UIKit
@@ -219,12 +220,33 @@ import UIKit
         #expect(await waitUntil { await loader.requests(for: added) > 0 })
         #expect(model.isBackgroundLoading)
 
-        try await model.trashItems([added])
+        try await model.trashItems(model.prepareTrash([added]))
         // The next refresh finds the identities that trash already showed.
         model.replaceIsolatedThumbnailInventoryForTests(fixture.sections)
 
         #expect(await waitUntil { !model.isBackgroundLoading }, "the trashed photo leaves the pending thumbnails")
         await feed.stopPrefetch()
+    }
+
+    @Test func aTrashDeleteThatTookEffectStillOffersUndoWhenTheGenerationChanged() async throws {
+        let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
+        defer { fixture.removeCache() }
+        let model = MobileLibraryModel()
+        fixture.install(into: model)
+        let pending = try MobilePendingOwnerFixture(
+            model: model, prepare: { #expect($0.installPausedBackupFixtureForTesting()) })
+        let added = PhotoUID(localPending: .photoLibrary, identifier: "fixture-paused-photo")
+        do {
+            #expect(await waitUntil { pending.session.pendingSnapshot.tiles.contains { $0.item.uid == added } })
+            let request = model.prepareTrash([added])
+            model.pendingDeleteHoldForTesting = { await model.bumpMutationLeaseForTesting() }
+            await #expect(throws: CancellationError.self) { try await model.trashItems(request) }
+            #expect(model.undoNotice != nil, "a delete that took effect offers undo even when the lease changed")
+        } catch {
+            await pending.close()
+            throw error
+        }
+        await pending.close()
     }
 
     @Test func explicitCacheClearRestartsTheOwnedCrawl() async throws {

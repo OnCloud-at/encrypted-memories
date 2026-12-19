@@ -43,6 +43,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     private func makeCoordinator(
         checkmarkDuration: Duration = .seconds(60),
         uncheckedAdmissionLimit: Int = 64,
+        accessiblePhotos: (@Sendable ([String]) async -> Set<String>)? = nil,
         replacementJournal: (any EditReplacementJournaling)? = nil,
         identities: (any UploadIdentityStore)? = nil,
         relations: (any UploadDuplicateChecking)? = nil,
@@ -60,6 +61,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             metadataProvider: metadata,
             effects: effects,
             recorder: recorder,
+            accessiblePhotos: accessiblePhotos,
             replacementJournal: replacementJournal,
             identities: identities,
             relations: relations,
@@ -378,6 +380,228 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         } else {
             XCTAssertNil(
                 store.sourceState(for: sourceKey), "a successful same-UID recheck must retire the stale marker row")
+        }
+    }
+
+    /// After an update, a trash duty that an older build stored runs only for this device's own upload. The copy that
+    /// another device uploaded stays in Proton, and its duty ends without a visible failure.
+    func testAStoredTrashDutyOfAnOlderBuildTrashesOnlyThisDevicesOwnUpload() async throws {
+        await coordinator.close()
+        let foundKey = key("found-copy-source")
+        let ownKey = key("own-upload-source")
+        let found = PhotoUID(volumeID: "vol", nodeID: "found-copy")
+        let own = PhotoUID(volumeID: "vol", nodeID: "own-upload")
+        let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+        for (sourceKey, photo, kind) in [(foundKey, found, PendingHandoffKind.deduplicated), (ownKey, own, .uploaded)] {
+            XCTAssertEqual(
+                store.recordHandoff(
+                    PendingHandoff(key: sourceKey, revision: revision, remote: photo, kind: kind, createdAt: date)),
+                .recorded)
+            XCTAssertNotNil(
+                store.exclude([PendingExclusionRequest(key: sourceKey, presentation: info, remote: photo)], at: date))
+        }
+        // The older build wrote no record of the photos that a delete named.
+        try dropProofRecords()
+        metadata.set(foundKey, info)
+        coordinator = makeCoordinator()
+
+        await coordinator.start()
+
+        XCTAssertEqual(effects.trashed, [[own]], "only this device's own upload goes to the Proton trash")
+        let kept = try XCTUnwrap(store.sourceState(for: foundKey))
+        XCTAssertNil(kept.remote)
+        XCTAssertFalse(kept.needsRemoteTrash)
+        XCTAssertTrue(try XCTUnwrap(store.sourceState(for: ownKey)).remoteTrashed)
+        _ = try await awaitSnapshot("the kept copy is listed as deleted without a trash") {
+            $0.trashTiles.contains { $0.key == foundKey }
+        }
+    }
+
+    /// A read that fails says nothing about the proof: the duty stays as it is and nothing is sent, so the next
+    /// pass decides again. Both reads of the proof, the handoff row and the record of a named photo, are covered.
+    func testAnUnreadableProofOfAnOwnUploadNeitherSendsNorClearsATrashDuty() async throws {
+        await coordinator.close()
+        let sourceKey = key("unreadable-proof")
+        let found = PhotoUID(volumeID: "vol", nodeID: "found-copy")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: sourceKey, revision: revision, remote: found, kind: .deduplicated, createdAt: date)),
+            .recorded)
+        let stored = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: sourceKey, presentation: nil, remote: found)], at: date)?.first)
+        try dropProofRecords()
+        let reads = ["AND kind='uploaded' LIMIT 1", "SELECT 1 FROM pending_info WHERE key=? LIMIT 1"]
+
+        for read in reads {
+            let failure = KeyedReadFailure(matching: read, limit: 1)
+            try failure.install(on: store)
+            defer { failure.remove(from: store) }
+            XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [stored]), read)
+            XCTAssertEqual(failure.count, 1, read)
+            XCTAssertEqual(store.sourceState(for: sourceKey), stored, "an unreadable proof changes nothing: \(read)")
+        }
+
+        // A restored copy: its delete reuses the stored photo only with proof, and a failed read fails the delete.
+        XCTAssertNotNil(store.include([sourceKey], at: date))
+        let restored = try XCTUnwrap(store.sourceState(for: sourceKey))
+        for read in reads {
+            let failure = KeyedReadFailure(matching: read, limit: 1)
+            try failure.install(on: store)
+            defer { failure.remove(from: store) }
+            let deleted = store.exclude(
+                [PendingExclusionRequest(key: sourceKey, presentation: nil, remote: nil)], at: date)
+            XCTAssertNil(deleted, read)
+            XCTAssertEqual(failure.count, 1, read)
+            XCTAssertEqual(store.sourceState(for: sourceKey), restored, "a failed delete changes nothing: \(read)")
+        }
+
+        // A later duty of an older build: a failed read of the proof is reported and schedules nothing.
+        let own = PhotoUID(volumeID: "vol", nodeID: "own-upload")
+        let laterKey = key("unreadable-later")
+        let laterStored = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: laterKey, presentation: nil, remote: own)], at: date)?.first)
+        XCTAssertTrue(
+            store.completeEffect(
+                .remoteTrash, for: laterKey, generation: laterStored.generation, remoteLinkID: own.nodeID, at: date))
+        try dropProofRecords()
+        let encode = { (text: String) in Data(text.utf8).base64EncodedString() }
+        let owed =
+            "pending-trash:\(encode(laterKey.kind.rawValue)):\(encode(laterKey.identifier)):v1:\(encode(found.volumeID)):"
+            + "\(encode(found.nodeID)):owed"
+        try withSQLiteDatabase(at: storeURL) {
+            XCTAssertEqual(
+                sqlite3_exec(
+                    $0, "INSERT INTO pending_info(key, value) VALUES('\(owed)', \(laterStored.generation));", nil, nil,
+                    nil), SQLITE_OK)
+        }
+        let beforeResume = try XCTUnwrap(store.sourceState(for: laterKey))
+        for read in reads {
+            let failure = KeyedReadFailure(matching: read, limit: 1)
+            try failure.install(on: store)
+            defer { failure.remove(from: store) }
+            XCTAssertEqual(store.resumeLaterTrash(for: laterKey, at: date), .unreadable, read)
+            XCTAssertEqual(failure.count, 1, read)
+            XCTAssertEqual(store.sourceState(for: laterKey), beforeResume, "nothing is scheduled: \(read)")
+        }
+
+        // The next trash of a dropped duty cannot be read: the drop is undone, and the next pass decides again.
+        let droppedKey = key("unreadable-next")
+        let droppedStored = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: droppedKey, presentation: nil, remote: found)], at: date)?
+                .first)
+        try dropProofRecords()
+        let nextRead = KeyedReadFailure(matching: Self.latestHandoffRead, limit: 1)
+        try nextRead.install(on: store)
+        defer { nextRead.remove(from: store) }
+        XCTAssertNil(store.beginRemoteOperation(.remoteTrash, for: [droppedStored]))
+        XCTAssertEqual(nextRead.count, 1)
+        XCTAssertEqual(store.sourceState(for: droppedKey), droppedStored, "the duty is not cleared on a failed read")
+    }
+
+    /// A trash that loses its proof while its operation is marked ends with that marker, so nothing waits on a
+    /// result that never comes. An operation that this build does not know is left alone. A trash that an older
+    /// build may already have sent keeps its photo as the restore target, and no delete takes that photo again.
+    func testAnUnprovenTrashEndsItsOperationBindingAndNeverTouchesAnUnknownOne() async throws {
+        await coordinator.close()
+        let sourceKey = key("operation-binding")
+        let own = PhotoUID(volumeID: "vol", nodeID: "own-upload")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: sourceKey, revision: revision, remote: own, kind: .uploaded, createdAt: date)),
+            .recorded)
+        let stored = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: sourceKey, presentation: nil, remote: own)], at: date)?.first)
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [sourceKey])
+        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 1)
+        try dropProofRecords()
+        try withSQLiteDatabase(at: storeURL) {
+            XCTAssertEqual(sqlite3_exec($0, "DELETE FROM handoff;", nil, nil, nil), SQLITE_OK)
+        }
+
+        XCTAssertTrue(Self.setColumns("remote_op='unknown-effect'", of: sourceKey.identifier, at: storeURL))
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [])
+        let keptDuties = try rawCount(
+            "SELECT COUNT(*) FROM source_state WHERE needs_remote_trash=1 AND remote_op='unknown-effect';")
+        XCTAssertEqual(keptDuties, 1, "an operation of an unknown kind keeps its duty")
+        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 1)
+
+        XCTAssertTrue(Self.setColumns("remote_op='remoteTrash'", of: sourceKey.identifier, at: storeURL))
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [])
+        let kept = try XCTUnwrap(store.sourceState(for: sourceKey))
+        XCTAssertNil(kept.remoteOperation)
+        XCTAssertFalse(kept.needsRemoteTrash)
+        XCTAssertEqual(kept.remote, own, "the request may have run, so a restore still finds the photo")
+        XCTAssertTrue(kept.remoteTrashed)
+        XCTAssertTrue(kept.listedInTrash)
+        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 0)
+
+        let restored = try XCTUnwrap(store.include([sourceKey], at: date)?.first)
+        XCTAssertTrue(restored.needsRemoteRestore)
+        XCTAssertEqual(restored.remote, own)
+        let deletedAgain = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: sourceKey, presentation: nil, remote: nil)], at: date)?.first)
+        XCTAssertNil(deletedAgain.remote, "a photo without proof is never the target of a new delete")
+        XCTAssertFalse(deletedAgain.needsRemoteTrash)
+
+        // The same delete also owes a proven later trash: it replaces the kept photo as the restore target.
+        let laterKey = key("operation-later")
+        let sent = PhotoUID(volumeID: "vol", nodeID: "possibly-sent")
+        let later = PhotoUID(volumeID: "vol", nodeID: "own-commit")
+        let owing = try XCTUnwrap(
+            store.exclude([PendingExclusionRequest(key: laterKey, presentation: nil, remote: sent)], at: date)?.first)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: laterKey, revision: revision, remote: later, kind: .uploaded, createdAt: date),
+                trashesExcluded: true), .excludedRemoteNeedsTrash)
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [owing]), [laterKey])
+        try dropProofRecords()
+        XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [owing]), [])
+        let taken = try XCTUnwrap(store.sourceState(for: laterKey))
+        XCTAssertEqual(taken.remote, later, "a restore brings back the later photo only")
+        XCTAssertTrue(taken.needsRemoteTrash)
+        XCTAssertNil(taken.remoteOperation)
+        XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation WHERE source_id='operation-later';"), 0)
+    }
+
+    /// The unproven trash of an older build ends, and a later trash of the same delete that this device's own upload
+    /// proves goes on at once.
+    func testAProvenLaterTrashFollowsAnUnprovenOneOfTheSameDelete() async throws {
+        await coordinator.close()
+        let sourceKey = key("unproven-then-proven")
+        let unproven = PhotoUID(volumeID: "vol", nodeID: "journal-copy")
+        let proven = PhotoUID(volumeID: "vol", nodeID: "own-commit")
+        XCTAssertNotNil(
+            store.exclude([PendingExclusionRequest(key: sourceKey, presentation: nil, remote: unproven)], at: date))
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: sourceKey, revision: revision, remote: proven, kind: .uploaded, createdAt: date),
+                trashesExcluded: true), .excludedRemoteNeedsTrash)
+        try dropProofRecords()
+        coordinator = makeCoordinator()
+
+        await coordinator.start()
+
+        XCTAssertEqual(effects.trashed, [[proven]], "the photo without proof stays, the proven commit goes")
+        let state = try XCTUnwrap(store.sourceState(for: sourceKey))
+        XCTAssertEqual(state.remote, proven)
+        XCTAssertTrue(state.remoteTrashed)
+    }
+
+    private func dropProofRecords() throws {
+        try withSQLiteDatabase(at: storeURL) {
+            XCTAssertEqual(
+                sqlite3_exec($0, "DELETE FROM pending_info WHERE key GLOB 'pending-trash-proof:*';", nil, nil, nil),
+                SQLITE_OK)
+        }
+    }
+
+    private func rawCount(_ sql: String) throws -> Int32 {
+        try withSQLiteDatabase(at: storeURL) { db in
+            var stmt: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), SQLITE_OK)
+            defer { sqlite3_finalize(stmt) }
+            XCTAssertEqual(sqlite3_step(stmt), SQLITE_ROW)
+            return sqlite3_column_int(stmt, 0)
         }
     }
 
@@ -1389,6 +1613,575 @@ final class PendingBackupCoordinatorTests: XCTestCase {
 
     // MARK: - Admission
 
+    private func preview(_ ids: [String]) async -> UUID {
+        let batch = UUID()
+        let photos = ids.map { UploadBackupAssetSnapshot(source: source($0), revision: edit, resourceCount: 1) }
+        let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+        await coordinator.beginPhotoCheck(
+            batch, additions: photos, metadata: Dictionary(uniqueKeysWithValues: ids.map { ($0, info) }))
+        return batch
+    }
+
+    func testFoundCopiesCannotSettleOrTrashPhotosFromAnUnwrittenPage() async throws {
+        await coordinator.start()
+        let batch = await preview(["deleted", "failed"])
+        let visible = await coordinator.currentSnapshot()
+        XCTAssertEqual(Set(tileIDs(visible)), ["deleted", "failed"])
+
+        // The proof is durable, but its event and the queue write are still pending.
+        for id in ["deleted", "failed"] {
+            XCTAssertEqual(
+                store.recordHandoff(
+                    PendingHandoff(
+                        key: key(id), revision: edit, remote: PhotoUID(volumeID: "", nodeID: id),
+                        kind: .deduplicated, createdAt: date), trashesExcluded: false), .recorded)
+        }
+        let deleted = await coordinator.exclude([key("deleted").localUID])
+        XCTAssertTrue(deleted)
+        await coordinator.endPhotoCheck(batch)
+        let ended = await coordinator.currentSnapshot()
+        XCTAssertTrue(ended.tiles.isEmpty)
+        XCTAssertEqual(ended.trashTiles.map(\.key.identifier), ["deleted"])
+        XCTAssertTrue(effects.trashed.isEmpty)
+        let state = try XCTUnwrap(store.sourceStateRead(for: key("deleted")).state)
+        XCTAssertNil(state.remote)
+        XCTAssertFalse(state.needsRemoteTrash)
+        XCTAssertEqual(queue.count(), 0)
+    }
+
+    func testPhotoChecksRespectExistingRowsAndShareTheUncheckedLimit() async throws {
+        await coordinator.close()
+        coordinator = makeCoordinator(uncheckedAdmissionLimit: 3)
+        enqueue("queued", state: .discovered)
+        enqueue("earlier", state: .completed)
+        XCTAssertTrue(store.recordSavedFromApp(localIdentifier: "saved", remote: earlier, at: date))
+        // A live lookup for another revision must not turn a queue row back into a preview.
+        let prior = UUID()
+        let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+        await recorder.beginPhotoCheck(
+            prior, additions: [.init(source: source("queued"), revision: edit, resourceCount: 1)],
+            metadata: ["queued": info])
+        await coordinator.start()
+        let attached = await coordinator.currentSnapshot()
+        XCTAssertTrue(attached.previews.isEmpty)
+        XCTAssertEqual(attached.tiles.first?.revision, revision)
+        await recorder.endPhotoCheck(prior)
+
+        let first = await preview(["one", "two", "earlier", "saved"])
+        let visible = await coordinator.currentSnapshot()
+        XCTAssertEqual(Set(tileIDs(visible)), ["one", "two", "queued"])
+        let second = await preview(["one", "two"])
+        let excess = await preview(["over"])
+        await coordinator.endPhotoCheck(first)
+        let shared = await coordinator.currentSnapshot()
+        XCTAssertEqual(Set(tileIDs(shared)), ["one", "two", "queued"])
+        await coordinator.endPhotoCheck(second)
+        await coordinator.endPhotoCheck(excess)
+        let after = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(after), ["queued"])
+
+        // New work already occupies both free slots, but its notification has not arrived.
+        queue.setChangeObserver(nil)
+        enqueue("unseenA", state: .discovered)
+        enqueue("unseenB", state: .checking)
+        let pending = await preview(["new"])
+        let full = await coordinator.currentSnapshot()
+        XCTAssertFalse(tileIDs(full).contains("new"))
+        await coordinator.endPhotoCheck(pending)
+        XCTAssertEqual(queue.count(), 4)
+
+        // The same cap applies to a page that writes without waiting for a remote proof.
+        enqueue("outside", state: .discovered)
+        await coordinator.endPhotoCheck(UUID(), written: ["outside"])
+        let overflow = await coordinator.currentSnapshot()
+        XCTAssertFalse(tileIDs(overflow).contains("outside"))
+        _ = queue.removeSources(kind: .photoLibraryAsset, identifiers: ["outside"])
+        await coordinator.endPhotoCheck(UUID(), written: ["outside"])
+
+        // The committed page fits after eligibility checks, even with no remote lookup or queue notification.
+        await coordinator.endPhotoCheck(UUID(), written: ["saved", "earlier", "unseenA", "unseenB"])
+        let written = await coordinator.currentSnapshot()
+        XCTAssertEqual(Set(tileIDs(written)), ["queued", "unseenA", "unseenB"])
+    }
+
+    func testAcceptedPhotoStaysVisibleWhenAnotherPageEndsDuringCatalogRefresh() async throws {
+        await coordinator.start()
+        queue.setChangeObserver(nil)
+        let accepted = await preview(["accepted", "found"])
+        let cancelled = await preview(["cancelled"])
+        enqueueEdit("accepted", state: .discovered)
+        metadata.set(key("accepted"), .init(captureTime: date, mediaType: "image/heic", displayName: "photo"))
+        let found = key("found")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: found, revision: edit, remote: earlier, kind: .deduplicated, createdAt: date),
+                trashesExcluded: false), .recorded)
+        enqueueEdit("found", state: .alreadyBackedUp)
+        enqueue("other", state: .discovered)
+        let coordinator = try XCTUnwrap(coordinator)
+        metadata.fetchGate = {
+            // The coordinator has seen the proof. The person still sees the unconfirmed tile.
+            let before = await coordinator.currentSnapshot()
+            XCTAssertTrue(before.tiles.contains { $0.key == found && $0.revision == nil && $0.handoff == nil })
+            let deleted = await coordinator.exclude([found.localUID])
+            XCTAssertTrue(deleted)
+            await coordinator.endPhotoCheck(cancelled)
+            let during = await coordinator.currentSnapshot()
+            XCTAssertEqual(during.tiles.map(\.key.identifier), ["accepted"])
+        }
+        await coordinator.endPhotoCheck(accepted, written: ["accepted", "found", "other"])
+        metadata.fetchGate = nil
+        let exclusion = try XCTUnwrap(store.sourceState(for: found))
+        XCTAssertNil(exclusion.remote, "a waiting tile must not target a duplicate")
+        XCTAssertFalse(exclusion.needsRemoteTrash)
+        XCTAssertFalse(exclusion.remoteTrashed)
+        XCTAssertTrue(effects.trashed.isEmpty)
+        let after = await coordinator.currentSnapshot()
+        XCTAssertEqual(Set(tileIDs(after)), ["accepted", "other"])
+        XCTAssertEqual(after.tiles.first { $0.key.identifier == "accepted" }?.revision, edit)
+
+        // The coordinator can also finish the entire merge before the presenter replaces
+        // the selectable preview. A late delete still applies to the version on screen.
+        let late = key("late")
+        let batch = await preview([late.identifier])
+        let presented = await coordinator.currentSnapshot()
+        XCTAssertNotNil(presented.previews[late])
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(key: late, revision: edit, remote: earlier, kind: .deduplicated, createdAt: date),
+                trashesExcluded: false), .recorded)
+        enqueueEdit(late.identifier, state: .alreadyBackedUp)
+        await coordinator.endPhotoCheck(batch, written: [late.identifier])
+        let committed = await coordinator.currentSnapshot()
+        XCTAssertNil(committed.previews[late])
+        let deleted = await coordinator.exclude([late.localUID], presented: presented.previews)
+        XCTAssertTrue(deleted)
+        XCTAssertNil(try XCTUnwrap(store.sourceState(for: late)).remote)
+        XCTAssertTrue(effects.trashed.isEmpty)
+    }
+
+    func testAnEventDuringTheFirstMetadataReadCannotSplitTheImport() async throws {
+        let batch = UUID()
+        let waiting = key("waiting")
+        let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+        recorder.collectPhotoCheck(batch, identifiers: ["written", waiting.identifier])
+        await recorder.beginPhotoCheck(
+            batch, additions: [.init(source: source("waiting"), revision: edit, resourceCount: 1)],
+            metadata: [waiting.identifier: info], deferAdmission: true)
+        enqueue("written", state: .discovered)
+        await recorder.endPhotoCheck(batch, written: ["written"])
+
+        let grid = try XCTUnwrap(coordinator)
+        let other = key("other")
+        metadata.fetchGate = {
+            // A second insert can ask for publication while the first page reads its catalog row.
+            await grid.beginPhotoCheck(
+                UUID(),
+                additions: [
+                    .init(
+                        source: .init(kind: other.kind, identifier: other.identifier),
+                        revision: .init(rawValue: 1), resourceCount: 1)
+                ],
+                metadata: [other.identifier: info])
+            let during = await grid.currentSnapshot()
+            let shown = Set(during.tiles.map(\.key.identifier))
+            XCTAssertEqual(shown.contains("written"), shown.contains("waiting"))
+        }
+        await grid.start()
+        metadata.fetchGate = nil
+        let initial = await grid.currentSnapshot()
+        XCTAssertEqual(Set(tileIDs(initial)), ["written", "waiting", "other"])
+        await recorder.endPhotoCheck(batch)
+    }
+
+    func testACatalogPageWrittenDuringStartupCannotLeaveOnlyTheWaitingSuffix() async throws {
+        let batch = UUID()
+        let waiting = key("waiting")
+        let written = key("written")
+        let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+        enqueue("unrelated", state: .discovered)
+        metadata.set(written, info)
+        let queue = try XCTUnwrap(queue)
+        let recorder = try XCTUnwrap(recorder)
+        let metadata = try XCTUnwrap(metadata)
+        let row = UploadBackupSyncQueueEntry(
+            source: source("written"), revision: edit, originalFilename: "photo", state: .discovered, updatedAt: date)
+        let pending = UploadBackupAssetSnapshot(source: source("waiting"), revision: edit, resourceCount: 1)
+        metadata.fetchGate = {
+            metadata.fetchGate = nil
+            // The first inventory has returned. Both pages are known to the recorder,
+            // but the first page's queue notification has not reached the grid yet.
+            queue.setChangeObserver(nil)
+            recorder.collectPhotoCheck(batch, identifiers: [written.identifier, waiting.identifier])
+            await recorder.beginPhotoCheck(
+                batch, additions: [pending], metadata: [waiting.identifier: info], deferAdmission: true)
+            XCTAssertTrue(queue.upsert(row))
+            await recorder.endPhotoCheck(batch, written: [written.identifier])
+        }
+        await coordinator.start()
+        metadata.fetchGate = nil
+        let snapshot = await coordinator.currentSnapshot()
+        XCTAssertEqual(Set(tileIDs(snapshot)), ["unrelated", "written", "waiting"])
+        XCTAssertEqual(Set(snapshot.previews.keys), [waiting])
+        await recorder.endPhotoCheck(batch)
+    }
+
+    func testAnInterruptedHandoffReadCannotMakeAnOversizedImportFit() async throws {
+        await coordinator.close()
+        coordinator = makeCoordinator(uncheckedAdmissionLimit: 2)
+        let photos = ["a", "b", "c"].map {
+            UploadBackupAssetSnapshot(source: source($0), revision: edit, resourceCount: 1)
+        }
+        let detached =
+            photos
+            + (0..<62).map {
+                UploadBackupAssetSnapshot(source: source("other-\($0)"), revision: edit, resourceCount: 1)
+            }
+        let failure = KeyedReadFailure(matching: Self.latestHandoffRead, limit: 1)
+        try failure.install(on: store)
+        defer { failure.remove(from: store) }
+        let bounded = await recorder.boundedAdditions(detached)
+        XCTAssertEqual(failure.count, 1)
+        XCTAssertNil(bounded?.count, "an unknown handoff cannot free a slot before attachment")
+        failure.remove(from: store)
+        await coordinator.start()
+        let step = KeyedReadFailure(matching: Self.latestHandoffRead, limit: 1)
+        try step.install(on: store)
+        defer { step.remove(from: store) }
+        let batch = await preview(["a", "b", "c"])
+        XCTAssertEqual(step.count, 1)
+        let snapshot = await coordinator.currentSnapshot()
+        XCTAssertTrue(snapshot.tiles.isEmpty)
+        await coordinator.endPhotoCheck(batch)
+        step.remove(from: store)
+
+        await coordinator.close()
+        coordinator = makeCoordinator(uncheckedAdmissionLimit: 2)
+        XCTAssertTrue(store.recordSavedFromApp(localIdentifier: "saved", remote: earlier, at: date))
+        let savedRead = KeyedReadFailure(matching: "FROM saved_from_app")
+        try savedRead.install(on: store)
+        defer { savedRead.remove(from: store) }
+        XCTAssertNotNil(
+            store.exclude([PendingExclusionRequest(key: key("other-0"), presentation: nil, remote: nil)], at: date))
+        let unknownSaved = await recorder.boundedAdditions(detached)
+        XCTAssertNil(unknownSaved?.count)
+        await coordinator.start()
+        let unreadable = await preview(["saved"])
+        let blocked = await coordinator.currentSnapshot()
+        XCTAssertGreaterThan(savedRead.count, 0)
+        XCTAssertTrue(blocked.tiles.isEmpty)
+        await coordinator.endPhotoCheck(unreadable)
+        savedRead.recover()
+        let confirmed = await preview(["saved", "fresh"])
+        let recovered = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(recovered), ["fresh"])
+        await coordinator.endPhotoCheck(confirmed)
+        await coordinator.close()
+        let knownSaved = await recorder.boundedAdditions(detached)
+        XCTAssertEqual(knownSaved?.count, 64)
+        // An unreadable row invalidates the inventory even if SQLite reads the entire table.
+        XCTAssertTrue(change("UPDATE saved_from_app SET local_id = 'saved' || char(0) || 'tail';"))
+        XCTAssertNil(store.savedFromAppIdentifiers())
+        let malformed = await recorder.boundedAdditions(detached)
+        XCTAssertNil(malformed?.count)
+    }
+
+    func testAReplacedGridCannotAuthorizeAnExcludedPhotoAfterWithdrawal() async throws {
+        await coordinator.start()
+        let batch = UUID()
+        let pending = key("revoked")
+        let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+        recorder.collectPhotoCheck(batch, identifiers: [pending.identifier])
+        await recorder.beginPhotoCheck(
+            batch, additions: [.init(source: source("revoked"), revision: edit, resourceCount: 1)],
+            metadata: [pending.identifier: info])
+        let excluded = await coordinator.exclude([pending.localUID])
+        XCTAssertTrue(excluded)
+        await recorder.withdrawPhotoCheck(batch, missing: [pending.identifier])
+        // The outstanding proof finishes. Its old catalog entry must not revive access.
+        metadata.set(pending, info)
+        await recorder.endPhotoCheck(batch)
+        await coordinator.close()
+        coordinator = makeCoordinator()
+        await coordinator.start()
+        let reopened = await coordinator.currentSnapshot()
+        XCTAssertTrue(reopened.trashTiles.isEmpty)
+        XCTAssertTrue(reopened.excludedTiles.isEmpty)
+    }
+
+    func testLimitedAccessCanChangeDuringAndAfterATrashConfirmation() async throws {
+        actor Selection {
+            var allowed = "first"
+            var next: LookupGate?
+            func hold(_ lookup: LookupGate) { next = lookup }
+            func change(to name: String = "second") { allowed = name }
+            func visible(_ ids: [String]) async -> Set<String> {
+                let result = Set(ids).intersection([allowed, "pending-" + allowed])
+                let lookup = next
+                next = nil
+                await lookup?.pass()
+                return result
+            }
+        }
+        let selection = Selection()
+        await coordinator.close()
+        coordinator = makeCoordinator(accessiblePhotos: { await selection.visible($0) })
+        enqueue("pending-first", state: .discovered)
+        enqueue("pending-second", state: .discovered)
+        await coordinator.start()
+        let first = key("first")
+        let second = key("second")
+        let info = PendingPresentationMetadata(captureTime: date, mediaType: "image/heic", displayName: "photo")
+        let preview = PendingPhotoPreview(revision: revision, presentation: info)
+        metadata.set(first, info)
+        metadata.set(second, info)
+        let deleted = await coordinator.exclude(
+            [first.localUID, second.localUID], presented: [first: preview, second: preview])
+        XCTAssertTrue(deleted)
+        let before = await coordinator.currentSnapshot()
+        XCTAssertEqual(before.trashTiles.map(\.key), [first])
+        XCTAssertEqual(before.excludedTiles.map(\.key), [first])
+        XCTAssertEqual(tileIDs(before), ["pending-first"])
+        await selection.change()
+        await coordinator.noteLibraryChanged()
+        let after = try await awaitSnapshot("the first photo left the selection") {
+            !$0.excludedTiles.contains { $0.key == first }
+        }
+        XCTAssertEqual(after.trashTiles.map(\.key), [second])
+        XCTAssertEqual(after.excludedTiles.map(\.key), [second])
+        XCTAssertEqual(tileIDs(after), ["pending-second"])
+        XCTAssertEqual(queue.count(), 2)
+        XCTAssertEqual(store.sourceState(for: first)?.desired, .excluded)
+        XCTAssertEqual(store.sourceState(for: second)?.desired, .excluded)
+
+        // A delete can learn about a revoked selection before a Photos notification arrives.
+        await selection.change(to: "undo")
+        let undo = key("undo")
+        let batch = UUID()
+        recorder.collectPhotoCheck(batch, identifiers: ["undo"])
+        await recorder.beginPhotoCheck(
+            batch, additions: [.init(source: source("undo"), revision: edit, resourceCount: 1)],
+            metadata: ["undo": info])
+        let visible = await coordinator.currentSnapshot()
+        XCTAssertNotNil(visible.previews[undo])
+        // The confirmation's older positive answer must not overwrite a newer revocation.
+        let gate = LookupGate()
+        defer { gate.open() }
+        await selection.hold(gate)
+        let grid = try XCTUnwrap(coordinator)
+        let exclusion = Task { await grid.exclude([undo.localUID]) }
+        await gate.entered()
+        await selection.change()
+        await coordinator.noteLibraryChanged()
+        _ = try await awaitSnapshot("revoked during confirmation") { $0.previews[undo] == nil }
+        gate.open()
+        let removed = await exclusion.value
+        XCTAssertTrue(removed)
+        let hidden = await coordinator.currentSnapshot()
+        XCTAssertFalse(hidden.excludedTiles.contains { $0.key == undo })
+        XCTAssertFalse(hidden.trashTiles.contains { $0.key == undo })
+        let restored = await coordinator.restore([undo.localUID])
+        XCTAssertTrue(restored)
+        let held = await coordinator.currentSnapshot()
+        XCTAssertNil(held.previews[undo])
+        XCTAssertFalse(tileIDs(held).contains("undo"))
+        await selection.change(to: "undo")
+        await coordinator.noteLibraryChanged()
+        _ = try await awaitSnapshot("a fresh grant readmits the pending photo") { $0.previews[undo] != nil }
+        await recorder.endPhotoCheck(batch)
+    }
+
+    func testRowsThatBecomeEligibleLaterNeedCurrentAccessAndRecoverAfterAThumbnailMiss() async throws {
+        actor Selection {
+            var allowed = false
+            func grant() { allowed = true }
+            func visible(_ ids: [String]) -> Set<String> { allowed ? Set(ids) : [] }
+        }
+        let selection = Selection()
+        await coordinator.close()
+        coordinator = makeCoordinator(uncheckedAdmissionLimit: 1, accessiblePhotos: { await selection.visible($0) })
+        let denied = key("denied")
+        enqueue("denied", state: .discovered)
+        enqueue("other", state: .discovered)
+        await coordinator.start()
+        let initial = await coordinator.currentSnapshot()
+        XCTAssertTrue(initial.tiles.isEmpty)
+        XCTAssertEqual(metadata.reads(of: denied), 0)
+        queue.setChangeObserver(nil)
+        _ = queue.removeSources(kind: .photoLibraryAsset, identifiers: ["other"])
+        await coordinator.endPhotoCheck(UUID(), written: ["other"])
+        let later = await coordinator.currentSnapshot()
+        XCTAssertTrue(later.tiles.isEmpty)
+        XCTAssertEqual(queue.count(), 1)
+        await selection.grant()
+        await coordinator.noteLibraryChanged()
+        _ = try await awaitSnapshot("newly authorized") { $0.tiles.map(\.key) == [denied] }
+        let returned = PhotoLibraryCatalogEntry(
+            localIdentifier: denied.identifier, creationDate: date, modificationDate: date, pixelWidth: 10,
+            pixelHeight: 10, durationSeconds: 0, mediaKind: .image, isLivePhoto: false, resources: [],
+            contentFingerprint: 1, metadataRevision: 1, firstSeenAt: date, lastSeenAt: date)
+        let writer = UUID()
+        recorder.collectPhotoCheck(writer, identifiers: [denied.identifier])
+        await recorder.beginPhotoCheck(writer, additions: [], metadata: [:])
+        await coordinator.noteSourcesMissing([denied.localUID])
+        _ = try await awaitSnapshot("the thumbnail lookup missed") { $0.tiles.isEmpty }
+        await recorder.confirmPhotoAccess(writer, present: [returned])
+        let stale = await coordinator.currentSnapshot()
+        XCTAssertTrue(stale.tiles.isEmpty)
+        await recorder.endPhotoCheck(writer)
+        await recorder.confirmPhotoAccess(UUID(), present: [returned])
+        let back = await coordinator.currentSnapshot()
+        XCTAssertEqual(back.tiles.map(\.key), [denied])
+        let removed = await coordinator.exclude([denied.localUID])
+        XCTAssertTrue(removed)
+        await coordinator.noteSourcesMissing([denied.localUID])
+        _ = try await awaitSnapshot("the excluded thumbnail lookup missed") { $0.excludedTiles.isEmpty }
+        await recorder.confirmPhotoAccess(UUID(), present: [returned])
+        await coordinator.noteLibraryChanged()
+        let excluded = try await awaitSnapshot("confirmed in Photos, still excluded") {
+            $0.excludedTiles.map(\.key) == [denied]
+        }
+        XCTAssertEqual(excluded.trashTiles.map(\.key), [denied])
+        XCTAssertTrue(excluded.tiles.isEmpty)
+        XCTAssertEqual(store.sourceState(for: denied)?.desired, .excluded)
+    }
+
+    func testASettledTileWhoseHandoffIsAnotherDevicesCopyIsNotTrashed() async throws {
+        let settled = key("settled")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: settled, revision: edit, remote: PhotoUID(volumeID: "vol", nodeID: "other-device"),
+                    kind: .deduplicated, createdAt: date), trashesExcluded: false), .recorded)
+        enqueueEdit("settled", state: .alreadyBackedUp)
+        metadata.set(settled, .init(captureTime: date, mediaType: "image/heic", displayName: "photo"))
+        await coordinator.start()
+        let visible = await coordinator.currentSnapshot()
+        XCTAssertTrue(visible.tiles.contains { $0.key == settled })
+
+        let deleted = await coordinator.exclude([settled.localUID])
+        XCTAssertTrue(deleted)
+        let state = try XCTUnwrap(store.sourceState(for: settled))
+        XCTAssertNil(state.remote, "a copy that only another device uploaded must not be trashed")
+        XCTAssertFalse(state.needsRemoteTrash)
+        XCTAssertTrue(effects.trashed.isEmpty)
+
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: settled, revision: edit, remote: PhotoUID(volumeID: "vol", nodeID: "other-device"),
+                    kind: .deduplicated, createdAt: date)),
+            .recorded,
+            "a duplicate result that arrives after exclusion must not gain trash authority")
+        let lateState = try XCTUnwrap(store.sourceState(for: settled))
+        XCTAssertNil(lateState.remote)
+        XCTAssertFalse(lateState.needsRemoteTrash)
+        XCTAssertTrue(effects.trashed.isEmpty)
+
+        let ownEarlier = PhotoUID(volumeID: "vol", nodeID: "own-earlier")
+        let otherCopy = PhotoUID(volumeID: "vol", nodeID: "other-copy")
+        let edited = key("edited-copy")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: edited, revision: edit, remote: otherCopy, kind: .deduplicated, createdAt: date)),
+            .recorded)
+        let excluded = try XCTUnwrap(
+            store.exclude(
+                [
+                    PendingExclusionRequest(
+                        key: edited, presentation: nil, remote: ownEarlier, revision: edit)
+                ], at: date)?.first)
+        XCTAssertTrue(
+            store.completeEffect(
+                .remoteTrash, for: edited, generation: excluded.generation,
+                remoteLinkID: ownEarlier.nodeID, at: date))
+        let afterEarlierTrash = try XCTUnwrap(store.sourceState(for: edited))
+        XCTAssertEqual(afterEarlierTrash.remote, ownEarlier)
+        XCTAssertTrue(afterEarlierTrash.remoteTrashed)
+        XCTAssertFalse(
+            afterEarlierTrash.needsRemoteTrash, "a later deduplicated handoff must not become the next trash duty")
+
+        let keptKey = key("kept-copy")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: keptKey, revision: edit, remote: otherCopy, kind: .deduplicated, createdAt: date)),
+            .recorded)
+        let keptExcluded = try XCTUnwrap(
+            store.exclude(
+                [
+                    PendingExclusionRequest(
+                        key: keptKey, presentation: nil, remote: ownEarlier, revision: edit)
+                ], at: date)?.first)
+        let kept = try XCTUnwrap(
+            store.keepRemote(
+                ownEarlier, of: keptKey, generation: keptExcluded.generation, revision: edit, at: date))
+        XCTAssertNil(kept.remote)
+        XCTAssertFalse(kept.needsRemoteTrash, "keepRemote must not substitute a deduplicated copy")
+
+        let legacyKey = key("legacy-copy")
+        let legacyExcluded = try XCTUnwrap(
+            store.exclude(
+                [PendingExclusionRequest(key: legacyKey, presentation: nil, remote: nil, remoteUnknown: true)],
+                at: date)?.first)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: legacyKey, revision: revision, remote: ownEarlier, kind: .uploaded, createdAt: date)),
+            .excludedRemoteNeedsTrash)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: legacyKey, revision: edit, remote: otherCopy, kind: .deduplicated, createdAt: date)),
+            .recorded)
+        XCTAssertTrue(
+            store.completeEffect(
+                .remoteTrash, for: legacyKey, generation: legacyExcluded.generation,
+                remoteLinkID: ownEarlier.nodeID, at: date))
+        let afterLegacyTrash = try XCTUnwrap(store.sourceState(for: legacyKey))
+        XCTAssertEqual(afterLegacyTrash.remote, ownEarlier)
+        XCTAssertTrue(afterLegacyTrash.remoteTrashed)
+        XCTAssertFalse(
+            afterLegacyTrash.needsRemoteTrash, "legacy recovery must not select a deduplicated latest handoff")
+    }
+
+    func testAFailedSavedFromAppReadDoesNotHidePhotoTiles() async throws {
+        await coordinator.close()
+        coordinator = makeCoordinator()
+        enqueue("plain", state: .discovered)
+        metadata.set(key("plain"), .init(captureTime: date, mediaType: "image/heic", displayName: "photo"))
+        let failure = KeyedReadFailure(matching: "FROM saved_from_app")
+        try failure.install(on: store)
+        defer { failure.remove(from: store) }
+        await coordinator.start()
+        let snapshot = await coordinator.currentSnapshot()
+        XCTAssertEqual(snapshot.tiles.map(\.key), [key("plain")], "a failed read must not empty the grid")
+        await coordinator.close()
+    }
+
+    func testANoteSourcesMissingPublishesAtOnce() async throws {
+        await coordinator.close()
+        coordinator = makeCoordinator(membershipInterval: .seconds(60))
+        enqueue("gone", state: .discovered)
+        enqueue("excluded", state: .discovered, captureOffset: 1)
+        await coordinator.start()
+        let before = await coordinator.currentSnapshot()
+        XCTAssertEqual(Set(before.tiles.map(\.key)), [key("gone"), key("excluded")])
+        await coordinator.noteSourcesMissing([key("gone").localUID])
+        let after = await coordinator.currentSnapshot()
+        XCTAssertEqual(after.tiles.map(\.key), [key("excluded")], "the withdrawn photo leaves in the same publish")
+
+        let removed = await coordinator.exclude([key("excluded").localUID])
+        XCTAssertTrue(removed)
+        let excluded = await coordinator.currentSnapshot()
+        XCTAssertEqual(excluded.excludedTiles.map(\.key), [key("excluded")])
+        await coordinator.noteSourcesMissing([key("excluded").localUID])
+        let missing = await coordinator.currentSnapshot()
+        XCTAssertTrue(missing.excludedTiles.isEmpty, "the excluded photo leaves in the same publish")
+        await coordinator.close()
+    }
+
     func testFewNewPhotosShowAtOnceBeforeTheirCheck() async throws {
         enqueue("a", state: .discovered)
         enqueue("b", state: .discovered, captureOffset: 1)
@@ -1830,6 +2623,10 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                 UploadBackupAssetCandidate(snapshot: snapshot($0, newer), originalFilename: "\($0).heic", byteCount: 1)
             })
         XCTAssertEqual(result.alreadyBackedUp, 3)
+        guard case .readable(let takenOver?) = store.handoffRead(for: key("favorited"), revision: newer) else {
+            return XCTFail("the local settle must take over the earlier handoff")
+        }
+        XCTAssertEqual(takenOver.kind, .uploaded)
 
         // A relaunch builds a new coordinator over the same stores.
         await coordinator.close()
@@ -2990,9 +3787,35 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         try await startPendingEdit(identities: identities, relations: relations)
         let coordinator: PendingBackupCoordinator = self.coordinator
         let uid = key("p").localUID
-        let held = Task { await coordinator.exclude([uid]) }
+        let batch = await preview(["new", "found", "interrupted", "withdrawn"])
+        let waiting = key("new").localUID
+        let lost = key("withdrawn")
+        let selection = [waiting, lost.localUID, uid, key("found").localUID, key("interrupted").localUID]
+        let held = Task { await coordinator.exclude(selection) }
         await gate.entered()
+        await coordinator.withdrawPhotoCheck(batch, missing: [lost.identifier])
+        let withdrawn = await coordinator.currentSnapshot()
+        XCTAssertFalse(withdrawn.tiles.contains { $0.key == lost })
 
+        // The runner finishes our upload while the edit needs a lookup. The other two proofs
+        // find someone else's copies. Only one of their catalog writes finishes.
+        let uploaded = PhotoUID(volumeID: "vol", nodeID: "own-upload")
+        enqueueEdit("new", state: .completed)
+        for id in ["found", "interrupted"] {
+            XCTAssertEqual(
+                store.recordHandoff(
+                    PendingHandoff(
+                        key: key(id), revision: edit, remote: PhotoUID(volumeID: "vol", nodeID: id),
+                        kind: .deduplicated, createdAt: date), trashesExcluded: false), .recorded)
+            enqueueEdit(id, state: .alreadyBackedUp)
+        }
+        await coordinator.endPhotoCheck(batch, written: ["new", "found"])
+        await coordinator.endPhotoCheck(batch)
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("new"), revision: edit, remote: uploaded,
+                    kind: .uploaded, createdAt: date)), .recorded)
         let deleted = await coordinator.exclude([uid])
         XCTAssertTrue(deleted)
         XCTAssertEqual(effects.trashed, [[earlier]])
@@ -3003,7 +3826,17 @@ final class PendingBackupCoordinatorTests: XCTestCase {
 
         XCTAssertTrue(heldResult)
         XCTAssertNotEqual(store.sourceState(for: key("p"))?.desired, .excluded, "the restore is the last decision")
-        XCTAssertEqual(effects.trashed, [[earlier]], "the restored photo stays")
+        XCTAssertEqual(store.sourceState(for: lost)?.desired, .excluded)
+        let after = await coordinator.currentSnapshot()
+        XCTAssertFalse(after.trashTiles.contains { $0.key == lost })
+        XCTAssertFalse(after.excludedTiles.contains { $0.key == lost })
+        for id in ["found", "interrupted"] {
+            let state = try XCTUnwrap(store.sourceState(for: key(id)))
+            XCTAssertEqual(state.desired, .excluded)
+            XCTAssertNil(state.remote, "selection order cannot authorize trash for a found copy")
+            XCTAssertFalse(state.needsRemoteTrash)
+        }
+        XCTAssertEqual(effects.trashed, [[earlier], [uploaded]], "only our own uploads go to the trash")
         XCTAssertEqual(effects.restored, [[earlier]])
     }
 
@@ -3369,6 +4202,13 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         try await pollWhileFalse { delays.values.contains(.seconds(500)) }
         XCTAssertTrue(delays.values.contains(.seconds(500)), "the initial retry is held before the fault")
         // The store now owes photo B. Its queue completion must succeed before the read fault starts.
+        // Photo B is this device's own upload, and its handoff arrives while the trash of photo A is due.
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("s"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "b"),
+                    kind: .uploaded, createdAt: date), trashesExcluded: true),
+            .excludedRemoteNeedsTrash)
         XCTAssertTrue(
             Self.setColumns("remote_link_id='b', next_attempt_at=\(date.timeIntervalSince1970)", of: "s", at: url))
         gate.open()

@@ -12,7 +12,7 @@ import SwiftUI
     }
 
     var albumItems: Items?
-    var trashItems: Items?
+    var trashItems: MobileLibraryModel.TrashRequest?
     var error: String?
     /// Outcome of a completed Save to Library request.
     var notice: String?
@@ -53,7 +53,7 @@ import SwiftUI
             router.presentation = MobileViewerPresentation(
                 index: 0, items: items, context: context, showsInfoInitially: true)
         case .trash:
-            trashItems = Items(photos: items)
+            trashItems = model.prepareTrash(uids)
         case .favorite, .unfavorite:
             isBusy = true
             Task {
@@ -79,12 +79,12 @@ import SwiftUI
         }
     }
 
-    func confirmTrash(model: MobileLibraryModel, onRemoved: @escaping (Set<PhotoUID>) -> Void) {
-        guard let pending = trashItems else { return }
-        trashItems = nil
-        let uids = Set(pending.photos.map(\.uid))
-        mutate(failure: String(localized: "selection.trash_failed"), removed: uids, onRemoved: onRemoved) {
-            try await model.trashItems(uids)
+    func confirmTrash(
+        _ request: MobileLibraryModel.TrashRequest, model: MobileLibraryModel,
+        onRemoved: @escaping (Set<PhotoUID>) -> Void
+    ) {
+        mutate(failure: String(localized: "selection.trash_failed"), removed: request.uids, onRemoved: onRemoved) {
+            try await model.trashItems(request)
         }
     }
 
@@ -130,9 +130,7 @@ private struct MobileGridContextMenuPresentation: ViewModifier {
                 ), presenting: controller.trashItems
             ) { payload in
                 Button(String(localized: "viewer.trash_confirm"), role: .destructive) {
-                    // Capture the alert payload; SwiftUI can clear its binding before the action.
-                    controller.trashItems = payload
-                    controller.confirmTrash(model: model, onRemoved: onRemoved)
+                    controller.confirmTrash(payload, model: model, onRemoved: onRemoved)
                 }
                 Button(L10n.string("action.cancel"), role: .cancel) { controller.trashItems = nil }
             } message: { _ in

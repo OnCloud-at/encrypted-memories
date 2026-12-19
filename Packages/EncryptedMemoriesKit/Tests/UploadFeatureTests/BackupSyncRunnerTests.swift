@@ -8363,7 +8363,16 @@ final class SpyBackupItemEvents: BackupItemEventSink, @unchecked Sendable {
     func recordFoundHandoff(
         source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID
     ) -> PendingHandoffOutcome {
-        recordHandoff(source: source, revision: revision, remote: remote, kind: .deduplicated)
+        recordFoundHandoff(source: source, revision: revision, remote: remote, kind: .deduplicated)
+    }
+
+    func recordFoundHandoff(
+        source: UploadSourceIdentity,
+        revision: UploadBackupRevision,
+        remote: PhotoUID,
+        kind: PendingHandoffKind
+    ) -> PendingHandoffOutcome {
+        recordHandoff(source: source, revision: revision, remote: remote, kind: kind)
     }
 
     func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? {

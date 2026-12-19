@@ -96,6 +96,7 @@ public final class PhotoLibraryBackupController {
         /// The installed build. A new build reopens the photos that Proton refused until the backup stopped.
         var appBuild: String? = AppBuildInfo().build
         var currentAccessState: () -> PhotoBackupAccessState = PhotoLibraryAuthorization.currentState
+        var accessiblePhotos: @Sendable ([String]) async -> Set<String> = PhotoKitAssetEnumerator.accessibleIdentifiers
         var changeSleep: @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
         /// How often a pass renews its execution lock. The lease lets a crashed owner go after 120 s.
         var heartbeatInterval: TimeInterval = 30
@@ -195,6 +196,7 @@ public final class PhotoLibraryBackupController {
     private let runner: BackupSyncRunner?
     /// Durable runner events for the pending grid. Nil without a pending store.
     public let pendingRecorder: PendingBackupEventRecorder?
+    @ObservationIgnored private(set) var accessiblePhotos: @Sendable ([String]) async -> Set<String>
     /// The earlier uploads of edited photos, so the pending grid shows an edit in place of its earlier photo.
     public let pendingReplacementJournal: (any EditReplacementJournaling)?
     /// The identity manifest of the edit replacement, so a delete never trashes a photo that another source needs.
@@ -207,6 +209,8 @@ public final class PhotoLibraryBackupController {
     private let stateStore: UploadBackupStateManifestStore?
     private let catalogStore: PhotoLibraryCatalogManifestStore?
     private nonisolated let catalogRetryRows = PhotoLibraryCatalogRetryRows()
+    /// Copies of the account's scanner share access to the same photos across live and normal passes.
+    private nonisolated let catalogSync: PhotoLibraryCatalogSync?
     private let lockStore: BackupExecutionLockManifestStore?
     private let statusProjector: BackupStatusProjector?
     /// The large first backup guide; the projector moves it on with every status (#275).
@@ -262,7 +266,7 @@ public final class PhotoLibraryBackupController {
     /// Tells the pending grid that the catalog took in changes of the photo library, or that the app became active,
     /// so the excluded list shows only photos that still exist. Set by `PendingGridSession`.
     @ObservationIgnored var onLibraryChange: (@MainActor () -> Void)?
-    /// A page of the full scan reached the catalog: pending photos whose catalog row came late can show.
+    /// A scan page reached the catalog. Pending photos whose catalog row came late can show.
     @ObservationIgnored var onCatalogPageWritten: (@MainActor () -> Void)?
     /// The runner ended the current pass waiting for Wi-Fi. Reset when a pass starts.
     private var passWaitedForWiFi = false
@@ -372,6 +376,7 @@ public final class PhotoLibraryBackupController {
     ) {
         self.identityResolver = identityResolver
         currentAccessState = configuration.currentAccessState
+        accessiblePhotos = configuration.accessiblePhotos
         changeSleep = configuration.changeSleep
         let directory = configuration.accountDataDirectory
         let journal = editReplacement?.journal ?? replacementJournal
@@ -445,9 +450,12 @@ public final class PhotoLibraryBackupController {
                 queue: queueStore,
                 remoteProofResolver: identityResolver,
                 exclusions: pendingStore,
-                events: pendingRecorder
+                events: pendingRecorder,
+                beforeFirstEnqueue: {
+                    _ = try Self.reserveCatalogReplay(catalogStore: catalogStore, queueStore: queueStore)
+                }
             )
-            runner = BackupSyncRunner(
+            let runner = BackupSyncRunner(
                 queue: queueStore,
                 preflight: preflight,
                 resolver: PhotoLibraryResourceResolver(
@@ -471,9 +479,16 @@ public final class PhotoLibraryBackupController {
                     url: directory.appendingPathComponent(BackupLocalReadFailureHintStore.databaseFileName),
                     policy: configuration.databasePolicy)
             )
+            self.runner = runner
+            catalogSync = PhotoLibraryCatalogSync(
+                store: catalogStore, retryRows: catalogRetryRows, pendingRecorder: pendingRecorder,
+                onRemoved: { identifiers in
+                    try await Self.removeQueuedPhotos(identifiers, runner: runner, queue: queueStore)
+                })
         } else {
             engine = nil
             runner = nil
+            catalogSync = nil
         }
 
         deletionReplayTask = Task { [weak self] in
@@ -526,9 +541,19 @@ public final class PhotoLibraryBackupController {
         catalogStore.map(PhotoLibraryPendingMetadataProvider.init(catalog:))
     }
 
+    nonisolated static func removeQueuedPhotos(
+        _ identifiers: [String], runner: BackupSyncRunner, queue: any UploadBackupSyncQueueObserving
+    ) async throws {
+        _ = await runner.removeSources(kind: .photoLibraryAsset, identifiers: identifiers)
+        // A later health probe can succeed after a failed delete. Only a complete read certifies removal.
+        guard queue.holdsNoRows(kind: .photoLibraryAsset, identifiers: identifiers) else {
+            throw PhotoLibraryCatalogSyncError.removalsNotSaved
+        }
+    }
+
     /// Removes excluded photos from queued and in-flight work, like a deletion in Apple Photos.
     public func removeFromBackup(identifiers: [String]) async -> Bool {
-        guard let runner, queueStore?.isOperational() == true else { return false }
+        guard let runner, let queueStore, queueStore.isOperational() else { return false }
         for identifier in identifiers {
             let key = PendingSourceKey(kind: .photoLibraryAsset, identifier: identifier)
             if let context = restoredRechecks.removeValue(forKey: key) {
@@ -536,8 +561,12 @@ public final class PhotoLibraryBackupController {
             }
             admittedRestoreRechecks.remove(key)
         }
-        _ = await runner.removeSources(kind: .photoLibraryAsset, identifiers: identifiers)
-        return queueStore?.holdsNoRows(kind: .photoLibraryAsset, identifiers: identifiers) == true
+        do {
+            try await Self.removeQueuedPhotos(identifiers, runner: runner, queue: queueStore)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Puts settled photos back for the duplicate check, because a complete listing no longer showed the Proton photo
@@ -1592,7 +1621,7 @@ public final class PhotoLibraryBackupController {
             // A refresh window: the scan alone. Without the reconcile loop the runner never drains, so nothing uploads.
             let task = Task {
                 [
-                    weak self, monitor, engine, runner, queueStore, catalogStore, catalogRetryRows, statusSetupTask,
+                    weak self, monitor, engine, queueStore, catalogStore, catalogRetryRows, statusSetupTask,
                     scanBody, displayCycleID
                 ] in
                 await self?.joinDeletionReplay()
@@ -1602,7 +1631,7 @@ public final class PhotoLibraryBackupController {
                 var end = BackgroundRefreshScanEnd.stopped
                 do {
                     try await Self.scanLibrary(
-                        by: self, scanBody: scanBody, monitor: monitor, engine: engine, runner: runner,
+                        by: self, scanBody: scanBody, monitor: monitor, engine: engine,
                         queueStore: queueStore, catalogStore: catalogStore, retryRows: catalogRetryRows)
                     end = .scanned
                 } catch is CancellationError {
@@ -1632,7 +1661,7 @@ public final class PhotoLibraryBackupController {
         #endif
         let task = Task {
             [
-                weak self, monitor, tempStore, engine, runner, queueStore, catalogStore, catalogRetryRows,
+                weak self, monitor, tempStore, engine, runner, queueStore, catalogStore, catalogRetryRows, catalogSync,
                 statusSetupTask, scanBody,
                 identityResolver, displayCycleID
             ] in
@@ -1656,7 +1685,7 @@ public final class PhotoLibraryBackupController {
             )
             do {
                 try await Self.scanLibrary(
-                    by: self, scanBody: scanBody, monitor: monitor, engine: engine, runner: runner,
+                    by: self, scanBody: scanBody, monitor: monitor, engine: engine,
                     queueStore: queueStore, catalogStore: catalogStore, retryRows: catalogRetryRows)
                 scanFinished = true
             } catch is CancellationError {
@@ -1675,8 +1704,8 @@ public final class PhotoLibraryBackupController {
             }
             do {
                 // Requeue drops after the runner stops. The next pass retries them without looping in this pass.
-                try await Self.reconcileMissingSources(
-                    PhotoLibraryCatalogSync(store: catalogStore, retryRows: catalogRetryRows), engine: engine)
+                guard let catalogSync else { throw PhotoLibraryCatalogSyncError.localStateUnavailable }
+                try await Self.reconcileMissingSources(catalogSync, engine: engine)
             } catch is CancellationError {
             } catch {
                 self?.reportSyncMessage((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
@@ -1690,11 +1719,12 @@ public final class PhotoLibraryBackupController {
         return StartedBackupRun(runID: runID, task: task)
     }
 
-    /// The scan of a pass: it replays the catalog when the queue may be incomplete, then enqueues the library's changes.
+    /// Reserve recovery before reading changes. Replay the catalog after showing the new photos
+    /// and before the scan writes any of them.
     /// The backup pass and the refresh scan share it. A test can replace it with `scanBody`.
     private nonisolated static func scanLibrary(
         by controller: PhotoLibraryBackupController?, scanBody: (@Sendable () async throws -> Void)?,
-        monitor: PhotoLibraryChangeMonitor, engine: UploadBackupSyncEngine, runner: BackupSyncRunner,
+        monitor: PhotoLibraryChangeMonitor, engine: UploadBackupSyncEngine,
         queueStore: UploadBackupSyncQueueManifestStore, catalogStore: PhotoLibraryCatalogManifestStore,
         retryRows: PhotoLibraryCatalogRetryRows
     ) async throws {
@@ -1702,26 +1732,29 @@ public final class PhotoLibraryBackupController {
             try await scanBody()
             return
         }
-        try await replayCatalogIfQueueNeedsRecovery(
-            catalogStore: catalogStore, queueStore: queueStore, engine: engine, retryRows: retryRows)
+        try await engine.prepareQueueForWrites()
         let preparedChanges = await prepareChangesOffMainActor(monitor)
         try await controller?.runScanPass(
             engine: engine,
-            runner: runner,
-            catalogStore: catalogStore,
             changes: preparedChanges.changes,
+            recoverQueue: { sync in
+                try await replayCatalogIfQueueNeedsRecovery(
+                    catalogStore: catalogStore, queueStore: queueStore, engine: engine, retryRows: retryRows,
+                    sync: sync)
+            },
             commitChanges: { monitor.commit(preparedChanges) }
         )
     }
 
-    /// Replays durable inventory only when the queue may be incomplete.
-    /// Catalog sync writes queue rows before advancing the catalog, so replay is safe and idempotent.
-    nonisolated static func replayCatalogIfQueueNeedsRecovery(
-        catalogStore: PhotoLibraryCatalogManifestStore,
-        queueStore: UploadBackupSyncQueueManifestStore,
-        engine: UploadBackupSyncEngine,
-        retryRows: PhotoLibraryCatalogRetryRows
-    ) async throws {
+    /// A new queue loses its only evidence of a reset when the first row arrives.
+    /// Persist the replay obligation before that write. Only the scan drains it.
+    private nonisolated static func reserveCatalogReplay(
+        catalogStore: any PhotoLibraryCatalogStore, queueStore: any BackupCatalogReplayStore
+    ) throws -> Bool {
+        guard let replayState = queueStore.catalogReplayState(), queueStore.isOperational(),
+            catalogStore.isOperational()
+        else { throw UploadError.internalFailure(.localStateUnavailable) }
+        if replayState == .completed { return false }
         guard let queueCount = queueStore.count(), queueStore.isOperational(), catalogStore.isOperational() else {
             throw UploadError.internalFailure(.localStateUnavailable)
         }
@@ -1729,39 +1762,51 @@ public final class PhotoLibraryBackupController {
             throw UploadError.internalFailure(.localStateUnavailable)
         }
         let catalogCount = catalogSnapshot.present
-        guard let replayState = queueStore.catalogReplayState(), queueStore.isOperational() else {
-            throw UploadError.internalFailure(.localStateUnavailable)
-        }
         switch BackupCatalogReplayPolicy.action(
             state: replayState,
             queueCount: queueCount,
             catalogCount: catalogCount
         ) {
         case .skip:
-            return
+            return false
         case .markCompleted:
             // Upgrade path for queues created before the replay marker existed. A non-empty queue
             // cannot be behind its catalog: catalog sync durably writes every queue chunk first.
             guard queueStore.setCatalogReplayState(.completed) else {
                 throw UploadError.internalFailure(.localStateUnavailable)
             }
-            return
+            return false
         case .replay:
             break
         }
         guard replayState == .inProgress || queueStore.setCatalogReplayState(.inProgress) else {
             throw UploadError.internalFailure(.localStateUnavailable)
         }
+        return true
+    }
 
+    /// Replays durable inventory only when the queue may be incomplete.
+    /// Catalog sync writes queue rows before advancing the catalog, so replay is safe and idempotent.
+    nonisolated static func replayCatalogIfQueueNeedsRecovery(
+        catalogStore: any PhotoLibraryCatalogStore,
+        queueStore: any BackupCatalogReplayStore,
+        engine: UploadBackupSyncEngine,
+        retryRows: PhotoLibraryCatalogRetryRows,
+        sync: PhotoLibraryCatalogSync? = nil
+    ) async throws {
+        guard try reserveCatalogReplay(catalogStore: catalogStore, queueStore: queueStore) else { return }
+        let recovery = sync ?? PhotoLibraryCatalogSync(store: catalogStore, retryRows: retryRows)
         var progress = PhotoLibraryCatalogPassProgress(retrying: retryRows.identifiers(for: .replay))
         while true {
             try Task.checkCancellation()
-            guard let page = progress.readPage(from: catalogStore, limit: 500),
-                catalogStore.isOperational()
-            else {
-                throw UploadError.internalFailure(.localStateUnavailable)
+            let step = try await recovery.recoverPage(&progress, limit: 500) { entries in
+                let candidates = entries.compactMap {
+                    PhotoBackupAssetPlanner.candidate(for: PhotoLibraryCatalogMapper.info(for: $0))
+                }
+                _ = try await engine.enqueueBatch(candidates)
             }
-            guard case .advanced = progress.advance(past: page) else {
+            guard let step else { throw UploadError.internalFailure(.localStateUnavailable) }
+            guard case .advanced = step else {
                 retryRows.remember(progress, for: .replay)
                 // While a row is unknown, the replay stays in progress and retries the row on the next event (#1160).
                 guard progress.mayComplete(countingUnknownRowsAs: "backup.catalogReplay.undecodableRow") else {
@@ -1772,10 +1817,6 @@ public final class PhotoLibraryBackupController {
                 }
                 return
             }
-            let candidates = page.entries.compactMap {
-                PhotoBackupAssetPlanner.candidate(for: PhotoLibraryCatalogMapper.info(for: $0))
-            }
-            _ = try await engine.enqueueBatch(candidates)
         }
     }
 
@@ -1924,26 +1965,23 @@ public final class PhotoLibraryBackupController {
     /// PhotoKit enumeration off the main actor.
     private nonisolated func runScanPass(
         engine: UploadBackupSyncEngine,
-        runner: BackupSyncRunner,
-        catalogStore: PhotoLibraryCatalogManifestStore,
         changes: PhotoLibraryChangeMonitor.ChangeSet,
+        recoverQueue: @Sendable (PhotoLibraryCatalogSync) async throws -> Void,
         commitChanges: @escaping @Sendable () -> Void
     ) async throws {
-        let sync = PhotoLibraryCatalogSync(
-            store: catalogStore, retryRows: catalogRetryRows,
-            onProgress: { [weak self] progress in
-                Task { @MainActor in self?.lastCatalogProgress = progress }
-            },
-            onRemoved: { identifiers in
-                _ = await runner.removeSources(kind: .photoLibraryAsset, identifiers: identifiers)
-            }
-        )
-        try await Self.reconcileMissingSources(sync, engine: engine)
-        try await Self.reopenRowsThatPhotosReportedMissing(engine: engine)
-        try await sync.reconcileLateRendersOnce(engine: engine)
+        guard var sync = catalogSync else { throw PhotoLibraryCatalogSyncError.localStateUnavailable }
+        sync.onProgress = { [weak self] progress in
+            Task { @MainActor in self?.lastCatalogProgress = progress }
+        }
         try await sync.runPass(
             engine: engine,
             changes: changes,
+            prepareQueue: { sync in
+                try await recoverQueue(sync)
+                try await Self.reconcileMissingSources(sync, engine: engine)
+                try await Self.reopenRowsThatPhotosReportedMissing(engine: engine)
+                try await sync.reconcileLateRendersOnce(engine: engine)
+            },
             onLibraryChange: { [weak self] in await self?.noteLibraryChange() },
             onCatalogPageWritten: { [weak self] in await self?.noteCatalogPageWritten() },
             commitChanges: commitChanges
@@ -2196,6 +2234,7 @@ public final class PhotoLibraryBackupController {
             isEnabled = true
             isUserPaused = true
             accessState = .full
+            accessiblePhotos = { Set($0) }
             refreshFromQueue()
             return true
         }
@@ -2228,6 +2267,7 @@ public final class PhotoLibraryBackupController {
             isEnabled = true
             isUserPaused = false
             accessState = .full
+            accessiblePhotos = { Set($0) }
             refreshFromQueue()
             return startSync(owner: .manual) != nil || lastStartWasDeferred
         }
@@ -2876,13 +2916,12 @@ public final class PhotoLibraryBackupController {
             // Do not commit the change token here; the running pass owns that commit.
             guard !isRetiringInstantWork else { return }
             instantEnqueueTask?.cancel()
-            instantEnqueueTask = Task { [weak self, monitor, engine, catalogStore, changeSleep] in
+            instantEnqueueTask = Task { [weak self, changeSleep] in
                 try? await changeSleep(Self.liveChangeDebounceNanoseconds)
                 guard !Task.isCancelled else { return }
                 await MainActor.run { [weak self] in
                     guard let self, !self.isShuttingDown, self.isSyncing else { return }
-                    self.enqueueRecentChangesIntoRunningPass(
-                        monitor: monitor, engine: engine, catalogStore: catalogStore)
+                    self.enqueueRecentChangesIntoRunningPass()
                 }
             }
             return
@@ -2905,29 +2944,20 @@ public final class PhotoLibraryBackupController {
     /// handled is an idempotent upsert no-op (the queue's ON CONFLICT guard keeps state forward-only:
     /// a row already in checking/uploading/etc. is never regressed to discovered); the runner's per-
     /// item dedup preflight is never bypassed.
-    private func enqueueRecentChangesIntoRunningPass(
-        monitor: PhotoLibraryChangeMonitor,
-        engine: UploadBackupSyncEngine?,
-        catalogStore: PhotoLibraryCatalogManifestStore?
-    ) {
-        guard !isShuttingDown, !isRetiringInstantWork,
-            let engine, let runner, let catalogStore
-        else { return }
+    private func enqueueRecentChangesIntoRunningPass() {
+        guard !isShuttingDown, !isRetiringInstantWork, let engine, let sync = catalogSync else { return }
         startPreparedInstantWork(
-            prepare: { await Self.prepareChangesOffMainActor(monitor) },
-            consume: { [weak self, catalogRetryRows] prepared in
+            prepare: { [monitor] in await Self.prepareChangesOffMainActor(monitor) },
+            consume: { [weak self] prepared in
                 // An expired token is covered by the current pass's full scan. This path never
                 // commits a token; the active pass remains its sole owner.
-                guard !prepared.changes.requiresFullRescan else { return }
-                let targeted = Array(Set(prepared.changes.changedIdentifiers + prepared.changes.deletedIdentifiers))
-                guard !targeted.isEmpty else { return }
-                let sync = PhotoLibraryCatalogSync(
-                    store: catalogStore, retryRows: catalogRetryRows,
-                    onRemoved: { identifiers in
-                        _ = await runner.removeSources(kind: .photoLibraryAsset, identifiers: identifiers)
-                    }
-                )
-                _ = try? await sync.run(engine: engine, identifiers: targeted)
+                let groups = prepared.changes.targetedGroups
+                guard !groups.isEmpty || prepared.changes.requiresFullRescan else { return }
+                _ = try? await sync.runTargeted(
+                    engine: engine, groups: groups,
+                    startsWithInsertions: !prepared.changes.insertedIdentifiers.isEmpty,
+                    recheckAll: prepared.changes.requiresFullRescan,
+                    onPageWritten: { [weak self] in await self?.noteCatalogPageWritten() })
                 await self?.noteLibraryChange()
             }
         )

@@ -38,6 +38,8 @@ public protocol UploadBackupCandidateEnqueueing: Sendable {
     func enqueue(_ candidate: UploadBackupAssetCandidate) async throws -> UploadBackupSyncScanResult
     @discardableResult
     func enqueueBatch(_ candidates: [UploadBackupAssetCandidate]) async throws -> UploadBackupSyncScanResult
+    /// A read-only local check for the pending grid. It cannot authorize an upload.
+    func localAdditions(_ candidates: [UploadBackupAssetCandidate]) async throws -> [UploadBackupAssetSnapshot]
     /// Re-opens the backed-up revision of each candidate, unless its backup already holds the file that the asset now
     /// lists. Returns the candidates whose revision is pending work. With `deferringWithoutRemoteProof`, a remote proof
     /// that cannot be read throws `UploadBackupRemoteProofUnavailable` and changes nothing; without it, the revisions
@@ -62,6 +64,8 @@ public struct UploadBackupRemoteProofUnavailable: Error, Sendable {
 }
 
 public extension UploadBackupCandidateEnqueueing {
+    func localAdditions(_ candidates: [UploadBackupAssetCandidate]) async throws -> [UploadBackupAssetSnapshot] { [] }
+
     func enqueueChangedMissingSources(_ candidates: [UploadBackupAssetCandidate]) async throws {}
 
     func enqueueMissingSources(_ candidates: [UploadBackupAssetCandidate]) async throws {
@@ -123,6 +127,7 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
     private let exclusions: (any UploadBackupExclusionFiltering)?
     /// Saves the handoff of a photo that a remote proof settles, like the runner does for its duplicate check.
     private let events: (any BackupItemEventSink)?
+    private var beforeFirstEnqueue: (@Sendable () throws -> Void)?
     private let now: @Sendable () -> Date
     private nonisolated let settledCount = Mutex(0)
 
@@ -135,6 +140,7 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         remoteProofResolver: (any UploadIdentityResolving)? = nil,
         exclusions: (any UploadBackupExclusionFiltering)? = nil,
         events: (any BackupItemEventSink)? = nil,
+        beforeFirstEnqueue: (@Sendable () throws -> Void)? = nil,
         now: @Sendable @escaping () -> Date = { Date() }
     ) {
         self.preflight = preflight
@@ -142,7 +148,16 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         self.remoteProofResolver = remoteProofResolver
         self.exclusions = exclusions
         self.events = events
+        self.beforeFirstEnqueue = beforeFirstEnqueue
         self.now = now
+    }
+
+    /// The scan, live changes and returns to backup use one engine. The first caller records
+    /// whether the photo queue needs recovery before any of them can fill an empty queue.
+    /// Keep the check on failure so the next caller cannot bypass it.
+    package func prepareQueueForWrites() throws {
+        try beforeFirstEnqueue?()
+        beforeFirstEnqueue = nil
     }
 
     public func scan(_ catalog: any UploadBackupAssetCatalog) async throws -> UploadBackupSyncScanResult {
@@ -190,7 +205,20 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         queue.synchronizeToDisk()
     }
 
+    public func localAdditions(
+        _ candidates: [UploadBackupAssetCandidate]
+    ) async throws -> [UploadBackupAssetSnapshot] {
+        let included = try withoutExcludedSources(candidates)
+        let fresh = try await preflight.newAssets(in: included.map(\.snapshot))
+        guard !fresh.isEmpty else { return [] }
+        let rows = try queue.decisionRows(
+            kind: .photoLibraryAsset, identifiers: Set(fresh.map(\.source.identifier)))
+        let existing = Set(rows.map(\.source))
+        return fresh.filter { $0.source.kind == .photoLibraryAsset && !existing.contains($0.source) }
+    }
+
     public func enqueueBatch(_ candidates: [UploadBackupAssetCandidate]) async throws -> UploadBackupSyncScanResult {
+        try prepareQueueForWrites()
         // A photo the person deleted before upload stays out of the backup, also when a rescan offers it again.
         let included = try withoutExcludedSources(candidates)
         guard !included.isEmpty else { return UploadBackupSyncScanResult() }
@@ -351,7 +379,8 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 $0.source == snapshot.source && $0.revision != snapshot.revision && $0.state.isBackedUp
             }.map(\.revision)
             guard settledRevisions == [handoff.revision] else { continue }
-            _ = events.recordFoundHandoff(source: snapshot.source, revision: snapshot.revision, remote: handoff.remote)
+            _ = events.recordFoundHandoff(
+                source: snapshot.source, revision: snapshot.revision, remote: handoff.remote, kind: handoff.kind)
         }
     }
 
@@ -443,6 +472,7 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
     }
 
     public func enqueueMissingSources(_ candidates: [UploadBackupAssetCandidate]) async throws {
+        try prepareQueueForWrites()
         let included = try withoutExcludedSources(candidates)
         guard !included.isEmpty else { return }
         guard let existing = queue.sourcesWithEntries(included.map(\.snapshot.source)), queue.isOperational() else {

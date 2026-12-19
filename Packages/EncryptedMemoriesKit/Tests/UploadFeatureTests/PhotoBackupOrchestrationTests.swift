@@ -55,7 +55,12 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         checker = FakeChecker()
         resolver = ScriptedBackupResolver(defaultModified: modDate)
         uploader = MockUploader(workDuration: .milliseconds(1), deliverProgress: false)
-        runner = BackupSyncRunner(
+        runner = makeRunner()
+        enumerator = CannedEnumerator(infos: [])
+    }
+
+    private func makeRunner(events: (any BackupItemEventSink)? = nil) -> BackupSyncRunner {
+        BackupSyncRunner(
             queue: queue,
             preflight: preflight,
             resolver: resolver,
@@ -63,9 +68,9 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
                 store: identityStore, hasher: hasher, checker: checker, now: { [clock] in clock!.now }),
             uploader: uploader,
             clock: clock,
+            events: events,
             now: { [clock] in clock!.now }
         )
-        enumerator = CannedEnumerator(infos: [])
     }
 
     override func tearDownWithError() throws {
@@ -520,10 +525,23 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
 
         enumerator.throwAfter = nil
         history.requestRescanWithoutTokenChange()
-        enumerator.failsSnapshot = true
-        let failedFinished = try await startScanPass(history: history)
-        XCTAssertFalse(failedFinished)
-        XCTAssertNil(try catalog.fullScanProgress(), "the failed snapshot cleared the earlier resume point")
+        enumerator.infos.append(photoInfo("live", created: .distantPast))
+        var fallback = history.prepare().changes
+        fallback.insertedIdentifiers = ["live"]
+        let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, chunkSize: 2)
+        for interruptAddition in [true, false] {
+            enumerator.throwAfter = interruptAddition ? 0 : nil
+            enumerator.failsSnapshot = !interruptAddition
+            do {
+                try await sync.runPass(engine: engine, changes: fallback) {
+                    XCTFail("the addition cannot cover the unreadable history")
+                }
+                XCTFail("the interrupted scan cannot complete this pass")
+            } catch is CancellationError {}
+            XCTAssertFalse(catalog.hasCompletedFullScan())
+            XCTAssertNil(try catalog.fullScanProgress(), "the expired snapshot cannot cover the gap on relaunch")
+        }
+        XCTAssertNotNil(catalog.presentEntries(for: ["live"])?["live"])
 
         // After a relaunch the live request is gone, and the change history since the token is empty.
         history.relaunch()
@@ -730,6 +748,679 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(largestCatalog, 2_000, "the copies cover most of the scan")
     }
 
+    func testNewPhotosReachTheGridTogetherBeforeOlderEditsAndSurviveRetry() async throws {
+        let store = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("pending.sqlite")))
+        defer { store.close() }
+        let recorder = PendingBackupEventRecorder(store: store)
+        defer { recorder.finish() }
+        let grid = makeGrid(store: store, recorder: recorder)
+        await grid.start()
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, chunkSize: 3, pendingRecorder: recorder)
+        try await sync.runPass(
+            engine: engine, changes: .init(changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: true),
+            commitChanges: {})
+
+        // A targeted fetch can return photos in a different order than requested. An old import is new too.
+        enumerator.infos = [
+            photoInfo("new"), photoInfo("edit"), photoInfo("other"), photoInfo("import", created: .distantPast),
+        ]
+        let ids = enumerator.infos.map(\.localIdentifier)
+        let changes = PhotoLibraryChangeMonitor.ChangeSet(
+            insertedIdentifiers: ["new", "import"], changedIdentifiers: ids + ["new"],
+            deletedIdentifiers: ["gone", "import"], requiresFullRescan: false)
+        let events = EventLog()
+        let catalog = try XCTUnwrap(catalog)
+        let queue = try XCTUnwrap(queue)
+        func pass() async throws {
+            try await sync.runPass(
+                engine: engine, changes: changes,
+                onCatalogPageWritten: {
+                    let visible = catalog.presentEntries(for: ids)?.keys.sorted() ?? []
+                    let tiles = await grid.currentSnapshot().tiles
+                    XCTAssertEqual(tiles.map(\.key.identifier).sorted(), visible)
+                    XCTAssertTrue(tiles.allSatisfy { $0.badge == .waiting })
+                    events.append("\(visible.joined(separator: ",")) \(queue.summary()?.total ?? -1)")
+                },
+                commitChanges: { events.append("commit") })
+        }
+
+        enumerator.throwAfter = 2
+        do {
+            try await pass()
+            XCTFail("the interrupted scan must retry the older changes")
+        } catch is CancellationError {}
+        XCTAssertEqual(events.values, ["import,new 2"])
+
+        enumerator.throwAfter = nil
+        enumerator.readCount = 0
+        try await pass()
+        XCTAssertEqual(enumerator.readCount, ids.count)
+        XCTAssertEqual(events.values, ["import,new 2", "import,new 2", "edit,import,new,other 4", "commit"])
+        await grid.close()
+    }
+
+    func testLargeImportsKeepPageBoundariesOutOfAdmissionAndReuseTheOpenFetch() async throws {
+        let queue = try XCTUnwrap(queue)
+        let store = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("large.sqlite")))
+        defer { store.close() }
+        for id in ["saved", "copy"] {
+            XCTAssertTrue(
+                store.recordSavedFromApp(
+                    localIdentifier: id, remote: PhotoUID(volumeID: "vol", nodeID: id), at: modDate))
+        }
+        let recorder = PendingBackupEventRecorder(store: store)
+        let scan = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, chunkSize: 3, pendingRecorder: recorder)
+        enumerator.infos = [photoInfo("waiting")]
+        try await scan.run(engine: engine, identifiers: ["waiting"])
+        let grid = PendingBackupCoordinator(
+            store: store, queues: [.photoLibraryAsset: queue],
+            metadataProvider: PhotoLibraryPendingMetadataProvider(catalog: catalog), effects: InertPendingEffects(),
+            recorder: recorder, configuration: .init(uncheckedAdmissionLimit: 2))
+        await grid.start()
+        let events = EventLog()
+        // The first import fits by itself but not with the existing unchecked row.
+        // The second import already exceeds the entire allowance on page one.
+        for ids in [["a", "saved", "copy", "b"], ["c", "d", "e", "f"]] {
+            enumerator.infos = ids.map { photoInfo($0) }
+            enumerator.readCount = 0
+            _ = try await scan.runTargeted(engine: engine, groups: [ids]) {
+                let tiles = await grid.currentSnapshot().tiles
+                XCTAssertEqual(tiles.map(\.key.identifier), ["waiting"], "a page must not admit a prefix")
+                events.append("page")
+            }
+        }
+        XCTAssertEqual(enumerator.readCount, 4, "the second import already exceeded the limit on its first page")
+        XCTAssertEqual(events.values.count, 4)
+        XCTAssertEqual(queue.count(), 9)
+        let final = await grid.currentSnapshot()
+        XCTAssertEqual(final.tiles.map(\.key.identifier), ["waiting"])
+        await grid.close()
+        recorder.finish()
+    }
+
+    func testOpeningTheGridBetweenPagesShowsBothCommittedAndWaitingPhotosTogether() async throws {
+        let store = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("opening.sqlite")))
+        defer { store.close() }
+        let recorder = PendingBackupEventRecorder(store: store)
+        let grid = makeGrid(store: store, recorder: recorder)
+        let scan = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, chunkSize: 2, pendingRecorder: recorder)
+        let ids = ["first", "second", "third"]
+        enumerator.infos = ids.map { photoInfo($0) }
+        let events = EventLog()
+        // The two already-written queue rows each count once, even before the catalog commit.
+        let queue = try XCTUnwrap(queue)
+        let claiming = CountingDecisionReads(queue) {
+            let claimed = queue.claimRunnable(
+                limit: 1, claimedAt: .distantFuture, excludingSourcesOf: [], admittingFiles: nil)
+            XCTAssertEqual(claimed?.count, 1)
+        }
+        let beforeCatalog = PendingBackupCoordinator(
+            store: store, queues: [.photoLibraryAsset: claiming],
+            metadataProvider: PhotoLibraryPendingMetadataProvider(catalog: catalog), effects: InertPendingEffects(),
+            recorder: recorder, configuration: .init(uncheckedAdmissionLimit: ids.count))
+        let writer = SyncRecordingEnqueuer(engine: engine, events: events)
+        let catalog = try XCTUnwrap(catalog)
+        writer.afterEnqueue = {
+            guard events.values.isEmpty else { return }
+            XCTAssertEqual(catalog.presentEntries(for: ids)?.count, 0)
+            await beforeCatalog.start()
+            let first = await beforeCatalog.currentSnapshot()
+            XCTAssertEqual(Set(first.tiles.map(\.key.identifier)), Set(ids))
+            XCTAssertEqual(Set(first.previews.keys.map(\.identifier)), Set(ids))
+            await beforeCatalog.close()
+            events.append("before catalog")
+        }
+        _ = try await scan.runTargeted(engine: writer, groups: [ids]) {
+            await grid.start()
+            let snapshot = await grid.currentSnapshot()
+            XCTAssertEqual(Set(snapshot.tiles.map(\.key.identifier)), Set(ids))
+            XCTAssertTrue(snapshot.tiles.allSatisfy { $0.badge == .waiting })
+            events.append(String(snapshot.tiles.filter { $0.revision == nil }.count))
+        }
+        XCTAssertEqual(events.values, ["before catalog", "1", "0"])
+        await grid.close()
+        recorder.finish()
+    }
+
+    @MainActor
+    func testRestoreDuringAnotherPhotosProofCannotLoseTheReturnToBackup() async throws {
+        let suite = "restore-during-insert-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = try XCTUnwrap(PendingGridSession.openStore(accountDataDirectory: tempDir, policy: .conservative))
+        defer { store.close() }
+        let controller = PhotoLibraryBackupController(
+            configuration: .init(accountDataDirectory: tempDir, databasePolicy: .conservative, defaults: defaults),
+            identityResolver: FakeIdentityResolver(), uploader: MockUploader(), pendingStore: store)
+        let queue = try XCTUnwrap(controller.pendingQueue as? UploadBackupSyncQueueManifestStore)
+        let recorder = try XCTUnwrap(controller.pendingRecorder)
+        let time = try XCTUnwrap(clock)
+        let session = try XCTUnwrap(
+            PendingGridSession(store: store, photoBackup: controller, remote: NoRemoteEffects(), now: { time.now }))
+        let (snapshots, observed) = AsyncStream.makeStream(of: PendingBackupSnapshot.self)
+        session.onPendingChange = { observed.yield($0) }
+        var updates = snapshots.makeAsyncIterator()
+        session.start()
+        _ = await updates.next()
+        let scan = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, chunkSize: 2, pendingRecorder: recorder)
+        try await scan.run(engine: engine)
+        var first = photoInfo("first")
+        first.cloudIdentifier = "first-proof"
+        var last = photoInfo("last")
+        last.cloudIdentifier = "last-proof"
+        let restored = photoInfo("restored")
+        let target = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: restored)?.snapshot)
+        let key = PendingSourceKey(target.source)
+        enumerator.infos = [first, photoInfo("other"), restored, last]
+        let events = EventLog()
+        let resolver = UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [:]) {
+            if events.values.isEmpty {
+                let deleted = await session.delete([key.localUID])
+                XCTAssertTrue(deleted)
+                events.append("exclude")
+            } else {
+                // Page two already omitted this source. Its catalog row does not exist yet.
+                let returned = await session.restore([key.localUID])
+                XCTAssertTrue(returned)
+                events.append("restore")
+            }
+        }
+        let checking = UploadBackupSyncEngine(
+            preflight: preflight, queue: queue, remoteProofResolver: resolver, exclusions: store, events: recorder)
+        try await scan.runPass(
+            engine: checking,
+            changes: .init(
+                insertedIdentifiers: Set(enumerator.infos.map(\.localIdentifier)), changedIdentifiers: [],
+                deletedIdentifiers: [], requiresFullRescan: false)
+        ) {
+            events.append("commit")
+            XCTAssertTrue(
+                !queue.holdsNoRows(kind: .photoLibraryAsset, identifiers: [key.identifier])
+                    || store.sourceState(for: key)?.needsQueueSync == true,
+                "The change token must not pass a restored photo with neither a queue row nor a return duty")
+        }
+        XCTAssertEqual(events.values, ["exclude", "restore", "commit"])
+        XCTAssertEqual(try catalog.entry(for: key.identifier)?.isRemoved, false)
+        // Let the normal reconciler run on an unrelated event. The person must not
+        // have to restore this source a second time to create another return duty.
+        let due = try XCTUnwrap(store.nextEffectDate())
+        time.advance(by: due.timeIntervalSince(time.now))
+        await session.restoreSources(ofRemote: [PhotoUID(volumeID: "vol", nodeID: "other-restore")])
+        XCTAssertEqual(try queue.entry(for: target.source, revision: target.revision)?.state, .discovered)
+        XCTAssertNil(store.sourceState(for: key))
+        await session.close()
+        await controller.shutdown()
+    }
+
+    func testAnInterruptedQueueRemovalKeepsTheChangeOrFullScanPageForRetry() async throws {
+        let queue = try XCTUnwrap(queue)
+        let runner = try XCTUnwrap(runner)
+        let enumerator = try XCTUnwrap(enumerator)
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator,
+            onRemoved: { ids in
+                try await PhotoLibraryBackupController.removeQueuedPhotos(ids, runner: runner, queue: queue)
+            })
+        let gone = photoInfo("gone")
+        let empty = PhotoLibraryChangeMonitor.ChangeSet(
+            changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: false)
+        enumerator.infos = [gone]
+        try await sync.runPass(engine: engine, changes: empty, commitChanges: {})
+        for full in [false, true] {
+            if full {
+                enumerator.infos = [gone]
+                _ = try await sync.run(engine: engine, identifiers: ["gone"])
+                enumerator.afterIdentifierSnapshot = { [weak enumerator] in enumerator?.infos = [] }
+            } else {
+                enumerator.infos = [photoInfo("other")]
+            }
+            let changes = PhotoLibraryChangeMonitor.ChangeSet(
+                insertedIdentifiers: full ? [] : ["gone"], changedIdentifiers: full ? [] : ["other"],
+                deletedIdentifiers: full ? [] : ["gone"], requiresFullRescan: full)
+            let events = EventLog()
+            let interruption = try SQLiteReadInterrupt(
+                in: queue, matching: "DELETE FROM backup_sync_queue WHERE source_kind")
+            defer { interruption.stop() }
+            do {
+                try await sync.runPass(engine: engine, changes: changes) { events.append("commit") }
+                XCTFail("the interrupted removal must stop this pass")
+            } catch PhotoLibraryCatalogSyncError.removalsNotSaved {}
+            XCTAssertTrue(interruption.fired)
+            XCTAssertTrue(queue.isOperational())
+            XCTAssertFalse(queue.holdsNoRows(kind: .photoLibraryAsset, identifiers: ["gone"]))
+            if full {
+                XCTAssertEqual(try catalog.fullScanProgress()?.cursor, 0)
+                XCTAssertFalse(catalog.hasCompletedFullScan())
+            } else {
+                XCTAssertTrue(events.values.isEmpty)
+            }
+            try await sync.runPass(engine: engine, changes: full ? empty : changes, commitChanges: {})
+            XCTAssertTrue(queue.holdsNoRows(kind: .photoLibraryAsset, identifiers: ["gone"]))
+            XCTAssertTrue(catalog.hasCompletedFullScan())
+        }
+
+        // A known deletion predates the new snapshot. Scanning the snapshot cannot see it.
+        enumerator.afterIdentifierSnapshot = nil
+        enumerator.infos = [gone]
+        _ = try await sync.run(engine: engine, identifiers: ["gone"])
+        enumerator.infos = [photoInfo("import")]
+        try await sync.runPass(
+            engine: engine,
+            changes: .init(
+                insertedIdentifiers: ["import"], changedIdentifiers: [], deletedIdentifiers: ["gone"],
+                requiresFullRescan: true),
+            commitChanges: {
+                XCTAssertTrue(queue.holdsNoRows(kind: .photoLibraryAsset, identifiers: ["gone"]))
+            })
+        XCTAssertTrue(queue.holdsNoRows(kind: .photoLibraryAsset, identifiers: ["gone"]))
+        XCTAssertEqual(try catalog.entry(for: "import")?.isRemoved, false)
+    }
+
+    func testMissingInsertCannotRemoveARestorationObservedDuringTheEdits() async throws {
+        let enumerator = try XCTUnwrap(enumerator)
+        let engine = try XCTUnwrap(engine)
+        let runner = try XCTUnwrap(runner)
+        let restored = photoInfo("restored")
+        let snapshot = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: restored)?.snapshot)
+        enumerator.infos = [photoInfo("edit")]
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator,
+            onRemoved: { ids in _ = await runner.removeSources(kind: .photoLibraryAsset, identifiers: ids) })
+        _ = try await sync.runTargeted(engine: engine, groups: [["restored"], ["edit"]]) {
+            // The first fetch saw a deletion. A live notification now sees the photo again.
+            enumerator.infos.append(restored)
+            do {
+                try await sync.run(engine: engine, identifiers: ["restored"])
+            } catch { XCTFail("the restoration failed: \(error)") }
+        }
+        XCTAssertEqual(try catalog.entry(for: "restored")?.isRemoved, false)
+        XCTAssertEqual(try queue.entry(for: snapshot.source, revision: snapshot.revision)?.state, .discovered)
+    }
+
+    func testOverlappingScansFetchNewPhotosWhileAnEarlierProofStillOwnsTheDeletedPhoto() async throws {
+        try await checkOverlappingScans(full: false)
+        try await checkOverlappingScans(full: true)
+        try await checkOverlappingScans(full: false, restore: true)
+    }
+
+    func testRevocationOfAWrittenPageTakesEffectDuringTheNextProof() async throws {
+        let catalog = try XCTUnwrap(catalog)
+        let enumerator = try XCTUnwrap(enumerator)
+        let first = photoInfo("first")
+        var second = photoInfo("second")
+        second.cloudIdentifier = "proof"
+        enumerator.infos = [first, second]
+        let store = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("revoked.sqlite")))
+        defer { store.close() }
+        let recorder = PendingBackupEventRecorder(store: store)
+        let grid = makeGrid(store: store, recorder: recorder)
+        let replacement = makeGrid(store: store, recorder: recorder)
+        await grid.start()
+        let started = BackupUploadTestLatch()
+        let release = BackupUploadTestLatch()
+        let resolver = UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [:]) {
+            await started.signal()
+            await release.wait()
+        }
+        let checking = UploadBackupSyncEngine(preflight: preflight, queue: queue, remoteProofResolver: resolver)
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, chunkSize: 1, pendingRecorder: recorder)
+        async let earlier = sync.run(engine: checking, identifiers: ["first", "second"])
+        await started.wait()
+        let before = await grid.currentSnapshot()
+        XCTAssertEqual(before.tiles.first { $0.key.identifier == "first" }?.badge, .waiting)
+        XCTAssertTrue(catalog.presentEntries(for: ["first"])?.isEmpty == false)
+        enumerator.infos = [photoInfo("third")]
+        let observed = EventLog()
+        _ = try await sync.runTargeted(engine: engine, groups: [["first", "third"]]) {
+            guard observed.values.isEmpty else { return }
+            let during = await grid.currentSnapshot()
+            XCTAssertFalse(during.tiles.contains { $0.key.identifier == "first" })
+            await grid.close()
+            await replacement.start()
+            let reopened = await replacement.currentSnapshot()
+            XCTAssertFalse(reopened.tiles.contains { $0.key.identifier == "first" })
+            XCTAssertTrue(reopened.tiles.contains { $0.key.identifier == "second" })
+            observed.append("withdrawn")
+            enumerator.infos.append(first)
+            await release.signal()
+        }
+        _ = try await earlier
+        let after = await replacement.currentSnapshot()
+        XCTAssertEqual(observed.values, ["withdrawn"])
+        XCTAssertEqual(after.tiles.first { $0.key.identifier == "first" }?.badge, .waiting)
+        await replacement.close()
+        recorder.finish()
+    }
+
+    private func checkOverlappingScans(full: Bool, restore: Bool = false) async throws {
+        let enumerator = try XCTUnwrap(enumerator)
+        let runner = try XCTUnwrap(runner)
+        let catalog = try XCTUnwrap(catalog)
+        let started = BackupUploadTestLatch()
+        let release = BackupUploadTestLatch()
+        let disjoint = IntBox()
+        let deleted = restore ? "restored" : full ? "fromSnapshot" : "fromChanges"
+        let added = restore ? "duringRestore" : full ? "duringSnapshot" : "duringChanges"
+        var old = photoInfo(deleted)
+        old.cloudIdentifier = deleted
+        let snapshot = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: old)?.snapshot)
+        enumerator.infos = [old]
+        let resolver = UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [:]) {
+            await started.signal()
+            await release.wait()
+        }
+        let checking = UploadBackupSyncEngine(preflight: preflight, queue: queue, remoteProofResolver: resolver)
+        let store = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("overlap.sqlite")))
+        defer { store.close() }
+        let recorder = PendingBackupEventRecorder(store: store)
+        let grid = makeGrid(store: store, recorder: recorder)
+        await grid.start()
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, pendingRecorder: recorder,
+            onRemoved: { ids in
+                _ = await runner.removeSources(kind: .photoLibraryAsset, identifiers: ids)
+                await release.signal()
+            })
+        async let earlier = sync.run(engine: checking, identifiers: full ? nil : [deleted])
+        await started.wait()
+        let visible = await grid.currentSnapshot().tiles
+        XCTAssertEqual(visible.contains { $0.key.identifier == deleted }, !full)
+        enumerator.infos = [photoInfo(added)]
+        // A combined fetch would retire the deletion before the older write. In that case the
+        // removal callback releases the proof so the test observes the stale write, too.
+        enumerator.onEnumerationStart = { ids in disjoint.value = ids?.contains(deleted) == false ? 1 : 0 }
+        let original = old
+        _ = try await sync.runTargeted(engine: checking, groups: [[deleted, added]]) {
+            if catalog.presentEntries(for: [deleted])?[deleted] != nil { return }
+            XCTAssertEqual(catalog.presentEntries(for: [added, deleted])?.keys.sorted(), [added])
+            let during = await grid.currentSnapshot().tiles
+            XCTAssertFalse(
+                during.contains { $0.key.identifier == deleted },
+                "a cached thumbnail must leave before the proof returns")
+            if restore { enumerator.infos.append(original) }
+            if disjoint.value == 1 { await release.signal() }
+        }
+        _ = try await earlier
+        XCTAssertEqual(try catalog.entry(for: added)?.isRemoved, false)
+        XCTAssertEqual(try catalog.entry(for: deleted)?.isRemoved, !restore)
+        XCTAssertEqual(
+            try queue.entry(for: snapshot.source, revision: snapshot.revision)?.state, restore ? .discovered : nil)
+        let after = await grid.currentSnapshot().tiles
+        XCTAssertEqual(after.first { $0.key.identifier == deleted }?.badge, restore ? .waiting : nil)
+        await grid.close()
+        recorder.finish()
+    }
+
+    func testRevocationDuringLocalPreflightCannotShowAStalePhotoOrReplayItOnAttachment() async throws {
+        let enumerator = try XCTUnwrap(enumerator)
+        let engine = try XCTUnwrap(engine)
+        let runner = try XCTUnwrap(runner)
+        let queue = try XCTUnwrap(queue)
+        let store = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("revoked.sqlite")))
+        defer { store.close() }
+        let recorder = PendingBackupEventRecorder(store: store)
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, pendingRecorder: recorder,
+            onRemoved: { ids in _ = await runner.removeSources(kind: .photoLibraryAsset, identifiers: ids) })
+        let entered = BackupUploadTestLatch()
+        let proceed = BackupUploadTestLatch()
+        let grid = makeGrid(store: store, recorder: recorder)
+        var old = photoInfo("revoked")
+        old.cloudIdentifier = "revoked"
+        enumerator.infos = [old]
+        let events = EventLog()
+        let resolver = UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [:]) {
+            await grid.start()
+            let tiles = await grid.currentSnapshot().tiles
+            XCTAssertEqual(tiles.map(\.key.identifier), ["other"])
+            events.append("proof")
+        }
+        let checking = UploadBackupSyncEngine(preflight: preflight, queue: queue, remoteProofResolver: resolver)
+        let first = SyncRecordingEnqueuer(engine: checking, events: events)
+        first.beforeAdditions = {
+            await entered.signal()
+            await proceed.wait()
+        }
+        let earlier = Task {
+            try await sync.run(engine: first, identifiers: ["revoked"])
+        }
+        await entered.wait()
+        enumerator.infos = [photoInfo("other")]
+        _ = try await sync.runTargeted(engine: engine, groups: [["revoked", "other"]]) {
+            await proceed.signal()
+            do { _ = try await earlier.value } catch { XCTFail("the older scan failed: \(error)") }
+            let tiles = await grid.currentSnapshot().tiles
+            XCTAssertEqual(tiles.map(\.key.identifier), ["other"])
+        }
+        XCTAssertEqual(events.values, ["proof"])
+        XCTAssertTrue(queue.holdsNoRows(kind: .photoLibraryAsset, identifiers: ["revoked"]))
+        await grid.close()
+        recorder.finish()
+    }
+
+    private func makeGrid(
+        store: PendingBackupManifestStore, recorder: PendingBackupEventRecorder? = nil
+    ) -> PendingBackupCoordinator {
+        PendingBackupCoordinator(
+            store: store, queues: [.photoLibraryAsset: queue],
+            metadataProvider: PhotoLibraryPendingMetadataProvider(catalog: catalog), effects: InertPendingEffects(),
+            recorder: recorder)
+    }
+
+    #if DEBUG
+        @MainActor
+        func testLiveEnqueueCannotCompleteTheReplayOfAResetQueue() async throws {
+            let suite = "replay-during-insert-\(UUID().uuidString)"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = try XCTUnwrap(
+                PendingGridSession.openStore(accountDataDirectory: tempDir, policy: .conservative))
+            defer { store.close() }
+            let catalog = try XCTUnwrap(catalog)
+            let sync = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator)
+            try await sync.runPass(
+                engine: engine,
+                changes: .init(changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: true),
+                commitChanges: {})
+            try await sync.reconcileMissingSources(engine: engine)
+            XCTAssertEqual(catalog.reconciledMissingSourceGeneration(), 0)
+            XCTAssertTrue(
+                catalog.upsertBatch([PhotoLibraryCatalogMapper.entry(for: photoInfo("prior"), observedAt: modDate)]))
+            let controller = PhotoLibraryBackupController(
+                configuration: .init(accountDataDirectory: tempDir, databasePolicy: .conservative, defaults: defaults),
+                identityResolver: FakeIdentityResolver(), uploader: MockUploader(), pendingStore: store)
+            let queue = try XCTUnwrap(controller.queueStoreForTesting)
+            let recorder = try XCTUnwrap(controller.pendingRecorder)
+            XCTAssertEqual(queue.count(), 0)
+            XCTAssertEqual(queue.catalogReplayState(), .notStarted)
+            let scan = PhotoLibraryCatalogSync(store: catalog, enumerator: enumerator, pendingRecorder: recorder)
+            let engine = UploadBackupSyncEngine(preflight: preflight, queue: queue)
+            let events = EventLog()
+            let owner = SyncRecordingEnqueuer(engine: engine, events: events)
+            let live = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: photoInfo("live")))
+            owner.beforeAdditions = {
+                do {
+                    try await controller.enqueueForTesting([live])
+                    XCTAssertEqual(queue.count(), 1)
+                    XCTAssertEqual(queue.catalogReplayState(), .inProgress)
+                    events.append("live")
+                } catch { XCTFail("the live enqueue failed: \(error)") }
+            }
+            enumerator.infos = [photoInfo("incoming")]
+            try await scan.runPass(
+                engine: owner,
+                changes: .init(
+                    insertedIdentifiers: ["incoming"], changedIdentifiers: [], deletedIdentifiers: [],
+                    requiresFullRescan: false),
+                prepareQueue: { recovery in
+                    try await PhotoLibraryBackupController.replayCatalogIfQueueNeedsRecovery(
+                        catalogStore: catalog, queueStore: queue, engine: engine,
+                        retryRows: PhotoLibraryCatalogRetryRows(),
+                        sync: recovery)
+                    try await recovery.reconcileMissingSources(engine: engine)
+                },
+                commitChanges: { events.append("commit") })
+            XCTAssertEqual(events.values, ["live", "queue sync", "commit"])
+            XCTAssertEqual(queue.catalogReplayState(), .completed)
+            XCTAssertEqual(queue.count(), 3)
+            XCTAssertFalse(queue.holdsNoRows(kind: .photoLibraryAsset, identifiers: ["prior"]))
+            await controller.shutdown()
+        }
+    #endif
+
+    func testNewPhotosShowBeforeTheOldRenderSweepAwaitsItsProof() async throws {
+        let queue = try XCTUnwrap(queue)
+        let catalog = try XCTUnwrap(catalog)
+        let enumerator = try XCTUnwrap(enumerator)
+        let runner = try XCTUnwrap(runner)
+        let engine = try XCTUnwrap(engine)
+        let proving = BackupUploadTestLatch()
+        let proceed = BackupUploadTestLatch()
+        let store = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("pending.sqlite")))
+        defer { store.close() }
+        let recorder = PendingBackupEventRecorder(store: store)
+        let grid = makeGrid(store: store, recorder: recorder)
+        await grid.start()
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, pendingRecorder: recorder,
+            onRemoved: { ids in
+                _ = await runner.removeSources(kind: .photoLibraryAsset, identifiers: ids)
+                await proceed.signal()
+            })
+        try await sync.run(engine: engine)
+        var old = photoInfo("prior")
+        old.cloudIdentifier = "edited"
+        old.resources.append(.init(role: .fullSizePhoto, originalFilename: "render.jpg", mimeType: "image/jpeg"))
+        let entry = PhotoLibraryCatalogMapper.entry(for: old, observedAt: modDate)
+        XCTAssertTrue(catalog.upsertBatch([entry]))
+        let edit = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: PhotoLibraryCatalogMapper.info(for: entry)))
+        try await preflight.markBackedUp(edit.snapshot)
+        XCTAssertNotNil(edit.snapshot.externalIdentity)
+        let events = EventLog()
+        let resolver = UploadBackupSyncQueueTests.RemoteProofResolver(proofs: [:]) {
+            guard events.values.isEmpty else { return }
+            let tiles = await grid.currentSnapshot().tiles
+            XCTAssertEqual(tiles.map(\.key.identifier), ["new"])
+            XCTAssertEqual(tiles.first?.badge, .waiting)
+            XCTAssertEqual(queue.count(), 0)
+            XCTAssertEqual(catalog.snapshot()?.present, 1)
+            events.append("sweep")
+            await proving.signal()
+            await proceed.wait()
+        }
+        let checking = UploadBackupSyncEngine(preflight: preflight, queue: queue, remoteProofResolver: resolver)
+        enumerator.infos = [old, photoInfo("new")]
+        async let pass: Void = sync.runPass(
+            engine: checking,
+            changes: .init(
+                insertedIdentifiers: ["new"], changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: false),
+            prepareQueue: { try await $0.reconcileLateRendersOnce(engine: checking) },
+            commitChanges: { events.append("commit") })
+        await proving.wait()
+        enumerator.infos = [photoInfo("new")]
+        // The unrelated removal releases the proof. Only then can the scan remove the late render.
+        try await sync.run(engine: engine, identifiers: ["prior", "unrelated"])
+        try await pass
+        XCTAssertEqual(events.values, ["sweep", "commit"])
+        XCTAssertTrue(catalog.hasReconciledLateRenders())
+        XCTAssertEqual(try catalog.entry(for: "prior")?.isRemoved, true)
+        XCTAssertTrue(queue.holdsNoRows(kind: .photoLibraryAsset, identifiers: ["prior"]))
+        XCTAssertEqual(queue.count(), 1)
+        await grid.close()
+        recorder.finish()
+    }
+
+    func testGridShowsTheLocalGroupWhileItsRemoteProofIsPending() async throws {
+        let queue = try XCTUnwrap(queue)
+        let catalog = try XCTUnwrap(catalog)
+        let store = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("pending.sqlite")))
+        defer { store.close() }
+        let recorder = PendingBackupEventRecorder(store: store)
+        let grid = makeGrid(store: store, recorder: recorder)
+        let sync = PhotoLibraryCatalogSync(
+            store: catalog, enumerator: enumerator, chunkSize: 4, pendingRecorder: recorder)
+        try await sync.runPass(
+            engine: engine, changes: .init(changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: true),
+            commitChanges: {})
+        var photo = photoInfo("new")
+        photo.cloudIdentifier = "cloud"
+        let snapshot = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: photo)?.snapshot)
+        let identity = try XCTUnwrap(snapshot.externalIdentity)
+        let proof = UploadRemoteAssetIndexRecord(
+            externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["found"], hashKeyEpoch: "epoch")
+        // Delete both a newly proven source and one that still needs a duplicate check.
+        var found = photoInfo("foundElsewhere")
+        found.cloudIdentifier = "elsewhere"
+        let foundSnapshot = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: found)?.snapshot)
+        let otherIdentity = try XCTUnwrap(foundSnapshot.externalIdentity)
+        let otherProof = UploadRemoteAssetIndexRecord(
+            externalIdentity: otherIdentity, resourceCount: 1, remoteLinkIDs: ["elsewhere"], hashKeyEpoch: "epoch")
+        let removed = photoInfo("removed")
+        let removedSnapshot = try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: removed)?.snapshot)
+        // The last eligible addition is on the next page. The excluded photo must not count.
+        let excludedKey = PendingSourceKey(kind: .photoLibraryAsset, identifier: "excluded")
+        XCTAssertNotNil(store.exclude([.init(key: excludedKey, presentation: nil, remote: nil)], at: modDate))
+        enumerator.infos = [photo, removed, found, photoInfo("excluded"), photoInfo("import", created: .distantPast)]
+        let changes = PhotoLibraryChangeMonitor.ChangeSet(
+            insertedIdentifiers: Set(enumerator.infos.map(\.localIdentifier)), changedIdentifiers: [],
+            deletedIdentifiers: [], requiresFullRescan: false)
+        let events = EventLog()
+        for cancel in [true, false] {
+            let resolver = UploadBackupSyncQueueTests.RemoteProofResolver(
+                proofs: [identity: proof, otherIdentity: otherProof]
+            ) {
+                // On reopen, backup can reach this lookup before the host attaches its grid.
+                if cancel { await grid.start() }
+                let tiles = await grid.currentSnapshot().tiles
+                XCTAssertEqual(Set(tiles.map(\.key.identifier)), changes.insertedIdentifiers.subtracting(["excluded"]))
+                XCTAssertTrue(tiles.allSatisfy { $0.badge == .waiting && !$0.isSettled && $0.handoff == nil })
+                XCTAssertEqual(queue.count(), 0, "a tile alone cannot start a transfer")
+                XCTAssertEqual(catalog.snapshot()?.present, 0)
+                events.append("checking")
+                if cancel { throw CancellationError() }
+                let excluded = await grid.exclude(
+                    [
+                        PendingSourceKey(removedSnapshot.source).localUID,
+                        PendingSourceKey(foundSnapshot.source).localUID,
+                    ])
+                XCTAssertTrue(excluded)
+            }
+            let checking = UploadBackupSyncEngine(
+                preflight: preflight, queue: queue, remoteProofResolver: resolver, exclusions: store, events: recorder,
+                now: { [clock] in clock!.now })
+            do {
+                try await sync.runPass(engine: checking, changes: changes, commitChanges: { events.append("commit") })
+                XCTAssertFalse(cancel)
+            } catch is CancellationError {
+                XCTAssertTrue(cancel)
+                let cancelled = await grid.currentSnapshot()
+                XCTAssertTrue(cancelled.tiles.isEmpty)
+                XCTAssertEqual(queue.count(), 0)
+            }
+        }
+        XCTAssertEqual(events.values, ["checking", "checking", "commit"])
+        XCTAssertNil(try queue.entry(for: foundSnapshot.source, revision: foundSnapshot.revision))
+        XCTAssertEqual(
+            try queue.entry(for: removedSnapshot.source, revision: removedSnapshot.revision)?.state, .discovered)
+        XCTAssertEqual(try queue.entry(for: snapshot.source, revision: snapshot.revision)?.state, .alreadyBackedUp)
+        let final = await grid.currentSnapshot()
+        XCTAssertEqual(final.tiles.map(\.key.identifier), ["import", "new"])
+        XCTAssertEqual(final.tiles.first?.badge, .waiting)
+        XCTAssertEqual(final.tiles.last?.handoff?.nodeID, "found")
+        _ = await makeRunner(events: recorder).runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(uploader.requests.map(\.name), ["IMG_import.HEIC"])
+        let excluded = try XCTUnwrap(store.sourceStateRead(for: PendingSourceKey(foundSnapshot.source)).state)
+        XCTAssertFalse(excluded.needsRemoteTrash)
+        XCTAssertTrue(store.handoffs(forRemoteLinkIDs: ["elsewhere"]).isEmpty)
+        await grid.close()
+        recorder.finish()
+    }
+
     /// The queue is synchronized right before each change token commit, at both commit points.
     func testQueueSynchronizationPrecedesEveryTokenCommit() async throws {
         enumerator.infos = ["A", "B", "C"].map { photoInfo($0) }
@@ -740,6 +1431,7 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
             store: catalog, enumerator: enumerator, chunkSize: 2, now: { [clock] in clock!.now })
         func pass() async throws {
             let prepared = history.prepare()
+            events.append("start pass")
             try await sync.runPass(
                 engine: recorder, changes: prepared.changes,
                 commitChanges: {
@@ -849,12 +1541,13 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         XCTAssertEqual(uploader.requests.map(\.name), ["IMG_A.HEIC"])
         let resolveCountA = resolver.resolveCount(for: "A")
 
-        // A new pass starts. The full scan sees A (already-backed), B (just-changed), and C (brand-new,
-        // not yet in the enumerator when the scan starts; it represents the asset the change observer
-        // reports mid-pass). The reconcile loop drains concurrently with the scan, exactly like the
-        // controller's reconcileWhileScanning. While the scan runs, the instant-enqueue path runs a
-        // targeted catalog sync for C, writing a durable discovered row the same reconcile loop drains.
+        // The snapshot includes A and B. C arrives after the snapshot, so only a live fetch can queue it.
+        let enumerator = try XCTUnwrap(enumerator)
+        let engine = try XCTUnwrap(engine)
+        let added = photoInfo("C", modified: modDate.addingTimeInterval(9999))
         enumerator.infos = [photoInfo("A"), photoInfo("B")]
+        enumerator.afterIdentifierSnapshot = { [weak enumerator] in enumerator?.infos.append(added) }
+        resolver.setModified(modDate.addingTimeInterval(9999), for: "C")
 
         clock.advance(by: 60)
         let runID = UUID().uuidString
@@ -862,7 +1555,6 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         XCTAssertTrue(lockStore.acquire(owner: .foreground, runID: runID).didAcquire)
 
         let scanDone = BackupScanSignal()
-        let instantEnqueueRan = IntBox()
 
         // Break `self` capture for Swift 6 isolation (runner is a stored property to self.runner).
         // Local lets make the closure capture only the actor value, not self.
@@ -876,30 +1568,24 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
             runner: runner, scanDone: scanDone, workIntent: .automatic, queue: queue, clock: testClock,
             now: { testClock.now })
 
-        // Scan phase. The full scan enumerates A and B (C is not in `infos` yet; it is the
-        // change-observer asset). Partway through the scan we run the targeted instant-enqueue for C:
-        // a separate PhotoLibraryCatalogSync over just ["C"] that writes C's durable queue row, exactly
-        // as enqueueRecentChangesIntoRunningPass does. We add C to the enumerator first so the targeted
-        // fetch finds it.
         let sync = PhotoLibraryCatalogSync(
             store: catalog, enumerator: enumerator, chunkSize: 50, now: { [clock] in clock!.now })
-        enumerator.infos = [photoInfo("A"), photoInfo("B"), photoInfo("C", modified: modDate.addingTimeInterval(9999))]
-        resolver.setModified(modDate.addingTimeInterval(9999), for: "C")
-        // Inject the instant enqueue for C; runs as part of the scan phase (mid-pass). The change
-        // observer's path does this on a detached utility task; here we run it inline for determinism.
-        let targeted = PhotoLibraryCatalogSync(
-            store: catalog, enumerator: enumerator, chunkSize: 50, now: { [clock] in clock!.now })
-        _ = try? await targeted.run(engine: engine, identifiers: ["C"])
-        instantEnqueueRan.value = 1
-        // Now run the full scan for A and B.
-        _ = try await sync.run(engine: engine, identifiers: nil)
+        let changes = PhotoLibraryChangeMonitor.ChangeSet(
+            insertedIdentifiers: ["C"], changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: false)
+        try await sync.runPass(
+            engine: engine, changes: .init(changedIdentifiers: [], deletedIdentifiers: [], requiresFullRescan: true),
+            onCatalogPageWritten: {
+                do {
+                    _ = try await sync.runTargeted(engine: engine, groups: changes.targetedGroups, onPageWritten: {})
+                } catch { XCTFail("the live fetch failed: \(error)") }
+            }, commitChanges: {})
         await scanDone.markDone()
 
         _ = await reconcile
         lockStore.release(runID: runID)
 
         // All three are backed up in this pass. C was enqueued mid-pass and drained by the same reconcile loop.
-        XCTAssertEqual(instantEnqueueRan.value, 1, "the instant-enqueue path ran mid-pass")
+        XCTAssertEqual(try catalog.entry(for: "C")?.isRemoved, false)
         XCTAssertEqual(
             Set(uploader.requests.map(\.name)), ["IMG_A.HEIC", "IMG_B.HEIC", "IMG_C.HEIC"],
             "the mid-pass-added asset C uploads in the SAME pass")
@@ -1057,13 +1743,11 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         }
         init(infos: [PhotoBackupAssetInfo]) { _infos = infos }
 
-        /// Fires once when the scan actually begins enumerating; lets a test capture how much upload
-        /// work already happened before the scan (proving the drain runs first).
-        var onEnumerationStart: (@Sendable () -> Void)? {
+        var onEnumerationStart: (@Sendable ([String]?) -> Void)? {
             get { lock.withLock { _onEnumerationStart } }
             set { lock.withLock { _onEnumerationStart = newValue } }
         }
-        private var _onEnumerationStart: (@Sendable () -> Void)?
+        private var _onEnumerationStart: (@Sendable ([String]?) -> Void)?
 
         /// When set, the stream yields at most this many assets and then throws; simulating a full
         /// scan interrupted (app backgrounded / cancelled) before it could reach the library's end.
@@ -1097,7 +1781,7 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         func infoChunks(
             identifiers: [String]?, startOffset: Int, chunkSize: Int
         ) -> AsyncThrowingStream<[PhotoBackupAssetInfo], any Error> {
-            onEnumerationStart?()
+            onEnumerationStart?(identifiers)
             let all = infos
             let selectedAll = identifiers.map { ids in all.filter { Set(ids).contains($0.localIdentifier) } } ?? all
             let selected = Array(selectedAll.dropFirst(max(0, startOffset)))  // resume point
@@ -1127,7 +1811,7 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         }
 
         func identifierChunks(chunkSize: Int) -> AsyncThrowingStream<PhotoLibraryIdentifierChunk, any Error> {
-            onEnumerationStart?()
+            onEnumerationStart?(nil)
             let identifiers = infos.map(\.localIdentifier)
             afterIdentifierSnapshot?()
             let fails = failsSnapshot
@@ -1162,6 +1846,15 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
     private final class SyncRecordingEnqueuer: UploadBackupCandidateEnqueueing, @unchecked Sendable {
         private let engine: UploadBackupSyncEngine
         private let events: EventLog
+        var beforeAdditions: (@Sendable () async -> Void)?
+        var afterEnqueue: (@Sendable () async -> Void)?
+
+        func localAdditions(
+            _ candidates: [UploadBackupAssetCandidate]
+        ) async throws -> [UploadBackupAssetSnapshot] {
+            await beforeAdditions?()
+            return try await engine.localAdditions(candidates)
+        }
 
         init(engine: UploadBackupSyncEngine, events: EventLog) {
             self.engine = engine
@@ -1173,7 +1866,9 @@ final class PhotoBackupOrchestrationTests: XCTestCase {
         }
 
         func enqueueBatch(_ candidates: [UploadBackupAssetCandidate]) async throws -> UploadBackupSyncScanResult {
-            try await engine.enqueueBatch(candidates)
+            let result = try await engine.enqueueBatch(candidates)
+            await afterEnqueue?()
+            return result
         }
 
         func reopenBackedUpRevisions(

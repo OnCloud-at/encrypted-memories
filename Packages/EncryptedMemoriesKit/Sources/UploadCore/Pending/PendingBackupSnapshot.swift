@@ -93,6 +93,13 @@ public struct PendingGridCounts: Sendable, Equatable {
     public init() {}
 }
 
+/// The local version the person saw before the queue confirmed it. The grid can lag the scanner
+/// and the presenter can lag the grid. A deletion must use the visible version at both boundaries.
+package struct PendingPhotoPreview: Sendable, Equatable {
+    let revision: UploadBackupRevision
+    let presentation: PendingPresentationMetadata
+}
+
 /// What the pending coordinator publishes. Membership and progress change at different rates: hosts
 /// rebuild the grid only when `membershipRevision` changes and redraw badges for `progress` otherwise.
 public struct PendingBackupSnapshot: Sendable, Equatable {
@@ -100,6 +107,7 @@ public struct PendingBackupSnapshot: Sendable, Equatable {
     public let progressRevision: UInt64
     /// Grid tiles in `TimelineOrder`.
     public let tiles: [PendingTile]
+    package internal(set) var previews: [PendingSourceKey: PendingPhotoPreview] = [:]
     /// Progress steps of the few sources whose bytes move right now, keyed by local UID.
     public let progress: [PhotoUID: Int]
     /// Deleted pending photos listed in "Zuletzt gelöscht", newest deletion first.

@@ -8,57 +8,60 @@ import os
 
 struct PhotoLibraryLiveChangeBuffer {
     struct Snapshot: Equatable {
-        var changedIdentifiers: Set<String>
-        var deletedIdentifiers: Set<String>
-        var requiresFullRescan: Bool
+        var insertedIdentifiers: Set<String> = []
+        var updatedIdentifiers: Set<String> = []
+        var deletedIdentifiers: Set<String> = []
+        var requiresFullRescan = false
         var generation: UInt64
+
+        var changedIdentifiers: Set<String> {
+            insertedIdentifiers.union(updatedIdentifiers).subtracting(deletedIdentifiers)
+        }
+
+        // A deletion and an insertion can name the same photo. Only a fresh fetch decides its presence.
+        var changes: PhotoLibraryChangeMonitor.ChangeSet {
+            .init(
+                insertedIdentifiers: insertedIdentifiers, changedIdentifiers: Array(changedIdentifiers),
+                deletedIdentifiers: Array(deletedIdentifiers), requiresFullRescan: requiresFullRescan)
+        }
+
+        mutating func merge(inserted: Set<String>, updated: Set<String>, deleted: Set<String>) {
+            insertedIdentifiers.formUnion(inserted)
+            updatedIdentifiers.formUnion(updated)
+            deletedIdentifiers.formUnion(deleted)
+        }
     }
 
-    private struct Batch {
-        var changedIdentifiers: Set<String>
-        var deletedIdentifiers: Set<String>
-        var requiresFullRescan: Bool
-        var generation: UInt64
-    }
-
-    private var batches: [Batch] = []
+    private var batches: [Snapshot] = []
     private var generation: UInt64 = 0
 
     mutating func record(
+        insertedIdentifiers: Set<String> = [],
         changedIdentifiers: Set<String>,
         deletedIdentifiers: Set<String>,
         requiresFullRescan: Bool
     ) {
-        guard requiresFullRescan || !changedIdentifiers.isEmpty || !deletedIdentifiers.isEmpty else { return }
+        guard
+            requiresFullRescan || !insertedIdentifiers.isEmpty || !changedIdentifiers.isEmpty
+                || !deletedIdentifiers.isEmpty
+        else { return }
         generation &+= 1
-        var changed = changedIdentifiers
-        changed.subtract(deletedIdentifiers)
         batches.append(
-            Batch(
-                changedIdentifiers: changed,
-                deletedIdentifiers: deletedIdentifiers,
-                requiresFullRescan: requiresFullRescan,
-                generation: generation
-            )
-        )
+            Snapshot(
+                insertedIdentifiers: insertedIdentifiers, updatedIdentifiers: changedIdentifiers,
+                deletedIdentifiers: deletedIdentifiers, requiresFullRescan: requiresFullRescan,
+                generation: generation))
     }
 
     func snapshot() -> Snapshot {
-        var changed: Set<String> = []
-        var deleted: Set<String> = []
-        var requiresFullRescan = false
+        var result = Snapshot(generation: generation)
         for batch in batches {
-            changed.formUnion(batch.changedIdentifiers)
-            deleted.formUnion(batch.deletedIdentifiers)
-            requiresFullRescan = requiresFullRescan || batch.requiresFullRescan
+            result.merge(
+                inserted: batch.insertedIdentifiers, updated: batch.updatedIdentifiers,
+                deleted: batch.deletedIdentifiers)
+            result.requiresFullRescan = result.requiresFullRescan || batch.requiresFullRescan
         }
-        changed.subtract(deleted)
-        return Snapshot(
-            changedIdentifiers: changed,
-            deletedIdentifiers: deleted,
-            requiresFullRescan: requiresFullRescan,
-            generation: generation
-        )
+        return result
     }
 
     mutating func commit(through committedGeneration: UInt64) {
@@ -83,6 +86,8 @@ public final class PhotoLibraryChangeMonitor: @unchecked Sendable {
     }
 
     public struct ChangeSet: Sendable {
+        /// Fetch these additions first, even when a later change also names the same photo.
+        public var insertedIdentifiers: Set<String>
         /// Assets to (re)scan - inserted or updated.
         public var changedIdentifiers: [String]
         /// Assets deleted locally (backup never mirrors deletions; rows become source-missing
@@ -92,10 +97,25 @@ public final class PhotoLibraryChangeMonitor: @unchecked Sendable {
         /// to a full cheap rescan, which preflight keeps mostly read-only.
         public var requiresFullRescan: Bool
 
-        public init(changedIdentifiers: [String], deletedIdentifiers: [String], requiresFullRescan: Bool) {
+        public init(
+            insertedIdentifiers: Set<String> = [], changedIdentifiers: [String], deletedIdentifiers: [String],
+            requiresFullRescan: Bool
+        ) {
+            self.insertedIdentifiers = insertedIdentifiers
             self.changedIdentifiers = changedIdentifiers
             self.deletedIdentifiers = deletedIdentifiers
             self.requiresFullRescan = requiresFullRescan
+        }
+
+        /// PhotoKit can return a targeted fetch in any order. Keep edits out of the first fetch,
+        /// even when the new photos leave room in its last page.
+        var targetedGroups: [[String]] {
+            // Incomplete history still owes a full scan. Its snapshot covers edits but omits
+            // deleted assets. Fetch known removals too, in case the person restored a photo.
+            var remaining = Set(deletedIdentifiers)
+            if !requiresFullRescan { remaining.formUnion(changedIdentifiers) }
+            remaining.subtract(insertedIdentifiers)
+            return [Array(insertedIdentifiers), Array(remaining)].filter { !$0.isEmpty }
         }
     }
 
@@ -113,6 +133,7 @@ public final class PhotoLibraryChangeMonitor: @unchecked Sendable {
     private let tokenURL: URL
     struct LiveChange: @unchecked Sendable {
         let assets: PHFetchResult<PHAsset>
+        let inserted: Set<String>
         let changed: Set<String>
         let deleted: Set<String>
         let requiresFullRescan: Bool
@@ -128,8 +149,8 @@ public final class PhotoLibraryChangeMonitor: @unchecked Sendable {
             guard let details = change.changeDetails(for: assets) else { return nil }
             return LiveChange(
                 assets: details.fetchResultAfterChanges,
-                changed: details.hasIncrementalChanges
-                    ? Set((details.insertedObjects + details.changedObjects).map(\.localIdentifier)) : [],
+                inserted: details.hasIncrementalChanges ? Set(details.insertedObjects.map(\.localIdentifier)) : [],
+                changed: details.hasIncrementalChanges ? Set(details.changedObjects.map(\.localIdentifier)) : [],
                 deleted: details.hasIncrementalChanges ? Set(details.removedObjects.map(\.localIdentifier)) : [],
                 requiresFullRescan: !details.hasIncrementalChanges)
         }
@@ -282,6 +303,7 @@ public final class PhotoLibraryChangeMonitor: @unchecked Sendable {
             else { return [] }
             self.observedAssets = details.assets
             liveChanges.record(
+                insertedIdentifiers: details.inserted,
                 changedIdentifiers: details.changed,
                 deletedIdentifiers: details.deleted,
                 requiresFullRescan: details.requiresFullRescan)
@@ -309,65 +331,26 @@ public final class PhotoLibraryChangeMonitor: @unchecked Sendable {
             }
         #endif
         let library = PHPhotoLibrary.shared()
-        let live = liveChangeSnapshot()
+        var snapshot = liveChangeSnapshot()
         let currentToken = library.currentChangeToken
 
-        guard let previous = loadToken() else {
-            return PreparedChangeSet(
-                changes: ChangeSet(
-                    changedIdentifiers: Array(live.changedIdentifiers),
-                    deletedIdentifiers: Array(live.deletedIdentifiers),
-                    requiresFullRescan: true
-                ),
-                commitToken: currentToken,
-                liveGeneration: live.generation
-            )
-        }
-        do {
-            var changed = live.changedIdentifiers
-            var deleted = live.deletedIdentifiers
-            for change in try library.fetchPersistentChanges(since: previous) {
-                do {
+        if let previous = loadToken() {
+            do {
+                for change in try library.fetchPersistentChanges(since: previous) {
                     let details = try change.changeDetails(for: .asset)
-                    changed.formUnion(details.insertedLocalIdentifiers)
-                    changed.formUnion(details.updatedLocalIdentifiers)
-                    deleted.formUnion(details.deletedLocalIdentifiers)
-                } catch {
-                    // Advancing past one unreadable history entry could permanently miss an asset.
-                    // Fall back to the stable full scan and commit the token only after that succeeds.
-                    return PreparedChangeSet(
-                        changes: ChangeSet(
-                            changedIdentifiers: Array(changed),
-                            deletedIdentifiers: Array(deleted),
-                            requiresFullRescan: true
-                        ),
-                        commitToken: currentToken,
-                        liveGeneration: live.generation
-                    )
+                    snapshot.merge(
+                        inserted: details.insertedLocalIdentifiers, updated: details.updatedLocalIdentifiers,
+                        deleted: details.deletedLocalIdentifiers)
                 }
+            } catch {
+                // Expired history or one unreadable entry needs a full scan before we can advance past it.
+                snapshot.requiresFullRescan = true
             }
-            changed.subtract(deleted)
-            return PreparedChangeSet(
-                changes: ChangeSet(
-                    changedIdentifiers: Array(changed),
-                    deletedIdentifiers: Array(deleted),
-                    requiresFullRescan: live.requiresFullRescan
-                ),
-                commitToken: currentToken,
-                liveGeneration: live.generation
-            )
-        } catch {
-            // Token expired or history unavailable - full cheap rescan is the documented fallback.
-            return PreparedChangeSet(
-                changes: ChangeSet(
-                    changedIdentifiers: Array(live.changedIdentifiers),
-                    deletedIdentifiers: Array(live.deletedIdentifiers),
-                    requiresFullRescan: true
-                ),
-                commitToken: currentToken,
-                liveGeneration: live.generation
-            )
+        } else {
+            snapshot.requiresFullRescan = true
         }
+        return PreparedChangeSet(
+            changes: snapshot.changes, commitToken: currentToken, liveGeneration: snapshot.generation)
     }
 
     /// The observed changes of this session that no commit covers yet; `prepareChanges` adds the persistent history.
