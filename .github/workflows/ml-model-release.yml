@@ -16,6 +16,8 @@ on:
       - "scripts/rollback-ml-model-release.sh"
       - "scripts/verify-ml-catalog-signature.swift"
       - "scripts/tests/**"
+      - "scripts/verify-ml-release-pair.py"
+      - "scripts/verify-apple-vision-sdk-surface.py"
       - "Tools/MLModels/**"
       - "Packages/EncryptedMemoriesKit/Sources/MLSearchCore/**"
       - "Packages/EncryptedMemoriesKit/Sources/MLSearchAppleAdapter/**"
