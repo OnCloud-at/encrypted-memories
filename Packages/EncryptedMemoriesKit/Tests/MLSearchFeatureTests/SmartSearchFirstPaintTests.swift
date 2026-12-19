@@ -131,19 +131,32 @@ import TimelineCore
         #expect(!model.installFirstPaint(paint), "computed rows are never replaced by saved rows")
     }
 
-    /// Saved rows never make the list longer than a computed list can be, and a suggestion without a result set is
-    /// a saved row only when the saved rows hold it.
-    @MainActor @Test func savedRowsKeepTheLimitAndAreRecognized() throws {
+    /// Saved rows never make the list longer than a computed list can be.
+    @MainActor @Test func savedRowsKeepTheLimit() throws {
         let model = SmartSearchDiscoveryModel(refreshPolicy: .background) { _, _ in nil }
         let rows = (0..<14).map { row("trip:\($0)", kind: .trip, representatives: [uid("\($0)")]) }
         #expect(model.installFirstPaint(SmartSearchFirstPaint.make(from: snapshot(rows), state: Self.off)))
         let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
-        let shown = model.forYou(content: content, snapshot: nil)
-        #expect(shown.count == SmartSearchDiscoveryModel.forYouLimit)
-        #expect(model.savedRow(for: shown[0], snapshot: nil) == shown[0])
-        #expect(model.savedRow(for: row("trip:99", kind: .trip), snapshot: nil) == nil)
-        let structured = row("trip:0", kind: .trip, matching: [uid("0")], representatives: [uid("0")])
-        #expect(model.savedRow(for: structured, snapshot: nil) == nil, "a suggestion with a result set is no saved row")
+        #expect(model.forYou(content: content, snapshot: nil).count == SmartSearchDiscoveryModel.forYouLimit)
+    }
+
+    /// Only a suggestion without a result set is a saved row. One that a step replaced before it was selected
+    /// keeps waiting for its replacement and ends when a decisive result has none.
+    @MainActor @Test func aSelectedRowThatAStepReplacedIsDecidedByTheResult() throws {
+        let model = SmartSearchDiscoveryModel(refreshPolicy: .background) { _, _ in nil }
+        let gone = SmartSearchFirstPaint.make(
+            from: snapshot([row("trip:gone", kind: .trip, representatives: [uid("1")])]), state: Self.off
+        ).forYouRows()[0]
+        let structured = row("trip:gone", kind: .trip, matching: [uid("1")], representatives: [uid("1")])
+        #expect(SmartSearchDiscoveryModel.isSavedRow(gone))
+        #expect(!SmartSearchDiscoveryModel.isSavedRow(structured))
+        let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
+        #expect(model.savedSelection(gone, text: "trip:gone", content: content, snapshot: nil, scope: .all) == .waiting)
+        let other = row("trip:other", kind: .trip, matching: [uid("2")], representatives: [uid("2")])
+        model.restore(snapshot([other]), content: content, isExactContent: true)
+        #expect(
+            model.savedSelection(gone, text: "trip:gone", content: content, snapshot: nil, scope: .all) == .ended,
+            "an exact result without the row ends the wait")
     }
 
     /// A provisional restore keeps the saved rows that it lacks; a row it has takes the saved row's place.

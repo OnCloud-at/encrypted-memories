@@ -582,14 +582,12 @@ public final class SmartSearchDiscoveryModel {
         return .savedRow(saved)
     }
 
-    /// The saved row that a suggestion without a result set is, or nil when it is none. A host that selects such a
-    /// suggestion runs its title as text and applies `savedSelection` while it waits.
-    public func savedRow(
-        for suggestion: TimelineSearchSuggestion, snapshot: MLSmartSearchSnapshot?
-    ) -> TimelineSearchSuggestion? {
-        guard suggestion.matchingUIDs == nil else { return nil }
-        return firstPaintRows(snapshot: snapshot) { $0.forYouRows() + $0.chipRows() }
-            .first { $0.id == suggestion.id }
+    /// Whether a suggestion that a person selects is a saved row: only saved rows come without a result set. A host
+    /// that selects one runs its title as text and applies `savedSelection` while it waits. A row that a step
+    /// replaced between its drawing and the selection is still a saved row; `savedSelection` then ends the wait
+    /// or finds the row that replaced it.
+    public nonisolated static func isSavedRow(_ suggestion: TimelineSearchSuggestion) -> Bool {
+        suggestion.matchingUIDs == nil
     }
 
     /// What a host does with a saved row that was selected before its result set existed: switch to the result

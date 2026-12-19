@@ -104,7 +104,7 @@ struct MainView: View {
     /// is configured; publishes ranked UIDs the timeline widens its lexical results with.
     @State private var semanticQuery: MLSmartSearchQueryCoordinator?
     @State private var searchScope: MLSearchScope = .all
-    @State private var searchDebounceTask: Task<Void, Never>?
+    @State private var searchDebounce = SearchCommitDebounce()
     @State private var searchHistory = TimelineSearchHistory()
     private var searchDiscovery: SmartSearchDiscoveryModel { model.searchSuggestions.discovery }
     @State private var searchHold = LibraryRuntimeActivityHold(.search)
@@ -754,8 +754,7 @@ struct MainView: View {
     }
 
     private func handleDisappear() {
-        searchDebounceTask?.cancel()
-        searchDebounceTask = nil
+        searchDebounce.cancel()
         clearPendingSuggestionText()
         cancelVeilTasks()
         libraryRefresh.cancelBackupUploadRefresh()
@@ -2130,7 +2129,7 @@ struct MainView: View {
     }
 
     private func scheduleSearchCommit(_ value: String) {
-        searchDebounceTask?.cancel()
+        searchDebounce.cancel()
         if semanticQuery == nil, let smartSearch = model.smartSearch {
             semanticQuery = MLSmartSearchQueryCoordinator(
                 lifecycle: smartSearch.lifecycleActor,
@@ -2146,7 +2145,7 @@ struct MainView: View {
         case .deferUntilRefresh:
             // The menu delivers a click as plain text. While the suggestions are not current, the text and the
             // grid stay as they are; `resolvePendingSuggestionText` decides after the refresh or the deadline.
-            searchDebounceTask = nil
+            searchDebounce.cancel()
             pendingSuggestionText = value
             pendingSuggestionDeadlineTask = Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
@@ -2176,7 +2175,8 @@ struct MainView: View {
         committedSuggestion = suggestion
         committedSearchText = value
         recordSearchHistory(suggestion.query)
-        searchDebounceTask = nil
+        // A text commit that is still waiting must not overwrite this result set later.
+        searchDebounce.cancel()
     }
 
     /// A suggestion's result set answers only the Smart Search scope. When the scope changes while the field shows
@@ -2238,7 +2238,7 @@ struct MainView: View {
     }
 
     private func scheduleTextCommit(_ value: String) {
-        searchDebounceTask?.cancel()
+        searchDebounce.cancel()
         semanticQuery?.update(query: value)
         if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             committedSuggestion = nil
@@ -2246,7 +2246,7 @@ struct MainView: View {
             // Clearing the search returns the full timeline to its newest item.
             routeInitialScrollAnchor = nil
             routeScrollGeneration += 1
-            searchDebounceTask = nil
+            searchDebounce.cancel()
             return
         }
         if temporalMode != .allPhotos {
@@ -2255,14 +2255,11 @@ struct MainView: View {
                 focusedTemporalYear = nil
             }
         }
-        searchDebounceTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled else { return }
+        searchDebounce.schedule(after: .milliseconds(280)) {
             routeInitialScrollAnchor = nil
             routeScrollGeneration += 1
             committedSuggestion = nil
             committedSearchText = value
-            searchDebounceTask = nil
         }
     }
 
@@ -2423,8 +2420,7 @@ struct MainView: View {
             if !current.owns(searchText: normalizedCommittedSearchText) {
                 // The title changed: the field, the committed text and the stored suggestion must agree, or
                 // the grid would lose the suggestion and run the old title as text.
-                searchDebounceTask?.cancel()
-                searchDebounceTask = nil
+                searchDebounce.cancel()
                 clearPendingSuggestionText()
                 committedSearchText = current.query
                 searchText = current.query
@@ -2443,8 +2439,7 @@ struct MainView: View {
     }
 
     private func clearUnavailableSuggestionSearch() {
-        searchDebounceTask?.cancel()
-        searchDebounceTask = nil
+        searchDebounce.cancel()
         clearPendingSuggestionText()
         semanticQuery?.clear()
         committedSuggestion = nil

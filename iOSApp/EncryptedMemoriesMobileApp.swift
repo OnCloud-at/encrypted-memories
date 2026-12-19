@@ -767,7 +767,7 @@ private struct MobileSearchTabScreen: View {
     }
 
     private func select(_ suggestion: TimelineSearchSuggestion) {
-        if suggestion.matchingUIDs != nil {
+        if !SmartSearchDiscoveryModel.isSavedRow(suggestion) {
             activeSuggestion = suggestion
             historySuggestions[suggestion.query] = suggestion
             pendingSavedSuggestion = nil
@@ -775,8 +775,7 @@ private struct MobileSearchTabScreen: View {
             // A saved row has no result set yet. Its title runs as text, and the result set takes over as soon as
             // the suggestions are computed or restored.
             activeSuggestion = nil
-            pendingSavedSuggestion = discovery.savedRow(
-                for: suggestion, snapshot: libraryModel.smartSearch?.snapshot)
+            pendingSavedSuggestion = suggestion
         }
         searchText = suggestion.query
         record(suggestion.query)

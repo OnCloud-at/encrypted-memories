@@ -1059,8 +1059,11 @@ import Testing
         try await lease.save(Data("rows".utf8))
         #expect(await harness.lifecycle.firstPaintAccess(readsRecord: false)?.data == nil)
         harness.provider.blockNextSessionLoad()
+        let updates = await harness.lifecycle.snapshots()
         let activation = Task { await harness.lifecycle.enable(with: entry.id) }
-        #expect(await waitUntil { harness.provider.sessionLoadStarted })
+        for await snapshot in updates {
+            if case .preparingModel = snapshot.phase { break }
+        }
         #expect(await harness.lifecycle.suggestionCacheAccess() == nil, "the full snapshot waits for the model")
         #expect(await harness.lifecycle.firstPaintAccess()?.data == Data("rows".utf8))
         harness.provider.releaseBlockedSessionLoad()
@@ -1137,6 +1140,46 @@ import Testing
             !FileManager.default.fileExists(
                 atPath: harness.layout.rootDirectory.appendingPathComponent("suggestions-first-paint-v1.enc").path))
         await harness.lifecycle.shutdown()
+    }
+
+    /// A new descriptor with the same model and the same revision is another search state: an earlier lease ends.
+    @Test func aDescriptorChangeAloneEndsEarlierLeases() async throws {
+        let payload = Data("model".utf8)
+        let (entryV1, urlV1) = downloadableEntry(id: "model", payload: payload, revision: "rev1", descriptorVersion: 1)
+        let (entryV2, _) = downloadableEntry(id: "model", payload: payload, revision: "rev1", descriptorVersion: 2)
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ml-lifecycle-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = try makeHarness(
+            catalog: .init(entries: [entryV1]), payloads: [urlV1: payload], assets: [uid("a")], root: root,
+            suggestionCacheEnabled: true)
+        await first.lifecycle.start()
+        await first.lifecycle.enable(with: entryV1.id)
+        let updates = await first.lifecycle.snapshots()
+        for await snapshot in updates {
+            if case .ready(let coverage) = snapshot.phase, coverage.isComplete { break }
+        }
+        let lease = try #require(await first.lifecycle.firstPaintAccess())
+        try await lease.save(Data("rows".utf8))
+        await first.lifecycle.shutdown()
+
+        // The next launch finds the same model and revision with another descriptor.
+        let second = try makeHarness(
+            catalog: .init(entries: [entryV2]), payloads: [urlV1: payload], assets: [uid("a")], root: root,
+            suggestionCacheEnabled: true)
+        let early = Task { await second.lifecycle.firstPaintAccess(readsRecord: false) }
+        await second.lifecycle.start()
+        let before = try #require(await early.value)
+        let restarted = await second.lifecycle.snapshots()
+        for await snapshot in restarted {
+            if case .ready(let coverage) = snapshot.phase, coverage.isComplete { break }
+        }
+        let after = try #require(await second.lifecycle.firstPaintAccess(readsRecord: false))
+        #expect(before.state.activatedRevision == after.state.activatedRevision, "only the descriptor differs")
+        #expect(before.state != after.state)
+        #expect(await !before.isCurrent())
+        #expect(after.state.activatedDescriptor == entryV2.descriptor)
+        await second.lifecycle.shutdown()
     }
 
     /// A switch to another model and back to the first one, on the same revision, makes the search state equal
