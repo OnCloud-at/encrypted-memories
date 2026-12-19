@@ -175,6 +175,59 @@ import TimelineCore
         #expect(shown.last == restored)
     }
 
+    /// The answer of the first install attempt: later steps of the refresh publish rows, and then no install works.
+    private actor Installed {
+        var value: Bool?
+        func record(_ installed: Bool) { value = value ?? installed }
+    }
+
+    /// Ends the refresh that it started at its second decode: its first rows are published, and no result is complete.
+    @MainActor private final class Interruption {
+        var task: Task<Void, Never>?
+        private var calls = 0
+        func decoded() {
+            calls += 1
+            if calls == 2 { task?.cancel() }
+        }
+    }
+
+    enum ComputedBeforeTheInstall: String, CaseIterable { case aCompleteResult, someKinds }
+
+    /// Saved rows that were read before a result computed their kind, or before a complete result replaced them, do
+    /// not come back when the library changes and the model has no rows again.
+    @MainActor @Test(arguments: ComputedBeforeTheInstall.allCases) func savedRowsDoNotReturnAfterAResultComputedThem(
+        _ computed: ComputedBeforeTheInstall
+    ) async throws {
+        let model = SmartSearchDiscoveryModel(refreshPolicy: .continuous) { _, _ in nil }
+        let items = SmartSearchPreviewWarmTests.summerItems
+        let sections = [TimelineSection(id: "all", date: Date(), title: "", items: items)]
+        func refresh(revision: UInt64, warm: SmartSearchDiscoveryModel.PreviewWarmer? = nil) async {
+            await model.refresh(
+                sections: sections, timelineRevision: revision, favoriteUIDs: [], coordinates: [], snapshot: nil,
+                indexedAssetCount: { 0 }, search: nil, includeVisualConcepts: false, warmPreviews: warm)
+        }
+        let interruption = Interruption()
+        switch computed {
+        case .aCompleteResult: await refresh(revision: 1)
+        case .someKinds:
+            interruption.task = Task { await refresh(revision: 1) { _ in await interruption.decoded() } }
+            await interruption.task?.value
+        }
+        try #require(model.hasComputed)
+        try #require(model.lastRefreshCompleted == (computed == .aCompleteResult))
+        let saved = row(
+            "saved", kind: computed == .aCompleteResult ? .concept : .trip, representatives: [items[0].uid])
+        let paint = SmartSearchFirstPaint.make(from: snapshot([saved]), state: Self.off)
+        // The rows were read before the result, and the library changes while the previews decode.
+        let installed = Installed()
+        await refresh(revision: 2) { _ in
+            await installed.record(await MainActor.run { model.installFirstPaint(paint) })
+        }
+        try #require(await installed.value != nil, "the refresh decoded its previews")
+        #expect(await installed.value == false)
+        #expect(model.firstPaint == nil)
+    }
+
     /// A pass that cannot compute visual concepts keeps the saved concept rows; the metadata rows it computes
     /// replace the saved ones of their kinds.
     @MainActor @Test func aMetadataPassKeepsTheSavedConceptRows() async throws {

@@ -309,7 +309,7 @@ public actor ThumbnailFeedCore {
     private nonisolated let visibleAccessLifetime = VisibleThumbnailLifetime()
     private nonisolated let loader: ThumbnailBatchLoader
     private nonisolated let decoded: DecodedThumbnailCache
-    private nonisolated let diskPresence = DiskPresenceCache()
+    nonisolated let diskPresence = DiskPresenceCache()
     /// Thumbnail reads are authorized by the thumbnail retention scope: every accessible thumbnail-capable
     /// identity plus the burst members they own. Burst members are not library items, so the analysis scope
     /// alone refused a series filmstrip even though its bytes are retained on disk.
@@ -374,7 +374,7 @@ public actor ThumbnailFeedCore {
     private nonisolated let interactionState = InteractionStateBox()
     /// Feed-wide admission for decrypt + image decode. The actual blocking Foundation/CryptoKit/ImageIO work
     /// runs on `decodeExecutor`, never on Swift's cooperative executor.
-    private let decodePermits: DecodePermitPool
+    nonisolated let decodePermits: DecodePermitPool
     private let decodeExecutor: ThumbnailDecodeWorkExecutor
     /// A lock-backed latest-value ingress lets AppKit publish every viewport synchronously without creating
     /// one unstructured actor task per display tick. Exactly one actor drain is scheduled at a time; skipped
@@ -692,6 +692,41 @@ public actor ThumbnailFeedCore {
         diskPresence.set(uid, present: false)
         diagnostics.increment("thumb.diskCacheMiss")
         return nil
+    }
+
+    /// Decodes these thumbnails from the encrypted disk cache into the RAM tier, one after the other, for a surface
+    /// that is about to show them. It reads the cache only: a thumbnail that the cache lacks stays missing, starts
+    /// no download and never marks the disk tier as lacking it, and a hit marks it as present. Each decode takes a
+    /// permit of the feed-wide decode pool at the lowest priority, so the work of the grid goes first. A read of a
+    /// blob that fails authentication removes it, as every read of the disk tier does.
+    public func warmCachedDecoded(_ uids: [PhotoUID]) async {
+        let cache = self.cache
+        let generation = cache.captureWriterGeneration()
+        let maxPixels = configuration.targetPixels
+        for uid in uids {
+            guard !Task.isCancelled, ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
+                readAllowed(uid), !uid.isLocalPending, decoded.image(for: uid) == nil
+            else { continue }
+            guard await decodePermits.acquire(priority: .idleLibraryCrawl) else { return }
+            // The grid can have decoded the thumbnail while this decode waited for its permit.
+            if decoded.image(for: uid) != nil {
+                await decodePermits.release()
+                continue
+            }
+            let result = await decodeExecutor.perform(priority: .idleLibraryCrawl) { () -> (Bool, DecodedThumbnail?) in
+                guard let data = cache.diskData(for: uid) else { return (false, nil) }
+                return (true, ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels))
+            }
+            await decodePermits.release()
+            guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation), readAllowed(uid), result.0
+            else { continue }
+            diskPresence.set(uid, present: true)
+            if let image = result.1 {
+                _ = storeDecoded(image, for: uid, decodePixelCap: Int(maxPixels))
+            } else {
+                diagnostics.increment("thumb.diskDecodeFailed")
+            }
+        }
     }
 
     /// Cache-only decode for low-priority consumers such as local ML indexing.
@@ -4116,6 +4151,10 @@ actor DecodePermitPool {
     private var available: Int
     private var waiters: [Waiter] = []
     private var nextSequence: UInt64 = 0
+    #if DEBUG
+        /// Callers of `waitUntilQueuedForTesting()` that wait for a queued acquire.
+        private var queuedWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    #endif
 
     init(permits: Int) {
         available = max(1, permits)
@@ -4142,6 +4181,11 @@ actor DecodePermitPool {
                             continuation: continuation
                         ))
                     nextSequence &+= 1
+                    #if DEBUG
+                        let notify = queuedWaiters
+                        queuedWaiters = [:]
+                        for waiter in notify.values { waiter.resume() }
+                    #endif
                 }
             }
         } onCancel: {
@@ -4155,6 +4199,29 @@ actor DecodePermitPool {
         }
         return acquired
     }
+
+    #if DEBUG
+        /// Ends as soon as an acquire waits for a permit, or when the caller is cancelled.
+        func waitUntilQueuedForTesting() async {
+            if !waiters.isEmpty { return }
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if Task.isCancelled {
+                        continuation.resume()
+                    } else {
+                        queuedWaiters[id] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { await self.stopWaitingUntilQueued(id) }
+            }
+        }
+
+        private func stopWaitingUntilQueued(_ id: UUID) {
+            queuedWaiters.removeValue(forKey: id)?.resume()
+        }
+    #endif
 
     func release() {
         guard !waiters.isEmpty else {

@@ -237,7 +237,7 @@ private struct MobileSearchSuggestionRow: View {
     var body: some View {
         HStack(spacing: 14) {
             HStack(spacing: 4) {
-                ForEach(0..<2, id: \.self) { index in
+                ForEach(0..<SmartSearchDiscoveryModel.previewsPerRow, id: \.self) { index in
                     MobileSearchThumbnail(
                         uid: suggestion.flatMap {
                             index < $0.representativeUIDs.count ? $0.representativeUIDs[index] : nil
@@ -297,9 +297,14 @@ struct MobileSearchThumbnail: View {
         let feed: ObjectIdentifier?
     }
 
+    /// A thumbnail that is already in memory shows in the first frame, without the placeholder.
+    private var shownImage: UIImage? {
+        image ?? uid.flatMap { thumbnailFeed?.memoryImage(for: $0) }
+    }
+
     var body: some View {
         ZStack {
-            if let image {
+            if let image = shownImage {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()

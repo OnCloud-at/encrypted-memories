@@ -59,9 +59,8 @@ struct SmartSearchFirstPaint: Codable, Sendable, Equatable {
     static func make(
         from snapshot: SmartSearchDiscoveryModel.PersistedSnapshot, state: MLSearchFirstPaintState
     ) -> Self {
-        let byID = Dictionary(snapshot.candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         func eligible(_ ids: [String]) -> [TimelineSearchSuggestion] {
-            ids.compactMap { byID[$0] }.filter(isEligible).map(stripped)
+            SmartSearchDiscoveryModel.rows(ids, in: snapshot.candidates).filter(isEligible).map(stripped)
         }
         let forYou = Array(eligible(snapshot.forYouIDs).prefix(maximumRows))
         guard !forYou.isEmpty else { return empty(state: state) }
@@ -136,7 +135,6 @@ struct SmartSearchFirstPaint: Codable, Sendable, Equatable {
     func chipRows() -> [TimelineSearchSuggestion] { rows(for: chipIDs) }
 
     private func rows(for ids: [String]) -> [TimelineSearchSuggestion] {
-        let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return ids.compactMap { byID[$0] }
+        SmartSearchDiscoveryModel.rows(ids, in: rows)
     }
 }

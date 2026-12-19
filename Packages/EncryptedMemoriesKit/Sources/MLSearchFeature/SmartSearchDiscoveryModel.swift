@@ -115,6 +115,14 @@ public enum SmartSearchSuggestionRebindResult: Equatable {
 @Observable
 public final class SmartSearchDiscoveryModel {
     public typealias PlaceNameResolver = @Sendable (_ latitude: Double, _ longitude: Double) async -> String?
+    /// Decodes these previews from the encrypted thumbnail cache into memory. It never starts a download.
+    public typealias PreviewWarmer = @Sendable (_ uids: [PhotoUID]) async -> Void
+
+    /// The previews that each For You row shows.
+    public nonisolated static let previewsPerRow = 2
+    /// The rows that fit on the first screen of the landing. Their previews are decoded before the rows show; the
+    /// rows below load as the person scrolls, as before.
+    nonisolated static let rowsToWarm = 6
 
     /// How published rows behave while a replacement refresh runs.
     public enum RefreshPolicy: Sendable {
@@ -251,12 +259,17 @@ public final class SmartSearchDiscoveryModel {
         settledGeneration &+= 1
     }
 
-    /// Shows saved rows while nothing is computed or restored. A model that has rows keeps them.
+    /// Shows saved rows while nothing is computed or restored. A model that has rows keeps them, and so does a model
+    /// that a complete result replaced the saved rows of. The rows of a kind that a result computed do not come back.
     @discardableResult
     func installFirstPaint(_ paint: SmartSearchFirstPaint) -> Bool {
-        guard !hasComputed else { return false }
-        firstPaint = paint
-        return true
+        guard !hasComputed, !replacedFirstPaint else { return false }
+        firstPaint = withoutComputedKinds(paint)
+        return firstPaint != nil
+    }
+
+    private func withoutComputedKinds(_ paint: SmartSearchFirstPaint) -> SmartSearchFirstPaint? {
+        computedFirstPaintKinds.isEmpty ? paint : paint.retiring(kinds: computedFirstPaintKinds)
     }
 
     func clearFirstPaint() {
@@ -273,7 +286,7 @@ public final class SmartSearchDiscoveryModel {
     /// Takes over the saved rows on screen when this model replaces `previous`, without the kinds it computed.
     func adoptFirstPaint(from previous: SmartSearchDiscoveryModel) {
         guard previous !== self, !replacedFirstPaint, let paint = previous.firstPaint else { return }
-        firstPaint = computedFirstPaintKinds.isEmpty ? paint : paint.retiring(kinds: computedFirstPaintKinds)
+        firstPaint = withoutComputedKinds(paint)
     }
 
     /// A result computed these kinds: their saved rows leave.
@@ -324,9 +337,8 @@ public final class SmartSearchDiscoveryModel {
         candidates = snapshot.candidates.filter {
             seen.insert($0.id).inserted && $0.matchingUIDs?.isEmpty == false
         }
-        let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
-        forYou = snapshot.forYouIDs.compactMap { byID[$0] }
-        chips = snapshot.chipIDs.compactMap { byID[$0] }
+        forYou = Self.rows(snapshot.forYouIDs, in: candidates)
+        chips = Self.rows(snapshot.chipIDs, in: candidates)
         lastPublished = candidates
         restorePlaceNames(from: snapshot)
         showsSmartSearchHint = snapshot.showsSmartSearchHint
@@ -647,7 +659,8 @@ public final class SmartSearchDiscoveryModel {
         metadataOnly: Bool = false,
         allowsRepresentative: (@Sendable (PhotoUID) -> Bool)? = nil,
         previewsDidPublish: (@MainActor () -> Void)? = nil,
-        locationEvidence: PhotoPlaceEvidence? = nil
+        locationEvidence: PhotoPlaceEvidence? = nil,
+        warmPreviews: PreviewWarmer? = nil
     ) async {
         let visualAvailable = Self.visualConceptsAvailable(snapshot)
         let content = SmartSearchContentIdentity(timelineRevision: timelineRevision, favoriteUIDs: favoriteUIDs)
@@ -746,7 +759,13 @@ public final class SmartSearchDiscoveryModel {
             TimelineSearchDiscovery.librarySuggestions(rows: rows, context: context)
         }
         guard !Task.isCancelled, generation == refreshGeneration else { return }
-        if computedContent != content {
+        let keepsLaterStages = computedContent == content
+        guard
+            await warmBeforePublish(
+                warmPreviews, metadata: newMetadata, concepts: keepsLaterStages ? concepts : [],
+                places: keepsLaterStages ? places : [], generation: generation)
+        else { return }
+        if !keepsLaterStages {
             places = []
             concepts = []
         }
@@ -815,12 +834,21 @@ public final class SmartSearchDiscoveryModel {
                         )
                     }
                 }
-                guard !Task.isCancelled, generation == refreshGeneration else { return }
+                guard !Task.isCancelled, generation == refreshGeneration,
+                    await warmBeforePublish(
+                        warmPreviews, metadata: metadata, concepts: newConcepts, places: places,
+                        generation: generation)
+                else { return }
                 concepts = newConcepts
                 publish(content: content)
                 retireFirstPaint(kinds: [.concept])
                 previewsDidPublish?()
             } else {
+                // The concept rows leave, so rows below them move up: their previews are decoded first.
+                guard !Task.isCancelled, generation == refreshGeneration,
+                    await warmBeforePublish(
+                        warmPreviews, metadata: metadata, concepts: [], places: places, generation: generation)
+                else { return }
                 concepts = []
                 conceptEvidence = []
                 conceptKey = nil
@@ -859,7 +887,10 @@ public final class SmartSearchDiscoveryModel {
                 context: context
             )
         }
-        guard !Task.isCancelled, generation == refreshGeneration else { return }
+        guard !Task.isCancelled, generation == refreshGeneration,
+            await warmBeforePublish(
+                warmPreviews, metadata: metadata, concepts: concepts, places: newPlaces, generation: generation)
+        else { return }
         places = newPlaces
         publish(content: content)
         settle(
@@ -931,11 +962,43 @@ public final class SmartSearchDiscoveryModel {
         candidates.removeAll { $0.kind == .concept }
     }
 
-    private func publish(content: SmartSearchContentIdentity) {
+    /// The rows with these identifiers, in the order of the identifiers.
+    nonisolated static func rows(
+        _ ids: [String], in candidates: [TimelineSearchSuggestion]
+    ) -> [TimelineSearchSuggestion] {
+        let byID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return ids.compactMap { byID[$0] }
+    }
+
+    /// Decodes the previews that the next publish shows, before it shows them. False when a cancellation or a newer
+    /// refresh took over during the wait.
+    private func warmBeforePublish(
+        _ warm: PreviewWarmer?, metadata: TimelineSearchDiscoveryResult, concepts: [TimelineSearchSuggestion],
+        places: [TimelineSearchSuggestion], generation: UInt64
+    ) async -> Bool {
+        guard let warm else { return true }
+        let uids = Self.previewUIDs(
+            of: Self.rankedForYou(metadata: metadata, concepts: concepts, places: places))
+        guard !uids.isEmpty else { return true }
+        await warm(uids)
+        return !Task.isCancelled && generation == refreshGeneration
+    }
+
+    /// The previews that the Search landing shows for these rows, once each and in order.
+    nonisolated static func previewUIDs(of rows: [TimelineSearchSuggestion]) -> [PhotoUID] {
+        var seen = Set<PhotoUID>()
+        return rows.prefix(rowsToWarm).flatMap { $0.representativeUIDs.prefix(previewsPerRow) }
+            .filter { seen.insert($0).inserted }
+    }
+
+    private nonisolated static func rankedForYou(
+        metadata: TimelineSearchDiscoveryResult, concepts: [TimelineSearchSuggestion],
+        places: [TimelineSearchSuggestion]
+    ) -> [TimelineSearchSuggestion] {
         // Concepts lead when they exist: they are the most library-specific signal. Places and anniversaries
         // follow, then trips, seasons and favorites.
         let byKind = Dictionary(grouping: metadata.forYou, by: \.kind)
-        forYou = TimelineSearchDiscovery.rankForYou(
+        return TimelineSearchDiscovery.rankForYou(
             [
                 concepts,
                 places,
@@ -947,6 +1010,10 @@ public final class SmartSearchDiscoveryModel {
             limit: Self.forYouLimit,
             perKind: 3
         )
+    }
+
+    private func publish(content: SmartSearchContentIdentity) {
+        forYou = Self.rankedForYou(metadata: metadata, concepts: concepts, places: places)
         chips = metadata.chips
         var seenIDs = Set<String>()
         candidates = (forYou + chips + concepts + places + metadata.forYou).filter {
@@ -1010,6 +1077,11 @@ extension SmartSearchDiscoveryModel {
 }
 
 extension SmartSearchDiscoveryModel.PersistedSnapshot {
+    /// The For You rows in their saved order.
+    var forYouRows: [TimelineSearchSuggestion] {
+        SmartSearchDiscoveryModel.rows(forYouIDs, in: candidates)
+    }
+
     /// The saved rows that still describe a library that changed since they were computed, for a provisional
     /// restore. A row stays only when every photo it names is still in the library, and a favorites row only
     /// while all its photos are favorites. Places and On This Day rows never come back: their content depends on

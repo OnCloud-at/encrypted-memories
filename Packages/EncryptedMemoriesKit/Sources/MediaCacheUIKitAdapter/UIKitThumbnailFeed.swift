@@ -73,6 +73,12 @@
             return currentImage(for: uid, ticket: ticket)
         }
 
+        /// Decodes these thumbnails from the encrypted disk cache into memory, one after the other and behind the
+        /// work of the grid. A thumbnail that the cache lacks stays missing: this never starts a download.
+        public func warmCachedImages(_ uids: [PhotoUID]) async {
+            await core.warmCachedDecoded(uids)
+        }
+
         public nonisolated func memoryImage(for uid: PhotoUID) -> UIImage? {
             let ticket = imageWrappers.captureTicket()
             return currentImage(for: uid, ticket: ticket)
