@@ -1040,36 +1040,38 @@ import Testing
         await harness.lifecycle.shutdown()
     }
 
-    /// The saved rows of a cold start wait for the saved state only: neither for a model session nor for the start.
-    /// A lease for a write does not read the record.
-    @Test func firstPaintRowsNeedTheSavedStateButNoModel() async throws {
-        let payload = Data("model".utf8)
-        let (entry, url) = downloadableEntry(id: "first-paint-model", payload: payload)
-        let harness = try makeHarness(
-            catalog: .init(entries: [entry]), payloads: [url: payload], assets: [uid("a")],
-            suggestionCacheEnabled: true)
-        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
-        let (waiting, waiter) = AsyncStream<Void>.makeStream()
-        await harness.lifecycle.onStateRestoreWaiterForTesting { waiter.yield() }
-        let early = Task { await harness.lifecycle.firstPaintAccess() }
-        var waits = waiting.makeAsyncIterator()
-        _ = await waits.next()
-        await harness.lifecycle.start()
-        let lease = try #require(await early.value, "a read before the start waits for the saved state")
-        try await lease.save(Data("rows".utf8))
-        #expect(await harness.lifecycle.firstPaintAccess(readsRecord: false)?.data == nil)
-        harness.provider.blockNextSessionLoad()
-        let updates = await harness.lifecycle.snapshots()
-        let activation = Task { await harness.lifecycle.enable(with: entry.id) }
-        for await snapshot in updates {
-            if case .preparingModel = snapshot.phase { break }
+    #if DEBUG
+        /// The saved rows of a cold start wait for the saved state only: neither for a model session nor for the start.
+        /// A lease for a write does not read the record.
+        @Test func firstPaintRowsNeedTheSavedStateButNoModel() async throws {
+            let payload = Data("model".utf8)
+            let (entry, url) = downloadableEntry(id: "first-paint-model", payload: payload)
+            let harness = try makeHarness(
+                catalog: .init(entries: [entry]), payloads: [url: payload], assets: [uid("a")],
+                suggestionCacheEnabled: true)
+            defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+            let (waiting, waiter) = AsyncStream<Void>.makeStream()
+            await harness.lifecycle.onStateRestoreWaiterForTesting { waiter.yield() }
+            let early = Task { await harness.lifecycle.firstPaintAccess() }
+            var waits = waiting.makeAsyncIterator()
+            _ = await waits.next()
+            await harness.lifecycle.start()
+            let lease = try #require(await early.value, "a read before the start waits for the saved state")
+            try await lease.save(Data("rows".utf8))
+            #expect(await harness.lifecycle.firstPaintAccess(readsRecord: false)?.data == nil)
+            harness.provider.blockNextSessionLoad()
+            let updates = await harness.lifecycle.snapshots()
+            let activation = Task { await harness.lifecycle.enable(with: entry.id) }
+            for await snapshot in updates {
+                if case .preparingModel = snapshot.phase { break }
+            }
+            #expect(await harness.lifecycle.suggestionCacheAccess() == nil, "the full snapshot waits for the model")
+            #expect(await harness.lifecycle.firstPaintAccess()?.data == Data("rows".utf8))
+            harness.provider.releaseBlockedSessionLoad()
+            await activation.value
+            await harness.lifecycle.shutdown()
         }
-        #expect(await harness.lifecycle.suggestionCacheAccess() == nil, "the full snapshot waits for the model")
-        #expect(await harness.lifecycle.firstPaintAccess()?.data == Data("rows".utf8))
-        harness.provider.releaseBlockedSessionLoad()
-        await activation.value
-        await harness.lifecycle.shutdown()
-    }
+    #endif
 
     @Test func aCorruptSavedStateKeepsTheSavedRowsClosed() async throws {
         let harness = try makeHarness(
