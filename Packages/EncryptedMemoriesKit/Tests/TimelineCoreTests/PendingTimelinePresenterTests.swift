@@ -1215,7 +1215,10 @@ import Testing
                 == .recorded)
     }
 
-    func wait(_ predicate: @escaping @Sendable (PendingBackupSnapshot) -> Bool) async -> PendingBackupSnapshot {
+    func wait(
+        _ predicate: @escaping @Sendable (PendingBackupSnapshot) -> Bool,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async -> PendingBackupSnapshot {
         let coordinator = coordinator
         let matched = await withTaskGroup(of: PendingBackupSnapshot?.self) { group in
             group.addTask {
@@ -1236,8 +1239,18 @@ import Testing
         }
         if let matched { return matched }
         let snapshot = await coordinator.currentSnapshot()
-        #expect(predicate(snapshot), "the coordinator must reach the requested phase")
+        #expect(
+            predicate(snapshot),
+            "the coordinator must reach the requested phase; last snapshot: \(Self.describe(snapshot))",
+            sourceLocation: sourceLocation)
         return snapshot
+    }
+
+    private static func describe(_ snapshot: PendingBackupSnapshot) -> String {
+        let tiles = snapshot.tiles.map {
+            "revision=\($0.revision.map { String($0.rawValue) } ?? "-") settled=\($0.isSettled) replaces=\($0.replaces.count)"
+        }
+        return "membershipRevision=\(snapshot.membershipRevision) tiles=\(tiles)"
     }
 
     func closeStores() {
