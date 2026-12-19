@@ -328,7 +328,13 @@ latest attempt. It acts only when the run is at attempt 1 and the check-run anno
 infrastructure (`.github/scripts/ci_failure_kind.py`). A separate test failure on a hosted Mac blocks the retry,
 even when GitHub also reports a lost runner or a timeout. A full disk or a manual cancellation blocks the retry.
 For a step timeout, the annotation must identify one completed step with a failure, cancellation or timeout.
-Any other failed step or incomplete step record blocks the retry.
+A step timeout of a nightly UI job (the preparation, the build or the tests, which all run before the evidence steps)
+leaves no result bundle, so the steps `Write the UI test evidence` and `Retain the UI test evidence` can fail as well.
+The retry accepts exactly these two failures, and only when the step that timed out comes before them in the job and the
+annotations say that the result bundle is missing or unreadable and that the evidence file is missing. A timeout of a
+later step does not excuse them. The annotation `The operation was canceled.` that GitHub adds after a timeout does not block the retry.
+A job timeout does not excuse these steps. Any other failed step, any other failure annotation or incomplete step record
+blocks the retry.
 The write job checks that the first attempt still has a final result of failure or cancellation.
 A failure in attempt 2 fails the run.
 The default-simulator job prefers the repository's self-hosted Mac runner (#1773). That Mac also runs other work, so a

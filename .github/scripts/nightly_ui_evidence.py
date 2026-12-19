@@ -47,6 +47,11 @@ SHA = re.compile(r"[0-9a-f]{40}")
 NUMBER = re.compile(r"[1-9][0-9]*")
 # The annotation with the names of the failed tests stays short enough for the check-run annotation limit.
 MAX_FAILED_NAMES = 30
+# A run that ends without a usable result bundle gets these causes. ci_failure_kind.py reads them to tell a step time
+# limit that killed the tests from a real failure, so the texts stay in this one place.
+NO_BUNDLE = "There is no UI test result bundle, so no UI test ran."
+UNREADABLE_BUNDLE = "xcresulttool could not read the result bundle."
+NO_EVIDENCE = "The nightly run has no evidence for"
 
 
 class EvidenceError(Exception):
@@ -56,14 +61,14 @@ class EvidenceError(Exception):
 def read_summary(result, timeout=300):
     """Read the summary JSON from an existing result bundle."""
     if not result.is_dir():
-        raise EvidenceError("There is no UI test result bundle, so no UI test ran.")
+        raise EvidenceError(NO_BUNDLE)
     command = ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result)]
     try:
         completed = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired, UnicodeError):
         raise EvidenceError("xcresulttool could not be run.") from None
     if completed.returncode != 0:
-        raise EvidenceError("xcresulttool could not read the result bundle.")
+        raise EvidenceError(UNREADABLE_BUNDLE)
     try:
         return json.loads(completed.stdout)
     except ValueError:
@@ -208,7 +213,7 @@ def main():
         summary = read_summary(arguments.result)
         evidence = build(arguments, summary)
     except EvidenceError as error:
-        print(f"::error::{error} The nightly run has no evidence for {arguments.job}.", file=sys.stderr)
+        print(f"::error::{error} {NO_EVIDENCE} {arguments.job}.", file=sys.stderr)
         return 1
     arguments.out.parent.mkdir(parents=True, exist_ok=True)
     arguments.out.write_text(json.dumps(evidence, indent=2) + "\n")
