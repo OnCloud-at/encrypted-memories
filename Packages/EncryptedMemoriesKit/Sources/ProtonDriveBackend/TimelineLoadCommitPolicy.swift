@@ -271,6 +271,9 @@ enum TimelineInventorySource: Equatable {
     case authoritativePhotosList
     /// The stored inventory with the local evidence applied. No listing runs (see `TimelineLocalRebuild`).
     case localStore
+    /// The stored inventory updated from the volume events since its cursor. No listing runs (see
+    /// `TimelineEventDelta`). Only a load that would list the whole library takes it, and only when its checks agreed.
+    case eventDelta
 }
 
 /// Versioned envelope for the event token paired with a persisted Photos inventory. A contract bump invalidates

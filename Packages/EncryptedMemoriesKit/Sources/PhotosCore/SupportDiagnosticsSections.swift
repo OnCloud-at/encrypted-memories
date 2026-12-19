@@ -6,6 +6,8 @@ public struct LibrarySyncSupportSnapshot: Codable, Sendable, Equatable {
         case preparation, authoritative, continuity, sdkCache, cache
         /// The library was rebuilt from the stored inventory because only local evidence changed. No listing ran.
         case localStore
+        /// The saved library was updated from the volume events since its cursor. No listing ran.
+        case eventDelta
     }
 
     public enum ErrorKind: String, Codable, Sendable {

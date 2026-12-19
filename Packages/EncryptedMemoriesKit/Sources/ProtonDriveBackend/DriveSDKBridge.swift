@@ -152,6 +152,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         /// The request priorities that the check read details with, for a test.
         nonisolated let eventDeltaCheckObservation = EventDeltaCheckObservation()
     #endif
+    /// Replaces the write of the count of updates in a test.
+    private var eventDeltaCadenceWrite: (@Sendable (String) -> Bool)?
+    /// A least size that the library counts for the update. Zero except in a test, which runs the update on a small
+    /// library.
+    private var eventDeltaLibrarySizeFloor = 0
     /// Orders identity reports: the coordinator applies only a report newer than the last one it applied, so a
     /// report that an actor hop delayed cannot replace a newer list.
     private var recentlyDeletedReportSequence: UInt64 = 0
@@ -789,7 +794,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     try timelineStore?.cachedTimelineSnapshot()?.sections.flatMap(\.items)
                 },
                 mediaTypeEvidence: { mediaTypeEvidence })
-            let source =
+            var source =
                 continuityRecoveryRequired
                 ? TimelineInventorySource.authoritativePhotosList
                 : TimelineInventorySourcePolicy.decide(
@@ -811,16 +816,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             var listingStartedAt: Date?
             // The events and the Live Photo motions of a listing, for the check of the event delta.
             var listingEventChanges: TimelineRemoteEventChanges?
+            var remoteChanges: TimelineRemoteEventChanges?
+            var eventDeltaSections: [TimelineSection]?
+            var eventDeltaUpdate = EventDeltaUpdate.notRead
 
-            switch source {
-            case .authoritativePhotosList:
+            if source == .authoritativePhotosList {
                 supportSource = continuityRecoveryRequired ? .continuity : .authoritative
-                listingStartedAt = listingReadAt
-                measurement?.setTimelineSource(.authoritative)
-                let remoteChanges: TimelineRemoteEventChanges?
-                if continuityRecoveryRequired {
-                    remoteChanges = nil
-                } else {
+                if !continuityRecoveryRequired {
                     remoteChanges = try await remoteEventChanges(
                         since: cachedEventToken,
                         currentEventToken: startEventToken,
@@ -831,7 +833,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         supportSource = .continuity
                     }
                 }
-                listingEventChanges = remoteChanges
                 // This load moves the event cursor past these events, while the next listing can still return the
                 // removed files. The waits are saved before the cursor moves, so a relaunch keeps them. A seeding
                 // read that answered unknown blocks the save instead, and then the waits stay unknown like the file.
@@ -854,6 +855,24 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         DebugLog.log("timeline: file names not removed count=\(count); next load retries")
                     }
                 }
+                // The listing of the whole library is the fallback of the update from these events, in every doubt.
+                if let remoteChanges, let cachedEventToken {
+                    eventDeltaUpdate = try await updatedLibraryFromEvents(
+                        changes: remoteChanges, cachedEventToken: cachedEventToken, startEventToken: startEventToken,
+                        root: root, conditions: deltaConditions, mediaTypeEvidence: mediaTypeEvidence,
+                        mayReadMotions: mediaTypeRead.canRefine)
+                    if case .use(let updated) = eventDeltaUpdate {
+                        eventDeltaSections = updated
+                        source = .eventDelta
+                    }
+                }
+            }
+
+            switch source {
+            case .authoritativePhotosList:
+                listingStartedAt = listingReadAt
+                measurement?.setTimelineSource(.authoritative)
+                listingEventChanges = remoteChanges
                 var entries: [PhotosListEntry]
                 var pagedInventory: ProvisionalListingInventory?
                 if continuityRecoveryRequired {
@@ -949,6 +968,25 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 authoritativeInventoryFingerprint = nil
                 DebugLog.log(
                     "timeline: rebuilt \(reconciliationItems.count) items from the local store; no listing ✓")
+
+            case .eventDelta:
+                supportSource = .eventDelta
+                measurement?.setTimelineSource(.eventDelta)
+                // No listing ran, so the count of the last listing does not describe this load.
+                librarySupport.listedPhotoCount = nil
+                guard let eventDeltaSections else { throw TimelineEventDeltaUnavailableError() }
+                sections = eventDeltaSections
+                reconciliationItems = eventDeltaSections.flatMap(\.items)
+                // No listing ran: the burst catalog stays valid, because a change that touches a series lists. The
+                // related files of the changed photos are not known, so the next read of an edit original asks again.
+                burstMemberIDs = [:]
+                burstEntries = nil
+                authoritativeInventoryFingerprint = nil
+                relatedLinkIDsByMain = nil
+                editedOriginals = [:]
+                DebugLog.log(
+                    "timeline: updated the saved library from the volume events; \(reconciliationItems.count) items; "
+                        + "no listing ✓")
 
             case .sdkCache:
                 supportSource = .sdkCache
@@ -1099,7 +1137,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             retryPendingEventDeltaState()
             var eventDeltaCheck: TimelineEventDeltaCheckInput?
             if let listingEventChanges, let cachedEventToken, let timelineStore, let photosShareID,
-                eventDeltaCheckTask == nil, !eventDeltaOff
+                eventDeltaCheckTask == nil, !eventDeltaOff, !eventDeltaUpdate.readTheLinks
             {
                 eventDeltaCheck = TimelineEventDeltaCheckInput.prepare(
                     listed: sections.flatMap(\.items), pages: listingEventChanges.pages,
@@ -1113,6 +1151,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     storedValidationToken: { timelineStore.validationToken() },
                     motionRuleIsCurrent: { timelineStore.relatedVideosChosen(by: LivePhotoMotionLinks.rule) },
                     savedItems: { try? timelineStore.cachedTimelineSnapshot()?.sections.flatMap(\.items) })
+                // The update read these links already: the check compares what it planned, and reads nothing again.
+                eventDeltaCheck?.planned = eventDeltaUpdate.planned
             }
             let commit = TimelineLoadCommitPolicy.decide(
                 startEventToken: startEventToken,
@@ -1136,6 +1176,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     )
                 }
                 loadPersisted = cacheSaved
+                if cacheSaved { recordEventDeltaCadence(after: source) }
                 if source == .authoritativePhotosList, cacheSaved, unmaterializedEvidenceNodeIDs != nil,
                     timelineStore?.pruneUnmaterializedMediaTypeEvidence(volumeID: root.volumeID) == false
                 {
@@ -1188,7 +1229,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             // A rebuild lists nothing, so its event carries no count of listed photos.
             recordSupportEvent(
                 .libraryLoadSucceeded, sourcePath: supportSource,
-                count: source == .localStore ? nil : librarySupport.listedPhotoCount)
+                count: source == .localStore || source == .eventDelta ? nil : librarySupport.listedPhotoCount)
             measurementOutcome = enrichmentComplete ? .success : .partial
             if let eventDeltaCheck { startEventDeltaCheck(eventDeltaCheck) }
             return TimelineLoadSnapshot(
@@ -1417,6 +1458,182 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return "\(info.version ?? "?") (\(info.build ?? "?"))"
     }()
 
+    /// What the update from the volume events left for this load.
+    private enum EventDeltaUpdate {
+        /// The update stopped before it read any link: the account is not qualified, the update is off, a listing is
+        /// due, or the library is too small or the events too many for the update to save requests.
+        case notRead
+        /// The update read links and ended in a reason to list, or a read failed. A check would read the same links.
+        case listed
+        /// The planner gave a library that this load did not use: a kind of change that no check saw, or a count that
+        /// could not be written. The check compares it with the listing and reads nothing again.
+        case planned([PhotoItem])
+        /// The new saved library, built off the actor that owns it.
+        case use([TimelineSection])
+
+        var readTheLinks: Bool {
+            if case .notRead = self { return false }
+            if case .listed = self { return true }
+            return false
+        }
+
+        var planned: [PhotoItem]? {
+            if case .planned(let items) = self { return items }
+            return nil
+        }
+    }
+
+    /// The saved library updated from the events that this load read, or the reason that the whole library is listed.
+    /// It lists in every doubt: the checks of this account did not agree often enough or turned it off, the saved
+    /// library was listed too long ago or too many updates ago, it is too small for the update to save requests, a
+    /// read failed, the planner lists, or a kind of change in the update was never part of an agreeing check. A
+    /// cancellation ends the load.
+    private func updatedLibraryFromEvents(
+        changes: TimelineRemoteEventChanges, cachedEventToken: String, startEventToken: String, root: SDKNodeUid,
+        conditions: TimelineEventDelta.Conditions, mediaTypeEvidence: [String: String], mayReadMotions: Bool
+    ) async throws -> EventDeltaUpdate {
+        guard let timelineStore, let photosShareID else { return .notRead }
+        guard !eventDeltaOff else {
+            librarySupport.eventDeltaLastFallback = "switchedOff"
+            return .notRead
+        }
+        let qualification = TimelineEventDeltaQualification(
+            read: timelineStore.eventDeltaQualification(), appVersion: Self.eventDeltaAppVersion)
+        guard let qualification, qualification.allows([]) else {
+            librarySupport.eventDeltaLastFallback = "notQualified"
+            return .notRead
+        }
+        guard TimelineEventDeltaCadence.allowsUpdate(stored: timelineStore.eventDeltaCadence(), now: now()) else {
+            librarySupport.eventDeltaLastFallback = "listingDue"
+            return .notRead
+        }
+        // A count that cannot be read is zero, so the library is listed.
+        guard
+            TimelineEventDeltaCadence.savesRequests(
+                librarySize: max(timelineStore.count(), eventDeltaLibrarySizeFloor),
+                events: changes.pages.reduce(0) { $0 + $1.events.count })
+        else {
+            librarySupport.eventDeltaLastFallback = "notCheaper"
+            return .notRead
+        }
+        // A check that still runs from the load before would read the same links once more.
+        guard eventDeltaCheckTask == nil else {
+            librarySupport.eventDeltaLastFallback = "checkRunning"
+            return .notRead
+        }
+        guard
+            let input = TimelineEventDeltaCheckInput.prepare(
+                listed: [], pages: changes.pages, cachedEventToken: cachedEventToken,
+                startEventToken: startEventToken, endEventToken: startEventToken,
+                scope: .init(volumeID: root.volumeID, photosShareID: photosShareID, photosRootLinkID: root.nodeID),
+                conditions: conditions, mediaTypeEvidence: mediaTypeEvidence, mayReadMotions: mayReadMotions,
+                qualification: qualification,
+                storedValidationToken: { timelineStore.validationToken() },
+                motionRuleIsCurrent: { timelineStore.relatedVideosChosen(by: LivePhotoMotionLinks.rule) },
+                savedItems: { try? timelineStore.cachedTimelineSnapshot()?.sections.flatMap(\.items) })
+        else {
+            librarySupport.eventDeltaLastFallback = "notPrepared"
+            return .notRead
+        }
+        do {
+            // The planner, the kinds of change and the sections sort the whole library: they run off this actor. The
+            // saved library is read here, because its store belongs to this actor.
+            let readers = eventDeltaReaders(input)
+            let work = Task.detached(priority: .userInitiated) { [requestGovernor] in
+                try await requestGovernor.causes.run(.timelineDelta, replacing: true) {
+                    try await input.update(readFacts: readers.facts, readMotions: readers.motions)
+                }
+            }
+            let outcome = try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            guard case .items(let items, let sections, let kinds) = outcome else {
+                if case .fallback(let reason) = outcome { librarySupport.eventDeltaLastFallback = reason }
+                return .listed
+            }
+            guard qualification.allows(kinds) else {
+                librarySupport.eventDeltaLastFallback = "kindNotChecked"
+                return .planned(items)
+            }
+            // The count is written before the update is used: a failed write lists the library.
+            let write = eventDeltaCadenceWrite ?? { timelineStore.setEventDeltaCadence($0) }
+            guard
+                TimelineEventDeltaCadence.claimUpdate(
+                    stored: timelineStore.eventDeltaCadence(), now: now(), write: write)
+            else {
+                librarySupport.eventDeltaLastFallback = "countNotSaved"
+                return .planned(items)
+            }
+            librarySupport.eventDeltaLastFallback = nil
+            return .use(sections)
+        } catch {
+            // A cancellation ends the load, whatever its type: no listing request starts.
+            if error is CancellationError || UploadError.isCancellation(error) || Task.isCancelled {
+                throw CancellationError()
+            }
+            DebugLog.log("timeline: update from the volume events failed; listing the library - \(error)")
+            librarySupport.eventDeltaLastFallback = "readFailed"
+            return .listed
+        }
+    }
+
+    /// The reads of the update and of its check: the details of links in batches of up to 150, and the videos of
+    /// Live Photos with the saved videos holding. The same reads serve both, so the check shows how the update reads.
+    private func eventDeltaReaders(
+        _ input: TimelineEventDeltaCheckInput
+    ) -> (
+        facts: @Sendable ([String]) async throws -> [TimelineEventDelta.LinkFacts],
+        motions: @Sendable ([String: [String]]) async throws -> [String: LivePhotoMotion]
+    ) {
+        let driveSession = driveSession
+        return (
+            facts: { [self] ids in
+                var facts: [TimelineEventDelta.LinkFacts] = []
+                for batch in Self.metadataBatches(ids) {
+                    #if DEBUG
+                        self.eventDeltaCheckObservation.record(ProtonRequestContext.priority)
+                    #endif
+                    facts += try await driveSession.fetchAlbumPhotoMetadata(
+                        volumeID: input.plan.volumeID, linkIDs: batch
+                    ).map(TimelineEventDelta.LinkFacts.init)
+                }
+                return facts
+            },
+            motions: { [self] asked in
+                try await self.livePhotoMotions(
+                    of: asked, volumeID: input.plan.volumeID, evidence: input.plan.mediaTypeEvidence,
+                    allowMetadataRequests: input.mayReadMotions,
+                    stored: TimelineEventDelta.storedMotions(asked: asked, saved: input.plan.saved))
+            }
+        )
+    }
+
+    /// A saved library that a listing built starts the count of updates again; any other load only moves the latest
+    /// time that the state saw (`TimelineEventDeltaCadence.stored(after:previous:now:)`). A state that cannot be saved
+    /// stays as it was, which lists sooner, never later.
+    private func recordEventDeltaCadence(after source: TimelineInventorySource) {
+        guard let timelineStore else { return }
+        let previous = timelineStore.eventDeltaCadence()
+        guard let next = TimelineEventDeltaCadence.stored(after: source, previous: previous, now: now()),
+            next != previous
+        else { return }
+        if !timelineStore.setEventDeltaCadence(next) { DebugLog.log("timeline: event delta count not saved") }
+    }
+
+    #if DEBUG
+        /// Lets a test fail the write of the count of updates.
+        func failEventDeltaCadenceWrites() {
+            eventDeltaCadenceWrite = { _ in false }
+        }
+
+        /// Lets a test run the update on a small library, which it does not use otherwise.
+        func setEventDeltaLibrarySizeFloorForTesting(_ size: Int) {
+            eventDeltaLibrarySizeFloor = size
+        }
+    #endif
+
     /// Starts the check unless one runs or the bridge shut down. True when it started.
     @discardableResult
     private func startEventDeltaCheck(_ input: TimelineEventDeltaCheckInput) -> Bool {
@@ -1443,30 +1660,12 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         saveEventDeltaState(qualification.stored)
         let outcome: TimelineEventDeltaCheckOutcome?
         do {
-            let work = Task.detached(priority: .utility) { [self, requestGovernor, driveSession] in
+            let readers = eventDeltaReaders(input)
+            let work = Task.detached(priority: .utility) { [self, requestGovernor] in
                 try await requestGovernor.causes.run(.timelineDelta, replacing: true) {
                     try await ProtonRequestContext.$priority.withValue(.background) {
                         try await input.perform(
-                            readFacts: { ids in
-                                var facts: [TimelineEventDelta.LinkFacts] = []
-                                for batch in Self.metadataBatches(ids) {
-                                    #if DEBUG
-                                        self.eventDeltaCheckObservation.record(ProtonRequestContext.priority)
-                                    #endif
-                                    facts += try await driveSession.fetchAlbumPhotoMetadata(
-                                        volumeID: input.plan.volumeID, linkIDs: batch
-                                    ).map(TimelineEventDelta.LinkFacts.init)
-                                }
-                                return facts
-                            },
-                            // The videos of rebuilt Live Photos are read the way the update reads them: the saved
-                            // videos hold, the rest are read, and the listing's own choice is not used.
-                            readMotions: { asked in
-                                try await self.livePhotoMotions(
-                                    of: asked, volumeID: input.plan.volumeID, evidence: input.plan.mediaTypeEvidence,
-                                    allowMetadataRequests: input.mayReadMotions,
-                                    stored: TimelineEventDelta.storedMotions(asked: asked, saved: input.plan.saved))
-                            },
+                            readFacts: readers.facts, readMotions: readers.motions,
                             probeCursor: {
                                 let probe = try await self.volumeEventProbe(
                                     volumeID: input.plan.volumeID, cursor: input.plan.cursor, priority: .background)
@@ -1537,6 +1736,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             startEventDeltaCheck(input)
         }
 
+        /// Makes a check count as running until the bridge shuts down, without any request.
+        func holdEventDeltaCheckForTesting() {
+            eventDeltaCheckTask = Task { try? await Task.sleep(for: .seconds(3600)) }
+        }
+
         /// Lets a test fail the write of the state of the check.
         func failEventDeltaQualificationWrites() {
             eventDeltaQualificationWrite = { _ in false }
@@ -1556,6 +1760,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
 
         var eventDeltaIsOffInMemory: Bool { eventDeltaOff }
+
+        /// Turns the update off for the session, as a disagreeing check does.
+        func turnEventDeltaOffForTesting() {
+            eventDeltaOff = true
+        }
     #endif
 
     /// Shares existing MIME batches with order inspection over one complete inventory snapshot.
@@ -3609,6 +3818,11 @@ enum DriveBridgeError: LocalizedError, LibraryLoadFailureSentence {
         case .noPhotosShare: L10n.string("error.no_photos_library")
         }
     }
+}
+
+/// The update source was chosen without sections. The source choice makes this unreachable.
+private struct TimelineEventDeltaUnavailableError: LocalizedError {
+    var errorDescription: String? { "The update from the volume events had no sections." }
 }
 
 /// The local rebuild source was chosen without sections. The plan and the source choice make this unreachable.

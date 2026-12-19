@@ -231,12 +231,14 @@ import Testing
             /// `cursorMovesDuringTheLoad`, the end of the load sees it.
             static func loadWithNewPhotos(
                 _ bridge: DriveSDKBridge, from: Int = 1, count: Int = 1, cursorMovesAfterTheLoad: Bool = false,
-                cursorMovesDuringTheLoad: Bool = false
+                cursorMovesDuringTheLoad: Bool = false, events: [String]? = nil, listing: [String]? = nil
             ) async throws -> [PhotoItem] {
                 let to = from + 1
-                let created = (0..<count).map {
-                    #"{"EventType":1,"ContextShareID":"share1","Link":{"LinkID":"p\#(5 + $0)","Type":2,"State":1}}"#
-                }.joined(separator: ",")
+                let created =
+                    (events
+                    ?? (0..<count).map {
+                        #"{"EventType":1,"ContextShareID":"share1","Link":{"LinkID":"p\#(5 + $0)","Type":2,"State":1}}"#
+                    }).joined(separator: ",")
                 StubURLProtocol.route(
                     "GET /drive/volumes/vol1/events/event-\(from)",
                     json: #"{"Code":1000,"EventID":"event-\#(to)","More":0,"Refresh":0,"Events":[\#(created)]}"#)
@@ -257,7 +259,7 @@ import Testing
                     json: #"{"Code":1000,"EventID":"event-\#(to)","More":0,"Refresh":0,"Events":[]}"#)
                 StubURLProtocol.route(
                     "GET /drive/volumes/vol1/photos",
-                    json: StubbedLibrary.listingBody((0..<(5 + count)).map { "p\($0)" }))
+                    json: StubbedLibrary.listingBody(listing ?? (0..<(5 + count)).map { "p\($0)" }))
                 return try await bridge.loadTimelineSnapshot { _ in }.sections.flatMap(\.items)
             }
 
@@ -282,7 +284,8 @@ import Testing
 
             /// `details` answers the Photos link details; nil refuses them.
             static func run(
-                details: String?,
+                details: String?, initialListing: String? = nil, metadataLinks: String = "",
+                protocols: [AnyClass] = [StubURLProtocol.self],
                 _ body: (DriveSDKBridge, TimelineMetadataStore, ProtonRequestGovernor) async throws -> Void
             ) async throws {
                 StubURLProtocol.reset()
@@ -291,14 +294,16 @@ import Testing
                     StubbedLibrary.routeEvents(from: 0)
                     StubURLProtocol.route("GET /drive/volumes/vol1/trash", json: #"{"Code":1000,"Trash":[]}"#)
                     StubURLProtocol.route(
-                        "POST /drive/shares/share1/links/fetch_metadata", json: #"{"Code":1000,"Links":[]}"#)
+                        "POST /drive/shares/share1/links/fetch_metadata",
+                        json: #"{"Code":1000,"Links":[\#(metadataLinks)]}"#)
                     StubURLProtocol.route(
                         "POST /drive/photos/volumes/vol1/links", status: details == nil ? 422 : 200,
                         json: details ?? #"{"Code":2501,"Error":"refused"}"#)
                     StubURLProtocol.route(
-                        "GET /drive/volumes/vol1/photos", json: StubbedLibrary.listingBody((0..<5).map { "p\($0)" }))
+                        "GET /drive/volumes/vol1/photos",
+                        json: initialListing ?? StubbedLibrary.listingBody((0..<5).map { "p\($0)" }))
                     let (bridge, governor) = try await StubbedLibrary.makeBridge(
-                        directory: directory, store: store, uid: "delta-check", protocols: [StubURLProtocol.self])
+                        directory: directory, store: store, uid: "delta-check", protocols: protocols)
                     do {
                         _ = try await bridge.loadTimelineSnapshot { _ in }
                         try await body(bridge, store, governor)

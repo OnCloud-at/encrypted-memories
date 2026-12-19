@@ -19,7 +19,7 @@ public enum SupportMeasurementPhase: Int, Sendable {
 }
 
 public enum SupportMeasurementTimelineSource: Int, Sendable {
-    case notRecorded, sdkCache, authoritative, localStore
+    case notRecorded, sdkCache, authoritative, localStore, eventDelta
 }
 
 public enum SupportMeasurementQueue: Int, CaseIterable, Sendable {

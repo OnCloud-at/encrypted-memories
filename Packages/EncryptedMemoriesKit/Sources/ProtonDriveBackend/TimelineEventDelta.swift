@@ -11,8 +11,9 @@ import PhotosCore
 /// What the result equals: for every accepted plan, the items are the items that `DriveSDKBridge.group` builds from a
 /// listing of the changed library, in the canonical order, without durations (like `TimelineLocalRebuild`).
 ///
-/// Premise: every change that a listing shows produces an event that names the changed link. A removed file that no
-/// saved photo names (an edit original, adjustment data) changes no field of a saved photo, so it changes nothing.
+/// Premise: every change that a listing shows produces an event that names the changed link. A delete event names no
+/// kind, so a delete of a link that no saved photo holds (a folder, an album, a photo that left the library earlier)
+/// is not read as a removal: the whole library is listed.
 enum TimelineEventDelta {
     /// More events than this cost more reads than the listing saves: 500 events are about 4 metadata batches, the
     /// listing of a large library is about 100 requests.
@@ -41,6 +42,10 @@ enum TimelineEventDelta {
         case unhandledEventKind
         /// A link that is not a file, in an event or in its details: a folder or an album.
         case notAFile
+        /// A delete event names no kind, so it shows a photo leave the library only when the saved library holds that
+        /// link (a photo, its Live Photo video or a frame of its series), or an event of the same feed made it a photo.
+        /// Another link can be a folder or an album.
+        case deleteOfUnknownLink
         case unknownLinkState
         case foreignOrMissingShare
         /// A changed main photo whose folder is not the Photos root: a listing does not show it.
@@ -297,14 +302,21 @@ enum TimelineEventDelta {
         _ events: [VolumeEventPage.Item], photosShareID: String, saved: [String: PhotoItem]
     ) -> Result<[String: Reduced], Fallback> {
         var result: [String: Reduced] = [:]
+        // The links that the saved library holds: its photos, their Live Photo videos and their series frames.
+        var held: Set<String>?
         for event in events {
             let id = event.linkID
-            // A delete carries no share; a delete in another share, for example an album, is not shown to leave the
-            // library.
+            // A delete carries no share and no kind (the published event schema gives its link as the ID alone); a delete
+            // in another share, for example an album, is not shown to leave the library.
             if let share = event.contextShareID, share != photosShareID { return .failure(.foreignOrMissingShare) }
             if event.eventType == deleteKind {
                 // A delete event usually names neither share nor kind; one that names a folder or an album is no photo.
                 if let type = event.linkType, type != fileType { return .failure(.notAFile) }
+                if held == nil {
+                    held = Set(saved.keys).union(saved.values.compactMap(\.relatedVideoID))
+                        .union(saved.values.flatMap(\.burstMemberIDs))
+                }
+                guard held?.contains(id) == true || result[id] != nil else { return .failure(.deleteOfUnknownLink) }
                 result[id] = .removed
                 continue
             }
