@@ -276,6 +276,7 @@ stop_probe() { # "ends" for a leader that ends, "lives" for a leader that stays
   "$real_python" -I -c "
 import subprocess, sys
 sys.path.insert(0, sys.argv[1])
+import run_with_timeout_retry as shared
 import stop_after_failed_cases as stop
 def refused(process, signum):
     raise PermissionError(1, 'Operation not permitted')
@@ -285,7 +286,7 @@ class Leader:
         if sys.argv[2] == 'lives':
             raise subprocess.TimeoutExpired('leader', timeout)
         return 0
-stop.signal_group = refused
+shared.signal_group = refused
 stop.group_gone = lambda process: True
 try:
     stop.stop_command(Leader())
@@ -301,6 +302,8 @@ survivor="$("$real_python" -I - "$here" <<'PY' 2>&1
 import os, signal, subprocess, sys, time
 sys.path.insert(0, sys.argv[1])
 import stop_after_failed_cases as stop
+import run_with_timeout_retry as shared
+shared.KILL_GRACE_SECONDS = 0.3
 stop.KILL_GRACE_SECONDS = 0.3
 # The leader ends on TERM at once. The child ignores TERM, so only KILL ends it.
 process = subprocess.Popen(["bash", "-c", "(trap '' TERM; echo ready; sleep 30) & wait"], stdout=subprocess.PIPE, start_new_session=True)
