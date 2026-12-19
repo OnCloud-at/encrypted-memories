@@ -1563,9 +1563,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         guard let state else { return .notFinal }
         guard state.hasExplicitState else { return .notFinal }
         if isRoot {
-            guard state.isActive else { return state.trashTime == nil ? .notFinal : .proven(.trashed) }
-            if provesActiveMain(state) { return .proven(.active) }
-            return state.hasExplicitPhotoState ? .elsewhere : .notFinal
+            switch state.rootCopyAnswer {
+            case .activeMain: return .proven(.active)
+            case .trashed: return .proven(.trashed)
+            case .elsewhere: return .elsewhere
+            case .notFinal: return .notFinal
+            }
         }
         guard let mainRemoteLinkID, state.hasExplicitPhotoState else { return .notFinal }
         guard state.mainPhotoLinkID == mainRemoteLinkID else { return state.isActive ? .elsewhere : .notFinal }

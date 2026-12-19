@@ -1588,16 +1588,30 @@ final class DeletedPhotoTests: XCTestCase {
         await controller.shutdown()
     }
 
-    /// A photo whose Proton copy a complete listing no longer shows goes back to the duplicate check only when the
-    /// server confirms that the copy is no longer an active main photo. Then the manifest forgets that copy, so the
-    /// check asks the server, and the settled row waits again. A copy that the server still shows, an unclear answer, a
-    /// newer revision and a photo that left the library change nothing. A row that does not reopen gives the manifest
-    /// its record back. The background log counts the answers.
+    /// Settled photos whose Proton copy a complete listing no longer shows, and the controller that checks them again.
+    /// A photo's name tells its case: an `edited` photo has an older settled revision than the catalog, a
+    /// `left-library` photo is not in the catalog, and an `overtaken` photo has a newer row.
+    private struct RecheckFixture {
+        let controller: PhotoLibraryBackupController
+        let checker: FakeChecker
+        let identities: FakeIdentityStore
+        let queue: UploadBackupSyncQueueManifestStore
+        let candidates: [String: UploadBackupAssetCandidate]
+        let requests: [PendingBackupRecheck]
+        let lines: RecordedLogLines
+        let defaults: UserDefaults
+        let suite: String
+
+        func cleanup() {
+            queue.close()
+            defaults.removePersistentDomain(forName: suite)
+        }
+    }
+
     @MainActor
-    func testRecheckingASettledPhotoAsksTheServerAndForgetsTheManifestLink() async throws {
+    private func makeRecheckFixture(_ ids: [String]) throws -> RecheckFixture {
         let suite = "recheck-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
         let catalog = try XCTUnwrap(
             PhotoLibraryCatalogManifestStore(
                 url: directory.appendingPathComponent(PhotoLibraryCatalogManifestStore.databaseFileName)))
@@ -1610,27 +1624,14 @@ final class DeletedPhotoTests: XCTestCase {
             if cataloged { XCTAssertTrue(catalog.upsertBatch([entry])) }
             return try XCTUnwrap(PhotoBackupAssetPlanner.candidate(for: PhotoLibraryCatalogMapper.info(for: entry)))
         }
-        let ids = ["trashed", "deleted", "listed-late", "unclear", "edited", "left-library", "overtaken", "related"]
         var candidates: [String: UploadBackupAssetCandidate] = [:]
         for id in ids { candidates[id] = try candidate(id, cataloged: id != "left-library") }
         catalog.close()
         let checker = FakeChecker()
-        checker.linkVisibilityByID["link-trashed"] = RemoteLinkVisibility(
-            isActive: false, mainPhotoLinkID: nil, trashTime: 1_720_000_000)
-        checker.linkVisibilityByID["link-deleted"] = .some(nil)
-        checker.linkVisibilityByID["link-listed-late"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
-        checker.linkVisibilityByID["link-unclear"] = RemoteLinkVisibility(
-            isActive: false, mainPhotoLinkID: nil, hasExplicitPhotoState: false)
-        checker.linkVisibilityByID["link-edited"] = .some(nil)
-        checker.linkVisibilityByID["link-left-library"] = .some(nil)
-        checker.linkVisibilityByID["link-overtaken"] = .some(nil)
-        // Now a related file of another photo, such as an earlier photo that a merge folded into another one.
-        checker.linkVisibilityByID["link-related"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: "other-main")
         let identities = FakeIdentityStore()
         let queue = try XCTUnwrap(
             UploadBackupSyncQueueManifestStore(
                 url: directory.appendingPathComponent(PhotoLibraryBackupController.queueDatabaseFileName)))
-        defer { queue.close() }
         var requests: [PendingBackupRecheck] = []
         for id in ids {
             let photo = try XCTUnwrap(candidates[id])
@@ -1675,6 +1676,51 @@ final class DeletedPhotoTests: XCTestCase {
             editReplacement: EditedPhotoReplacement(
                 remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
                 identities: identities, journal: journal))
+        return RecheckFixture(
+            controller: controller, checker: checker, identities: identities, queue: queue, candidates: candidates,
+            requests: requests, lines: lines, defaults: defaults, suite: suite)
+    }
+
+    /// A photo whose Proton copy a complete listing no longer shows goes back to the duplicate check only when the
+    /// server confirms that the copy is no longer an active main photo. Then the manifest forgets that copy, so the
+    /// check asks the server, and the settled row waits again. A copy that the server still shows, an answer that
+    /// proves nothing (a draft, no State, no photo data), a newer revision and a photo that left the library change
+    /// nothing. A row that does not reopen gives the manifest its record back. The background log counts the answers.
+    @MainActor
+    func testRecheckingASettledPhotoAsksTheServerAndForgetsTheManifestLink() async throws {
+        let ids = [
+            "trashed", "trashed-no-photo-data", "deleted", "listed-late", "unclear", "draft", "stateless", "edited",
+            "left-library", "overtaken", "related",
+        ]
+        let fixture = try makeRecheckFixture(ids)
+        defer { fixture.cleanup() }
+        let (controller, checker, identities, queue) = (
+            fixture.controller, fixture.checker, fixture.identities, fixture.queue
+        )
+        let (candidates, requests) = (fixture.candidates, fixture.requests)
+        checker.linkVisibilityByID["link-trashed"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1_720_000_000)
+        // A link in the trash with its trash time proves the person's deletion also when the answer has no photo data,
+        // as the duplicate check reads it.
+        checker.linkVisibilityByID["link-trashed-no-photo-data"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1_720_000_000,
+            hasExplicitPhotoState: false)
+        checker.linkVisibilityByID["link-deleted"] = .some(nil)
+        checker.linkVisibilityByID["link-listed-late"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        checker.linkVisibilityByID["link-unclear"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: false)
+        // An unfinished upload: no trash time, so the duplicate check reads it as not final too.
+        checker.linkVisibilityByID["link-draft"] = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true)
+        // An answer without a State proves nothing, also for a link that looks active.
+        checker.linkVisibilityByID["link-stateless"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["link-edited"] = .some(nil)
+        checker.linkVisibilityByID["link-left-library"] = .some(nil)
+        checker.linkVisibilityByID["link-overtaken"] = .some(nil)
+        // Now a related file of another photo, such as an earlier photo that a merge folded into another one.
+        checker.linkVisibilityByID["link-related"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: "other-main", hasExplicitState: true)
 
         // A failed server read proves nothing: every photo waits for the next listing and nothing changes.
         checker.linkVisibilityError = URLError(.notConnectedToInternet)
@@ -1688,9 +1734,10 @@ final class DeletedPhotoTests: XCTestCase {
         let outcomes = await controller.recheckBackup(requests)
 
         let expected: [String: PendingBackupRecheckOutcome] = [
-            "trashed": .reopened, "deleted": .reopened, "listed-late": .stillInProton, "unclear": .notDone,
-            "edited": .unchanged, "left-library": .unchanged, "overtaken": .notDone,
-            "related": .reopened,
+            "trashed": .reopened, "trashed-no-photo-data": .reopened, "deleted": .reopened,
+            "listed-late": .stillInProton, "unclear": .notDone,
+            "draft": .notDone, "stateless": .notDone, "edited": .unchanged, "left-library": .unchanged,
+            "overtaken": .notDone, "related": .reopened,
         ]
         XCTAssertEqual(
             Dictionary(uniqueKeysWithValues: outcomes.map { ($0.key.identifier, $0.value) }), expected)
@@ -1705,12 +1752,177 @@ final class DeletedPhotoTests: XCTestCase {
                 identities.record(for: photo.snapshot.source)?.remoteLinkID, reopened ? nil : "link-\(id)", id)
         }
         XCTAssertEqual(
-            lines.values.filter { $0.hasPrefix("recheck.answered") },
+            fixture.lines.values.filter { $0.hasPrefix("recheck.answered") },
             [
-                "recheck.answered active=0 trashed=0 absent=0 related=0 unclear=0 readFailed=8 reopened=0",
-                "recheck.answered active=1 trashed=1 absent=4 related=1 unclear=1 readFailed=0 reopened=3",
+                "recheck.answered active=0 trashed=0 absent=0 related=0 unclear=0 readFailed=11 reopened=0",
+                "recheck.answered active=1 trashed=2 absent=4 related=1 unclear=3 readFailed=0 reopened=4",
             ])
         await controller.shutdown()
+    }
+
+    /// The server omits the link of a photo that Proton deleted for good, so the check reopens its settled row. The
+    /// duplicate check then decides alone. It waits for a copy that is not final, and uploads nothing past it.
+    @MainActor
+    func testTheDuplicateCheckAfterAReopenedRowWaitsForACopyThatIsNotFinal() async throws {
+        let fixture = try makeRecheckFixture(["deleted"])
+        defer { fixture.cleanup() }
+        fixture.checker.linkVisibilityByID["link-deleted"] = .some(nil)
+
+        let outcomes = await fixture.controller.recheckBackup(fixture.requests)
+
+        XCTAssertEqual(outcomes.values.map { $0 }, [.reopened])
+        let photo = try XCTUnwrap(fixture.candidates["deleted"])
+        XCTAssertNil(
+            fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID, "the manifest forgot the link")
+        let check = UploadDedupePipeline(
+            store: fixture.identities, checker: fixture.checker, replacementJournal: journal)
+        let file = descriptor(source: photo.snapshot.source)
+        let probe = try await check.resolve(file)
+        await check.uploadDidFail(file)
+        // Another device's unfinished upload: the duplicate answer lists the copy without a State, and the server
+        // read omits its link or leaves its state unclear.
+        for answer: RemoteLinkVisibility? in [
+            nil,
+            RemoteLinkVisibility(isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, isExplicitDraft: true),
+            RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil),
+        ] {
+            fixture.checker.remoteItemsByNameHash[probe.identity.nameHash] = [
+                RemotePhotoDuplicate(
+                    nameHash: probe.identity.nameHash, contentHash: probe.identity.contentHash, linkState: nil,
+                    linkID: "link-deleted")
+            ]
+            fixture.checker.linkVisibilityByID["link-deleted"] = .some(answer)
+            // The check keeps the state that its first read gave for a short time, so each answer needs a new read.
+            await check.invalidateCachedRemoteState()
+            let readsBefore = fixture.checker.linkVisibilityCallCount
+
+            do {
+                let result = try await check.resolve(file)
+                XCTFail("the check must wait, but decided \(result.decision)")
+            } catch let error as UploadError {
+                XCTAssertEqual(error, .internalFailure(.remoteCopyNotFinal), String(describing: answer))
+            }
+            XCTAssertGreaterThan(
+                fixture.checker.linkVisibilityCallCount, readsBefore, "the check read \(String(describing: answer))")
+            XCTAssertNil(
+                fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID, "nothing records a backup")
+        }
+        await fixture.controller.shutdown()
+    }
+
+    #if DEBUG
+        /// A recheck changes the queue and the manifest only while no pass runs and no instant work retires. A pass that
+        /// runs, a retirement and a shutdown leave every photo for the next listing, and the server is not asked.
+        @MainActor
+        func testARecheckWaitsWhileAPassRunsOrInstantWorkRetiresOrTheControllerShutsDown() async throws {
+            let fixture = try makeRecheckFixture(["deleted"])
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            fixture.checker.linkVisibilityByID["link-deleted"] = .some(nil)
+            let photo = try XCTUnwrap(fixture.candidates["deleted"])
+            let revision = try XCTUnwrap(fixture.requests.first?.row.revision)
+            func assertUntouched(_ reason: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+                let outcomes = await controller.recheckBackup(fixture.requests)
+                XCTAssertEqual(outcomes.values.map { $0 }, [.notDone], reason, file: file, line: line)
+                XCTAssertEqual(fixture.checker.linkVisibilityCallCount, 0, reason, file: file, line: line)
+                XCTAssertEqual(
+                    try fixture.queue.entry(for: photo.snapshot.source, revision: revision)?.state, .alreadyBackedUp,
+                    reason, file: file, line: line)
+                XCTAssertEqual(
+                    fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID, "link-deleted", reason,
+                    file: file, line: line)
+            }
+
+            let (stream, endPass) = AsyncStream.makeStream(of: Void.self)
+            let pass = Task { for await _ in stream { return } }
+            XCTAssertTrue(controller.installSyncRunForTesting(runID: "pass", task: pass))
+            try await assertUntouched("a backup pass runs")
+            endPass.yield()
+            await pass.value
+            await controller.finishSyncForTesting(runID: "pass")
+
+            controller.setInstantWorkRetiringForTesting(true)
+            try await assertUntouched("instant work retires")
+            controller.setInstantWorkRetiringForTesting(false)
+
+            let outcomes = await controller.recheckBackup(fixture.requests)
+            XCTAssertEqual(outcomes.values.map { $0 }, [.reopened], "without a pass the same recheck reopens the row")
+            XCTAssertEqual(try fixture.queue.entry(for: photo.snapshot.source, revision: revision)?.state, .discovered)
+            XCTAssertNil(fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID)
+            await controller.shutdown()
+        }
+
+        /// Runs `work` on the main actor and returns when it ended. The read of the server answer runs on another
+        /// thread while the main actor waits for it, so the main actor is free. On the main thread `work` runs at once.
+        private static func onMainActor(_ work: @MainActor () -> Void) {
+            if Thread.isMainThread {
+                MainActor.assumeIsolated(work)
+            } else {
+                DispatchQueue.main.sync { MainActor.assumeIsolated(work) }
+            }
+        }
+
+        /// The flag of a shutdown is set at once, but the stores close only after several awaits. A shutdown that starts
+        /// while the server answers still stops the check, before it writes the manifest or reopens the row.
+        @MainActor
+        func testARecheckWhoseShutdownStartsWhileTheServerAnswersChangesNothing() async throws {
+            let fixture = try makeRecheckFixture(["deleted"])
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            fixture.checker.linkVisibilityByID["link-deleted"] = .some(nil)
+            let photo = try XCTUnwrap(fixture.candidates["deleted"])
+            let revision = try XCTUnwrap(fixture.requests.first?.row.revision)
+            fixture.checker.onVisibilityLookup = {
+                Self.onMainActor { controller.markShuttingDownForTesting() }
+            }
+
+            let outcomes = await controller.recheckBackup(fixture.requests)
+
+            XCTAssertEqual(outcomes.values.map { $0 }, [.notDone])
+            XCTAssertEqual(
+                try fixture.queue.entry(for: photo.snapshot.source, revision: revision)?.state, .alreadyBackedUp)
+            XCTAssertEqual(fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID, "link-deleted")
+            await controller.shutdown()
+        }
+
+        /// The state can change while the server answers: a pass that starts meanwhile finds the row as it was.
+        @MainActor
+        func testARecheckThatAPassOvertakesWhileTheServerAnswersChangesNothing() async throws {
+            let fixture = try makeRecheckFixture(["deleted"])
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            fixture.checker.linkVisibilityByID["link-deleted"] = .some(nil)
+            let photo = try XCTUnwrap(fixture.candidates["deleted"])
+            let revision = try XCTUnwrap(fixture.requests.first?.row.revision)
+            let pass = Task {}
+            fixture.checker.onVisibilityLookup = {
+                // The pass starts on the main actor before the answer returns.
+                Self.onMainActor { XCTAssertTrue(controller.installSyncRunForTesting(runID: "pass", task: pass)) }
+            }
+
+            let outcomes = await controller.recheckBackup(fixture.requests)
+
+            XCTAssertEqual(outcomes.values.map { $0 }, [.notDone])
+            XCTAssertEqual(
+                try fixture.queue.entry(for: photo.snapshot.source, revision: revision)?.state, .alreadyBackedUp)
+            XCTAssertEqual(fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID, "link-deleted")
+            await controller.finishSyncForTesting(runID: "pass")
+            await controller.shutdown()
+        }
+    #endif
+
+    /// After a shutdown nothing changes either, and the server is not asked.
+    @MainActor
+    func testARecheckAfterShutdownChangesNothing() async throws {
+        let fixture = try makeRecheckFixture(["deleted"])
+        defer { fixture.cleanup() }
+        fixture.checker.linkVisibilityByID["link-deleted"] = .some(nil)
+        await fixture.controller.shutdown()
+
+        let outcomes = await fixture.controller.recheckBackup(fixture.requests)
+
+        XCTAssertEqual(outcomes.values.map { $0 }, [.notDone])
+        XCTAssertEqual(fixture.checker.linkVisibilityCallCount, 0)
     }
 
     /// The restore of a photo is the person's newer answer. A deletion choice that is still recorded for the photo,

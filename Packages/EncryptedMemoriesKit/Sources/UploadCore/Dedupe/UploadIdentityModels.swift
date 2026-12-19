@@ -927,6 +927,27 @@ public protocol UploadDuplicateChecking: Sendable {
 extension RemoteLinkVisibility {
     /// A main photo in the library: active, and no related file of another photo.
     public var isActiveMain: Bool { isActive && mainPhotoLinkID == nil }
+
+    /// What one answer for a root photo's link proves about its Proton copy. The duplicate check and the check of a
+    /// settled photo both decide with this rule.
+    public enum RootCopyAnswer: Equatable, Sendable {
+        /// An active main photo that the answer states with its photo data.
+        case activeMain
+        /// The copy is in the trash with a trash time: the person's deletion.
+        case trashed
+        /// The copy is active and final but a related file of another photo.
+        case elsewhere
+        /// The copy may still become final: no State, no photo data, or an inactive state without a trash time (a
+        /// draft). Such an answer proves nothing.
+        case notFinal
+    }
+
+    public var rootCopyAnswer: RootCopyAnswer {
+        guard hasExplicitState else { return .notFinal }
+        guard isActive else { return trashTime == nil ? .notFinal : .trashed }
+        guard hasExplicitPhotoState else { return .notFinal }
+        return isActiveMain ? .activeMain : .elsewhere
+    }
 }
 
 public extension UploadDuplicateChecking {

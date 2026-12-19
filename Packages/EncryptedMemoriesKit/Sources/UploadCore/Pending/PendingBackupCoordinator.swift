@@ -878,7 +878,10 @@ public actor PendingBackupCoordinator {
     /// to the duplicate check: the photo uploads again when Proton lacks it, and keeps its tile meanwhile. A photo that
     /// Proton moved to its trash stays out of the backup, as the duplicate check decides for every photo.
     ///
-    /// Watched folders are not checked again: their files have no catalog revision to reopen.
+    /// Watched folders are not checked again: their files have no catalog revision to reopen. A source that only its
+    /// handoff holds, because a recovered commit removed its queue row, is not checked again either: the check
+    /// reopens a queue row, and a removed row does not come back. Its tile stays until its Proton photo is listed. A
+    /// photo that Proton deleted for good keeps its tile then and does not upload again.
     public func noteRemoteAbsence(_ absent: [PendingSourceKey: UploadBackupRevision], listedSince: Date) async {
         guard !absent.isEmpty, !closed else { return }
         var requests: [PendingBackupRecheck] = []
@@ -1319,15 +1322,9 @@ public actor PendingBackupCoordinator {
             await refreshMetadata()
             scheduleMembershipPublish()
         case .handoff(let handoff, let outcome):
-            remember(handoff)
-            dirty.insert(handoff.key)
-            if outcome == .excludedRemoteNeedsTrash {
-                reloadSourceStates([handoff.key])
-                await reconcile()
-            }
-            await refreshMetadata()
-            scheduleMembershipPublish()
-            await runDueActions()
+            await absorbHandoffs([PendingRecordedHandoff(handoff: handoff, outcome: outcome)])
+        case .handoffs(let recorded):
+            await absorbHandoffs(recorded)
         case .progress(let key, let revision, let step):
             if let step {
                 guard liveProgress[key]?.step != step || liveProgress[key]?.revision != revision else { return }
@@ -1337,6 +1334,24 @@ public actor PendingBackupCoordinator {
             }
             scheduleProgressPublish()
         }
+    }
+
+    /// Takes handoffs that the store wrote. The metadata of all their sources is read once, and one publication
+    /// follows, so a batch of found photos costs one read instead of one for each photo.
+    private func absorbHandoffs(_ recorded: [PendingRecordedHandoff]) async {
+        var needTrash: Set<PendingSourceKey> = []
+        for item in recorded {
+            remember(item.handoff)
+            dirty.insert(item.handoff.key)
+            if item.outcome == .excludedRemoteNeedsTrash { needTrash.insert(item.handoff.key) }
+        }
+        if !needTrash.isEmpty {
+            reloadSourceStates(Array(needTrash))
+            await reconcile()
+        }
+        await refreshMetadata()
+        scheduleMembershipPublish()
+        await runDueActions()
     }
 
     private func remember(_ record: PendingUploadEvidence) {

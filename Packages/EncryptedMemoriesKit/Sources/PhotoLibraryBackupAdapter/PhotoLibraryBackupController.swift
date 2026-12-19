@@ -633,20 +633,19 @@ public final class PhotoLibraryBackupController {
     private enum RecheckAnswer: Hashable, CaseIterable {
         case active, trashed, absent, related, unclear, readFailed
 
-        /// A link that the server no longer knows is absent from a complete answer: the photo was deleted.
+        /// A link that the server no longer knows is absent from a complete answer: the photo was deleted. The
+        /// duplicate check that follows a reopened row decides alone and waits for a copy that is not final. Every
+        /// other answer is read as the duplicate check reads it (`rootCopyAnswer`).
         init(_ states: [String: RemoteLinkVisibility], link: String) {
             guard let state = states[link] else {
                 self = .absent
                 return
             }
-            if !state.hasExplicitPhotoState {
-                self = .unclear
-            } else if state.isActiveMain {
-                self = .active
-            } else if state.isActive {
-                self = .related
-            } else {
-                self = .trashed
+            switch state.rootCopyAnswer {
+            case .activeMain: self = .active
+            case .trashed: self = .trashed
+            case .elsewhere: self = .related
+            case .notFinal: self = .unclear
             }
         }
 
@@ -2421,6 +2420,13 @@ public final class PhotoLibraryBackupController {
         }
 
         internal var isRetiringInstantWorkForTesting: Bool { isRetiringInstantWork }
+
+        /// Sets the flag that a shutdown sets first, without closing a store: the stores close only after several awaits.
+        internal func markShuttingDownForTesting() { isShuttingDown = true }
+
+        /// Holds or releases the retirement flag without a blocked writer, so a test needs no wait for the bounded
+        /// retirement time.
+        internal func setInstantWorkRetiringForTesting(_ value: Bool) { isRetiringInstantWork = value }
         internal var isAutoResumeScheduledForTesting: Bool { autoResumeTask != nil }
         internal var consecutiveNoProgressRunsForTesting: Int { consecutiveNoProgressRuns }
         internal var executionOwnerForTesting: BackupExecutionOwner? { lockStore?.currentLock()?.owner }
