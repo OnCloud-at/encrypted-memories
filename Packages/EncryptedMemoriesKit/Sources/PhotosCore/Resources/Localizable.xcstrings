@@ -7924,13 +7924,6 @@
         "de": { "stringUnit": { "state": "translated", "value": "Sie bleibt, weil eine andere Kopie ihrer Gruppe bleibt." } }
       }
     },
-    "duplicates.keep_none_other_details": {
-      "comment": "One short sentence below a group of the different-details review list after a confirmation found a copy with details that the suggested copy lacks.",
-      "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "A copy has details that the suggested copy lacks." } },
-        "de": { "stringUnit": { "state": "translated", "value": "Eine Kopie hat Angaben, die der vorgeschlagenen Kopie fehlen." } }
-      }
-    },
     "duplicates.keep_none_related_file": {
       "comment": "One short sentence below a group of the different-details review list after a confirmation found a copy with an attached file that the suggested copy lacks.",
       "localizations": {

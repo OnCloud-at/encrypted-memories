@@ -147,12 +147,15 @@ public struct ExactDuplicateRankingPage: Sendable, Equatable {
     /// The metadata of each member of each ranked group. Only members with equal metadata are duplicates; a member
     /// without an entry is no duplicate.
     public let fingerprints: [String: [PhotoUID: ExactDuplicateFingerprint]]
+    /// The stored fields of each member that the ranking read, including those that the fingerprint does not compare.
+    public let storedDetails: [String: [PhotoUID: Set<StoredDetail>]]
 
     public init(
         members: [String: [PhotoUID]], groupCount: Int, byteSizes: [String: Int64] = [:],
         shared: [String: Set<PhotoUID>] = [:], facts: [String: [PhotoUID: ExactDuplicateKeepFacts]] = [:],
         memberByteSizes: [String: [PhotoUID: Int64]] = [:],
-        fingerprints: [String: [PhotoUID: ExactDuplicateFingerprint]] = [:]
+        fingerprints: [String: [PhotoUID: ExactDuplicateFingerprint]] = [:],
+        storedDetails: [String: [PhotoUID: Set<StoredDetail>]] = [:]
     ) {
         self.members = members
         self.groupCount = groupCount
@@ -161,6 +164,7 @@ public struct ExactDuplicateRankingPage: Sendable, Equatable {
         self.facts = facts
         self.memberByteSizes = memberByteSizes
         self.fingerprints = fingerprints
+        self.storedDetails = storedDetails
     }
 }
 
@@ -297,16 +301,20 @@ public enum ExactDuplicateDetailRule: Sendable, Equatable {
     }
 
     /// The fresh metadata in `facts` and the fresh `tags` still make the rule of the review list suggest `kept`
-    /// among `members`.
+    /// among `members`. The stored fields that the fingerprint does not compare, such as the orientation, only veto:
+    /// the kept photo must hold each stored field of the other copies with the same value.
     func suggests(
         _ kept: PhotoUID, among members: [PhotoUID], facts: [PhotoUID: ExactDuplicateNodeFacts],
         tags: [PhotoUID: Set<Int>]
     ) -> Bool {
         guard case .keptCarriesEvery(let livePhotos) = self else { return true }
-        let decision = ExactDuplicateKeepSuggestion.decide(in: members) { member in
-            ExactDuplicateKeepSuggestion.details(
-                of: facts[member]?.fingerprint, isLivePhoto: livePhotos.contains(member), tags: tags[member])
-        }
+        let decision = ExactDuplicateKeepSuggestion.decide(
+            in: members,
+            detailsOf: { member in
+                ExactDuplicateKeepSuggestion.details(
+                    of: facts[member]?.fingerprint, isLivePhoto: livePhotos.contains(member), tags: tags[member])
+            },
+            storedDetailsOf: { facts[$0]?.storedDetails })
         return decision == .keep(kept)
     }
 }
@@ -561,6 +569,7 @@ public struct ExactDuplicateFinder: Sendable {
             var pageFacts: [String: [PhotoUID: ExactDuplicateKeepFacts]] = [:]
             var memberSizes: [String: [PhotoUID: Int64]] = [:]
             var fingerprints: [String: [PhotoUID: ExactDuplicateFingerprint]] = [:]
+            var storedDetails: [String: [PhotoUID: Set<StoredDetail>]] = [:]
             var savedSizes: [String: [PhotoUID: Int64]] = [:]
             for group in page {
                 guard let read = facts[group.id] else {
@@ -579,6 +588,7 @@ public struct ExactDuplicateFinder: Sendable {
                     memberSizes[group.id] = Dictionary(known, uniquingKeysWith: { first, _ in first })
                 }
                 fingerprints[group.id] = read.mapValues(\.fingerprint)
+                storedDetails[group.id] = read.mapValues(\.storedDetails)
                 savedSizes[group.id] = read.mapValues(Self.savedSize)
                 var memberFacts: [PhotoUID: ExactDuplicateKeepFacts] = [:]
                 for member in group.members {
@@ -600,7 +610,8 @@ public struct ExactDuplicateFinder: Sendable {
             await ranked(
                 ExactDuplicateRankingPage(
                     members: order, groupCount: page.count, byteSizes: sizes, shared: sharedMembers,
-                    facts: pageFacts, memberByteSizes: memberSizes, fingerprints: fingerprints))
+                    facts: pageFacts, memberByteSizes: memberSizes, fingerprints: fingerprints,
+                    storedDetails: storedDetails))
         }
         log(
             "[Duplicates] ranking groups=\(groups.count) members=\(members.count) failedGroups=\(failed) "
@@ -1149,16 +1160,6 @@ public struct ExactDuplicateFinder: Sendable {
             if facts[member]?.hasUnreadableDetails != false {
                 plan.keptDuplicates[member] = .unreadable
                 continue
-            }
-            if details.mergesOnlyAsWhole {
-                // A stored field that the fingerprint does not compare, such as the orientation, must be on the kept
-                // photo with the same value.
-                guard let stored = facts[member]?.storedDetails, let keptStored = facts[kept]?.storedDetails,
-                    stored.isSubset(of: keptStored)
-                else {
-                    plan.keptDuplicates[member] = .differentDetails
-                    continue
-                }
             }
             guard !shared.contains(member) else {
                 plan.keptDuplicates[member] = .shared

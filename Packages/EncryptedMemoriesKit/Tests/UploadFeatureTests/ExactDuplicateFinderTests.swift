@@ -4324,11 +4324,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let checkedCopies = Array(copies.prefix(10))
         let extraResults = await finder.merge(Array(requests.suffix(2)))
         XCTAssertEqual(
-            try extraResults[0].get(),
-            .merged(
-                kept: copies[10].kept, trashed: [],
-                keptDuplicates: [copies[10].blocking: .differentDetails, copies[10].poorer: .keptWithItsGroup]),
-            "a stored field that the kept copy lacks keeps the group")
+            try extraResults[0].get(), .skipped(.groupChanged),
+            "a stored field that the kept copy lacks: the rule of the review list no longer suggests it")
         XCTAssertEqual(try extraResults[1].get(), .skipped(.groupChanged), "a tag that the kept copy lacks")
         for copy in copies.suffix(2) {
             XCTAssertEqual(state(of: copy.poorer), .active)
