@@ -154,11 +154,17 @@ public struct TimelineLoadSnapshot: Sendable {
     /// When the complete Proton listing behind these sections started, at the latest. Nil when no complete listing ran,
     /// for example a rebuild from the local store: then the sections prove no absence.
     public let listingStartedAt: Date?
+    /// False for a listing that is shown before its proof is complete, as after a lost event history: its library can
+    /// still lag the server, so it is admitted like the saved library, which allows reads and deletes nothing.
+    public let isProven: Bool
 
-    public init(sections: [TimelineSection], validationToken: String?, listingStartedAt: Date? = nil) {
+    public init(
+        sections: [TimelineSection], validationToken: String?, listingStartedAt: Date? = nil, isProven: Bool = true
+    ) {
         self.sections = sections
         self.validationToken = validationToken
         self.listingStartedAt = listingStartedAt
+        self.isProven = isProven
     }
 
     /// An unaccepted or unpaired projection leaves the next successful monitor probe pending.

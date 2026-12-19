@@ -176,6 +176,36 @@ import Testing
             ))
     }
 
+    @Test func aListingThatTheQuietWindowHasNotProvenIsNeverCommitted() {
+        #expect(
+            TimelineLoadCommitPolicy.decide(
+                startEventToken: "event-12", endEventToken: "event-12", enrichmentComplete: true,
+                continuityProofPending: true)
+                == TimelineLoadCommitDecision(persistedValidationToken: nil, monitorBaseline: ""))
+        #expect(
+            TimelineLoadCommitPolicy.decide(
+                startEventToken: "event-12", endEventToken: "event-12", enrichmentComplete: true,
+                continuityProofPending: false)
+                == TimelineLoadCommitDecision(persistedValidationToken: "event-12", monitorBaseline: "event-12"))
+    }
+
+    @Test func aMovedCursorOrALostHistoryStillShowsNothing() async throws {
+        // test-rule-exception: the quiet window needs a starting instant; the test adds no time to it
+        let start = ContinuousClock.now
+        for probe in [
+            TimelineContinuityPostInventoryProbe(cursor: "event-13", requiresAuthoritativeRefresh: false),
+            TimelineContinuityPostInventoryProbe(cursor: "event-12", requiresAuthoritativeRefresh: true),
+        ] {
+            let recovery = TimelineContinuityRecoveryCoordinator()
+            await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
+                _ = try await recovery.qualify(
+                    startCursor: "event-12", inventoryFingerprint: "inventory", now: start
+                ) { probe }
+            }
+            #expect(recovery.state == nil)
+        }
+    }
+
     @Test func continuityBridgeSeamRetainsOldSQLiteInventoryAndCursorUntilRetrySaveSucceeds() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ContinuityBridgeSeam-\(UUID().uuidString)", isDirectory: true)
@@ -190,27 +220,27 @@ import Testing
         #expect(store.save(oldItems, validationToken: oldToken).succeeded)
 
         let recovery = TimelineContinuityRecoveryCoordinator()
+        // test-rule-exception: the quiet window needs a starting instant; the test only adds offsets to it
         let start = ContinuousClock.now
         var fullInventoryPasses = 0
         var postInventoryProbes = 0
-        await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
-            let inventory = try await recovery.fetchInventory(cursor: "event-12", now: start) {
-                fullInventoryPasses += 1
-                return recoveredItems
-            }
-            _ = try await recovery.qualify(
-                startCursor: "event-12",
-                inventoryFingerprint: "recovered-inventory",
-                now: start
-            ) {
-                postInventoryProbes += 1
-                #expect(inventory == recoveredItems)
-                return TimelineContinuityPostInventoryProbe(
-                    cursor: "event-12",
-                    requiresAuthoritativeRefresh: false
-                )
-            }
+        let inventory = try await recovery.fetchInventory(cursor: "event-12", now: start) {
+            fullInventoryPasses += 1
+            return recoveredItems
         }
+        let firstPass = try await recovery.qualify(
+            startCursor: "event-12",
+            inventoryFingerprint: "recovered-inventory",
+            now: start
+        ) {
+            postInventoryProbes += 1
+            #expect(inventory == recoveredItems)
+            return TimelineContinuityPostInventoryProbe(
+                cursor: "event-12",
+                requiresAuthoritativeRefresh: false
+            )
+        }
+        #expect(!firstPass.recoveryQualified, "the first listing proves nothing yet")
         #expect(fullInventoryPasses == 1)
         #expect(postInventoryProbes == 1)
         #expect(try store.load() == oldItems)
@@ -236,20 +266,19 @@ import Testing
             fullInventoryPasses += 1
             return recoveredItems
         }
-        await #expect(throws: TimelineContinuityRecoveryPendingError.self) {
-            _ = try await recovery.qualify(
-                startCursor: "event-12",
-                inventoryFingerprint: "recovered-inventory",
-                now: start.advanced(by: .seconds(12))
-            ) {
-                postInventoryProbes += 1
-                #expect(secondInventory == recoveredItems)
-                return TimelineContinuityPostInventoryProbe(
-                    cursor: "event-12",
-                    requiresAuthoritativeRefresh: false
-                )
-            }
+        let secondPass = try await recovery.qualify(
+            startCursor: "event-12",
+            inventoryFingerprint: "recovered-inventory",
+            now: start.advanced(by: .seconds(12))
+        ) {
+            postInventoryProbes += 1
+            #expect(secondInventory == recoveredItems)
+            return TimelineContinuityPostInventoryProbe(
+                cursor: "event-12",
+                requiresAuthoritativeRefresh: false
+            )
         }
+        #expect(!secondPass.recoveryQualified, "the second listing proves nothing yet")
         #expect(fullInventoryPasses == 2)
         #expect(postInventoryProbes == 2)
         #expect(try store.load() == oldItems)

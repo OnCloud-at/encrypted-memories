@@ -103,7 +103,7 @@ public final class TimelineViewModel {
     public static let launchRefreshActivityDelay: Duration = .milliseconds(800)
     @ObservationIgnored var launchRefreshActivityClock = TimelineRefreshClock.continuous
     @ObservationIgnored private(set) var launchLoadWaiters = 0
-    @ObservationIgnored private var launchRefreshRetired = false
+    @ObservationIgnored private(set) var launchRefreshRetired = false
     @ObservationIgnored private var launchRefreshActivityTask: Task<Void, Never>?
     @ObservationIgnored private var initialAuthoritativeAddedUIDs: [PhotoUID] = []
     private var provisionalProjection: TimelineContentProjection?
@@ -573,6 +573,11 @@ public final class TimelineViewModel {
             initialLoadCompleted = true
         }
 
+        /// Sets the authority of the installed library, as a load that is not proven yet does. Debug builds only.
+        public func setIsolatedWholeLibraryAuthorityForTesting(_ authority: SourceInventoryAuthority) {
+            updateWholeLibraryAuthority(authority)
+        }
+
         /// Starts the whole-library crawl for the installed library, as a completed first load does. Debug builds only.
         public func startIsolatedWholeLibraryCrawlForTesting() {
             scheduleThumbnailPrefetch(allItems)
@@ -610,7 +615,7 @@ public final class TimelineViewModel {
     }
 
     /// The first load runs, or All Photos shows the saved library and waits for its confirmation.
-    private var libraryAwaitsConfirmation: Bool {
+    var libraryAwaitsConfirmation: Bool {
         !launchRefreshRetired
             && (launchLoadWaiters > 0 || (wholeLibraryInventoryAuthority == .cached && filter == .all))
     }
@@ -641,8 +646,26 @@ public final class TimelineViewModel {
     public func cancelLoadAndCrawlStart() {
         initialLoadTask?.cancel()
         prefetchStartTask?.cancel()
+        retireLaunchRefreshActivity()
+    }
+
+    /// Ends the launch refresh line for good. A library that is shown without being confirmed, because its listing is
+    /// not proven yet, ends it too: the person sees the library, and the proof goes on without the line.
+    private func retireLaunchRefreshActivity() {
         launchRefreshRetired = true
         updateLaunchRefreshActivity()
+    }
+
+    /// The authority that a listing earns. A listing that is not proven yet is admitted like the saved library: it
+    /// authorizes reads and no deletion of thumbnails, search entries or saved places.
+    private func authority(of listing: TimelineLoadSnapshot) -> SourceInventoryAuthority {
+        listing.isProven ? .authoritative : .cached
+    }
+
+    /// Whether a listing that is not proven yet would lower a library that is confirmed already. Nothing is shown then,
+    /// as when the history is lost in the middle of a session.
+    private func lowersConfirmedLibrary(_ listing: TimelineLoadSnapshot) -> Bool {
+        !listing.isProven && wholeLibraryInventoryAuthority == .authoritative
     }
 
     /// Waits until the whole-library crawl that this model started has reached the feed. Without such a start it
@@ -795,13 +818,13 @@ public final class TimelineViewModel {
         do {
             let listing = try await repository.loadTimelineSnapshot()
             let projection = await normalizeOffMain(listing.sections, for: .all)
-            guard publishedBeforeLoad == wholeLibraryPublication else { return nil }
+            guard publishedBeforeLoad == wholeLibraryPublication, !lowersConfirmedLibrary(listing) else { return nil }
             // The source inventory admits the listing first, as on every other path that settles the whole library.
-            let admission = await admit(projection, as: .authoritative)
+            let admission = await admit(projection, as: authority(of: listing))
             guard publishedBeforeLoad == wholeLibraryPublication, admission != .superseded else { return nil }
             // The screen's title already says that the library did not load; the app has no sentence of its own here.
             guard admission == .accepted else { return "" }
-            settleWholeLibrary(projection, listedSince: listing.listingStartedAt)
+            settleWholeLibrary(projection, listedSince: listing.listingStartedAt, authority: authority(of: listing))
             return nil
         } catch {
             return LibraryLoadFailureMessage.message(for: error)
@@ -1137,11 +1160,12 @@ public final class TimelineViewModel {
             let projection = await normalizeOffMain(refreshed.sections, for: .all)
             // A cancellation or a newer publication of the whole library during the read supersedes this older listing.
             // Another route's grid does not: it leaves the whole library unchanged.
-            guard !Task.isCancelled, publishedBeforeLoad == wholeLibraryPublication else {
+            guard !Task.isCancelled, publishedBeforeLoad == wholeLibraryPublication, !lowersConfirmedLibrary(refreshed)
+            else {
                 noteListingSuperseded()
                 return
             }
-            let admission = await admit(projection, as: .authoritative)
+            let admission = await admit(projection, as: authority(of: refreshed))
             guard !Task.isCancelled, publishedBeforeLoad == wholeLibraryPublication, admission != .superseded else {
                 noteListingSuperseded()
                 return
@@ -1156,7 +1180,8 @@ public final class TimelineViewModel {
             }
             guard filter == .all else {
                 // A route switch during the read: the listing is the whole library, but the grid keeps its route.
-                settleWholeLibrary(projection, listedSince: refreshed.listingStartedAt)
+                settleWholeLibrary(
+                    projection, listedSince: refreshed.listingStartedAt, authority: authority(of: refreshed))
                 noteListingOutcome(.published)
                 return
             }
@@ -1165,7 +1190,8 @@ public final class TimelineViewModel {
                 ? LibraryInventoryDelta.addedUIDs(previous: wholeLibraryUIDs, current: projection.uids)
                 : []
             let requiresNewFrame = projection.uids != wholeLibraryUIDs
-            updateWholeLibraryAuthority(.authoritative)
+            updateWholeLibraryAuthority(authority(of: refreshed))
+            if !refreshed.isProven { retireLaunchRefreshActivity() }
             applyInitialLoad(
                 .authoritativeInventoryResolved(
                     count: projection.snapshot.count,
@@ -1274,9 +1300,13 @@ public final class TimelineViewModel {
 
     /// Makes a current whole-library result the whole library for location work, the viewer and the Map while another
     /// route is shown. The grid keeps that route; returning to All Photos shows the snapshot.
-    private func settleWholeLibrary(_ projection: TimelineContentProjection, listedSince: Date? = nil) {
-        updateWholeLibraryAuthority(.authoritative)
+    private func settleWholeLibrary(
+        _ projection: TimelineContentProjection, listedSince: Date? = nil,
+        authority: SourceInventoryAuthority = .authoritative
+    ) {
+        updateWholeLibraryAuthority(authority)
         updateAllRouteSnapshot(projection, listedSince: listedSince)
+        if authority == .cached { retireLaunchRefreshActivity() }
     }
 
     /// Re-publishes already retained `.all` sections without rebuilding their canonical snapshot/index.
@@ -1355,7 +1385,10 @@ public final class TimelineViewModel {
                 return superseded("superseded by a newer library change")
             }
             if f == .all {
-                let admission = await admit(projection, as: .authoritative)
+                guard !lowersConfirmedLibrary(loaded) else {
+                    return superseded("a listing that is not proven yet does not replace a confirmed library")
+                }
+                let admission = await admit(projection, as: authority(of: loaded))
                 try Task.checkCancellation()
                 guard filter == f, publishedBeforeRefresh == wholeLibraryPublication, admission != .superseded else {
                     return superseded("superseded by a newer library change or source inventory")
@@ -1370,7 +1403,8 @@ public final class TimelineViewModel {
             // The found-item lookup runs against the current list.
             if comparison?.unchanged ?? Self.timelineContentUnchanged(sections, vs: allItems) {
                 if f == .all {
-                    updateWholeLibraryAuthority(.authoritative)
+                    updateWholeLibraryAuthority(authority(of: loaded))
+                    if !loaded.isProven { retireLaunchRefreshActivity() }
                     updateAllRouteSnapshot(
                         projection, change: comparison?.wholeLibraryChange, listedSince: loaded.listingStartedAt)
                     // A content failure can cover unchanged empty or non-empty rows; restore the authoritative grid.
@@ -1408,7 +1442,8 @@ public final class TimelineViewModel {
             allItems = items
             state = items.isEmpty ? .empty : .loaded(sections)
             if f == .all {
-                updateWholeLibraryAuthority(.authoritative)
+                updateWholeLibraryAuthority(authority(of: loaded))
+                if !loaded.isProven { retireLaunchRefreshActivity() }
                 updateAllRouteSnapshot(projection, change: wholeLibraryChange, listedSince: loaded.listingStartedAt)
                 settleFirstLoadAfterRefresh(count: projection.snapshot.count, requiresNewFrame: identitiesChanged)
             } else {

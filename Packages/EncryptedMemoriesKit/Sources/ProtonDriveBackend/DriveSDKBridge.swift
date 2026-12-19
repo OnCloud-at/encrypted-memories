@@ -114,6 +114,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// Three-pass quiet-window proof for a full Photos listing after event history becomes unusable. This state
     /// is intentionally memory-only; a relaunch restarts proof instead of trusting a partially observed window.
     private var continuityRecovery = TimelineContinuityRecoveryCoordinator()
+    /// The clock of the quiet window of the continuity recovery.
+    private var continuityNow: @Sendable () -> ContinuousClock.Instant = { .now }
     /// Primary uploads returned by the SDK but not yet observed in an authoritative photos listing.
     private var pendingUploadedNodeIDs = Set<String>()
     private var isShutDown = false
@@ -878,7 +880,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 if continuityRecoveryRequired {
                     entries = try await continuityRecovery.fetchInventory(
                         cursor: startEventToken,
-                        now: .now
+                        now: continuityNow()
                     ) { [driveSession] in
                         try await driveSession.fetchPhotosList(volumeID: root.volumeID)
                     }
@@ -1097,7 +1099,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 let qualification = try await continuityRecovery.qualify(
                     startCursor: startEventToken,
                     inventoryFingerprint: authoritativeInventoryFingerprint,
-                    now: .now
+                    now: continuityNow()
                 ) { [self] in
                     let probe = try await volumeEventProbe(
                         volumeID: root.volumeID,
@@ -1154,10 +1156,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // The update read these links already: the check compares what it planned, and reads nothing again.
                 eventDeltaCheck?.planned = eventDeltaUpdate.planned
             }
+            // The listing after a lost event history that the quiet window has not proven yet: shown, never saved.
+            let continuityUnproven = continuityRecoveryRequired && !continuityRecoveryQualified
             let commit = TimelineLoadCommitPolicy.decide(
                 startEventToken: startEventToken,
                 endEventToken: endEventToken,
-                enrichmentComplete: enrichmentComplete
+                enrichmentComplete: enrichmentComplete,
+                continuityProofPending: continuityUnproven
             )
             if continuityRecoveryQualified, commit.persistedValidationToken == nil {
                 throw TimelineContinuityRecoveryPendingError()
@@ -1183,9 +1188,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     DebugLog.log("timeline: stale media-type evidence cleanup failed")
                 }
             } else {
-                DebugLog.log("timeline: usable inventory kept in memory; incomplete enrichment will retry")
+                DebugLog.log(
+                    continuityUnproven
+                        ? "timeline: listing shown without saving; the quiet window of the recovery is not complete"
+                        : "timeline: usable inventory kept in memory; incomplete enrichment will retry")
             }
-            if let listingRead, recentlyDeleted.libraryAccepted(listingRead, now: now()) {
+            // A listing that the quiet window did not prove must not end a wait for a trashed photo.
+            if !continuityUnproven, let listingRead, recentlyDeleted.libraryAccepted(listingRead, now: now()) {
                 recentlyDeletedStore.save(recentlyDeleted.persisted)
             }
             if let burstEntries {
@@ -1225,15 +1234,25 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 let libraryUIDs = Set(sections.lazy.flatMap(\.items).map(\.uid))
                 if recentlyDeleted.libraryRefreshed(lists: libraryUIDs.contains) { await reportRecentlyDeleted() }
             }
-            librarySupport.lastSuccessfulLoad = .init(timestamp: Date(), sourcePath: supportSource)
-            // A rebuild lists nothing, so its event carries no count of listed photos.
-            recordSupportEvent(
-                .libraryLoadSucceeded, sourcePath: supportSource,
-                count: source == .localStore || source == .eventDelta ? nil : librarySupport.listedPhotoCount)
-            measurementOutcome = enrichmentComplete ? .success : .partial
+            if continuityUnproven {
+                // Shown, not saved: a reader of the report must tell this from a load that saved its library.
+                librarySupport.lastFailedLoad = .init(
+                    timestamp: Date(), sourcePath: supportSource, errorKind: .continuityPending)
+                recordSupportEvent(.libraryLoadFailed, sourcePath: supportSource, errorKind: .continuityPending)
+            } else {
+                librarySupport.lastSuccessfulLoad = .init(timestamp: Date(), sourcePath: supportSource)
+                // A rebuild lists nothing, so its event carries no count of listed photos.
+                recordSupportEvent(
+                    .libraryLoadSucceeded, sourcePath: supportSource,
+                    count: source == .localStore || source == .eventDelta ? nil : librarySupport.listedPhotoCount)
+            }
+            measurementOutcome = enrichmentComplete && !continuityUnproven ? .success : .partial
             if let eventDeltaCheck { startEventDeltaCheck(eventDeltaCheck) }
+            // An unproven listing proves no absence, so it names no start of a complete listing, and the library admits
+            // it like the saved library: it can still lag the server, so nothing may be deleted on its evidence.
             return TimelineLoadSnapshot(
-                sections: sections, validationToken: validationToken, listingStartedAt: listingStartedAt)
+                sections: sections, validationToken: validationToken,
+                listingStartedAt: continuityUnproven ? nil : listingStartedAt, isProven: !continuityUnproven)
         } catch is TimelineContinuityRecoveryPendingError {
             librarySupport.lastFailedLoad = .init(
                 timestamp: Date(), sourcePath: supportSource, errorKind: .continuityPending)
@@ -1749,6 +1768,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         /// Ends `failEventDeltaQualificationWrites()`.
         func restoreEventDeltaQualificationWrites() {
             eventDeltaQualificationWrite = nil
+        }
+
+        /// Lets a test move the clock of the quiet window of the continuity recovery.
+        func setContinuityClockForTesting(_ now: @escaping @Sendable () -> ContinuousClock.Instant) {
+            continuityNow = now
         }
 
         /// Hands every state that the check writes to `record` instead of the store.
