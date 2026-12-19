@@ -310,7 +310,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             main.photo?.hasCompleteRelatedPhotoLinkIDs == true
         else { return nil }
         let related = Set(main.relatedPhotoLinkIDs)
-        // Generic metadata carries State and MainPhotoLinkID, unlike the Photos compound response.
+        // Generic metadata carries State and the main photo of each link; the Photos route names the main photo too.
         let ids = related.union([linkID]).sorted()
         var resources: [AlbumPhotoLinkBody] = []
         for start in stride(from: 0, to: ids.count, by: UploadDedupePipeline.protonDuplicateBatchSize) {

@@ -7,6 +7,8 @@ enum ProtonRequestCause: String, CaseIterable, Sendable {
     case timelineProbe = "timeline.probe"
     case timelineValidation = "timeline.validation"
     case timelineFilter = "timeline.filter"
+    /// The details of the links that the volume events changed, read to update the saved library from the events.
+    case timelineDelta = "timeline.delta"
     case reconcile
     case thumbnails
     case viewer

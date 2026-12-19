@@ -382,6 +382,7 @@ import Testing
     /// One input for each guard. Every reason of `TimelineEventDelta.Fallback` appears at least once.
     enum GuardCase: String, CaseIterable, Sendable {
         case noSavedLibrary, savedItemsRepeated, pendingUploads, unmaterializedEvidence, trashWait, restoreHere
+        case deleteOfFolder
         case continuityRecovery, refreshPage, noPage, earlyLastPage, lastPageHasMore, otherCursor, manyPages
         case manyEvents, metadataUpdateEvent, unknownEventKind, deleteInOtherShare, updateInOtherShare
         case updateWithoutShare, folderEvent, draftOfSavedPhoto, draftAfterActiveEvent, unknownEventState
@@ -406,7 +407,7 @@ import Testing
             case .manyEvents: .tooManyEvents
             case .metadataUpdateEvent, .unknownEventKind: .unhandledEventKind
             case .deleteInOtherShare, .updateInOtherShare, .updateWithoutShare: .foreignOrMissingShare
-            case .folderEvent, .detailsNotAFile: .notAFile
+            case .folderEvent, .detailsNotAFile, .deleteOfFolder: .notAFile
             case .draftOfSavedPhoto, .draftAfterActiveEvent, .unknownEventState, .detailsDraftOfSaved,
                 .detailsUnknownState, .mainUnknownState:
                 .unknownLinkState
@@ -475,6 +476,7 @@ import Testing
         case .updateInOtherShare: feed([event(2, "a", share: "album")])
         case .updateWithoutShare: feed([event(2, "a", share: nil)])
         case .folderEvent: feed([event(2, "x", linkType: 3)])
+        case .deleteOfFolder: feed([event(0, "x", share: nil, state: nil, linkType: 3)])
         case .draftOfSavedPhoto: feed([event(2, "a", state: 0)])
         case .draftAfterActiveEvent: feed([event(1, "n"), event(2, "n", state: 0)])
         case .unknownEventState: feed([event(2, "a", state: 4)])

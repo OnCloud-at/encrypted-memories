@@ -43,6 +43,19 @@ public struct LibrarySyncSupportSnapshot: Codable, Sendable, Equatable {
     public var lastListingOutcome: ListingOutcome?
     /// The duration of All Photos' first load listing.
     public var launchListingMs: Int?
+    /// The checks in which updating the saved library from the volume events gave the items of the listing, and those
+    /// in which it did not, for this app version, and the kinds of change of the disagreeing checks. Counts only.
+    public var eventDeltaMatches: Int?
+    public var eventDeltaMismatches: Int?
+    public var eventDeltaMismatchedKinds: [String: Int]?
+    /// The checks that ended in a comparison or a reason to list, the checks that started, and whether the details route
+    /// lacked the main photo field of a link, for this app version on this device.
+    public var eventDeltaChecks: Int?
+    public var eventDeltaAttempts: Int?
+    public var eventDeltaRoleFieldMissing: Bool?
+    /// The last reason why such a check listed the whole library instead (`TimelineEventDelta.Fallback`), or why it could
+    /// not run (`stateUnreadable`, `readFailed`).
+    public var eventDeltaLastFallback: String?
 
     public init(
         lastSuccessfulLoad: Load? = nil, lastFailedLoad: Load? = nil,

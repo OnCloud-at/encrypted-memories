@@ -711,6 +711,7 @@ private struct AlbumLinkResponse: Decodable {
 /// than failing the whole batch decode (same posture as the trash listing DTO).
 struct AlbumPhotoLinkBody: Decodable, Sendable {
     let linkID: String?
+    let parentLinkID: String?
     let state: Int?
     let type: Int?
     let mimeType: String?
@@ -745,6 +746,7 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
     }
     enum CodingKeys: String, CodingKey {
         case linkID = "LinkID"
+        case parentLinkID = "ParentLinkID"
         case state = "State"
         case type = "Type"
         case mimeType = "MIMEType"
@@ -767,6 +769,11 @@ struct AlbumPhotoMetadata: Decodable, Sendable {
         let hasCompleteRelatedPhotoLinkIDs: Bool
         let captureTime: Double?
         let tags: [Int]?
+        /// Set for a related file: the main photo that it belongs to.
+        let mainPhotoLinkID: String?
+        /// Whether the answer carried the main photo field at all, also without a value. Without it the answer does not
+        /// say whether the link is a main photo.
+        let carriesMainPhotoLinkID: Bool
         let activeRevision: Revision?
 
         struct Revision: Decodable, Sendable {
@@ -775,6 +782,7 @@ struct AlbumPhotoMetadata: Decodable, Sendable {
         }
 
         enum CodingKeys: String, CodingKey {
+            case mainPhotoLinkID = "MainPhotoLinkID"
             case captureTime = "CaptureTime"
             case tags = "Tags"
             case relatedPhotoLinkIDs = "RelatedPhotosLinkIDs"
@@ -786,6 +794,8 @@ struct AlbumPhotoMetadata: Decodable, Sendable {
             let related = try values.decodeIfPresent([String].self, forKey: .relatedPhotoLinkIDs)
             captureTime = try? values.decodeIfPresent(Double.self, forKey: .captureTime)
             tags = try? values.decodeIfPresent([Int].self, forKey: .tags)
+            mainPhotoLinkID = try? values.decodeIfPresent(String.self, forKey: .mainPhotoLinkID)
+            carriesMainPhotoLinkID = values.contains(.mainPhotoLinkID)
             hasCompleteRelatedPhotoLinkIDs = related != nil
             relatedPhotoLinkIDs = related ?? []
             activeRevision = try values.decodeIfPresent(Revision.self, forKey: .activeRevision)
