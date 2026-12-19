@@ -25,7 +25,7 @@ import Testing
         #expect(log.commits == ["text"])
     }
 
-    @Test func aStructuredCommitThatCancelsTheWaitingCommitIsNotOverwrittenLater() async {
+    @Test func aCancelledWaitingCommitNeverRuns() async {
         let (debounce, release) = gatedDebounce()
         let log = Log()
         let waiting = debounce
