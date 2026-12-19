@@ -251,6 +251,7 @@ public final class TimelineMetadataStore {
     private static let metaMediaTypeEvidenceRevisionKey = "mediaTypeEvidence.revision"
     private static let metaRelatedVideoRuleKey = "timeline.relatedVideoRule"
     private static let metaEventDeltaQualificationKey = "timeline.eventDeltaQualification"
+    private static let metaEventDeltaCadenceKey = "timeline.eventDeltaCadence"
 
     private enum ValidationTokenUpdate {
         case preserve
@@ -1153,6 +1154,18 @@ public final class TimelineMetadataStore {
     @discardableResult
     public func setEventDeltaQualification(_ value: String) -> Bool {
         writeMeta(Self.metaEventDeltaQualificationKey, value)
+    }
+
+    /// When the stored library was last listed in full and how many updates from the volume events followed, or nil
+    /// when none is stored or the read failed. Its owner reads a nil like a library without a known listing.
+    public func eventDeltaCadence() -> String? {
+        readMeta(Self.metaEventDeltaCadenceKey)
+    }
+
+    /// Stores that state; false when the write failed.
+    @discardableResult
+    public func setEventDeltaCadence(_ value: String) -> Bool {
+        writeMeta(Self.metaEventDeltaCadenceKey, value)
     }
 
     /// The mark of `rule` for the stored generation, or nil when the generation cannot be read: a mark for generation 0

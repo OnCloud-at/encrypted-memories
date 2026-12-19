@@ -399,7 +399,12 @@ extension DriveSession {
     /// Enumerates the photos listing for a volume via the direct REST endpoint (cursor pagination),
     /// returning the per-photo `Tags` + `RelatedPhotos` the SDK wrapper omits. Pass `tag` for a
     /// server-side smart filter (Favorites/Videos/Selfies/…) - the API filters by a single tag.
-    func fetchPhotosList(volumeID: String, tag: Int? = nil, pageSize: Int = 500) async throws -> [PhotosListEntry] {
+    /// Photos that one page of the Photos listing holds.
+    static let photosListPageSize = 500
+
+    func fetchPhotosList(
+        volumeID: String, tag: Int? = nil, pageSize: Int = DriveSession.photosListPageSize
+    ) async throws -> [PhotosListEntry] {
         var all: [PhotosListEntry] = []
         try await forEachPhotosListPage(volumeID: volumeID, tag: tag, pageSize: pageSize) { page in
             all.append(contentsOf: page)
@@ -418,7 +423,7 @@ extension DriveSession {
     func forEachPhotosListPage(
         volumeID: String,
         tag: Int? = nil,
-        pageSize: Int = 500,
+        pageSize: Int = DriveSession.photosListPageSize,
         onPage: @escaping ([PhotosListEntry]) async throws -> Void
     ) async throws {
         guard pageSize > 0 else { throw DrivePaginationError.invalidPageSize(pageSize) }

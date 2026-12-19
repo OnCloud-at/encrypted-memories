@@ -96,6 +96,9 @@ struct TimelineEventDeltaCheckInput: Sendable {
     /// Whether the load may read the types of Live Photo videos.
     let mayReadMotions: Bool
     let qualification: TimelineEventDeltaQualification
+    /// The library that the update of the same load planned from the same events, when it did not use it. The check
+    /// compares it with the listing and reads nothing again.
+    var planned: [PhotoItem]?
 
     /// Runs the planner on the events of the listing and compares its result with the listing. The reads are the closures:
     /// the details of links, the videos of Live Photos (the way the update reads them) and the event probe. The probe
@@ -106,17 +109,50 @@ struct TimelineEventDeltaCheckInput: Sendable {
         readMotions: @Sendable ([String: [String]]) async throws -> [String: LivePhotoMotion],
         probeCursor: @Sendable () async throws -> TimelineEventDeltaCursorProbe
     ) async throws -> TimelineEventDeltaCheckOutcome {
-        let resolution = try await TimelineEventDelta.resolve(plan, readFacts: readFacts, readMotions: readMotions)
-        guard case .apply(let planned) = resolution else {
+        let resolution: TimelineEventDelta.Resolution
+        if let planned {
+            resolution = .apply(planned)
+        } else {
+            resolution = try await TimelineEventDelta.resolve(plan, readFacts: readFacts, readMotions: readMotions)
+        }
+        guard case .apply(let items) = resolution else {
             if case .fallback(let reason) = resolution { return .fallback(reason) }
             return .fallback(TimelineEventDelta.tooManyRounds)
         }
         guard try await !probeCursor().moved(from: plan.cursor) else { return .cursorMoved }
         let evidence = plan.mediaTypeEvidence
         return .compared(
-            agrees: TimelineEventDelta.agrees(planned, with: listed, mediaTypeEvidence: evidence),
-            kinds: TimelineEventDeltaQualification.kinds(from: plan.saved, to: planned, mediaTypeEvidence: evidence),
+            agrees: TimelineEventDelta.agrees(items, with: listed, mediaTypeEvidence: evidence),
+            kinds: TimelineEventDeltaQualification.kinds(from: plan.saved, to: items, mediaTypeEvidence: evidence),
             hadEvents: plan.pages.contains { !$0.events.isEmpty })
+    }
+}
+
+/// How the update of the saved library ended.
+enum TimelineEventDeltaUpdateOutcome: Sendable {
+    /// The new library, its sections and the kinds of change that it contains.
+    case items([PhotoItem], sections: [TimelineSection], kinds: Set<TimelineEventDeltaQualification.ChangeKind>)
+    /// The planner lists the whole library, with its reason.
+    case fallback(String)
+}
+
+extension TimelineEventDeltaCheckInput {
+    /// Runs the planner on the events and gives the new library with its kinds of change, or the reason to list the whole
+    /// library. The caller runs it off the actor that owns the library: it sorts the whole library.
+    func update(
+        readFacts: @Sendable ([String]) async throws -> [TimelineEventDelta.LinkFacts],
+        readMotions: @Sendable ([String: [String]]) async throws -> [String: LivePhotoMotion]
+    ) async throws -> TimelineEventDeltaUpdateOutcome {
+        let resolution = try await TimelineEventDelta.resolve(plan, readFacts: readFacts, readMotions: readMotions)
+        switch resolution {
+        case .fallback(let reason): return .fallback(reason)
+        case .apply(let items):
+            return .items(
+                items,
+                sections: TimelineLocalRebuild.sections(from: items, mediaTypeEvidence: plan.mediaTypeEvidence),
+                kinds: TimelineEventDeltaQualification.kinds(
+                    from: plan.saved, to: items, mediaTypeEvidence: plan.mediaTypeEvidence))
+        }
     }
 }
 

@@ -290,8 +290,9 @@ import Testing
                 continue
             }
         }
-        // The planner must accept most of these sequences, or the equality above proves nothing.
-        #expect(applied >= 80)
+        // The planner must accept most of these sequences, or the equality above proves nothing. A delete of a related
+        // file that the saved library does not name lists, so fewer sequences apply than without that rule.
+        #expect(applied >= 60)
     }
 
     // MARK: Single cases
@@ -314,11 +315,12 @@ import Testing
         return reason
     }
 
-    @Test func aRemovalOfAFileThatNoSavedPhotoNamesChangesNothing() {
+    @Test func aDeleteOfALinkThatNoSavedPhotoNamesListsTheWholeLibrary() {
         let server = Self.server(Self.plainA)
         let saved = Self.listed(server, evidence: [:])
         let events = [Self.event(0, "gone", share: nil, state: nil, linkType: nil)]
-        #expect(Self.items(of: Self.settle(saved: saved, events: events, server: server).0) == saved)
+        let outcome = Self.settle(saved: saved, events: events, server: server).0
+        #expect(Self.reason(of: outcome) == .deleteOfUnknownLink)
     }
 
     @Test func aMainPhotoThatIsRemovedLeavesAndEveryOtherPhotoStays() {
@@ -340,6 +342,32 @@ import Testing
             Self.inputs(
                 saved, [Self.event(0, "a", share: nil, state: nil, linkType: nil), Self.event(2, "b", state: 2)]))
         #expect(Self.items(of: outcome)?.isEmpty == true)
+    }
+
+    @Test func aDeleteAsThePublishedSchemaGivesItRemovesASavedPhotoOnly() throws {
+        let saved = Self.listed(Self.server(Self.plainA), evidence: [:])
+        func delete(_ id: String) throws -> TimelineEventDelta.Outcome {
+            let json = #"""
+                {"Code":1000,"EventID":"event-9","More":0,"Refresh":0,"Events":[
+                {"EventID":"event-9","EventType":0,"CreateTime":1,"Link":{"LinkID":"\#(id)"},"ContextShareID":null}]}
+                """#
+            var inputs = Self.inputs(saved, [])
+            inputs.pages = [try JSONDecoder().decode(VolumeEventPage.self, from: Data(json.utf8))]
+            return TimelineEventDelta.plan(inputs)
+        }
+        #expect(Self.items(of: try delete("a"))?.isEmpty == true)
+        // The same event for a link that the library does not hold can be a folder or an album.
+        guard case .fallback(.deleteOfUnknownLink) = try delete("folder-1") else {
+            Issue.record("a delete of an unknown link did not list")
+            return
+        }
+    }
+
+    @Test func aPhotoThatIsCreatedAndDeletedInOneFeedIsNotInTheLibrary() {
+        let server = Self.server(Self.plainA)
+        let saved = Self.listed(server, evidence: [:])
+        let events = [Self.event(1, "n"), Self.event(0, "n", share: nil, state: nil, linkType: nil)]
+        #expect(Self.items(of: Self.settle(saved: saved, events: events, server: server).0) == saved)
     }
 
     @Test func aRelatedFileEventRebuildsItsMainPhotoInThreeRounds() {
@@ -382,7 +410,7 @@ import Testing
     /// One input for each guard. Every reason of `TimelineEventDelta.Fallback` appears at least once.
     enum GuardCase: String, CaseIterable, Sendable {
         case noSavedLibrary, savedItemsRepeated, pendingUploads, unmaterializedEvidence, trashWait, restoreHere
-        case deleteOfFolder
+        case deleteOfFolder, deleteOfUnknownLink, deleteOfFolderAsPublished
         case continuityRecovery, refreshPage, noPage, earlyLastPage, lastPageHasMore, otherCursor, manyPages
         case manyEvents, metadataUpdateEvent, unknownEventKind, deleteInOtherShare, updateInOtherShare
         case updateWithoutShare, folderEvent, draftOfSavedPhoto, draftAfterActiveEvent, unknownEventState
@@ -408,6 +436,7 @@ import Testing
             case .metadataUpdateEvent, .unknownEventKind: .unhandledEventKind
             case .deleteInOtherShare, .updateInOtherShare, .updateWithoutShare: .foreignOrMissingShare
             case .folderEvent, .detailsNotAFile, .deleteOfFolder: .notAFile
+            case .deleteOfUnknownLink, .deleteOfFolderAsPublished: .deleteOfUnknownLink
             case .draftOfSavedPhoto, .draftAfterActiveEvent, .unknownEventState, .detailsDraftOfSaved,
                 .detailsUnknownState, .mainUnknownState:
                 .unknownLinkState
@@ -477,6 +506,16 @@ import Testing
         case .updateWithoutShare: feed([event(2, "a", share: nil)])
         case .folderEvent: feed([event(2, "x", linkType: 3)])
         case .deleteOfFolder: feed([event(0, "x", share: nil, state: nil, linkType: 3)])
+        case .deleteOfUnknownLink: feed([event(0, "x", share: nil, state: nil, linkType: nil)])
+        case .deleteOfFolderAsPublished:
+            // A delete as the published event schema gives it: the link is its ID alone and the share is null.
+            let published = #"""
+                {"Code":1000,"EventID":"event-9","More":0,"Refresh":0,"Events":[
+                {"EventID":"event-9","EventType":0,"CreateTime":1,"Link":{"LinkID":"folder-1"},"ContextShareID":null}]}
+                """#
+            if let page = try? JSONDecoder().decode(VolumeEventPage.self, from: Data(published.utf8)) {
+                inputs.pages = [page]
+            }
         case .draftOfSavedPhoto: feed([event(2, "a", state: 0)])
         case .draftAfterActiveEvent: feed([event(1, "n"), event(2, "n", state: 0)])
         case .unknownEventState: feed([event(2, "a", state: 4)])
