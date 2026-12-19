@@ -591,23 +591,25 @@ extension DriveSessionStubSuite {
             }
         }
 
-        @Test func matchingTokensWithUnlistedUploadEvidenceRequireAnAuthoritativeListing() async throws {
-            try await withWarmEvidence(["n"]) { bridge, store, volume, _ in
-                let before = StubURLProtocol.requests().count
-                StubURLProtocol.route(
-                    "GET /drive/volumes/\(volume)/photos",
-                    json: StubbedLibrary.listingBody(["listed-0", "n"]))
-                let startedBefore = Date()
+        #if DEBUG
+            @Test func matchingTokensWithUnlistedUploadEvidenceRequireAnAuthoritativeListing() async throws {
+                try await withWarmEvidence(["n"]) { bridge, store, volume, _ in
+                    let before = StubURLProtocol.requests().count
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/\(volume)/photos",
+                        json: StubbedLibrary.listingBody(["listed-0", "n"]))
+                    let listingStart = Date(timeIntervalSince1970: 1_720_000_000)
+                    await bridge.setClockForTesting { listingStart }
 
-                let result = try await bridge.loadTimelineSnapshot()
+                    let result = try await bridge.loadTimelineSnapshot()
 
-                #expect(Set(result.sections.flatMap(\.items).map(\.uid.nodeID)) == ["listed-0", "n"])
-                let started = try #require(result.listingStartedAt, "A complete listing names its start")
-                #expect(started >= startedBefore && started <= Date())
-                #expect(StubURLProtocol.requests().dropFirst(before).contains { $0.path.contains("/photos?") })
-                #expect(Set(try store.load().map(\.uid.nodeID)) == ["listed-0", "n"])
+                    #expect(Set(result.sections.flatMap(\.items).map(\.uid.nodeID)) == ["listed-0", "n"])
+                    #expect(result.listingStartedAt == listingStart, "A complete listing names its start by the clock")
+                    #expect(StubURLProtocol.requests().dropFirst(before).contains { $0.path.contains("/photos?") })
+                    #expect(Set(try store.load().map(\.uid.nodeID)) == ["listed-0", "n"])
+                }
             }
-        }
+        #endif
 
         @Test func anUnreadableUploadEvidenceReadListsAndKeepsEvidenceAfterSavingTheCache() async throws {
             try await withWarmEvidence(nil) { bridge, store, volume, fault in

@@ -117,6 +117,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// Primary uploads returned by the SDK but not yet observed in an authoritative photos listing.
     private var pendingUploadedNodeIDs = Set<String>()
     private var isShutDown = false
+    /// The time of a Photos listing: its start and the checks of that listing against the photos trashed here. A test
+    /// sets its own clock.
+    private var now: @Sendable () -> Date = { Date() }
     #if DEBUG
         private var beforeTimelineLoadFinishForTesting: (@Sendable (UInt64) async -> Void)?
         private var beforeTimelineTaskCancellationForTesting: (@Sendable () -> Void)?
@@ -462,6 +465,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             beforeTimelineLoadFinishForTesting = beforeFinish
             beforeTimelineTaskCancellationForTesting = beforeCancellation
         }
+
+        func setClockForTesting(_ clock: @escaping @Sendable () -> Date) {
+            now = clock
+        }
     #endif
 
     nonisolated func requestCause(_ cause: ProtonRequestCause) -> ProtonRequestCauseBinding {
@@ -670,7 +677,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 restoredElsewhere: Set(
                     (inventory.remoteChanges?.active ?? []).map { PhotoUID(volumeID: inventory.volumeID, nodeID: $0) }),
                 readAt: inventory.readAt)
-            let lagging = recentlyDeleted.lagging(in: listing, now: Date())
+            let lagging = recentlyDeleted.lagging(in: listing, now: now())
             known.removeAll { lagging.contains(PhotoUID(volumeID: inventory.volumeID, nodeID: $0.linkID)) }
         }
         return ProvisionalTimelineSnapshot(
@@ -775,7 +782,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             var authoritativeInventoryFingerprint: String?
             // Only while photos trashed here or removed by an event may still appear in a listing.
             var listingRead: LibraryListingRead?
-            let listingReadAt = Date()
+            let listingReadAt = now()
             // Only a complete listing proves that a photo is not in Proton; it started after this moment.
             var listingStartedAt: Date?
 
@@ -1001,7 +1008,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 throw TimelineInventoryVisibilityError.pendingUploadsNotVisible(pendingUploadedNodeIDs.count)
             }
             if let listingRead {
-                let lagging = recentlyDeleted.lagging(in: listingRead, now: Date())
+                let lagging = recentlyDeleted.lagging(in: listingRead, now: now())
                 if !lagging.isEmpty {
                     DebugLog.log("timeline: left out \(lagging.count) photos that the listing returns after a trash")
                     let kept = Self.removing(lagging, from: sections, burstEntries: burstEntries)
@@ -1089,7 +1096,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             } else {
                 DebugLog.log("timeline: usable inventory kept in memory; incomplete enrichment will retry")
             }
-            if let listingRead, recentlyDeleted.libraryAccepted(listingRead, now: Date()) {
+            if let listingRead, recentlyDeleted.libraryAccepted(listingRead, now: now()) {
                 recentlyDeletedStore.save(recentlyDeleted.persisted)
             }
             if let burstEntries {
