@@ -258,11 +258,40 @@ actor ProtonRequestGovernor {
                         continuation: continuation
                     ))
                 drain(scope)
+                #if DEBUG
+                    resumeQueuedWaits()
+                #endif
             }
         } onCancel: {
             Task { await self.cancel(id: id, scope: scope) }
         }
     }
+
+    #if DEBUG
+        private struct QueueWait {
+            let scope: ProtonRequestScope
+            let count: Int
+            let continuation: CheckedContinuation<Void, Never>
+        }
+
+        private var queueWaits: [QueueWait] = []
+
+        /// Returns at once when exactly `count` requests wait in `scope`, and otherwise when a later request that
+        /// queues brings the number to `count`. A count that only an admission or a cancellation reaches does not
+        /// resume it. A test starts the next request only after the wait, so it waits for the queue itself and never
+        /// for a clock.
+        func waitUntilQueued(_ count: Int, in scope: ProtonRequestScope) async {
+            if states[scope]?.waiters.count == count { return }
+            await withCheckedContinuation { queueWaits.append(QueueWait(scope: scope, count: count, continuation: $0)) }
+        }
+
+        private func resumeQueuedWaits() {
+            let reached = { (wait: QueueWait) in self.states[wait.scope]?.waiters.count == wait.count }
+            let ready = queueWaits.filter(reached)
+            queueWaits.removeAll(where: reached)
+            ready.forEach { $0.continuation.resume() }
+        }
+    #endif
 
     /// Changes only this fetch. Already admitted requests keep their permit and transport.
     func promote(_ handle: PriorityHandle, to priority: ProtonRequestPriority) {
