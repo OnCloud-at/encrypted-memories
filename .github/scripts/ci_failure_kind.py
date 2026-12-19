@@ -19,7 +19,8 @@ failure annotation (FOLLOWS_PATTERN). It `follows` the named job when that job f
 retry; when the named job did not fail, it is `real`.
 A failed job of the self-hosted runner (label SELF_HOSTED_LABEL) is `self-hosted`, also when a test failed: that runner
 shares a Mac with other work, so its result alone never decides. The re-run uses hosted runners
-(self_hosted_runner.py), and a failure that repeats there fails the run. A job that a person cancelled stays `cancelled`.
+(self_hosted_runner.py), and a failure that repeats there fails the run. A full disk of that runner stays `disk-full`
+and is never retried. A job that a person cancelled stays `cancelled`.
 Every other failed job is `real` (a step failed without such an annotation), `cancelled` (nobody timed it out) or
 `unknown` (the job data is missing or inconsistent). A re-run is safe only when every failed job is in RETRIED
 and the run is at attempt 1: a failure that repeats in attempt 2 is never classified again, so it fails the run.
@@ -102,7 +103,8 @@ def classify_job(job, annotations_of):
         kind = "unknown"
     if job.get("conclusion") == "cancelled" and kind in ("none", "unknown"):
         return "cancelled" if kind == "none" else "unknown"
-    if ran_self_hosted(job):
+    # A full disk is a capacity problem and is never retried, also on the self-hosted runner.
+    if ran_self_hosted(job) and kind != "disk-full":
         return SELF_HOSTED
     if kind in ("lost-runner", "job-timeout", "step-timeout"):
         steps = job.get("steps")

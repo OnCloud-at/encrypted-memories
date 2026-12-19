@@ -15,6 +15,8 @@ import ci_failure_kind as kinds  # noqa: E402
 RECORDED = json.loads((HERE / "fixtures" / "ci_annotations_nightly_runs_47259437052_46730083421.json").read_text())
 LOST = {"annotation_level": "failure", "message": "The hosted runner lost communication with the server. (synthetic)"}
 DISK = {"annotation_level": "failure", "message": "System.IO.IOException: No space left on device : 'x' (synthetic)"}
+# Real annotations of an upgrade job of a release run that ended with a full runner disk.
+RECORDED_DISK = json.loads((HERE / "fixtures" / "upgrade_annotations_runs_38193953552_38181793360.json").read_text())
 STEP_TIMEOUT = {"annotation_level": "failure", "message": "The action 'Run all UI tests' has timed out after 170 minutes. (synthetic)"}
 WARNING_ONLY = {"annotation_level": "warning", "message": "The job has exceeded the maximum execution time of 2h30m0s (synthetic)"}
 
@@ -174,6 +176,11 @@ class ClassifyTests(unittest.TestCase):
         retry, reason = kinds.retry_decision(listed, 1)
         self.assertTrue(retry)
         self.assertIn("the re-run uses hosted runners", reason)
+        # A full disk is a capacity problem, also on the self-hosted runner: the re-run would only hide it.
+        full = RECORDED_DISK["disk_full"]["annotations"]
+        disk = kinds.classify_failed_jobs([self_hosted], reader({1: full}))
+        self.assertEqual([(twin, "disk-full")], disk)
+        self.assertFalse(kinds.retry_decision(disk, 1)[0])
         # Unreadable annotations do not hide where the job ran.
         self.assertEqual([(twin, "self-hosted")], kinds.classify_failed_jobs([self_hosted], reader({})))
         # A person who cancelled the job decided; a real failure of a hosted job still blocks the retry.
