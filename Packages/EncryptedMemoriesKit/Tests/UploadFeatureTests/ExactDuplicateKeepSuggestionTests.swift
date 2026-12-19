@@ -152,6 +152,47 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             decide([a: item(a, live: true), b: item(b, tags: [.favorites])]), .keep(a), "a favorite moves along")
     }
 
+    func testAStoredFieldOfAnotherCopyVetoesTheSuggestionAndNeverDecidesOne() {
+        let place = ExactDuplicateFingerprint(captureTime: date, latitude: 47, longitude: 15, device: "Camera")
+        let plain = ExactDuplicateFingerprint(captureTime: date, device: "Camera")
+        let fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [a: place, b: plain]
+        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        let turned = StoredDetail(section: "Camera", field: "Orientation", value: Data("[1]".utf8))
+        let iCloud = StoredDetail(section: "iOS.photos", field: "ICloudID", value: Data(#"["id"]"#.utf8))
+        let group = ExactDuplicateReviewGroup(id: "g", members: [a, b], differences: [.place])
+        let items = [a: item(a), b: item(b)]
+        let decide = { (stored: [PhotoUID: Set<StoredDetail>]) in
+            group.keepDecision(by: fingerprints, storedDetails: stored, item: { items[$0] })
+        }
+
+        XCTAssertEqual(decide([:]), .keep(a), "before the fields are read, the other details decide")
+        XCTAssertEqual(
+            decide([a: [orientation, iCloud], b: [orientation]]), .keep(a), "the kept copy holds each field")
+        XCTAssertEqual(
+            decide([a: [orientation], b: [orientation, iCloud]]), .noSuggestion(.noCopyHasEveryDetail),
+            "the plain copy holds a field that the copy with the place lacks")
+        XCTAssertEqual(
+            decide([a: [orientation], b: [turned]]), .noSuggestion(.noCopyHasEveryDetail),
+            "the same field with another value is another detail")
+    }
+
+    /// Two copies with the same visible details are a tie, whatever stored fields they hold: the stored fields never
+    /// make one of them the copy to keep, so no group gets a suggestion that the list cannot explain.
+    func testAStoredFieldNeverBreaksATieOfTheVisibleDetails() {
+        let full = ExactDuplicateFingerprint(captureTime: date, device: "Camera")
+        let fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [
+            a: full, b: full, c: ExactDuplicateFingerprint(captureTime: date),
+        ]
+        let iCloud = StoredDetail(section: "iOS.photos", field: "ICloudID", value: Data(#"["id"]"#.utf8))
+        let group = ExactDuplicateReviewGroup(id: "g", members: [a, b, c], differences: [.camera])
+        let items = [a: item(a), b: item(b), c: item(c)]
+
+        let decision = group.keepDecision(
+            by: fingerprints, storedDetails: [a: [iCloud], b: [], c: []], item: { items[$0] })
+
+        XCTAssertEqual(decision, .noSuggestion(.copiesHaveTheSameDetails))
+    }
+
     func testAGroupWithACopyThatMatchesOnlyItsNodeHasUnknownDetails() {
         let fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [
             a: ExactDuplicateFingerprint(device: "Camera"),

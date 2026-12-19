@@ -610,6 +610,8 @@ public final class ExactDuplicatesModel {
     /// The metadata of each copy that a ranking read. A screen that opens again splits its groups at once by them.
     /// A merge that finds other metadata drops those of its group.
     @ObservationIgnored private var knownFingerprints: [PhotoUID: ExactDuplicateFingerprint] = [:]
+    /// The stored fields of each copy that a ranking read, with the same life as `knownFingerprints`.
+    @ObservationIgnored private var knownStoredDetails: [PhotoUID: Set<StoredDetail>] = [:]
     /// The metadata that an earlier launch saved, as the last scan read them.
     @ObservationIgnored private var storedFingerprints: [PhotoUID: ExactDuplicateFingerprint] = [:]
     /// The groups of the last scan, one for each content hash, in the order of the scan, without the copies that left
@@ -907,6 +909,14 @@ public final class ExactDuplicatesModel {
         storedFingerprints.merging(knownFingerprints) { _, read in read }
     }
 
+    /// The stored fields of the copies of `group`, once this session's ranking read every copy of it. Before that the
+    /// list has none and rests on the other details; the merge reads them again before it moves a copy.
+    private func reviewStoredDetails(of group: ExactDuplicateReviewGroup) -> [PhotoUID: Set<StoredDetail>] {
+        let known = group.members.compactMap { member in knownStoredDetails[member].map { (member, $0) } }
+        guard known.count == group.members.count else { return [:] }
+        return Dictionary(known) { first, _ in first }
+    }
+
     /// The only list that offers a keep suggestion: copies with the same bytes whose details differ. Possibly
     /// identical photos are different files, so their metadata say nothing about which file to keep.
     public static let keepSuggestionList = ExactDuplicateReviewList.differing
@@ -932,7 +942,8 @@ public final class ExactDuplicatesModel {
         {
             return .noSuggestion(.detailsUnknown)
         }
-        return group.keepDecision(by: reviewFingerprints, item: item)
+        return group.keepDecision(
+            by: reviewFingerprints, storedDetails: reviewStoredDetails(of: group), item: item)
     }
 
     /// Every group of `list` with its suggested copy to keep, in the order of the list. Groups without a
@@ -1024,8 +1035,6 @@ public final class ExactDuplicatesModel {
                     if !keptDuplicates.isEmpty {
                         refuse(suggestion, because: Self.firstReason(in: keptDuplicates.values), item: item)
                     }
-                    // The metadata changed since the list read them, as the merge of Merge All finds it.
-                    if keptDuplicates.values.contains(.differentDetails) { staleGroups.append(requests[index].group) }
                 case .success(.skipped(let reason)):
                     // The merge wrote nothing, or put back every copy that it had moved.
                     tally.count(skipped: reason, group: suggestion.groupID, copies: others(suggestion))
@@ -1112,13 +1121,14 @@ public final class ExactDuplicatesModel {
     /// moment in which the groups have none.
     private func readFreshFingerprints(of groups: [ExactDuplicateGroup]) async {
         await finder.rankMembers(of: groups) { [weak self] page in
-            await self?.takeFreshFingerprints(page.fingerprints)
+            await self?.takeFreshFingerprints(page)
         }
     }
 
-    private func takeFreshFingerprints(_ byGroup: [String: [PhotoUID: ExactDuplicateFingerprint]]) {
+    private func takeFreshFingerprints(_ page: ExactDuplicateRankingPage) {
         guard !isRetired else { return }
-        for fingerprints in byGroup.values { knownFingerprints.merge(fingerprints) { _, fresh in fresh } }
+        for fingerprints in page.fingerprints.values { knownFingerprints.merge(fingerprints) { _, fresh in fresh } }
+        for stored in page.storedDetails.values { knownStoredDetails.merge(stored) { _, fresh in fresh } }
         showDifferingGroups()
     }
 
@@ -1159,7 +1169,6 @@ public final class ExactDuplicatesModel {
         case .copiesHaveTheSameDetails: L10n.string("duplicates.keep_none_same_details")
         case .detailsUnknown: L10n.string("duplicates.keep_none_unknown_details")
         case .refused(.shared): L10n.string("duplicates.keep_none_shared")
-        case .refused(.differentDetails): L10n.string("duplicates.keep_none_other_details")
         case .refused(.relatedFileWithoutTwin): L10n.string("duplicates.keep_none_related_file")
         case .refused(.unreadable): L10n.string("duplicates.keep_none_unreadable")
         case .refused(.neededByLocalSource): L10n.string("duplicates.keep_none_needed_here")
@@ -1687,6 +1696,7 @@ public final class ExactDuplicatesModel {
             guard let index = positions[id], let fingerprints = page.fingerprints[id] else { continue }
             let shownKept = updated[index].kept
             knownFingerprints.merge(fingerprints) { _, new in new }
+            knownStoredDetails.merge(page.storedDetails[id] ?? [:]) { _, new in new }
             var parts = updated[index].parts(by: fingerprints, avoiding: usedIDs)
             usedIDs.formUnion(parts.map(\.id))
             for position in parts.indices {
@@ -2302,7 +2312,10 @@ public final class ExactDuplicatesModel {
     private func forgetFingerprints(of group: Group) {
         rankingPublication.revoke(rankingWorkerToken)
         hasInvalidatedGroups = true
-        for member in group.scanGroup.members { knownFingerprints[member] = nil }
+        for member in group.scanGroup.members {
+            knownFingerprints[member] = nil
+            knownStoredDetails[member] = nil
+        }
     }
 
     /// Unknown failures and permanent rejections need a new decision, not a blanket retry.

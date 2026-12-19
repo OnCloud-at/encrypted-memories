@@ -2568,6 +2568,76 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertNil(model.keepResult(for: .differing), "every copy moved, so nothing needs saying")
     }
 
+    /// A copy that holds a stored field that the other copy lacks, such as the orientation, would stay for the merge,
+    /// so the list offers no button for it. Before the ranking read the fields, the list rests on the other details.
+    func testAGroupWhoseKeptCopyLacksAStoredFieldOfAnotherCopyHasNoSuggestion() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let model = makeSuggestionModel(finder)
+        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        finder.storedDetails = [a1: [orientation], a2: [], a3: []]
+        await model.load(checkAllGroups: true)
+        let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
+
+        XCTAssertEqual(model.keepSuggestions(in: .differing, item: libraryItem(live: [a2])), [])
+        XCTAssertEqual(
+            model.keepAbsenceLine(of: group, in: .differing, item: libraryItem(live: [a2])),
+            L10n.string("duplicates.keep_none_missing_details"))
+    }
+
+    /// While the ranking has read the stored fields of only some copies of a group, the list rests on the other
+    /// details, as before the read.
+    func testAGroupWithStoredFieldsOfOnlySomeCopiesRestsOnTheOtherDetails() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let model = makeSuggestionModel(finder)
+        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        finder.storedDetails = [a1: [orientation], a2: []]
+        await model.load(checkAllGroups: true)
+
+        let suggestions = model.keepSuggestions(in: .differing, item: libraryItem(live: [a2]))
+
+        XCTAssertEqual(suggestions.map(\.keep), [a2])
+    }
+
+    /// The merge refused a suggestion because the group changed. The read that follows replaces the stored fields of
+    /// the group, so a field that another device added since the first read now vetoes the suggestion.
+    func testTheFreshReadAfterARefusedKeepReplacesTheStoredFieldsOfTheGroup() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let model = makeSuggestionModel(finder)
+        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        finder.storedDetails = [a1: [], a2: [], a3: []]
+        await model.load(checkAllGroups: true)
+        let suggestion = try XCTUnwrap(model.keepSuggestions(in: .differing, item: libraryItem(live: [a2])).first)
+        finder.storedDetails[a1] = [orientation]
+        finder.outcomes["A"] = .skipped(.groupChanged)
+
+        _ = await model.confirm([suggestion], in: .differing, item: libraryItem(live: [a2]))
+
+        let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
+        XCTAssertEqual(
+            model.keepAbsence(of: group, in: .differing, item: libraryItem(live: [a2])), .noCopyHasEveryDetail)
+    }
+
+    /// Merge All finds other metadata in a group and forgets what it knew of the group, the stored fields included.
+    /// When the next read gives the fields of one copy only, the group rests on the other details again.
+    func testForgettingAGroupAfterMergeAllAlsoForgetsItsStoredFields() async throws {
+        let finder = FakeDuplicateFinder(scans: [
+            .init(groups: [groupA], coverage: .complete), .init(groups: [groupA], coverage: .complete),
+        ])
+        let model = makeSuggestionModel(finder)
+        let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
+        finder.storedDetails = [a1: [], a2: [], a3: []]
+        await model.load(checkAllGroups: true)
+        finder.outcomes["A"] = .merged(
+            kept: a2, trashed: [], keptDuplicates: [a1: .differentDetails, a3: .keptWithItsGroup])
+        finder.storedDetails = [a1: [orientation]]
+
+        await model.merge(groupID: "A")
+
+        XCTAssertEqual(
+            model.keepSuggestions(in: .differing, item: libraryItem(live: [a2])).map(\.keep), [a2],
+            "the stored fields of the other copies are forgotten, so the one read field vetoes nothing")
+    }
+
     func testAGroupWithACopyThatTheLibraryDoesNotShowHasNoSuggestionAndMovesNothing() async throws {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         let model = makeSuggestionModel(finder)
@@ -2632,7 +2702,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
     func testAKeepThatTheMergeRefusesTellsWhyAndHidesTheSuggestionUntilTheGroupChanges() async throws {
         let refusals: [ExactDuplicateMergeOutcome] =
             [
-                ExactDuplicateKeepReason.shared, .unreadable, .differentDetails, .relatedFileWithoutTwin,
+                ExactDuplicateKeepReason.shared, .unreadable, .relatedFileWithoutTwin,
                 .neededByLocalSource, .pendingEditReplacement,
             ].map { .merged(kept: a2, trashed: [], keptDuplicates: [a1: $0, a3: .keptWithItsGroup]) }
             + [.skipped(.keptDetailsChanged), .skipped(.groupChanged), .skipped(.keptUnreadable)]
@@ -2654,7 +2724,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             XCTAssertEqual(outcome.stayed, [a1, a3], "\(refusal)")
             XCTAssertFalse(outcome.failed)
             XCTAssertNil(model.notice, "only the screen that confirmed shows the notice")
-            if case .merged(_, _, let kept) = refusal, kept[a1] != .differentDetails {
+            if case .merged = refusal {
                 XCTAssertEqual(
                     finder.scanCalls, scansBefore, "a reason that holds keeps the list, and its screen, open")
             }
@@ -2662,7 +2732,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
             // that stayed and names the first reason in the sentence of a group.
             let sentences: [ExactDuplicateKeepReason: String] = [
                 .shared: "duplicates.keep_none_shared", .unreadable: "duplicates.keep_none_unreadable",
-                .differentDetails: "duplicates.keep_none_other_details",
                 .relatedFileWithoutTwin: "duplicates.keep_none_related_file",
                 .neededByLocalSource: "duplicates.keep_none_needed_here",
                 .pendingEditReplacement: "duplicates.kept_reason_pending_edit",
@@ -3032,6 +3101,8 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
     var memberSizes: [String: [PhotoUID: Int64]] = [:]
     /// The metadata of members that the ranking reports. Every other member has a fingerprint without values.
     var fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [:]
+    /// The stored fields of the members that the ranking reports. A member without an entry reports none.
+    var storedDetails: [PhotoUID: Set<StoredDetail>] = [:]
     /// Groups whose page carries an order but no metadata.
     var withoutFingerprints: Set<String> = []
     /// The capture dates that the device knows.
@@ -3189,9 +3260,20 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
                                 })
                         )
                     })
+            let pageStoredDetails = Dictionary(
+                uniqueKeysWithValues: groups.filter { members[$0.id] != nil }.map { group in
+                    (
+                        group.id,
+                        Dictionary(
+                            uniqueKeysWithValues: group.members.compactMap { member in
+                                storedDetails[member].map { (member, $0) }
+                            })
+                    )
+                })
             return ExactDuplicateRankingPage(
                 members: members, groupCount: groups.count, byteSizes: sizes, shared: sharedMembers,
-                facts: pageFacts, memberByteSizes: pageSizes, fingerprints: pageFingerprints)
+                facts: pageFacts, memberByteSizes: pageSizes, fingerprints: pageFingerprints,
+                storedDetails: pageStoredDetails)
         }
         let beforeReport = lock.withLock { beforeRankingPage }
         await beforeReport?(page)

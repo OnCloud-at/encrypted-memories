@@ -71,8 +71,16 @@ public enum ExactDuplicateKeepSuggestion {
     /// The unique member of `members` whose details are a superset of every other member's details, or why there is
     /// none. `detailsOf` returns nil for a member whose details cannot be read. Fewer than two known members give
     /// `.detailsUnknown` for an unreadable member and nil otherwise, because one copy has nothing to suggest.
+    ///
+    /// The stored fields that the fingerprint does not compare, such as the orientation or the iCloud identifier, never
+    /// decide a suggestion: the visible details decide, as the review list shows them. The stored fields only
+    /// veto. When the unique copy lacks a stored field of another copy, the merge would keep that copy, so there is
+    /// no suggestion. `storedDetailsOf` is nil for a copy whose stored fields are not read, and a copy without them
+    /// vetoes nothing: the review list knows them only after the node read of its group, and the merge always reads
+    /// them.
     public static func decide(
-        in members: [PhotoUID], detailsOf: (PhotoUID) -> Set<CopyDetail>?
+        in members: [PhotoUID], detailsOf: (PhotoUID) -> Set<CopyDetail>?,
+        storedDetailsOf: (PhotoUID) -> Set<StoredDetail>? = { _ in nil }
     ) -> KeepSuggestionDecision? {
         var unique: [PhotoUID] = []
         var sets: [PhotoUID: Set<CopyDetail>] = [:]
@@ -86,7 +94,13 @@ public enum ExactDuplicateKeepSuggestion {
             unique.allSatisfy { carries(sets[member] ?? [], everyDetailOf: sets[$0] ?? []) }
         }
         switch winners.count {
-        case 1: return .keep(winners[0])
+        case 1:
+            let keep = winners[0]
+            guard let keptStored = storedDetailsOf(keep) else { return .keep(keep) }
+            let lacksAStoredField = unique.contains { other in
+                other != keep && storedDetailsOf(other).map { !$0.isSubset(of: keptStored) } == true
+            }
+            return lacksAStoredField ? .noSuggestion(.noCopyHasEveryDetail) : .keep(keep)
         case 0: return .noSuggestion(.noCopyHasEveryDetail)
         default: return .noSuggestion(.copiesHaveTheSameDetails)
         }
@@ -117,14 +131,18 @@ extension ExactDuplicateReviewGroup {
     /// is unknown or matches only its own node, has unknown details. So every copy, the suggested one included, is
     /// in the library when a suggestion exists.
     public func keepDecision(
-        by fingerprints: [PhotoUID: ExactDuplicateFingerprint], item: (PhotoUID) -> PhotoItem?
+        by fingerprints: [PhotoUID: ExactDuplicateFingerprint], storedDetails: [PhotoUID: Set<StoredDetail>] = [:],
+        item: (PhotoUID) -> PhotoItem?
     ) -> KeepSuggestionDecision? {
-        ExactDuplicateKeepSuggestion.decide(in: members) { member in
-            let found = item(member)
-            return ExactDuplicateKeepSuggestion.details(
-                of: fingerprints[member], isLivePhoto: found?.isLivePhoto,
-                tags: found.map { Set($0.tags.map(\.rawValue)) })
-        }
+        ExactDuplicateKeepSuggestion.decide(
+            in: members,
+            detailsOf: { member in
+                let found = item(member)
+                return ExactDuplicateKeepSuggestion.details(
+                    of: fingerprints[member], isLivePhoto: found?.isLivePhoto,
+                    tags: found.map { Set($0.tags.map(\.rawValue)) })
+            },
+            storedDetailsOf: { storedDetails[$0] })
     }
 }
 
