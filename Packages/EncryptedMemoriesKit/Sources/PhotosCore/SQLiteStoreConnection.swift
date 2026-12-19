@@ -257,6 +257,34 @@ public final class SQLiteStoreConnection: @unchecked Sendable {
         return true
     }
 
+    /// Call inside `withLock`. Runs `body` in one deferred transaction, so every read in `body` sees the file as one
+    /// snapshot, also when another connection commits between two statements. The transaction takes no write lock. A
+    /// transaction that cannot begin runs no body. The result is nil when `body` returns nil, when the transaction
+    /// cannot begin, when it cannot end, and when SQLite ended it by itself after a failed statement: such a result
+    /// could mix snapshots, and the body recorded the failure already. A failed begin or commit is recorded with its
+    /// extended code. A body that returns nil ends the transaction with `rollBack`. A body that starts inside an open
+    /// transaction runs in that transaction, which is its snapshot already, and leaves it open.
+    public func readTransaction<Result>(_ body: () -> Result?) -> Result? {
+        guard sqlite3_get_autocommit(database) != 0 else { return body() }
+        let began = sqlite3_exec(database, "BEGIN;", nil, nil, nil) == SQLITE_OK
+        guard requireOperationalRecordingSQLiteError(began) else { return nil }
+        let result = body()
+        // An I/O or memory error in a statement makes SQLite end the whole transaction, a read included. A commit then
+        // fails with a lasting error that hides the transient one, so the transaction is left as it is.
+        // The body already recorded its failure. A result that follows the end of the transaction would mix snapshots.
+        if sqlite3_get_autocommit(database) != 0 { return nil }
+        guard result != nil else {
+            rollBack()
+            return nil
+        }
+        guard requireOperationalRecordingSQLiteError(sqlite3_exec(database, "COMMIT;", nil, nil, nil) == SQLITE_OK)
+        else {
+            rollBack()
+            return nil
+        }
+        return result
+    }
+
     public func close() {
         withLock {
             guard database != nil else { return }

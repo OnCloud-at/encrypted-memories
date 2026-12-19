@@ -28,9 +28,10 @@ final class StorageFaultSweepTests: XCTestCase {
         "localReadFailureHints.insert": 4, "localReadFailureHints.remove": 4,
         "localReadFailureHints.saveSweepCursor": 3,
         "deviceRoot.beginCreate": 3, "deviceRoot.markDispatchAttempted": 3, "deviceRoot.finishCreate": 3,
-        // 174 points before two changes of the queue reads: +2 for the second statement of the pass's summary (read in
-        // two statements) and +3 for the probe of each claim (the claim counted the due rows first).
-        "backup.runUntilDrained": 179, "backup.executionLock": 9, "manualUpload.library": 14,
+        // 174 points before three changes of the queue reads: +2 for the second statement of the pass's summary (read in
+        // two statements), +3 for the probe of each claim (the claim counted the due rows first) and +4 for the begin
+        // and the commit of the read transaction around each of the two summary reads of the pass.
+        "backup.runUntilDrained": 183, "backup.executionLock": 9, "manualUpload.library": 14,
         "pending.excludeAndTrash": 33,
         "albumSync.refusals.writeBack": 8,
         "albumSync.mapping.upsert": 2, "albumSync.selections.write": 3, "albumSync.lastRun.write": 1,

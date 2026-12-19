@@ -204,6 +204,94 @@ final class UploadBackupClaimOrderTests: XCTestCase {
         XCTAssertEqual(claimed.map(\.source), (1...5).reversed().map { source("other-\($0)") })
     }
 
+    /// Rows with the same revision and different updates, rows with the same update and different revisions, and rows of
+    /// all three states. The order in SQL (the one-select claim, the read of one state) and the order in Swift (the merge
+    /// of the claim that reads state by state) are the one claim order: newest revision first, then the oldest update.
+    func testTheClaimOrderInSqlAndInSwiftAgreeOnTies() throws {
+        let table: [(String, UploadBackupSyncQueueState, Int64, TimeInterval)] = [
+            ("a", .discovered, 10, 50), ("b", .discovered, 10, 30), ("c", .queuedForUpload, 20, 90),
+            ("d", .queuedForUpload, 10, 40), ("e", .needsRemoteReconciliation, 10, 20),
+            ("f", .needsRemoteReconciliation, 20, 90 + 1), ("g", .discovered, 5, 30), ("h", .queuedForUpload, 5, 35),
+            ("i", .discovered, 20, 10), ("j", .needsRemoteReconciliation, 5, 31),
+            // Equal in revision and in update, in two states: the one-select claim may return them in either order.
+            ("l", .discovered, 15, 60), ("k", .queuedForUpload, 15, 60),
+        ]
+        let entries = table.map { id, state, revision, update in
+            UploadBackupSyncQueueEntry(
+                source: source(id), revision: UploadBackupRevision(rawValue: 1_000 + revision),
+                originalFilename: "\(id).heic", state: state, updatedAt: Date(timeIntervalSince1970: update))
+        }
+        let expected = UploadBackupSyncQueueEntry.inClaimOrder(entries, entry: { $0 }).map(\.source)
+        XCTAssertEqual(expected.map(\.identifier), ["i", "c", "f", "l", "k", "e", "b", "d", "a", "g", "j", "h"])
+
+        // The one-select claim and the read of one state: the order of the SQL text.
+        let single = try makeStore()
+        defer { single.close() }
+        XCTAssertTrue(single.upsertBatch(entries))
+        XCTAssertEqual(single.claimReadPlan(claimedAt: now), .single)
+        for state in [UploadBackupSyncQueueState.discovered, .queuedForUpload, .needsRemoteReconciliation] {
+            XCTAssertEqual(
+                try single.decisionEntries(in: state, updatedBefore: .distantFuture, limit: entries.count)
+                    .map(\.source),
+                UploadBackupSyncQueueEntry.inClaimOrder(entries.filter { $0.state == state }, entry: { $0 })
+                    .map(\.source), "read of \(state.rawValue)")
+        }
+        // The pair that ties in everything may swap; every other row holds its place.
+        func withTiesMarked(_ sources: [UploadSourceIdentity]?) -> [String]? {
+            sources?.map { ["k", "l"].contains($0.identifier) ? "tie" : $0.identifier }
+        }
+        XCTAssertEqual(
+            withTiesMarked(single.claimRunnable(limit: entries.count, claimedAt: now)?.map(\.source)),
+            withTiesMarked(expected))
+
+        // The claim that reads state by state merges in Swift. Older rows in each state push the plan to that read.
+        let walked = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("walked.sqlite")))
+        defer { walked.close() }
+        let filler = (0..<UploadBackupSyncQueueManifestStore.sortedClaimDueLimit + 1).map { index in
+            UploadBackupSyncQueueEntry(
+                source: source("filler-\(index)"), revision: UploadBackupRevision(rawValue: Int64(1 + index)),
+                originalFilename: "filler.heic", state: .discovered, updatedAt: Date(timeIntervalSince1970: 1))
+        }
+        XCTAssertTrue(walked.upsertBatch(entries + filler))
+        guard case .byState = walked.claimReadPlan(claimedAt: now) else { return XCTFail("the claim reads by state") }
+        XCTAssertEqual(walked.claimRunnable(limit: entries.count, claimedAt: now)?.map(\.source), expected)
+    }
+
+    /// A read of one runnable state leaves out the sources that a claim leaves out, before its limit applies.
+    func testAReadOfAStateLeavesOutTheSourcesThatAClaimLeavesOut() throws {
+        let store = try makeStore()
+        defer { store.close() }
+        let entries = (1...3).map { index in
+            UploadBackupSyncQueueEntry(
+                source: source("row-\(index)"), revision: UploadBackupRevision(rawValue: Int64(index)),
+                originalFilename: "row.heic", state: .discovered, updatedAt: Date(timeIntervalSince1970: 1))
+        }
+        XCTAssertTrue(store.upsertBatch(entries))
+        XCTAssertEqual(
+            try store.decisionEntries(in: .discovered, updatedBefore: now, limit: 2).map(\.source),
+            [source("row-3"), source("row-2")])
+        XCTAssertEqual(
+            try store.decisionEntries(
+                in: .discovered, updatedBefore: now, limit: 2, excludingSourcesOf: [source("row-3")],
+                admittingFiles: nil
+            ).map(\.source),
+            [source("row-2"), source("row-1")])
+    }
+
+    /// The order of rows that tie in every field is the order that the caller gave: the merge of a claim and the
+    /// look-ahead never swap two equal rows.
+    func testRowsThatTieInRevisionAndUpdateKeepTheirOrder() {
+        let tied = ["x", "y", "z"].map { id in
+            UploadBackupSyncQueueEntry(
+                source: source(id), revision: UploadBackupRevision(rawValue: 7), originalFilename: "\(id).heic",
+                updatedAt: Date(timeIntervalSince1970: 3))
+        }
+        XCTAssertEqual(
+            UploadBackupSyncQueueEntry.inClaimOrder(tied.reversed(), entry: { $0 }).map(\.source.identifier),
+            ["z", "y", "x"])
+    }
+
     /// The walked read follows the revision order of the index and sorts at most the rows of one revision, with and
     /// without statistics. This is the property the claim relies on; which index a sorted read picks is up to SQLite
     /// and is not checked (the claim order is).
