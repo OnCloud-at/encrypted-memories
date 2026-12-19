@@ -13,6 +13,9 @@ import ci_failure_kind as kinds  # noqa: E402
 
 # Real annotations of the nightly run 47259437052 (a Duo job at its time limit) and 46730083421 (16 failed UI tests).
 RECORDED = json.loads((HERE / "fixtures" / "ci_annotations_nightly_runs_47259437052_46730083421.json").read_text())
+# A recorded job: a step with a one-minute limit, then the evidence steps of the nightly UI jobs. The job ended with the
+# three failed steps and the failure annotations of the fixture. The home directory of the runner is left out of the path.
+STEP_TIMEOUT_RUN = json.loads((HERE / "fixtures" / "ci_step_timeout_annotations.json").read_text())
 LOST = {"annotation_level": "failure", "message": "The hosted runner lost communication with the server. (synthetic)"}
 DISK = {"annotation_level": "failure", "message": "System.IO.IOException: No space left on device : 'x' (synthetic)"}
 # Real annotations of an upgrade job of a release run that ended with a full runner disk.
@@ -133,6 +136,68 @@ class ClassifyTests(unittest.TestCase):
             if steps and other in steps:
                 self.assertEqual(failed, [("Nightly", "real")])
             self.assertFalse(kinds.retry_decision(failed, 1)[0], steps)
+
+    def test_a_step_timeout_that_leaves_no_evidence_is_retried_once(self):
+        record, notes = STEP_TIMEOUT_RUN["job"], STEP_TIMEOUT_RUN["annotations"]
+        listed = kinds.classify_failed_jobs([record], reader({record["id"]: notes}))
+        self.assertEqual([(record["name"], "step-timeout")], listed)
+        self.assertTrue(kinds.retry_decision(listed, 1)[0])
+        self.assertFalse(kinds.retry_decision(listed, 2)[0])
+
+    def test_only_the_evidence_steps_that_the_step_timeout_causes_are_excused(self):
+        record, notes = STEP_TIMEOUT_RUN["job"], STEP_TIMEOUT_RUN["annotations"]
+        timeout = next(note for note in notes if "has timed out" in note["message"])
+        exit_one = next(note for note in notes if note["message"] == "Process completed with exit code 1.")
+        no_evidence = next(note for note in notes if "has no evidence" in note["message"])
+        failed_tests = [{"annotation_level": "failure", "message": "2 UI tests failed in iphone-duo."}]
+        no_file = next(note for note in notes if note["message"].startswith("No files were found"))
+        def steps_with(extra):
+            return dict(record, steps=record["steps"] + [{"name": extra, "status": "completed", "conclusion": "failure"}])
+        def kind(job_record, with_notes):
+            return kinds.classify_job(job_record, reader({job_record["id"]: with_notes}))
+        self.assertEqual("step-timeout", kind(record, notes))
+        # Another failed step, a failed test, an unknown error or a repeated cause is a real failure.
+        self.assertEqual("real", kind(steps_with("Build the app"), notes))
+        self.assertEqual("real", kind(record, notes + failed_tests))
+        self.assertEqual("real", kind(record, notes + [dict(exit_one)]))
+        self.assertEqual("real", kind(record, notes + [dict(no_evidence)]))
+        self.assertEqual("real", kind(record, notes + [dict(no_file)]))
+        # The cause of the evidence step must be a missing result bundle, not a mismatch of the checkout.
+        mismatch = dict(no_evidence, message="The checked-out commit abc is not the commit of the run def. The nightly run has no evidence for iphone-duo.")
+        self.assertEqual("real", kind(record, [note for note in notes if note is not no_evidence] + [mismatch]))
+        # A step of the same name twice cannot hide a second failure behind the excuse.
+        doubled = dict(record, steps=record["steps"] + [dict(next(s for s in record["steps"] if s["name"] == "Write the UI test evidence"))])
+        self.assertEqual("real", kind(doubled, notes))
+        # Without the timeout the evidence steps decide: the job is a real failure.
+        self.assertEqual("none", kinds.annotation_kind([note for note in notes if note is not timeout]))
+        self.assertEqual("real", kind(record, [note for note in notes if note is not timeout]))
+        # The excuse needs the timed-out step BEFORE the evidence step: a timeout of a later step cannot leave no bundle.
+        action = timeout["message"].split("'")[1]
+        later = "Record the runner state at the end"
+        late_steps = [dict(step, conclusion="success") if step["name"] == action else step for step in record["steps"]]
+        late_steps.insert(-2, {"name": later, "status": "completed", "conclusion": "failure"})
+        late_notes = [dict(note, message=note["message"].replace(action, later)) if note is timeout else note for note in notes]
+        self.assertEqual("real", kind(dict(record, steps=late_steps), late_notes))
+        # The exit code of another step is no consequence: without the evidence cause it stays a failure annotation.
+        self.assertEqual("none", kinds.annotation_kind([timeout, exit_one]))
+        self.assertEqual("none", kinds.annotation_kind([timeout, no_file, exit_one]))
+        # A job timeout does not excuse them: no step runs after it.
+        job_timeout = dict(timeout, message="The job has exceeded the maximum execution time of 2h30m0s")
+        self.assertEqual("none", kinds.annotation_kind([job_timeout, no_evidence, exit_one]))
+
+    def test_the_evidence_script_prints_the_cause_that_the_classifier_excuses(self):
+        script = HERE / "nightly_ui_evidence.py"
+        with tempfile.TemporaryDirectory() as directory:
+            run = subprocess.run([sys.executable, "-I", str(script), "--job", "iphone-duo", "--result", f"{directory}/none.xcresult",
+                                  "--run-id", "1", "--run-attempt", "1", "--commit", "a" * 40, "--checkout-head", "a" * 40,
+                                  "--out", f"{directory}/evidence.json"], capture_output=True, text=True)
+        self.assertEqual(1, run.returncode)
+        printed = [{"annotation_level": "failure", "message": line.removeprefix("::error::")}
+                   for line in run.stderr.splitlines() if line.startswith("::error::")]
+        self.assertEqual(1, len(printed), run.stderr)
+        timeout = [note for note in STEP_TIMEOUT_RUN["annotations"] if "has timed out" in note["message"]]
+        exit_one = [note for note in STEP_TIMEOUT_RUN["annotations"] if note["message"] == "Process completed with exit code 1."]
+        self.assertEqual("step-timeout", kinds.annotation_kind(timeout + printed + exit_one))
 
     def test_a_job_that_a_person_cancelled_is_not_infrastructure(self):
         self.assertEqual("cancelled", self.classify("cancelled", [{"annotation_level": "failure", "message": "The operation was canceled."}]))

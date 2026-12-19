@@ -34,11 +34,24 @@ from pathlib import Path
 
 # python3 -I does not put the script directory on the path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nightly_ui_evidence as evidence  # noqa: E402  (the causes of a missing result bundle)
 import release_upgrade as upgrade  # noqa: E402  (the annotation texts and the annotation read of the release gate)
 
 JOB_TIMEOUT_TEXT = "The job has exceeded the maximum execution time"
 STEP_TIMEOUT_PATTERN = re.compile(r"The action '(.+)' has timed out after \d+ minutes?")
 FOLLOWS_PATTERN = re.compile(r"This job reports the failed job '(.+)'\.")
+CANCELED_TEXT = "The operation was canceled."
+EXIT_ONE_TEXT = "Process completed with exit code 1."
+# A step timeout kills the tests before they write a result bundle. Two later steps of the nightly UI jobs then fail
+# for that reason alone (a recorded job: fixtures/ci_step_timeout_annotations.json): the step that writes the evidence, with the cause of the missing
+# bundle, and the step that retains the evidence file, which does not exist. A step that fails with any other
+# annotation is still a real failure.
+EVIDENCE_STEP = "Write the UI test evidence"
+RETAIN_STEP = "Retain the UI test evidence"
+NO_EVIDENCE_PATTERN = re.compile(
+    rf"(?:{re.escape(evidence.NO_BUNDLE)}|{re.escape(evidence.UNREADABLE_BUNDLE)}) "
+    rf"{re.escape(evidence.NO_EVIDENCE)} (?:{'|'.join(map(re.escape, evidence.JOBS))})\.")
+NO_FILE_PATTERN = re.compile(r"No files were found with the provided path: \S*/ui-evidence/ui-evidence\.json\. No artifacts will be uploaded\.")
 FOLLOWS = "follows"
 SELF_HOSTED = "self-hosted"
 SELF_HOSTED_LABEL = "em-selfhosted-xl"
@@ -51,6 +64,28 @@ DESCRIPTION = {
     "step-timeout": "a step ran into its time limit",
     "disk-full": "the runner disk was full",
 }
+
+
+def timeout_consequences(failures):
+    """The steps of a nightly UI job that fail only because a step timeout left no result bundle, and the annotations
+    that they add: the cause of each step once, and one exit code for the evidence step."""
+    steps, notes = set(), []
+    for step, pattern in ((EVIDENCE_STEP, NO_EVIDENCE_PATTERN), (RETAIN_STEP, NO_FILE_PATTERN)):
+        found = next((message for message in failures if pattern.fullmatch(message)), None)
+        if found:
+            steps.add(step)
+            notes.append(found)
+    if EVIDENCE_STEP in steps and EXIT_ONE_TEXT in failures:
+        notes.append(EXIT_ONE_TEXT)
+    return steps, notes
+
+
+def without_timeout_consequences(failures):
+    steps, notes = timeout_consequences(failures)
+    remaining = list(failures)
+    for note in notes:
+        remaining.remove(note)
+    return remaining
 
 
 def annotation_kind(annotations):
@@ -68,7 +103,9 @@ def annotation_kind(annotations):
     failures = [note["message"] for note in annotations if note["annotation_level"] == "failure"]
     # GitHub reports the cancellation after a timeout and the exit code of a reporting job.
     # An additional test or build failure must still decide the run.
-    timeouts = [message for message in failures if message != "The operation was canceled."]
+    timeouts = [message for message in failures if message != CANCELED_TEXT]
+    if len(timeouts) > 1 and any(STEP_TIMEOUT_PATTERN.match(message) for message in timeouts):
+        timeouts = without_timeout_consequences(timeouts)
     if len(timeouts) == 1:
         if timeouts[0].startswith(JOB_TIMEOUT_TEXT):
             return "job-timeout"
@@ -115,7 +152,13 @@ def classify_job(job, annotations_of):
             action = next(match[1] for note in notes if note["annotation_level"] == "failure"
                           and (match := STEP_TIMEOUT_PATTERN.match(note["message"])))
             timed_out = [step for step in steps if step.get("name") == action]
-            steps = [step for step in steps if step.get("name") != action]
+            names = [step.get("name") for step in steps]
+            consequences, _ = timeout_consequences([note["message"] for note in notes if note["annotation_level"] == "failure"])
+            # A consequence step counts only when its name is unique, so that no other step hides behind it, and only when it
+            # runs after the step that timed out: a timeout of a later step cannot cause a missing result bundle.
+            before = names.index(action) if names.count(action) == 1 else len(names)
+            consequences = {name for name in consequences if names.count(name) == 1 and names.index(name) > before}
+            steps = [step for step in steps if step.get("name") != action and step.get("name") not in consequences]
             if any(step.get("conclusion") == "failure" for step in steps):
                 return "real"
             if (len(timed_out) != 1 or timed_out[0].get("status") != "completed"
