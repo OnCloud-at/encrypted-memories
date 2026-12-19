@@ -604,6 +604,36 @@ private final class OmissionNoteRecorder: BackupResourceResolving, @unchecked Se
     }
 }
 
+/// Wraps a resolver and reports a file claim filter, as the resolver of the macOS folder backup does.
+private final class FileFilteringResolver: BackupResourceResolving, @unchecked Sendable {
+    private let inner: any BackupResourceResolving
+    private let filter: BackupFileClaimFilter
+
+    init(inner: any BackupResourceResolving, filter: BackupFileClaimFilter) {
+        self.inner = inner
+        self.filter = filter
+    }
+
+    func fileClaimFilter() -> BackupFileClaimFilter? { filter }
+
+    func resolve(_ entry: UploadBackupSyncQueueEntry) async throws -> BackupResolvedResource? {
+        try await inner.resolve(entry)
+    }
+
+    func resolve(
+        _ entry: UploadBackupSyncQueueEntry,
+        onPreparationProgress: @escaping BackupResourcePreparationHandler,
+        readAdmission: @escaping BackupResourceReadAdmission,
+        omittingMissingPairedVideo: Bool,
+        omittingMissingEditRecipe: BackupEditRecipeOmission
+    ) async throws -> BackupResolvedResource? {
+        try await inner.resolve(
+            entry, onPreparationProgress: onPreparationProgress, readAdmission: readAdmission,
+            omittingMissingPairedVideo: omittingMissingPairedVideo,
+            omittingMissingEditRecipe: omittingMissingEditRecipe)
+    }
+}
+
 /// Removes its source while the runner still waits for the resolve, like a deletion during an iCloud download.
 final class SourceRemovedDuringResolveResolver: BackupResourceResolving, @unchecked Sendable {
     private let inner: ScriptedBackupResolver
@@ -806,10 +836,15 @@ final class SpyQueueStore: UploadBackupSyncQueueStore, @unchecked Sendable {
     func addLocalReadFailureHints(_ sources: [UploadSourceIdentity]) -> Bool { acceptsLocalReadFailureHints }
 
     func decisionEntries(
-        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int
+        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
     ) throws -> [UploadBackupSyncQueueEntry] {
         if unknownRowReadStates.contains(state) { throw SQLiteStoreUnknownReadError() }
-        return try healthy { try inner.decisionEntries(in: state, updatedBefore: updatedBefore, limit: limit) }
+        return try healthy {
+            try inner.decisionEntries(
+                in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
+                admittingFiles: files)
+        }
     }
 
     @discardableResult
@@ -952,9 +987,12 @@ final class ReenqueueOnFirstRetryQueueStore: UploadBackupSyncQueueStore, @unchec
             limit: limit, claimedAt: claimedAt, excludingSourcesOf: excludedSources, admittingFiles: files)
     }
     func decisionEntries(
-        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int
+        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
     ) throws -> [UploadBackupSyncQueueEntry] {
-        try inner.decisionEntries(in: state, updatedBefore: updatedBefore, limit: limit)
+        try inner.decisionEntries(
+            in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: excludedSources,
+            admittingFiles: files)
     }
     func requeueStaleActive(before cutoff: Date, updatedAt: Date) -> Int? {
         inner.requeueStaleActive(before: cutoff, updatedAt: updatedAt)
@@ -6358,6 +6396,114 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertTrue(fake.primedFilenames.isEmpty, "no row was read, so none is primed")
         XCTAssertEqual(uploader.requests.map(\.name), ["corrected-ahead.jpg"])
         XCTAssertEqual(state(of: entry), .completed)
+    }
+
+    /// The window of the look-ahead holds rows that a claim can take. Folder files below a root that another volume
+    /// holds are due and newer than the waiting photos, and every claim refuses them: they must not fill the window.
+    func testTheLookAheadWindowHoldsNoFileThatTheClaimFilterBlocks() async throws {
+        let filter = BackupFileClaimFilter(
+            presentRoots: ["/backup/"], readableRoots: ["/backup/"], registeredRoots: nil,
+            blockedRoots: ["/Volumes/X/"])
+        let base = UploadBackupRevision(date: resolver.defaultModified).rawValue
+        for index in 0..<8 {
+            XCTAssertTrue(
+                queueStore.upsert(
+                    UploadBackupSyncQueueEntry(
+                        source: .file(URL(fileURLWithPath: "/Volumes/X/blocked-\(index).jpg")),
+                        revision: UploadBackupRevision(rawValue: base + 1_000 + Int64(index)),
+                        originalFilename: "blocked-\(index).jpg", byteCount: 4, state: .discovered,
+                        updatedAt: clock.now.addingTimeInterval(-60))))
+        }
+        let waiting = (0..<4).map { seedEntry("waiting-\($0).jpg").originalFilename }
+        let fake = FakeIdentityResolver()
+
+        let runner = makeRunner(
+            identityResolver: fake, resolver: FileFilteringResolver(inner: resolver, filter: filter),
+            primeLookahead: (window: 4, cadence: 1_000))
+        fake.onPrime = { Task { await runner.stop() } }
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(Set(fake.primedFilenames.first ?? []), Set(waiting), "the window holds the waiting photos")
+    }
+
+    /// A photo that the person dismissed needs a check and no duplicate check. It leaves the look-ahead before the
+    /// window is cut, so the newer dismissed photos do not push the waiting photos of another state out of it.
+    func testTheLookAheadWindowHoldsNoDismissedPhotoThatNeedsNoWarming() async throws {
+        let base = UploadBackupRevision(date: resolver.defaultModified).rawValue
+        let missing = BackupIssueRecord(
+            kind: .sourceMissing, detail: BackupItemOutcome.sourceUnavailableDetail, automaticRetryAttempt: 1,
+            waitingSince: nil)
+        for index in 0..<4 {
+            XCTAssertTrue(
+                queueStore.upsert(
+                    UploadBackupSyncQueueEntry(
+                        source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "dismissed-\(index)"),
+                        revision: UploadBackupRevision(rawValue: base + 1_000 + Int64(index)),
+                        originalFilename: "dismissed-\(index).heic", byteCount: 4, state: .discovered,
+                        lastError: missing.persistedValue, updatedAt: clock.now.addingTimeInterval(-60))))
+        }
+        let waiting = (0..<4).map { seedEntry("waiting-\($0).jpg", state: .queuedForUpload).originalFilename }
+        let fake = FakeIdentityResolver()
+
+        let runner = makeRunner(identityResolver: fake, primeLookahead: (window: 4, cadence: 1_000))
+        // The first warm-up is the one under test; the dismissed photos would keep the pass busy after it.
+        fake.onPrime = { Task { await runner.stop() } }
+        _ = await runner.runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(Set(fake.primedFilenames.first ?? []), Set(waiting), "the window holds the waiting photos")
+    }
+
+    /// The look-ahead only warms the duplicate cache; it never decides what a claim takes. Newer dismissed photos fill
+    /// the window of their state, so it warms none of the waiting photos, and every waiting photo still uploads.
+    func testAFullLookAheadWindowOfDismissedPhotosStillLetsEveryWaitingPhotoUpload() async throws {
+        let base = UploadBackupRevision(date: resolver.defaultModified).rawValue
+        let missing = BackupIssueRecord(
+            kind: .sourceMissing, detail: BackupItemOutcome.sourceUnavailableDetail, automaticRetryAttempt: 1,
+            waitingSince: nil)
+        for index in 0..<4 {
+            XCTAssertTrue(
+                queueStore.upsert(
+                    UploadBackupSyncQueueEntry(
+                        source: UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "dismissed-\(index)"),
+                        revision: UploadBackupRevision(rawValue: base + 1_000 + Int64(index)),
+                        originalFilename: "dismissed-\(index).heic", byteCount: 4, state: .discovered,
+                        lastError: missing.persistedValue, updatedAt: clock.now.addingTimeInterval(-60))))
+        }
+        let waiting = (0..<4).map { seedEntry("waiting-\($0).jpg") }
+        let fake = FakeIdentityResolver()
+
+        _ = await makeRunner(identityResolver: fake, primeLookahead: (window: 4, cadence: 1_000))
+            .runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertTrue(fake.primedFilenames.first?.isEmpty ?? true, "the window held no waiting photo")
+        XCTAssertEqual(waiting.map { state(of: $0) }, Array(repeating: .completed, count: 4))
+        XCTAssertEqual(Set(uploader.requests.map(\.name)), Set(waiting.map { "corrected-\($0.originalFilename)" }))
+    }
+
+    /// A claim leaves out every row of a source that runs now, so the look-ahead does not warm such a row either. The
+    /// photo `x` has two revisions; the newer one runs and holds at the uploader while `y` settles and frees a slot.
+    /// The look-ahead of that round warms `z` only, and not the older revision of `x`.
+    func testTheLookAheadLeavesOutTheRowsOfTheSourceThatRunsNow() async throws {
+        _ = seedEntry("x.jpg")
+        _ = seedEntry("x.jpg", revisionOffset: 2_000)
+        _ = seedEntry("y.jpg", revisionOffset: 1_000)
+        _ = seedEntry("z.jpg", revisionOffset: 500)
+        let gated = CommitThenGateUploader(gatedName: "corrected-x.jpg")
+        let fake = FakeIdentityResolver()
+        let secondPrime = BackupUploadTestLatch()
+        fake.onPrime = { [fake] in
+            if fake.primedFilenames.count == 2 { Task { await secondPrime.signal() } }
+        }
+        let runner = makeRunner(
+            uploader: gated, identityResolver: fake, throttle: BackupThrottlePolicy(baseConcurrency: 2),
+            primeLookahead: (window: 10, cadence: 1))
+
+        let drain = Task { await runner.runUntilDrained(mode: .eligibleOnly) }
+        await secondPrime.wait()
+
+        XCTAssertEqual(fake.primedFilenames[1], ["z.jpg"], "no row of the running photo is warmed")
+        await gated.returnGate.signal()
+        _ = await drain.value
     }
 
     func testDraftBlocksWithBackoffAndNeverCountsAsBackedUp() async throws {

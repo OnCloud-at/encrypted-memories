@@ -780,12 +780,17 @@ public actor BackupSyncRunner {
         resolver.fileClaimFilter()
     }
 
+    /// The sources that a claim takes no row of: the photos that run now and the sources that this pass set aside.
+    private var sourcesAClaimLeavesOut: [UploadSourceIdentity] {
+        runningSources.values.map(\.source) + Array(deferredSources.values)
+    }
+
     /// `files`: a folder file whose folder the app cannot reach now stays unclaimed and unchanged (#1583).
     private func claimEligible(
         limit: Int, workIntent: LibraryWorkIntent, files: BackupFileClaimFilter?
     ) -> [UploadBackupClaimedEntry]? {
         let claimLimit = min(configuration.batchSize, max(1, limit))
-        let excluded = runningSources.values.map(\.source) + Array(deferredSources.values)
+        let excluded = sourcesAClaimLeavesOut
         // Eligibility is persisted in `updatedAt` and enforced inside the same transaction that
         // moves rows to `checking`. Never filter after claiming: a discarded claim has no worker
         // and would remain falsely active until crash recovery.
@@ -1025,10 +1030,16 @@ public actor BackupSyncRunner {
     /// byte export), so it is cheap; worst case it warms nothing and the per-item path is unchanged.
     private func primeRunnableLookahead() async {
         let cutoff = now()
+        // The claim leaves out the sources that run or wait aside and the folder files that the filter blocks, so the
+        // read leaves them out as well: they would otherwise fill the rows of their state and push the rows that a
+        // claim can take out of the window.
+        let files = await fileClaimFilterOffActor()
+        let excluded = sourcesAClaimLeavesOut
         // A read that cannot run warms nothing, and the per-item path is unchanged (#1154).
         func rows(in state: UploadBackupSyncQueueState, limit: Int) -> [UploadBackupSyncQueueEntry] {
             if case .found(let found) = StoreLookup(catching: {
-                try queue.decisionEntries(in: state, updatedBefore: cutoff, limit: limit)
+                try queue.decisionEntries(
+                    in: state, updatedBefore: cutoff, limit: limit, excludingSourcesOf: excluded, admittingFiles: files)
             }) {
                 return found
             }
@@ -1040,15 +1051,13 @@ public actor BackupSyncRunner {
         // (`local_read_failed`), and a `needsRemoteReconciliation` row is claimed but never warmed; such rows can
         // still cost their own request.
         let window = configuration.primeWindow
-        var peek = rows(in: .discovered, limit: window) + rows(in: .queuedForUpload, limit: window)
-        peek.sort { ($0.revision, $1.updatedAt) > ($1.revision, $0.updatedAt) }
+        var peek = UploadBackupSyncQueueEntry.inClaimOrder(
+            rows(in: .discovered, limit: window) + rows(in: .queuedForUpload, limit: window), entry: { $0 })
+        // A dismissed photo needs a check and no duplicate check. Its record is encoded text, and a pending record that
+        // this build cannot read (below) lives in another store, so the read cannot leave either out. A dismissed photo
+        // leaves the list before the cut; both kinds can still crowd the window of their state, which costs requests.
+        peek.removeAll { $0.isDismissedSourceRecheck }
         peek.removeSubrange(min(window, peek.count)...)
-        let files = await fileClaimFilterOffActor()
-        peek.removeAll {
-            $0.isDismissedSourceRecheck
-                || deferredSources[Self.sourceKey(kind: $0.source.kind, identifier: $0.source.identifier)] != nil
-                || ($0.source.kind == .fileURL && files?.admits(path: $0.source.identifier) == false)
-        }
         // A photo whose pending row this build cannot read waits at its claim; its name goes to Proton only once its
         // row reads again (#982).
         if let events { peek.removeAll { events.exclusion(of: $0.source) == .unreadable } }
@@ -3191,7 +3200,7 @@ public actor BackupSyncRunner {
     private func otherWorkWaits(besides source: UploadSourceIdentity) -> Bool {
         let key = Self.sourceKey(kind: source.kind, identifier: source.identifier)
         if runningSources.keys.contains(where: { $0 != key }) { return true }
-        let excluded = runningSources.values.map(\.source) + Array(deferredSources.values) + [source]
+        let excluded = sourcesAClaimLeavesOut + [source]
         do {
             guard
                 let next = try queue.decisionNextRunnableDate(

@@ -468,6 +468,44 @@ final class SQLiteStoreConnectionTests: XCTestCase {
         XCTAssertEqual(sqlite3_column_int(statement, 0), 0, "nothing was written")
     }
 
+    /// SQLite ends the whole transaction of a connection when a statement fails with an I/O or memory error. A body that
+    /// goes on and returns a result after that has read in more than one snapshot, so the read gives no result and
+    /// records no failure of its own: the body recorded its failure already, and a commit would add a lasting one.
+    func testAReadTransactionThatSqliteEndedGivesNoResultAndNoNewFailure() throws {
+        let connection = try makeConnection()
+        defer { connection.close() }
+        connection.withLock {
+            let result: Int? = connection.readTransaction {
+                sqlite3_exec(connection.database, "ROLLBACK;", nil, nil, nil)
+                return 7
+            }
+            XCTAssertNil(result)
+            XCTAssertFalse(connection.operationFailed, "no commit of an ended transaction")
+            XCTAssertEqual(sqlite3_get_autocommit(connection.database), 1)
+        }
+    }
+
+    /// A body that returns nothing leaves nothing behind: the transaction ends with a rollback, not with a commit.
+    func testAReadTransactionWhoseBodyReturnsNothingIsRolledBack() throws {
+        let connection = try makeConnection()
+        defer { connection.close() }
+        connection.withLock {
+            XCTAssertEqual(sqlite3_exec(connection.database, "CREATE TABLE t(v INTEGER);", nil, nil, nil), SQLITE_OK)
+            let result: Int? = connection.readTransaction {
+                sqlite3_exec(connection.database, "INSERT INTO t VALUES(1);", nil, nil, nil)
+                return nil
+            }
+            XCTAssertNil(result)
+            XCTAssertEqual(sqlite3_get_autocommit(connection.database), 1)
+            var statement: OpaquePointer?
+            XCTAssertEqual(
+                sqlite3_prepare_v2(connection.database, "SELECT COUNT(*) FROM t;", -1, &statement, nil), SQLITE_OK)
+            defer { sqlite3_finalize(statement) }
+            XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+            XCTAssertEqual(sqlite3_column_int(statement, 0), 0, "the write of the body is gone")
+        }
+    }
+
     private func makeConnection() throws -> SQLiteStoreConnection {
         var handle: OpaquePointer?
         XCTAssertEqual(sqlite3_open(":memory:", &handle), SQLITE_OK)

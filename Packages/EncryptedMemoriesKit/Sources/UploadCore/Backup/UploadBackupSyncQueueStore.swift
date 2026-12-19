@@ -20,6 +20,13 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         enum ProblemReadEvent { case healthProbe, willLock, didLock, statement, step, row, didUnlock }
         var onProblemReadEvent: ((ProblemReadEvent) -> Void)?
     #endif
+    #if DEBUG
+        /// Runs between the two statements of a whole-queue count, with the connection lock held. A test commits
+        /// through another connection here.
+        var betweenAggregateReads: (() -> Void)?
+        /// Receives the text of each statement of a whole-queue count before it is prepared.
+        var onAggregateStatement: ((String) -> Void)?
+    #endif
     public static let databaseFileName = "upload-backup-sync-queue-v1.sqlite"
 
     private static let schemaVersion = 2
@@ -502,6 +509,10 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         case failed
     }
 
+    /// The claim order in SQL: newest revision first, then the oldest update. Every read of claim candidates uses this
+    /// text. `UploadBackupSyncQueueEntry.inClaimOrder` is the same rule for Swift; a test keeps the two equal.
+    static let claimOrderSQL = "revision_us DESC, updated_at ASC"
+
     /// The claim order is newest revision first, then the oldest update. `dueTerm` is `updated_at` or `+updated_at`: the
     /// unary plus keeps the due test from choosing the `updated_at` index, so the read of one state follows
     /// `backup_sync_queue_priority_idx` and stops after `LIMIT` due rows instead of sorting every due row.
@@ -521,7 +532,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             FROM backup_sync_queue
             WHERE \(stateFilter)
               AND \(dueTerm) <= ?\(exclusion.clause)
-            ORDER BY \(readsList ? "local_read_failed ASC, " : "")revision_us DESC, updated_at ASC
+            ORDER BY \(readsList ? "local_read_failed ASC, " : "")\(claimOrderSQL)
             LIMIT ?;
             """
     }
@@ -612,13 +623,7 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                 else { return nil }
                 candidates += rows
             }
-            let ordered = candidates.enumerated().sorted { left, right in
-                let (a, b) = (left.element.entry, right.element.entry)
-                if a.revision.rawValue != b.revision.rawValue { return a.revision.rawValue > b.revision.rawValue }
-                if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
-                return left.offset < right.offset
-            }
-            return ordered.prefix(limit).map(\.element)
+            return Array(UploadBackupSyncQueueEntry.inClaimOrder(candidates, entry: \.entry).prefix(limit))
         }
     }
 
@@ -1213,9 +1218,11 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     }
 
     public func decisionEntries(
-        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int
+        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
     ) throws -> [UploadBackupSyncQueueEntry] {
         let clampedLimit = max(1, limit)
+        let exclusion = SourceExclusion(excludedSources, admittingFiles: files)
         return try connection.withLock {
             try beginReadLocked()
             var stmt: OpaquePointer?
@@ -1226,8 +1233,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                         """
                         SELECT \(Self.entryColumns)
                         FROM backup_sync_queue
-                        WHERE state = ? AND updated_at < ?
-                        ORDER BY revision_us DESC, updated_at ASC
+                        WHERE state = ? AND updated_at < ?\(exclusion.clause)
+                        ORDER BY \(Self.claimOrderSQL)
                         LIMIT ?;
                         """,
                         -1, &stmt, nil
@@ -1236,7 +1243,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
             defer { sqlite3_finalize(stmt) }
             try connection.bindText(stmt, 1, state.rawValue)
             sqlite3_bind_double(stmt, 2, updatedBefore.timeIntervalSince1970)
-            sqlite3_bind_int(stmt, 3, Int32(clamping: clampedLimit))
+            let limitParameter = try bind(exclusion, to: stmt, from: 3)
+            sqlite3_bind_int(stmt, limitParameter, Int32(clamping: clampedLimit))
             var entries: [UploadBackupSyncQueueEntry] = []
             var stepResult = sqlite3_step(stmt)
             while stepResult == SQLITE_ROW {
@@ -1790,18 +1798,23 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// queue, so it must not run on the main actor. Nil when the store cannot be read.
     public func queueCounts() -> UploadBackupQueueDiagnostics? {
         connection.withLock {
-            var counts = UploadBackupQueueDiagnostics()
-            // An unknown state ends the read with no counts and records no failure.
-            let completed = aggregateRowsLocked { row in
-                guard let raw = row.state, let state = UploadBackupSyncQueueState(rawValue: raw) else { return false }
-                counts.rows[state, default: 0] += row.count
-                if state == .discovered || state == .checking {
-                    let reason = UploadBackupQueueDiagnostics.checkReason(lastError: row.checkReason)
-                    counts.checkReasons[state, default: [:]][reason, default: 0] += row.count
+            // One snapshot: a commit of another connection between the two reads cannot count a row twice or not at all.
+            connection.readTransaction {
+                var counts = UploadBackupQueueDiagnostics()
+                // An unknown state ends the read with no counts and records no failure.
+                let completed = aggregateRowsLocked { row in
+                    guard let raw = row.state, let state = UploadBackupSyncQueueState(rawValue: raw) else {
+                        return false
+                    }
+                    counts.rows[state, default: 0] += row.count
+                    if state == .discovered || state == .checking {
+                        let reason = UploadBackupQueueDiagnostics.checkReason(lastError: row.checkReason)
+                        counts.checkReasons[state, default: [:]][reason, default: 0] += row.count
+                    }
+                    return true
                 }
-                return true
+                return completed == true ? counts : nil
             }
-            return completed == true ? counts : nil
         }
     }
 
@@ -1881,32 +1894,36 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         // The parked rows and the groups of waiting rows are copied under the lock and judged after it: their stored
         // errors are decoded one by one, and the lock also serves the health probe that the views read.
         let read: SummaryRead? = connection.withLock {
-            var summary = UploadBackupSyncQueueSummary()
-            var waiting: [WaitingGroup] = []
-            // An unknown state is a lasting failure at once; the read stops at that row.
-            let completed = aggregateRowsLocked { row in
-                guard let raw = row.state, let state = UploadBackupSyncQueueState(rawValue: raw) else {
-                    connection.markFailed()
-                    return false
+            // One snapshot for the counts and the parked rows: a commit of another connection between the reads cannot
+            // count a row twice or not at all.
+            connection.readTransaction { () -> SummaryRead? in
+                var summary = UploadBackupSyncQueueSummary()
+                var waiting: [WaitingGroup] = []
+                // An unknown state is a lasting failure at once; the read stops at that row.
+                let completed = aggregateRowsLocked { row in
+                    guard let raw = row.state, let state = UploadBackupSyncQueueState(rawValue: raw) else {
+                        connection.markFailed()
+                        return false
+                    }
+                    if let kind = row.sourceKind.flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
+                        UploadBackupSyncQueueEntry.isDismissedSourceRecheck(
+                            sourceKind: kind, state: state, lastError: row.checkReason)
+                    {
+                        // A dismissed recheck counts as a dismissed failure and never as a long wait.
+                        summary.include(.dismissedFailure, count: row.count)
+                        summary.pendingSourceRechecks += row.count
+                    } else {
+                        summary.include(state, count: row.count)
+                        // The stored error of a waiting or checking row is part of the group, so each group is one wait.
+                        if let lastError = row.checkReason { waiting.append((state, row.count, lastError)) }
+                    }
+                    return true
                 }
-                if let kind = row.sourceKind.flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
-                    UploadBackupSyncQueueEntry.isDismissedSourceRecheck(
-                        sourceKind: kind, state: state, lastError: row.checkReason)
-                {
-                    // A dismissed recheck counts as a dismissed failure and never as a long wait.
-                    summary.include(.dismissedFailure, count: row.count)
-                    summary.pendingSourceRechecks += row.count
-                } else {
-                    summary.include(state, count: row.count)
-                    // The stored error of a waiting or checking row is part of the group, so each group is one wait.
-                    if let lastError = row.checkReason { waiting.append((state, row.count, lastError)) }
-                }
-                return true
+                guard completed == true else { return nil }
+                guard summary.failed + summary.sourceMissing > 0 else { return (summary, [], waiting) }
+                guard let parked = parkedRowsLocked() else { return nil }
+                return (summary, parked, waiting)
             }
-            guard completed == true else { return nil }
-            guard summary.failed + summary.sourceMissing > 0 else { return (summary, [], waiting) }
-            guard let parked = parkedRowsLocked() else { return nil }
-            return (summary, parked, waiting)
         }
         guard var (summary, parked, waiting) = read else { return nil }
         summary.longWaiting = waiting.reduce(0) { count, group in
@@ -1992,22 +2009,38 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     /// The rows of a waiting or checking state are grouped by source kind and stored reason. The counts of every other
     /// state need neither, so they come from the state index alone and the stored errors of the rest of the queue stay
     /// unread. A visit that returns false ends the read at that row (false); nil when the read could not run; true
-    /// after the last row. Call it with the connection lock held.
+    /// after the last row. Call it with the connection lock held, inside `connection.readTransaction`, so that both
+    /// statements read one snapshot.
     private func aggregateRowsLocked(_ visit: (AggregateRow) -> Bool) -> Bool? {
-        let counts = """
-            SELECT state, NULL, NULL, COUNT(*) FROM backup_sync_queue
-            WHERE state NOT IN (\(Self.checkStateList)) GROUP BY state;
-            """
-        let checks = """
-            SELECT state, source_kind, last_error, COUNT(*) FROM backup_sync_queue
-            WHERE state IN (\(Self.checkStateList)) GROUP BY state, source_kind, last_error;
-            """
-        guard let countsCompleted = aggregateRowsLocked(sql: counts, visit) else { return nil }
+        guard let countsCompleted = aggregateRowsLocked(sql: Self.aggregateCountsSQL, visit) else { return nil }
         guard countsCompleted else { return false }
-        return aggregateRowsLocked(sql: checks, visit)
+        #if DEBUG
+            betweenAggregateReads?()
+        #endif
+        return aggregateRowsLocked(sql: Self.aggregateChecksSQL, visit)
+    }
+
+    /// The states that carry no reason: counted from the state index alone.
+    static let aggregateCountsSQL = """
+        SELECT state, NULL, NULL, COUNT(*) FROM backup_sync_queue
+        WHERE state NOT IN (\(checkStateList)) GROUP BY state;
+        """
+
+    /// The waiting and checking states, grouped by source kind and stored reason.
+    static let aggregateChecksSQL = """
+        SELECT state, source_kind, last_error, COUNT(*) FROM backup_sync_queue
+        WHERE state IN (\(checkStateList)) GROUP BY state, source_kind, last_error;
+        """
+
+    /// The SQLite plan of a whole-queue count read. For tests.
+    func aggregateReadPlan(of sql: String) -> String {
+        connection.withLock { SQLiteBinding.queryPlan(of: sql, in: db) }
     }
 
     private func aggregateRowsLocked(sql: String, _ visit: (AggregateRow) -> Bool) -> Bool? {
+        #if DEBUG
+            onAggregateStatement?(sql)
+        #endif
         var stmt: OpaquePointer?
         guard requireOperational(sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK) else { return nil }
         defer { sqlite3_finalize(stmt) }

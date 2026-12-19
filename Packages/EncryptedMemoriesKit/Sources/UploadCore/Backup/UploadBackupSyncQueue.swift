@@ -151,6 +151,27 @@ public struct UploadBackupSyncQueueEntry: Sendable, Equatable {
     }
 }
 
+extension UploadBackupSyncQueueEntry {
+    /// The claim order of runnable rows: the newest revision first, then the oldest update. The queue store states the
+    /// same rule in SQL (`claimOrderSQL`) for every read of its index. Every place that merges or sorts rows of a claim
+    /// in Swift uses this one rule, so a change of the order has one Swift place to change.
+    func isClaimedBefore(_ other: UploadBackupSyncQueueEntry) -> Bool {
+        if revision != other.revision { return revision > other.revision }
+        return updatedAt < other.updatedAt
+    }
+
+    /// `elements` in claim order. Elements with an equal revision and update keep their order in `elements`.
+    static func inClaimOrder<Element>(
+        _ elements: [Element], entry: (Element) -> UploadBackupSyncQueueEntry
+    ) -> [Element] {
+        elements.enumerated().sorted { left, right in
+            let (a, b) = (entry(left.element), entry(right.element))
+            if a.revision != b.revision || a.updatedAt != b.updatedAt { return a.isClaimedBefore(b) }
+            return left.offset < right.offset
+        }.map(\.element)
+    }
+}
+
 public extension UploadBackupSyncQueueEntry {
     /// A durable check request, not upload permission. Preserve the acknowledged missing reason until bytes return.
     var isDismissedSourceRecheck: Bool {
@@ -466,9 +487,11 @@ public protocol UploadBackupSyncQueueStore: Sendable {
     func decisionEarliestEntry(in state: UploadBackupSyncQueueState) throws -> UploadBackupSyncQueueEntry?
     /// Rows currently in `state` whose `updatedAt` is older than `updatedBefore`, newest revision first and, for equal
     /// revisions, oldest update first. The runner uses this to find parked `blockedByDraft` rows whose re-check
-    /// backoff elapsed.
+    /// backoff elapsed. A row of `excludedSources` or a row that a claim with the same `files` filter refuses stays out
+    /// of the read and out of its limit, so the first rows are rows that a claim can take.
     func decisionEntries(
-        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int
+        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int,
+        excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
     ) throws -> [UploadBackupSyncQueueEntry]
     func decisionRuntimeIssue(for key: BackupRuntimeIssueKey) throws -> BackupIssueRecord?
     /// Streams the rows that keep the backup incomplete until `body` returns false; the store names the rows.
@@ -523,6 +546,13 @@ public extension UploadBackupSyncQueueStore {
 
     func decisionEarliestRunnableEntry() throws -> UploadBackupSyncQueueEntry? {
         try decisionEarliestRunnableEntry(admittingFiles: nil)
+    }
+
+    func decisionEntries(
+        in state: UploadBackupSyncQueueState, updatedBefore: Date, limit: Int
+    ) throws -> [UploadBackupSyncQueueEntry] {
+        try decisionEntries(
+            in: state, updatedBefore: updatedBefore, limit: limit, excludingSourcesOf: [], admittingFiles: nil)
     }
 
     /// Dismisses one permanent failure, never a deletion decision. The stored row itself must be dismissable by the
