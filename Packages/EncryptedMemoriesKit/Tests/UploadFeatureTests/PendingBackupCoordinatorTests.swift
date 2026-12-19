@@ -755,6 +755,27 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         return remote
     }
 
+    /// Photos that a batch found in Proton get their tiles together, as when each one was recorded alone.
+    func testABatchOfFoundHandoffsShowsASettledTileForEveryPhoto() async throws {
+        let ids = ["found-a", "found-b", "found-c"]
+        for id in ids { enqueue(id, state: .alreadyBackedUp) }
+        await coordinator.start()
+        let remotes = ids.map { PhotoUID(volumeID: "", nodeID: "photo-\($0)") }
+
+        var outcomes: [PendingHandoffOutcome] = []
+
+        let snapshot = try await publishedSnapshot(
+            "every found photo has its tile",
+            after: {
+                outcomes = recorder.recordFoundHandoffs(
+                    zip(ids, remotes).map { BackupFoundHandoff(source: source($0), revision: revision, remote: $1) })
+            },
+            where: { Set($0.tiles.compactMap(\.handoff)) == Set(remotes) })
+
+        XCTAssertEqual(outcomes, [.recorded, .recorded, .recorded])
+        XCTAssertTrue(snapshot.tiles.allSatisfy(\.isSettled))
+    }
+
     func testConfirmedRemoteRestoreKeepsADelayedTrashAcknowledgementFromRestoringAgain() async throws {
         let id = "delayed-trash"
         enqueue(id, state: .uploading)

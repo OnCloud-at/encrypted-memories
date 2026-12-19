@@ -105,37 +105,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                 }
                 // A handoff of this revision that this build cannot read stays as it is (#982).
                 guard case .readable = handoffReadLocked(handoff.key, revision: handoff.revision) else { return false }
-                guard
-                    execute(
-                        """
-                        INSERT INTO handoff(source_kind, source_id, revision_us, remote_volume_id, remote_link_id,
-                                            kind, created_at, acknowledged)
-                        VALUES(?, ?, ?, ?, ?, ?, ?, 0)
-                        ON CONFLICT(source_kind, source_id, revision_us) DO UPDATE SET
-                          acknowledged=CASE
-                            WHEN handoff.remote_volume_id=excluded.remote_volume_id
-                             AND handoff.remote_link_id=excluded.remote_link_id THEN handoff.acknowledged
-                            ELSE 0
-                          END,
-                          remote_volume_id=excluded.remote_volume_id,
-                          remote_link_id=excluded.remote_link_id,
-                          kind=excluded.kind,
-                          created_at=CASE
-                            WHEN handoff.remote_volume_id=excluded.remote_volume_id
-                             AND handoff.remote_link_id=excluded.remote_link_id
-                             AND handoff.kind='uploaded' AND excluded.kind='uploaded' THEN handoff.created_at
-                            ELSE excluded.created_at
-                          END;
-                        """,
-                        bind: { stmt in
-                            try bindKey(stmt, handoff.key)
-                            sqlite3_bind_int64(stmt, 3, handoff.revision.rawValue)
-                            try connection.bindText(stmt, 4, handoff.remote.volumeID)
-                            try connection.bindText(stmt, 5, handoff.remote.nodeID)
-                            try connection.bindText(stmt, 6, handoff.kind.rawValue)
-                            sqlite3_bind_double(stmt, 7, handoff.createdAt.timeIntervalSince1970)
-                        })
-                else { return false }
+                guard insertHandoffLocked(handoff) else { return false }
                 guard case .readable(let current) = sourceStateLocked(handoff.key) else { return false }
                 guard let state = current, state.desired == .excluded, handoff.kind == .uploaded else { return true }
                 outcome = .excludedRemoteNeedsTrash
@@ -171,6 +141,28 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                 }
             }
             return committed ? outcome : .failed
+        }
+    }
+
+    /// `recordHandoff(_:trashesExcluded: false)` for several handoffs in one transaction. The answers follow the order of
+    /// `handoffs`. A handoff that the single record refuses (the person excluded its source, or a stored handoff of its
+    /// revision cannot be read) writes nothing and answers `.failed`; it changes no other handoff. A failed write
+    /// rolls the whole batch back, and every answer is `.failed`.
+    public func recordFoundHandoffs(_ handoffs: [PendingHandoff]) -> [PendingHandoffOutcome] {
+        guard !handoffs.isEmpty else { return [] }
+        return connection.withLock {
+            var outcomes = [PendingHandoffOutcome](repeating: .failed, count: handoffs.count)
+            let committed = transaction {
+                for (index, handoff) in handoffs.enumerated() {
+                    guard case .readable(let state) = sourceStateLocked(handoff.key), state?.desired != .excluded,
+                        case .readable = handoffReadLocked(handoff.key, revision: handoff.revision)
+                    else { continue }
+                    guard insertHandoffLocked(handoff) else { return false }
+                    outcomes[index] = .recorded
+                }
+                return true
+            }
+            return committed ? outcomes : [PendingHandoffOutcome](repeating: .failed, count: handoffs.count)
         }
     }
 
@@ -1386,6 +1378,40 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
 
     // MARK: - Locked helpers
 
+    /// Writes the row of one handoff. A repeated record of the same Proton photo keeps its acknowledgement. Call it in
+    /// the connection lock and inside a transaction.
+    private func insertHandoffLocked(_ handoff: PendingHandoff) -> Bool {
+        execute(
+            """
+            INSERT INTO handoff(source_kind, source_id, revision_us, remote_volume_id, remote_link_id,
+                                kind, created_at, acknowledged)
+            VALUES(?, ?, ?, ?, ?, ?, ?, 0)
+            ON CONFLICT(source_kind, source_id, revision_us) DO UPDATE SET
+              acknowledged=CASE
+                WHEN handoff.remote_volume_id=excluded.remote_volume_id
+                 AND handoff.remote_link_id=excluded.remote_link_id THEN handoff.acknowledged
+                ELSE 0
+              END,
+              remote_volume_id=excluded.remote_volume_id,
+              remote_link_id=excluded.remote_link_id,
+              kind=excluded.kind,
+              created_at=CASE
+                WHEN handoff.remote_volume_id=excluded.remote_volume_id
+                 AND handoff.remote_link_id=excluded.remote_link_id
+                 AND handoff.kind='uploaded' AND excluded.kind='uploaded' THEN handoff.created_at
+                ELSE excluded.created_at
+              END;
+            """,
+            bind: { stmt in
+                try bindKey(stmt, handoff.key)
+                sqlite3_bind_int64(stmt, 3, handoff.revision.rawValue)
+                try connection.bindText(stmt, 4, handoff.remote.volumeID)
+                try connection.bindText(stmt, 5, handoff.remote.nodeID)
+                try connection.bindText(stmt, 6, handoff.kind.rawValue)
+                sqlite3_bind_double(stmt, 7, handoff.createdAt.timeIntervalSince1970)
+            })
+    }
+
     /// The handoff of `revision`, or `unreadable` when its query failed or its row does not decode.
     private func handoffReadLocked(_ key: PendingSourceKey, revision: UploadBackupRevision) -> PendingHandoffRead {
         let read = handoffsReadLocked(where: "source_kind=? AND source_id=? AND revision_us=?") { stmt in
@@ -1915,6 +1941,9 @@ public protocol PendingBackupStore: UploadBackupExclusionFiltering, AnyObject, S
     /// Records that a revision has a Proton photo, and schedules the Proton trash when the person excluded it. With
     /// `trashesExcluded` false, an excluded source records nothing and the answer is `.failed`.
     func recordHandoff(_ handoff: PendingHandoff, trashesExcluded: Bool) -> PendingHandoffOutcome
+    /// `recordHandoff(_:trashesExcluded: false)` for several handoffs in one transaction: the answers follow the order of
+    /// `handoffs`, a refused handoff answers `.failed` and changes no other, and a failed write answers `.failed` for all.
+    func recordFoundHandoffs(_ handoffs: [PendingHandoff]) -> [PendingHandoffOutcome]
     /// Display only: handoffs without an acknowledgement. A handoff that cannot be read stays out.
     func unacknowledgedHandoffs() -> [PendingHandoff]
     /// The stored handoff of one revision, or `unreadable` when its query failed or its row did not decode.

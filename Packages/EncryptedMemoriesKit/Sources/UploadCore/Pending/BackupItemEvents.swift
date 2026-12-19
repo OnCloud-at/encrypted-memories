@@ -33,6 +33,10 @@ public protocol BackupItemEventSink: Sendable {
         remote: PhotoUID,
         kind: PendingHandoffKind
     ) -> PendingHandoffOutcome
+    /// `recordFoundHandoff` with the kind of each entry, for several sources of one batch. The answers follow the order
+    /// of `found`, and a refused source changes no other. A sink that can write the batch at once does so; the default
+    /// records one by one.
+    func recordFoundHandoffs(_ found: [BackupFoundHandoff]) -> [PendingHandoffOutcome]
     /// Whether the person excluded the source, or nil when that is unknown. The runner removes excluded work
     /// before bytes move, lets only an unreadable source wait, and pauses without removing anything when the
     /// answer is unknown.
@@ -44,7 +48,33 @@ public protocol BackupItemEventSink: Sendable {
     func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) -> [UploadSourceIdentity: PendingHandoff]
 }
 
+/// The Proton photo that the backup found for one source before it queued the row.
+public struct BackupFoundHandoff: Sendable, Equatable {
+    public let source: UploadSourceIdentity
+    public let revision: UploadBackupRevision
+    /// An empty `remote.volumeID` means the account's photos volume.
+    public let remote: PhotoUID
+    /// Whether this device uploaded the photo, or found it already in Proton.
+    public let kind: PendingHandoffKind
+
+    public init(
+        source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID,
+        kind: PendingHandoffKind = .deduplicated
+    ) {
+        self.source = source
+        self.revision = revision
+        self.remote = remote
+        self.kind = kind
+    }
+}
+
 public extension BackupItemEventSink {
+    func recordFoundHandoffs(_ found: [BackupFoundHandoff]) -> [PendingHandoffOutcome] {
+        found.map {
+            recordFoundHandoff(source: $0.source, revision: $0.revision, remote: $0.remote, kind: $0.kind)
+        }
+    }
+
     /// A sink without stored handoffs knows none.
     func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) -> [UploadSourceIdentity: PendingHandoff] {
         [:]

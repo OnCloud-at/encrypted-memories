@@ -283,6 +283,8 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 try Task.checkCancellation()
                 if !proofs.isEmpty {
                     var provenSnapshots: [UploadBackupAssetSnapshot] = []
+                    var provable: [Int] = []
+                    var found: [BackupFoundHandoff] = []
                     for index in candidates.indices {
                         guard Self.remoteProofCanSettle(decisions[index]),
                             let identity = candidates[index].snapshot.externalIdentity,
@@ -297,13 +299,20 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                         // without a link and a handoff that cannot be saved leave the photo to the runner's checks.
                         // Without an event sink (album sync has no pending grid) the proof settles alone.
                         let snapshot = candidates[index].snapshot
-                        if let events {
+                        if events != nil {
                             guard let link = proof.remoteLinkIDs.first else { continue }
-                            let remote = PhotoUID(volumeID: "", nodeID: link)
-                            guard
-                                events.recordFoundHandoff(
-                                    source: snapshot.source, revision: snapshot.revision, remote: remote) != .failed
-                            else {
+                            found.append(
+                                BackupFoundHandoff(
+                                    source: snapshot.source, revision: snapshot.revision,
+                                    remote: PhotoUID(volumeID: "", nodeID: link)))
+                        }
+                        provable.append(index)
+                    }
+                    // One write for the batch. An answer that is missing counts as a refusal.
+                    let recorded = events?.recordFoundHandoffs(found)
+                    for (position, index) in provable.enumerated() {
+                        if let recorded {
+                            guard recorded.indices.contains(position), recorded[position] != .failed else {
                                 refusedProofs.append(index)
                                 continue
                             }
@@ -372,6 +381,7 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 rows += kindRows
             }
         }
+        var found: [BackupFoundHandoff] = []
         for index in withHandoff {
             let snapshot = candidates[index].snapshot
             guard let handoff = handoffs[snapshot.source] else { continue }
@@ -379,9 +389,11 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 $0.source == snapshot.source && $0.revision != snapshot.revision && $0.state.isBackedUp
             }.map(\.revision)
             guard settledRevisions == [handoff.revision] else { continue }
-            _ = events.recordFoundHandoff(
-                source: snapshot.source, revision: snapshot.revision, remote: handoff.remote, kind: handoff.kind)
+            found.append(
+                BackupFoundHandoff(
+                    source: snapshot.source, revision: snapshot.revision, remote: handoff.remote, kind: handoff.kind))
         }
+        _ = events.recordFoundHandoffs(found)
     }
 
     public func missingSourceDiscardGeneration() async throws -> Int64 {

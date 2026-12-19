@@ -2171,6 +2171,94 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         }
     }
 
+    /// The handoffs of a batch of proofs are saved together, and each photo settles only with its own handoff. A photo
+    /// that the person excluded gets no row. A photo whose stored handoff cannot be read keeps its check.
+    func testARemoteProofBatchSettlesEachPhotoWhoseHandoffIsSavedAndRefusesTheOthersAlone() async throws {
+        let pendingURL = tempDir.appendingPathComponent("pending-found-batch.sqlite")
+        let pending = try XCTUnwrap(PendingBackupManifestStore(url: pendingURL))
+        defer { pending.close() }
+        let recorder = PendingBackupEventRecorder(store: pending)
+        defer { recorder.finish() }
+        let ids = ["first", "excluded", "unreadable", "last"]
+        let identities = Dictionary(
+            uniqueKeysWithValues: ids.map {
+                (
+                    $0,
+                    UploadBackupExternalIdentity(
+                        identifier: "icloud-\($0)", modificationDate: Date(timeIntervalSinceReferenceDate: 50))
+                )
+            })
+        let proofs = Dictionary(
+            uniqueKeysWithValues: ids.map {
+                (
+                    identities[$0]!,
+                    UploadRemoteAssetIndexRecord(
+                        externalIdentity: identities[$0]!, resourceCount: 1, remoteLinkIDs: ["link-\($0)"],
+                        hashKeyEpoch: "epoch-1")
+                )
+            })
+        let candidates = ids.map { candidate(id: $0, revision: 10, externalIdentity: identities[$0]) }
+        XCTAssertNotNil(
+            pending.exclude(
+                [
+                    PendingExclusionRequest(
+                        key: PendingSourceKey(candidates[1].snapshot.source), presentation: nil, remote: nil)
+                ], at: Date(timeIntervalSince1970: 1_750_000_000)))
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(pendingURL.path, &db), SQLITE_OK)
+        // A stored handoff of the same revision that this build cannot read.
+        XCTAssertEqual(
+            sqlite3_exec(
+                db,
+                "INSERT INTO handoff VALUES('photoLibraryAsset','unreadable',\(candidates[2].snapshot.revision.rawValue),"
+                    + "'','old','invalid',0,0);", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("remote-proof-batch.sqlite")))
+        defer { queue.close() }
+        let engine = UploadBackupSyncEngine(
+            preflight: UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false)),
+            queue: queue, remoteProofResolver: RemoteProofResolver(proofs: proofs), events: recorder)
+
+        let result = try await engine.enqueueBatch(candidates)
+
+        XCTAssertEqual(result.alreadyBackedUp, 2)
+        let states = try candidates.map {
+            try queue.entry(for: $0.snapshot.source, revision: $0.snapshot.revision)?.state
+        }
+        XCTAssertEqual(states, [.alreadyBackedUp, nil, .discovered, .alreadyBackedUp])
+        for index in [0, 3] {
+            let snapshot = candidates[index].snapshot
+            let read = pending.handoffRead(for: PendingSourceKey(snapshot.source), revision: snapshot.revision)
+            XCTAssertEqual(read.handoff?.remote, PhotoUID(volumeID: "", nodeID: "link-\(ids[index])"))
+        }
+        let refused = candidates[1].snapshot
+        XCTAssertEqual(
+            pending.handoffRead(for: PendingSourceKey(refused.source), revision: refused.revision), .readable(nil))
+    }
+
+    /// A sink that answers fewer handoffs than the batch holds settles no photo without an answer.
+    func testARemoteProofWithoutAnAnswerOfTheSinkDoesNotSettleThePhoto() async throws {
+        let identity = UploadBackupExternalIdentity(
+            identifier: "icloud-asset", modificationDate: Date(timeIntervalSinceReferenceDate: 50))
+        let proof = UploadRemoteAssetIndexRecord(
+            externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["main-link"], hashKeyEpoch: "epoch-1")
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("remote-proof-short.sqlite")))
+        defer { queue.close() }
+        let engine = UploadBackupSyncEngine(
+            preflight: UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false)),
+            queue: queue, remoteProofResolver: RemoteProofResolver(proofs: [identity: proof]),
+            events: SilentFoundHandoffEvents())
+        let proven = candidate(id: "proven", revision: 10, externalIdentity: identity)
+
+        let result = try await engine.enqueueBatch([proven])
+
+        XCTAssertEqual(result.alreadyBackedUp, 0)
+        XCTAssertEqual(
+            try queue.entry(for: proven.snapshot.source, revision: proven.snapshot.revision)?.state, .discovered)
+    }
+
     func testRemoteProofRetiresOlderFailuresAndPreservesPendingWork() async throws {
         try await assertSuccessfulRevisionCleanup(path: .remoteProof)
     }
@@ -3246,4 +3334,16 @@ private final class RecordedQueueChanges: @unchecked Sendable {
     private var changes: [UploadBackupSyncQueueChange] = []
     var values: [UploadBackupSyncQueueChange] { lock.withLock { changes } }
     func append(_ change: UploadBackupSyncQueueChange) { lock.withLock { changes.append(change) } }
+}
+
+/// A sink whose answer to a batch of found handoffs is empty, whatever the batch holds.
+private struct SilentFoundHandoffEvents: BackupItemEventSink {
+    func recordUploadEvidence(source: UploadSourceIdentity, revision: UploadBackupRevision, replaces: [PhotoUID]) {}
+    func settleUploadEvidence(source: UploadSourceIdentity, revision: UploadBackupRevision, retired: Set<String>) {}
+    func recordHandoff(
+        source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID, kind: PendingHandoffKind
+    ) -> PendingHandoffOutcome { .failed }
+    func recordFoundHandoffs(_ found: [BackupFoundHandoff]) -> [PendingHandoffOutcome] { [] }
+    func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? { .included }
+    func reportProgress(source: UploadSourceIdentity, revision: UploadBackupRevision, step: Int?) {}
 }

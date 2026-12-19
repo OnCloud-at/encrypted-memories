@@ -6,7 +6,20 @@ import Synchronization
 public enum PendingRuntimeEvent: Sendable, Equatable {
     case evidence(PendingUploadEvidence)
     case handoff(PendingHandoff, PendingHandoffOutcome)
+    /// Handoffs that one batch recorded together.
+    case handoffs([PendingRecordedHandoff])
     case progress(PendingSourceKey, UploadBackupRevision, step: Int?)
+}
+
+/// A handoff that the store wrote, with the answer of the write.
+public struct PendingRecordedHandoff: Sendable, Equatable {
+    public let handoff: PendingHandoff
+    public let outcome: PendingHandoffOutcome
+
+    public init(handoff: PendingHandoff, outcome: PendingHandoffOutcome) {
+        self.handoff = handoff
+        self.outcome = outcome
+    }
 }
 
 /// The runner's event sink. It writes durable facts to the pending store synchronously, then forwards every
@@ -268,6 +281,46 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
         kind: PendingHandoffKind
     ) -> PendingHandoffOutcome {
         record(source: source, revision: revision, remote: remote, kind: kind, trashesExcluded: false)
+    }
+
+    /// Writes the found handoffs in one transaction and tells the coordinator once. The store keeps the first time of a
+    /// repeated upload record, so an uploaded handoff reads its stored time back, as `recordFoundHandoff` does. A read
+    /// that fails answers `.failed` for that source only. A handoff of another kind equals the stored row as far as the
+    /// stored precision of the time reaches (seconds since 1970 as a double).
+    public func recordFoundHandoffs(_ found: [BackupFoundHandoff]) -> [PendingHandoffOutcome] {
+        guard !found.isEmpty else { return [] }
+        let createdAt = now()
+        var handoffs = found.map {
+            PendingHandoff(
+                key: PendingSourceKey($0.source), revision: $0.revision, remote: $0.remote, kind: $0.kind,
+                createdAt: createdAt)
+        }
+        var outcomes = store.recordFoundHandoffs(handoffs)
+        for index in handoffs.indices where outcomes[index] != .failed && handoffs[index].kind == .uploaded {
+            let handoff = handoffs[index]
+            guard case .readable(let stored?) = store.handoffRead(for: handoff.key, revision: handoff.revision) else {
+                outcomes[index] = .failed
+                continue
+            }
+            handoffs[index] = PendingHandoff(
+                key: handoff.key, revision: handoff.revision, remote: handoff.remote, kind: handoff.kind,
+                createdAt: stored.createdAt)
+        }
+        var recorded: [PendingRecordedHandoff] = []
+        for ((item, handoff), outcome) in zip(zip(found, handoffs), outcomes) where outcome != .failed {
+            if item.source.resource == .primary {
+                replacementLedger.recordHandoff(handoff) { [replacementJournal] in
+                    // Without a journal nothing is superseded.
+                    guard let replacementJournal else { return [] }
+                    return replacementJournal.entry(for: item.source).allSuperseded
+                }
+            }
+            recorded.append(PendingRecordedHandoff(handoff: handoff, outcome: outcome))
+        }
+        guard !recorded.isEmpty else { return outcomes }
+        handoffCount.withLock { $0 += recorded.count }
+        continuation.yield(.handoffs(recorded))
+        return outcomes
     }
 
     private func record(
