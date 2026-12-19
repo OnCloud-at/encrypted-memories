@@ -16,15 +16,13 @@ import re
 import signal
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 # python3 -I does not put the script directory on the path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run_with_timeout_retry import KILL_GRACE_SECONDS, signal_group  # noqa: E402  (ends the process group like the hang retry)
+from run_with_timeout_retry import KILL_GRACE_SECONDS, end_group, group_gone  # noqa: E402  (the one way to end a process group)
 
 STOPPED_STATUS = 123
-POLL_SECONDS = 0.05
 MAX_NAMES = 30
 RESULT_LINE = re.compile(r"Test Case '(.*)' (passed|failed) \(")
 CASE_NAME = re.compile(r"-\[(?:[\w-]+\.)?([\w-]+) ([\w-]+)\]")
@@ -44,35 +42,6 @@ def summarize(message):
         except OSError as error:
             # The run is stopped already; a summary that cannot be written never changes the result.
             print(f"The job summary cannot be written: {error}", file=sys.stderr)
-
-
-def group_gone(process):
-    """True when no live member of the process group is left. The leader is reaped first, so that it no longer counts."""
-    process.poll()
-    try:
-        os.killpg(process.pid, 0)
-    except ProcessLookupError:
-        return True
-    except PermissionError:
-        # macOS refuses the probe for a group that has only exited members, and for a leader that is exiting right now.
-        # Once the leader is reaped nothing alive is left; before that the caller keeps polling, and the KILL after the
-        # grace raises the error when the group is really alive.
-        return process.returncode is not None
-    return False
-
-
-def end_group(process):
-    """End the process group of the command: TERM, up to KILL_GRACE_SECONDS for every member to end, then KILL.
-
-    The leader (a shell script) ends on TERM at once, and the real work (xcodebuild) runs in a child. KILL right after the
-    leader would give that child no time for its own shutdown."""
-    if not signal_group(process, signal.SIGTERM):
-        return
-    deadline = time.monotonic() + KILL_GRACE_SECONDS
-    while not group_gone(process) and time.monotonic() < deadline:
-        time.sleep(POLL_SECONDS)
-    if not group_gone(process):
-        signal_group(process, signal.SIGKILL)
 
 
 def stop_command(process):

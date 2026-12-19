@@ -62,10 +62,28 @@ class RunWithTimeoutRetryTests(unittest.TestCase):
             self.assertEqual(child.stdout.readline(), b"ready\n")
             return child
 
-        with ExitStack() as stack, patch.object(subprocess, "Popen", side_effect=start):
+        with ExitStack() as stack, patch.object(subprocess, "Popen", side_effect=start), \
+                patch.object(retry, "KILL_GRACE_SECONDS", 0.3):
             self.assertIsNone(retry.run_attempt(command, 0))
             output, _ = child.communicate(b"probe\n")
         self.assertEqual(output, b"", "a child of the timed out command survived KILL")
+
+    def test_a_child_gets_the_grace_to_clean_up_when_its_leader_ends_on_term_at_once(self):
+        # The leader (a shell) ends on TERM. The child needs a moment to close its files, like xcodebuild with its bundle.
+        command = ["bash", "-c", "(trap 'sleep 0.5; echo cleaned; exit 0' TERM; echo ready; while true; do sleep 0.1; done) & wait"]
+        launch = subprocess.Popen
+        child = None
+
+        def start(*args, **kwargs):
+            nonlocal child
+            child = stack.enter_context(launch(*args, **kwargs, stdout=subprocess.PIPE))
+            self.assertEqual(child.stdout.readline(), b"ready\n")
+            return child
+
+        with ExitStack() as stack, patch.object(subprocess, "Popen", side_effect=start):
+            self.assertIsNone(retry.run_attempt(command, 0))
+            output, _ = child.communicate()
+        self.assertEqual(output, b"cleaned\n", "KILL came before the child finished its cleanup")
 
     def test_macos_must_confirm_that_the_group_disappeared_after_permission_denied(self):
         # Darwin can report EPERM while the last child exits. A live or inaccessible group blocks a retry.
@@ -76,16 +94,21 @@ class RunWithTimeoutRetryTests(unittest.TestCase):
             ("darwin", -15, [PermissionError] * 10, False),
             ("linux", -15, [ProcessLookupError], False),
         ):
-            process = Mock(pid=123)
-            process.wait.side_effect = [subprocess.TimeoutExpired("test", 60), leader, leader]
+            process = Mock(pid=123, returncode=leader)
+            process.wait.side_effect = [subprocess.TimeoutExpired("test", 60), leader]
             process.poll.return_value = leader
             check = Mock(side_effect=probes)
+            first_probe = [True]
 
             def signal_group(pid, signum):
+                if signum == signal.SIGTERM:
+                    return None
                 if signum == signal.SIGKILL:
                     raise PermissionError
-                if signum == 0:
-                    return check()
+                # The first probe is the poll of the grace period: the group is gone. The later ones confirm the KILL.
+                if first_probe.pop() if first_probe else False:
+                    raise ProcessLookupError
+                return check()
 
             with self.subTest(platform=platform, leader=leader, probes=probes), patch.object(sys, "platform", platform), \
                     patch.object(subprocess, "Popen", return_value=process), patch("time.sleep"), \
@@ -95,6 +118,33 @@ class RunWithTimeoutRetryTests(unittest.TestCase):
                 else:
                     with self.assertRaises(PermissionError):
                         retry.run_attempt(["test"], 60)
+
+    def test_a_group_that_ended_during_the_grace_gets_no_signal_and_no_error_from_the_last_kill(self):
+        # The last KILL always goes through signal_group. For a group that is gone it finds no group: nothing is delivered.
+        recorded = []
+        original = retry.signal_group
+
+        def record(process, signum):
+            delivered = original(process, signum)
+            recorded.append((signum, delivered))
+            return delivered
+
+        process = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        with patch.object(retry, "signal_group", record):
+            retry.end_group(process)
+        process.wait()
+        self.assertEqual([(signal.SIGTERM, True), (signal.SIGKILL, False)], recorded)
+
+    def test_the_group_probe_sees_a_live_group_and_a_refused_signal_for_an_exiting_leader(self):
+        # macOS refuses the probe for an exiting leader; only a reaped leader makes the refusal mean "nothing alive".
+        leader = lambda code: Mock(pid=1, returncode=code)
+        with patch.object(os, "killpg", return_value=None):
+            self.assertFalse(retry.group_gone(leader(None)))
+        with patch.object(os, "killpg", side_effect=ProcessLookupError):
+            self.assertTrue(retry.group_gone(leader(0)))
+        with patch.object(os, "killpg", side_effect=PermissionError):
+            self.assertFalse(retry.group_gone(leader(None)))
+            self.assertTrue(retry.group_gone(leader(-15)))
 
     def test_a_wrong_call_is_a_usage_error(self):
         self.assertEqual(64, run("0", "true").returncode)
