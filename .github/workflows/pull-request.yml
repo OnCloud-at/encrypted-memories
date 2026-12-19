@@ -168,6 +168,7 @@ jobs:
           python3 scripts/tests/test_verify_tests_script.py
           python3 .github/scripts/test_upgrade_checkpoints.py
           python3 -B scripts/tests/test_update_proton_sdk.py
+          python3 scripts/tests/test_ml_workflow_environments.py
           python3 .github/scripts/test_package_test_retry.py
           python3 .github/scripts/test_check_test_rules.py
           python3 .github/scripts/test_report_test_durations.py

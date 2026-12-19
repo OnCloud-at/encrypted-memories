@@ -175,9 +175,9 @@ tests, the iOS app tests and both platform builds before the merge. Changes only
 the root `README.md` or `SECURITY.md` skip these macOS jobs when the queue uses ALLGREEN and no Swift file changed;
 all other changes run them.
 For every gate that you did not run locally, write "covered by the merge queue" in the pull request. The iOS UI
-tests are the exception: the merge queue never runs them (issues #1134 and #1197). The jobs `iOS UI verification`
-and `iOS UI tests` stay in the workflow and finish as skipped, which GitHub reports as success, so the required
-checks stay satisfied.
+tests are the exception: the merge queue never runs them (issues #1134 and #1197). The worker `iOS UI verification`
+stays in the workflow and finishes as skipped. The required check `iOS UI tests` runs on Linux, confirms that the
+worker was skipped by the path policy, and finishes as success, so the required checks stay satisfied.
 
 If GitHub cancels a Mac job before it starts, a Linux job checks the assignment in the same merge group.
 Only the first attempt can request one replacement for each affected Mac. The replacement runs the same steps on the
@@ -191,8 +191,8 @@ The architecture check builds all required package products in one temporary Xco
 The check reads the dependency graph in the Xcode result bundle. It requires both the product and its module.
 Xcode can silently omit an unknown scheme entry, even when it reports a successful build.
 
-The local UI gate: run `./scripts/verify-ios-app-tests.sh ui` before you submit the pull request, on the iPhone 17
-simulator and on the iPhone Duo (see below), when the change touches `iOSApp`, `iOSWidget`, the `Shared` files that `project.yml` compiles into the app, `iOSUITests`, `VendorPatches`, a
+The local UI gate: run `./scripts/verify-ios-app-tests.sh ui` before you submit the pull request, on the default
+iPhone simulator and on the iPhone Duo (see below), when the change touches `iOSApp`, `iOSWidget`, the `Shared` files that `project.yml` compiles into the app, `iOSUITests`, `VendorPatches`, a
 workflow file, `project.yml`, a package manifest, the UI test tooling, a `Resources` bundle of a package, or a package
 module that the iOS app or a UI module reaches. `is_ui_relevant` and `UI_RELEVANT_MODULES` in
 `.github/scripts/queue_path_policy.py` define these paths once. To check a branch, fetch first and then run
@@ -218,6 +218,14 @@ fail once (`ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS=1` for `verify-tests.sh`; `-re
 for `xcodebuild`). The local gates keep the retry off, so a flaky test fails on your Mac. A test that fails twice, a crash,
 and a build error still fail the job. The job summary and a warning of the run name every test that passed only on a retry;
 fix such a test and do not leave it.
+
+The hosted iOS test run has a second retry next to the repeat of a failed test case. An attempt that runs longer than
+60 minutes is ended with its process group and runs once more (`.github/scripts/run_with_timeout_retry.py`). The step limit
+of 125 minutes holds both attempts. The wrapper never repeats a run that ends by itself, so a failed test is not run again by
+it. The job summary and a warning name this retry. They name no test, because the wrapper does not read the test output. The
+result bundle of the ended attempt is renamed (`-attempt1.xcresult`) and is not uploaded.
+A test that passes only on a retry passes the queue and shows in the warnings. A race that fails in a fraction of the runs can
+pass the queue this way, so fix each test that the warnings name.
 
 The UI wrapper can repeat one failed runner start. It requires exit 65 and a complete log with no test case.
 It accepts a runner bootstrap error or a Busy refusal from SpringBoard for the UI runner itself.
@@ -678,7 +686,8 @@ unset IOS_TEST_DESTINATION
 ```
 
 Without an override, app and UI tests select one available standard iPhone. They use the newest supported iOS version
-before they rank the models. They prefer iOS 27 (minimum 27.2) and fall back to iOS 26 (minimum 26.5).
+before they rank the models. Within a version they prefer the iPhone 17 Pro, then the iPhone 17 Pro Max, then the
+iPhone 17 (`.github/scripts/ios_simulator.py`). They prefer iOS 27 (minimum 27.2) and fall back to iOS 26 (minimum 26.5).
 The minimum versions come from `.github/scripts/release_upgrade_config.json`. The scripts report the selected version.
 The separate Duo job selects its own runtime. The default command fails if no supported standard iPhone is available.
 Use an explicit destination to diagnose another version or device.

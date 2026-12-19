@@ -1173,6 +1173,18 @@ class PullRequestWorkflowTests < Minitest::Test
   SETUP_UPDATE_NOTE = "After a deliberate change, update SETUP_FILES and SETUP_TESTS_IN_HYGIENE in the same pull request, " \
                       "so that the next change is checked against the new setup."
   HOSTED_RETRY_FLAGS = "-retry-tests-on-failure -test-iterations 2"
+  ML_WORKFLOW = "ml-model-release.yml"
+  # The files of scripts/tests that only ML_WORKFLOW runs (`unittest discover`). The hygiene job of the merge queue runs
+  # some of the other files of that folder by name, and `scripts/verify-tests.sh` runs another in the required package job.
+  ML_WORKFLOW_ONLY_TESTS = %w[
+    test_deactivate_ml_catalog_pair.py test_extract_ml_release_candidate.py test_ml_preview_workflow.py
+    test_ml_release_prepare_step.py test_r2_request.py test_verify_apple_vision_sdk_surface.py
+    test_verify_ml_release_pair.py
+  ].freeze
+  # Sources that these tests read and that no other path of ML_WORKFLOW lists.
+  ML_WORKFLOW_PATHS = %w[
+    scripts/tests/** scripts/verify-ml-release-pair.py scripts/verify-apple-vision-sdk-surface.py
+  ].freeze
 
   # The text without its comment lines: a name in a comment runs nothing.
   def without_comment_lines(text)
@@ -1191,19 +1203,27 @@ class PullRequestWorkflowTests < Minitest::Test
     hygiene = without_comment_lines(@workflow.fetch("jobs").fetch("repository-hygiene").fetch("steps").map { |step| step["run"].to_s }.join("\n"))
     absent = SETUP_TESTS_IN_HYGIENE.reject { |name| names_file?(hygiene, ".github/scripts/#{name}") }
     assert_empty absent, "The hygiene job no longer runs: #{absent.join(", ")}. #{SETUP_UPDATE_NOTE}"
-    # The nightly and Duo runs repeat a failed test case once, like the merge queue run (see the test above).
-    %w[nightly-ui-tests.yml duo-ui-tests.yml].each do |name|
-      steps = YAML.load_file(File.join(WORKFLOWS, name), aliases: true).fetch("jobs").values.flat_map { |job| job.fetch("steps", []) }
+    # The Duo jobs repeat a failed test case once, like the merge queue run (see the test above). The check reads each
+    # job on its own, so that one job cannot satisfy it for another.
+    { "nightly-ui-tests.yml" => "iphone-duo", "duo-ui-tests.yml" => "duo-ui" }.each do |name, job|
+      steps = YAML.load_file(File.join(WORKFLOWS, name), aliases: true).fetch("jobs").fetch(job).fetch("steps")
       assert(steps.any? { |step| step.dig("env", "IOS_TEST_EXTRA_XCODEBUILD_ARGS") == HOSTED_RETRY_FLAGS },
-             "#{name} no longer repeats a failed UI test case once (#{HOSTED_RETRY_FLAGS}). #{SETUP_UPDATE_NOTE}")
+             "The job #{job} of #{name} no longer repeats a failed UI test case once (#{HOSTED_RETRY_FLAGS}). #{SETUP_UPDATE_NOTE}")
     end
     # A test file runs when a workflow names it, when a file that runs names it or requires it (Ruby), or when a workflow
     # discovers its folder.
     files = Dir[File.join(root, ".github/scripts/test_*"), File.join(root, "scripts/tests/test_*")].sort
-    texts = Dir[File.join(root, ".github/workflows/*.yml")].map { |path| without_comment_lines(File.read(path)) }
+    workflow_paths = Dir[File.join(root, ".github/workflows/*.yml")]
+    texts = workflow_paths.map { |path| without_comment_lines(File.read(path)) }
+    # The package job runs scripts/verify-tests.sh, which names the test files that it runs.
+    texts_without_ml = workflow_paths.reject { |path| File.basename(path) == ML_WORKFLOW }.map { |path| without_comment_lines(File.read(path)) } +
+                       [without_comment_lines(File.read(File.join(root, "scripts/verify-tests.sh")))]
     runs = files.select { |path| texts.any? { |text| names_file?(text, path.delete_prefix("#{root}/")) } }
     # `unittest discover` runs the files of its folder that match its -p pattern (the default is test*.py). The ML model
     # release workflow runs it only for the paths that it lists, so it is no proof for another change.
+    # That workflow is not a required check and has no merge_group trigger. The other workflows alone run the files that
+    # ML_WORKFLOW_ONLY_TESTS does not list; the ML workflow alone runs the ones listed, on a pull request that touches
+    # one of its paths, on a release and by hand.
     texts.flat_map { |text| text.scan(%r{unittest discover -s scripts/tests(?: -p '([^']+)')?}) }.each do |(pattern)|
       runs += files.select { |path| path.include?("/scripts/tests/") && File.fnmatch(pattern || "test*.py", File.basename(path)) }
     end
@@ -1216,6 +1236,14 @@ class PullRequestWorkflowTests < Minitest::Test
 
       runs += more
     end
+    elsewhere = files.select { |path| texts_without_ml.any? { |text| names_file?(text, path.delete_prefix("#{root}/")) } }
+    only_ml = (files - elsewhere).select { |path| path.include?("/scripts/tests/") }.map { |path| File.basename(path) }
+    assert_equal ML_WORKFLOW_ONLY_TESTS.sort, only_ml.sort,
+                 "The test files of scripts/tests that only the workflow without a required check runs differ from ML_WORKFLOW_ONLY_TESTS. " \
+                 "List a new file there, or run it in a job of the merge queue."
+    ml = YAML.load_file(File.join(WORKFLOWS, ML_WORKFLOW), aliases: true)
+    ml_paths = (ml["on"] || ml.fetch(true)).fetch("pull_request").fetch("paths")
+    assert_empty ML_WORKFLOW_PATHS - ml_paths, "The paths of #{ML_WORKFLOW} no longer list the sources of the tests that only it runs. #{SETUP_UPDATE_NOTE}"
     assert_empty files - runs, "No job runs these test files: #{(files - runs).map { |path| path.delete_prefix("#{root}/") }.join(", ")}. #{SETUP_UPDATE_NOTE}"
   end
 
