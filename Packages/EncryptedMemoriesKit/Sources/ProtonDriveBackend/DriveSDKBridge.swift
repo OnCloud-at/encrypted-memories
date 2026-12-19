@@ -140,6 +140,18 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// Low-priority trash listing after the library lost photos, so photos trashed elsewhere get their
     /// thumbnails before the route opens. One task per bridge.
     private var trashListingTask: Task<Void, Never>?
+    /// The check of the event delta after a listing (`runEventDeltaCheck`). One at a time.
+    private var eventDeltaCheckTask: Task<Void, Never>?
+    /// Set by a disagreeing check, also when its state could not be saved: no check starts again in this session.
+    private var eventDeltaOff = false
+    /// The state of the check that could not be written, for the next load to write again.
+    private var eventDeltaStatePending: String?
+    /// Replaces the write of the state of the check in a test.
+    private var eventDeltaQualificationWrite: (@Sendable (String) -> Bool)?
+    #if DEBUG
+        /// The request priorities that the check read details with, for a test.
+        nonisolated let eventDeltaCheckObservation = EventDeltaCheckObservation()
+    #endif
     /// Orders identity reports: the coordinator applies only a report newer than the last one it applied, so a
     /// report that an actor hop delayed cannot replace a newer list.
     private var recentlyDeletedReportSequence: UInt64 = 0
@@ -444,6 +456,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             timelineLoadTask?.task.cancel()
             metadataReconciliation.retire()
             trashListingTask?.cancel()
+            eventDeltaCheckTask?.cancel()
             quotaRefresh?.cancel()
             photoNameBackfill.close()
         }
@@ -510,6 +523,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         let trashTask = trashListingTask
         trashListingTask = nil
         trashTask?.cancel()
+        let eventDeltaTask = eventDeltaCheckTask
+        eventDeltaCheckTask = nil
+        eventDeltaTask?.cancel()
 
         _ = await timelineTask?.result
         timelineProvisionalSnapshot = nil
@@ -517,6 +533,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         await timelineLoadWaiters.invalidateAndJoin()
         await metadataReconciliation.waitForCurrentPass()
         await trashTask?.value
+        await eventDeltaTask?.value
         // A cancelled waiter no longer waits for the remote index build; end the build before the identity stores
         // close after this shutdown. Releasing the service also ends its reference back to this bridge.
         let dedupeService = uploadDedupeService.withLock { service in
@@ -746,6 +763,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 timelineStore.map { $0.unmaterializedMediaTypeEvidenceNodeIDs(volumeID: root.volumeID) } ?? []
             let evidenceMayBeUnlisted = unmaterializedEvidenceNodeIDs.map { !$0.isEmpty } ?? true
             var enrichmentComplete = true
+            // The facts at the start of this load that make the event delta list the whole library.
+            let deltaConditions = TimelineEventDelta.Conditions(
+                hasPendingLocalUploads: !pendingUploadedNodeIDs.isEmpty,
+                hasUnmaterializedLocalEvidence: evidenceMayBeUnlisted,
+                hasPhotosAwaitingLibrary: recentlyDeleted.hasPhotosAwaitingLibrary,
+                hasRestoredPhotos: recentlyDeleted.hasRestoredPhotos,
+                continuityRecoveryRequired: continuityRecoveryRequired)
             // Only the local evidence changed since the last load for this server cursor: rebuild without a listing.
             let localSections = TimelineLocalRebuild.plan(
                 TimelineLocalRebuild.Conditions(
@@ -785,6 +809,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let listingReadAt = now()
             // Only a complete listing proves that a photo is not in Proton; it started after this moment.
             var listingStartedAt: Date?
+            // The events and the Live Photo motions of a listing, for the check of the event delta.
+            var listingEventChanges: TimelineRemoteEventChanges?
 
             switch source {
             case .authoritativePhotosList:
@@ -805,6 +831,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         supportSource = .continuity
                     }
                 }
+                listingEventChanges = remoteChanges
                 // This load moves the event cursor past these events, while the next listing can still return the
                 // removed files. The waits are saved before the cursor moves, so a relaunch keeps them. A seeding
                 // read that answered unknown blocks the save instead, and then the waits stay unknown like the file.
@@ -1066,6 +1093,27 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 continuityRecovery.reset()
             }
             try checkTimelineLoad(generation: generation)
+            // Only a listing with a bounded event range has events to check; a continuity recovery has none. The check of
+            // the event delta reads the saved library here, before this load replaces it; its requests run after the load
+            // ended, so they never hold the load back, and its own probe discards it when the cursor moved.
+            retryPendingEventDeltaState()
+            var eventDeltaCheck: TimelineEventDeltaCheckInput?
+            if let listingEventChanges, let cachedEventToken, let timelineStore, let photosShareID,
+                eventDeltaCheckTask == nil, !eventDeltaOff
+            {
+                eventDeltaCheck = TimelineEventDeltaCheckInput.prepare(
+                    listed: sections.flatMap(\.items), pages: listingEventChanges.pages,
+                    cachedEventToken: cachedEventToken, startEventToken: startEventToken,
+                    endEventToken: endEventToken,
+                    scope: .init(volumeID: root.volumeID, photosShareID: photosShareID, photosRootLinkID: root.nodeID),
+                    conditions: deltaConditions, mediaTypeEvidence: mediaTypeEvidence,
+                    mayReadMotions: mediaTypeRead.canRefine,
+                    qualification: TimelineEventDeltaQualification(
+                        read: timelineStore.eventDeltaQualification(), appVersion: Self.eventDeltaAppVersion),
+                    storedValidationToken: { timelineStore.validationToken() },
+                    motionRuleIsCurrent: { timelineStore.relatedVideosChosen(by: LivePhotoMotionLinks.rule) },
+                    savedItems: { try? timelineStore.cachedTimelineSnapshot()?.sections.flatMap(\.items) })
+            }
             let commit = TimelineLoadCommitPolicy.decide(
                 startEventToken: startEventToken,
                 endEventToken: endEventToken,
@@ -1142,6 +1190,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 .libraryLoadSucceeded, sourcePath: supportSource,
                 count: source == .localStore ? nil : librarySupport.listedPhotoCount)
             measurementOutcome = enrichmentComplete ? .success : .partial
+            if let eventDeltaCheck { startEventDeltaCheck(eventDeltaCheck) }
             return TimelineLoadSnapshot(
                 sections: sections, validationToken: validationToken, listingStartedAt: listingStartedAt)
         } catch is TimelineContinuityRecoveryPendingError {
@@ -1356,10 +1405,158 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 photosShareID: photosShareID,
                 to: &changes
             )
+            changes.pages.append(page)
             eventID = page.eventID
             if !page.hasMore { return changes }
         }
     }
+
+    /// The app version and build that the event delta check counts for. A new version checks again from zero.
+    static let eventDeltaAppVersion: String = {
+        let info = AppBuildInfo()
+        return "\(info.version ?? "?") (\(info.build ?? "?"))"
+    }()
+
+    /// Starts the check unless one runs or the bridge shut down. True when it started.
+    @discardableResult
+    private func startEventDeltaCheck(_ input: TimelineEventDeltaCheckInput) -> Bool {
+        guard !isShutDown, eventDeltaCheckTask == nil else { return false }
+        eventDeltaCheckTask = Task(priority: .utility) { [weak self] in
+            await self?.runEventDeltaCheck(input)
+        }
+        return true
+    }
+
+    /// Runs the check of the event delta (`TimelineEventDeltaCheckInput.perform`) and records its result. The work runs
+    /// in a task of its own, off this actor: the planner and the comparison sort the whole library, and thumbnail and
+    /// viewer calls must not wait behind them. Only the event probe and the writes return to the actor. At most
+    /// `TimelineEventDelta.maximumRounds` rounds of details batches of up to 150 links, then one event probe. A result
+    /// counts only when the event cursor did not move since the listing, so a change after the listing cannot turn the
+    /// delta off. A failed read changes no count. A disagreement turns the delta off in memory first, so a failed
+    /// write cannot keep it on, and it is written even while the bridge shuts down: the store closes after this task.
+    private func runEventDeltaCheck(_ input: TimelineEventDeltaCheckInput) async {
+        defer { eventDeltaCheckTask = nil }
+        guard let timelineStore else { return }
+        var qualification = input.qualification
+        qualification.recordAttempt()
+        // Counted before the first request: a check that the end of the app interrupts is an attempt, too.
+        saveEventDeltaState(qualification.stored)
+        let outcome: TimelineEventDeltaCheckOutcome?
+        do {
+            let work = Task.detached(priority: .utility) { [self, requestGovernor, driveSession] in
+                try await requestGovernor.causes.run(.timelineDelta, replacing: true) {
+                    try await ProtonRequestContext.$priority.withValue(.background) {
+                        try await input.perform(
+                            readFacts: { ids in
+                                var facts: [TimelineEventDelta.LinkFacts] = []
+                                for batch in Self.metadataBatches(ids) {
+                                    #if DEBUG
+                                        self.eventDeltaCheckObservation.record(ProtonRequestContext.priority)
+                                    #endif
+                                    facts += try await driveSession.fetchAlbumPhotoMetadata(
+                                        volumeID: input.plan.volumeID, linkIDs: batch
+                                    ).map(TimelineEventDelta.LinkFacts.init)
+                                }
+                                return facts
+                            },
+                            // The videos of rebuilt Live Photos are read the way the update reads them: the saved
+                            // videos hold, the rest are read, and the listing's own choice is not used.
+                            readMotions: { asked in
+                                try await self.livePhotoMotions(
+                                    of: asked, volumeID: input.plan.volumeID, evidence: input.plan.mediaTypeEvidence,
+                                    allowMetadataRequests: input.mayReadMotions,
+                                    stored: TimelineEventDelta.storedMotions(asked: asked, saved: input.plan.saved))
+                            },
+                            probeCursor: {
+                                let probe = try await self.volumeEventProbe(
+                                    volumeID: input.plan.volumeID, cursor: input.plan.cursor, priority: .background)
+                                return TimelineEventDeltaCursorProbe(
+                                    cursor: probe.cursor, scopeAccessLost: probe.scopeAccessLost,
+                                    requiresAuthoritativeRefresh: probe.requiresAuthoritativeRefresh)
+                            })
+                    }
+                }
+            }
+            outcome = try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            DebugLog.log("timeline: event delta check skipped - \(error)")
+            librarySupport.eventDeltaLastFallback = "readFailed"
+            outcome = nil
+        }
+        switch outcome {
+        case nil, .cursorMoved:
+            break
+        case .fallback(let reason):
+            librarySupport.eventDeltaLastFallback = reason
+            qualification.recordFallback(reason: reason)
+        case .compared(let agrees, let kinds, let hadEvents):
+            if agrees {
+                qualification.recordMatch(kinds: kinds, hadEvents: hadEvents)
+            } else {
+                // Off in memory first: a failed write below must not leave the delta on for this session.
+                eventDeltaOff = true
+                qualification.recordMismatch(kinds: kinds)
+                DebugLog.log("timeline: event delta disagreed with the listing; off until the next app version")
+            }
+        }
+        saveEventDeltaState(qualification.stored)
+    }
+
+    /// Writes the state of the check. A write that fails is kept and tried again by the next load, so a disagreement
+    /// that could not be written is not lost while this process runs.
+    private func saveEventDeltaState(_ text: String?) {
+        guard let timelineStore, let text else { return }
+        let write = eventDeltaQualificationWrite ?? { timelineStore.setEventDeltaQualification($0) }
+        if write(text) {
+            eventDeltaStatePending = nil
+        } else {
+            eventDeltaStatePending = text
+            DebugLog.log("timeline: event delta check state not saved; trying again with the next load")
+        }
+    }
+
+    private func retryPendingEventDeltaState() {
+        guard let text = eventDeltaStatePending else { return }
+        saveEventDeltaState(text)
+    }
+
+    #if DEBUG
+        /// Waits until a started check of the event delta ended.
+        func waitForEventDeltaCheck() async {
+            await eventDeltaCheckTask?.value
+        }
+
+        /// Starts a check of a test as a load would. True when it started.
+        func startEventDeltaCheckForTesting(_ input: TimelineEventDeltaCheckInput) -> Bool {
+            startEventDeltaCheck(input)
+        }
+
+        /// Lets a test fail the write of the state of the check.
+        func failEventDeltaQualificationWrites() {
+            eventDeltaQualificationWrite = { _ in false }
+        }
+
+        /// Ends `failEventDeltaQualificationWrites()`.
+        func restoreEventDeltaQualificationWrites() {
+            eventDeltaQualificationWrite = nil
+        }
+
+        /// Hands every state that the check writes to `record` instead of the store.
+        func recordEventDeltaQualificationWrites(_ record: @escaping @Sendable (String) -> Void) {
+            eventDeltaQualificationWrite = { text in
+                record(text)
+                return true
+            }
+        }
+
+        var eventDeltaIsOffInMemory: Bool { eventDeltaOff }
+    #endif
 
     /// Shares existing MIME batches with order inspection over one complete inventory snapshot.
     private func scheduleMediaTypeReconciliation(
@@ -2492,9 +2689,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// reads exactly those photos again.
     private func livePhotoMotions(
         of livePhotos: [String: [String]], volumeID: String, evidence: [String: String],
-        allowMetadataRequests: Bool
+        allowMetadataRequests: Bool, stored givenStored: [String: LivePhotoMotion]? = nil
     ) async throws -> [String: LivePhotoMotion] {
-        let stored = LivePhotoMotionLinks.storedMotions(of: livePhotos, volumeID: volumeID, in: timelineStore)
+        let stored =
+            givenStored ?? LivePhotoMotionLinks.storedMotions(of: livePhotos, volumeID: volumeID, in: timelineStore)
         let answer = try await livePhotoMotionLinks.motions(
             of: livePhotos, stored: stored, evidence: evidence, allowFetch: allowMetadataRequests
         ) {
@@ -3470,6 +3668,21 @@ extension DriveSDKBridge: LibrarySyncSupportSource {
             max(0, now.timeIntervalSince($0))
         }
         result.photosTrashedHereAwaitingLibrary = recentlyDeleted.photosTrashedHereAwaitingLibraryCount
+        // The state of the check lives in the store, so the counts are there after a relaunch and need no check first.
+        if let timelineStore {
+            if let state = TimelineEventDeltaQualification(
+                read: timelineStore.eventDeltaQualification(), appVersion: Self.eventDeltaAppVersion)
+            {
+                result.eventDeltaMatches = state.matches
+                result.eventDeltaMismatches = state.mismatches
+                result.eventDeltaChecks = state.checks
+                result.eventDeltaAttempts = state.attempts
+                result.eventDeltaRoleFieldMissing = state.roleFieldMissing
+                result.eventDeltaMismatchedKinds = state.mismatchedKinds.isEmpty ? nil : state.mismatchedKinds
+            } else {
+                result.eventDeltaLastFallback = "stateUnreadable"
+            }
+        }
         return result
     }
 

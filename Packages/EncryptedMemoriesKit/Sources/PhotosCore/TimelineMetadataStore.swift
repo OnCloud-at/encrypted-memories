@@ -208,6 +208,13 @@ public enum TimelineMetadataReadError: Error {
     case readFailed
 }
 
+/// A `store_meta` value as its reader gets it: the text, no text, or a read that failed.
+public enum StoredMetaValue: Equatable, Sendable {
+    case stored(String)
+    case absent
+    case unreadable
+}
+
 /// App-owned SQLite timeline metadata store (schema v1). UI-free, SDK-free, platform-universal:
 /// raw SQLite C API over `Foundation` + Core value types only, with platform tuning injected via
 /// `LibraryDatabasePolicy`.
@@ -243,6 +250,7 @@ public final class TimelineMetadataStore {
     private static let metaValidationTokenStoredAtKey = "timeline.validationTokenStoredAt"
     private static let metaMediaTypeEvidenceRevisionKey = "mediaTypeEvidence.revision"
     private static let metaRelatedVideoRuleKey = "timeline.relatedVideoRule"
+    private static let metaEventDeltaQualificationKey = "timeline.eventDeltaQualification"
 
     private enum ValidationTokenUpdate {
         case preserve
@@ -1128,6 +1136,23 @@ public final class TimelineMetadataStore {
     public func relatedVideosChosen(by rule: String) -> Bool {
         guard let mark = relatedVideoRuleMark(rule) else { return false }
         return readMeta(Self.metaRelatedVideoRuleKey) == mark
+    }
+
+    /// The stored state of the check that lets the saved library follow the volume events: the stored text, no stored
+    /// text, or a read that failed. The owner must tell the last two apart, because a state that it cannot read may hold
+    /// a switch-off. `store_meta` holds it; the schema stays unchanged.
+    public func eventDeltaQualification() -> StoredMetaValue {
+        switch metaRead(Self.metaEventDeltaQualificationKey) {
+        case .stored(let value): .stored(value)
+        case .absent: .absent
+        case .unreadable: .unreadable
+        }
+    }
+
+    /// Stores the state of the event delta check; false when the write failed.
+    @discardableResult
+    public func setEventDeltaQualification(_ value: String) -> Bool {
+        writeMeta(Self.metaEventDeltaQualificationKey, value)
     }
 
     /// The mark of `rule` for the stored generation, or nil when the generation cannot be read: a mark for generation 0

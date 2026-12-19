@@ -334,6 +334,8 @@ struct TimelineRemoteEventChanges: Equatable {
     var active: Set<String> = []
     /// Files that were deleted or moved to the trash. The photos listing can still return them for a short time.
     var removed: Set<String> = []
+    /// Every page of the range, in feed order, for the event delta (`TimelineEventDelta`).
+    var pages: [VolumeEventPage] = []
 }
 
 /// Which changed files the photos listing must show before a load may commit. A related file, such as the original of

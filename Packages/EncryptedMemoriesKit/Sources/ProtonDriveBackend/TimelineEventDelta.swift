@@ -303,6 +303,8 @@ enum TimelineEventDelta {
             // library.
             if let share = event.contextShareID, share != photosShareID { return .failure(.foreignOrMissingShare) }
             if event.eventType == deleteKind {
+                // A delete event usually names neither share nor kind; one that names a folder or an album is no photo.
+                if let type = event.linkType, type != fileType { return .failure(.notAFile) }
                 result[id] = .removed
                 continue
             }

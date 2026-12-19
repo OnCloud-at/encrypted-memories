@@ -267,8 +267,8 @@ private struct PhotosListResponse: Decodable {
     enum CodingKeys: String, CodingKey { case photos = "Photos" }
 }
 
-struct VolumeEventPage: Decodable {
-    struct Item: Decodable {
+struct VolumeEventPage: Decodable, Equatable {
+    struct Item: Decodable, Equatable {
         let eventType: Int
         let linkID: String
         let contextShareID: String?
