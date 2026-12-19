@@ -779,6 +779,25 @@ public final class SmartSearchDiscoveryScheduler {
                 else { return }
                 paint = kept
             }
+            // The saved rows show with their previews already decoded from the encrypted cache. The wait is bounded,
+            // and the checks above run again after it.
+            if let warm = self.warmer {
+                await warm(SmartSearchDiscoveryModel.previewUIDs(of: paint.forYouRows()))
+                guard await lease.isCurrent() else {
+                    // The search state ended during the wait: the record is read again with the next input.
+                    self.firstPaintJudgedKey = nil
+                    return
+                }
+                // The account scope can end without the search state ending.
+                guard let now = self.input, now.firstPaintIsSettled else { return }
+                if now.revision != current.revision {
+                    guard
+                        let kept = paint.removing(
+                            photos: Self.changedPhotos(from: current.sections, to: now.sections))
+                    else { return }
+                    paint = kept
+                }
+            }
             if self.discovery.installFirstPaint(paint) {
                 self.firstPaintLease = lease
                 PhotoDiagnostics.shared.emit("SearchSuggestions", ["event": "firstPaintShown"], throttleSeconds: 10)
