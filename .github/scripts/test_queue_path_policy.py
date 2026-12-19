@@ -103,6 +103,8 @@ class UiEndToEndTests(unittest.TestCase):
             ('.github/scripts/ios_simulator.py', True, 'the simulator selector controls the UI destination'),
             ('.github/scripts/release_upgrade_config.json', True, 'the available OS configurations control the UI destination'),
             ('.github/scripts/nightly_ui_evidence.py', True, 'the result bundle controls the UI runner retry'),
+            ('.github/scripts/stop_after_failed_cases.py', True, 'the stop after failed cases ends the UI run'),
+            ('.github/scripts/run_with_timeout_retry.py', True, 'the stop after failed cases ends the group with its code'),
             ('Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Assets.json',
              True, 'the Resources bundle rule'),
             ('Packages/EncryptedMemoriesKit/Sources/AccountStateCore/Resources/FeatureFlags.json',
