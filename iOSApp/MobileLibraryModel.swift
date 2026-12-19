@@ -330,8 +330,12 @@ final class MobileLibraryModel {
     /// A complete local inventory can restore its matching suggestions before server validation or thumbnails.
     /// Source recovery still retires the account-owned scheduler before admitting replacement content.
     var allowsSuggestionCacheRestore: Bool {
-        favoriteFilterAvailability == .available
-            && loadState.knownCount != nil && !isRecoveringScope && !isSigningOut
+        favoriteFilterAvailability == .available && allowsFirstPaintSuggestions
+    }
+    /// The last saved rows carry no result set, so they need neither the favorites nor a finished refresh. They
+    /// show while the library on screen is known and its account scope is open.
+    var allowsFirstPaintSuggestions: Bool {
+        loadState.knownCount != nil && !isRecoveringScope && !isSigningOut
     }
     /// Indicates that explicit sign-out is closing account owners and deleting account data.
     /// Transient session replacement does not set this flag.

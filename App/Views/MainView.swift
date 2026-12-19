@@ -104,7 +104,7 @@ struct MainView: View {
     /// is configured; publishes ranked UIDs the timeline widens its lexical results with.
     @State private var semanticQuery: MLSmartSearchQueryCoordinator?
     @State private var searchScope: MLSearchScope = .all
-    @State private var searchDebounceTask: Task<Void, Never>?
+    @State private var searchDebounce = SearchCommitDebounce()
     @State private var searchHistory = TimelineSearchHistory()
     private var searchDiscovery: SmartSearchDiscoveryModel { model.searchSuggestions.discovery }
     @State private var searchHold = LibraryRuntimeActivityHold(.search)
@@ -114,6 +114,8 @@ struct MainView: View {
     @State private var pendingSuggestionText: String?
     /// Bounds the wait for `pendingSuggestionText`; cancelled when the text changes or is decided.
     @State private var pendingSuggestionDeadlineTask: Task<Void, Never>?
+    /// A saved row that was chosen before its result set existed. Its title runs as text until the row resolves.
+    @State private var pendingSavedSuggestion: TimelineSearchSuggestion?
     // Shared-element transition between a photo and its grid cell.
     @State private var gridProxy = GridProxy<PhotoUID>()
     @State private var mapClusterGridProxy = GridProxy<PhotoUID>()
@@ -752,8 +754,7 @@ struct MainView: View {
     }
 
     private func handleDisappear() {
-        searchDebounceTask?.cancel()
-        searchDebounceTask = nil
+        searchDebounce.cancel()
         clearPendingSuggestionText()
         cancelVeilTasks()
         libraryRefresh.cancelBackupUploadRefresh()
@@ -2128,7 +2129,7 @@ struct MainView: View {
     }
 
     private func scheduleSearchCommit(_ value: String) {
-        searchDebounceTask?.cancel()
+        searchDebounce.cancel()
         if semanticQuery == nil, let smartSearch = model.smartSearch {
             semanticQuery = MLSmartSearchQueryCoordinator(
                 lifecycle: smartSearch.lifecycleActor,
@@ -2144,7 +2145,7 @@ struct MainView: View {
         case .deferUntilRefresh:
             // The menu delivers a click as plain text. While the suggestions are not current, the text and the
             // grid stay as they are; `resolvePendingSuggestionText` decides after the refresh or the deadline.
-            searchDebounceTask = nil
+            searchDebounce.cancel()
             pendingSuggestionText = value
             pendingSuggestionDeadlineTask = Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
@@ -2152,6 +2153,9 @@ struct MainView: View {
                 resolvePendingSuggestionText(force: true)
             }
         case .text:
+            scheduleTextCommit(value)
+        case .savedRow(let saved):
+            pendingSavedSuggestion = saved
             scheduleTextCommit(value)
         }
     }
@@ -2171,7 +2175,8 @@ struct MainView: View {
         committedSuggestion = suggestion
         committedSearchText = value
         recordSearchHistory(suggestion.query)
-        searchDebounceTask = nil
+        // A text commit that is still waiting must not overwrite this result set later.
+        searchDebounce.cancel()
     }
 
     /// A suggestion's result set answers only the Smart Search scope. When the scope changes while the field shows
@@ -2193,6 +2198,26 @@ struct MainView: View {
         pendingSuggestionDeadlineTask?.cancel()
         pendingSuggestionDeadlineTask = nil
         pendingSuggestionText = nil
+        pendingSavedSuggestion = nil
+    }
+
+    /// Applies the shared decision for a saved row that was chosen before its result set existed.
+    private func resolvePendingSavedSuggestion() {
+        guard let saved = pendingSavedSuggestion else { return }
+        switch searchDiscovery.savedSelection(
+            saved, text: searchText, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot,
+            scope: searchScope)
+        {
+        case .resolved(let current):
+            pendingSavedSuggestion = nil
+            // The field shows the current title of the row, as on iPhone and iPad.
+            if !current.owns(searchText: searchText) { searchText = current.query }
+            commitSuggestion(current, text: current.query)
+        case .ended:
+            pendingSavedSuggestion = nil
+        case .waiting:
+            break
+        }
     }
 
     /// Decides a deferred search text as soon as the published suggestions are final for the kind that owned
@@ -2213,7 +2238,7 @@ struct MainView: View {
     }
 
     private func scheduleTextCommit(_ value: String) {
-        searchDebounceTask?.cancel()
+        searchDebounce.cancel()
         semanticQuery?.update(query: value)
         if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             committedSuggestion = nil
@@ -2221,7 +2246,7 @@ struct MainView: View {
             // Clearing the search returns the full timeline to its newest item.
             routeInitialScrollAnchor = nil
             routeScrollGeneration += 1
-            searchDebounceTask = nil
+            searchDebounce.cancel()
             return
         }
         if temporalMode != .allPhotos {
@@ -2230,14 +2255,11 @@ struct MainView: View {
                 focusedTemporalYear = nil
             }
         }
-        searchDebounceTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled else { return }
+        searchDebounce.schedule(after: .milliseconds(280)) {
             routeInitialScrollAnchor = nil
             routeScrollGeneration += 1
             committedSuggestion = nil
             committedSearchText = value
-            searchDebounceTask = nil
         }
     }
 
@@ -2250,14 +2272,17 @@ struct MainView: View {
             .onChange(of: searchDiscovery.settledGeneration) { _, _ in
                 rebindCommittedSuggestion()
                 resolvePendingSuggestionText()
+                resolvePendingSavedSuggestion()
             }
             .onChange(of: ObjectIdentifier(searchDiscovery)) { _, _ in
                 rebindCommittedSuggestion()
                 resolvePendingSuggestionText()
+                resolvePendingSavedSuggestion()
             }
             // The first publish already decides a deferred title that no place or visual concept owned.
             .onChange(of: searchDiscovery.isCurrent(content: searchDiscoveryContent)) { _, _ in
                 resolvePendingSuggestionText()
+                resolvePendingSavedSuggestion()
             }
             .onChange(of: searchText) { _, _ in updateSearchActivity() }
             .onChange(of: scenePhase) { _, _ in updateSearchActivity() }
@@ -2274,6 +2299,7 @@ struct MainView: View {
                     smartSearch: model.smartSearch,
                     libraryIsSettled: librarySettled && !backgroundLibraryActivityActive,
                     cacheContentIsSettled: suggestionCacheContentReady,
+                    firstPaintIsSettled: firstPaintContentReady,
                     placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil,
                     locationEvidence: mapAndPlacesEnabled
                         ? OfflineLibraryManager.shared.locationIndex.placeEvidence() : nil
@@ -2337,11 +2363,17 @@ struct MainView: View {
             placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil
         ) + "|librarySettled:\(librarySettled)|thumbnailWork:\(backgroundLibraryActivityActive)"
             + "|cacheContentSettled:\(suggestionCacheContentReady)"
+            + "|firstPaintSettled:\(firstPaintContentReady)"
             + "|mapAndPlaces:\(mapAndPlacesEnabled)"
     }
 
     private var suggestionCacheContentReady: Bool {
-        favoritesLoaded && timelineModel.initialLibraryLoadState.knownCount != nil
+        favoritesLoaded && firstPaintContentReady
+    }
+
+    /// The saved rows carry no result set, so they need only the known library, not the favorites.
+    private var firstPaintContentReady: Bool {
+        timelineModel.initialLibraryLoadState.knownCount != nil
     }
 
     private var searchDiscoveryContent: SmartSearchContentIdentity {
@@ -2388,8 +2420,7 @@ struct MainView: View {
             if !current.owns(searchText: normalizedCommittedSearchText) {
                 // The title changed: the field, the committed text and the stored suggestion must agree, or
                 // the grid would lose the suggestion and run the old title as text.
-                searchDebounceTask?.cancel()
-                searchDebounceTask = nil
+                searchDebounce.cancel()
                 clearPendingSuggestionText()
                 committedSearchText = current.query
                 searchText = current.query
@@ -2408,8 +2439,7 @@ struct MainView: View {
     }
 
     private func clearUnavailableSuggestionSearch() {
-        searchDebounceTask?.cancel()
-        searchDebounceTask = nil
+        searchDebounce.cancel()
         clearPendingSuggestionText()
         semanticQuery?.clear()
         committedSuggestion = nil

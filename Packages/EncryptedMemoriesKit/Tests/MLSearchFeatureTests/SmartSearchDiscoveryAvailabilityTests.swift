@@ -75,6 +75,7 @@ import TimelineCore
                 #expect(suggestion.id == place.id)
             case .deferUntilRefresh: label = "defer"
             case .text: label = "text"
+            case .savedRow: label = "saved"
             }
             #expect(label == expected, "\(text) displayable=\(displayable.count) current=\(isCurrent)")
         }

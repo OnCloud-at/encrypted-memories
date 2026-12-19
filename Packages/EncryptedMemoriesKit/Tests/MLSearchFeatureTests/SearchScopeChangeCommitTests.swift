@@ -32,6 +32,7 @@ import TimelineCore
         case .text: "text"
         case .deferUntilRefresh: "deferred"
         case .structured: "structured"
+        case .savedRow: "saved"
         }
     }
 

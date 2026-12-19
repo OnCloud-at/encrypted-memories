@@ -72,7 +72,7 @@ struct MobileTimelineScreen: View {
     /// The structured suggestion that owned `committedSearchText` when it was committed. It keeps the result
     /// authoritative while an edit of its title is still debouncing.
     @State private var committedSuggestion: TimelineSearchSuggestion?
-    @State private var searchDebounceTask: Task<Void, Never>?
+    @State private var searchDebounce = SearchCommitDebounce()
     @State private var semanticQuery: MLSmartSearchQueryCoordinator?
     /// Identity of the lifecycle the coordinator is bound to - a new session rebinds it.
     @State private var semanticQueryLifecycle: ObjectIdentifier?
@@ -205,16 +205,21 @@ struct MobileTimelineScreen: View {
                 .onChange(of: activeSearchSuggestion) { _, suggestion in
                     // The search tab replaces the selected suggestion with its current version after a library
                     // change. The grid follows it while the committed text still shows its title.
-                    guard
-                        let suggestion = SmartSearchDiscoveryModel.answeringSuggestion(
-                            suggestion, for: normalizedCommittedSearchText),
-                        committedSuggestion?.id == suggestion.id
-                    else { return }
-                    committedSuggestion = suggestion
+                    if let current = SmartSearchDiscoveryModel.answeringSuggestion(
+                        suggestion, for: normalizedCommittedSearchText),
+                        committedSuggestion?.id == current.id
+                    {
+                        committedSuggestion = current
+                    } else if committedSuggestion == nil,
+                        SmartSearchDiscoveryModel.usesSuggestionResults(in: searchScope),
+                        SmartSearchDiscoveryModel.answeringSuggestion(suggestion, for: searchText) != nil
+                    {
+                        // A saved row was searched as text before its result set existed. Commit the result set.
+                        scheduleSearchCommit(searchText)
+                    }
                 }
                 .onDisappear {
-                    searchDebounceTask?.cancel()
-                    searchDebounceTask = nil
+                    searchDebounce.cancel()
                 }
                 .task(id: nameQuery) {
                     photoNames = await TimelineFileNameSearchSource.names(forQuery: nameQuery, from: model.backend)
@@ -884,7 +889,7 @@ struct MobileTimelineScreen: View {
     /// keystroke (it debounces internally and discards stale epochs), while the committed
     /// lexical query updates after a short pause so the grid never refilters per keystroke.
     private func scheduleSearchCommit(_ value: String) {
-        searchDebounceTask?.cancel()
+        searchDebounce.cancel()
         let normalizedValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if normalizedValue.isEmpty {
             if searchSessionActive {
@@ -921,22 +926,17 @@ struct MobileTimelineScreen: View {
             semanticQuery?.clear()
             committedSuggestion = suggestion
             committedSearchText = value
-            searchDebounceTask = nil
             return
         }
         semanticQuery?.update(query: value)
         if normalizedValue.isEmpty {
             committedSuggestion = nil
             committedSearchText = ""
-            searchDebounceTask = nil
             return
         }
-        searchDebounceTask = Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
-            guard !Task.isCancelled else { return }
+        searchDebounce.schedule(after: .milliseconds(280)) {
             committedSuggestion = nil
             committedSearchText = value
-            searchDebounceTask = nil
         }
     }
 

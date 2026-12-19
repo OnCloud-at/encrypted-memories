@@ -146,6 +146,17 @@ public actor MLSmartSearchLifecycle {
     /// Bumped on every activation/deactivation; in-flight queries from an older generation
     /// discard their results.
     private var sessionGeneration: UInt64 = 0
+    /// Retires every first-paint lease when a purge removes the record, also when Smart Search was already off and
+    /// the search state stays the same. Every other removal changes the search state, which ends the lease too.
+    private var firstPaintGeneration: UInt64 = 0
+    /// First-paint reads that arrived before `start()` restored the saved state.
+    private var stateRestoreWaiters: [CheckedContinuation<Void, Never>] = []
+    #if DEBUG
+        private var stateRestoreWaiterAddedForTesting: (@Sendable () -> Void)?
+        func onStateRestoreWaiterForTesting(_ added: @escaping @Sendable () -> Void) {
+            stateRestoreWaiterAddedForTesting = added
+        }
+    #endif
     private var lastCoverage = MLIndexCoverage(total: 0, indexed: 0, permanentlyUnindexable: 0)
     private var lastNativeProgress: MLDerivedPipelineProgress?
     private var semanticUnavailableAssetUIDs: Set<PhotoUID> = []
@@ -259,6 +270,72 @@ public actor MLSmartSearchLifecycle {
         )
     }
 
+    /// The first-paint record needs neither a model session nor a catalog read, so a cold start can read it at once.
+    /// It is available only after the saved state is restored and while no purge or model switch is journaled:
+    /// until then the record could belong to data that is being deleted. The lease names the current search state
+    /// and stays current only while that state lasts, so a record is never shown or written for another state.
+    /// A lease for a write does not read the record.
+    public func firstPaintAccess(readsRecord: Bool = true) async -> MLSearchFirstPaintAccess? {
+        guard let cache = deps.suggestionCache else { return nil }
+        // A read that comes before the start waits for the saved state, never for the network or a model.
+        if !started, !isShutDown {
+            await withCheckedContinuation { continuation in
+                stateRestoreWaiters.append(continuation)
+                #if DEBUG
+                    stateRestoreWaiterAddedForTesting?()
+                #endif
+            }
+        }
+        guard firstPaintLeaseIsAllowed() else { return nil }
+        let generation = firstPaintGeneration
+        let state = firstPaintState()
+        var data: Data?
+        if readsRecord {
+            do {
+                data = try cache.loadFirstPaint()
+            } catch {
+                PhotoDiagnostics.shared.increment("ml.suggestions.firstPaintReadFailed")
+            }
+        }
+        return MLSearchFirstPaintAccess(
+            data: data, state: state,
+            isCurrent: { [weak self] in
+                await self?.firstPaintLeaseIsCurrent(generation: generation, state: state) == true
+            },
+            save: { [weak self] payload in
+                guard let self else { throw CancellationError() }
+                try await self.saveFirstPaint(payload, generation: generation, state: state)
+            }
+        )
+    }
+
+    /// A first-paint record exists only for a model that was activated: the scheduler writes it after a completed
+    /// result, which needs a model session. A selection that never activated (`activatedRevision == nil`) changes
+    /// without a journal and without removing the record, because no record can exist for it, and a lease for it
+    /// refuses the write of a result that a session did not compute. A switch that returns to an earlier state
+    /// (A to B to A on the same revision) makes the state equal again; the switch cleanup bumps the generation
+    /// so an earlier lease stays retired.
+    private func firstPaintState() -> MLSearchFirstPaintState {
+        MLSearchFirstPaintState(
+            isEnabled: persistent.isEnabled, selectedModelID: persistent.selectedModelID,
+            activatedRevision: persistent.activatedRevision, activatedDescriptor: persistent.activatedDescriptor)
+    }
+
+    private func firstPaintLeaseIsAllowed() -> Bool {
+        started && !isShutDown && !Task.isCancelled && !stateLoadFailed && persistent.pendingOperation == nil
+    }
+
+    private func firstPaintLeaseIsCurrent(generation: UInt64, state: MLSearchFirstPaintState) -> Bool {
+        generation == firstPaintGeneration && state == firstPaintState() && firstPaintLeaseIsAllowed()
+    }
+
+    private func saveFirstPaint(_ data: Data, generation: UInt64, state: MLSearchFirstPaintState) throws {
+        try Task.checkCancellation()
+        guard firstPaintLeaseIsCurrent(generation: generation, state: state), let cache = deps.suggestionCache
+        else { throw MLSmartSearchQueryError.staleEpoch }
+        try cache.saveFirstPaint(data)
+    }
+
     private func suggestionCacheIdentity() -> MLSearchSuggestionCacheIdentity? {
         guard started, !isShutDown, !Task.isCancelled, !stateLoadFailed, persistent.pendingOperation == nil else {
             return nil
@@ -345,9 +422,12 @@ public actor MLSmartSearchLifecycle {
         guard deps.featureAvailability == .available else {
             phase = .disabled
             emit()
+            resumeStateRestoreWaiters()
             return
         }
-        guard restorePersistentState() else { return }
+        let restored = restorePersistentState()
+        resumeStateRestoreWaiters()
+        guard restored else { return }
         // Publish the durable user intent before any capability probe, catalog request, database
         // setup or model load can suspend. Controllers must never invent "off" while an enabled
         // cold start is still restoring its runtime.
@@ -370,6 +450,12 @@ public actor MLSmartSearchLifecycle {
             isCatalogVerified = true
             emit()
         }
+    }
+
+    private func resumeStateRestoreWaiters() {
+        let waiters = stateRestoreWaiters
+        stateRestoreWaiters = []
+        for waiter in waiters { waiter.resume() }
     }
 
     private func restorePersistentState() -> Bool {
@@ -430,6 +516,7 @@ public actor MLSmartSearchLifecycle {
     public func shutdown() async {
         guard !isShutDown else { return }
         isShutDown = true
+        resumeStateRestoreWaiters()
         activationGeneration &+= 1
         recommendedStartTask?.cancel()
         await stopActivations()
@@ -1355,6 +1442,14 @@ public actor MLSmartSearchLifecycle {
                     return
                 }
                 resetSemanticState()
+                // Saved rows of the earlier revision or descriptor passed its sensitive-photo check, not this one.
+                // The search state names both, so every earlier lease ends here and a record that this removal
+                // fails to delete is never read: its state is not the state of the new activation.
+                do {
+                    try deps.suggestionCache?.removeFirstPaint()
+                } catch {
+                    PhotoDiagnostics.shared.increment("ml.suggestions.firstPaintRemoveFailed")
+                }
             }
             persistent.activatedRevision = record.revision
             persistent.activatedDescriptor = entry.descriptor
@@ -2318,6 +2413,8 @@ public actor MLSmartSearchLifecycle {
         {
             return false
         }
+        // A switch that returns to the earlier model on the same revision makes the search state equal again.
+        firstPaintGeneration &+= 1
         do {
             try deps.suggestionCache?.remove()
         } catch {
@@ -2344,6 +2441,7 @@ public actor MLSmartSearchLifecycle {
     /// return to the clean disabled state. Idempotent and journaled (a crash mid-purge
     /// completes on next start).
     private func performPurge() async {
+        firstPaintGeneration &+= 1
         activationGeneration &+= 1
         recommendedStartTask?.cancel()
         pendingRecommendedEnable = nil
