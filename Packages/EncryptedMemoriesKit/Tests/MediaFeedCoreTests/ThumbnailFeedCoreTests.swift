@@ -1070,48 +1070,72 @@ struct ThumbnailFeedCoreTests {
         await feed.stopPrefetchAndWait()
     }
 
-    /// The decode takes a permit of the feed-wide pool, so it never runs beside more decodes than the grid allows.
-    @Test func warmingWaitsForAPermitOfTheDecodePool() async throws {
-        let uid = Self.uid("warm-permit")
-        let cache = Self.cache("warm-permit")
-        cache.storeToDisk(Self.pngData(width: 24, height: 24), for: uid)
-        let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
-        await feed.setPrefetchEnabled(false)
-        let pool = feed.decodePermits
-        var held = 0
-        while held < Self.configuration().maxConcurrentDecodes {
-            #expect(await pool.acquire(priority: .visibleNow))
-            held += 1
-        }
-        let (finished, signal) = AsyncStream<Void>.makeStream()
-        let warming = Task {
-            await feed.warmCachedDecoded([uid])
-            signal.finish()
-        }
-        // Either the warm-up queues for a permit, or it ends without one, which the test reports.
-        let queued = await withTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                await pool.waitUntilQueued()
-                return true
+    #if DEBUG
+        /// A warm-up of one cached thumbnail that waits for a permit, because the grid holds all of them.
+        private struct QueuedWarmUp {
+            let feed: ThumbnailFeedCore
+            let uid: PhotoUID
+            let warming: Task<Void, Never>
+            let queued: Bool
+
+            /// Gives the permits back and waits for the warm-up to end.
+            func finish() async {
+                let pool = feed.decodePermits
+                for _ in 0..<Self.heldPermits { await pool.release() }
+                await warming.value
+                await feed.stopPrefetchAndWait()
             }
-            group.addTask {
-                for await _ in finished {}
-                return false
+            static let heldPermits = ThumbnailFeedCoreTests.configuration().maxConcurrentDecodes
+        }
+
+        private func warmUpWaitingForAPermit(_ name: String) async throws -> QueuedWarmUp {
+            let uid = Self.uid(name)
+            let cache = Self.cache(name)
+            cache.storeToDisk(Self.pngData(width: 24, height: 24), for: uid)
+            let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
+            await feed.setPrefetchEnabled(false)
+            let pool = feed.decodePermits
+            for _ in 0..<QueuedWarmUp.heldPermits { #expect(await pool.acquire(priority: .visibleNow)) }
+            let (finished, signal) = AsyncStream<Void>.makeStream()
+            let warming = Task {
+                await feed.warmCachedDecoded([uid])
+                signal.finish()
             }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
+            // Either the warm-up queues for a permit, or it ends without one, which the test reports.
+            let queued = await withTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    await pool.waitUntilQueuedForTesting()
+                    return true
+                }
+                group.addTask {
+                    for await _ in finished {}
+                    return false
+                }
+                let first = await group.next() ?? false
+                group.cancelAll()
+                return first
+            }
+            return QueuedWarmUp(feed: feed, uid: uid, warming: warming, queued: queued)
         }
-        #expect(queued, "the warm-up decodes only with a permit of the pool")
-        #expect(feed.memoryDecoded(for: uid) == nil)
-        while held > 0 {
-            await pool.release()
-            held -= 1
+
+        /// The decode takes a permit of the feed-wide pool, so it never runs beside more decodes than the grid allows.
+        @Test func warmingWaitsForAPermitOfTheDecodePool() async throws {
+            let warmUp = try await warmUpWaitingForAPermit("warm-permit")
+            #expect(warmUp.queued, "the warm-up decodes only with a permit of the pool")
+            #expect(warmUp.feed.memoryDecoded(for: warmUp.uid) == nil)
+            await warmUp.finish()
+            #expect(warmUp.feed.memoryDecoded(for: warmUp.uid) != nil)
         }
-        await warming.value
-        #expect(feed.memoryDecoded(for: uid) != nil)
-        await feed.stopPrefetchAndWait()
-    }
+
+        /// A thumbnail that the grid decoded while the warm-up waited for its permit is not decoded a second time.
+        @Test func aThumbnailTheGridDecodedWhileTheWarmUpWaitedIsNotDecodedAgain() async throws {
+            let warmUp = try await warmUpWaitingForAPermit("warm-after-grid")
+            #expect(warmUp.queued)
+            let grid = try #require(await warmUp.feed.cachedDecoded(for: warmUp.uid))
+            await warmUp.finish()
+            #expect(warmUp.feed.memoryDecoded(for: warmUp.uid)?.image === grid.image)
+        }
+    #endif
 
     @Test func visibleThumbnailAccessEndsWithTheFeedStopAndTheCacheClear() async throws {
         let duplicate = Self.uid("duplicates-access-fences")

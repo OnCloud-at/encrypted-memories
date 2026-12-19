@@ -10,18 +10,19 @@ import TimelineCore
 @MainActor @Suite struct SmartSearchPreviewWarmTests {
     private func uid(_ id: String) -> PhotoUID { PhotoUID(volumeID: "v", nodeID: id) }
 
-    /// One photo on each of 24 days of a past summer: enough for a season row with previews.
-    private static let summer: [TimelineSection] = {
+    /// One photo on each of 24 days of a past summer: enough for a season row with previews. The scheduler tests use
+    /// the same photos.
+    static let summerItems: [PhotoItem] = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
-        let items = (0..<24).map { index in
+        return (0..<24).map { index in
             PhotoItem(
                 uid: PhotoUID(volumeID: "v", nodeID: "\(index)"),
                 captureTime: calendar.date(from: DateComponents(year: 2023, month: 7, day: 1 + index, hour: 12))!,
                 mediaType: "image/jpeg")
         }
-        return [TimelineSection(id: "all", date: Date(), title: "", items: items)]
     }()
+    private static let summer = [TimelineSection(id: "all", date: Date(), title: "", items: summerItems)]
 
     private actor Calls {
         var uids: [[PhotoUID]] = []

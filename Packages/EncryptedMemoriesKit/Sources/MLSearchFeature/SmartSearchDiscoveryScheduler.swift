@@ -228,11 +228,12 @@ public final class SmartSearchDiscoveryScheduler {
         placeRevision: Int? = nil, locationEvidence: PhotoPlaceEvidence? = nil,
         previewWarmer: SmartSearchDiscoveryModel.PreviewWarmer? = nil
     ) {
-        // The thumbnail source can be replaced without any other input changing, so it is taken on every call.
-        self.previewWarmer = previewWarmer
         // Coordinates and eligibility must describe the same classified snapshot during a crawl.
         let coordinates = locationEvidence?.coordinates ?? coordinates
         if let input, input.controller !== smartSearch { reset() }
+        // The thumbnail source can be replaced without any other input changing, so it is taken on every call. It
+        // is taken after the reset above, which clears it: the call that changes the controller needs it too.
+        self.previewWarmer = previewWarmer
         let visualKey = Self.visualEvidenceKey(
             timelineRevision: timelineRevision, snapshot: snapshot)
         let key =
@@ -608,6 +609,17 @@ public final class SmartSearchDiscoveryScheduler {
                         evidenceComplete: evidenceComplete)
                 }
             }
+            guard let self, owner == self.cacheGeneration, !Task.isCancelled,
+                self.input?.cacheKey == input.cacheKey
+            else { return }
+            // Restored rows show with their previews already decoded from the encrypted cache. The wait comes after
+            // the checks above, only for rows that the restore will show. The lease check and the checks below run
+            // after it, so they also cover an account change or a reset that the wait overlapped.
+            if let warm = self.warmer, case .success(let ready) = prepared,
+                let rows = ready.snapshot?.forYouRows, ready.exact || !self.discovery.hasComputed
+            {
+                await warm(SmartSearchDiscoveryModel.previewUIDs(of: rows))
+            }
             if let lease = access, !(await lease.isCurrent()) {
                 // Decoding can outlive a model/index reset. Retire the read result as well as its writer.
                 prepared = .success(
@@ -616,18 +628,8 @@ public final class SmartSearchDiscoveryScheduler {
                         reusesEvidence: false))
                 access = await load()
             }
-            guard let self, owner == self.cacheGeneration, !Task.isCancelled,
-                self.input?.cacheKey == input.cacheKey
+            guard owner == self.cacheGeneration, !Task.isCancelled, self.input?.cacheKey == input.cacheKey
             else { return }
-            // Restored rows show with their previews already decoded from the encrypted cache. The wait comes after
-            // the checks above, only for rows that the restore will show, and the checks run again after it.
-            if let warm = self.warmer, case .success(let ready) = prepared,
-                let rows = ready.snapshot?.forYouRows, ready.exact || !self.discovery.hasComputed
-            {
-                await warm(SmartSearchDiscoveryModel.previewUIDs(of: rows))
-                guard owner == self.cacheGeneration, !Task.isCancelled, self.input?.cacheKey == input.cacheKey
-                else { return }
-            }
             self.cacheTask = nil
             self.preparedCacheKey = input.cacheKey
             // Do not retain a second copy of the serialized payload alongside the decoded rows.

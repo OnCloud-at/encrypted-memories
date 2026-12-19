@@ -708,6 +708,11 @@ public actor ThumbnailFeedCore {
                 readAllowed(uid), !uid.isLocalPending, decoded.image(for: uid) == nil
             else { continue }
             guard await decodePermits.acquire(priority: .idleLibraryCrawl) else { return }
+            // The grid can have decoded the thumbnail while this decode waited for its permit.
+            if decoded.image(for: uid) != nil {
+                await decodePermits.release()
+                continue
+            }
             let result = await decodeExecutor.perform(priority: .idleLibraryCrawl) { () -> (Bool, DecodedThumbnail?) in
                 guard let data = cache.diskData(for: uid) else { return (false, nil) }
                 return (true, ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels))
@@ -4146,8 +4151,10 @@ actor DecodePermitPool {
     private var available: Int
     private var waiters: [Waiter] = []
     private var nextSequence: UInt64 = 0
-    /// Callers of `waitUntilQueued()` that wait for a queued acquire.
-    private var queuedWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    #if DEBUG
+        /// Callers of `waitUntilQueuedForTesting()` that wait for a queued acquire.
+        private var queuedWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    #endif
 
     init(permits: Int) {
         available = max(1, permits)
@@ -4174,9 +4181,11 @@ actor DecodePermitPool {
                             continuation: continuation
                         ))
                     nextSequence &+= 1
-                    let notify = queuedWaiters
-                    queuedWaiters = [:]
-                    for waiter in notify.values { waiter.resume() }
+                    #if DEBUG
+                        let notify = queuedWaiters
+                        queuedWaiters = [:]
+                        for waiter in notify.values { waiter.resume() }
+                    #endif
                 }
             }
         } onCancel: {
@@ -4191,26 +4200,28 @@ actor DecodePermitPool {
         return acquired
     }
 
-    /// Ends as soon as an acquire waits for a permit, or when the caller is cancelled.
-    func waitUntilQueued() async {
-        if !waiters.isEmpty { return }
-        let id = UUID()
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                if Task.isCancelled {
-                    continuation.resume()
-                } else {
-                    queuedWaiters[id] = continuation
+    #if DEBUG
+        /// Ends as soon as an acquire waits for a permit, or when the caller is cancelled.
+        func waitUntilQueuedForTesting() async {
+            if !waiters.isEmpty { return }
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if Task.isCancelled {
+                        continuation.resume()
+                    } else {
+                        queuedWaiters[id] = continuation
+                    }
                 }
+            } onCancel: {
+                Task { await self.stopWaitingUntilQueued(id) }
             }
-        } onCancel: {
-            Task { await self.stopWaitingUntilQueued(id) }
         }
-    }
 
-    private func stopWaitingUntilQueued(_ id: UUID) {
-        queuedWaiters.removeValue(forKey: id)?.resume()
-    }
+        private func stopWaitingUntilQueued(_ id: UUID) {
+            queuedWaiters.removeValue(forKey: id)?.resume()
+        }
+    #endif
 
     func release() {
         guard !waiters.isEmpty else {

@@ -1031,14 +1031,21 @@ import TimelineCore
         var saves = 0
         var reads = 0
         var retiresNextRead = false
+        var leasesEnded = false
         func retireNextRead() { retiresNextRead = true }
+        /// Ends every lease that was granted, also those that a restore is already using.
+        func endLeases() { leasesEnded = true }
         func failNextSave(count: Int = 1) { failuresRemaining = count }
         func access() -> MLSearchSuggestionCacheAccess {
             reads += 1
             let current = !retiresNextRead
             retiresNextRead = false
             return MLSearchSuggestionCacheAccess(
-                data: data, isCurrent: { current },
+                data: data,
+                isCurrent: {
+                    let ended = await self.leasesEnded
+                    return current && !ended
+                },
                 save: { data in
                     await self.noteSave()
                     if await self.takeFailure() { throw CocoaError(.fileWriteUnknown) }
@@ -1720,17 +1727,42 @@ import TimelineCore
     }
 
     #if DEBUG
-        /// One photo on each of 24 days of a past summer: enough for a season row with previews.
-        private static let warmSummerItems: [PhotoItem] = {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = .current
-            return (0..<24).map { index in
-                PhotoItem(
-                    uid: PhotoUID(volumeID: "v", nodeID: "\(index)"),
-                    captureTime: calendar.date(from: DateComponents(year: 2023, month: 7, day: 1 + index, hour: 12))!,
-                    mediaType: "image/jpeg")
+        private struct UnusedTransport: MLModelArtifactTransport {
+            func download(
+                from url: URL, to destination: URL, expectedByteCount: Int64,
+                progress: @escaping @Sendable (Int64, Int64?) async -> Void
+            ) async throws {
+                throw URLError(.fileDoesNotExist)
             }
-        }()
+        }
+
+        private struct NoStores: MLIndexStoreProvider {
+            func openStore() -> (any MLIndexStore)? { nil }
+            func closeStore() {}
+        }
+
+        private struct NoRuntime: MLSmartSearchRuntimeProvider {
+            func makeSession(
+                model: MLInstalledModel, store: any MLIndexStore, shouldContinueIndexing: @escaping @Sendable () -> Bool
+            ) async throws -> any MLSmartSearchSession {
+                throw URLError(.cancelled)
+            }
+        }
+
+        /// A controller that has no model and never indexes: the scheduler only compares its identity.
+        @MainActor private static func makeController() throws -> MLSmartSearchController {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "scheduler-controller-\(UUID().uuidString)", isDirectory: true)
+            let layout = MLModelInstallLayout(rootDirectory: root)
+            return MLSmartSearchController(
+                lifecycle: MLSmartSearchLifecycle(
+                    dependencies: .init(
+                        catalog: .init(entries: []), layout: layout,
+                        stateStore: FileMLSmartSearchStateStore(layout: layout),
+                        installer: MLModelInstaller(layout: layout, transport: UnusedTransport()),
+                        storeProvider: NoStores(), runtimeProvider: NoRuntime(), assetsProvider: { .authoritative([]) },
+                        governor: MLAlwaysPermitsIndexing(), allowsDeveloperModels: false)))
+        }
 
         private actor PreviewWarmProbe {
             struct Call {
@@ -1766,14 +1798,7 @@ import TimelineCore
             let warm = PreviewWarmProbe()
             // One photo on each of 24 days of a past summer gives metadata rows. The concept rows and the place rows
             // use other photos than those that the season row shows.
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = .current
-            let items = (0..<24).map { index in
-                PhotoItem(
-                    uid: PhotoUID(volumeID: "v", nodeID: "\(index)"),
-                    captureTime: calendar.date(from: DateComponents(year: 2023, month: 7, day: 1 + index, hour: 12))!,
-                    mediaType: "image/jpeg")
-            }
+            let items = SmartSearchPreviewWarmTests.summerItems
             let sections = [TimelineSection(id: "all", date: Date(), title: "", items: items)]
             let visual = rows != .metadata
             let conceptUIDs = rows == .places ? [] : Array(items.prefix(12).map(\.uid))
@@ -1846,7 +1871,7 @@ import TimelineCore
         @Test func aRestoreThatIsSkippedDecodesNothing() async throws {
             let cache = SnapshotCache()
             let warm = PreviewWarmProbe()
-            let items = Self.warmSummerItems
+            let items = SmartSearchPreviewWarmTests.summerItems
             func apply(
                 _ scheduler: SmartSearchDiscoveryScheduler, library: [PhotoItem], revision: UInt64,
                 decoding: Bool = true
@@ -1900,7 +1925,7 @@ import TimelineCore
         /// The account that left during the decode of a restore shows nothing: the restore checks again after the wait.
         @Test func aRestoreThatTheAccountLeftDuringTheDecodeShowsNothing() async throws {
             let cache = SnapshotCache()
-            let items = Self.warmSummerItems
+            let items = SmartSearchPreviewWarmTests.summerItems
             func apply(_ scheduler: SmartSearchDiscoveryScheduler, warmer: SmartSearchDiscoveryModel.PreviewWarmer?) {
                 scheduler.update(
                     sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
@@ -1929,6 +1954,74 @@ import TimelineCore
                 !relaunched.discovery.hasComputed, "a restore that the reset overtook during the decode shows nothing")
         }
 
+        /// The lease of the restore that ended during the decode: the restore reads the cache again instead of showing
+        /// the rows of the retired read.
+        @Test func aRestoreWhoseLeaseEndedDuringTheDecodeShowsNothingOfTheRetiredRead() async throws {
+            let cache = SnapshotCache()
+            let items = SmartSearchPreviewWarmTests.summerItems
+            func apply(_ scheduler: SmartSearchDiscoveryScheduler, warmer: SmartSearchDiscoveryModel.PreviewWarmer?) {
+                scheduler.update(
+                    sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+                    timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                    indexedAssetCount: { 0 }, searchEvidence: nil, cacheAccess: { await cache.access() },
+                    previewWarmer: warmer)
+            }
+            let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
+                nil
+            }
+            apply(first, warmer: nil)
+            await first.settleForTesting()
+            first.reset()
+            let runtime = LibraryRuntimeState()
+            runtime.update { $0.activeSearchCount = 1 }
+            let relaunched = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+            defer { relaunched.reset() }
+            let reads = await cache.reads
+            apply(relaunched) { _ in await cache.endLeases() }
+            await relaunched.settleForTesting()
+            #expect(await cache.reads == reads + 2, "the restore read again after its lease ended")
+            #expect(!relaunched.discovery.hasComputed, "rows of a retired read do not show")
+        }
+
+        /// The call that changes the Smart Search controller resets the scheduler. The thumbnail source of that call
+        /// survives the reset, so the restore of the cold start decodes its previews.
+        @Test func aControllerThatChangesBetweenTwoUpdatesKeepsTheThumbnailSource() async throws {
+            let cache = SnapshotCache()
+            let items = SmartSearchPreviewWarmTests.summerItems
+            let first = SmartSearchDiscoveryScheduler(runtimeState: LibraryRuntimeState(), debounce: .zero) { _, _ in
+                nil
+            }
+            first.update(
+                sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+                timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                indexedAssetCount: { 0 }, searchEvidence: nil, cacheAccess: { await cache.access() })
+            await first.settleForTesting()
+            first.reset()
+
+            let runtime = LibraryRuntimeState()
+            runtime.update { $0.activeSearchCount = 1 }
+            let relaunched = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+            defer { relaunched.reset() }
+            let warm = PreviewWarmProbe()
+            let controller = try Self.makeController()
+            defer { Task { await controller.lifecycleActor.shutdown() } }
+            func apply(_ smartSearch: MLSmartSearchController?) {
+                relaunched.update(
+                    sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+                    timelineRevision: 1, favoriteUIDs: [], coordinates: [], smartSearch: smartSearch,
+                    snapshot: .disabled, indexedAssetCount: { 0 }, searchEvidence: nil,
+                    cacheAccess: { await cache.access() },
+                    previewWarmer: { await warm.record($0, shown: []) })
+            }
+            // The cold start has no controller yet; it arrives with the next call.
+            apply(nil)
+            await relaunched.settleForTesting()
+            await warm.clear()
+            apply(controller)
+            await relaunched.settleForTesting()
+            #expect(await warm.calls.isEmpty == false, "the call that changed the controller decodes the previews")
+        }
+
         /// A publish waits for the previews no longer than the timeout: the rows show although a decode does not end.
         @Test func aSlowWarmDoesNotHoldTheRows() async throws {
             let scheduler = SmartSearchDiscoveryScheduler(
@@ -1939,7 +2032,9 @@ import TimelineCore
             defer { release.finish() }
             let started = PreviewWarmProbe()
             scheduler.update(
-                sections: [TimelineSection(id: "all", date: Date(), title: "", items: Self.warmSummerItems)],
+                sections: [
+                    TimelineSection(id: "all", date: Date(), title: "", items: SmartSearchPreviewWarmTests.summerItems)
+                ],
                 timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled, indexedAssetCount: { 0 },
                 searchEvidence: nil,
                 previewWarmer: { uids in
