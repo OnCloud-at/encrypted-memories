@@ -340,7 +340,7 @@ Any other failed step or incomplete step record blocks the retry.
 The write job checks that the first attempt still has a final result of failure or cancellation.
 A failure in attempt 2 fails the run.
 The default-simulator job prefers the repository's self-hosted Mac runner (#1773). That Mac also runs other work, so a
-failed job on it never decides alone, also when a test failed: the retry workflow re-runs the run, and the re-run uses
+failed job on it never decides alone, also when a test failed, except for a full disk, which is never retried: the retry workflow re-runs the run, and the re-run uses
 hosted runners only. The job `Nightly iOS UI tests (default simulator)` of the re-run names the UI tests that failed on the
 self-hosted runner, in its summary and in a warning. A failure on the hosted runners of attempt 2 fails the run.
 
