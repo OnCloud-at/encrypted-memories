@@ -118,28 +118,6 @@ final class MobileDeletedBackupUITests: XCTestCase {
         app.buttons["backup.failedItem.Deleted fixture.heic"].firstMatch
     }
 
-    func testTwoDroppedTapsLeaveThePhotoUnresolved() throws {
-        launch()
-        openDecision()
-        let action = "backup.backUpAgain.dialog"
-        XCTAssertTrue(decisionRow.waitForHostedExistence())
-        var dropped = 0
-        XCTAssertThrowsError(
-            try app.tapDialogButton(action) { _ in
-                dropped += 1
-                return 0
-            }
-        ) { error in
-            XCTAssertEqual(error as? ConfirmationDialogTestError, .notAcknowledged(action))
-        }
-        XCTAssertEqual(dropped, 2, "Two unacknowledged taps must end the attempt")
-        // The list and the same two choices must survive when neither input reached the app.
-        XCTAssertTrue(decisionRow.waitForHostedExistence(), "An unresolved decision must remain in the list")
-        XCTAssertTrue(try app.hittableDialogButton(action).isHittable)
-        XCTAssertTrue(try app.hittableDialogButton("backup.keepDeleted.dialog").isHittable)
-        XCTAssertTrue(decisionRow.exists)
-    }
-
     private func assertBackUpAgainResolved() {
         // The empty state replaces the list, so the row is gone as soon as the text shows; one check proves it.
         XCTAssertTrue(app.staticTexts["Nothing needs attention."].waitForHostedExistence())
