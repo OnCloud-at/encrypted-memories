@@ -423,7 +423,8 @@ public final class SmartSearchDiscoveryScheduler {
         pendingPersistenceKey = nil
         failedPersistenceKey = nil
         persistenceWriteFailures = 0
-        // A cancelled read never shows its rows: the read checks for cancellation after every wait.
+        // A cancelled read never shows its rows. The read leaves this task once its record is judged, so after the
+        // wait for the previews it checks the generation instead.
         firstPaintTask?.cancel()
         firstPaintTask = nil
         firstPaintSaveTask?.cancel()
@@ -733,6 +734,7 @@ public final class SmartSearchDiscoveryScheduler {
         let sections = input.sections
         let revision = input.revision
         let startKey = input.key
+        let owner = generation
         let read = Task(priority: .userInitiated) { [weak self] in
             guard let lease = await access(true) else {
                 // The lifecycle refused the read. The next input asks again.
@@ -783,13 +785,18 @@ public final class SmartSearchDiscoveryScheduler {
             // and the checks above run again after it.
             if let warm = self.warmer {
                 await warm(SmartSearchDiscoveryModel.previewUIDs(of: paint.forYouRows()))
+                // A reset during the wait cannot cancel this read: it has left `firstPaintTask`.
+                guard self.generation == owner else { return }
                 guard await lease.isCurrent() else {
                     // The search state ended during the wait: the record is read again with the next input.
                     self.firstPaintJudgedKey = nil
                     return
                 }
                 // The account scope can end without the search state ending.
-                guard let now = self.input, now.firstPaintIsSettled else { return }
+                guard let now = self.input, now.firstPaintIsSettled else {
+                    self.firstPaintJudgedKey = nil
+                    return
+                }
                 if now.revision != current.revision {
                     guard
                         let kept = paint.removing(

@@ -2043,11 +2043,11 @@ import TimelineCore
             #expect(await warm.calls.isEmpty == false, "the call that changed the controller decodes the previews")
         }
 
-        enum LeavesDuringTheDecode: String, CaseIterable { case searchState, scope, photo }
+        enum LeavesDuringTheDecode: String, CaseIterable { case searchState, scope, photo, reset }
 
         /// Saved rows wait for the decode of their previews, and the checks that let them show run again after the
-        /// wait: rows of a search state that ended, rows of an account scope that closed and rows of a photo that left do
-        /// not show.
+        /// wait: rows of a search state that ended, rows of an account scope that closed, rows of a photo that left and rows of a scheduler that was reset do not
+        /// show. A scope that closed lets the next input read the record again.
         @Test(arguments: LeavesDuringTheDecode.allCases) func savedRowsThatLeaveDuringTheDecodeDoNotShow(
             _ leaving: LeavesDuringTheDecode
         ) async throws {
@@ -2083,6 +2083,16 @@ import TimelineCore
                 await warm.record(uids, shown: [])
                 switch leaving {
                 case .searchState: await store.changeState(to: Self.visualState)
+                case .reset:
+                    // The new input has no way to read the record, so only the old read could show rows.
+                    await MainActor.run {
+                        coldStart.reset()
+                        coldStart.update(
+                            sections: [TimelineSection(id: "all", date: Date(), title: "", items: items)],
+                            timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                            indexedAssetCount: { 0 }, searchEvidence: nil, libraryIsSettled: false,
+                            cacheContentIsSettled: false, firstPaintIsSettled: true)
+                    }
                 case .scope, .photo:
                     let scopeCloses = leaving == .scope
                     let remaining = scopeCloses ? items : items.filter { $0.uid != uids[0] }
@@ -2101,8 +2111,13 @@ import TimelineCore
             let removed = try #require(await warm.calls.first?.uids.first, "the saved rows reached the decode")
             #expect(!coldStart.discovery.hasComputed)
             switch leaving {
-            case .searchState, .scope: #expect(coldStart.discovery.firstPaint == nil)
+            case .searchState, .scope, .reset: #expect(coldStart.discovery.firstPaint == nil)
             case .photo: #expect(coldStart.discovery.firstPaint?.previewUIDs.contains(removed) != true)
+            }
+            if leaving == .scope {
+                apply(coldStart, library: items, revision: 1, coldStart: true, warmer: nil)
+                await coldStart.settleForTesting()
+                #expect(coldStart.discovery.firstPaint != nil, "the record is read again when the scope opens again")
             }
         }
 

@@ -259,12 +259,17 @@ public final class SmartSearchDiscoveryModel {
         settledGeneration &+= 1
     }
 
-    /// Shows saved rows while nothing is computed or restored. A model that has rows keeps them.
+    /// Shows saved rows while nothing is computed or restored. A model that has rows keeps them, and so does a model
+    /// that a complete result replaced the saved rows of. The rows of a kind that a result computed do not come back.
     @discardableResult
     func installFirstPaint(_ paint: SmartSearchFirstPaint) -> Bool {
-        guard !hasComputed else { return false }
-        firstPaint = paint
-        return true
+        guard !hasComputed, !replacedFirstPaint else { return false }
+        firstPaint = withoutComputedKinds(paint)
+        return firstPaint != nil
+    }
+
+    private func withoutComputedKinds(_ paint: SmartSearchFirstPaint) -> SmartSearchFirstPaint? {
+        computedFirstPaintKinds.isEmpty ? paint : paint.retiring(kinds: computedFirstPaintKinds)
     }
 
     func clearFirstPaint() {
@@ -281,7 +286,7 @@ public final class SmartSearchDiscoveryModel {
     /// Takes over the saved rows on screen when this model replaces `previous`, without the kinds it computed.
     func adoptFirstPaint(from previous: SmartSearchDiscoveryModel) {
         guard previous !== self, !replacedFirstPaint, let paint = previous.firstPaint else { return }
-        firstPaint = computedFirstPaintKinds.isEmpty ? paint : paint.retiring(kinds: computedFirstPaintKinds)
+        firstPaint = withoutComputedKinds(paint)
     }
 
     /// A result computed these kinds: their saved rows leave.
