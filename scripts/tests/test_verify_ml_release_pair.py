@@ -5,8 +5,12 @@ import importlib.util
 import json
 import base64
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+from urllib.parse import quote
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "verify-ml-release-pair.py"
@@ -449,7 +453,7 @@ BASE = "https://models.oncloud.at/models/"
 
 
 def artifact(model_id: str, revision: str, path: str, digest: str = "a" * 64, size: int = 7) -> dict:
-    return {"path": path, "url": f"{BASE}{model_id}/{revision}/{path}", "sha256": digest, "bytes": size}
+    return {"path": path, "url": f"{BASE}{model_id}/{revision}/{quote(path)}", "sha256": digest, "bytes": size}
 
 
 class ModularCatalogTests(unittest.TestCase):
@@ -459,9 +463,11 @@ class ModularCatalogTests(unittest.TestCase):
     write_pointer = VerifyMLReleasePairTests.write_pointer
     refresh_manifest_files = VerifyMLReleasePairTests.refresh_manifest_files
 
-    def make_modular_pair(self) -> tuple[tempfile.TemporaryDirectory[str], Path, dict]:
+    def make_modular_pair(
+        self, full_path: str = "Model.mlmodelc/weights.bin"
+    ) -> tuple[tempfile.TemporaryDirectory[str], Path, dict]:
         temporary, root, manifest = self.make_pair()
-        full = [artifact("model-one", "revision-1", "Model.mlmodelc/weights.bin")]
+        full = [artifact("model-one", "revision-1", full_path)]
         v2 = json.loads((root / "catalog-v2.json").read_text(encoding="utf-8"))
         v2["models"][0]["artifacts"] = full
         v2["models"][0]["capabilities"] = ["imageEmbedding", "textEmbedding"]
@@ -501,11 +507,43 @@ class ModularCatalogTests(unittest.TestCase):
     def modular(self, root: Path) -> dict:
         return json.loads((root / "catalog-v3.json").read_text(encoding="utf-8"))
 
-    def test_accepts_a_pair_with_its_modular_catalog(self) -> None:
+    def test_rejects_a_dummy_modular_catalog_signature(self) -> None:
         temporary, root, _ = self.make_modular_pair()
         self.addCleanup(temporary.cleanup)
 
-        self.assertEqual(MODULE.verify_pair(root)[1], 4)
+        with self.assertRaisesRegex(ValueError, "Catalog signature is invalid"):
+            MODULE.verify_pair(root)
+
+    def test_rejects_a_dummy_downloaded_modular_pointer_signature(self) -> None:
+        temporary, root, _ = self.make_modular_pair()
+        self.addCleanup(temporary.cleanup)
+
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--modular-pointer", str(root / "active-v3.json")],
+            capture_output=True, text=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Active pointer signature is invalid", result.stderr)
+
+    def test_requires_the_entire_modular_set_when_requested(self) -> None:
+        temporary, root, _ = self.make_pair()
+        self.addCleanup(temporary.cleanup)
+
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), str(root), "--require-modular"],
+            capture_output=True, text=True,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("modular catalog file set is incomplete", result.stderr)
+
+    def test_accepts_percent_encoded_full_artifact_name(self) -> None:
+        temporary, root, _ = self.make_modular_pair("Model.mlmodelc/weights file.bin")
+        self.addCleanup(temporary.cleanup)
+
+        with patch.object(MODULE, "verify_pinned_signature"):
+            self.assertEqual(MODULE.verify_pair(root)[1], 4)
 
     def test_rejects_a_modular_catalog_that_diverges_from_the_current_catalog(self) -> None:
         pair_id_of = lambda root: hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
@@ -670,7 +708,8 @@ class ModularCatalogTests(unittest.TestCase):
         pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
         self.write_pointer(root, pair_id)
 
-        self.assertEqual(MODULE.verify_pair(root, pair_id), (pair_id, 4))
+        with patch.object(MODULE, "verify_pinned_signature"):
+            self.assertEqual(MODULE.verify_pair(root, pair_id), (pair_id, 4))
         names = {item["name"] for item in json.loads((root / "active-pair.json").read_text())["payload"]["objects"]}
         self.assertEqual(names, MODULE.POINTER_OBJECT_NAMES)
         self.assertFalse(names & MODULE.MODULAR_OBJECT_NAMES)
