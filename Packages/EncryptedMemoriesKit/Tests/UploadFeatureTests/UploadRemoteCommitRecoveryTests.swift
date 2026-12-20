@@ -481,7 +481,8 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
             XCTAssertEqual(error as? UploadError, .internalFailure(.remoteCopyNotFinal))
         }
 
-        XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision)?.remoteCommitReconciliation, receipt)
+        let persisted = try queue.entry(for: entry.source, revision: entry.revision)
+        XCTAssertEqual(persisted?.remoteCommitReconciliation, receipt)
         XCTAssertTrue(pending.unacknowledgedHandoffs().isEmpty)
         XCTAssertTrue(identities.records.isEmpty)
     }
@@ -514,7 +515,8 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         } catch is CancellationError {}
 
         XCTAssertTrue(settling.isCancelled)
-        XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision)?.remoteCommitReconciliation, receipt)
+        let persisted = try queue.entry(for: entry.source, revision: entry.revision)
+        XCTAssertEqual(persisted?.remoteCommitReconciliation, receipt)
         XCTAssertTrue(pending.unacknowledgedHandoffs().isEmpty)
         XCTAssertTrue(identities.records.isEmpty)
     }

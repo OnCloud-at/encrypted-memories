@@ -231,6 +231,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         // A main photo of its own. It never adopts a related file of another photo, see `rootEligible`.
         let isRoot = descriptor.source.resource == .primary && descriptor.mainRemoteLinkID == nil
 
+        var legacyDuplicateDestination: String?
         // A manifest row preserves the hashes, and a current state read can also prove its link for backup.
         if let cached, hmacReusable, !descriptor.requiresRelatedMatch,
             let outcome = cached.outcome.flatMap(UploadIdentityManifestStore.Outcome.init(rawValue:)),
@@ -238,6 +239,9 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             let remoteLink = cached.remoteLinkID,
             let digest = UploadContentSHA1.digest(fromHex: cached.sha1Hex)
         {
+            let identity = UploadIdentity(
+                correctedName: cached.correctedName, nameHash: cached.nameHash,
+                sha1Hex: cached.sha1Hex, sha1Digest: digest, contentHash: cached.contentHash)
             if descriptor.backupRevision != nil {
                 let expectedMain = descriptor.mainRemoteLinkID ?? remoteLink
                 let related: Set<String> = descriptor.mainRemoteLinkID == nil ? [] : [remoteLink]
@@ -249,23 +253,25 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     try validateRestoredCheck(restoring, for: descriptor)
                     var record = cached
                     try persist(.skip(.trashedDuplicate, remoteLinkID: remoteLink), in: &record, readFrom: cached)
-                    let identity = UploadIdentity(
-                        correctedName: cached.correctedName, nameHash: cached.nameHash,
-                        sha1Hex: cached.sha1Hex, sha1Digest: digest, contentHash: cached.contentHash)
                     return UploadPreflightResult(
                         identity: identity, decision: .skip(.trashedDuplicate, remoteLinkID: remoteLink))
                 }
-                guard Self.confirmsCurrentBackup(mainLinkID: expectedMain, relatedLinkIDs: related, reads: reads) else {
-                    throw UploadError.internalFailure(.remoteCopyNotFinal)
+                if !Self.confirmsCurrentBackup(mainLinkID: expectedMain, relatedLinkIDs: related, reads: reads) {
+                    // Older backups could adopt a secondary outside its main photo. Resolve the missing relation
+                    // when both links are active and the cached duplicate has a different role.
+                    guard outcome == .duplicateActive, let destination = descriptor.mainRemoteLinkID,
+                        let state = reads.visibility[remoteLink], state.trashTime == nil,
+                        Self.omittedStateAnswer(state, isRoot: false, mainRemoteLinkID: destination) == .elsewhere,
+                        Self.confirmsCurrentBackup(mainLinkID: destination, relatedLinkIDs: [], reads: reads)
+                    else { throw UploadError.internalFailure(.remoteCopyNotFinal) }
+                    legacyDuplicateDestination = destination
                 }
             }
-            try validateRestoredCheck(restoring, for: descriptor)
-            let identity = UploadIdentity(
-                correctedName: cached.correctedName, nameHash: cached.nameHash,
-                sha1Hex: cached.sha1Hex, sha1Digest: digest, contentHash: cached.contentHash
-            )
-            return UploadPreflightResult(
-                identity: identity, decision: .skip(.knownFromManifest, remoteLinkID: remoteLink))
+            if legacyDuplicateDestination == nil {
+                try validateRestoredCheck(restoring, for: descriptor)
+                return UploadPreflightResult(
+                    identity: identity, decision: .skip(.knownFromManifest, remoteLinkID: remoteLink))
+            }
         }
 
         // Content identity - reuse the persisted SHA-1 only while name/size/mtime are unchanged;
@@ -418,9 +424,9 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
 
         let remoteItems: [RemotePhotoDuplicate]
         do {
-            // A retained trash fact needs fresh evidence, not a name row cached by an earlier run.
+            // A retained trash fact or a legacy duplicate needs current name evidence before uploading.
             remoteItems =
-                preservesKnownDeletion
+                preservesKnownDeletion || legacyDuplicateDestination != nil
                 ? try await checker.findDuplicates(nameHashes: [nameHash])
                 : try await duplicates(forNameHash: nameHash)
             try Task.checkCancellation()
@@ -665,6 +671,11 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 } else if let entry, entry.backUpAgainRevision != revision {
                     decision = .awaitDeletionCheck
                 }
+            }
+            if decision.uploadsBytes, let destination = legacyDuplicateDestination,
+                try await !confirmsCurrentBackup(mainLinkID: destination, relatedLinkIDs: [])
+            {
+                throw UploadError.internalFailure(.remoteCopyNotFinal)
             }
             try Task.checkCancellation()
             try validateRestoredCheck(restoring, for: descriptor)

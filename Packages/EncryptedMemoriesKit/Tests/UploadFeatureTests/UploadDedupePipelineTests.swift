@@ -1493,6 +1493,86 @@ final class UploadDedupePipelineTests: XCTestCase {
         }
     }
 
+    func testALegacyStandaloneDuplicateLeavesItsMissingRelationRunnable() async throws {
+        let file = URL(fileURLWithPath: "/photos/IMG_1.HEIC")
+        let source = UploadSourceIdentity(
+            kind: .photoLibraryAsset, identifier: "edited", resource: .photoKit(role: "originalPhoto", ordinal: 0))
+        let original = UploadResourceDescriptor(
+            source: source,
+            fileURL: file, filename: file.lastPathComponent, fileSize: 1_000,
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            mainRemoteLinkID: "edited-main", backupRevision: .init(rawValue: 1))
+        let first = try await pipeline.resolve(original)
+        XCTAssertEqual(first.decision, .upload)
+        try await pipeline.recordUploaded(
+            original, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "legacy-main")
+        var legacy = try XCTUnwrap(store.record(for: original.source))
+        legacy.remoteLinkID = "legacy-main"
+        legacy.outcome = UploadIdentityManifestStore.Outcome.duplicateActive.rawValue
+        XCTAssertTrue(store.upsert(legacy))
+        let activeMain = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        checker.linkVisibilityByID = ["legacy-main": activeMain, "edited-main": activeMain]
+        let oldCopy = RemotePhotoDuplicate(
+            nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+            linkState: .active, linkID: "legacy-main")
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [oldCopy]
+        checker.remoteItemsByContentHash[first.identity.contentHash] = oldCopy
+
+        var withoutRole = activeMain
+        withoutRole.hasExplicitPhotoState = false
+        var withoutState = activeMain
+        withoutState.hasExplicitState = false
+        var contradictory = activeMain
+        contradictory.trashTime = 1
+        let trashed = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1)
+        for (main, copy) in [
+            (nil, activeMain), (activeMain, withoutRole), (activeMain, withoutState), (activeMain, trashed),
+            (activeMain, contradictory),
+        ] as [(RemoteLinkVisibility?, RemoteLinkVisibility)] {
+            checker.linkVisibilityByID = ["legacy-main": copy]
+            checker.linkVisibilityByID["edited-main"] = main
+            let lookups = checker.findCallCount
+            do {
+                _ = try await pipeline.resolve(original)
+                await pipeline.uploadDidFail(original)
+                XCTFail("An unproved main or legacy role must keep this resource runnable")
+            } catch let error as UploadError {
+                guard case .internalFailure(.remoteCopyNotFinal) = error else { throw error }
+            }
+            XCTAssertEqual(checker.findCallCount, lookups, "Only explicit live evidence can start a legacy recheck")
+        }
+        checker.linkVisibilityByID = ["legacy-main": activeMain, "edited-main": activeMain]
+
+        var uploaded = legacy
+        uploaded.outcome = UploadIdentityManifestStore.Outcome.uploaded.rawValue
+        XCTAssertTrue(store.upsert(uploaded))
+        do {
+            _ = try await pipeline.resolve(original)
+            await pipeline.uploadDidFail(original)
+            XCTFail("A misbound upload must keep this resource runnable")
+        } catch let error as UploadError {
+            guard case .internalFailure(.remoteCopyNotFinal) = error else { throw error }
+        }
+        XCTAssertTrue(store.upsert(legacy))
+
+        checker.onNameLookup = { [checker] _ in checker?.linkVisibilityByID.removeValue(forKey: "edited-main") }
+        do {
+            _ = try await pipeline.resolve(original)
+            await pipeline.uploadDidFail(original)
+            XCTFail("The duplicate query lost the main that the related upload requires")
+        } catch let error as UploadError {
+            guard case .internalFailure(.remoteCopyNotFinal) = error else { throw error }
+        }
+        checker.onNameLookup = nil
+        checker.linkVisibilityByID["edited-main"] = activeMain
+
+        let result = try await pipeline.resolve(original)
+        XCTAssertEqual(result.decision, .upload, "the active original cannot settle the missing relation")
+        XCTAssertEqual(result.identity, first.identity)
+        XCTAssertEqual(hasher.hashCount, 1, "the next check reuses the saved bytes' identity")
+    }
+
     func testKnownUploadedResourceRevalidationUsesSDKExactActiveProof() async throws {
         let d = descriptor()
         let first = try await pipeline.resolve(d)
