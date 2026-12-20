@@ -1117,6 +1117,47 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         XCTAssertEqual(currentRunQueue.count(), 0)
     }
 
+    func testPurgedAlbumReceiptDoesNotBlockAnotherSelection() async throws {
+        let oldSource = source("purged-album-receipt")
+        let oldDescriptor = descriptor(source: oldSource, filename: "purged-album-receipt.heic", fileExists: false)
+        let entry = seedEntry(reconciliation: reconciliation(descriptor: oldDescriptor))
+        try persist(entry, at: albumQueueURL())
+        let identities = try XCTUnwrap(
+            UploadIdentityManifestStore(url: tempDirectory.appendingPathComponent("purged-album-identities.sqlite")))
+        defer { identities.close() }
+        let checker = FakeChecker()
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
+        let uploader = MockUploader()
+        let resolver = RecoveryResourceResolver(.failure(UploadError.backend("must not resolve old receipt")))
+        let pipeline = UploadDedupePipeline(store: identities, checker: checker)
+        let executor = PhotoAlbumBackupExecutor(
+            accountDataDirectory: tempDirectory,
+            databasePolicy: .conservative,
+            identityResolver: pipeline,
+            uploader: uploader,
+            resourceResolver: resolver,
+            runtimeSignals: .wiFiWithMobileDataOff)
+
+        let report = try await executor.ensureBackedUp(
+            localIdentifiers: ["D4-nonexistent-\(UUID().uuidString)"], onProgress: { _ in })
+
+        XCTAssertEqual(report, AlbumSyncBackupReport())
+        XCTAssertEqual(
+            identities.record(for: oldSource)?.outcome, UploadIdentityManifestStore.Outcome.duplicateTrashed.rawValue)
+        let selectedAgain = try await pipeline.resolve(oldDescriptor.withBackupRevision(entry.revision))
+        XCTAssertEqual(selectedAgain.decision, .skip(.deletedRemotely, remoteLinkID: "remote-primary"))
+
+        var newer = try XCTUnwrap(identities.record(for: oldSource))
+        newer.remoteLinkID = "newer-active-link"
+        newer.outcome = UploadIdentityManifestStore.Outcome.uploaded.rawValue
+        XCTAssertTrue(identities.upsert(newer))
+        try persist(entry, at: albumQueueURL())
+        _ = try await executor.ensureBackedUp(localIdentifiers: [], onProgress: { _ in })
+        XCTAssertEqual(identities.record(for: oldSource), newer, "the obsolete receipt cannot replace a newer binding")
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(resolver.callCount, 0)
+    }
+
     func testEmptyAlbumInvocationSettlesPreviouslySelectedReceiptBeforeReturning() async throws {
         let queueSource = source("previously-selected")
         let descriptor = descriptor(

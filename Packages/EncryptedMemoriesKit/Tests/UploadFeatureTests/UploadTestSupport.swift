@@ -218,8 +218,10 @@ final class MockUploader: PhotoUploading, @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(6))
             onProgress(UploadProgress(phase: .uploading, fraction: 1.0))
             try await Task.sleep(for: .milliseconds(20))
-        } else {
+        } else if workDuration > .zero {
             try await Task.sleep(for: workDuration)
+        } else {
+            try Task.checkCancellation()
         }
 
         let transient: Int = lock.withLock {

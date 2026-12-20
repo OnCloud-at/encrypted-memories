@@ -59,7 +59,8 @@ enum BufferedHTTPExecutor {
         label: ProtonRequestLabel,
         taskDelegate: (any URLSessionTaskDelegate)?
     ) async throws -> Response {
-        let permit = try await governor.acquire(scope: .api, label: label)
+        let permit = try await governor.acquire(
+            scope: .api, priority: ProtonRequestContext.fixedAPIPriority, label: label)
         let data: Data
         let response: URLResponse
         do {

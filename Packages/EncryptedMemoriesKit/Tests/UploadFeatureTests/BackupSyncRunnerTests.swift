@@ -4993,6 +4993,7 @@ final class BackupSyncRunnerTests: XCTestCase {
     }
 
     func testAReplayedReceiptDoesNotSettleADeletedMain() async throws {
+        uploader = MockUploader(workDuration: .zero, deliverProgress: false)
         let entry = seedEntry("receipt.jpg")
         let failing = RecordFailingIdentityResolver(inner: makePipeline(), failures: 2)
         _ = await makeRunner(identityResolver: failing).runUntilDrained(mode: .eligibleOnly)
@@ -5030,6 +5031,23 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(progress.uploaded + progress.alreadyBackedUp, 0)
         XCTAssertTrue(uploader.requests.isEmpty)
         XCTAssertTrue([.discovered, .queuedForUpload].contains(try XCTUnwrap(state(of: entry))))
+
+        let replacementID = "replacement-video"
+        checker.linkVisibilityByID[replacementID] = .init(
+            isActive: true, mainPhotoLinkID: "main", hasExplicitState: true)
+        checker.remoteItemsByNameHash[videoIdentity.nameHash] = [
+            RemotePhotoDuplicate(
+                nameHash: videoIdentity.nameHash, contentHash: videoIdentity.contentHash,
+                linkState: .active, linkID: replacementID)
+        ]
+        let pending = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        clock.advance(by: max(0, pending.updatedAt.timeIntervalSince(clock.now)) + 1)
+
+        let retried = await makeRunner().runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(retried.backedUp, 1)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(identityStore.record(for: video.source)?.remoteLinkID, replacementID)
     }
 
     private func seedEntry(
@@ -8218,6 +8236,7 @@ final class BackupSyncRunnerTests: XCTestCase {
     /// The person trashed a Live Photo's video in Proton, and the trash was emptied later. The photo stays deleted in
     /// Proton like while its video was in the trash: nothing uploads and it does not end as a failure (#984).
     func testALivePhotoWhoseTrashedVideoIsEmptiedStaysDeletedInProton() async throws {
+        uploader = MockUploader(workDuration: .zero, deliverProgress: false)
         let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "/backup/live.heic")
         let entry = seedEntry("live.heic", source: source)
         resolver.setSecondaries(["live.mov"], for: entry.source.identifier)
@@ -8258,6 +8277,49 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertEqual(uploader.requests.last?.mainPhotoUID?.nodeID, "existing-main")
         XCTAssertEqual(state(of: consented), .alreadyBackedUp)
         XCTAssertNil(journal.entry(for: consented.source).backUpAgainRevision)
+    }
+
+    func testBackUpAgainWaitsForTheRoleOfAnotherMatchingTrashedVideo() async throws {
+        let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "/backup/live.heic")
+        let entry = seedEntry("live.heic", source: source)
+        resolver.setSecondaries(["live.mov"], for: source.identifier)
+        checker.remoteItemsByNameHash["nh(live.heic)"] = [
+            RemotePhotoDuplicate(
+                nameHash: "nh(live.heic)", contentHash: expectedContentHash(path: "/backup/live.heic"),
+                linkState: .active, linkID: "existing-main")
+        ]
+        checker.remoteItemsByNameHash["nh(live.mov)"] = [trashedPairedVideo()]
+        checker.relatedLinkIDsByMainLinkID["existing-main"] = ["trashed-paired"]
+        _ = await makeRunner().runUntilDrained(mode: .eligibleOnly)
+        XCTAssertEqual(state(of: entry), .skippedRemoteDeletion)
+
+        clock.advance(by: 60)
+        let consented = seedEntry("live.heic", ageSeconds: 0, source: source)
+        let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: tempDir))
+        try journal.backUpAgain(revision: consented.revision, for: source)
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
+        checker.relatedLinkIDsByMainLinkID["existing-main"] = []
+        checker.remoteItemsByNameHash["nh(live.mov)"] = [
+            RemotePhotoDuplicate(
+                nameHash: "nh(live.mov)", contentHash: expectedContentHash(path: "/backup/live.heic#live.mov"),
+                linkState: .trashed, linkID: "another-trashed-video")
+        ]
+        checker.linkVisibilityByID["another-trashed-video"] = .init(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1,
+            hasExplicitPhotoState: false)
+        let pipeline = UploadDedupePipeline(
+            store: identityStore, hasher: hasher, checker: checker, replacementJournal: journal,
+            now: { [clock] in clock!.now })
+        let replacement = EditedPhotoReplacement(
+            remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+            identities: identityStore, journal: journal)
+
+        let progress = await makeRunner(identityResolver: pipeline, editReplacement: replacement)
+            .runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(progress.backedUp, 0)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(journal.entry(for: source).backUpAgainRevision, consented.revision)
     }
 
     /// The person trashed one photo of a series in Proton, and the trash was emptied later. A later version of the

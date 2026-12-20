@@ -647,11 +647,15 @@ public final class PhotoLibraryBackupController {
         case active, trashed, absent, related, unclear, readFailed
 
         /// A link that the server no longer knows is absent from a complete answer: the photo was deleted. The
-        /// duplicate check that follows a reopened row decides alone and waits for a copy that is not final. Every
-        /// other answer is read as the duplicate check reads it (`rootCopyAnswer`).
+        /// Reopening lets the duplicate check make a fresh decision. An explicitly inactive link with a trash time
+        /// can reopen a known queue row even when the answer omits its photo data.
         init(_ states: [String: RemoteLinkVisibility], link: String) {
             guard let state = states[link] else {
                 self = .absent
+                return
+            }
+            if state.hasExplicitState, !state.isActive, state.trashTime != nil, !state.hasExplicitPhotoState {
+                self = .trashed
                 return
             }
             switch state.rootCopyAnswer {

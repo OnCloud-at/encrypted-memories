@@ -1712,6 +1712,21 @@ public actor BackupSyncRunner {
                         message: "Pending handoff could not be persisted.")
                 })
             guard recorded else { return }
+        } catch UploadRemoteCommitObsolescence.deleted {
+            do {
+                _ = try await preflight.invalidateProof(resolved.candidate.snapshot)
+                try Task.checkCancellation()
+                parkForDeletionChoice(entry, from: state)
+            } catch {
+                _ = recordCancellation(error, for: entry)
+                parkRemoteReconciliation(
+                    entry, reconciliation: reconciliation, from: state,
+                    message: error.localizedDescription)
+            }
+            return
+        } catch UploadRemoteCommitObsolescence.moved {
+            requeueWithoutReceipt(entry, from: state)
+            return
         } catch {
             _ = recordCancellation(error, for: entry)
             parkRemoteReconciliation(

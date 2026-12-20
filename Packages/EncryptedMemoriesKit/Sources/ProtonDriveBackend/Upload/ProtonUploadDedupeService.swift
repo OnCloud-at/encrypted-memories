@@ -358,6 +358,12 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         try await linkVisibility(of: linkIDs, requiresCompleteResponse: true)
     }
 
+    func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {
+        try await ProtonRequestContext.$fixedAPIPriority.withValue(.maintenance) {
+            try await linkVisibility(of: linkIDs)
+        }
+    }
+
     func linkVisibility(
         of linkIDs: [String], requiresCompleteResponse: Bool
     ) async throws -> [String: RemoteLinkVisibility] {
@@ -499,14 +505,9 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         // backup to settle: a removal on another device can arrive before its event updates this index.
         let mainsChange = remoteMainsChangedCount
         let generation = remoteContentIndexGeneration
-        let metadata: [String: RemoteLinkVisibility]
-        do {
-            metadata = try await session.fetchLinkVisibility(
+        let metadata = try await ProtonRequestContext.$fixedAPIPriority.withValue(.maintenance) {
+            try await session.fetchLinkVisibility(
                 shareID: material.context.shareID, linkIDs: ids, requiresCompleteResponse: true)
-        } catch {
-            try Task.checkCancellation()
-            try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
-            return [:]
         }
         try Task.checkCancellation()
         guard generation == remoteContentIndexGeneration else { throw CancellationError() }
@@ -1397,7 +1398,7 @@ private struct PhotoDuplicatesResponse: Decodable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let code = try values.decode(Int.self, forKey: .code)
         guard code == 1000 else {
-            throw ProtonAuthError.apiError(code: code, message: "The duplicate lookup did not succeed.")
+            throw ProtonUploadDedupeError.missingExactAnswer
         }
         let envelope = try protonResponseEnvelope(
             decoder: decoder, knownFields: ["Code", "DuplicateHashes"], arrays: ["DuplicateHashes"])

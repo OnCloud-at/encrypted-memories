@@ -24,8 +24,8 @@ public struct UploadRemoteCommitRecovery: Sendable {
     }
 
     /// Returns only after a complete scan found no remaining receipt. Each receipt is removed only
-    /// after `recordUploaded` succeeds; any error or cancellation preserves the current receipt and
-    /// prevents callers from treating the old queue as disposable scratch.
+    /// when it settles locally or current metadata proves it obsolete. Other errors and cancellation preserve
+    /// the receipt and prevent callers from treating the old queue as disposable scratch.
     @discardableResult
     public func settleAll() async throws -> Int {
         var settled = 0
@@ -36,8 +36,12 @@ public struct UploadRemoteCommitRecovery: Sendable {
             guard !entries.isEmpty else { return settled }
             for entry in entries {
                 try Task.checkCancellation()
-                try await settle(entry)
-                settled += 1
+                do {
+                    try await settle(entry)
+                    settled += 1
+                } catch is UploadRemoteCommitObsolescence {
+                    try removeReceipt(entry)
+                }
             }
         }
     }
@@ -153,14 +157,21 @@ public struct UploadRemoteCommitRecovery: Sendable {
         entry: UploadBackupSyncQueueEntry
     ) async throws {
         // The pending grid needs the handoff before the receipt disappears; a failed write keeps the receipt.
-        guard
-            try await UploadRemoteCommitRecording.record(
-                reconciliation, for: entry, events: events, identityResolver: identityResolver,
-                descriptorOrPark: { descriptor },
-                onHandoffFailure: { throw UploadRemoteCommitRecoveryError.storeUnavailable })
-        else {
-            throw UploadRemoteCommitRecoveryError.storeUnavailable
+        do {
+            guard
+                try await UploadRemoteCommitRecording.record(
+                    reconciliation, for: entry, events: events, identityResolver: identityResolver,
+                    descriptorOrPark: { descriptor },
+                    onHandoffFailure: { throw UploadRemoteCommitRecoveryError.storeUnavailable })
+            else { throw UploadRemoteCommitRecoveryError.storeUnavailable }
+        } catch UploadRemoteCommitObsolescence.deleted {
+            try await identityResolver.recordDeletedRemoteCommit(descriptor, reconciliation: reconciliation)
+            throw UploadRemoteCommitObsolescence.deleted
         }
+        try removeReceipt(entry)
+    }
+
+    private func removeReceipt(_ entry: UploadBackupSyncQueueEntry) throws {
         try Task.checkCancellation()
         guard queue.remove(source: entry.source, revision: entry.revision), queue.isOperational() else {
             throw UploadRemoteCommitRecoveryError.receiptRemovalFailed(entry.source, entry.revision)

@@ -2288,6 +2288,45 @@ final class UploadBackupSyncQueueTests: XCTestCase {
             try queue.entry(for: asset.snapshot.source, revision: asset.snapshot.revision)?.state, .discovered)
     }
 
+    func testBatchReplayCannotSettleAnOrphanedCompletionAfterTheRemoteCopyDisappears() async throws {
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("orphaned-completion.sqlite")))
+        defer { queue.close() }
+        let identities = ["saved", "refused"].map {
+            UploadBackupExternalIdentity(identifier: "icloud-\($0)", modificationDate: .distantPast)
+        }
+        let candidates = zip(["saved", "refused"], identities).map {
+            candidate(id: $0.0, revision: 10, externalIdentity: $0.1)
+        }
+        let saved = candidates[0].snapshot
+        let proofs = Dictionary(
+            uniqueKeysWithValues: identities.map { identity in
+                (
+                    identity,
+                    UploadRemoteAssetIndexRecord(
+                        externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["link-\(identity.identifier)"],
+                        hashKeyEpoch: "epoch-1")
+                )
+            })
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        let engine = UploadBackupSyncEngine(
+            preflight: preflight, queue: queue, remoteProofResolver: RemoteProofResolver(proofs: proofs),
+            events: SilentFoundHandoffEvents(answer: .unreadable, outcomes: [.recorded, .failed]))
+        do {
+            _ = try await engine.enqueueBatch(candidates)
+            XCTFail("The unreadable exclusion must abort the batch")
+        } catch {
+            XCTAssertNil(try queue.entry(for: saved.source, revision: saved.revision))
+        }
+
+        let replay = UploadBackupSyncEngine(
+            preflight: preflight, queue: queue, remoteProofResolver: RemoteProofResolver(proofs: [:]))
+        let result = try await replay.enqueueBatch(candidates)
+
+        XCTAssertEqual(result.alreadyBackedUp, 0)
+        XCTAssertEqual(try queue.entry(for: saved.source, revision: saved.revision)?.state, .checking)
+    }
+
     func testMetadataOnlyRevisionRequiresCurrentRemoteProof() async throws {
         let earlier = candidate(id: "favorite", revision: 10, editRevision: .revision(revision(4)))
         let later = candidate(id: "favorite", revision: 11, editRevision: .revision(revision(4)))
@@ -2429,7 +2468,8 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         let queue = try XCTUnwrap(
             UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("mixed-cleanup.sqlite")))
         let index = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
-        let known = candidate(id: "locally-proven", revision: 10)
+        let knownIdentity = UploadBackupExternalIdentity(identifier: "fixture-known", revision: revision(10))
+        let known = candidate(id: "locally-proven", revision: 10, externalIdentity: knownIdentity)
         let identity = UploadBackupExternalIdentity(identifier: "fixture-remote", revision: revision(200))
         let remote = candidate(id: "remotely-proven", revision: 200, externalIdentity: identity)
         let pending = candidate(id: "still-pending", revision: 50)
@@ -2447,8 +2487,13 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         let proof = UploadRemoteAssetIndexRecord(
             externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["fixture-link"], hashKeyEpoch: "fixture-epoch"
         )
+        let knownProof = UploadRemoteAssetIndexRecord(
+            externalIdentity: knownIdentity, resourceCount: 1, remoteLinkIDs: ["known-link"],
+            hashKeyEpoch: "fixture-epoch"
+        )
         let engine = UploadBackupSyncEngine(
-            preflight: index, queue: queue, remoteProofResolver: RemoteProofResolver(proofs: [identity: proof]))
+            preflight: index, queue: queue,
+            remoteProofResolver: RemoteProofResolver(proofs: [knownIdentity: knownProof, identity: proof]))
 
         let result = try await engine.enqueueBatch([known, pending, remote])
 
@@ -3431,15 +3476,16 @@ private final class RecordedQueueChanges: @unchecked Sendable {
     func append(_ change: UploadBackupSyncQueueChange) { lock.withLock { changes.append(change) } }
 }
 
-/// A sink whose answer to a batch of found handoffs is empty, whatever the batch holds.
+/// A sink that returns a preset answer to a batch of found handoffs.
 private struct SilentFoundHandoffEvents: BackupItemEventSink {
     var answer: BackupSourceExclusion? = .included
+    var outcomes: [PendingHandoffOutcome] = []
     func recordUploadEvidence(source: UploadSourceIdentity, revision: UploadBackupRevision, replaces: [PhotoUID]) {}
     func settleUploadEvidence(source: UploadSourceIdentity, revision: UploadBackupRevision, retired: Set<String>) {}
     func recordHandoff(
         source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID, kind: PendingHandoffKind
     ) -> PendingHandoffOutcome { .failed }
-    func recordFoundHandoffs(_ found: [BackupFoundHandoff]) -> [PendingHandoffOutcome] { [] }
+    func recordFoundHandoffs(_ found: [BackupFoundHandoff]) -> [PendingHandoffOutcome] { outcomes }
     func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? { answer }
     func reportProgress(source: UploadSourceIdentity, revision: UploadBackupRevision, step: Int?) {}
 }

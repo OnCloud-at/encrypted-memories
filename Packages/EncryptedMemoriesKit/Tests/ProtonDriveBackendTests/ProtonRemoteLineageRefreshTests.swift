@@ -200,8 +200,9 @@ extension DriveSessionStubSuite {
             var extra = main
             extra["LinkID"] = "unrequested"
             try routeMetadata([main, related, other, extra])
-            let unrequested = try await service.findRemoteAssetProofs(for: [compound, single])
-            #expect(unrequested.isEmpty)
+            await #expect(throws: UploadError.internalFailure(.linkVisibilityIncomplete)) {
+                try await service.findRemoteAssetProofs(for: [compound, single])
+            }
 
             var inactive = related
             inactive["State"] = 0
@@ -246,8 +247,9 @@ extension DriveSessionStubSuite {
                 originalFilename: "live.heic", byteCount: 10)
             for rows in [[trashed, related], [related, trashed], [reassigned, related], [related, reassigned]] {
                 try routeMetadata([main, other] + rows)
-                let contradictory = try await service.findRemoteAssetProofs(for: [compound, single])
-                #expect(contradictory[compound] == nil)
+                await #expect(throws: (any Error).self) {
+                    try await service.findRemoteAssetProofs(for: [compound, single])
+                }
                 let scan = try await engine.enqueueBatch([candidate])
                 #expect(scan.alreadyBackedUp == 0)
                 let lookup = try queue.decisionEntry(for: source, revision: revision)
@@ -262,15 +264,17 @@ extension DriveSessionStubSuite {
             let body = try JSONSerialization.data(withJSONObject: ["Code": 2000, "Links": [main, related, other]])
             StubURLProtocol.route(
                 "POST /drive/shares/share1/links/fetch_metadata", json: String(decoding: body, as: UTF8.self))
-            let unsuccessful = try await service.findRemoteAssetProofs(for: [compound, single])
-            #expect(unsuccessful.isEmpty)
+            await #expect(throws: (any Error).self) {
+                try await service.findRemoteAssetProofs(for: [compound, single])
+            }
 
             let partialBody = try JSONSerialization.data(
                 withJSONObject: ["Code": 1000, "Links": [main, related, other], "More": true])
             StubURLProtocol.route(
                 "POST /drive/shares/share1/links/fetch_metadata", json: String(decoding: partialBody, as: UTF8.self))
-            let partial = try await service.findRemoteAssetProofs(for: [compound, single])
-            #expect(partial.isEmpty)
+            await #expect(throws: (any Error).self) {
+                try await service.findRemoteAssetProofs(for: [compound, single])
+            }
 
             var hiddenMain = main
             hiddenMain.removeValue(forKey: "State")
@@ -283,6 +287,12 @@ extension DriveSessionStubSuite {
             try routeMetadata([unknownRole, related, other])
             let withoutRole = try await service.findRemoteAssetProofs(for: [compound, single])
             #expect(withoutRole[compound] == nil && withoutRole[single] == proofs[1])
+
+            StubURLProtocol.fail(
+                "POST /drive/shares/share1/links/fetch_metadata", code: NSURLErrorNotConnectedToInternet)
+            await #expect(throws: (any Error).self) {
+                try await service.findRemoteAssetProofs(for: [compound, single])
+            }
         }
 
         enum AssetProofInvalidation: CaseIterable, Sendable {
@@ -2080,6 +2090,48 @@ extension DriveSessionStubSuite {
             }
             #expect(!Task.isCancelled)
         }
+
+        #if DEBUG
+            @Test func backupProofMetadataRunsAfterQueuedForegroundAndBackgroundReads() async throws {
+                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: directory) }
+                let content = try #require(
+                    UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
+                defer { content.close() }
+                StubURLProtocol.reset()
+                try routeMetadata([])
+
+                let scope = ProtonRequestGovernor.Configuration.Scope(initialConcurrency: 1, maximumConcurrency: 1)
+                let governor = ProtonRequestGovernor(
+                    configuration: .init(
+                        api: scope, storageDownload: scope, storageUpload: scope, successWindowForIncrease: 32,
+                        starvationPromotionInterval: 10), now: { Date(timeIntervalSince1970: 1) })
+                let session = DriveSession(
+                    session: ProtonSession(uid: "test-uid", accessToken: "at", refreshToken: "rt", keyPassword: "kp"),
+                    store: SessionKeychainStore(service: "at.oncloud.encryptedmemories.tests.never-used"),
+                    accountCacheDirectory: directory, requestGovernor: governor,
+                    urlProtocolClasses: [StubURLProtocol.self])
+                let service = makeService(content: content, lineage: nil, session: session)
+                let scopePromotion = await governor.beginPriorityScope(.foregroundPrefetch, promoting: [.api])
+                let held = try await governor.acquire(scope: .api, priority: .immediate)
+                let backup = Task { try await service.backupProofLinkVisibility(of: ["proof"]) }
+                await governor.waitUntilQueued(1, in: .api)
+                let background = Task {
+                    try await ProtonRequestContext.$priority.withValue(.background) {
+                        try await service.linkVisibility(of: ["background"])
+                    }
+                }
+                await governor.waitUntilQueued(2, in: .api)
+                let manual = Task { try await service.linkVisibility(of: ["foreground"]) }
+                await governor.waitUntilQueued(3, in: .api)
+                await governor.finish(held, statusCode: 200)
+                _ = try await (backup.value, background.value, manual.value)
+                await governor.endPriorityScope(scopePromotion)
+
+                #expect(try metadataRequestLinkIDs() == ["foreground", "background", "proof"])
+            }
+        #endif
 
         private func makeService(
             content: UploadIdentityManifestStore, lineage: UploadRemoteLineageIndexStore?,

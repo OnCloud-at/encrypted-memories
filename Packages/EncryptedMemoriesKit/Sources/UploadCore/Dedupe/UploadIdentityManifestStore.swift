@@ -344,6 +344,10 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         write(record, keepingRemoteLinkChangedFrom: nil, onlyIfUnchanged: false)
     }
 
+    public func recordDeletedReceipt(_ record: UploadIdentityRecord) -> Bool {
+        write(record, keepingRemoteLinkChangedFrom: nil, onlyIfUnchanged: false, matchingReceipt: true)
+    }
+
     public func restoreForgottenRemoteLink(_ record: UploadIdentityRecord) -> Bool {
         connection.withLock {
             var stmt: OpaquePointer?
@@ -389,7 +393,8 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     }
 
     private func write(
-        _ record: UploadIdentityRecord, keepingRemoteLinkChangedFrom readLinkID: String?, onlyIfUnchanged: Bool
+        _ record: UploadIdentityRecord, keepingRemoteLinkChangedFrom readLinkID: String?, onlyIfUnchanged: Bool,
+        matchingReceipt: Bool = false
     ) -> Bool {
         connection.withLock {
             var stmt: OpaquePointer?
@@ -411,7 +416,12 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                       outcome=CASE WHEN ?16 = 0 OR remote_link IS ?17 THEN excluded.outcome ELSE outcome END,
                       remote_link=CASE WHEN ?16 = 0 OR remote_link IS ?17
                         THEN excluded.remote_link ELSE remote_link END,
-                      updated_at=excluded.updated_at;
+                      updated_at=excluded.updated_at
+                    WHERE ?18 = 0 OR (
+                      (remote_link IS NULL OR remote_link IS excluded.remote_link)
+                      AND filename=excluded.filename AND corrected=excluded.corrected
+                      AND size=excluded.size AND mtime=excluded.mtime AND sha1_hex=excluded.sha1_hex
+                    );
                     """,
                     -1, &stmt, nil
                 ) == SQLITE_OK
@@ -435,6 +445,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                 sqlite3_bind_double(stmt, 15, record.updatedAt.timeIntervalSince1970)
                 sqlite3_bind_int(stmt, 16, onlyIfUnchanged ? 1 : 0)
                 try connection.bindText(stmt, 17, readLinkID)
+                sqlite3_bind_int(stmt, 18, matchingReceipt ? 1 : 0)
             } catch {
                 return false
             }

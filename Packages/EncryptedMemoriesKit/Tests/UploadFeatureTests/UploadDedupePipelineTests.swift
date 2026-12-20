@@ -1006,7 +1006,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         let blocked = try await pipeline.resolve(d)
         XCTAssertEqual(blocked.decision, .skip(.draftExists, remoteLinkID: "foreign-draft"))
 
-        checker.linkVisibilityByID["restored"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["restored"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         let reads = checker.linkVisibilityCallCount
         let settled = try await pipeline.resolve(d)
 
@@ -2598,7 +2599,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         checker.exactActiveDuplicates = [PhotoUID(volumeID: "vol", nodeID: "sdk-existing")]
         // The exact match proves the photo only when the state read names an explicit active main
         // photo; an answer without role data cannot adopt the skip (#876).
-        checker.linkVisibilityByID["sdk-existing"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["sdk-existing"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
 
         let result = try await pipeline.resolve(descriptor())
 
@@ -2946,7 +2948,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         storePrimaryRow(
             "/copy/IMG_5.HEIC", linkID: "main-link", seed: "shared-bytes", updatedAt: Date(timeIntervalSince1970: 2))
         checker.linkVisibilityByID["frame-link"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: "burst-main")
-        checker.linkVisibilityByID["main-link"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["main-link"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
 
         let result = try await pipeline.resolve(descriptor())
 
@@ -2980,7 +2983,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         storePrimaryRow(
             "/copy/IMG_5.HEIC", linkID: "main-link", seed: "shared-bytes", updatedAt: Date(timeIntervalSince1970: 9))
         checker.linkVisibilityByID["frame-link"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: "burst-main")
-        checker.linkVisibilityByID["main-link"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["main-link"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
 
         let result = try await pipeline.resolve(descriptor())
 
@@ -3059,12 +3063,59 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertNil(store.record(for: newRoot.source)?.remoteLinkID)
     }
 
+    func testAmbiguousActiveRootCannotSettleOrUpload() async throws {
+        let roots = rootsWithActiveTwins(2).map { $0.withBackupRevision(.init(rawValue: 1)) }
+        checker.linkVisibilityByID["link-0"] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1)
+        checker.linkVisibilityByID["link-1"] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: false)
+
+        for root in roots {
+            do {
+                let result = try await pipeline.resolve(root)
+                XCTFail("Ambiguous metadata cannot settle or upload: \(result.decision)")
+            } catch UploadError.internalFailure(.remoteCopyNotFinal) {}
+        }
+    }
+
+    func testAnAmbiguousContentMatchCannotAuthorizeBackup() async throws {
+        let root = descriptor().withBackupRevision(.init(rawValue: 1))
+        let sha1 = fakeSHA1Hex(seed: root.fileURL.path)
+        checker.remoteItemsByContentHash["ch(\(sha1))"] = RemotePhotoDuplicate(
+            nameHash: "nh(other.heic)", contentHash: "ch(\(sha1))", linkState: .active, linkID: "ambiguous")
+        checker.linkVisibilityByID["ambiguous"] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1)
+
+        do {
+            let result = try await pipeline.resolve(root)
+            XCTFail("Contradictory content evidence must wait: \(result.decision)")
+        } catch UploadError.internalFailure(.remoteCopyNotFinal) {}
+        XCTAssertNil(store.record(for: root.source)?.remoteLinkID)
+    }
+
+    func testUnstatedRoleOfAnInactiveManifestCopyCannotConfirmDeletion() async throws {
+        let root = descriptor().withBackupRevision(.init(rawValue: 1))
+        let prepared = try await pipeline.resolve(root)
+        try await pipeline.recordUploaded(
+            root, identity: prepared.identity, remoteVolumeID: "vol", remoteLinkID: "inactive")
+        checker.linkVisibilityByID["inactive"] = .init(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1, hasExplicitPhotoState: false)
+
+        do {
+            let result = try await pipeline.resolve(root)
+            XCTFail("A timestamp without a role must wait: \(result.decision)")
+        } catch UploadError.internalFailure(.remoteCopyNotFinal) {}
+        XCTAssertEqual(store.record(for: root.source)?.outcome, UploadIdentityManifestStore.Outcome.uploaded.rawValue)
+    }
+
     func testPrimeReadsTheVisibilityOfTheUpcomingRootsInBatches() async throws {
         pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker, batchSize: 2)
-        let roots = rootsWithActiveTwins(5)
+        let roots = rootsWithActiveTwins(5).map { $0.withBackupRevision(.init(rawValue: 1)) }
         checker.relatedLinkIDsByMainLinkID["burst-main"] = ["link-4"]
 
         await pipeline.prime(roots)
+        let lookaheadReads = checker.linkVisibilityCallCount
+        XCTAssertEqual(lookaheadReads, 3, "lookahead batches five roots in groups of two")
         var decisions: [UploadDuplicateDecision] = []
         for root in roots {
             decisions.append(try await pipeline.resolve(root).decision)
@@ -3074,7 +3125,9 @@ final class UploadDedupePipelineTests: XCTestCase {
             decisions,
             (0..<4).map { UploadDuplicateDecision.skip(.activeDuplicate, remoteLinkID: "link-\($0)") } + [.upload],
             "a related file is still no backup of a root")
-        XCTAssertEqual(checker.linkVisibilityCallCount, 3, "5 roots in batches of 2 cost 3 reads, not 5")
+        XCTAssertEqual(
+            checker.linkVisibilityCallCount - lookaheadReads, 4,
+            "each active duplicate root starting after lookahead needs a current read")
     }
 
     /// A name row counts as a backup only with a current state (#879). The states that a failed prime read could not

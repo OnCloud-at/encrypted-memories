@@ -50,6 +50,32 @@ final class BurstMainChangeScenarioTests: XCTestCase {
         try assertOneStack(harness, main: "s-2", frames: ["s-1", "s-2"])
     }
 
+    func testRemovedPickCannotSettleAgainstTheEarlierMainAfterPriming() async throws {
+        let harness = try EditScenarioHarness()
+        defer { try? harness.cleanup() }
+        harness.library.addSeries("S", identifiers: ["s-1", "s-2"], representative: "s-1")
+        try await scanAndRun(harness)
+        let stack = try XCTUnwrap(stackLink(harness))
+        let member = try XCTUnwrap(harness.server.links.first { $0.mainLinkID == stack.linkID })
+
+        harness.library.pick("s-2")
+        _ = try await harness.fullRescan()
+        try harness.relaunch()
+        let candidate = try harness.library.candidate("s-2")
+        let entry = try XCTUnwrap(
+            harness.queue.entry(for: candidate.snapshot.source, revision: candidate.snapshot.revision))
+        let server = harness.server
+        let memberUID = member.uid
+        server.afterNextVisibilityRead { server.personTrash(memberUID) }
+
+        let pass = harness.startPass()
+        _ = await pass.value
+
+        let row = try XCTUnwrap(harness.queue.entry(for: entry.source, revision: entry.revision))
+        XCTAssertEqual(server.links.first { $0.uid == memberUID }?.state, .trashed)
+        XCTAssertFalse(row.state.isBackedUp)
+    }
+
     /// Album sync finds the stack for the new main photo of the series and adds it to the album, without an upload.
     func testAlbumSyncAddsTheStackForTheNewMainPhoto() async throws {
         let harness = try await backedUpSeries()

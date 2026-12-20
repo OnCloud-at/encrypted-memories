@@ -20,6 +20,13 @@ enum UploadRemoteCommitRecording {
         guard let mainLink,
             try await identityResolver.confirmsCurrentBackup(mainLinkID: mainLink, relatedLinkIDs: isMain ? [] : [link])
         else {
+            if isMain || mainLink != nil,
+                let obsolete = try await identityResolver.remoteCommitObsolescence(
+                    linkID: link, expectedMainLinkID: isMain ? nil : mainLink)
+            {
+                try Task.checkCancellation()
+                throw obsolete
+            }
             throw UploadError.internalFailure(.remoteCopyNotFinal)
         }
         try Task.checkCancellation()

@@ -89,6 +89,14 @@ extension DriveSessionStubSuite {
             #expect(rows.map(\.nameHash) == ["h1", "h2", "h3"])
         }
 
+        @Test func duplicateAPIErrorUsesTheExistingMissingAnswerError() async {
+            StubURLProtocol.reset()
+            StubURLProtocol.route("POST /drive/volumes/vol1/photos/duplicates", json: #"{"Code":2000}"#)
+            await #expect(throws: ProtonUploadDedupeError.missingExactAnswer) {
+                try await makeSession().findPhotoDuplicates(volumeID: "vol1", nameHashes: ["aa"])
+            }
+        }
+
         @Test func emptyHashListNeverHitsTheNetwork() async throws {
             StubURLProtocol.reset()
             let entries = try await makeSession().findPhotoDuplicates(volumeID: "vol1", nameHashes: [])

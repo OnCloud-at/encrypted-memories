@@ -266,6 +266,14 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         var settledByProof = Set<Int>()
         var refusedProofs: [Int] = []
         if let remoteProofResolver {
+            for index in candidates.indices where decisions[index] == .alreadyBackedUp {
+                // A completion can reach the state store before its queue write. On replay it still needs proof.
+                let row = try keyedRow(candidates[index].snapshot)
+                guard queue.isOperational() else { throw Self.localStateError("Backup queue could not be read") }
+                if row?.state.isBackedUp != true {
+                    decisions[index] = .needsBackendCheck(.unverifiedRemoteBackup)
+                }
+            }
             let identities: [UploadBackupExternalIdentity] = candidates.indices.compactMap {
                 index -> UploadBackupExternalIdentity? in
                 guard Self.remoteProofCanSettle(decisions[index]) else { return nil }
