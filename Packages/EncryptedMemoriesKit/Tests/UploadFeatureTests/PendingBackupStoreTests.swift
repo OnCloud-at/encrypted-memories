@@ -1242,8 +1242,9 @@ final class PendingBackupStoreTests: XCTestCase {
         let later = UploadBackupRevision(rawValue: 10)
         for (revision, time) in [(earlier, date), (later, date.addingTimeInterval(1))] {
             XCTAssertEqual(
-                store.recordHandoff(PendingHandoff(
-                    key: key, revision: revision, remote: remote, kind: .uploaded, createdAt: time)), .recorded)
+                store.recordHandoff(
+                    PendingHandoff(
+                        key: key, revision: revision, remote: remote, kind: .uploaded, createdAt: time)), .recorded)
         }
         let listed = PendingHandoffIdentity(key: key, revision: earlier, remote: remote)
         XCTAssertEqual(store.acknowledgeListedHandoffs([listed]), [listed])

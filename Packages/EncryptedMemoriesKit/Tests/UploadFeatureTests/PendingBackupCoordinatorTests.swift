@@ -3295,6 +3295,43 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertNil(try queue.entry(for: source("p"), revision: newer))
         XCTAssertEqual(store.handoffRead(for: key("p"), revision: newer), .readable(nil))
         unknownRows.unknownSourceRows = false
+
+        let unreadable = try SQLiteReadInterrupt(
+            in: try XCTUnwrap(store), matching: "FROM handoff WHERE source_kind=? AND source_id=? AND revision_us=?")
+        do {
+            _ = try await engine.enqueueBatch([candidate])
+            XCTFail("An unreadable predecessor must leave the catalog batch runnable")
+        } catch {
+            XCTAssertEqual(error as? UploadError, .internalFailure(.pendingHandoffNotSaved))
+        }
+        unreadable.stop()
+        XCTAssertTrue(unreadable.fired)
+        XCTAssertNil(try queue.entry(for: source("p"), revision: newer))
+
+        let connection = try storeConnection(try XCTUnwrap(store))
+        XCTAssertEqual(
+            connection.withLock {
+                sqlite3_exec(
+                    connection.database,
+                    """
+                    CREATE TRIGGER refuse_takeover BEFORE INSERT ON handoff BEGIN
+                        SELECT RAISE(ABORT, 'takeover is unavailable');
+                    END;
+                    """, nil, nil, nil)
+            }, SQLITE_OK)
+        do {
+            _ = try await engine.enqueueBatch([candidate])
+            XCTFail("A failed handoff write must leave the catalog batch runnable")
+        } catch {
+            XCTAssertEqual(error as? UploadError, .internalFailure(.pendingHandoffNotSaved))
+        }
+        XCTAssertNil(try queue.entry(for: source("p"), revision: newer))
+        XCTAssertEqual(store.handoffRead(for: key("p"), revision: newer), .readable(nil))
+        XCTAssertEqual(
+            connection.withLock {
+                sqlite3_exec(connection.database, "DROP TRIGGER refuse_takeover;", nil, nil, nil)
+            }, SQLITE_OK)
+
         let result = try await engine.enqueueBatch([candidate])
         XCTAssertEqual(result.alreadyBackedUp, 1)
         XCTAssertEqual(store.handoffRead(for: key("p"), revision: newer).handoff?.remote.nodeID, "p")

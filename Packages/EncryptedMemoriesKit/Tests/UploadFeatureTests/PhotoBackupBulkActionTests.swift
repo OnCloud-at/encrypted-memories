@@ -319,12 +319,8 @@ final class PhotoBackupBulkActionTests: XCTestCase {
                 UploadBackupSyncQueueEntry(
                     source: fixture.source("held"), revision: UploadBackupRevision(date: date.addingTimeInterval(60)),
                     originalFilename: "held.heic", state: .completed, updatedAt: date)))
-        // Other statements contain the same text (a removal and two existence checks). The test relies on none of them
-        // running on this connection before the keyed revision read. If one did, it would take the fault's one match
-        // without returning two rows, the keyed read would run without the fault, and XCTAssertTrue(fault.fired) below
-        // fails loudly.
         let fault = try SQLiteReadInterrupt(
-            in: queue, matching: "FROM backup_sync_queue WHERE source_kind=? AND source_id=?", afterRows: 2)
+            in: queue, matching: "FROM backup_sync_queue WHERE source_kind=? AND source_id IN (", afterRows: 2)
         defer { fault.stop() }
         await gate.release()
         await fixture.controller.bulkPhotoActions.waitUntilFinished()

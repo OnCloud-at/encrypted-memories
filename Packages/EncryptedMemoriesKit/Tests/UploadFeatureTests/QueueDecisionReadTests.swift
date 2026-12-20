@@ -270,12 +270,13 @@ final class QueueDecisionReadTests: XCTestCase {
         for (index, id) in ids.enumerated() {
             XCTAssertTrue(queue.upsert(row(id, state: .completed, revision: Int64(index + 1))))
         }
-        XCTAssertEqual(try AlbumSyncBackupReport.read(from: queue, localIdentifiers: ids).backedUp, 3)
+        let selection = ids + (0..<498).map { "b-\($0)" }
+        XCTAssertEqual(try AlbumSyncBackupReport.read(from: queue, localIdentifiers: selection).backedUp, 3)
+        // The second page holds c. A successful first page must not become a partial album report.
         let fault = try SQLiteReadInterrupt(
-            in: queue, matching: "SELECT source_kind, source_id, resource, revision_us, state, original_filename",
-            occurrence: 2)
+            in: queue, matching: "FROM backup_sync_queue WHERE source_kind=? AND source_id IN (", occurrence: 2)
         defer { fault.stop() }
-        XCTAssertThrowsError(try AlbumSyncBackupReport.read(from: queue, localIdentifiers: ids)) {
+        XCTAssertThrowsError(try AlbumSyncBackupReport.read(from: queue, localIdentifiers: selection)) {
             XCTAssertEqual($0 as? AlbumSyncError, .mappingStoreUnavailable)
         }
         XCTAssertTrue(fault.fired)

@@ -48,7 +48,9 @@ public protocol BackupItemEventSink: Sendable {
     /// Progress of an active source in 5 % steps (0...20), or nil when its work ended.
     func reportProgress(source: UploadSourceIdentity, revision: UploadBackupRevision, step: Int?)
     /// The latest handoff of each source while it is unacknowledged. An unreadable row fails the read.
-    func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) throws -> [UploadSourceIdentity: PendingHandoff]
+    func latestUnacknowledgedHandoffs(
+        of sources: [UploadSourceIdentity]
+    ) throws -> [UploadSourceIdentity: PendingHandoff]
     /// Whether all required predecessor rows still name the same unlisted photo.
     func canInheritHandoff(_ handoff: PendingHandoff, revisions: Set<UploadBackupRevision>) throws -> Bool
 }
@@ -87,7 +89,9 @@ public extension BackupItemEventSink {
     }
 
     /// A sink without stored handoffs knows none.
-    func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) throws -> [UploadSourceIdentity: PendingHandoff] {
+    func latestUnacknowledgedHandoffs(
+        of sources: [UploadSourceIdentity]
+    ) throws -> [UploadSourceIdentity: PendingHandoff] {
         [:]
     }
 

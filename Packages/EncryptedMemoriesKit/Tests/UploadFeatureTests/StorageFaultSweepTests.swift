@@ -35,7 +35,8 @@ final class StorageFaultSweepTests: XCTestCase {
         // inside each transaction, which keeps the read in the sweep and makes a disagreement roll back the write.
         "backup.runUntilDrained": 186, "backup.executionLock": 9, "manualUpload.library": 14,
         "pending.excludeAndTrash": 33,
-        "albumSync.refusals.writeBack": 8,
+        // One query reads both sources with carried refusals.
+        "albumSync.refusals.writeBack": 7,
         "albumSync.mapping.upsert": 2, "albumSync.selections.write": 3, "albumSync.lastRun.write": 1,
     ]
 

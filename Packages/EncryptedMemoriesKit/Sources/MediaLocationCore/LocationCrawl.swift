@@ -150,7 +150,9 @@ public actor LocationCrawl {
                 for (offset, uid) in uids.enumerated() {
                     if offset.isMultiple(of: LocationCrawlInventory.preparationBatchSize),
                         !(await waitUntilReady(scanned: scanned, total: total))
-                    { return false }
+                    {
+                        return false
+                    }
                     if queued.insert(uid).inserted { pending.append(uid) }
                 }
                 return true
@@ -164,7 +166,9 @@ public actor LocationCrawl {
                 for (offset, pair) in refreshed.captureDates.enumerated() {
                     if offset.isMultiple(of: LocationCrawlInventory.preparationBatchSize),
                         !(await waitUntilReady(scanned: scanned, total: total))
-                    { return false }
+                    {
+                        return false
+                    }
                     dates[pair.key] = pair.value
                 }
                 return await addUIDs(refreshed.uids, scanned: scanned, total: total)
