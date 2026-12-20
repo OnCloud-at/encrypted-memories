@@ -248,12 +248,20 @@ class RunWithTimeoutRetryTests(unittest.TestCase):
             nonlocal elapsed
             elapsed += duration
 
-        with patch.object(retry, "signal_group", return_value=True) as send, \
+        signals = []
+
+        def send(process, signum):
+            self.assertIs(process, child)
+            delivered = elapsed < 2
+            signals.append((signum, delivered))
+            return delivered
+
+        with patch.object(retry, "signal_group", side_effect=send), \
                 patch.object(retry, "group_gone", side_effect=lambda _: elapsed >= 2), \
                 patch.object(retry.time, "monotonic", side_effect=lambda: elapsed), \
                 patch.object(retry.time, "sleep", side_effect=advance):
             retry.end_group(child)
-        send.assert_called_once_with(child, signal.SIGTERM)
+        self.assertEqual(signals, [(signal.SIGTERM, True), (signal.SIGKILL, False)])
         self.assertGreaterEqual(elapsed, 2)
 
     def test_macos_must_confirm_that_the_group_disappeared_after_permission_denied(self):
