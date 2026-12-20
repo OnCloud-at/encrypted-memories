@@ -11,6 +11,15 @@ public final class SearchCommitDebounce {
         self.sleep = sleep
     }
 
+    /// Cancels pending text when the field returns to its selected suggestion.
+    public func shouldCommitFieldEdit(
+        _ text: String, committedText: String, selectedSuggestionOwnsText: Bool
+    ) -> Bool {
+        guard selectedSuggestionOwnsText, committedText == text else { return true }
+        cancel()
+        return false
+    }
+
     /// Runs `action` after `delay`, unless a newer `schedule` or `cancel` comes first.
     public func schedule(after delay: Duration, _ action: @escaping @MainActor () -> Void) {
         task?.cancel()

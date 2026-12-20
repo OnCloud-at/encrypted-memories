@@ -10,7 +10,7 @@ final class DecodedThumbnailCache: @unchecked Sendable {
         var cost: Int
         /// The requested decode limit, which can differ from the resulting image size.
         var decodePixelCap: Int
-        var prev: Node?
+        weak var prev: Node?
         var next: Node?
         init(uid: PhotoUID, image: DecodedThumbnail, cost: Int, decodePixelCap: Int) {
             self.uid = uid

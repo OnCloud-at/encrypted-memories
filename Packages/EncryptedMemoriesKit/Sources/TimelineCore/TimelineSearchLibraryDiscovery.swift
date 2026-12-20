@@ -377,13 +377,13 @@ extension TimelineSearchDiscovery {
     ) -> [TimelineSearchLibraryRows.Row] {
         let searchContext = TimelineSearchContext(favoriteUIDs: context.favoriteUIDs)
         let lexical: [(PhotoTag, String, String)] = [
-            (.favorites, "favorites", "heart"),
             (.videos, "videos", "video"),
             (.screenshots, "screenshots", "camera.viewfinder"),
             (.selfies, "selfies", "person.crop.square"),
             (.raw, "raw", "r.square"),
         ]
-        var result: [TimelineSearchLibraryRows.Row] = []
+        let favoriteChip = favoritesChip(sections: sections, context: searchContext, total: items.count)
+        var result = favoriteChip.map { [$0] } ?? []
         for (tag, token, symbol) in lexical {
             guard !Task.isCancelled else { return [] }
             let matches = TimelineSearch.filter(sections, query: token, context: searchContext).flatMap(\.items)
@@ -404,6 +404,20 @@ extension TimelineSearchDiscovery {
             }
         }
         return result
+    }
+
+    /// The favorites chip is current only when its whole result set and eligibility still match.
+    package static func favoritesChipUIDs(sections: [TimelineSection], favorites: Set<PhotoUID>) -> Set<PhotoUID>? {
+        let context = TimelineSearchContext(favoriteUIDs: favorites)
+        let total = sections.reduce(0) { $0 + $1.items.count }
+        return favoritesChip(sections: sections, context: context, total: total).map { Set($0.matches.map(\.uid)) }
+    }
+
+    private static func favoritesChip(
+        sections: [TimelineSection], context: TimelineSearchContext, total: Int
+    ) -> TimelineSearchLibraryRows.Row? {
+        let matches = TimelineSearch.filter(sections, query: "favorites", context: context).flatMap(\.items)
+        return mediaChip(tag: .favorites, symbol: "heart", matches: matches, total: total)
     }
 
     private static func mediaChip(

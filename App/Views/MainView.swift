@@ -115,7 +115,7 @@ struct MainView: View {
     /// Bounds the wait for `pendingSuggestionText`; cancelled when the text changes or is decided.
     @State private var pendingSuggestionDeadlineTask: Task<Void, Never>?
     /// A saved row that was chosen before its result set existed. Its title runs as text until the row resolves.
-    @State private var pendingSavedSuggestion: TimelineSearchSuggestion?
+    @State private var pendingSavedSuggestion: SmartSearchDiscoveryScheduler.SavedSelection?
     // Shared-element transition between a photo and its grid cell.
     @State private var gridProxy = GridProxy<PhotoUID>()
     @State private var mapClusterGridProxy = GridProxy<PhotoUID>()
@@ -860,7 +860,17 @@ struct MainView: View {
         // Keep the native Liquid Glass toolbar. The real insets keep grid and viewer geometry aligned.
         .environment(\.gridLeadingEventInset, leadingObstructionInset)
         .environment(\.gridTopBarInset, topBarInset)
-        .onChange(of: searchText) { _, value in scheduleSearchCommit(value) }
+        .onChange(of: searchText) { _, value in
+            if searchDebounce.shouldCommitFieldEdit(
+                value, committedText: committedSearchText,
+                selectedSuggestionOwnsText: committedSuggestion?.owns(searchText: value) == true)
+            {
+                scheduleSearchCommit(value)
+            } else {
+                clearPendingSuggestionText()
+                semanticQuery?.clear()
+            }
+        }
     }
 
     /// Native upload menu for the system toolbar.
@@ -2180,7 +2190,7 @@ struct MainView: View {
         case .text:
             scheduleTextCommit(value)
         case .savedRow(let saved):
-            pendingSavedSuggestion = saved
+            pendingSavedSuggestion = model.searchSuggestions.beginSavedSelection(saved)
             scheduleTextCommit(value)
         }
     }
@@ -2226,16 +2236,19 @@ struct MainView: View {
         pendingSavedSuggestion = nil
     }
 
-    /// Applies the shared decision for a saved row that was chosen before its result set existed.
-    private func resolvePendingSavedSuggestion() {
-        guard let saved = pendingSavedSuggestion else { return }
-        switch searchDiscovery.savedSelection(
-            saved, text: searchText, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot,
-            scope: searchScope)
-        {
+    private var savedSelectionRequest: SmartSearchDiscoveryScheduler.SavedSelectionRequest? {
+        model.searchSuggestions.savedSelectionRequest(
+            pendingSavedSuggestion, text: searchText, content: searchDiscoveryContent,
+            snapshot: model.smartSearch?.snapshot, scope: searchScope)
+    }
+
+    private func resolvePendingSavedSuggestion() async {
+        guard let request = savedSelectionRequest else { return }
+        let decision = await model.searchSuggestions.resolveSavedSelection(request)
+        guard !Task.isCancelled, request == savedSelectionRequest else { return }
+        switch decision {
         case .resolved(let current):
             pendingSavedSuggestion = nil
-            // The field shows the current title of the row, as on iPhone and iPad.
             if !current.owns(searchText: searchText) { searchText = current.query }
             commitSuggestion(current, text: current.query)
         case .ended:
@@ -2293,26 +2306,25 @@ struct MainView: View {
     private func searchDiscoveryLifecycle<Content: View>(_ view: Content) -> some View {
         view
             .onChange(of: searchDiscoveryContent) { _, _ in rebindCommittedSuggestion() }
+            .onChange(of: timelineModel.wholeLibraryInventoryAuthority) { _, _ in rebindCommittedSuggestion() }
             .onChange(of: model.smartSearch?.snapshot) { _, _ in rebindCommittedSuggestion() }
             .onChange(of: searchDiscovery.settledGeneration) { _, _ in
                 rebindCommittedSuggestion()
                 resolvePendingSuggestionText()
-                resolvePendingSavedSuggestion()
             }
             .onChange(of: ObjectIdentifier(searchDiscovery)) { _, _ in
                 rebindCommittedSuggestion()
                 resolvePendingSuggestionText()
-                resolvePendingSavedSuggestion()
             }
             // The first publish already decides a deferred title that no place or visual concept owned.
             .onChange(of: searchDiscovery.isCurrent(content: searchDiscoveryContent)) { _, _ in
                 resolvePendingSuggestionText()
-                resolvePendingSavedSuggestion()
             }
             .onChange(of: searchText) { _, _ in updateSearchActivity() }
             .onChange(of: scenePhase) { _, _ in updateSearchActivity() }
             .onChange(of: windowAppearsActive) { _, _ in updateSearchActivity() }
             .onDisappear { searchHold.end() }
+            .task(id: savedSelectionRequest) { await resolvePendingSavedSuggestion() }
             .task(id: searchDiscoveryTaskKey) {
                 updateSearchActivity()
                 model.searchSuggestions.update(
@@ -2325,6 +2337,8 @@ struct MainView: View {
                     libraryIsSettled: librarySettled && !backgroundLibraryActivityActive,
                     cacheContentIsSettled: suggestionCacheContentReady,
                     firstPaintIsSettled: firstPaintContentReady,
+                    inventoryAuthority: timelineModel.wholeLibraryInventoryAuthority,
+                    inventoryAuthorityRevision: timelineModel.wholeLibraryInventoryAuthorityRevision,
                     placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil,
                     locationEvidence: mapAndPlacesEnabled
                         ? OfflineLibraryManager.shared.locationIndex.placeEvidence() : nil
@@ -2385,7 +2399,8 @@ struct MainView: View {
             timelineRevision: UInt64(truncatingIfNeeded: timelineModel.contentRevision),
             favoriteUIDs: favorites,
             smartSearch: model.smartSearch,
-            placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil
+            placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil,
+            inventoryAuthorityRevision: timelineModel.wholeLibraryInventoryAuthorityRevision
         ) + "|librarySettled:\(librarySettled)|thumbnailWork:\(backgroundLibraryActivityActive)"
             + "|cacheContentSettled:\(suggestionCacheContentReady)"
             + "|firstPaintSettled:\(firstPaintContentReady)"
@@ -2420,7 +2435,9 @@ struct MainView: View {
     private var committedSuggestionMatches: Set<PhotoUID>? {
         guard let active = activeCommittedSuggestion else { return nil }
         switch searchDiscovery.rebind(
-            active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot)
+            active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot,
+            activeFavorites: (currentTimelineSections, favorites),
+            inventoryIsAuthoritative: timelineModel.wholeLibraryInventoryAuthority == .authoritative)
         {
         case .keep(let current): return current.matchingUIDs
         case .pending: return active.matchingUIDs
@@ -2437,7 +2454,9 @@ struct MainView: View {
     private func rebindCommittedSuggestion() {
         guard let active = activeCommittedSuggestion, active.owns(searchText: searchText) else { return }
         switch searchDiscovery.rebind(
-            active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot)
+            active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot,
+            activeFavorites: (currentTimelineSections, favorites),
+            inventoryIsAuthoritative: timelineModel.wholeLibraryInventoryAuthority == .authoritative)
         {
         case .keep(let current):
             guard current != active else { break }

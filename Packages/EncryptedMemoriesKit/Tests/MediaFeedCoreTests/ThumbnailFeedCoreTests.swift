@@ -1073,10 +1073,14 @@ struct ThumbnailFeedCoreTests {
         // before it finds nothing.
         feed.diskPresence.set(missing, present: true)
         await feed.warmCachedDecoded([missing, cached])
-        #expect(feed.memoryDecoded(for: cached) != nil)
+        let first = try #require(feed.memoryDecoded(for: cached))
         #expect(feed.memoryDecoded(for: missing) == nil)
         #expect(feed.diskPresence.isPresent(cached), "a hit marks the photo as present")
         #expect(feed.diskPresence.isPresent(missing), "a miss does not overwrite a presence that a download set")
+        cache.storeToDisk(Self.pngData(width: 24, height: 24), for: missing)
+        await feed.warmCachedDecoded([missing, cached])
+        #expect(feed.memoryDecoded(for: missing) != nil, "a later warm retries a cache miss")
+        #expect(feed.memoryDecoded(for: cached)?.image === first.image, "a later warm reuses a RAM hit")
         #expect(await loader.requestCount() == 0, "warming starts no download")
         await feed.stopPrefetchAndWait()
     }
@@ -1086,31 +1090,40 @@ struct ThumbnailFeedCoreTests {
         private struct QueuedWarmUp {
             let feed: ThumbnailFeedCore
             let uid: PhotoUID
-            let warming: Task<Void, Never>
+            let warming: Task<Int?, Never>
             let queued: Bool
+
+            func releasePermits() async {
+                let pool = feed.decodePermits
+                for _ in 0..<Self.heldPermits { await pool.release() }
+            }
 
             /// Gives the permits back and waits for the warm-up to end.
             func finish() async {
-                let pool = feed.decodePermits
-                for _ in 0..<Self.heldPermits { await pool.release() }
-                await warming.value
+                await releasePermits()
+                _ = await warming.value
                 await feed.stopPrefetchAndWait()
             }
             static let heldPermits = ThumbnailFeedCoreTests.configuration().maxConcurrentDecodes
         }
 
-        private func warmUpWaitingForAPermit(_ name: String) async throws -> QueuedWarmUp {
+        private func warmUpWaitingForAPermit(
+            _ name: String, followedBy later: [PhotoUID] = [], storesFirstThumbnail: Bool = true
+        ) async throws -> QueuedWarmUp {
             let uid = Self.uid(name)
             let cache = Self.cache(name)
-            cache.storeToDisk(Self.pngData(width: 24, height: 24), for: uid)
+            let bytes = Self.pngData(width: 24, height: 24)
+            let uids = [uid] + later
+            for cachedUID in storesFirstThumbnail ? uids : later { cache.storeToDisk(bytes, for: cachedUID) }
             let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
             await feed.setPrefetchEnabled(false)
             let pool = feed.decodePermits
             for _ in 0..<QueuedWarmUp.heldPermits { #expect(await pool.acquire(priority: .visibleNow)) }
             let (finished, signal) = AsyncStream<Void>.makeStream()
             let warming = Task {
-                await feed.warmCachedDecoded([uid])
+                await feed.warmCachedDecoded(uids)
                 signal.finish()
+                return feed.memoryDecoded(for: uid)?.pixelWidth
             }
             // Either the warm-up queues for a permit, or it ends without one, which the test reports.
             let queued = await withTaskGroup(of: Bool.self) { group in
@@ -1126,7 +1139,9 @@ struct ThumbnailFeedCoreTests {
                 group.cancelAll()
                 return first
             }
-            return QueuedWarmUp(feed: feed, uid: uid, warming: warming, queued: queued)
+            return QueuedWarmUp(
+                feed: feed, uid: uid, warming: warming,
+                queued: queued)
         }
 
         /// The decode takes a permit of the feed-wide pool, so it never runs beside more decodes than the grid allows.
@@ -1136,6 +1151,80 @@ struct ThumbnailFeedCoreTests {
             #expect(warmUp.feed.memoryDecoded(for: warmUp.uid) == nil)
             await warmUp.finish()
             #expect(warmUp.feed.memoryDecoded(for: warmUp.uid) != nil)
+        }
+
+        @Test(arguments: [false, true]) func overlappingPreviewRequestsShareTheQueuedDecode(
+            diskHit: Bool
+        ) async throws {
+            let warmUp = try await warmUpWaitingForAPermit("warm-shared-\(diskHit)", storesFirstThumbnail: diskHit)
+            #expect(warmUp.queued)
+            let (joined, markJoined) = AsyncStream<Void>.makeStream()
+            let reads = Counter()
+            await warmUp.feed.observePreviewWarmForTesting(
+                joined: { markJoined.finish() }, beforeRead: { reads.increment() })
+            let second = Task {
+                await warmUp.feed.warmCachedDecoded([warmUp.uid])
+                return warmUp.feed.memoryDecoded(for: warmUp.uid)?.pixelWidth
+            }
+            for await _ in joined {}
+            #expect(warmUp.feed.memoryDecoded(for: warmUp.uid) == nil)
+            await warmUp.releasePermits()
+            #expect((await warmUp.warming.value != nil) == diskHit)
+            #expect((await second.value != nil) == diskHit)
+            #expect(reads.value() == 1)
+            await warmUp.feed.stopPrefetchAndWait()
+        }
+
+        @Test(arguments: [false, true]) func aNewWarmDoesNotJoinRetiredWork(clearDisk: Bool) async throws {
+            let uid = Self.uid("warm-while-retiring-\(clearDisk)")
+            let cache = Self.cache("warm-while-retiring-\(clearDisk)")
+            let bytes = Self.pngData(width: 24, height: 24)
+            cache.storeToDisk(bytes, for: uid)
+            let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
+            await feed.setPrefetchEnabled(false)
+            let (entered, markEntered) = AsyncStream<Void>.makeStream()
+            let (held, release) = AsyncStream<Void>.makeStream()
+            let pause = Task { for await _ in held {} }
+            await feed.observePreviewWarmForTesting(
+                joined: {},
+                beforeRead: {
+                    markEntered.finish()
+                    await pause.value
+                })
+            let old = Task { await feed.warmCachedDecoded([uid]) }
+            for await _ in entered {}
+            if clearDisk {
+                await cache.clear()
+                cache.storeToDisk(bytes, for: uid)
+            } else {
+                await feed.stopPrefetch()
+            }
+            let (joined, markJoined) = AsyncStream<Void>.makeStream()
+            await feed.observePreviewWarmForTesting(joined: { markJoined.finish() })
+            let replacement = Task { await feed.warmCachedDecoded([uid]) }
+            for await _ in joined {}
+            release.finish()
+            await replacement.value
+            #expect(feed.memoryDecoded(for: uid) != nil)
+            await old.value
+            await feed.stopPrefetchAndWait()
+        }
+
+        @Test func aStoppedWarmDoesNotContinueWithTheNextPhoto() async throws {
+            let next = Self.uid("warm-after-stop-next")
+            let warmUp = try await warmUpWaitingForAPermit("warm-after-stop", followedBy: [next])
+            #expect(warmUp.queued)
+            await warmUp.feed.stopPrefetch()
+            await warmUp.finish()
+            #expect(warmUp.feed.memoryDecoded(for: next) == nil)
+        }
+
+        @Test func stoppingTheFeedCancelsAQueuedPreviewDecode() async throws {
+            let warmUp = try await warmUpWaitingForAPermit("warm-stop")
+            #expect(warmUp.queued)
+            await warmUp.feed.stopPrefetch()
+            await warmUp.finish()
+            #expect(warmUp.feed.memoryDecoded(for: warmUp.uid) == nil)
         }
 
         /// A thumbnail that the grid decoded while the warm-up waited for its permit is not decoded a second time.
@@ -4303,6 +4392,100 @@ struct ThumbnailFeedCoreTests {
         #expect(cache.diskData(for: retained) != nil)
         #expect(cache.diskData(for: orphaned) == nil)
         await feed.stopPrefetchAndWait()
+    }
+
+    @Test func aDeferredReconciliationKeepsDecodedPhotosForTheirReturn() async throws {
+        let retained = Self.uid("cached-retained")
+        let returning = Self.uid("cached-returning")
+        let cache = Self.cache("cached-scope-shrink")
+        cache.storeToDisk(Self.pngData(width: 8, height: 8), for: returning)
+        let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
+        await feed.setPrefetchEnabled(false)
+        let graph = LibrarySourceGraph()
+        let source = LibrarySource(id: SourceID("cached-library"), capabilities: .readThumbnail)
+        _ = graph.commitSourceSet([source], using: graph.beginSourceSetRefresh())
+        #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
+
+        func install(_ uids: [PhotoUID]) async throws -> MediaCacheReconciliationResult {
+            let change = try #require(graph.installCachedInventory(Self.sourceItems(uids), for: source.id))
+            return await feed.reconcile(
+                selected: change.selectedScope, analysis: change.analysisScope,
+                retention: change.thumbnailRetentionScope)
+        }
+
+        #expect(try await install([retained, returning]) == .deferred)
+        try #require(await feed.cachedDecoded(for: returning) != nil)
+        #expect(try await install([retained]) == .deferred)
+        #expect(feed.memoryDecoded(for: returning) == nil, "the current scope must still refuse access")
+        #expect(try await install([retained, returning]) == .deferred)
+        #expect(
+            feed.memoryDecoded(for: returning) != nil, "the returning photo must be available without another decode")
+    }
+
+    #if DEBUG
+        @Test func aDeniedVisibleUpgradeKeepsTheImageForReadmission() async throws {
+            let retained = Self.uid("upgrade-retained")
+            let returning = Self.uid("upgrade-returning")
+            let cache = Self.cache("cached-scope-upgrade")
+            cache.storeToDisk(Self.pngData(width: 64, height: 64), for: returning)
+            let feed = ThumbnailFeedCore(cache: cache, loader: RecordingLoader(), configuration: Self.configuration())
+            await feed.setPrefetchEnabled(false)
+            let graph = LibrarySourceGraph()
+            let source = LibrarySource(id: SourceID("cached-library"), capabilities: .readThumbnail)
+            _ = graph.commitSourceSet([source], using: graph.beginSourceSetRefresh())
+            #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
+
+            func install(_ uids: [PhotoUID]) async throws -> MediaCacheReconciliationResult {
+                let change = try #require(graph.installCachedInventory(Self.sourceItems(uids), for: source.id))
+                return await feed.reconcile(
+                    selected: change.selectedScope, analysis: change.analysisScope,
+                    retention: change.thumbnailRetentionScope)
+            }
+
+            #expect(try await install([retained, returning]) == .deferred)
+            let previous = try #require(await feed.cachedDecoded(for: returning))
+            // Prepare the upgrade in the current scope, then hold its completion until access changes.
+            let (decoded, markDecoded) = AsyncStream<Void>.makeStream()
+            let (held, release) = AsyncStream<Void>.makeStream()
+            let (changed, markChanged) = AsyncStream<Void>.makeStream()
+            let pause = Task { for await _ in held {} }
+            await feed.observeVisibleDecodeForTesting(
+                afterRead: {
+                    markDecoded.finish()
+                    await pause.value
+                }, scopeChanged: { markChanged.finish() })
+            feed.submitVisibleDiskDecodeDemand([ThumbnailRequest(uid: returning, pixelSize: 64)])
+            for await _ in decoded {}
+            feed.submitVisibleDiskDecodeDemand([])
+            let reduced = try #require(graph.installCachedInventory(Self.sourceItems([retained]), for: source.id))
+            let shrink = Task {
+                await feed.reconcile(
+                    selected: reduced.selectedScope, analysis: reduced.analysisScope,
+                    retention: reduced.thumbnailRetentionScope)
+            }
+            for await _ in changed {}
+            #expect(feed.memoryDecoded(for: returning) == nil)
+            release.finish()
+            #expect(await shrink.value == .deferred)
+            #expect(try await install([retained, returning]) == .deferred)
+            #expect(feed.memoryDecoded(for: returning)?.image === previous.image)
+        }
+    #endif
+
+    @Test(arguments: [false, true]) func decodedCacheReleasesImages(purge: Bool) throws {
+        var cache: DecodedThumbnailCache? = DecodedThumbnailCache(costLimit: 1024)
+        func insert(_ uid: PhotoUID) throws -> () -> CGImage? {
+            let image = try #require(
+                ThumbnailImageDecoder.downsample(Self.pngData(width: 8, height: 8), maxPixelSize: 8))
+            cache?.set(image, for: uid, decodePixelCap: 8)
+            return { [weak image = image.image] in image }
+        }
+        let first = try insert(Self.uid("released-first"))
+        let second = try insert(Self.uid("released-second"))
+        try #require(first() != nil && second() != nil)
+        if purge { cache?.removeAll() } else { cache = nil }
+        #expect(first() == nil)
+        #expect(second() == nil)
     }
 
     @Test func analysisOnlyInventoryIsIndexedAndRetainedWithoutEnteringVisibleCoverage() async throws {

@@ -200,7 +200,18 @@
                 element.accessibilityIdentifier = "timeline.scrollIndicatorThumb"
                 return element
             }()
-            var testElements: [UIAccessibilityElement] { [testElement, thumbTestElement] }
+            private lazy var orientationTestElement: UIAccessibilityElement = {
+                let element = UIAccessibilityElement(accessibilityContainer: host as Any)
+                element.accessibilityIdentifier = "timeline.sceneOrientation"
+                element.accessibilityFrameInContainerSpace = CGRect(x: 0, y: 0, width: 1, height: 1)
+                element.accessibilityValueBlock = { [weak host] in
+                    guard let geometry = host?.window?.windowScene?.effectiveGeometry else { return nil }
+                    let lock = geometry.isInterfaceOrientationLocked ? "locked" : "unlocked"
+                    return "\(geometry.interfaceOrientation.rawValue) \(lock)"
+                }
+                return element
+            }()
+            var testElements: [UIAccessibilityElement] { [testElement, thumbTestElement, orientationTestElement] }
 
             /// The largest distance the viewport moved past either end while a finger held the thumb, since the last
             /// thumb contact began. XCTest cannot read the screen during a held press, so the thumb element reports it

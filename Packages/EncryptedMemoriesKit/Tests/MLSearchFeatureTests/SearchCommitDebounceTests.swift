@@ -37,6 +37,20 @@ import Testing
         #expect(log.commits.isEmpty, "the cancelled text commit never runs")
     }
 
+    @Test func retypingTheSelectedTitleCancelsTheWaitingTextCommit() async {
+        let (debounce, release) = gatedDebounce()
+        let log = Log()
+        if debounce.shouldCommitFieldEdit("Dog", committedText: "Dogs", selectedSuggestionOwnsText: false) {
+            debounce.schedule(after: .milliseconds(280)) { log.commits.append("Dog") }
+        }
+        let waiting = debounce.pending
+        #expect(waiting != nil)
+        #expect(!debounce.shouldCommitFieldEdit("Dogs", committedText: "Dogs", selectedSuggestionOwnsText: true))
+        release.finish()
+        await waiting?.value
+        #expect(log.commits.isEmpty)
+    }
+
     @Test func aNewerCommitReplacesTheWaitingOne() async {
         let (debounce, release) = gatedDebounce()
         let log = Log()

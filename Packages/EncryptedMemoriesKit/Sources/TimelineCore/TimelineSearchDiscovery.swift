@@ -72,6 +72,9 @@ public struct TimelineSearchSuggestion: Identifiable, Equatable, Sendable, Codab
     public var representativeUID: PhotoUID? { representativeUIDs.first }
     public var matchCount: Int? { matchingUIDs?.count }
 
+    package var isFavoritesChip: Bool { kind == .mediaType && id == "media:\(PhotoTag.favorites.rawValue)" }
+    package var dependsOnFavorites: Bool { kind == .favorites || isFavoritesChip }
+
     /// A lexical suggestion that remains useful when optional on-device ML search is unavailable.
     public init(id: String, query: String, title: String, representativeUID: PhotoUID? = nil) {
         self.init(
