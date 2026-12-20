@@ -22,7 +22,7 @@ public struct OnThisDayArea: View {
     private let onOpen: (PhotoItem, [PhotoItem]) -> Void
     private let onReveal: (PhotoUID) -> Void
     private let onHaptic: (OnThisDayHaptic) -> Void
-    private let onCardMenu: (Bool) -> Void
+    private let cardMenuCover: OnThisDayCardMenuCover
     private let onHidden: (UndoNoticeContent) -> Void
     @State private var noticeTimer: Task<Void, Never>?
     /// The stack that the year row shows at its leading edge.
@@ -40,7 +40,7 @@ public struct OnThisDayArea: View {
     ///     already stopped.
     ///   - onReveal: shows the item in the library. The area has already closed.
     ///   - onHaptic: plays the feedback for a change that a person made; a host without haptics ignores it.
-    ///   - onCardMenu: whether the context menu of one of the cards shows; it covers the library like any menu.
+    ///   - cardMenuCover: tracks when a card menu covers the library and stops inline playback.
     ///   - onHidden: shows the undo notice of a memory that a person just hid.
     init(
         model: OnThisDayModel,
@@ -50,7 +50,7 @@ public struct OnThisDayArea: View {
         onOpen: @escaping (PhotoItem, [PhotoItem]) -> Void,
         onReveal: @escaping (PhotoUID) -> Void,
         onHaptic: @escaping (OnThisDayHaptic) -> Void = { _ in },
-        onCardMenu: @escaping (Bool) -> Void = { _ in },
+        cardMenuCover: OnThisDayCardMenuCover,
         onHidden: @escaping (UndoNoticeContent) -> Void = { _ in }
     ) {
         self.model = model
@@ -60,7 +60,7 @@ public struct OnThisDayArea: View {
         self.onOpen = onOpen
         self.onReveal = onReveal
         self.onHaptic = onHaptic
-        self.onCardMenu = onCardMenu
+        self.cardMenuCover = cardMenuCover
         self.onHidden = onHidden
     }
 
@@ -92,7 +92,7 @@ public struct OnThisDayArea: View {
                 model.presentationChanged(isPresented: true)
             }
             .onDisappear {
-                onCardMenu(false)
+                cardMenuCover.areaDidDisappear()
                 model.presentationChanged(isPresented: false)
                 model.stopPlayback()
                 player?.stop()
@@ -126,7 +126,7 @@ public struct OnThisDayArea: View {
                         OnThisDayStackView(
                             stack: stack, model: model, thumbnails: thumbnails, player: player,
                             onOpen: openViewer, onReveal: reveal, onHide: hide, onHaptic: onHaptic,
-                            onCardMenu: onCardMenu
+                            cardMenuCover: cardMenuCover
                         )
                         .environment(\.onThisDayStackWidthLimit, row.stackWidthLimit)
                         .frame(width: row.stackFrameWidth, alignment: row.stackAlignment)
@@ -216,7 +216,10 @@ struct OnThisDayStackView: View {
     let onReveal: (PhotoUID) -> Void
     let onHide: (PhotoUID, String) -> Void
     let onHaptic: (OnThisDayHaptic) -> Void
-    let onCardMenu: (Bool) -> Void
+    let cardMenuCover: OnThisDayCardMenuCover
+    #if os(macOS)
+        @State private var menu = OnThisDayCardMenuCover.Menu(card: UUID(), configuration: NSUUID())
+    #endif
     @Environment(\.onThisDayRowInsets) private var rowInsets
     @Environment(\.onThisDayCardLimit) private var cardLimit
     /// How far the shown card follows the finger while a horizontal drag on it lasts.
@@ -317,51 +320,65 @@ struct OnThisDayStackView: View {
     }
 
     @ViewBuilder private func card(isPlaying: Bool) -> some View {
-        Group {
-            if isPlaying, let avPlayer = player?.playback.player {
-                // The card only shows the video, filled like its photo: its own Pause button pauses, and a tap opens
-                // the viewer.
-                OnThisDayCardVideo(player: avPlayer, side: side)
-            } else {
-                OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
+        let target = cardMenuHitArea(isPlaying: isPlaying)
+            // The thumbnail zone, a little larger than the card, belongs to one recognizer of its own (OnThisDaySwipe).
+            .contentShape(OnThisDayMotion.cardShape)
+            .padding(-OnThisDayMotion.cardTouchSlop)
+            .onTapGesture { onOpen(current.uid, stack.id) }
+            .modifier(
+                OnThisDayCardSwipe(
+                    isThumbnailZone: cardZone == .thumbnail, cardSide: side, allowsVertical: !areaScrolls,
+                    onChanged: follow, onEnded: finishSwipe)
+            )
+        #if os(macOS)
+            let targetWithMenu = target.contextMenu {
+                Button(OnThisDayText.showInLibrary, systemImage: "photo.on.rectangle") { onReveal(current.uid) }
+                    .onAppear { cardMenuCover.menuDidOpen(menu) }
+                    .onDisappear { cardMenuCover.menuWillEnd(menu) }
+                Button(OnThisDayText.hideMemory, systemImage: "eye.slash") { onHide(current.uid, stack.id) }
             }
-        }
-        // The thumbnail zone, a little larger than the card, belongs to one recognizer of its own (OnThisDaySwipe).
-        .padding(OnThisDayMotion.cardTouchSlop)
-        .contentShape(OnThisDayMotion.cardShape)
-        .padding(-OnThisDayMotion.cardTouchSlop)
-        .onTapGesture { onOpen(current.uid, stack.id) }
-        .modifier(
-            OnThisDayCardSwipe(
-                isThumbnailZone: cardZone == .thumbnail, cardSide: side, allowsVertical: !areaScrolls,
-                onChanged: follow, onEnded: finishSwipe)
-        )
-        .contextMenu {
-            // The menu's content appears while the menu shows, in every style of it: with its preview after a long
-            // press, and compact after a secondary click with a pointer. The iOS library also reads the window's
-            // presentations, which covers the long-press menu; the compact menu may present no view controller there,
-            // which no test can show, so the card reports its own menu, too.
-            Button(OnThisDayText.showInLibrary, systemImage: "photo.on.rectangle") { onReveal(current.uid) }
-                .onAppear { onCardMenu(true) }
-                .onDisappear { onCardMenu(false) }
-            Button(OnThisDayText.hideMemory, systemImage: "eye.slash") { onHide(current.uid, stack.id) }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue(OnThisDayText.position(position))
-        // A test-only handle on the playback state; VoiceOver reads the label, value and actions.
-        .accessibilityIdentifier(isPlaying ? "onThisDay.card.playing" : "onThisDay.card")
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction { onOpen(current.uid, stack.id) }
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: change(by: 1)
-            case .decrement: change(by: -1)
-            @unknown default: break
+        #else
+            let targetWithMenu = target
+        #endif
+        targetWithMenu
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(OnThisDayText.position(position))
+            // A test-only handle on the playback state; VoiceOver reads the label, value and actions.
+            .accessibilityIdentifier(isPlaying ? "onThisDay.card.playing" : "onThisDay.card")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { onOpen(current.uid, stack.id) }
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: change(by: 1)
+                case .decrement: change(by: -1)
+                @unknown default: break
+                }
             }
+            .accessibilityAction(named: OnThisDayText.showInLibrary) { onReveal(current.uid) }
+            .accessibilityAction(named: OnThisDayText.hideMemory) { onHide(current.uid, stack.id) }
+    }
+
+    @ViewBuilder private func cardMenuHitArea(isPlaying: Bool) -> some View {
+        #if os(iOS)
+            let hitSide = side + 2 * OnThisDayMotion.cardTouchSlop
+            OnThisDayMobileCardMenu(
+                media: cardMedia(isPlaying: isPlaying), cover: cardMenuCover,
+                onReveal: { onReveal(current.uid) }, onHide: { onHide(current.uid, stack.id) }
+            )
+            .frame(width: hitSide, height: hitSide)
+        #else
+            cardMedia(isPlaying: isPlaying)
+                .padding(OnThisDayMotion.cardTouchSlop)
+        #endif
+    }
+
+    @ViewBuilder private func cardMedia(isPlaying: Bool) -> some View {
+        if isPlaying, let avPlayer = player?.playback.player {
+            OnThisDayCardVideo(player: avPlayer, side: side)
+        } else {
+            OnThisDayCardImage(uid: current.uid, thumbnails: thumbnails, side: side)
         }
-        .accessibilityAction(named: OnThisDayText.showInLibrary) { onReveal(current.uid) }
-        .accessibilityAction(named: OnThisDayText.hideMemory) { onHide(current.uid, stack.id) }
     }
 
     private func playbackButton(isPlaying: Bool) -> some View {
