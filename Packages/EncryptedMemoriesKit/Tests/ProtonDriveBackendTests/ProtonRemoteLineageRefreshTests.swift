@@ -2285,7 +2285,7 @@ extension DriveSessionStubSuite {
 
         enum RejectedUploadIndexPage: CaseIterable, Sendable {
             case incomplete, unsuccessful, emptyCursor, invalidMore, invalidRefresh
-            case repeatedCursor, cycle, unchangedWithChanges
+            case repeatedCursor, cycle, unchangedWithChanges, emptyRemovalShare
 
             var page: String {
                 switch self {
@@ -2305,6 +2305,8 @@ extension DriveSessionStubSuite {
                     #"{"Code":1000,"EventID":"one","More":0,"Refresh":0,"Events":[]}"#
                 case .unchangedWithChanges:
                     #"{"Code":1000,"EventID":"one","More":0,"Refresh":0,"Events":[{"EventType":0,"Link":{"LinkID":"photo-a"}}]}"#
+                case .emptyRemovalShare:
+                    #"{"Code":1000,"EventID":"two","More":0,"Refresh":0,"Events":[{"EventType":0,"ContextShareID":"","Link":{"LinkID":"photo-a"}}]}"#
                 }
             }
         }

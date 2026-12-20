@@ -84,6 +84,35 @@ import Testing
         }
 
         @Test(.timeLimit(.minutes(1)))
+        func anInventoryBuildInterruptedByHeatDoesNotReturnAProjection() async throws {
+            let fixture = Fixture()
+            defer { fixture.remove() }
+            let state = LibraryRuntimeState()
+            let session = fixture.session(headStart: .zero, runtimeState: state)
+            let builds = Counter()
+            let reads = Counter()
+            session.beforeInventoryBuildForTesting = {
+                if builds.increment() == 1 { state.update { $0.thermalLevel = .critical } }
+            }
+            session.afterInventoryReadForTesting = { _ = reads.increment() }
+            let (lines, sink) = AsyncStream<String>.makeStream()
+            var progress = lines.makeAsyncIterator()
+            session.start(items: fixture.items, fixture.start(log: { sink.yield($0) }))
+            while let line = await progress.next(), !line.contains("backing off") {
+                try #require(!line.contains("completed") && !line.contains("FAILED"))
+            }
+            #expect(reads.value() == 0)
+            state.update { $0.thermalLevel = .nominal }
+            while let line = await progress.next(), !line.contains("completed") {
+                try #require(!line.contains("FAILED"))
+            }
+            #expect(builds.value() == 2)
+            #expect(fixture.probes.value() == fixture.items.count)
+            session.pause()
+            await session.stoppingTask?.value
+        }
+
+        @Test(.timeLimit(.minutes(1)))
         func aSessionRechecksHeatAfterTheInventoryRead() async throws {
             let fixture = Fixture()
             defer { fixture.remove() }

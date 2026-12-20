@@ -326,6 +326,20 @@ final class PendingInventoryFailClosedTests: XCTestCase {
             "a certified read shows the earlier backup, so the edit waits for its check")
     }
 
+    func testStartupReadsParkedHistoryOncePerPage() async throws {
+        let identifiers = Set((0..<65).map { "parked-\($0)" })
+        for identifier in identifiers { enqueue(identifier, .failed) }
+        let reads = install(
+            try SQLiteStatementFaults(in: queue!, fails: false) {
+                $0.contains(Self.rowRead) && $0.contains("'parked-")
+            })
+        let coordinator = makeCoordinator()
+        await coordinator.start()
+        XCTAssertEqual(reads.matchedCount, 2)
+        let actual = await tiles()
+        XCTAssertEqual(actual, identifiers)
+    }
+
     /// A parked edit, for example one whose check failed, waits like an unchecked one while its earlier revisions
     /// cannot be read, also through later queue events, and stays hidden once a read shows the earlier backup.
     func testAnUnknownEarlierRevisionHidesAParkedEditUntilRead() async throws {

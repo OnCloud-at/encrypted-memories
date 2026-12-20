@@ -2298,6 +2298,17 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(tileIDs(snapshot), ["marker"], "the earlier Proton photo represents the edit")
     }
 
+    func testALowerParkedBurstRevisionDoesNotDuplicateItsBackedUpPhoto() async {
+        await coordinator.close()
+        coordinator = makeCoordinator(uncheckedAdmissionLimit: 1)
+        enqueue("burst", state: .paused)
+        enqueueEdit("burst", state: .completed)
+        enqueue("marker", state: .paused, captureOffset: 1)
+        await coordinator.start()
+        let snapshot = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(snapshot), ["marker"])
+    }
+
     func testPhotoSavedByTheAppNeverShows() async {
         enqueue("saved", state: .queuedForUpload)
         await coordinator.start()
@@ -2547,6 +2558,12 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     }
 
     func testAnAcknowledgementWriteFailureLetsTheNextListingRetireTheHandoff() async throws {
+        await coordinator.close()
+        let linger = LookupGate()
+        defer { linger.open() }
+        coordinator = makeCoordinator(sleep: { duration in
+            if duration == .milliseconds(20) { await linger.pass() }
+        })
         enqueue("proven", state: .alreadyBackedUp)
         let remote = PhotoUID(volumeID: "vol", nodeID: "proven")
         let handoff = PendingHandoff(
@@ -2564,6 +2581,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         failure.stop()
 
         await coordinator.noteRemotePresence([listed])
+        linger.open()
         _ = try await awaitSnapshot("the second listing retires the handoff") { $0.tiles.isEmpty }
         XCTAssertTrue(store.unacknowledgedHandoffs().isEmpty)
     }
@@ -2883,6 +2901,14 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     /// Once the Proton photo of a taken-over handoff is listed, the earlier handoff of that photo is done too. A relaunch
     /// then counts no open handoff and no settled row without one for a photo that shows correctly.
     func testAListedTakeoverLeavesNoOpenHandoffAfterARestart() async throws {
+        try await assertListedTakeoverLeavesNoOpenHandoff(interrupted: false)
+    }
+
+    func testMetadataTakeoverSurvivesAnInterruptedQueueWrite() async throws {
+        try await assertListedTakeoverLeavesNoOpenHandoff(interrupted: true)
+    }
+
+    private func assertListedTakeoverLeavesNoOpenHandoff(interrupted: Bool) async throws {
         let older = revision
         let newer = UploadBackupRevision(rawValue: revision.rawValue + 1)
         let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
@@ -2902,6 +2928,9 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let engine = UploadBackupSyncEngine(preflight: preflight, queue: queue, events: recorder)
         _ = try await engine.enqueueBatch(
             [UploadBackupAssetCandidate(snapshot: snapshot(newer), originalFilename: "favorited.heic", byteCount: 1)])
+        if interrupted {
+            XCTAssertTrue(queue.remove(source: source("favorited"), revision: newer))
+        }
         let newest = UploadBackupRevision(rawValue: revision.rawValue + 2)
         _ = try await engine.enqueueBatch(
             [UploadBackupAssetCandidate(snapshot: snapshot(newest), originalFilename: "favorited.heic", byteCount: 1)])
@@ -3238,8 +3267,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(tileIDs(shown), ["marker"])
     }
 
-    /// A takeover needs the source's settled rows: an unknown queue read takes nothing over.
-    func testAnUnknownRowReadTakesNoHandoffOver() async throws {
+    func testAnUnknownRowReadLeavesHandoffTakeoverForRetry() async throws {
         let older = revision
         let edit = UploadBackupEditRevision.revision(UploadBackupRevision(rawValue: 1))
         let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
@@ -3258,14 +3286,18 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let engine = UploadBackupSyncEngine(preflight: preflight, queue: unknownRows, events: recorder)
         let newer = UploadBackupRevision(rawValue: revision.rawValue + 1)
 
-        let result = try await engine.enqueueBatch([
-            UploadBackupAssetCandidate(snapshot: snapshot(newer), originalFilename: "p.heic", byteCount: 1)
-        ])
+        let candidate = UploadBackupAssetCandidate(snapshot: snapshot(newer), originalFilename: "p.heic", byteCount: 1)
+        do {
+            _ = try await engine.enqueueBatch([candidate])
+            XCTFail("The catalog must retry when the queue cannot prove the handoff's history")
+        } catch is SQLiteStoreUnknownReadError {}
 
+        XCTAssertNil(try queue.entry(for: source("p"), revision: newer))
+        XCTAssertEqual(store.handoffRead(for: key("p"), revision: newer), .readable(nil))
+        unknownRows.unknownSourceRows = false
+        let result = try await engine.enqueueBatch([candidate])
         XCTAssertEqual(result.alreadyBackedUp, 1)
-        guard case .readable(nil) = store.handoffRead(for: key("p"), revision: newer) else {
-            return XCTFail("an unknown row read must take no handoff over")
-        }
+        XCTAssertEqual(store.handoffRead(for: key("p"), revision: newer).handoff?.remote.nodeID, "p")
     }
 
     /// A queue row whose catalog row is missing leaves the catalog re-read when it settles without a handoff: it can no

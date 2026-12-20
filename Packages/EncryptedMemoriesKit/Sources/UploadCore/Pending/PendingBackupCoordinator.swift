@@ -388,7 +388,7 @@ public actor PendingBackupCoordinator {
             for row in certifiedInventory(of: kind, from: queue) ?? [] { absorb(row) }
         }
         learnBackedUpSources()
-        learnEarlierRevisions()
+        // Admission reads the history of new unchecked and parked sources before loading their metadata.
         // Settled rows are not part of the unsettled read; unacknowledged handoffs still need their rows.
         reloadRows(for: Set(handoffs.keys).subtracting(rows.keys))
         if let recorder {
@@ -1376,11 +1376,11 @@ public actor PendingBackupCoordinator {
         }
     }
 
-    /// Notes each source that `fetched` shows backed up at an earlier revision than its current row.
+    /// Notes each source with a backed-up row other than its current unsettled row.
     private func noteBackedUpBefore(_ fetched: [UploadBackupQueueRowState]) {
         for row in fetched where row.state.isBackedUp {
             let key = PendingSourceKey(row.source)
-            if let newest = rows[key]?.revision, row.revision < newest { backedUpBefore.insert(key) }
+            if let current = rows[key]?.revision, row.revision != current { backedUpBefore.insert(key) }
         }
     }
 

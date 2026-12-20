@@ -105,7 +105,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
             let committed = transaction {
                 guard case .readable(let prior) = sourceStateLocked(handoff.key),
                     trashesExcluded || prior?.desired != .excluded,
-                    case .readable = handoffReadLocked(handoff.key, revision: handoff.revision),
+                    case .readable(let previous) = handoffReadLocked(handoff.key, revision: handoff.revision),
                     insertHandoffLocked(handoff),
                     case .readable(let current) = sourceStateLocked(handoff.key)
                 else { return false }
@@ -113,7 +113,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                     guard trashesExcluded, recordExcludedUploadLocked(handoff, state: state) else { return false }
                     outcome = .excludedRemoteNeedsTrash
                 }
-                verified = verifiedHandoffLocked(handoff)
+                verified = verifiedHandoffLocked(handoff, previous: previous)
                 return verified != nil
             }
             guard committed, let verified else { return nil }
@@ -187,7 +187,9 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                             }
                             continue
                         }
-                        guard let verified = verifiedHandoffLocked(handoff), inheritanceMatches(handoff) else {
+                        guard let verified = verifiedHandoffLocked(handoff, previous: preimages[index].handoff),
+                            inheritanceMatches(handoff)
+                        else {
                             refusedWrites.insert(index)
                             continue
                         }
@@ -328,16 +330,15 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                         return false
                     }
                     guard current?.remote == listed.remote else { continue }
-                    let latest = latestHandoffLocked(listed.key).handoff
-                    let includesPredecessors = latest?.revision == listed.revision && latest?.remote == listed.remote
                     guard
                         execute(
                             """
                             UPDATE handoff SET acknowledged=1
                             WHERE source_kind=?1 AND source_id=?2 AND kind IN (\(Self.sqlList(PendingHandoffKind.self)))
-                              AND remote_volume_id=?4 AND remote_link_id=?5 AND (revision_us=?3 OR ?6=1) AND EXISTS (
+                              AND remote_volume_id=?4 AND remote_link_id=?5 AND EXISTS (
                                 SELECT 1 FROM handoff listed WHERE listed.source_kind=?1 AND listed.source_id=?2
                                   AND listed.revision_us=?3 AND listed.remote_volume_id=?4 AND listed.remote_link_id=?5
+                                  AND (handoff.created_at, handoff.revision_us) <= (listed.created_at, listed.revision_us)
                               );
                             """,
                             bind: { stmt in
@@ -345,7 +346,6 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                                 sqlite3_bind_int64(stmt, 3, listed.revision.rawValue)
                                 try connection.bindText(stmt, 4, listed.remote.volumeID)
                                 try connection.bindText(stmt, 5, listed.remote.nodeID)
-                                sqlite3_bind_int(stmt, 6, includesPredecessors ? 1 : 0)
                             })
                     else { return false }
                     acknowledged.insert(listed)
@@ -1498,9 +1498,10 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
     }
 
     /// Reads the proof before commit so an incorrect row cannot become durable evidence for a later operation.
-    private func verifiedHandoffLocked(_ expected: PendingHandoff) -> PendingHandoff? {
+    private func verifiedHandoffLocked(_ expected: PendingHandoff, previous: PendingHandoff?) -> PendingHandoff? {
+        let acknowledged = previous?.remote == expected.remote && previous?.acknowledged == true
         guard case .readable(let stored?) = handoffReadLocked(expected.key, revision: expected.revision),
-            stored.remote == expected.remote, stored.kind == expected.kind
+            stored.remote == expected.remote, stored.kind == expected.kind, stored.acknowledged == acknowledged
         else { return nil }
         return stored
     }

@@ -670,11 +670,15 @@ final class UploadIdentityManifestTests: XCTestCase {
                     }, Unmanaged.passUnretained(gate).toOpaque())
             }, SQLITE_OK)
         let finishing = Task.detached {
-            store.finishRemoteContentIndexBuild(
+            defer { gate.arrived.continuation.finish() }
+            return store.finishRemoteContentIndexBuild(
                 remoteAssetRecords: [], hashKeyEpoch: epoch, buildID: build.buildID, checkpoint: next)
         }
         var waiting = gate.arrived.stream.makeAsyncIterator()
-        _ = await waiting.next()
+        guard await waiting.next() != nil else {
+            XCTAssertEqual(sqlite3_exec(writer, "ROLLBACK;", nil, nil, nil), SQLITE_OK)
+            return XCTFail("The finishing task ended without waiting for the writer")
+        }
         finishing.cancel()
         XCTAssertEqual(sqlite3_exec(writer, "COMMIT;", nil, nil, nil), SQLITE_OK)
         gate.release.signal()
@@ -1465,7 +1469,7 @@ final class UploadIdentityManifestTests: XCTestCase {
     }
 }
 
-private final class ManifestWriterWait {
+private final class ManifestWriterWait: Sendable {
     let arrived = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     let release = DispatchSemaphore(value: 0)
 }

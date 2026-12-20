@@ -1230,9 +1230,68 @@ final class PendingBackupStoreTests: XCTestCase {
             XCTAssertEqual(store.recordHandoff(handoff), .recorded)
         }
 
-        XCTAssertTrue(store.acknowledgeHandoffs([(key, revisions[1])]))
+        let listed = PendingHandoffIdentity(
+            key: key, revision: revisions[1], remote: PhotoUID(volumeID: "vol", nodeID: "listed"))
+        XCTAssertEqual(store.acknowledgeListedHandoffs([listed]), [listed])
 
         XCTAssertEqual(store.unacknowledgedHandoffs().map(\.revision), [revisions[2]])
+    }
+
+    func testListingAnOlderHandoffKeepsTheNewerHandoffOfTheSameLinkOpen() throws {
+        let earlier = UploadBackupRevision(rawValue: 20)
+        let later = UploadBackupRevision(rawValue: 10)
+        for (revision, time) in [(earlier, date), (later, date.addingTimeInterval(1))] {
+            XCTAssertEqual(
+                store.recordHandoff(PendingHandoff(
+                    key: key, revision: revision, remote: remote, kind: .uploaded, createdAt: time)), .recorded)
+        }
+        let listed = PendingHandoffIdentity(key: key, revision: earlier, remote: remote)
+        XCTAssertEqual(store.acknowledgeListedHandoffs([listed]), [listed])
+        XCTAssertEqual(store.unacknowledgedHandoffs().map(\.revision), [later])
+    }
+
+    func testHandoffWritesRejectAnUnexpectedAcknowledgement() throws {
+        let first = PendingHandoff(
+            key: key, revision: .init(rawValue: 1), remote: remote, kind: .deduplicated, createdAt: date)
+        try withRawPendingDatabase { db in
+            XCTAssertEqual(
+                sqlite3_exec(
+                    db,
+                    """
+                    CREATE TRIGGER change_handoff_ack AFTER INSERT ON handoff
+                    BEGIN UPDATE handoff SET acknowledged=1; END;
+                    """, nil, nil, nil), SQLITE_OK)
+        }
+        XCTAssertEqual(store.recordHandoff(first), .failed)
+        XCTAssertEqual(store.handoffRead(for: key, revision: first.revision), .readable(nil))
+        try withRawPendingDatabase { db in
+            XCTAssertEqual(sqlite3_exec(db, "DROP TRIGGER change_handoff_ack;", nil, nil, nil), SQLITE_OK)
+        }
+
+        let replay = PendingHandoff(
+            key: key, revision: .init(rawValue: 2), remote: remote, kind: .deduplicated, createdAt: date)
+        XCTAssertEqual(store.recordFoundHandoffs([replay]), [.recorded])
+        let listed = PendingHandoffIdentity(key: key, revision: replay.revision, remote: remote)
+        XCTAssertEqual(store.acknowledgeListedHandoffs([listed]), [listed])
+        let before = store.handoffRead(for: key, revision: replay.revision)
+        try withRawPendingDatabase { db in
+            XCTAssertEqual(
+                sqlite3_exec(
+                    db,
+                    """
+                    CREATE TRIGGER change_handoff_ack AFTER UPDATE OF kind ON handoff
+                    BEGIN UPDATE handoff SET acknowledged=0; END;
+                    """, nil, nil, nil), SQLITE_OK)
+        }
+        XCTAssertEqual(store.recordFoundHandoffs([replay]), [.failed])
+        XCTAssertEqual(store.handoffRead(for: key, revision: replay.revision), before)
+        try withRawPendingDatabase { db in
+            XCTAssertEqual(sqlite3_exec(db, "DROP TRIGGER change_handoff_ack;", nil, nil, nil), SQLITE_OK)
+        }
+        store.close()
+        store = try XCTUnwrap(PendingBackupManifestStore(url: storeURL))
+        XCTAssertEqual(store.handoffRead(for: key, revision: first.revision), .readable(nil))
+        XCTAssertEqual(store.handoffRead(for: key, revision: replay.revision), before)
     }
 
     func testTheHandoffRecordedLastIsTheCurrentOneWhenUndoReturnsToAnEarlierRevision() {

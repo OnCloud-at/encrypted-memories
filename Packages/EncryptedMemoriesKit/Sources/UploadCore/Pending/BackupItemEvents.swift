@@ -47,9 +47,10 @@ public protocol BackupItemEventSink: Sendable {
     func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion?
     /// Progress of an active source in 5 % steps (0...20), or nil when its work ended.
     func reportProgress(source: UploadSourceIdentity, revision: UploadBackupRevision, step: Int?)
-    /// The latest handoff of each source while it is not acknowledged. A source without such a handoff or with an
-    /// unreadable one is missing from the answer.
-    func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) -> [UploadSourceIdentity: PendingHandoff]
+    /// The latest handoff of each source while it is unacknowledged. An unreadable row fails the read.
+    func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) throws -> [UploadSourceIdentity: PendingHandoff]
+    /// Whether all required predecessor rows still name the same unlisted photo.
+    func canInheritHandoff(_ handoff: PendingHandoff, revisions: Set<UploadBackupRevision>) throws -> Bool
 }
 
 /// The Proton photo that the backup found for one source before it queued the row.
@@ -86,9 +87,11 @@ public extension BackupItemEventSink {
     }
 
     /// A sink without stored handoffs knows none.
-    func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) -> [UploadSourceIdentity: PendingHandoff] {
+    func latestUnacknowledgedHandoffs(of sources: [UploadSourceIdentity]) throws -> [UploadSourceIdentity: PendingHandoff] {
         [:]
     }
+
+    func canInheritHandoff(_ handoff: PendingHandoff, revisions: Set<UploadBackupRevision>) throws -> Bool { false }
 
     /// A sink that cannot refuse an excluded source in the same write records nothing.
     func recordFoundHandoff(

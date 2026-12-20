@@ -330,15 +330,27 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
 
     public func latestUnacknowledgedHandoffs(
         of sources: [UploadSourceIdentity]
-    ) -> [UploadSourceIdentity: PendingHandoff] {
+    ) throws -> [UploadSourceIdentity: PendingHandoff] {
         guard !sources.isEmpty else { return [:] }
-        let latest = store.latestHandoffs(for: sources.map(PendingSourceKey.init))
+        let latest = store.latestHandoffsRead(for: sources.map(PendingSourceKey.init))
         var handoffs: [UploadSourceIdentity: PendingHandoff] = [:]
         for source in sources {
-            guard let handoff = latest[PendingSourceKey(source)], !handoff.acknowledged else { continue }
-            handoffs[source] = handoff
+            guard case .readable(let handoff)? = latest[PendingSourceKey(source)] else {
+                throw UploadError.internalFailure(.pendingHandoffNotSaved)
+            }
+            if let handoff, !handoff.acknowledged { handoffs[source] = handoff }
         }
         return handoffs
+    }
+
+    public func canInheritHandoff(_ handoff: PendingHandoff, revisions: Set<UploadBackupRevision>) throws -> Bool {
+        for revision in revisions {
+            guard case .readable(let predecessor) = store.handoffRead(for: handoff.key, revision: revision) else {
+                throw UploadError.internalFailure(.pendingHandoffNotSaved)
+            }
+            guard predecessor?.remote == handoff.remote, predecessor?.acknowledged == false else { return false }
+        }
+        return true
     }
 
     public func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? {

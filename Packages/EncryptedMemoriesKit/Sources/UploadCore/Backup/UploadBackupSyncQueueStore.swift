@@ -2928,12 +2928,18 @@ extension UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueObserving {
         kind: UploadSourceIdentity.Kind, identifiers: Set<String>
     ) throws -> [UploadBackupQueueRowState] {
         guard !identifiers.isEmpty else { return [] }
+        let ordered = identifiers.sorted()
+        let pageSize = min(500, ordered.count)
+        let placeholders = Array(repeating: "?", count: pageSize).joined(separator: ",")
         return try rowStates(
-            where: "source_kind=? AND source_id=?",
-            bindings: identifiers.map { identifier in
-                { stmt in
+            where: "source_kind=? AND source_id IN (\(placeholders))",
+            bindings: stride(from: 0, to: ordered.count, by: pageSize).map { offset in
+                let page = ordered[offset..<min(offset + pageSize, ordered.count)]
+                return { stmt in
                     try self.connection.bindText(stmt, 1, kind.rawValue)
-                    try self.connection.bindText(stmt, 2, identifier)
+                    for (index, identifier) in page.enumerated() {
+                        try self.connection.bindText(stmt, Int32(index + 2), identifier)
+                    }
                 }
             }
         )
@@ -2974,7 +2980,7 @@ extension UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueObserving {
         }
     }
 
-    /// Runs one prepared query once for each set of bindings, so a batch of sources costs one prepare. It refuses an
+    /// Runs one prepared query for each page. Resetting bindings leaves unused page slots NULL. It refuses an
     /// open transaction or a lasting failure and throws on a failed statement or a row that does not decode, so it
     /// never answers a prefix.
     private func rowStates(

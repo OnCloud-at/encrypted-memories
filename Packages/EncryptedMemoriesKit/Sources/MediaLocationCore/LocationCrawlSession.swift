@@ -377,17 +377,10 @@ public final class LocationCrawlSession {
             }
             guard sessionLease.map(store.isCurrentSessionLease) ?? true, self.admits(crawlGeneration, start)
             else { return }
-            // The newest inventory, not the one this start was called with: a publication may have replaced it while
-            // the start waited, and the crawl must not probe a photo that the newer library lacks. A publication can
-            // also land while the inventory is awaited, so the revision is checked again, a bounded number of times,
-            // and nothing is awaited between that check, the acceptance and the start.
-            var newest = await self.readLatestInventory(log: start.log)
-            var rereads = 0
-            while newest?.revision != self.inventoryRevision, rereads < 5, self.admits(crawlGeneration, start) {
-                rereads += 1
-                newest = await self.readLatestInventory(log: start.log)
-            }
-            guard self.admits(crawlGeneration, start), let newest, newest.revision == self.inventoryRevision else {
+            let latest = await self.readLatestInventory(log: start.log)
+            guard self.admits(crawlGeneration, start) else { return }
+            guard let newest = latest else {
+                self.isStarted = false
                 return
             }
             let inventory = newest.inventory
@@ -528,7 +521,9 @@ public final class LocationCrawlSession {
                     #if DEBUG
                         beforeBuild?()
                     #endif
-                    return LocationCrawlInventory(items: items)
+                    return LocationCrawlInventory(items: items) {
+                        !Task.isCancelled && runtimeState.snapshot().thermalLevel != .critical
+                    }
                 }
             }
             guard let task = inventoryTask else { return nil }
@@ -538,17 +533,22 @@ public final class LocationCrawlSession {
         return nil
     }
 
-    /// The inventory of the revision that was current when the read began, with that revision.
+    /// Returns only an inventory that still matches the latest publication.
     private func readLatestInventory(
         log: @Sendable (String) -> Void
     ) async -> (inventory: LocationCrawlInventory, revision: UInt64)? {
-        let revision = inventoryRevision
-        guard let inventory = await prepareInventory(revision: revision, log: log) else { return nil }
-        #if DEBUG
-            await afterInventoryReadForTesting?()
-        #endif
-        guard await waitForInventoryHeat(log: log), inventoryRevision == revision else { return nil }
-        crawlInventoryRevision = max(crawlInventoryRevision, revision)
-        return (inventory, revision)
+        while !Task.isCancelled {
+            let revision = inventoryRevision
+            let inventory = await prepareInventory(revision: revision, log: log)
+            #if DEBUG
+                if inventory != nil { await afterInventoryReadForTesting?() }
+            #endif
+            guard await waitForInventoryHeat(log: log) else { return nil }
+            guard inventoryRevision == revision else { continue }
+            guard let inventory else { return nil }
+            crawlInventoryRevision = max(crawlInventoryRevision, revision)
+            return (inventory, revision)
+        }
+        return nil
     }
 }
