@@ -14,7 +14,7 @@ import Foundation
 /// already-visible background headline still waits at most `dwell`. Entering active from a resting state waits
 /// for `activeEntryDelay`: a short pass without work never swaps the resting icon for the spinning one and back.
 /// A checking step with rows left, or a scan that reports more rows than the resting row knew, follows the same
-/// entry wait. A success row gives way immediately to either of those steps or to uploading. Rows that already
+/// entry wait. A success row gives way immediately to uploading or to a step with outstanding work. Rows that already
 /// wait (retry, network) are no new work: a re-scan of an unchanged library over a
 /// waiting row takes the long delay. A step without known work
 /// waits for `backgroundVisibleAfter` as long as it runs without a break; a visible state in between ends that run,

@@ -900,6 +900,139 @@ import Testing
     }
 
     #if DEBUG
+        @Test(arguments: [false, true])
+        func explicitCancellationRespectsThePublicationBoundary(cancelAfterPublish: Bool) async throws {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let layout = MLModelInstallLayout(rootDirectory: root)
+            let oldURL = URL(string: "https://example.test/old.bin")!
+            let newURL = URL(string: "https://example.test/new.bin")!
+            let oldPayload = Data("previous weights".utf8)
+            let newPayload = Data("replacement weights".utf8)
+            let original = entry(id: "replacement-model", plan: plan(files: [("weights.bin", oldPayload, oldURL)]))
+            let replacement = entry(id: "replacement-model", plan: plan(files: [("weights.bin", newPayload, newURL)]))
+            let transport = ScriptedTransport(payloads: [oldURL: oldPayload, newURL: newPayload])
+            let installer = MLModelInstaller(layout: layout, transport: transport)
+            let previousRecord = try await installer.install(original) { _ in }
+            let (started, announceStart) = AsyncStream<Void>.makeStream()
+            let (hold, release) = AsyncStream<Void>.makeStream()
+            defer { release.finish() }
+
+            let holdPublication: @Sendable () async -> Void = {
+                announceStart.yield()
+                for await _ in hold {}
+                #expect(Task.isCancelled != cancelAfterPublish)
+            }
+            let boundary = cancelAfterPublish ? MLModelInstaller.$afterPublishing : MLModelInstaller.$beforePublishing
+            let (replacementTask, ended) = boundary.withValue(holdPublication) { startInstall(installer, replacement) }
+            try #require(
+                await startedBeforeInstallEnded(ended) {
+                    var iterator = started.makeAsyncIterator()
+                    return await iterator.next() != nil
+                })
+            await cancelInstall(installer, model: replacement) { release.finish() }
+
+            if cancelAfterPublish {
+                let record = try await replacementTask.value
+                #expect(installer.installedRecord(for: replacement, revision: "rev1") == record)
+            } else {
+                await #expect(throws: MLModelInstallError.cancelled) { _ = try await replacementTask.value }
+                #expect(installer.installedRecord(for: original, revision: "rev1") == previousRecord)
+                #expect(installer.installedRecord(for: replacement, revision: "rev1") == nil)
+                let stagedArtifact = layout.stagingDirectory(for: replacement.id, revision: "rev1")
+                    .appendingPathComponent("Model.mlmodelc/weights.bin")
+                #expect((try? Data(contentsOf: stagedArtifact)) == newPayload)
+            }
+        }
+
+        @Test(arguments: ["only", "first", "joined"])
+        func cancellingAnInstallWaiterDoesNotReturnARecord(waiter: String) async throws {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let layout = MLModelInstallLayout(rootDirectory: root)
+            let payload = Data("shared weights".utf8)
+            let url = URL(string: "https://example.test/shared.bin")!
+            let model = entry(id: "shared-weights", plan: plan(files: [("weights.bin", payload, url)]))
+            let transport = HeldTransport(payloads: [url: payload])
+            defer { transport.release() }
+            let installer = MLModelInstaller(layout: layout, transport: transport)
+            let (first, firstEnded) = startInstall(installer, model)
+            try #require(await downloadStarted(transport, installEnded: firstEnded))
+
+            if waiter == "only" {
+                first.cancel()
+                transport.release()
+                await #expect(throws: CancellationError.self) { _ = try await first.value }
+                #expect(installer.installedRecord(for: model, revision: "rev1") == nil)
+                let stagedArtifact = layout.stagingDirectory(for: model.id, revision: "rev1")
+                    .appendingPathComponent("Model.mlmodelc/weights.bin")
+                #expect(!FileManager.default.fileExists(atPath: stagedArtifact.path))
+            } else {
+                let (waiting, announceWait) = AsyncStream<Void>.makeStream()
+                let announceJoining: @Sendable () -> Void = {
+                    announceWait.yield()
+                }
+                let (joined, joinedEnded) = MLModelInstaller.$beforeWaitingForInstalls.withValue(announceJoining) {
+                    startInstall(installer, model)
+                }
+                try #require(
+                    await startedBeforeInstallEnded(joinedEnded) {
+                        var iterator = waiting.makeAsyncIterator()
+                        return await iterator.next() != nil
+                    })
+                let cancelled = waiter == "first" ? first : joined
+                let surviving = waiter == "first" ? joined : first
+                cancelled.cancel()
+                transport.release()
+
+                await #expect(throws: CancellationError.self) { _ = try await cancelled.value }
+                let record = try await surviving.value
+                #expect(installer.installedRecord(for: model, revision: "rev1") == record)
+            }
+        }
+
+        @Test func cancellationDuringInstalledRecordReadDoesNotReturnARecord() async throws {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let layout = MLModelInstallLayout(rootDirectory: root)
+            let payload = Data("installed weights".utf8)
+            let url = URL(string: "https://example.test/installed.bin")!
+            let model = entry(id: "installed-weights", plan: plan(files: [("weights.bin", payload, url)]))
+            let installer = MLModelInstaller(layout: layout, transport: ScriptedTransport(payloads: [url: payload]))
+            let original = try await installer.install(model) { _ in }
+            let existing = Task {
+                try await MLModelInstaller.$didReadArtifactChunk.withValue({ _ in
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }) {
+                    try await installer.install(model) { _ in }
+                }
+            }
+
+            await #expect(throws: CancellationError.self) { _ = try await existing.value }
+            #expect(installer.installedRecord(for: model, revision: "rev1") == original)
+        }
+
+        @Test(arguments: [false, true])
+        func cancellationDuringAReadStopsVerification(cancelAtEnd: Bool) async throws {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = root.appendingPathComponent("weights.bin")
+            try Data("model-weights".utf8).write(to: file)
+
+            let digest = Task {
+                try MLModelInstaller.$didReadArtifactChunk.withValue({ reachedEnd in
+                    if reachedEnd == cancelAtEnd {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    } else if reachedEnd {
+                        Issue.record("Verification read again after cancellation.")
+                    }
+                }) {
+                    try MLModelInstaller.sha256Hex(of: file)
+                }
+            }
+            await #expect(throws: CancellationError.self) { _ = try await digest.value }
+        }
+
         @Test func cancellingDuringFinalVerificationKeepsStagingUninstalled() async throws {
             let root = try makeRoot()
             defer { try? FileManager.default.removeItem(at: root) }

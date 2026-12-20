@@ -354,6 +354,59 @@ final class BackupStatusStabilizerTests: XCTestCase {
         }
     }
 
+    func testCompletedStatusClearsForBlockedRetriesAndSourceRechecks() {
+        var blocked = BackupSyncProgress()
+        blocked.isRunning = true
+        blocked.blocked = 1
+        blocked.outstanding = BackupOutstandingSnapshot(count: 1, issue: .remoteDraft)
+        var recheck = BackupSyncProgress()
+        recheck.isRunning = true
+        recheck.pendingSourceRechecks = 1
+        recheck.outstanding = BackupOutstandingSnapshot(count: 1, issue: .sourceMissing)
+
+        for (progress, runningHeadline) in [
+            (blocked, "backup.phase_checking"), (recheck, "backup.phase_checking_photos"),
+        ] {
+            for isScanning in [false, true] {
+                let status = BackupStatus(progress: progress, isScanning: isScanning)
+                let work = BackupStatusPresentation(status)
+                XCTAssertEqual(work.headlineKey, isScanning ? "backup.phase_scanning" : runningHeadline)
+                XCTAssertEqual(work.remainingCount, 0)
+                var stabilizer = BackupStatusStabilizer()
+                _ = stabilizer.ingest(restingCompleted(), now: t(0))
+
+                let decision = stabilizer.ingest(work, now: t(0.1))
+                XCTAssertEqual(decision.display, work, work.headlineKey)
+                XCTAssertNil(decision.wakeAt)
+            }
+        }
+    }
+
+    func testAQuickNewUploadLeavesAndReturnsToCompleted() {
+        var progress = BackupSyncProgress()
+        progress.total = 2
+        progress.alreadyBackedUp = 2
+        let before = BackupStatusPresentation(BackupStatus(progress: progress, isScanning: false))
+        progress.total = 3
+        progress.isRunning = true
+        progress.uploading = 1
+        let active = BackupStatusPresentation(BackupStatus(progress: progress, isScanning: false))
+        progress.isRunning = false
+        progress.uploading = 0
+        progress.uploaded = 1
+        let after = BackupStatusPresentation(BackupStatus(progress: progress, isScanning: false))
+
+        var stabilizer = BackupStatusStabilizer()
+        XCTAssertEqual(stabilizer.ingest(before, now: t(0)).display.accessory, .success)
+        let upload = stabilizer.ingest(active, now: t(0.1))
+        XCTAssertEqual(upload.display.headlineKey, "backup.phase_uploading")
+        XCTAssertNil(upload.wakeAt)
+        let finished = stabilizer.ingest(after, now: t(0.3))
+        XCTAssertEqual(finished.display.accessory, .success)
+        XCTAssertEqual(finished.display.backedUp, 3)
+        XCTAssertNil(finished.wakeAt)
+    }
+
     /// A background step with known work replaces an attention or waiting row after the entry delay.
     func testARestingRowGivesWayToCheckingWithWorkAfterAtMostOneSecond() {
         for rest in [restingAttention(), restingWaiting()] {
