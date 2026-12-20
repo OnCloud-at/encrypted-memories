@@ -2392,26 +2392,49 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(violations, [])
     }
 
-    func testAFileAddedAtFinalVisibilityRefusesBeforeTrash() async throws {
-        let kept = server.seedLink(digest: digest("still"))
-        let copy = server.seedLink(digest: digest("still"))
-        indexServer()
-        let base = try XCTUnwrap(server)
-        let newFile = digest("new content")
-        let dispatch = DispatchMilestone()
-        let checker = CopyBoundaryChecker(
-            base: base,
-            beforeSuccessors: { await dispatch.arm() },
-            beforeVisibility: {
-                if await dispatch.consume() { _ = base.seedLink(digest: newFile, main: copy) }
-            })
+    func testRelatedFileDriftAtFinalVisibilityRefusesBeforeTrash() async throws {
+        for changesExistingHash in [false, true] {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("still"))
+            let source = base.seedLink(digest: digest("still"))
+            if changesExistingHash {
+                _ = base.seedLink(digest: digest("original file"), main: kept)
+                _ = base.seedLink(digest: digest("changed file"), main: kept)
+                _ = base.seedLink(digest: digest("original file"), main: source)
+            }
+            indexServer()
+            let newFile = digest("new content")
+            let changedHash = hash("changed file")
+            let dispatch = DispatchMilestone()
+            let changed = CopyEvidenceSwitch()
+            let checker = CopyBoundaryChecker(
+                base: base,
+                beforeSuccessors: { await dispatch.arm() },
+                compoundRewrite: { link, copy in
+                    guard link == source.nodeID, changed.isSet, let copy, let child = copy.related.first else {
+                        return copy
+                    }
+                    let changedChild = UploadRemoteCompound.File(
+                        linkID: child.linkID, contentHash: changedHash, nameHash: child.nameHash,
+                        mimeType: child.mimeType, tags: child.tags, captureDate: child.captureDate)
+                    return UploadRemoteCompound(
+                        main: copy.main, related: [changedChild], tags: copy.tags,
+                        externalIdentifier: copy.externalIdentifier, captureDate: copy.captureDate,
+                        modificationDate: copy.modificationDate)
+                },
+                beforeVisibility: {
+                    guard await dispatch.consume() else { return }
+                    if changesExistingHash { changed.set() } else { _ = base.seedLink(digest: newFile, main: source) }
+                })
 
-        _ = try? await finder(checker: checker).merge(try await onlyGroup(), keeping: kept)
+            _ = try? await finder(checker: checker).merge(try await onlyGroup(), keeping: kept)
 
-        XCTAssertEqual(state(of: copy), .active)
-        XCTAssertTrue(base.links.contains { $0.mainLinkID == copy.nodeID && $0.state == .active })
-        XCTAssertEqual(mergeJournal.pendingMerges(), [])
-        XCTAssertTrue(trashCalls.isEmpty)
+            XCTAssertEqual(state(of: source), .active)
+            XCTAssertTrue(base.links.contains { $0.mainLinkID == source.nodeID && $0.state == .active })
+            XCTAssertEqual(mergeJournal.pendingMerges(), [])
+            XCTAssertTrue(trashCalls.isEmpty)
+        }
     }
 
     func testLateStoredOrientationReturnsTheTrashedSource() async throws {
@@ -2431,21 +2454,30 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
     }
 
-    func testALateCaptureDateReturnsTheTrashedSource() async throws {
-        let base = try XCTUnwrap(server)
-        let kept = base.seedLink(digest: digest("still"))
-        let source = base.seedLink(digest: digest("still"))
-        indexServer()
-        let group = try await onlyGroup()
-        let remote = AfterTrashRemote(base: base) {
-            base.setFingerprint(.init(captureTime: Date(timeIntervalSince1970: 123)), of: source)
+    func testLateVisibleDetailsReturnTheTrashedSource() async throws {
+        let changes: [ExactDuplicateFingerprint] = [
+            .init(captureTime: Date(timeIntervalSince1970: 123)),
+            .init(pixelWidth: 4000, pixelHeight: 3000),
+        ]
+        for fingerprint in changes {
+            let base = EditScenarioServer()
+            server = base
+            let kept = base.seedLink(digest: digest("still"))
+            let source = base.seedLink(digest: digest("still"))
+            indexServer()
+            let group = try await onlyGroup()
+            let remote = AfterTrashRemote(base: base) {
+                base.setFingerprint(fingerprint, of: source)
+            }
+
+            _ = try? await finder(remote: remote).merge(group, keeping: kept)
+
+            XCTAssertFalse(trashCalls.isEmpty)
+            XCTAssertEqual(state(of: source), .active)
+            let pending = try XCTUnwrap(mergeJournal.pendingMerges())
+            XCTAssertEqual(pending.count, 1)
+            XCTAssertTrue(mergeJournal.clear(pending))
         }
-
-        _ = try? await finder(remote: remote).merge(group, keeping: kept)
-
-        XCTAssertFalse(trashCalls.isEmpty)
-        XCTAssertEqual(state(of: source), .active)
-        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
     }
 
     func testLateAttachmentStillBlocksEmptyTrashAfterOnlyItsMainReturns() async throws {
