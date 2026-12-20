@@ -99,16 +99,16 @@ private func verifyDetachedSignature(catalog: String, signature: String, keys: T
     print("Catalog signature is valid")
 }
 
-private func verifyPointerSignature(pointerPath: String, keys: TrustedKeyList) throws {
+private func verifyPointerSignature(pointerPath: String, keys: TrustedKeyList) throws -> Data {
     let data = try Data(contentsOf: URL(fileURLWithPath: pointerPath))
     let pointer = try JSONDecoder().decode(ActiveCatalogPointer.self, from: data)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    let payload = try encoder.encode(pointer.payload)
     guard let signature = Data(base64Encoded: pointer.signature),
-        keys.isValidSignature(
-            signature, algorithm: pointer.algorithm ?? "ed25519", for: try encoder.encode(pointer.payload))
+        keys.isValidSignature(signature, algorithm: pointer.algorithm ?? "ed25519", for: payload)
     else { fail("Active pointer signature is invalid") }
-    print("Active pointer signature is valid")
+    return payload
 }
 
 /// The readiness check: the list holds an active and a reserve signing key, and the seed belongs to one of them.
@@ -143,7 +143,11 @@ do {
     }
     switch (arguments.count, arguments.first) {
     case (2, "--pointer"):
-        try verifyPointerSignature(pointerPath: arguments[1], keys: keys)
+        _ = try verifyPointerSignature(pointerPath: arguments[1], keys: keys)
+        print("Active pointer signature is valid")
+    case (2, "--pointer-payload"):
+        let payload = try verifyPointerSignature(pointerPath: arguments[1], keys: keys)
+        FileHandle.standardOutput.write(payload)
     case (2, "--signing-seed"):
         try checkSigningSeed(seedPath: arguments[1], keys: keys)
     case (2, _):
@@ -152,6 +156,7 @@ do {
         fputs(
             "Usage: verify-ml-catalog-signature.swift [--keys FILE] CATALOG SIGNATURE\n"
                 + "       verify-ml-catalog-signature.swift [--keys FILE] --pointer ACTIVE_PAIR\n"
+                + "       verify-ml-catalog-signature.swift [--keys FILE] --pointer-payload ACTIVE_PAIR\n"
                 + "       verify-ml-catalog-signature.swift [--keys FILE] --signing-seed SEED_FILE\n",
             stderr
         )

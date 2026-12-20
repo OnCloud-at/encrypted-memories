@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
-from urllib.parse import unquote, urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
 EXPECTED_FILES = {
     "catalog-v1.json",
@@ -30,6 +30,20 @@ SIGNATURE_BYTES = {"ed25519": 64, "ml-dsa-87": 4627}
 MODEL_ID = re.compile(r"^(?:[a-z0-9]|[a-z0-9](?:[a-z0-9]|-(?!-)){0,126}[a-z0-9])$")
 MODEL_REVISION = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 MAX_ARTIFACT_BYTES = 1_073_741_824
+DEFAULT_ARTIFACT_BASE_URL = "https://models.oncloud.at/models/"
+
+
+def unique_json_object(pairs: list[tuple[str, object]]) -> dict:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def read_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object)
 
 
 def file_sha256(path: Path) -> str:
@@ -43,26 +57,30 @@ def file_sha256(path: Path) -> str:
 PART_ROLES = {"full", "image", "text"}
 
 
-def verify_base_url(base_url: str):
+def decoded_path_parts(path: str) -> list[str]:
+    return [unquote(part, errors="strict") for part in path.split("/")]
+
+
+def verify_base_url(base_url: str) -> SplitResult:
     parsed_base = urlsplit(base_url)
     if (
         parsed_base.scheme != "https"
         or not parsed_base.hostname
-        or parsed_base.username
-        or parsed_base.password
-        or parsed_base.query
-        or parsed_base.fragment
+        or parsed_base.username is not None
+        or "?" in base_url
+        or "#" in base_url
         or not parsed_base.path.endswith("/")
+        or any(part in {".", ".."} or "/" in part or "\\" in part for part in decoded_path_parts(parsed_base.path))
     ):
         raise ValueError("artifact base URL must be a public HTTPS directory")
     return parsed_base
 
 
-def verify_artifacts(model_id: str, revision: str, artifacts: object, parsed_base, seen: set[str]) -> list[str]:
+def verify_artifacts(model_id: str, revision: str, artifacts: object, parsed_base: SplitResult, seen: set[str]) -> list[str]:
     """Rows of one immutable artifact set that lives at <base>/<model id>/<revision>/<path>."""
     if not isinstance(artifacts, list) or not artifacts:
         raise ValueError("artifact catalog model metadata is invalid")
-    base_parts = [unquote(part) for part in parsed_base.path.rstrip("/").split("/")]
+    base_parts = decoded_path_parts(parsed_base.path.rstrip("/"))
     rows: list[str] = []
     for artifact in artifacts:
         if not isinstance(artifact, dict):
@@ -87,13 +105,13 @@ def verify_artifacts(model_id: str, revision: str, artifacts: object, parsed_bas
         artifact_url = urlsplit(url)
         expected_parts = base_parts + [model_id, revision] + path.split("/")
         if (
-            artifact_url.scheme != "https"
-            or artifact_url.netloc != parsed_base.netloc
-            or artifact_url.username
-            or artifact_url.password
-            or artifact_url.query
-            or artifact_url.fragment
-            or [unquote(part) for part in artifact_url.path.split("/")] != expected_parts
+            artifact_url.scheme != parsed_base.scheme
+            or artifact_url.hostname != parsed_base.hostname
+            or artifact_url.port != parsed_base.port
+            or artifact_url.username is not None
+            or "?" in url
+            or "#" in url
+            or decoded_path_parts(artifact_url.path) != expected_parts
         ):
             raise ValueError("artifact catalog contains an untrusted artifact URL")
         key = "/".join(expected_parts).removeprefix("/")
@@ -124,7 +142,7 @@ def verify_model_identity(model: object) -> tuple[str, str, str]:
 
 def verify_artifact_list(catalog_path: Path, base_url: str) -> list[str]:
     """Rows of every immutable object that a current (schema 2) or modular (schema 3) catalog names."""
-    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    catalog = read_json(catalog_path)
     if not isinstance(catalog, dict) or catalog.get("schemaVersion") not in (2, 3):
         raise ValueError("artifact catalog schema is invalid")
     parsed_base = verify_base_url(base_url)
@@ -176,8 +194,15 @@ def verify_pointer(
     schema_version: int = 1,
     object_names: set[str] = POINTER_OBJECT_NAMES,
 ) -> tuple[str, int]:
-    pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
-    if set(pointer) not in ({"payload", "signature"}, {"payload", "signature", "algorithm"}):
+    payload = read_pointer_payload(pointer_path, expected_pair, schema_version, object_names)
+    return payload["pairID"], payload["catalogSequence"]
+
+
+def read_pointer_payload(
+    pointer_path: Path, expected_pair: str | None, schema_version: int, object_names: set[str]
+) -> dict:
+    pointer = read_json(pointer_path)
+    if not isinstance(pointer, dict) or set(pointer) not in ({"payload", "signature"}, {"payload", "signature", "algorithm"}):
         raise ValueError("active pointer fields are invalid")
     signature = pointer.get("signature")
     try:
@@ -234,25 +259,51 @@ def verify_pointer(
         names.add(name)
     if names != object_names:
         raise ValueError("active pointer object set is incomplete")
-    return pair_id, sequence
+    return payload
 
 
-def verify_pinned_signature(*arguments: str | Path, keys: Path | None) -> None:
+def verify_pinned_signature(*arguments: str | Path, keys: Path | None) -> str:
     verifier = Path(__file__).resolve().with_name("verify-ml-catalog-signature.swift")
     command = ["/usr/bin/xcrun", "swift", str(verifier)]
     if keys is not None:
         command.extend(["--keys", str(keys)])
     command.extend(str(argument) for argument in arguments)
     try:
-        subprocess.run(command, check=True, capture_output=True, text=True)
+        return subprocess.run(command, check=True, capture_output=True, text=True).stdout
     except subprocess.CalledProcessError as error:
         raise ValueError(f"{arguments[-1]}: {error.stderr.strip() or 'Signature verification failed'}") from None
     except OSError as error:
         raise ValueError(f"Cannot run the catalog signature verifier: {error}") from None
 
 
+def verify_signed_pointer_payload(pointer_path: Path, payload: dict, *, keys: Path | None) -> None:
+    verified = json.loads(verify_pinned_signature("--pointer-payload", pointer_path, keys=keys))
+    # Compare JSON types as well as values. Python equality treats booleans and numbers as equal in some cases.
+    if json.dumps(verified, sort_keys=True) != json.dumps(payload, sort_keys=True):
+        raise ValueError("active pointer payload differs from the signed payload")
+
+
+def infer_artifact_base(model_id: str, current: dict) -> SplitResult:
+    # The current catalog names the full part. Its origin and path prefix apply to every other part.
+    artifacts = current.get("artifacts")
+    if not isinstance(artifacts, list) or not artifacts or not isinstance(artifacts[0], dict):
+        raise ValueError("artifact catalog model metadata is invalid")
+    sample = artifacts[0]
+    if not isinstance(sample.get("url"), str) or not isinstance(sample.get("path"), str):
+        raise ValueError("artifact catalog contains invalid artifact metadata")
+    sample_url = urlsplit(sample["url"])
+    url_parts = sample_url.path.split("/")
+    suffix = [model_id, current["revision"]] + sample["path"].split("/")
+    suffix_start = len(url_parts) - len(suffix)
+    if decoded_path_parts("/".join(url_parts[suffix_start:])) != suffix:
+        raise ValueError("artifact catalog contains an untrusted artifact URL")
+    base_path = "/".join(url_parts[:suffix_start]) + "/"
+    return verify_base_url(sample_url._replace(path=base_path).geturl())
+
+
 def verify_modular(
-    directory: Path, pair_id: str, sequence: int, v2_models: list[dict], *, required: bool, keys: Path | None
+    directory: Path, pair_id: str, sequence: int, v2: dict, *,
+    required: bool, keys: Path | None, artifact_base_url: str | None,
 ) -> None:
     """The modular catalog of a release must say the same as the current catalog it was generated with."""
     catalog_path = directory / "catalog-v3.json"
@@ -263,7 +314,8 @@ def verify_modular(
         return
     if not all(path.is_file() for path in files):
         raise ValueError("modular catalog file set is incomplete")
-    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    payload = read_pointer_payload(pointer_path, pair_id, MODULAR_POINTER_SCHEMA, MODULAR_OBJECT_NAMES)
+    catalog = read_json(catalog_path)
     if (
         not isinstance(catalog, dict)
         or catalog.get("schemaVersion") != MODULAR_POINTER_SCHEMA
@@ -271,14 +323,13 @@ def verify_modular(
         or not isinstance(catalog.get("models"), list)
     ):
         raise ValueError("modular catalog does not match the release pair")
-    if catalog.get("mlFeatures") != json.loads((directory / "catalog-v2.json").read_text(encoding="utf-8")).get(
-        "mlFeatures"
-    ):
+    if catalog.get("mlFeatures") != v2.get("mlFeatures"):
         raise ValueError("modular catalog features diverge from catalog-v2")
-    v2_by_id = {model["id"]: model for model in v2_models}
+    v2_by_id = {model["id"]: model for model in v2["models"]}
     models = catalog["models"]
     if [model.get("id") if isinstance(model, dict) else None for model in models] != sorted(v2_by_id):
         raise ValueError("modular catalog models do not match catalog-v2")
+    explicit_base = verify_base_url(artifact_base_url) if artifact_base_url is not None else None
     for model in models:
         current = v2_by_id[model["id"]]
         for field in COMMON_MODEL_FIELDS:
@@ -293,29 +344,13 @@ def verify_modular(
         full = next((part for part in parts if part["role"] == "full"), None)
         if full is None or full.get("artifacts") != current.get("artifacts"):
             raise ValueError(f"modular model {model['id']} has no full part equal to catalog-v2")
-        # The origin of the full part is the origin of every other part. Its revision is the model revision, because
-        # the URLs of catalog-v2 name that revision and every part URL must name the revision of its own part.
-        artifacts = current.get("artifacts")
-        if not isinstance(artifacts, list) or not artifacts or not isinstance(artifacts[0], dict):
-            raise ValueError("artifact catalog model metadata is invalid")
-        sample = artifacts[0]
-        if not isinstance(sample.get("url"), str) or not isinstance(sample.get("path"), str):
-            raise ValueError("artifact catalog contains invalid artifact metadata")
-        sample_url = urlsplit(sample["url"])
-        url_parts = sample_url.path.split("/")
-        suffix = [model["id"], current["revision"]] + sample["path"].split("/")
-        suffix_start = len(url_parts) - len(suffix)
-        if [unquote(part) for part in url_parts[suffix_start:]] != suffix:
-            raise ValueError("artifact catalog contains an untrusted artifact URL")
-        base_path = "/".join(url_parts[:suffix_start]) + "/"
-        base = verify_base_url(sample_url._replace(path=base_path).geturl())
+        base = explicit_base if explicit_base is not None else infer_artifact_base(model["id"], current)
         seen: set[str] = set()
         for part in parts:
             verify_artifacts(model["id"], part["revision"], part.get("artifacts"), base, seen)
-    _, pointer_sequence = verify_pointer(pointer_path, pair_id, MODULAR_POINTER_SCHEMA, MODULAR_OBJECT_NAMES)
-    if pointer_sequence != sequence:
+    if payload["catalogSequence"] != sequence:
         raise ValueError("modular pointer does not match the release pair")
-    for item in json.loads(pointer_path.read_text(encoding="utf-8"))["payload"]["objects"]:
+    for item in payload["objects"]:
         file_path = directory / item["name"]
         if (
             not file_path.is_file()
@@ -324,18 +359,19 @@ def verify_modular(
         ):
             raise ValueError(f"modular pointer file mismatch: {item['name']}")
     verify_pinned_signature(catalog_path, signature_path, keys=keys)
-    verify_pinned_signature("--pointer", pointer_path, keys=keys)
+    verify_signed_pointer_payload(pointer_path, payload, keys=keys)
 
 
 def verify_pair(
-    directory: Path, expected_pair: str | None = None, *, require_modular: bool = False, keys: Path | None = None
+    directory: Path, expected_pair: str | None = None, *, require_modular: bool = False,
+    keys: Path | None = None, artifact_base_url: str | None = None,
 ) -> tuple[str, int]:
     manifest_path = directory / "release-pair.json"
     pair_id = file_sha256(manifest_path)
     if expected_pair is not None and pair_id != expected_pair:
         raise ValueError("release pair hash mismatch")
 
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest = read_json(manifest_path)
     if manifest.get("schemaVersion") != 1:
         raise ValueError("unsupported release pair schema")
     sequence = manifest.get("catalogSequence")
@@ -370,8 +406,8 @@ def verify_pair(
         if not file_path.is_file() or file_path.stat().st_size != size or file_sha256(file_path) != digest:
             raise ValueError(f"release pair file mismatch: {path}")
 
-    v1 = json.loads((directory / "catalog-v1.json").read_text(encoding="utf-8"))
-    v2 = json.loads((directory / "catalog-v2.json").read_text(encoding="utf-8"))
+    v1 = read_json(directory / "catalog-v1.json")
+    v2 = read_json(directory / "catalog-v2.json")
     if not isinstance(v1, dict) or not isinstance(v2, dict):
         raise ValueError("catalog root must be an object")
     if v1.get("schemaVersion") != 1 or v2.get("schemaVersion") != 2:
@@ -452,11 +488,10 @@ def verify_pair(
         raise ValueError("model revisions do not match the release pair")
     pointer_path = directory / "active-pair.json"
     if pointer_path.exists():
-        pointer_pair, pointer_sequence = verify_pointer(pointer_path, pair_id)
-        if pointer_pair != pair_id or pointer_sequence != sequence:
+        payload = read_pointer_payload(pointer_path, pair_id, 1, POINTER_OBJECT_NAMES)
+        if payload["catalogSequence"] != sequence:
             raise ValueError("active pointer does not match the release pair")
-        pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
-        for item in pointer["payload"]["objects"]:
+        for item in payload["objects"]:
             file_path = directory / item["name"]
             if (
                 not file_path.is_file()
@@ -464,7 +499,9 @@ def verify_pair(
                 or file_sha256(file_path) != item["sha256"]
             ):
                 raise ValueError(f"active pointer file mismatch: {item['name']}")
-    verify_modular(directory, pair_id, sequence, v2_models, required=require_modular, keys=keys)
+    verify_modular(
+        directory, pair_id, sequence, v2, required=require_modular, keys=keys, artifact_base_url=artifact_base_url
+    )
     return pair_id, sequence
 
 
@@ -480,7 +517,7 @@ def main() -> None:
     parser.add_argument("--keys", type=Path, help="use this trusted key list for V3 signature verification")
     parser.add_argument(
         "--artifact-base-url",
-        default="https://models.oncloud.at/models/",
+        help="require this artifact base in artifact-list or modular directory mode",
     )
     arguments = parser.parse_args()
     standalone = arguments.pointer or arguments.modular_pointer or arguments.artifact_list
@@ -491,15 +528,16 @@ def main() -> None:
     if arguments.artifact_list is not None:
         if arguments.expected_pair is not None:
             parser.error("--artifact-list cannot be combined with --expected-pair")
-        for row in verify_artifact_list(arguments.artifact_list, arguments.artifact_base_url):
+        base_url = DEFAULT_ARTIFACT_BASE_URL if arguments.artifact_base_url is None else arguments.artifact_base_url
+        for row in verify_artifact_list(arguments.artifact_list, base_url):
             print(row)
         return
     if arguments.modular_pointer is not None:
-        pair_id, sequence = verify_pointer(
+        payload = read_pointer_payload(
             arguments.modular_pointer, arguments.expected_pair, MODULAR_POINTER_SCHEMA, MODULAR_OBJECT_NAMES
         )
-        verify_pinned_signature("--pointer", arguments.modular_pointer, keys=arguments.keys)
-        print(f"Verified modular pointer {pair_id} at sequence {sequence}")
+        verify_signed_pointer_payload(arguments.modular_pointer, payload, keys=arguments.keys)
+        print(f"Verified modular pointer {payload['pairID']} at sequence {payload['catalogSequence']}")
         return
     if arguments.pointer is not None:
         pair_id, sequence = verify_pointer(arguments.pointer, arguments.expected_pair)
@@ -508,7 +546,8 @@ def main() -> None:
     if arguments.directory is None:
         parser.error("directory is required unless --pointer is provided")
     pair_id, sequence = verify_pair(
-        arguments.directory, arguments.expected_pair, require_modular=arguments.require_modular, keys=arguments.keys
+        arguments.directory, arguments.expected_pair, require_modular=arguments.require_modular,
+        keys=arguments.keys, artifact_base_url=arguments.artifact_base_url,
     )
     print(f"Verified release pair {pair_id} at sequence {sequence}")
 

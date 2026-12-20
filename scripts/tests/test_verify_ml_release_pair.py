@@ -507,6 +507,13 @@ class ModularCatalogTests(unittest.TestCase):
     def modular(self, root: Path) -> dict:
         return json.loads((root / "catalog-v3.json").read_text(encoding="utf-8"))
 
+    @staticmethod
+    def signed_payload(*arguments, keys) -> str:
+        if arguments[0] == "--pointer-payload":
+            pointer = json.loads(arguments[1].read_text(encoding="utf-8"))
+            return json.dumps(pointer["payload"])
+        return "Catalog signature is valid"
+
     def test_rejects_a_dummy_modular_catalog_signature(self) -> None:
         temporary, root, _ = self.make_modular_pair()
         self.addCleanup(temporary.cleanup)
@@ -542,8 +549,73 @@ class ModularCatalogTests(unittest.TestCase):
         temporary, root, _ = self.make_modular_pair("Model.mlmodelc/weights file.bin")
         self.addCleanup(temporary.cleanup)
 
-        with patch.object(MODULE, "verify_pinned_signature"):
-            self.assertEqual(MODULE.verify_pair(root)[1], 4)
+        for explicit_base in (None, BASE):
+            with self.subTest(explicit_base=explicit_base):
+                with patch.object(MODULE, "verify_pinned_signature", side_effect=self.signed_payload):
+                    self.assertEqual(MODULE.verify_pair(root, artifact_base_url=explicit_base)[1], 4)
+
+    def test_modular_pointer_requires_unique_fields_and_the_signed_payload(self) -> None:
+        temporary, root, _ = self.make_modular_pair()
+        self.addCleanup(temporary.cleanup)
+        pointer = root / "active-v3.json"
+        source = pointer.read_text(encoding="utf-8")
+        duplicate = source.replace('"schemaVersion": 3', '"schemaVersion": 3, "schemaVersion": 3', 1)
+        payload = json.loads(source)["payload"]
+        other_payload = dict(payload, catalogSequence=5)
+
+        for mode, arguments in {"directory": [str(root)], "pointer": ["--modular-pointer", str(pointer)]}.items():
+            with self.subTest(mode=mode), patch.object(sys, "argv", [str(SCRIPT), *arguments]):
+                pointer.write_text(duplicate, encoding="utf-8")
+                with patch.object(MODULE, "verify_pinned_signature", side_effect=self.signed_payload) as verifier:
+                    with self.assertRaisesRegex(ValueError, "duplicate JSON key: schemaVersion"):
+                        MODULE.main()
+                    verifier.assert_not_called()
+
+                pointer.write_text(source, encoding="utf-8")
+                with patch.object(MODULE, "verify_pinned_signature", return_value=json.dumps(other_payload)):
+                    with self.assertRaisesRegex(ValueError, "payload differs from the signed payload"):
+                        MODULE.main()
+
+    def test_modular_artifact_urls_must_match_the_requested_base(self) -> None:
+        cases = {
+            "different scheme": (BASE.replace("https:", "http:"), "", BASE),
+            "different host": ("https://assets.example.test/models/", "", BASE),
+            "different port": ("https://models.oncloud.at:8443/models/", "", BASE),
+            "different prefix": ("https://models.oncloud.at/other/", "", BASE),
+            "encoded dot segment": (BASE + "%2e%2e/", "", BASE),
+            "encoded slash": (BASE + "nested%2Fname/", "", BASE),
+            "encoded backslash": (BASE + "nested%5Cname/", "", BASE),
+            "userinfo": ("https://user@models.oncloud.at/models/", "", BASE),
+            "empty userinfo": ("https://@models.oncloud.at/models/", "", BASE),
+            "empty query": (BASE, "?", BASE),
+            "empty fragment": (BASE, "#", BASE),
+            "encoded dot in base": (BASE + "%2e/", "", BASE + "%2e/"),
+            "encoded slash in base": (BASE + "%2f/", "", BASE + "%2f/"),
+            "encoded backslash in base": (BASE + "%5c/", "", BASE + "%5c/"),
+            "empty userinfo in base": (BASE, "", "https://@models.oncloud.at/models/"),
+            "empty query in base": (BASE, "", BASE + "?"),
+            "empty fragment in base": (BASE, "", BASE + "#"),
+        }
+        for name, (prefix, terminator, expected_base) in cases.items():
+            with self.subTest(name):
+                temporary, root, manifest = self.make_modular_pair()
+                self.addCleanup(temporary.cleanup)
+                for catalog_name in ("catalog-v1.json", "catalog-v2.json", "catalog-v3.json"):
+                    file = root / catalog_name
+                    document = file.read_text(encoding="utf-8").replace(BASE, prefix)
+                    suffix = '/model-one/revision-1/Model.mlmodelc/weights.bin'
+                    document = document.replace(suffix + '"', suffix + terminator + '"')
+                    file.write_text(document, encoding="utf-8")
+                self.refresh_manifest_files(root, manifest)
+                pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
+                self.write_modular(root, pair_id, self.modular(root))
+
+                arguments = [str(SCRIPT), str(root), "--artifact-base-url", expected_base]
+                message = "public HTTPS directory" if expected_base != BASE else "untrusted artifact URL"
+                with patch.object(sys, "argv", arguments):
+                    with patch.object(MODULE, "verify_pinned_signature", side_effect=self.signed_payload):
+                        with self.assertRaisesRegex(ValueError, message):
+                            MODULE.main()
 
     def test_rejects_a_modular_catalog_that_diverges_from_the_current_catalog(self) -> None:
         pair_id_of = lambda root: hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
@@ -708,7 +780,7 @@ class ModularCatalogTests(unittest.TestCase):
         pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
         self.write_pointer(root, pair_id)
 
-        with patch.object(MODULE, "verify_pinned_signature"):
+        with patch.object(MODULE, "verify_pinned_signature", side_effect=self.signed_payload):
             self.assertEqual(MODULE.verify_pair(root, pair_id), (pair_id, 4))
         names = {item["name"] for item in json.loads((root / "active-pair.json").read_text())["payload"]["objects"]}
         self.assertEqual(names, MODULE.POINTER_OBJECT_NAMES)
