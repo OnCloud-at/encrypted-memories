@@ -65,6 +65,7 @@ What to add:
 What not to test:
 
 - Layout, pixels, and sweeps over text sizes, window sizes, or rotations.
+  The installed-upgrade journeys use the rendered-pixel assertions required by Release upgrade verification.
 - Behavior of the framework or the operating system.
 - What the type system already states, such as the cases of an enum or the default value of a property.
 - Mocks and call counts. Check the result, not how often a fake ran.
@@ -220,10 +221,11 @@ and a build error still fail the job. The job summary and a warning of the run n
 fix such a test and do not leave it.
 
 The hosted iOS test run has a second retry next to the repeat of a failed test case. An attempt that runs longer than
-60 minutes is ended with its process group and runs once more (`.github/scripts/run_with_timeout_retry.py`). The step limit
-of 125 minutes holds both attempts. The wrapper never repeats a run that ends by itself, so a failed test is not run again by
-it. The job summary and a warning name this retry. They name no test, because the wrapper does not read the test output. The
-result bundle of the ended attempt is renamed (`-attempt1.xcresult`) and is not uploaded.
+60 minutes is ended with its process group (`.github/scripts/run_with_timeout_retry.py`). The wrapper retries only if the
+result bundle confirms that no case failed. A logged case that failed all its iterations, an incomplete result bundle,
+or a command that ends by itself blocks the retry.
+The step limit of 125 minutes holds both attempts. The job summary and a warning name the retry. Before the retry,
+the wrapper renames the first result bundle to `-attempt1.xcresult`. The job does not upload that bundle.
 A test that passes only on a retry passes the queue and shows in the warnings. A race that fails in a fraction of the runs can
 pass the queue this way, so fix each test that the warnings name.
 
@@ -310,8 +312,8 @@ Stable and prerelease release tags can be promoted externally.
 
 The prepare job of the Apple release workflow starts a release only on a commit with a green nightly UI run (issue #1166).
 `.github/scripts/release_nightly_gate.py` reads the newest run of `nightly-ui-tests.yml` whose head commit equals the
-release commit. A run for an older or a newer commit never counts. Any run of that commit that is still open refuses the
-release, and the refusal names it, so an older green run cannot hide it. Of the completed runs the newest one decides,
+release commit. A run for an older or a newer commit never counts. An open scheduled or manually dispatched run of
+that commit refuses the release. The refusal names the open run, so an older green run cannot hide it. Of the completed runs the newest one decides,
 ranked by the start of its latest attempt and then by id: a newer red run is not hidden by an older green one, and a
 re-run of an older run counts as the newest run. The job needs the `actions: read` scope for this read.
 
@@ -348,10 +350,11 @@ infrastructure (`.github/scripts/ci_failure_kind.py`). A separate test failure o
 even when GitHub also reports a lost runner or a timeout. A full disk or a manual cancellation blocks the retry.
 For a step timeout, the annotation must identify one completed step with a failure, cancellation or timeout.
 A step timeout of a nightly UI job (the preparation, the build or the tests, which all run before the evidence steps)
-leaves no result bundle, so the steps `Write the UI test evidence` and `Retain the UI test evidence` can fail as well.
+can leave an unreadable or missing result bundle, so the steps `Write the UI test evidence` and `Retain the UI test evidence` can fail as well.
 The retry accepts exactly these two failures, and only when the step that timed out comes before them in the job and the
-annotations say that the result bundle is missing or unreadable and that the evidence file is missing. A timeout of a
-later step does not excuse them. The annotation `The operation was canceled.` that GitHub adds after a timeout does not block the retry.
+annotations for the same simulator say that the result bundle is missing or unreadable and that the evidence file is missing.
+Both evidence steps must be completed failures, in their workflow order. A timeout during the hosted test step requires
+successful test evidence. A timeout of a later step does not excuse evidence failures. The annotation `The operation was canceled.` that GitHub adds after a timeout does not block the retry.
 A job timeout does not excuse these steps. Any other failed step, any other failure annotation or incomplete step record
 blocks the retry.
 The write job checks that the first attempt still has a final result of failure or cancellation.

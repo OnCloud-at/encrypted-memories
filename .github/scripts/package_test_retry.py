@@ -19,8 +19,8 @@ import sys
 MAX_CASES = 20
 
 # A concurrent diagnostic from the app can prefix a terminal record, even without a space.
-CASE_RESULT = re.compile(r"Test Case '-\[(?P<klass>[^\s.\]]+(?:\.[^\s.\]]+)+) (?P<method>[^\]\s]+)\]' "
-                         r"(?P<result>passed|failed|skipped) \([0-9.]+ seconds\)")
+CASE_ID = r"Test Case '-\[(?P<klass>[^\s.\]]+(?:\.[^\s.\]]+)+) (?P<method>[^\]\s]+)\]' "
+CASE_EVENT = re.compile(CASE_ID + r"(?:(?P<start>started)\.|(?P<result>passed|failed|skipped) \([0-9.]+ seconds\))")
 # The failure of an XCTest case: <file>:<line>: error: -[Module.Class method] : <message>
 CASE_ERROR = re.compile(r": error: -\[(?P<name>[^\]]+)\] : ")
 # An error that ends a run in any other way: a tool error at the start of a line (`error: Exited with unexpected signal code
@@ -43,11 +43,21 @@ def plain(line):
     return COLOUR.sub("", line)
 
 
-def case_results(text):
-    results = {}
-    for match in CASE_RESULT.finditer(plain(text)):
-        case = match.group("klass"), match.group("method")
-        results.setdefault(case, []).append(match.group("result"))
+def case_results(text, *, require_complete=False):
+    results, opened = {}, set()
+    for match in CASE_EVENT.finditer(plain(text)):
+        case = match["klass"], match["method"]
+        if match["start"]:
+            if require_complete and case in opened:
+                raise ValueError("a second XCTest start has no preceding result")
+            opened.add(case)
+        else:
+            if require_complete and case not in opened:
+                raise ValueError("an XCTest result has no preceding start")
+            opened.discard(case)
+            results.setdefault(case, []).append(match["result"])
+    if require_complete and opened:
+        raise ValueError("an XCTest start has no result")
     return results
 
 
@@ -162,6 +172,10 @@ def retry_filter(text, swift=None):
     reason = blocking_error(text, cases, swift)
     if reason:
         return None, reason
+    try:
+        case_results(text, require_complete=True)
+    except ValueError as error:
+        return None, str(error)
     names = [f"{klass}/{method}" for klass, method in cases] + list(swift)
     return "|".join("^" + re.escape(name) + "$" for name in names), ""
 
@@ -214,8 +228,13 @@ def command(argv):
         failed, actual = swift_results(argv[3], retry=True)
         retry = read(argv[3])
         reported = sum(map(int, SWIFT_TESTING_PASSED_RUN.findall(plain(retry))))
+        try:
+            actual_xctest = case_results(retry, require_complete=True)
+        except ValueError as error:
+            print(f"[tests] invalid XCTest retry: {error}", file=sys.stderr)
+            return 1
         if (not retry_filter(first, selected)[0] or failed or actual != selected
-                or reported != len(selected) or case_results(retry) != expected or blocking_error(retry, ())):
+                or reported != len(selected) or actual_xctest != expected or blocking_error(retry, ())):
             print("[tests] the retry must pass each selected test exactly once with the same arguments", file=sys.stderr)
             return 1
         return 0

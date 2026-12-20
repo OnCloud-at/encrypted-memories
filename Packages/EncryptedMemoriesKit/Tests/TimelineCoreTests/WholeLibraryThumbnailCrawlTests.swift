@@ -33,6 +33,21 @@ import Testing
         }
     }
 
+    private struct CrawlProgress: Equatable {
+        let probes: Int
+        let requests: Int
+        let missing: Int
+        let feedIsBusy: Bool
+        let pendingUpdates: Int
+    }
+
+    @Test func diskWritesAndBusyStateChangesCountAsCrawlProgress() {
+        let idle = CrawlProgress(probes: 3, requests: 2, missing: 2, feedIsBusy: false, pendingUpdates: 0)
+        #expect(idle != CrawlProgress(probes: 3, requests: 2, missing: 1, feedIsBusy: false, pendingUpdates: 0))
+        #expect(idle != CrawlProgress(probes: 3, requests: 2, missing: 2, feedIsBusy: true, pendingUpdates: 0))
+        #expect(idle != CrawlProgress(probes: 3, requests: 2, missing: 2, feedIsBusy: false, pendingUpdates: 1))
+    }
+
     /// One shared timeline model with a real feed and an encrypted cache. `refresh()` does what the Mac host does
     /// after a refresh: it hands the added photos to the incremental update coordinator. With sources, every changed
     /// whole library also reaches the feed as a source scope, as the source analysis runtime of the app delivers it.
@@ -124,23 +139,26 @@ import Testing
             let stalledCheckLimit = 400
             var quietChecks = 0
             var stalledChecks = 0
-            var last = (probes: -1, requests: -1)
-            var busy = false
+            var last: CrawlProgress?
+            var missing = expected
             while quietChecks < 5, stalledChecks < stalledCheckLimit {
-                let now = (probes: probes.value, requests: await loader.totalRequests)
-                busy = await feed.hasPendingThumbnailWork() || updates.state.isActive
-                let stored = expected.allSatisfy { cache.hasUsableDiskData($0) }
-                quietChecks = stored && !busy && now == last ? quietChecks + 1 : 0
+                missing.removeAll { cache.hasUsableDiskData($0) }
+                let now = CrawlProgress(
+                    probes: probes.value, requests: await loader.totalRequests, missing: missing.count,
+                    feedIsBusy: await feed.hasPendingThumbnailWork(), pendingUpdates: updates.state.pendingCount)
+                quietChecks =
+                    missing.isEmpty && !now.feedIsBusy && now.pendingUpdates == 0 && now == last
+                    ? quietChecks + 1 : 0
                 stalledChecks = now == last ? stalledChecks + 1 : 0
                 last = now
                 try await Task.sleep(for: .milliseconds(50))
             }
-            let missing = expected.filter { !cache.hasUsableDiskData($0) }.count
+            let missingAtEnd = expected.filter { !cache.hasUsableDiskData($0) }.count
             let state =
-                "missing on disk \(missing) of \(expected.count), busy \(busy), probes \(last.probes), "
-                + "requests \(last.requests), quiet checks \(quietChecks)"
+                "missing on disk \(missingAtEnd) of \(expected.count), last sample \(String(describing: last)), "
+                + "quiet checks \(quietChecks)"
             try #require(
-                quietChecks >= 5, Comment(rawValue: "The crawl stopped making progress: \(state)"),
+                quietChecks >= 5 && missingAtEnd == 0, Comment(rawValue: "The crawl stopped making progress: \(state)"),
                 sourceLocation: sourceLocation)
             try await feed.waitForPrefetchToFinish()
         }

@@ -97,11 +97,11 @@ class FilterTests(unittest.TestCase):
             self.assertIn("no failed XCTest case explains", reason)
 
     def test_more_failed_cases_than_the_limit_point_to_a_broken_runner(self):
-        many = "".join(f"Test Case '-[Kit.A test{n}]' failed (0.1 seconds).\n" for n in range(retry.MAX_CASES + 1))
+        many = "".join(f"Test Case '-[Kit.A test{n}]' started.\nTest Case '-[Kit.A test{n}]' failed (0.1 seconds).\n" for n in range(retry.MAX_CASES + 1))
         expression, reason = retry.retry_filter(many)
         self.assertIsNone(expression)
         self.assertIn("broken runner", reason)
-        few = "".join(f"Test Case '-[Kit.A test{n}]' failed (0.1 seconds).\n" for n in range(retry.MAX_CASES))
+        few = "".join(f"Test Case '-[Kit.A test{n}]' started.\nTest Case '-[Kit.A test{n}]' failed (0.1 seconds).\n" for n in range(retry.MAX_CASES))
         self.assertIsNotNone(retry.retry_filter(few)[0])
 
     def test_a_case_that_fails_twice_in_the_log_is_listed_once(self):

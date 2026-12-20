@@ -1,4 +1,5 @@
 """Tests for run_with_timeout_retry.py: one retry for an attempt that reached its limit, none for any other end."""
+import json
 import os
 import signal
 import subprocess
@@ -37,12 +38,103 @@ class RunWithTimeoutRetryTests(unittest.TestCase):
             bundle.mkdir()
             output = StringIO()
             with patch.dict(os.environ, {"IOS_TEST_RESULT_BUNDLE_PATH": str(bundle)}), redirect_stdout(output), \
-                    patch.object(retry, "run_attempt", side_effect=[None, 0]):
+                    patch.object(retry, "run_attempt", side_effect=[None, 0]), \
+                    patch.object(retry.evidence, "read_summary", return_value={
+                        "result": "unknown", "totalTestCount": 0, "passedTests": 0, "failedTests": 0,
+                        "skippedTests": 0, "expectedFailures": 0, "testFailures": []}):
                 self.assertEqual(0, retry.main(["runner", "60", "test"]))
             self.assertTrue((Path(directory) / "tests-attempt1.xcresult").exists())
             self.assertFalse(bundle.exists())
             self.assertIn("Attempt 1 reached its time limit", output.getvalue())
             self.assertIn("::warning title=A hosted run reached its step limit::", output.getvalue())
+
+    def test_a_failed_case_followed_by_a_hang_does_not_start_a_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory) / "tests.xcresult"
+            commands = Mock(side_effect=[None, 0])
+            summary = {"result": "Failed", "totalTestCount": 3, "passedTests": 1,
+                       "failedTests": 2, "skippedTests": 0, "expectedFailures": 0,
+                       "testFailures": [{"testName": "testFailedTwice"}]}
+            output = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps(summary))
+            bundle.mkdir()
+            with patch.dict(os.environ, IOS_TEST_RESULT_BUNDLE_PATH=str(bundle)), redirect_stdout(StringIO()), \
+                    patch.object(retry, "run_attempt", commands), patch.object(subprocess, "run", return_value=output):
+                self.assertEqual(124, retry.main(["runner", LIMIT, "test"]))
+            self.assertEqual(1, commands.call_count)
+            self.assertTrue(bundle.is_dir())
+
+    def test_a_persisted_failure_blocks_a_timeout_retry_even_if_the_bundle_has_no_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory) / "tests.xcresult"
+            log = Path(directory) / "tests.log"
+            log.write_text("Test Case '-[Kit.Tests testFails]' failed (0.01 seconds).\n" * 2)
+            summary = {"result": "unknown", "totalTestCount": 0, "passedTests": 0,
+                       "failedTests": 0, "skippedTests": 0, "expectedFailures": 0, "testFailures": []}
+            commands = Mock(side_effect=[None, 0])
+            with patch.dict(os.environ, IOS_TEST_RESULT_BUNDLE_PATH=str(bundle), IOS_TEST_ATTEMPT_LOG=str(log)), \
+                    redirect_stdout(StringIO()), patch.object(retry, "run_attempt", commands), \
+                    patch.object(retry.evidence, "read_summary", return_value=summary):
+                self.assertEqual(124, retry.main(["runner", LIMIT, "test"]))
+            self.assertEqual(1, commands.call_count)
+
+    def test_missing_or_unreadable_bundle_blocks_a_timeout_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            commands = Mock(side_effect=[None, 0])
+            bundle = Path(directory) / "tests.xcresult"
+            for path_exists in (False, True):
+                if path_exists:
+                    bundle.mkdir()
+                with self.subTest(path_exists=path_exists), patch.dict(os.environ, IOS_TEST_RESULT_BUNDLE_PATH=str(bundle)), \
+                        redirect_stdout(StringIO()), patch.object(retry, "run_attempt", commands), \
+                        patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+                    self.assertEqual(124, retry.main(["runner", LIMIT, "test"]))
+                commands.reset_mock(side_effect=True)
+                commands.side_effect = [None, 0]
+
+    def test_a_broken_output_pipe_reaps_the_ui_command(self):
+        wrapper = SCRIPT.with_name("stop_after_failed_cases.py")
+        with tempfile.TemporaryDirectory() as directory:
+            pidfile = Path(directory) / "pid"
+            child = ("import os, pathlib, signal, sys; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); "
+                     "print('started', flush=True); signal.pause()")
+            proc = subprocess.Popen([sys.executable, "-I", str(wrapper), "0", sys.executable, "-c", child, str(pidfile)],
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            proc.stdout.close()
+            try:
+                self.assertEqual(128 + signal.SIGPIPE, proc.wait(timeout=15))
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(pidfile.read_text()), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                if pidfile.exists():
+                    try:
+                        os.kill(int(pidfile.read_text()), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+    def test_term_reaches_the_owned_session_and_returns_shell_signal_status(self):
+        helper = "import os, signal; os.kill(os.getppid(), signal.SIGTERM); signal.pause()"
+        with tempfile.TemporaryDirectory() as directory:
+            pidfile = Path(directory) / "pid"
+            # Keep the child separate from the wrapper and send TERM only to the wrapper after launch.
+            script = "import os, pathlib, signal, sys; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); " + helper
+            proc = subprocess.Popen([sys.executable, str(SCRIPT), LIMIT, sys.executable, "-c", script, str(pidfile)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                self.assertEqual(143, proc.wait(timeout=15))
+                with self.assertRaises(ProcessLookupError):
+                    os.kill(int(pidfile.read_text()), 0)
+            finally:
+                if pidfile.exists():
+                    try:
+                        os.kill(int(pidfile.read_text()), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
 
     def test_a_second_hang_ends_with_status_124_and_a_third_run_never_starts(self):
         output = StringIO()

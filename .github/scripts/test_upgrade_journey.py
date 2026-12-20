@@ -561,6 +561,13 @@ with SigningIdentity(root) as signer:
             with self.assertRaises(PermissionError):
                 run_journey.stop_group(Fake())  # a real signal error still fails
 
+    def test_stop_group_signals_children_after_the_leader_exits(self):
+        process = subprocess.Popen([sys.executable, '-c', 'pass'])
+        process.wait()
+        with patch.object(run_journey.os, 'killpg', side_effect=ProcessLookupError) as send:
+            run_journey.stop_group(process)
+        send.assert_called_once_with(process.pid, signal.SIGTERM)
+
     def test_simulator_cleanup_treats_a_gone_or_shutdown_device_as_normal(self):
         failure = subprocess.CalledProcessError(1, ['xcrun', 'simctl'])
         with patch.object(run_journey, 'command', side_effect=failure):

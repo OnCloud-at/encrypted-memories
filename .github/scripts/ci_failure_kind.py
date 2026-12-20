@@ -48,6 +48,10 @@ EXIT_ONE_TEXT = "Process completed with exit code 1."
 # annotation is still a real failure.
 EVIDENCE_STEP = "Write the UI test evidence"
 RETAIN_STEP = "Retain the UI test evidence"
+NIGHTLY_JOBS = {
+    "Nightly iOS UI tests (default simulator) on a hosted runner": ("default-simulator", "Run all UI tests without building"),
+    "Nightly iOS UI tests (iPhone Duo)": ("iphone-duo", "Run all UI tests without building on the iPhone Duo"),
+}
 NO_EVIDENCE_PATTERN = re.compile(
     rf"(?:{re.escape(evidence.NO_BUNDLE)}|{re.escape(evidence.UNREADABLE_BUNDLE)}) "
     rf"{re.escape(evidence.NO_EVIDENCE)} (?:{'|'.join(map(re.escape, evidence.JOBS))})\.")
@@ -153,17 +157,48 @@ def classify_job(job, annotations_of):
                           and (match := STEP_TIMEOUT_PATTERN.match(note["message"])))
             timed_out = [step for step in steps if step.get("name") == action]
             names = [step.get("name") for step in steps]
-            consequences, _ = timeout_consequences([note["message"] for note in notes if note["annotation_level"] == "failure"])
-            # A consequence step counts only when its name is unique, so that no other step hides behind it, and only when it
-            # runs after the step that timed out: a timeout of a later step cannot cause a missing result bundle.
-            before = names.index(action) if names.count(action) == 1 else len(names)
-            consequences = {name for name in consequences if names.count(name) == 1 and names.index(name) > before}
-            steps = [step for step in steps if step.get("name") != action and step.get("name") not in consequences]
-            if any(step.get("conclusion") == "failure" for step in steps):
+            if any(step.get("name") not in (action, EVIDENCE_STEP, RETAIN_STEP) and step.get("conclusion") == "failure"
+                   for step in steps):
                 return "real"
             if (len(timed_out) != 1 or timed_out[0].get("status") != "completed"
                     or timed_out[0].get("conclusion") not in FAILED_CONCLUSIONS):
                 return "unknown"
+            failures = [note["message"] for note in notes if note["annotation_level"] == "failure"]
+            consequences, messages = timeout_consequences(failures)
+            simulator, test_step = NIGHTLY_JOBS.get(job.get("name"), (None, None))
+            if simulator is not None and any(names.count(name) != 1 for name in (EVIDENCE_STEP, RETAIN_STEP)):
+                return "real" if consequences else "unknown"
+            if action == test_step:
+                # Killing the runner can discard the result of a failed case. Only the completed evidence step
+                # can confirm results from a test step that reached its time limit.
+                written = steps[names.index(EVIDENCE_STEP)]
+                if (names.index(EVIDENCE_STEP) <= names.index(action) or written.get("status") != "completed"
+                        or written.get("conclusion") != "success"):
+                    return "real"
+            if consequences:
+                names_required = (action, EVIDENCE_STEP, RETAIN_STEP)
+                if (simulator is None or consequences != {EVIDENCE_STEP, RETAIN_STEP}
+                        or any(names.count(name) != 1 for name in names_required)):
+                    return "real"
+                timeout_at, write_at, retain_at = map(names.index, names_required)
+                if (not timeout_at < write_at < retain_at
+                        or any(steps[index].get("status") != "completed" or steps[index].get("conclusion") != "failure"
+                               for index in (write_at, retain_at))
+                        or not any(NO_EVIDENCE_PATTERN.fullmatch(message) and message.endswith(f" {simulator}.")
+                                   for message in messages)):
+                    return "real"
+            steps = [step for step in steps if step.get("name") != action and step.get("name") not in consequences]
+        if kind == "job-timeout" and job.get("name") in NIGHTLY_JOBS:
+            if not isinstance(steps, list) or not all(isinstance(step, dict) for step in steps):
+                return "unknown"
+            test_step = NIGHTLY_JOBS[job["name"]][1]
+            tests = [step for step in steps if step.get("name") == test_step]
+            written = [step for step in steps if step.get("name") == EVIDENCE_STEP]
+            if len(tests) != 1 or len(written) != 1:
+                return "unknown"
+            if tests[0].get("status") != "pending" and tests[0].get("conclusion") != "skipped":
+                if (written[0].get("status"), written[0].get("conclusion")) != ("completed", "success"):
+                    return "real"
         problem = upgrade.step_problem(steps)
         if problem:
             return "real" if problem == "step-failed" else "unknown"

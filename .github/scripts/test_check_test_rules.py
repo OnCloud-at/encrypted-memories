@@ -95,6 +95,14 @@ class RuleTests(unittest.TestCase):
         marked = ['// test-rule-exception: the release under test has no identifier yet', line]
         self.assertEqual([], rule_ids(UI_TEST_FILE, marked))
 
+    def test_required_dismissal_uses_the_hosted_disappearance_wait(self):
+        for assertion in ("XCTAssertTrue(button.waitForNonExistence(timeout: 3))",
+                          "XCTAssertEqual(button.waitForNonExistence(timeout: 3), true)",
+                          "guard button.waitForNonExistence(timeout: 3) else { XCTFail() }"):
+            with self.subTest(assertion=assertion):
+                self.assertEqual(["hosted-state-wait"], rule_ids(UI_TEST_FILE, [assertion]))
+        self.assertEqual([], rule_ids(UI_TEST_FILE, ["XCTAssertTrue(button.waitForHostedDisappearance())"]))
+
     def test_element_waits_stay_available_for_ui_probes_and_installed_release_tests(self):
         line = "XCTAssertTrue(app.buttons[\"Done\"].waitForExistence(timeout: 5))"
         self.assertEqual([], rule_ids("scripts/upgrade-test/UITests/UpgradeJourneyUITests.swift", [line]))
@@ -148,7 +156,7 @@ class RuleTests(unittest.TestCase):
                      "guard button.waitForExistence(timeout: 3) else { continue }",
                      "let ready = button.waitForExistence(timeout: 5)\nXCTAssertFalse(ready)",
                      "let ready = button.waitForExistence(timeout: 5)\nXCTAssertTrue(anotherValue)",
-                     "XCTAssertTrue(button.waitForNonExistence(timeout: hostedUIWaitLimit))",
+                     "XCTAssertTrue(button.waitForHostedDisappearance())",
                      "XCTAssertFalse(button.waitForExistence(timeout: 3))",
                      "XCTAssertEqual(photo.waitForExistence(timeout: 3), false)",
                      "XCTAssertNotEqual(photo.waitForHostedExistence(), false)",
@@ -422,13 +430,19 @@ class BudgetTests(unittest.TestCase):
                 lines += ["    @Test", "    func %s%d() {" % (prefix, index), "    }"]
         return diff_of(TEST_FILE, lines)
 
+    def test_block_comments_do_not_add_tests_to_the_budget(self):
+        lines = ["/*", *[f"func testComment{index}() {{}}" for index in range(26)], "*/"]
+        code, output = run_check(diff_of(TEST_FILE, lines), "--enforce-budget")
+        self.assertEqual(0, code, output)
+        self.assertIn("Tests added: 0, removed: 0", output)
+
     def test_the_count_is_printed(self):
         code, output = run_check(self.diff_with_tests(3))
         self.assertEqual(0, code)
         self.assertIn("Tests added: 3, removed: 0", output)
 
     def test_more_than_25_added_tests_need_the_label(self):
-        code, output = run_check(self.diff_with_tests(26), "--enforce-budget", "--labels", "maintenance,P2")
+        code, output = run_check(self.diff_with_tests(26), "--enforce-budget", "--labels", '["maintenance","P2"]')
         self.assertEqual(1, code)
         self.assertIn("Tests added: 26", output)
         self.assertIn("test-budget", output)
@@ -437,7 +451,7 @@ class BudgetTests(unittest.TestCase):
         self.assertEqual(0, run_check(self.diff_with_tests(25), "--enforce-budget")[0])
 
     def test_the_label_lets_a_large_change_pass(self):
-        code, _ = run_check(self.diff_with_tests(40), "--enforce-budget", "--labels", "maintenance, test-budget")
+        code, _ = run_check(self.diff_with_tests(40), "--enforce-budget", "--labels", '["maintenance","test-budget"]')
         self.assertEqual(0, code)
 
     def test_the_budget_is_not_enforced_without_the_flag(self):

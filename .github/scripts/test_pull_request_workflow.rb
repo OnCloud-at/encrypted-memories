@@ -5,6 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "json"
 require "timeout"
+require "shellwords"
 
 class PullRequestWorkflowTests < Minitest::Test
   WORKFLOWS = File.expand_path("../workflows", __dir__)
@@ -1197,36 +1198,75 @@ class PullRequestWorkflowTests < Minitest::Test
     text.match?(/(?<![\w.-])#{Regexp.escape(name)}(?![\w.-])/)
   end
 
+  # These commands are direct shell invocations. Shellwords preserves the discovery glob as one argument.
+  def shell_commands(text)
+    without_comment_lines(text).lines.filter_map do |line|
+      next unless line.match?(/\A\s*(?:bash|ruby|python3|run_phase)\s/)
+
+      Shellwords.split(line).take_while { |word| !word.start_with?("#") }
+    end
+  end
+
+  def invoked_test_paths(commands)
+    commands.filter_map do |words|
+      words = words.drop(2) if words.first == "run_phase"
+      next unless %w[bash ruby python3].include?(words.first)
+
+      script = words.drop(1).drop_while { |word| %w[-B -I].include?(word) }.first
+      script&.delete_prefix("$ROOT/") if script&.match?(%r{\A(?:\$ROOT/)?(?:\.github/scripts|scripts/tests)/test_})
+    end
+  end
+
+  def discovery_patterns(commands)
+    commands.filter_map do |words|
+      next unless words.first(6) == %w[python3 -m unittest discover -s scripts/tests]
+
+      case words.drop(6)
+      in [] then "test*.py"
+      in ["-p", pattern] then pattern
+      else nil
+      end
+    end
+  end
+
   def test_the_pieces_of_the_working_ci_setup_stay_in_place_and_every_test_file_runs
     root = File.expand_path("../..", __dir__)
     missing = SETUP_FILES.reject { |path| File.file?(File.join(root, path)) }
     assert_empty missing, "These files keep the hosted runs fast and stable; restore or replace them: #{missing.join(", ")}. #{SETUP_UPDATE_NOTE}"
-    hygiene = without_comment_lines(@workflow.fetch("jobs").fetch("repository-hygiene").fetch("steps").map { |step| step["run"].to_s }.join("\n"))
-    absent = SETUP_TESTS_IN_HYGIENE.reject { |name| names_file?(hygiene, ".github/scripts/#{name}") }
+    hygiene = @workflow.fetch("jobs").fetch("repository-hygiene").fetch("steps")
+    hygiene_paths = invoked_test_paths(hygiene.flat_map { |step| shell_commands(step["run"].to_s) })
+    absent = SETUP_TESTS_IN_HYGIENE.reject { |name| hygiene_paths.include?(".github/scripts/#{name}") }
     assert_empty absent, "The hygiene job no longer runs: #{absent.join(", ")}. #{SETUP_UPDATE_NOTE}"
-    # The Duo jobs repeat a failed test case once, like the merge queue run (see the test above). The check reads each
-    # job on its own, so that one job cannot satisfy it for another.
+    guard = %w[ruby .github/scripts/test_pull_request_workflow.rb]
+    assert_includes shell_commands(hygiene_step("Test Apple release automation").fetch("run")), guard
+    assert_includes shell_commands(hygiene_step("Test GitHub automation").fetch("run")),
+                    guard + %w[-n /pieces_of_the_working_ci_setup/]
+
     { "nightly-ui-tests.yml" => "iphone-duo", "duo-ui-tests.yml" => "duo-ui" }.each do |name, job|
       steps = YAML.load_file(File.join(WORKFLOWS, name), aliases: true).fetch("jobs").fetch(job).fetch("steps")
-      assert(steps.any? { |step| step.dig("env", "IOS_TEST_EXTRA_XCODEBUILD_ARGS") == HOSTED_RETRY_FLAGS },
-             "The job #{job} of #{name} no longer repeats a failed UI test case once (#{HOSTED_RETRY_FLAGS}). #{SETUP_UPDATE_NOTE}")
+      ui_steps = steps.select { |step| step["id"] == "ui" }
+      assert_equal 1, ui_steps.length, "The job #{job} of #{name} must have one UI test step."
+      ui = ui_steps.first
+      assert_includes shell_commands(ui.fetch("run")),
+                      %w[bash .github/scripts/run_ui_tests_with_retry.sh bash ./scripts/verify-ios-app-tests.sh ui]
+      assert_equal "test-without-building", ui.dig("env", "IOS_TEST_ACTION")
+      assert_equal HOSTED_RETRY_FLAGS, ui.dig("env", "IOS_TEST_EXTRA_XCODEBUILD_ARGS"),
+                   "The UI step of #{job} in #{name} must repeat a failed case once. #{SETUP_UPDATE_NOTE}"
     end
-    # A test file runs when a workflow names it, when a file that runs names it or requires it (Ruby), or when a workflow
-    # discovers its folder.
+
     files = Dir[File.join(root, ".github/scripts/test_*"), File.join(root, "scripts/tests/test_*")].sort
-    workflow_paths = Dir[File.join(root, ".github/workflows/*.yml")]
-    texts = workflow_paths.map { |path| without_comment_lines(File.read(path)) }
-    # The package job runs scripts/verify-tests.sh, which names the test files that it runs.
-    texts_without_ml = workflow_paths.reject { |path| File.basename(path) == ML_WORKFLOW }.map { |path| without_comment_lines(File.read(path)) } +
-                       [without_comment_lines(File.read(File.join(root, "scripts/verify-tests.sh")))]
-    runs = files.select { |path| texts.any? { |text| names_file?(text, path.delete_prefix("#{root}/")) } }
-    # `unittest discover` runs the files of its folder that match its -p pattern (the default is test*.py). The ML model
-    # release workflow runs it only for the paths that it lists, so it is no proof for another change.
-    # That workflow is not a required check and has no merge_group trigger. The other workflows alone run the files that
-    # ML_WORKFLOW_ONLY_TESTS does not list; the ML workflow alone runs the ones listed, on a pull request that touches
-    # one of its paths, on a release and by hand.
-    texts.flat_map { |text| text.scan(%r{unittest discover -s scripts/tests(?: -p '([^']+)')?}) }.each do |(pattern)|
-      runs += files.select { |path| path.include?("/scripts/tests/") && File.fnmatch(pattern || "test*.py", File.basename(path)) }
+    workflows = Dir[File.join(root, ".github/workflows/*.yml")].to_h do |path|
+      [File.basename(path), YAML.load_file(path, aliases: true).fetch("jobs").values.flat_map do |job|
+        job.fetch("steps", []).flat_map { |step| shell_commands(step["run"].to_s) }
+      end]
+    end
+    commands = workflows.values.flatten(1)
+    elsewhere_commands = workflows.reject { |name, _| name == ML_WORKFLOW }.values.flatten(1) +
+                         shell_commands(File.read(File.join(root, "scripts/verify-tests.sh")))
+    running_paths = invoked_test_paths(commands + elsewhere_commands)
+    runs = files.select { |path| running_paths.include?(path.delete_prefix("#{root}/")) }
+    discovery_patterns(commands).each do |pattern|
+      runs += files.select { |path| path.include?("/scripts/tests/") && File.fnmatch(pattern, File.basename(path)) }
     end
     loop do
       names = runs.map { |path| without_comment_lines(File.read(path)) }.join("\n")
@@ -1237,7 +1277,8 @@ class PullRequestWorkflowTests < Minitest::Test
 
       runs += more
     end
-    elsewhere = files.select { |path| texts_without_ml.any? { |text| names_file?(text, path.delete_prefix("#{root}/")) } }
+    elsewhere_paths = invoked_test_paths(elsewhere_commands)
+    elsewhere = files.select { |path| elsewhere_paths.include?(path.delete_prefix("#{root}/")) }
     only_ml = (files - elsewhere).select { |path| path.include?("/scripts/tests/") }.map { |path| File.basename(path) }
     assert_equal ML_WORKFLOW_ONLY_TESTS.sort, only_ml.sort,
                  "The test files of scripts/tests that only the workflow without a required check runs differ from ML_WORKFLOW_ONLY_TESTS. " \
@@ -1246,6 +1287,29 @@ class PullRequestWorkflowTests < Minitest::Test
     ml_paths = (ml["on"] || ml.fetch(true)).fetch("pull_request").fetch("paths")
     assert_empty ML_WORKFLOW_PATHS - ml_paths, "The paths of #{ML_WORKFLOW} no longer list the sources of the tests that only it runs. #{SETUP_UPDATE_NOTE}"
     assert_empty files - runs, "No job runs these test files: #{(files - runs).map { |path| path.delete_prefix("#{root}/") }.join(", ")}. #{SETUP_UPDATE_NOTE}"
+  end
+
+  def test_a_disabled_hygiene_command_does_not_count_as_running
+    step = hygiene_step("Test GitHub automation")
+    step["run"] = step.fetch("run").sub("python3 .github/scripts/test_list_retried_tests.py",
+                                       ": # python3 .github/scripts/test_list_retried_tests.py")
+    error = assert_raises(Minitest::Assertion) { test_the_pieces_of_the_working_ci_setup_stay_in_place_and_every_test_file_runs }
+    assert_includes error.message, "no longer runs: test_list_retried_tests.py"
+  end
+
+  def test_workflow_guard_checks_both_invocations
+    step = hygiene_step("Test Apple release automation")
+    step["run"] = step.fetch("run").lines.reject { |line| line.include?("test_pull_request_workflow.rb") }.join
+    assert_raises(Minitest::Assertion) { test_the_pieces_of_the_working_ci_setup_stay_in_place_and_every_test_file_runs }
+  end
+
+  def test_unittest_discovery_uses_the_exact_glob_for_either_quote_style
+    commands = shell_commands(<<~SH)
+      : # python3 -m unittest discover -s scripts/tests
+      python3 -m unittest discover -s scripts/tests -p "test_one.py"
+      python3 -m unittest discover -s scripts/tests -p 'test_two.py'
+    SH
+    assert_equal %w[test_one.py test_two.py], discovery_patterns(commands)
   end
 
   def test_the_test_rule_tests_run_in_the_hygiene_job
@@ -1312,15 +1376,21 @@ class PullRequestWorkflowTests < Minitest::Test
   end
 
   def test_a_pull_request_with_more_than_25_new_tests_needs_the_label_read_at_run_time
-    output, status, calls = run_test_rule_step(event: "pull_request", labels: "maintenance,P2", added: 26)
+    output, status, calls = run_test_rule_step(event: "pull_request", labels: %w[maintenance P2], added: 26)
     refute status.success?, output
     assert_includes output, "Tests added: 26"
     assert_includes output, "test-budget"
-    assert_equal "api repos/owner/repo/pulls/7 --jq [.labels[].name] | join(\",\")\n", calls
-    output, status, = run_test_rule_step(event: "pull_request", labels: "maintenance,test-budget", added: 26)
+    assert_equal "api repos/owner/repo/pulls/7 --jq [.labels[].name]\n", calls
+    output, status, = run_test_rule_step(event: "pull_request", labels: %w[maintenance test-budget], added: 26)
     assert status.success?, output
-    output, status, = run_test_rule_step(event: "pull_request", labels: "", added: 25)
+    output, status, = run_test_rule_step(event: "pull_request", labels: [], added: 25)
     assert status.success?, output
+  end
+
+  def test_a_comma_inside_one_label_does_not_grant_the_test_budget
+    output, status, = run_test_rule_step(event: "pull_request", labels: ["other,test-budget"], added: 26)
+    refute status.success?, output
+    assert_includes output, "Tests added: 26"
   end
 
   def test_the_budget_label_is_not_read_for_a_queue_entry_and_an_unreadable_label_list_fails_the_pull_request
@@ -1343,7 +1413,8 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_includes report.fetch("run"), "report_test_durations.py \"$RUNNER_TEMP/#{log}\" --label #{label}"
       assert_includes report.fetch("run"), "--baseline .github/test-duration-baseline.json --check"
       tests = steps.find { |step| step["id"] == "tests" }
-      assert_includes tests.fetch("run"), "capture_test_log.sh \"$RUNNER_TEMP/#{log}\""
+      capture_path = log == "ios-hosted-tests.log" ? "$IOS_TEST_ATTEMPT_LOG" : "$RUNNER_TEMP/#{log}"
+      assert_includes tests.fetch("run"), "capture_test_log.sh \"#{capture_path}\""
       assert_operator steps.index(tests), :<, steps.index(report), name
       refute report.key?("id"), "no later step reads the outcome of #{name}"
     end
@@ -1674,7 +1745,8 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_equal "#{sampler} bash ./scripts/verify-ios-app-tests.sh", build.fetch("run")
     # The hosted tests also copy their output to a log for the duration report; the sampler stays the inner command.
     # The step limit bounds both attempts of the timeout wrapper (60 minutes each): a hang is run once more, a failed test is not.
-    assert_equal "bash .github/scripts/capture_test_log.sh \"$RUNNER_TEMP/ios-hosted-tests.log\" python3 -I .github/scripts/run_with_timeout_retry.py 60 #{sampler} bash ./scripts/verify-ios-app-tests.sh",
+    assert_equal "${{ runner.temp }}/ios-hosted-tests.log", tests.dig("env", "IOS_TEST_ATTEMPT_LOG")
+    assert_equal "bash .github/scripts/capture_test_log.sh \"$IOS_TEST_ATTEMPT_LOG\" python3 -I .github/scripts/run_with_timeout_retry.py 60 #{sampler} bash ./scripts/verify-ios-app-tests.sh",
                  tests.fetch("run")
     # The tests took up to 43 minutes in green runs: an attempt keeps 40 % above that, and the step holds both attempts.
     assert_equal 125, tests.fetch("timeout-minutes")

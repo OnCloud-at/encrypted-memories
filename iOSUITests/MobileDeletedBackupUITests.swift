@@ -86,6 +86,20 @@ final class MobileDeletedBackupUITests: XCTestCase {
         XCTAssertEqual(taps, 2, "Only an unacknowledged tap may be repeated")
     }
 
+    func testTwoUnacknowledgedDialogTapsThrow() {
+        let identifier = "backup.backUpAgain.dialog"
+        var taps = 0
+        XCTAssertThrowsError(
+            try requireDialogAcknowledgement(identifier, isGone: { false }) {
+                taps += 1
+                return false
+            }
+        ) { error in
+            XCTAssertEqual(error as? ConfirmationDialogTestError, .notAcknowledged(identifier))
+        }
+        XCTAssertEqual(taps, 2)
+    }
+
     func testBackUpAgainRemovesPermanentDecisionRow() throws {
         launch()
         try backUpAgain()

@@ -219,6 +219,11 @@ contains 'unavailable timing report' "$case_dir/stdout" 'UI timing report unavai
 case_line() { # test method, result
   printf "Test Case '-[EncryptedMemoriesMobileUITests.MobileLibraryUITests %s]' %s (301.250 seconds).\n" "$1" "$2"
 }
+# XCTest can write a terminal event immediately after an interrupted diagnostic.
+case_start() {
+  printf "Test Case '-[EncryptedMemoriesMobileUITests.MobileLibraryUITests %s]' started.\n" "$1"
+}
+case_event() { case_start "$1"; case_line "$@"; }
 # The fake command prints the lines of "$case_dir/stream". With a mode (third argument) it then waits and prints a last line that
 # must never show: "hang" is a shell and a sleep that both end on TERM, "grace" leaves a child that needs one second after TERM.
 # A fourth argument is one more environment assignment for the run.
@@ -242,7 +247,7 @@ FAKE
   chmod +x "$case_dir/fake-tests"
   run_case UI_TEST_FAIL_FAST_AFTER="$2" ${3:+FAKE_MODE=$3} ${4:+"$4"}
 }
-fail_fast_case stops 3 hang < <(case_line testA failed; case_line testB failed; case_line testC failed)
+fail_fast_case stops 3 hang < <(case_event testA failed; case_event testB failed; case_event testC failed)
 expect 'fail fast: exit status' 123 "$status"; expect 'fail fast: one attempt' 1 "$(attempts)"
 contains 'fail fast: names the cases' "$case_dir/stdout" 'MobileLibraryUITests/testA; MobileLibraryUITests/testB; MobileLibraryUITests/testC'
 contains 'fail fast: annotation' "$case_dir/stdout" '::error title=UI tests stopped after 3 failed cases in a row::'
@@ -252,7 +257,7 @@ lacks 'fail fast: the log has no later output' "$case_dir/temp/ios-ui-attempt1.l
 lacks 'fail fast: no retry warning' "$case_dir/stdout" 'were retried'
 
 # The shell leader ends on TERM at once; its child gets the grace to clean up before KILL (the output is in the log).
-fail_fast_case grace 3 grace < <(case_line testA failed; case_line testB failed; case_line testC failed)
+fail_fast_case grace 3 grace < <(case_event testA failed; case_event testB failed; case_event testC failed)
 expect 'fail fast: grace: exit status' 123 "$status"
 contains 'fail fast: grace: the child got TERM' "$case_dir/temp/ios-ui-attempt1.log" 'child got TERM'
 contains 'fail fast: grace: the child cleaned up before KILL' "$case_dir/temp/ios-ui-attempt1.log" 'child cleanup done'
@@ -260,13 +265,13 @@ lacks 'fail fast: grace: the leader does not go on' "$case_dir/stdout" 'NEVER SE
 
 # A job summary that cannot be written never keeps the command alive or changes the result.
 fail_fast_case summary_fails 3 hang "GITHUB_STEP_SUMMARY=$case_dir/no/such/folder/summary" \
-  < <(case_line testA failed; case_line testB failed; case_line testC failed)
+  < <(case_event testA failed; case_event testB failed; case_event testC failed)
 expect 'fail fast: unwritable summary: exit status' 123 "$status"
 lacks 'fail fast: unwritable summary: the hung command is ended' "$case_dir/stdout" 'NEVER SEEN'
 contains 'fail fast: unwritable summary: said so' "$case_dir/stdout" 'The job summary cannot be written'
 
 # The command can end by itself at the moment of the stop; the stop still counts and nothing crashes.
-fail_fast_case ends_itself 3 "" < <(case_line testA failed; case_line testB failed; case_line testC failed)
+fail_fast_case ends_itself 3 "" < <(case_event testA failed; case_event testB failed; case_event testC failed)
 expect 'fail fast: a command that ended by itself' 123 "$status"
 lacks 'fail fast: no traceback' "$case_dir/stdout" 'Traceback'
 # On macOS the signal for a leader that exits at this moment, or for a group of exited processes, fails with a permission
@@ -421,12 +426,28 @@ wait "$forwarder"; expect 'fail fast: forward: exit status of the signal' 143 "$
 if kill -0 "$(cat "$sleeper/pid")" 2>/dev/null; then fail 'fail fast: forward: the command survived the signal'; kill -KILL "$(cat "$sleeper/pid")" 2>/dev/null; fi
 
 # A pass ends a series; a case that fails again in its iteration counts once; 0 and a larger limit never stop the run.
-fail_fast_case pass_resets 3 "" < <(case_line testA failed; case_line testB failed; case_line testC passed; case_line testD failed; case_line testE failed)
+fail_fast_case pass_resets 3 "" < <(case_event testA failed; case_event testB failed; case_event testC passed; case_event testD failed; case_event testE failed)
 expect 'pass resets: the exit status of the command' 65 "$status"
 lacks 'pass resets: no stop' "$case_dir/stdout" 'UI tests stopped'
-fail_fast_case iterations 3 "" < <(case_line testA failed; case_line testA failed; case_line testA failed; case_line testB failed)
+fail_fast_case iterations 3 "" < <(case_event testA failed; case_event testA failed; case_event testA failed; case_event testB failed)
 expect 'iterations of one case count once' 65 "$status"
-fail_fast_case off 0 "" < <(case_line testA failed; case_line testB failed; case_line testC failed; case_line testD failed)
+fail_fast_case prefixed_pass 3 "" < <(
+  case_event testA failed; case_start testB; printf '[ResourcePermit] action=acquire inte'; case_line testB passed
+  case_event testC failed; case_event testD failed
+)
+expect 'a pass with a diagnostic prefix resets the series' 65 "$status"
+fail_fast_case diagnostic 3 "" < <(
+  case_event testA failed; case_event testB failed
+  printf "Test Case 'diagnostic text' failed (0.001 seconds).\n"
+)
+expect 'diagnostic text is no test event' 65 "$status"
+GITHUB_ACTIONS=true IOS_TEST_EXTRA_XCODEBUILD_ARGS='-retry-tests-on-failure -test-iterations 2' \
+  fail_fast_case iteration_verdict 0 "" < <(case_event testRecovered failed; case_event testRecovered passed; \
+                                           case_event testFailedTwice failed; case_event testFailedTwice failed)
+expect 'failure evidence preserves the command exit' 65 "$status"
+contains 'failure evidence is written with fail fast disabled' "$case_dir/stdout" '::error title=UI test case failed::MobileLibraryUITests/testFailedTwice'
+lacks 'a recovered iteration is not a failure annotation' "$case_dir/stdout" '::error title=UI test case failed::MobileLibraryUITests/testRecovered'
+fail_fast_case off 0 "" < <(case_event testA failed; case_event testB failed; case_event testC failed; case_event testD failed)
 expect 'limit 0 never stops' 65 "$status"
 lacks 'limit 0: no stop' "$case_dir/stdout" 'UI tests stopped'
 new_case bad_limit

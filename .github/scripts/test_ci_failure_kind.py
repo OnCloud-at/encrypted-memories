@@ -16,6 +16,16 @@ RECORDED = json.loads((HERE / "fixtures" / "ci_annotations_nightly_runs_47259437
 # A recorded job: a step with a one-minute limit, then the evidence steps of the nightly UI jobs. The job ended with the
 # three failed steps and the failure annotations of the fixture. The home directory of the runner is left out of the path.
 STEP_TIMEOUT_RUN = json.loads((HERE / "fixtures" / "ci_step_timeout_annotations.json").read_text())
+
+
+def preparation_timeout():
+    """Use the recorded annotation shape for a timeout before the test step could start."""
+    source, notes = STEP_TIMEOUT_RUN["job"], STEP_TIMEOUT_RUN["annotations"]
+    action = "Run all UI tests without building on the iPhone Duo"
+    build = "Build the app and both simulator test bundles once"
+    steps = [dict(step, name=build) if step["name"] == action else step for step in source["steps"]]
+    return (dict(source, name="Nightly iOS UI tests (iPhone Duo)", steps=steps),
+            [dict(note, message=note["message"].replace(action, build)) for note in notes])
 LOST = {"annotation_level": "failure", "message": "The hosted runner lost communication with the server. (synthetic)"}
 DISK = {"annotation_level": "failure", "message": "System.IO.IOException: No space left on device : 'x' (synthetic)"}
 # Real annotations of an upgrade job of a release run that ended with a full runner disk.
@@ -138,14 +148,14 @@ class ClassifyTests(unittest.TestCase):
             self.assertFalse(kinds.retry_decision(failed, 1)[0], steps)
 
     def test_a_step_timeout_that_leaves_no_evidence_is_retried_once(self):
-        record, notes = STEP_TIMEOUT_RUN["job"], STEP_TIMEOUT_RUN["annotations"]
+        record, notes = preparation_timeout()
         listed = kinds.classify_failed_jobs([record], reader({record["id"]: notes}))
         self.assertEqual([(record["name"], "step-timeout")], listed)
         self.assertTrue(kinds.retry_decision(listed, 1)[0])
         self.assertFalse(kinds.retry_decision(listed, 2)[0])
 
     def test_only_the_evidence_steps_that_the_step_timeout_causes_are_excused(self):
-        record, notes = STEP_TIMEOUT_RUN["job"], STEP_TIMEOUT_RUN["annotations"]
+        record, notes = preparation_timeout()
         timeout = next(note for note in notes if "has timed out" in note["message"])
         exit_one = next(note for note in notes if note["message"] == "Process completed with exit code 1.")
         no_evidence = next(note for note in notes if "has no evidence" in note["message"])
@@ -198,6 +208,46 @@ class ClassifyTests(unittest.TestCase):
         timeout = [note for note in STEP_TIMEOUT_RUN["annotations"] if "has timed out" in note["message"]]
         exit_one = [note for note in STEP_TIMEOUT_RUN["annotations"] if note["message"] == "Process completed with exit code 1."]
         self.assertEqual("step-timeout", kinds.annotation_kind(timeout + printed + exit_one))
+
+    def test_a_hosted_test_timeout_with_an_unreadable_bundle_cannot_cover_a_test_failure(self):
+        source, notes = STEP_TIMEOUT_RUN["job"], STEP_TIMEOUT_RUN["annotations"]
+        record = dict(source, name="Nightly iOS UI tests (iPhone Duo)")
+        notes = [dict(note, message=note["message"].replace(
+            "There is no UI test result bundle, so no UI test ran.", "xcresulttool could not read the result bundle."))
+                 for note in notes]
+        classified = kinds.classify_failed_jobs([record], reader({record["id"]: notes}))
+        self.assertFalse(kinds.retry_decision(classified, 1)[0])
+
+    def test_a_hosted_job_timeout_during_tests_requires_passing_test_evidence(self):
+        source = STEP_TIMEOUT_RUN["job"]
+        action = "Run all UI tests without building on the iPhone Duo"
+        steps = [dict(step, status="in_progress", conclusion=None) if step["name"] == action
+                 else dict(step, status="pending", conclusion=None) if step["name"] in (kinds.EVIDENCE_STEP, kinds.RETAIN_STEP)
+                 else step for step in source["steps"]]
+        record = dict(source, name="Nightly iOS UI tests (iPhone Duo)", steps=steps)
+        notes = [{"annotation_level": "failure", "message": kinds.JOB_TIMEOUT_TEXT}]
+        listed = kinds.classify_failed_jobs([record], reader({record["id"]: notes}))
+        self.assertFalse(kinds.retry_decision(listed, 1)[0])
+
+    def test_incomplete_or_wrong_simulator_evidence_never_allows_a_retry(self):
+        record, notes = preparation_timeout()
+        write = next(step for step in record["steps"] if step["name"] == "Write the UI test evidence")
+        retain = next(step for step in record["steps"] if step["name"] == "Retain the UI test evidence")
+        cases = [
+            ("missing status", [({k: v for k, v in step.items() if k != "status"} if step is write else step)
+                                for step in record["steps"]], notes),
+            ("missing conclusion", [({k: v for k, v in step.items() if k != "conclusion"} if step is write else step)
+                                    for step in record["steps"]], notes),
+            ("missing retain", [step for step in record["steps"] if step is not retain],
+             [note for note in notes if not note["message"].startswith("No files were found")]),
+            ("wrong order", [retain if step is write else write if step is retain else step for step in record["steps"]], notes),
+            ("wrong simulator", record["steps"],
+             [dict(note, message=note["message"].replace("for iphone-duo.", "for default-simulator.")) for note in notes]),
+        ]
+        for label, steps, annotations in cases:
+            with self.subTest(label=label):
+                listed = kinds.classify_failed_jobs([dict(record, steps=steps)], reader({record["id"]: annotations}))
+                self.assertFalse(kinds.retry_decision(listed, 1)[0])
 
     def test_a_job_that_a_person_cancelled_is_not_infrastructure(self):
         self.assertEqual("cancelled", self.classify("cancelled", [{"annotation_level": "failure", "message": "The operation was canceled."}]))

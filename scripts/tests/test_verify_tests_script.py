@@ -52,7 +52,9 @@ XCTEST_FAILURE = """Test Case '-[Kit.TimingTests testTick]' started.
 /work/TimingTests.swift:15: error: -[Kit.TimingTests testTick] : XCTAssertEqual failed
 Test Case '-[Kit.TimingTests testTick]' failed (0.002 seconds).
 """
-XCTEST_PASS = "Test Case '-[Kit.TimingTests testTick]' passed (0.001 seconds).\n"
+XCTEST_PASS = """Test Case '-[Kit.TimingTests testTick]' started.
+Test Case '-[Kit.TimingTests testTick]' passed (0.001 seconds).
+"""
 NO_SWIFT_CASES = """{"version":"6.4.0","kind":"event","payload":{"kind":"runStarted"}}
 {"version":"6.4.0","kind":"event","payload":{"kind":"runEnded","messages":[{"symbol":"pass"}]}}
 """
@@ -112,6 +114,13 @@ class VerifyTestsScriptTests(unittest.TestCase):
             (self.stub_dir / f"swift-{number}.code").write_text(str(code))
             (self.stub_dir / f"swift-{number}.out").write_text(output)
             (self.stub_dir / f"swift-{number}.jsonl").write_text(NO_SWIFT_CASES)
+
+    def test_an_unfinished_xctest_case_blocks_the_hosted_retry(self):
+        log = XCTEST_FAILURE + "Test Case '-[Kit.TimingTests testNeverFinished]' started.\n"
+        self.use_retry_stubs({1: (1, log), 2: (0, XCTEST_PASS)})
+        done = self.run_script(CI="true", ENCRYPTED_MEMORIES_RETRY_FAILED_TESTS="1")
+        self.assertNotEqual(0, done.returncode, done.stdout + done.stderr)
+        self.assertNotIn("--skip-build", self.log.read_text())
 
     def run_script(self, **extra: str) -> subprocess.CompletedProcess[str]:
         env = {

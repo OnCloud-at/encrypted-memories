@@ -24,8 +24,25 @@ from run_with_timeout_retry import KILL_GRACE_SECONDS, end_group, group_gone  # 
 
 STOPPED_STATUS = 123
 MAX_NAMES = 30
-RESULT_LINE = re.compile(r"Test Case '(.*)' (passed|failed) \(")
-CASE_NAME = re.compile(r"-\[(?:[\w-]+\.)?([\w-]+) ([\w-]+)\]")
+CASE_NAME = re.compile(r"-\[(?:[\w-]+\.)*([\w-]+) ([\w-]+)\]")
+SERIAL_EVENT = re.compile(rf"Test Case '(?P<case>{CASE_NAME.pattern})' "
+                          r"(?:(?P<start>started)\.|(?P<result>passed|failed|skipped) \([0-9.]+ seconds\)\.)$")
+PARALLEL_RESULT = re.compile(r"^Test case '(?P<case>(?:[\w-]+\.)+[\w-]+\(\))' "
+                             r"(?P<result>passed|failed|skipped) on '[^']+'(?: \([0-9.]+ seconds\))?$")
+
+
+def case_result(line, active):
+    """XCTest can attach a diagnostic prefix to a serial event. Pair its verdict with a real case start."""
+    if event := SERIAL_EVENT.search(line):
+        case = event["case"]
+        if event["start"]:
+            active.add(case)
+        elif case in active:
+            active.remove(case)
+            return case, event["result"]
+    elif event := PARALLEL_RESULT.fullmatch(line):
+        return event["case"], event["result"]
+    return None
 
 
 def short_name(case):
@@ -68,6 +85,8 @@ def main(argv):
     state = {"process": None, "signal": None}
 
     def forward(signum, _frame):
+        if state["signal"] is not None:
+            return
         state["signal"] = signum
         if state["process"] is not None:
             stop_command(state["process"])
@@ -79,32 +98,53 @@ def main(argv):
     state["process"] = process
     if state["signal"] is not None:
         stop_command(process)
+        process.stdout.close()
+        process.wait()
         return 128 + state["signal"]
-    failed = []
+    failed, active = [], set()
+    failed_iterations = {}
+    annotate = os.environ.get("GITHUB_ACTIONS") == "true"
+    iterations = 2 if "-retry-tests-on-failure" in os.environ.get("IOS_TEST_EXTRA_XCODEBUILD_ARGS", "").split() else 1
     stopped = False
-    for raw in process.stdout:
-        sys.stdout.buffer.write(raw)
-        sys.stdout.buffer.flush()
-        if stopped or not limit:
-            continue
-        found = RESULT_LINE.match(raw.decode("utf-8", "replace"))
-        if not found:
-            continue
-        if found[2] == "passed":
-            failed = []
-        elif found[1] not in failed:
-            failed.append(found[1])
-            if len(failed) >= limit:
-                stopped = True
-                # The stop comes first; the reports follow and can never keep the command alive.
-                stop_command(process)
-                names = [short_name(case) for case in failed][:MAX_NAMES]
-                text = "; ".join(names) + (f"; and {len(failed) - MAX_NAMES} more" if len(failed) > MAX_NAMES else "")
-                print(f"::error title=UI tests stopped after {len(failed)} failed cases in a row::{text}", flush=True)
-                summarize(f"UI tests: stopped after {len(failed)} different failed test cases in a row. "
-                          f"The cases that did not run yet have no result. Failed: {text}.")
-    process.stdout.close()
-    status = process.wait()
+    try:
+        for raw in process.stdout:
+            sys.stdout.buffer.write(raw)
+            sys.stdout.buffer.flush()
+            if stopped or not (event := case_result(raw.decode("utf-8", "replace").rstrip("\r\n"), active)):
+                continue
+            case, result = event
+            if result == "passed":
+                failed.clear()
+                failed_iterations.pop(case, None)
+            elif result == "failed" and annotate:
+                count = failed_iterations.get(case, 0) + 1
+                failed_iterations[case] = count
+                if count == iterations:
+                    print(f"::error title=UI test case failed::{short_name(case)}", flush=True)
+            if limit and result == "failed" and case not in failed:
+                failed.append(case)
+                if len(failed) >= limit:
+                    stopped = True
+                    stop_command(process)
+                    names = [short_name(case) for case in failed][:MAX_NAMES]
+                    text = "; ".join(names) + (f"; and {len(failed) - MAX_NAMES} more" if len(failed) > MAX_NAMES else "")
+                    print(f"::error title=UI tests stopped after {len(failed)} failed cases in a row::{text}", flush=True)
+                    summarize(f"UI tests: stopped after {len(failed)} different failed test cases in a row. "
+                              f"The cases that did not run yet have no result. Failed: {text}.")
+    except BrokenPipeError:
+        stop_command(process)
+        # Avoid a second broken pipe when Python flushes standard output at exit.
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        return 128 + signal.SIGPIPE
+    except BaseException:
+        if state["signal"] is None:
+            stop_command(process)
+        raise
+    finally:
+        process.stdout.close()
+        process.wait()
+    status = process.returncode
     if stopped:
         return STOPPED_STATUS
     return status if status >= 0 else 128 - status
