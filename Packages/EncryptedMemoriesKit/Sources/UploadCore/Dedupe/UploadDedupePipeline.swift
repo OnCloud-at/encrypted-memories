@@ -620,7 +620,9 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             if descriptor.backupRevision != nil, let main = descriptor.mainRemoteLinkID,
                 case .skip(.activeDuplicate, let link?) = decision
             {
-                guard try await confirmsCurrentBackup(mainLinkID: main, relatedLinkIDs: [link]) else {
+                // After a burst main change, the old main can be the frame that proves this member.
+                let related: Set<String> = isBurstMember && link == main ? [] : [link]
+                guard try await confirmsCurrentBackup(mainLinkID: main, relatedLinkIDs: related) else {
                     throw UploadError.internalFailure(.remoteCopyNotFinal)
                 }
             }

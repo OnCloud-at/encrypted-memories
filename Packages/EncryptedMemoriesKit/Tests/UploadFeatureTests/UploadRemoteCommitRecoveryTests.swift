@@ -98,9 +98,26 @@ private final class RecoveryIdentityRecorder: UploadIdentityResolving, @unchecke
     private let preflight: UploadPreflightResult?
     var onRecord: (@Sendable () -> Void)?
 
-    init(failures: Int = 0, preflight: UploadPreflightResult? = nil) {
+    private let currentCopyExists: Bool
+    var onProof: (@Sendable () -> Void)?
+
+    init(failures: Int = 0, preflight: UploadPreflightResult? = nil, currentCopyExists: Bool = true) {
         remainingFailures = failures
         self.preflight = preflight
+        self.currentCopyExists = currentCopyExists
+    }
+
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
+        onProof?()
+        return currentCopyExists
+    }
+
+    func identityRecord(for source: UploadSourceIdentity) async -> UploadIdentityRecord? {
+        UploadIdentityRecord(
+            source: source, filename: "main.heic", correctedName: "main.heic", fileSize: 1,
+            modificationDate: .distantPast, sha1Hex: "sha1", nameHash: "name", contentHash: "content",
+            hashKeyEpoch: "epoch", remoteVolumeID: "remote-volume", remoteLinkID: "compound-main",
+            updatedAt: .distantPast)
     }
 
     var records: [Record] { lock.withLock { values } }
@@ -140,6 +157,10 @@ private final class BlockingRecoveryIdentityRecorder: UploadIdentityResolving, @
     let cancellationObserved = RecoveryTestLatch()
     let release = RecoveryTestLatch()
     let completed = RecoveryTestLatch()
+
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
+        true
+    }
     private let lock = NSLock()
     private var writes = 0
 
@@ -431,6 +452,71 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         XCTAssertNil(try reopened.entry(for: entry.source, revision: entry.revision))
         XCTAssertEqual(identityRecorder.records.first?.descriptor, UploadResourceDescriptorSnapshot(descriptor))
         XCTAssertEqual(identityRecorder.records.first?.linkID, "remote-primary")
+    }
+
+    func testScratchReceiptWithoutCurrentRemoteProofKeepsTheReceiptAndPublishesNothing() async throws {
+        let source = source("purged")
+        let descriptor = descriptor(source: source, filename: "purged.heic", fileExists: false)
+        let receipt = reconciliation(descriptor: descriptor)
+        let entry = seedEntry(reconciliation: receipt)
+        try persist(entry, at: queueURL())
+        let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: queueURL()))
+        defer { queue.close() }
+        let pending = try XCTUnwrap(
+            PendingBackupManifestStore(url: tempDirectory.appendingPathComponent("pending.sqlite")))
+        defer { pending.close() }
+        let events = PendingBackupEventRecorder(store: pending)
+        defer { events.finish() }
+        let identities = RecoveryIdentityRecorder(currentCopyExists: false)
+
+        do {
+            try await UploadRemoteCommitRecovery(
+                queue: queue,
+                resolver: RecoveryResourceResolver(.failure(UploadError.backend("must not resolve"))),
+                identityResolver: identities,
+                events: events
+            ).settleAll()
+            XCTFail("The prior commit does not prove a current copy")
+        } catch {
+            XCTAssertEqual(error as? UploadError, .internalFailure(.remoteCopyNotFinal))
+        }
+
+        XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision)?.remoteCommitReconciliation, receipt)
+        XCTAssertTrue(pending.unacknowledgedHandoffs().isEmpty)
+        XCTAssertTrue(identities.records.isEmpty)
+    }
+
+    func testCancellingDuringTheReceiptProofPublishesNothing() async throws {
+        let source = source("cancelled-proof")
+        let descriptor = descriptor(source: source, filename: "cancelled-proof.heic", fileExists: false)
+        let receipt = reconciliation(descriptor: descriptor)
+        let entry = seedEntry(reconciliation: receipt)
+        let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: queueURL()))
+        defer { queue.close() }
+        XCTAssertTrue(queue.upsert(entry))
+        let pending = try XCTUnwrap(
+            PendingBackupManifestStore(url: tempDirectory.appendingPathComponent("pending.sqlite")))
+        defer { pending.close() }
+        let events = PendingBackupEventRecorder(store: pending)
+        defer { events.finish() }
+        let identities = RecoveryIdentityRecorder()
+        identities.onProof = { withUnsafeCurrentTask { $0?.cancel() } }
+        let recovery = UploadRemoteCommitRecovery(
+            queue: queue,
+            resolver: RecoveryResourceResolver(.failure(UploadError.backend("must not resolve"))),
+            identityResolver: identities,
+            events: events)
+
+        let settling = Task { try await recovery.settleAll() }
+        do {
+            _ = try await settling.value
+            XCTFail("The receipt must remain after cancellation")
+        } catch is CancellationError {}
+
+        XCTAssertTrue(settling.isCancelled)
+        XCTAssertEqual(try queue.entry(for: entry.source, revision: entry.revision)?.remoteCommitReconciliation, receipt)
+        XCTAssertTrue(pending.unacknowledgedHandoffs().isEmpty)
+        XCTAssertTrue(identities.records.isEmpty)
     }
 
     func testDescriptorReceiptRejectsMissingOrWrongQueueBindingAndPrimaryEvidence() async throws {

@@ -1694,20 +1694,6 @@ public actor BackupSyncRunner {
             return
         }
         do {
-            let link = reconciliation.receipt.remoteLinkID
-            let isMain = reconciliation.source == resolved.descriptor.source
-            let expectedMain: String?
-            if isMain {
-                expectedMain = link
-            } else {
-                expectedMain = await identityResolver.identityRecord(for: resolved.descriptor.source)?.remoteLinkID
-            }
-            guard let expectedMain,
-                try await identityResolver.confirmsCurrentBackup(
-                    mainLinkID: expectedMain, relatedLinkIDs: isMain ? [] : [link])
-            else {
-                throw UploadError.internalFailure(.remoteCopyNotFinal)
-            }
             let recorded = try await UploadRemoteCommitRecording.record(
                 reconciliation, for: entry, events: events, identityResolver: identityResolver,
                 descriptorOrPark: {

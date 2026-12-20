@@ -14,6 +14,15 @@ enum UploadRemoteCommitRecording {
         onHandoffFailure: () throws -> Void,
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> Bool {
+        let link = reconciliation.receipt.remoteLinkID
+        let isMain = reconciliation.source == entry.source
+        let mainLink = isMain ? link : await identityResolver.identityRecord(for: entry.source)?.remoteLinkID
+        guard let mainLink,
+            try await identityResolver.confirmsCurrentBackup(mainLinkID: mainLink, relatedLinkIDs: isMain ? [] : [link])
+        else {
+            throw UploadError.internalFailure(.remoteCopyNotFinal)
+        }
+        try Task.checkCancellation()
         if reconciliation.source == entry.source,
             events?.recordHandoff(
                 source: entry.source,

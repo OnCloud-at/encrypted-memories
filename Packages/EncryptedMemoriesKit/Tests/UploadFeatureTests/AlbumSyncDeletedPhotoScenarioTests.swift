@@ -207,8 +207,14 @@ final class AlbumSyncDeletedPhotoScenarioTests: XCTestCase {
             }
             let report = try await device.syncAlbum(["asset-1"], backup: EditScenarioAlbumBackup(device: device))
             XCTAssertEqual(report.attached, 1)
-            XCTAssertTrue(report.isFullySynced)
-            XCTAssertTrue(report.problems.isEmpty)
+            XCTAssertEqual(report.incomplete, 1)
+            XCTAssertEqual(report.problems.count, 1)
+            XCTAssertEqual(device.server.uploadRequestCount, 1)
+
+            device.server.configureOptionalReads(visibilityFails: false)
+            device.server.omitVisibility(of: [])
+            let recovered = try await device.syncAlbum(["asset-1"], backup: EditScenarioAlbumBackup(device: device))
+            XCTAssertTrue(recovered.isFullySynced)
             XCTAssertEqual(device.server.uploadRequestCount, 1)
         }
     }

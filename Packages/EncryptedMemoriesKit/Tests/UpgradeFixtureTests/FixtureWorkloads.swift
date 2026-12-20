@@ -454,7 +454,7 @@ final class FixtureBackend: PhotoUploading, UploadDuplicateChecking, @unchecked 
             lock.withLock {
                 Dictionary(
                     uniqueKeysWithValues: links.filter { linkIDs.contains($0.id) }.map {
-                        ($0.id, .init(isActive: true, mainPhotoLinkID: $0.mainID, trashTime: nil))
+                        ($0.id, .init(isActive: true, mainPhotoLinkID: $0.mainID, hasExplicitState: true))
                     })
             }
         }

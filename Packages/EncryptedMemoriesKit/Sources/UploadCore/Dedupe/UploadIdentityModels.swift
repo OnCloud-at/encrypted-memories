@@ -1032,6 +1032,10 @@ public struct DedupeUnavailableIdentityResolver: UploadIdentityResolving {
         throw UploadError.internalFailure(.dedupeProtectionUnavailable)
     }
 
+    public func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
+        throw UploadError.internalFailure(.dedupeProtectionUnavailable)
+    }
+
     public func prime(_ descriptors: [UploadResourceDescriptor]) async {}
     public func recordUploaded(
         _ descriptor: UploadResourceDescriptor, identity: UploadIdentity, remoteVolumeID: String, remoteLinkID: String

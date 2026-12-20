@@ -651,8 +651,9 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
                     continue
                 }
                 result[linkID] = RemoteLinkVisibility(
-                    isActive: link.state == .active, mainPhotoLinkID: link.mainLinkID,
-                    trashTime: link.state == .trashed || staleTrashTime ? link.trashTime : nil)
+                    isActive: link.state == .active, mainPhotoLinkID: link.mainLinkID, hasExplicitState: true,
+                    trashTime: link.state == .trashed || staleTrashTime ? link.trashTime : nil,
+                    isExplicitDraft: link.state == .draft)
             }
             return result
         }
