@@ -457,10 +457,26 @@ public final class ExactDuplicatesModel {
                     uniquingKeysWith: { first, _ in first })
                 groupSlotsByHash = Dictionary(grouping: newValue.indices) { newValue[$0].scanGroup.contentHash }
                 presentedGroups = newValue
+                let totals = newValue.reduce(into: GroupTotals()) { $0.add($1, sign: 1) }
+                if groupTotals != totals { groupTotals = totals }
             }
             groupChanges &+= 1
         }
     }
+
+    private struct GroupTotals: Equatable {
+        var groups = 0
+        var unranked = 0
+        var copies = 0
+
+        mutating func add(_ group: Group, sign: Int) {
+            groups += sign
+            if !group.isRanked { unranked += sign }
+            copies += sign * group.members.count
+        }
+    }
+
+    private var groupTotals = GroupTotals()
 
     private struct GroupPosition: Hashable {
         let slot: Int
@@ -476,19 +492,31 @@ public final class ExactDuplicatesModel {
 
     private func group(at position: GroupPosition) -> Group { groupSlots[position.slot][position.offset] }
 
-    private func publishGroupChanges(_ replacements: [GroupPosition: [Group]]) {
-        guard !replacements.isEmpty else { return }
+    private func publishGroupChanges(_ replacements: [GroupPosition: [Group]], appending additions: [Group] = []) {
+        guard !replacements.isEmpty || !additions.isEmpty else { return }
+        var totals = groupTotals
         withMutation(keyPath: \.groups) {
             for (slot, changes) in Dictionary(grouping: replacements, by: { $0.key.slot }) {
                 for (position, groups) in changes.sorted(by: { $0.key.offset > $1.key.offset }) {
-                    groupPositions[group(at: position).id] = nil
+                    let earlier = group(at: position)
+                    groupPositions[earlier.id] = nil
+                    totals.add(earlier, sign: -1)
+                    for group in groups { totals.add(group, sign: 1) }
                     groupSlots[slot].replaceSubrange(position.offset...position.offset, with: groups)
                 }
                 for (offset, group) in groupSlots[slot].enumerated() {
                     groupPositions[group.id] = GroupPosition(slot: slot, offset: offset)
                 }
             }
+            for group in additions {
+                let slot = groupSlots.count
+                groupSlots.append([group])
+                groupPositions[group.id] = GroupPosition(slot: slot, offset: 0)
+                groupSlotsByHash[group.scanGroup.contentHash, default: []].append(slot)
+                totals.add(group, sign: 1)
+            }
             presentedGroups = nil
+            if groupTotals != totals { groupTotals = totals }
         }
         groupChanges &+= 1
     }
@@ -914,7 +942,7 @@ public final class ExactDuplicatesModel {
     nonisolated static let mergeBatchSize = 25
 
     /// Every copy of every group shown, kept copies included.
-    public var copyCount: Int { groups.reduce(0) { $0 + $1.members.count } }
+    public var copyCount: Int { groupTotals.copies }
 
     /// The number of copies shown, for example "14 identical copies". Nil until every group is checked and current,
     /// or while no groups remain.
@@ -1295,6 +1323,30 @@ public final class ExactDuplicatesModel {
                 fingerprints, storedDetails: page.storedDetails[id] ?? [:], facts: page.facts[id] ?? [:],
                 shared: page.shared[id] ?? [])
         }
+        var added: [Group] = []
+        var used: Set<String> = []
+        for (hash, order) in page.members.sorted(by: {
+            scannedOrder[$0.key, default: .max] < scannedOrder[$1.key, default: .max]
+        }) {
+            guard let scanned = scannedByHash[hash], let fingerprints = page.fingerprints[hash],
+                Set(order) == Set(scanned.members), scanned.members.allSatisfy({ fingerprints[$0] != nil }),
+                groupSlotsByHash[hash, default: []].allSatisfy({ groupSlots[$0].isEmpty }),
+                let first = order.first
+            else { continue }
+            var group = Group(scanGroup: scanned, members: order, kept: first)
+            group.byteSize = page.byteSizes[hash] ?? scannedSizes[hash]
+            group.captureDates = fingerprints.compactMapValues(\.captureTime)
+            var parts = group.parts(by: fingerprints) { groupPositions[$0] != nil || used.contains($0) }
+            for index in parts.indices {
+                parts[index].rank(
+                    order, shared: page.shared[hash] ?? [], facts: page.facts[hash] ?? [:],
+                    sizes: page.memberByteSizes[hash] ?? [:])
+            }
+            if !parts.isEmpty { checkedNonDuplicates = max(0, checkedNonDuplicates - 1) }
+            used.formUnion(parts.map(\.id))
+            added += parts
+        }
+        publishGroupChanges([:], appending: added)
         updateDifferingGroups(for: Set(page.fingerprints.keys))
     }
 
@@ -1387,10 +1439,10 @@ public final class ExactDuplicatesModel {
     public var infoMessage: String { L10n.string("duplicates.info_message") }
 
     /// The photos that Merge All moves to Recently Deleted.
-    public var duplicateCount: Int { groups.reduce(0) { $0 + $1.duplicateCount } }
+    public var duplicateCount: Int { groupTotals.copies - groupTotals.groups }
 
     private var hasCheckedGroups: Bool {
-        !hasInvalidatedGroups && !groups.isEmpty && groups.allSatisfy(\.isRanked)
+        !hasInvalidatedGroups && groupTotals.groups > 0 && groupTotals.unranked == 0
     }
 
     /// The count for the Duplicates entry. Nil until every remaining group passed the metadata check, or if empty.

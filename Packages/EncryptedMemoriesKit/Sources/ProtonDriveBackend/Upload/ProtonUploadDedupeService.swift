@@ -331,15 +331,39 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         try await compound(of: linkID, trashed: true)
     }
 
-    private func compound(of linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
+    func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
+        try await compound(of: linkID, trashed: trashed, confirmsPhotosRole: true)
+    }
+
+    func mergeNamedRelatedLinks(ofMainLink linkID: String, trashed: Bool) async throws -> Set<String>? {
         let material = try await resolveMaterial()
+        return try await compoundPhotoRow(
+            linkID, volumeID: material.context.volumeID, state: trashed ? 2 : 1)?.related
+    }
+
+    private func compoundPhotoRow(
+        _ linkID: String, volumeID: String, state: Int?
+    ) async throws -> (photo: AlbumPhotoMetadata.Photo, related: Set<String>)? {
         let metadata = try await session.fetchAlbumPhotoMetadata(
-            volumeID: material.context.volumeID, linkIDs: [linkID], requiringCompleteResponse: true)
+            volumeID: volumeID, linkIDs: [linkID], requiringCompleteResponse: true)
         guard metadata.count == 1, let main = metadata.first, main.link.linkID == linkID,
             let photo = main.photo, photo.allowsMainRole, photo.hasCompleteRelatedPhotoLinkIDs
         else { return nil }
+        if let state, main.link.state != state || !photo.carriesMainPhotoLinkID { return nil }
         let related = Set(photo.relatedPhotoLinkIDs)
         guard related.count == photo.relatedPhotoLinkIDs.count, !related.contains(linkID) else { return nil }
+        return (photo, related)
+    }
+
+    private func compound(
+        of linkID: String, trashed: Bool, confirmsPhotosRole: Bool = false
+    ) async throws -> UploadRemoteCompound? {
+        let material = try await resolveMaterial()
+        let expectedState = trashed ? 2 : 1
+        guard
+            let (photosRow, related) = try await compoundPhotoRow(
+                linkID, volumeID: material.context.volumeID, state: confirmsPhotosRole ? expectedState : nil)
+        else { return nil }
         // Generic metadata carries State and the main photo of each link; the Photos route names the main photo too.
         let ids = related.union([linkID]).sorted()
         var resources: [AlbumPhotoLinkBody] = []
@@ -351,7 +375,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                     requiringCompleteResponse: true))
         }
         guard let currentMain = resources.first(where: { $0.linkID == linkID }),
-            currentMain.state == (trashed ? 2 : 1),
+            currentMain.state == expectedState,
             let role = currentMain.fileProperties?.activeRevision?.photo, role.mainPhotoLinkID == nil,
             role.hasMainPhotoLinkID
         else { return nil }
@@ -375,11 +399,11 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 nameHash: ProtonPhotoHMAC.hex(message: correctedName, key: material.hashKey), mimeType: mimeType)
         }
         guard Set(files.keys) == related.union([linkID]), let mainFile = files[linkID],
-            let tags = main.photo?.tags
+            let tags = photosRow.tags
         else { return nil }
         let attributes = try attributes(of: currentMain, material: material)
         let date = attributes?.iOSPhotos?.modificationTime.flatMap(InternetDateParser().date(from:))
-        let captureDate = main.photo?.captureTime.flatMap { value -> Date? in
+        let captureDate = photosRow.captureTime.flatMap { value -> Date? in
             value.isFinite ? Date(timeIntervalSince1970: value) : nil
         }
         return UploadRemoteCompound(

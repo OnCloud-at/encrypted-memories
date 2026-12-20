@@ -1119,7 +1119,10 @@ extension EditScenarioServer: ExactDuplicateRemote {
                                 ($0.volumeID, $0.albumID) < ($1.volumeID, $1.albumID)
                             }, fingerprint: nodeFingerprints[$0.nodeID] ?? ExactDuplicateFingerprint(),
                             hasUnreadableDetails: unreadableDetailLinks.contains($0.nodeID),
-                            storedDetails: storedDetailsByLink[$0.nodeID] ?? [])
+                            storedDetails: storedDetailsByLink[$0.nodeID] ?? [],
+                            isFavorite: table[$0.nodeID].map {
+                                $0.favorite || $0.tags.contains(PhotoTag.favorites.rawValue)
+                            })
                     )
                 })
         }

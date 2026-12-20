@@ -127,6 +127,24 @@ final class ExactDuplicateMergeJournalTests: XCTestCase {
         XCTAssertEqual(store.prepareForWrites(), .ready)
     }
 
+    func testRecoveryEvidenceLivesOutsideTheVersionOneJournal() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
+        let legacy = intent("kept")
+        var pending = legacy
+        pending.recoveryRequirements = [legacy.members[0].link: .init(tags: [91])]
+
+        XCTAssertTrue(store.record([pending]))
+
+        let file = directory.appendingPathComponent(ExactDuplicateMergeJournalFileStore.fileName)
+        try assertJSONFile(file, holds: "[\(keptJSON)]")
+        // An earlier build can resolve and remove its version 1 record without reading the recovery evidence.
+        try FileManager.default.removeItem(at: file)
+        let reopened = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
+        XCTAssertEqual(reopened.pendingMerges(), [pending])
+    }
+
     // MARK: Writes through the file-system seam
 
     func testAFailedWriteKeepsTheFileAndReportsTheFailure() throws {

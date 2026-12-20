@@ -61,11 +61,25 @@ extension DriveSessionStubSuite {
             try routeMetadata([main])
             #expect(try await service.compound(ofTrashedMainLink: "main") == nil)
 
+            let activeLink = #""Link":{"LinkID":"main","State":1}"#
+            let activeRole = #""Photo":{"MainPhotoLinkID":null,"Tags":[9999],"RelatedPhotosLinkIDs":["video"]}"#
+            let activePhotos = #"{"Code":1000,"Links":[{"# + activeLink + "," + activeRole + #"}]}"#
             var active = main
             active["State"] = 1
             var activeVideo = video
             activeVideo["State"] = 1
             try routeMetadata([active, activeVideo])
+            for invalid in [
+                activePhotos.replacingOccurrences(of: #""State":1"#, with: #""State":2"#),
+                activePhotos.replacingOccurrences(of: #""MainPhotoLinkID":null,"#, with: ""),
+                activePhotos.replacingOccurrences(of: #""Tags":[9999]"#, with: #""Partial":true,"Tags":[9999]"#),
+            ] {
+                StubURLProtocol.route(route, json: invalid)
+                #expect((try? await service.mergeCompound(ofMainLink: "main", trashed: false)) == nil)
+            }
+            StubURLProtocol.route(route, json: activePhotos)
+            let verified = try #require(try await service.mergeCompound(ofMainLink: "main", trashed: false))
+            #expect(verified.related.map(\.linkID) == ["video"])
             StubURLProtocol.route(
                 route, json: photos.replacingOccurrences(of: #""Code":1000"#, with: #""Code":1000,"More":1"#))
             #expect((try? await service.compound(ofMainLink: "main")) == nil)

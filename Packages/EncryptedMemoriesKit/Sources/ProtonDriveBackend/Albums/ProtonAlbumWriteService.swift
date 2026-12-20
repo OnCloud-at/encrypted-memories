@@ -887,7 +887,7 @@ private struct AlbumMetadataResponse<Row: Decodable>: Decodable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         links = try values.decodeIfPresent([Row].self, forKey: .links)
         code = try? values.decodeIfPresent(Int.self, forKey: .code)
-        envelope = try protonMetadataEnvelope(decoder: decoder)
+        envelope = try protonMetadataEnvelope(decoder: decoder, inspectsNestedMarkers: true)
     }
 
     func rows(requiringCompleteResponse: Bool) throws -> [Row] {

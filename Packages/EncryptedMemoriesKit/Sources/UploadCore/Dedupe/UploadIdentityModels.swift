@@ -916,6 +916,10 @@ public protocol UploadDuplicateChecking: Sendable {
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound?
     /// A complete compound for a source that is in the trash. Nil when its files or tags cannot be proved.
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound?
+    /// One compound with agreeing Photos and link metadata for a duplicate merge.
+    func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound?
+    /// Attachment IDs named by the Photos response, even when the link metadata is unreadable.
+    func mergeNamedRelatedLinks(ofMainLink linkID: String, trashed: Bool) async throws -> Set<String>?
     /// Raw category values for the differing list. A missing link has unknown tags. Nil means the reader has no raw tag source.
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]?
     /// Earlier links named by an active main's lineage. Uses the same completeness boundary as the head reads.
@@ -1007,6 +1011,13 @@ public extension UploadDuplicateChecking {
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
+    func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
+        if trashed { return try await compound(ofTrashedMainLink: linkID) }
+        return try await compound(ofMainLink: linkID)
+    }
+    func mergeNamedRelatedLinks(ofMainLink linkID: String, trashed: Bool) async throws -> Set<String>? {
+        try await relatedPhotoLinkIDs(ofMainLinkID: linkID)
+    }
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? { nil }
     func activeMainLinkIDs(
         forExternalIdentifier identifier: String

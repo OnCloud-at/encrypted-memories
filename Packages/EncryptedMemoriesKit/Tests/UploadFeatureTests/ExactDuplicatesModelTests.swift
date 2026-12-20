@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import PhotosCore
 import XCTest
+import os
 
 @testable import UploadCore
 
@@ -805,6 +806,26 @@ final class ExactDuplicatesModelTests: XCTestCase {
     }
 
     // MARK: - One change for each page
+
+    func testMergeAllCountDoesNotObserveAChangedKeeper() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let (model, _) = makeModel(finder)
+        await model.load(checkAllGroups: true)
+        let group = try XCTUnwrap(model.visibleGroups.first)
+        let other = try XCTUnwrap(group.members.first { $0 != group.kept })
+        let changes = OSAllocatedUnfairLock(initialState: 0)
+        let title = withObservationTracking {
+            model.mergeAllTitle
+        } onChange: {
+            changes.withLock { $0 += 1 }
+        }
+
+        model.keep(other, inGroup: group.id)
+
+        XCTAssertEqual(model.visibleGroups.first?.kept, other)
+        XCTAssertEqual(model.mergeAllTitle, title)
+        XCTAssertEqual(changes.withLock { $0 }, 0)
+    }
 
     func testARankedPagePublishesOneChangeForAllItsGroups() async {
         let groupC = ExactDuplicateGroup(contentHash: "C", hashKeyEpoch: "e", members: [b1, a1])
@@ -2691,6 +2712,19 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(reads, firstReads)
         let third = model.presentedKeepSuggestions(in: .differing, libraryRevision: 2, item: { _ in nil })
         XCTAssertTrue(third.ordered.isEmpty)
+    }
+
+    func testCachedDifferingPairMovesToExactWhenFreshFingerprintsMatch() async {
+        let pair = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [pair], coverage: .complete)])
+        let model = makeSuggestionModel(finder)
+        finder.stored = [a1: ExactDuplicateFingerprint(), a2: described]
+        finder.fingerprints[a2] = .init()
+
+        await model.load(checkAllGroups: true)
+
+        XCTAssertEqual(model.visibleGroups.map { Set($0.members) }, [Set([a1, a2])])
+        XCTAssertTrue(model.differingGroups.isEmpty)
     }
 
     /// The merge refused a suggestion because the group changed. The read that follows replaces the stored fields of

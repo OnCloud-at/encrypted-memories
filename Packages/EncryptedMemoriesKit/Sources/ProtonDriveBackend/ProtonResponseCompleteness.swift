@@ -25,13 +25,15 @@ struct ProtonMetadataEnvelope: Equatable {
 ///   key that only differs in case from one of them; a marker name at the top level is such a field;
 /// - `Parents` has to be an array of objects, otherwise it is unsupported and incomplete;
 /// - a marker name as a key of an object in `Links` or `Parents` makes it incomplete.
-func protonMetadataEnvelope(decoder: any Decoder) throws -> ProtonMetadataEnvelope {
+func protonMetadataEnvelope(decoder: any Decoder, inspectsNestedMarkers: Bool = false) throws -> ProtonMetadataEnvelope
+{
     try protonResponseEnvelope(
-        decoder: decoder, knownFields: protonKnownMetadataEnvelopeFields, arrays: ["Links", "Parents"])
+        decoder: decoder, knownFields: protonKnownMetadataEnvelopeFields, arrays: ["Links", "Parents"],
+        inspectsNestedMarkers: inspectsNestedMarkers)
 }
 
 func protonResponseEnvelope(
-    decoder: any Decoder, knownFields: Set<String>, arrays: [String]
+    decoder: any Decoder, knownFields: Set<String>, arrays: [String], inspectsNestedMarkers: Bool = false
 ) throws -> ProtonMetadataEnvelope {
     let container = try decoder.container(keyedBy: ProtonResponseField.self)
     var isComplete = true
@@ -39,7 +41,7 @@ func protonResponseEnvelope(
     for name in arrays {
         let field = ProtonResponseField(name)
         guard container.contains(field) else { continue }
-        switch objectsCarryMarker(in: container, key: field) {
+        switch objectsCarryMarker(in: container, key: field, checksNested: inspectsNestedMarkers) {
         case true?: isComplete = false
         case false?: break
         case nil:
@@ -52,17 +54,41 @@ func protonResponseEnvelope(
 
 /// Whether any object of the array under `key` has a marker name as a key. Nil when the value is no array of objects.
 private func objectsCarryMarker(
-    in container: KeyedDecodingContainer<ProtonResponseField>, key: ProtonResponseField
+    in container: KeyedDecodingContainer<ProtonResponseField>, key: ProtonResponseField, checksNested: Bool
 ) -> Bool? {
     guard var objects = try? container.nestedUnkeyedContainer(forKey: key) else { return nil }
     var carriesMarker = false
     while !objects.isAtEnd {
         guard let object = try? objects.nestedContainer(keyedBy: ProtonResponseField.self) else { return nil }
-        if object.allKeys.contains(where: { protonPartialResponseMarkers.contains($0.stringValue.lowercased()) }) {
+        if carriesPartialMarker(object) || (checksNested && nestedObjectsCarryMarker(object)) {
             carriesMarker = true
         }
     }
     return carriesMarker
+}
+
+private func carriesPartialMarker(_ object: KeyedDecodingContainer<ProtonResponseField>) -> Bool {
+    object.allKeys.contains { protonPartialResponseMarkers.contains($0.stringValue.lowercased()) }
+}
+
+private func nestedObjectsCarryMarker(_ object: KeyedDecodingContainer<ProtonResponseField>) -> Bool {
+    object.allKeys.contains { key in
+        guard let value = try? object.superDecoder(forKey: key) else { return true }
+        return valueCarriesMarker(value)
+    }
+}
+
+private func valueCarriesMarker(_ decoder: any Decoder) -> Bool {
+    if let object = try? decoder.container(keyedBy: ProtonResponseField.self) {
+        return carriesPartialMarker(object) || nestedObjectsCarryMarker(object)
+    }
+    if var array = try? decoder.unkeyedContainer() {
+        while !array.isAtEnd {
+            guard let element = try? array.superDecoder() else { return true }
+            if valueCarriesMarker(element) { return true }
+        }
+    }
+    return false
 }
 
 private struct ProtonResponseField: CodingKey {
