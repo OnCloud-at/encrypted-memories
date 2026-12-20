@@ -88,6 +88,45 @@ final class BackupStatusProjectorTests: XCTestCase {
         await projector.stop()
     }
 
+    #if DEBUG
+        func testAnOverlappingReadCannotRestoreCompletion() async throws {
+            let queue = try XCTUnwrap(queue)
+            XCTAssertTrue(queue.upsert(entry(id: "backed-up", state: .completed)))
+            let projector = BackupStatusProjector(queue: queue)
+            let generation = UUID()
+            let context = BackupStatusProjectionContext()
+            let recorder = Recorder()
+            await projector.start(generation: generation, context: context) { recorder.append($0) }
+            XCTAssertEqual(recorder.values.last?.status.phase, .completed)
+
+            let (reads, announceRead) = AsyncStream<Void>.makeStream()
+            let (release, resumeRead) = AsyncStream<Void>.makeStream()
+            let emptyRead = Task {
+                defer { announceRead.finish() }
+                return await BackupStatusProjector.$beforeFileClaimFilter.withValue({
+                    announceRead.yield()
+                    var releases = release.makeAsyncIterator()
+                    _ = await releases.next()
+                }) {
+                    await projector.projectNow(context: context, generation: generation, revision: 1)
+                }
+            }
+            var read = reads.makeAsyncIterator()
+            let readStarted = await read.next() != nil
+            XCTAssertTrue(readStarted)
+            XCTAssertTrue(queue.upsert(entry(id: "new-photo", state: .discovered)))
+            let busy = await projector.projectNow(context: context, generation: generation, revision: 1)
+            XCTAssertEqual(busy?.status.phase, .waiting)
+            XCTAssertEqual(busy?.status.hasOutstandingWork, true)
+            resumeRead.finish()
+
+            let stale = await emptyRead.value
+            XCTAssertNil(stale)
+            XCTAssertEqual(recorder.values.map(\.status.phase), [.completed, .waiting])
+            await projector.stop()
+        }
+    #endif
+
     func testStopReleasesTheProjectorAndItsCallbackOwner() async {
         var projector: BackupStatusProjector? = BackupStatusProjector(queue: queue)
         var recorder: Recorder? = Recorder()

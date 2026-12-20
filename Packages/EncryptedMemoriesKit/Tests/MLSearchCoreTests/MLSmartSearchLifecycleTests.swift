@@ -1539,6 +1539,84 @@ import Testing
     }
 
     #if DEBUG
+        @Test func aNewRevisionCancelsTheReplacementWhileTheActiveModelKeepsServing() async throws {
+            let payload = Data("weights".utf8)
+            let newPayload = Data("new weights".utf8)
+            let (active, activeURL) = downloadableEntry(id: "serving-model", payload: payload)
+            let (newRevision, newRevisionURL) = downloadableEntry(
+                id: "serving-model", payload: newPayload, revision: "rev2")
+            let (replaced, replacedURL) = downloadableEntry(id: "held-choice", payload: payload)
+            let (latest, latestURL) = downloadableEntry(id: "next-choice", payload: payload)
+            let catalog = MLModelCatalog(entries: [active, replaced, latest])
+            let catalogProvider = RecordingCatalogProvider(catalog)
+            let harness = try makeHarness(
+                catalog: catalog,
+                payloads: [activeURL: payload, newRevisionURL: newPayload, replacedURL: payload, latestURL: payload],
+                assets: [uid("asset")], catalogProvider: catalogProvider, catalogRefreshInterval: .zero)
+            defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+            await harness.lifecycle.start()
+            await harness.lifecycle.enable(with: active.id)
+            try #require(await harness.lifecycle.currentSnapshot().hasActivatedModel)
+
+            let gate = ContinuationGate()
+            defer { gate.release() }
+            let (starts, announceStart) = AsyncStream<Void>.makeStream()
+            let (steps, announceStep) = AsyncStream<Bool>.makeStream()
+            let (latestMayProceed, announceLatest) = AsyncStream<Void>.makeStream()
+            let replacement = Task {
+                defer { announceStart.finish() }
+                await MLModelInstaller.$beforePublishing.withValue({
+                    await withTaskCancellationHandler {
+                        announceStart.yield()
+                        await gate.wait()
+                    } onCancel: {
+                        _ = announceStep.yield(true)
+                        _ = announceLatest.yield()
+                    }
+                }) { await harness.lifecycle.select(replaced.id) }
+            }
+            var start = starts.makeAsyncIterator()
+            try #require(await start.next() != nil)
+
+            await catalogProvider.replace(MLModelCatalog(entries: [newRevision, replaced, latest]))
+            let refresh = Task {
+                defer { announceStep.finish() }
+                await MLModelInstaller.$beforePublishing.withValue({ announceStep.yield(false) }) {
+                    await harness.lifecycle.noteConditionsChanged()
+                }
+            }
+            var step = steps.makeAsyncIterator()
+            let cancelledBeforeRefresh = await step.next()
+            let servingDuringRefresh = await harness.lifecycle.currentSnapshot()
+            if cancelledBeforeRefresh == true { gate.release() }
+            await refresh.value
+            #expect(try harness.stateStore.load()?.activatedRevision == "rev2")
+
+            let latestGate = ContinuationGate()
+            defer { latestGate.release() }
+            let selection = Task {
+                defer { announceLatest.finish() }
+                await MLModelInstaller.$beforePublishing.withValue({
+                    announceLatest.yield()
+                    await latestGate.wait()
+                }) { await harness.lifecycle.select(latest.id) }
+            }
+            var latestReady = latestMayProceed.makeAsyncIterator()
+            #expect(await latestReady.next() != nil)
+            gate.release()
+            await replacement.value
+            latestGate.release()
+            await selection.value
+
+            #expect(cancelledBeforeRefresh == true)
+            #expect(servingDuringRefresh.hasActivatedModel)
+            #expect(servingDuringRefresh.selectedModelID == active.id)
+            #expect(await harness.lifecycle.currentSnapshot().selectedModelID == latest.id)
+            let replacedRecord = harness.layout.installRecordURL(for: replaced.id, revision: "rev1")
+            #expect(!FileManager.default.fileExists(atPath: replacedRecord.path))
+            await harness.lifecycle.shutdown()
+        }
+
         @Test func aNewChoiceCancelsTheReplacementWhileTheActiveModelKeepsServing() async throws {
             let payload = Data("weights".utf8)
             let (active, activeURL) = downloadableEntry(id: "active-model", payload: payload)
@@ -1555,23 +1633,25 @@ import Testing
             let gate = ContinuationGate()
             defer { gate.release() }
             let (started, announceStart) = AsyncStream<Void>.makeStream()
+            let (steps, announceStep) = AsyncStream<Bool>.makeStream()
             let replacement = Task {
                 defer { announceStart.finish() }
                 await MLModelInstaller.$beforePublishing.withValue({
-                    announceStart.yield()
-                    await gate.wait()
+                    await withTaskCancellationHandler {
+                        announceStart.yield()
+                        await gate.wait()
+                    } onCancel: {
+                        _ = announceStep.yield(true)
+                    }
                 }) { await harness.lifecycle.select(replaced.id) }
             }
             var starts = started.makeAsyncIterator()
             try #require(await starts.next() != nil)
 
-            let (steps, announceStep) = AsyncStream<Bool>.makeStream()
             let selection = Task {
                 defer { announceStep.finish() }
-                await MLModelInstaller.$beforeWaitingForInstalls.withValue({ announceStep.yield(true) }) {
-                    await MLModelInstaller.$beforePublishing.withValue({ announceStep.yield(false) }) {
-                        await harness.lifecycle.select(latest.id)
-                    }
+                await MLModelInstaller.$beforePublishing.withValue({ announceStep.yield(false) }) {
+                    await harness.lifecycle.select(latest.id)
                 }
             }
             var progress = steps.makeAsyncIterator()

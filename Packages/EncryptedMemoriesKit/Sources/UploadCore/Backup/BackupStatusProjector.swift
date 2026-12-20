@@ -121,6 +121,7 @@ public actor BackupStatusProjector {
 
     private var generation = UUID()
     private var contextRevision: UInt64 = 0
+    private var projectionSequence: UInt64 = 0
     private var context = BackupStatusProjectionContext()
     private var handler: Handler?
     private var streamTask: Task<Void, Never>?
@@ -143,6 +144,7 @@ public actor BackupStatusProjector {
     /// False once the current consumer left its loop, even when its task handle is not cancelled.
     private var streamConsumerActive = false
     #if DEBUG
+        @TaskLocal internal static var beforeFileClaimFilter: (@Sendable () async -> Void)?
         private var statusIngestionGateForTesting: (@Sendable () async -> Void)?
         private var statusIngestionObserverForTesting: (@Sendable () async -> Void)?
     #endif
@@ -376,6 +378,11 @@ public actor BackupStatusProjector {
     /// Runner ticks reuse the last summary while the queue is unchanged; the start and an explicit projection always
     /// read the queue.
     private func publishNow(reusingUnchangedSummary: Bool = false) async -> BackupStatusProjection? {
+        projectionSequence &+= 1
+        let sequence = projectionSequence
+        let generation = self.generation
+        let revision = contextRevision
+        let context = self.context
         guard queue.isOperational() else { return nil }
         // Read before the summary: a write between the two then changes the token, and the next tick reads again.
         let token = queue.changeToken()
@@ -418,8 +425,11 @@ public actor BackupStatusProjector {
             progress.remoteIndexPreparationIssue = stored
         }
         progress.remoteIndexPreparationFailed = progress.remoteIndexPreparationIssue != nil
-        progress.outstanding = outstandingSnapshot(
-            summary: summary, isRunning: context.isRunning, files: await fileClaimFilterOffActor())
+        let files = await fileClaimFilterOffActor()
+        guard generation == self.generation, revision == contextRevision, sequence == projectionSequence else {
+            return nil
+        }
+        progress.outstanding = outstandingSnapshot(summary: summary, isRunning: context.isRunning, files: files)
         if let issue = progress.remoteIndexPreparationIssue {
             progress.outstanding = BackupOutstandingSnapshot(
                 count: max(1, progress.outstanding.count),
@@ -446,7 +456,7 @@ public actor BackupStatusProjector {
         status.firstBackupGuide = firstBackupGuide?.update(with: status)
         let projection = BackupStatusProjection(
             generation: generation,
-            revision: contextRevision,
+            revision: revision,
             progress: progress,
             status: status
         )
@@ -493,7 +503,10 @@ public actor BackupStatusProjector {
 
     /// The filter checks that each readable folder still exists, so it runs off this actor.
     private nonisolated func fileClaimFilterOffActor() async -> BackupFileClaimFilter? {
-        fileClaimFilter?()
+        #if DEBUG
+            await Self.beforeFileClaimFilter?()
+        #endif
+        return fileClaimFilter?()
     }
 
     private func outstandingSnapshot(

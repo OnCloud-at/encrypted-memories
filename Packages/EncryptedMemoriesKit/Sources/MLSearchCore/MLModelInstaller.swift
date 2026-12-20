@@ -166,6 +166,7 @@ public actor MLModelInstaller {
         private struct State {
             var publication = Publication.pending
             var owners = 1
+            var wasFenced = false
 
             mutating func requestCancellation() -> Bool {
                 guard publication == .pending else { return false }
@@ -193,7 +194,14 @@ public actor MLModelInstaller {
         }
 
         func requestCancellation() -> Bool {
-            lock.withLock { state.requestCancellation() }
+            lock.withLock {
+                state.wasFenced = true
+                return state.requestCancellation()
+            }
+        }
+
+        var wasFenced: Bool {
+            lock.withLock { state.wasFenced }
         }
 
         func publish(_ prepared: PreparedInstall) throws {
@@ -238,6 +246,7 @@ public actor MLModelInstaller {
     #if DEBUG
         @TaskLocal internal static var beforeFinalVerification: (@Sendable () async -> Void)?
         @TaskLocal internal static var beforeWaitingForInstalls: (@Sendable () -> Void)?
+        @TaskLocal internal static var afterWaitingForPredecessor: (@Sendable () async -> Void)?
         @TaskLocal internal static var beforePublishing: (@Sendable () async -> Void)?
         @TaskLocal internal static var afterPublishing: (@Sendable () async -> Void)?
         @TaskLocal internal static var didReadArtifactChunk: (@Sendable (_ reachedEnd: Bool) -> Void)?
@@ -333,8 +342,7 @@ public actor MLModelInstaller {
                 throw MLModelInstallError.cancelled
             }
             if let existing = inFlight[destinationKey] {
-                let sameRequest = existing.requestKey == requestKey
-                let ownsInstall = sameRequest && existing.activity.addOwnerIfLive()
+                let ownsInstall = existing.requestKey == requestKey && existing.activity.addOwnerIfLive()
                 #if DEBUG
                     beginInstallWaiter()
                     defer { endInstallWaiter() }
@@ -343,8 +351,7 @@ public actor MLModelInstaller {
                 let result = await waitForResult(of: existing, asOwner: ownsInstall)
                 try Task.checkCancellation()
                 if ownsInstall { return try result.get() }
-                if !sameRequest { _ = try result.get() }
-                guard !isFenced(entry.id) else {
+                guard !existing.activity.wasFenced, !isFenced(entry.id) else {
                     throw MLModelInstallError.cancelled
                 }
                 if inFlight[destinationKey]?.token == existing.token {
@@ -395,13 +402,17 @@ public actor MLModelInstaller {
     private func waitForResult(
         of install: InFlightInstall, asOwner ownsInstall: Bool
     ) async -> Result<MLModelInstallRecord, Error> {
-        await withTaskCancellationHandler {
+        let result = await withTaskCancellationHandler {
             await install.task.result
         } onCancel: {
             if ownsInstall && install.activity.ownerCancelled() {
                 install.task.cancel()
             }
         }
+        #if DEBUG
+            if !ownsInstall { await Self.afterWaitingForPredecessor?() }
+        #endif
+        return result
     }
 
     /// Install `entry` by copying a developer-provided local artifact directory. Checksums are

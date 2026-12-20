@@ -1013,14 +1013,21 @@ import Testing
             #expect(installer.installedRecord(for: model, revision: "rev1") == original)
         }
 
-        @Test func aNewOwnerRetriesAfterTheCancelledWorkerRetires() async throws {
+        @Test(arguments: [false, true])
+        func aNewOwnerRetriesAfterTheCancelledWorkerRetires(changedPlan: Bool) async throws {
             let root = try makeRoot()
             defer { try? FileManager.default.removeItem(at: root) }
             let layout = MLModelInstallLayout(rootDirectory: root)
             let payload = Data("retry weights".utf8)
             let url = URL(string: "https://example.test/retry.bin")!
             let model = entry(id: "retry-weights", plan: plan(files: [("weights.bin", payload, url)]))
-            let transport = GatedTransport(payloads: [url: payload])
+            let newPayload = Data("new retry weights".utf8)
+            let newURL = URL(string: "https://example.test/changed-retry.bin")!
+            let successorModel =
+                changedPlan
+                ? entry(id: "retry-weights", plan: plan(files: [("weights.bin", newPayload, newURL)]))
+                : model
+            let transport = GatedTransport(payloads: [url: payload, newURL: newPayload])
             let installer = MLModelInstaller(layout: layout, transport: transport)
             let (first, _) = startInstall(installer, model)
             await transport.gate.waitForFirstStart()
@@ -1029,7 +1036,7 @@ import Testing
             let (waiting, announceWait) = AsyncStream<Void>.makeStream()
             let announce: @Sendable () -> Void = { announceWait.yield() }
             let (successor, successorEnded) = MLModelInstaller.$beforeWaitingForInstalls.withValue(announce) {
-                startInstall(installer, model)
+                startInstall(installer, successorModel)
             }
             let waitedForRetirement = await startedBeforeInstallEnded(successorEnded) {
                 var iterator = waiting.makeAsyncIterator()
@@ -1040,7 +1047,8 @@ import Testing
             #expect(waitedForRetirement)
             await #expect(throws: CancellationError.self) { _ = try await first.value }
             let record = try await successor.value
-            #expect(installer.installedRecord(for: model, revision: "rev1") == record)
+            #expect(installer.installedRecord(for: successorModel, revision: "rev1") == record)
+            #expect(transport.downloadCount(changedPlan ? newURL : url) == (changedPlan ? 1 : 2))
             #expect(await transport.gate.maxActive == 1)
         }
 
@@ -1276,12 +1284,21 @@ import Testing
 
             let first = Task { try await installer.install(entries[0]) { _ in } }
             await transport.gate.waitForFirstStart()
-            let successor = Task { try await installer.install(entries[1]) { _ in } }
+            let (retired, announceRemoval) = AsyncStream<Void>.makeStream()
+            let successor = Task {
+                try await MLModelInstaller.$afterWaitingForPredecessor.withValue({
+                    var removal = retired.makeAsyncIterator()
+                    _ = await removal.next()
+                }) {
+                    try await installer.install(entries[1]) { _ in }
+                }
+            }
             await installer.waitForInstallWaiters(1)
             let removal = Task { await installer.uninstall(entries[0]) }
             await installer.waitForFenceOwners(modelID: entries[0].id, minimum: 1)
             await transport.gate.releaseFirst()
             await removal.value
+            announceRemoval.finish()
 
             await #expect(throws: MLModelInstallError.cancelled) { _ = try await first.value }
             await #expect(throws: MLModelInstallError.cancelled) { _ = try await successor.value }
