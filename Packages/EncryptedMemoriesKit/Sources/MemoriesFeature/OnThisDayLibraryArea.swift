@@ -30,7 +30,7 @@ public struct OnThisDayLibraryArea: View {
     /// Where the area sits in the library that the overlay covers; nil until the library is measured.
     @State private var frame: OnThisDayAreaFrame?
     /// The context menu of one of the area's cards shows.
-    @State private var cardMenuShows = false
+    @State private var cardMenuCover = OnThisDayCardMenuCover()
 
     /// - Parameters:
     ///   - isShown: whether the host shows the area now (`OnThisDayHostState.allowsArea` and the model is open).
@@ -112,7 +112,7 @@ public struct OnThisDayLibraryArea: View {
     private func revealInGrid(_ uid: PhotoUID) { placement.reveal(uid, in: gridProxy) }
 
     private var coverInput: CoverInput {
-        let cover = cover.adding(protectedCoverShows: isProtectedCoverShown, cardMenuShows: cardMenuShows)
+        let cover = cover.adding(protectedCoverShows: isProtectedCoverShown, cardMenuShows: cardMenuCover.isCovered)
         return CoverInput(model: model, covered: cover.isCovered)
     }
 
@@ -146,7 +146,7 @@ public struct OnThisDayLibraryArea: View {
             onOpen: onOpen,
             onReveal: revealInGrid,
             onHaptic: onHaptic,
-            onCardMenu: { cardMenuShows = $0 },
+            cardMenuCover: cardMenuCover,
             onHidden: onHidden)
     }
 }
