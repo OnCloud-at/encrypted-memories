@@ -1538,6 +1538,59 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: harness.layout.modelDirectory(for: smallEntry.id).path))
     }
 
+    #if DEBUG
+        @Test func aNewChoiceCancelsTheReplacementWhileTheActiveModelKeepsServing() async throws {
+            let payload = Data("weights".utf8)
+            let (active, activeURL) = downloadableEntry(id: "active-model", payload: payload)
+            let (replaced, replacedURL) = downloadableEntry(id: "replaced-choice", payload: payload)
+            let (latest, latestURL) = downloadableEntry(id: "latest-choice", payload: payload)
+            let harness = try makeHarness(
+                catalog: MLModelCatalog(entries: [active, replaced, latest]),
+                payloads: [activeURL: payload, replacedURL: payload, latestURL: payload], assets: [uid("asset")])
+            defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+            await harness.lifecycle.start()
+            await harness.lifecycle.enable(with: active.id)
+            try #require(await harness.lifecycle.currentSnapshot().hasActivatedModel)
+
+            let gate = ContinuationGate()
+            defer { gate.release() }
+            let (started, announceStart) = AsyncStream<Void>.makeStream()
+            let replacement = Task {
+                defer { announceStart.finish() }
+                await MLModelInstaller.$beforePublishing.withValue({
+                    announceStart.yield()
+                    await gate.wait()
+                }) { await harness.lifecycle.select(replaced.id) }
+            }
+            var starts = started.makeAsyncIterator()
+            try #require(await starts.next() != nil)
+
+            let (steps, announceStep) = AsyncStream<Bool>.makeStream()
+            let selection = Task {
+                defer { announceStep.finish() }
+                await MLModelInstaller.$beforeWaitingForInstalls.withValue({ announceStep.yield(true) }) {
+                    await MLModelInstaller.$beforePublishing.withValue({ announceStep.yield(false) }) {
+                        await harness.lifecycle.select(latest.id)
+                    }
+                }
+            }
+            var progress = steps.makeAsyncIterator()
+            let cancelledReplacement = await progress.next()
+            let serving = await harness.lifecycle.currentSnapshot()
+            gate.release()
+            await replacement.value
+            await selection.value
+
+            #expect(cancelledReplacement == true)
+            #expect(serving.hasActivatedModel)
+            #expect(serving.selectedModelID == active.id)
+            let replacedRecord = harness.layout.installRecordURL(for: replaced.id, revision: "rev1")
+            #expect(!FileManager.default.fileExists(atPath: replacedRecord.path))
+            #expect(await harness.lifecycle.currentSnapshot().selectedModelID == latest.id)
+            await harness.lifecycle.shutdown()
+        }
+    #endif
+
     @Test(arguments: [false, true])
     func interruptedInstallRecoversAtColdStartWithoutReset(incomplete: Bool) async throws {
         let payload = Data("cold-start-staging".utf8)

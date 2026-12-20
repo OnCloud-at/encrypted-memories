@@ -677,9 +677,8 @@ public actor MLSmartSearchLifecycle {
         activationGeneration &+= 1
         let selectionGeneration = activationGeneration
         blockedRuntimeFailure = nil
-        // Another first model while the first one still downloads: stop that download instead of finishing
-        // it for nothing. Its caller sees the newer generation and gives up.
-        if activeModel == nil, let downloading = downloadingModelID, downloading != id {
+        // Stop the previous download even when the current model still serves.
+        if let downloading = downloadingModelID, downloading != id {
             await deps.installer.cancelInstall(of: downloading)
             guard selectionIsCurrent(selectionGeneration) else { return }
         }

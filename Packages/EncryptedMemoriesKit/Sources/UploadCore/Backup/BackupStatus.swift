@@ -112,7 +112,7 @@ public struct BackupStatus: Sendable, Equatable {
     /// draft-blocked rows are not counted.
     public var remainingCount = 0
     /// Work that the backup still owes, also rows that wait for a retry or a Photos re-check. Taken from
-    /// `BackupSyncProgress.hasOutstandingWork`, the one rule for it.
+    /// `BackupSyncProgress.hasUnfinishedWork`, including retries that run after this pass.
     public var hasOutstandingWork = false
     /// Smoothed upload speed. Only the projector knows it; it is nil whenever the backup does not send.
     public var uploadSpeedBytesPerSecond: Double?
@@ -259,7 +259,7 @@ public struct BackupStatus: Sendable, Equatable {
         longWaitingCount = min(max(0, progress.longWaiting), progress.waiting)
         waitingRetry = progress.blocked
         remainingCount = progress.waiting + progress.checking + progress.uploading
-        hasOutstandingWork = progress.hasOutstandingWork
+        hasOutstandingWork = progress.hasUnfinishedWork
         settled = progress.settled
         activeTransfer = progress.activeTransfer
         activeExecutionItemEquivalents = max(
@@ -336,7 +336,7 @@ public struct BackupStatus: Sendable, Equatable {
             }
         } else if needsAttentionCount > 0 {
             phase = .needsAttention
-        } else if progress.hasOutstandingWork || relaunchRetries > 0 {
+        } else if hasOutstandingWork {
             // A failed row runs again at the next launch: the backup is not finished while it waits.
             phase = .waiting
         } else if progress.total > 0 {

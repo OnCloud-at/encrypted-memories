@@ -177,8 +177,12 @@ public actor MLModelInstaller {
 
         private let state = Mutex(State())
 
-        func addOwner() {
-            state.withLock { $0.owners += 1 }
+        func addOwnerIfLive() -> Bool {
+            state.withLock { state in
+                guard state.publication != .cancelled else { return false }
+                state.owners += 1
+                return true
+            }
         }
 
         func ownerCancelled() -> Bool {
@@ -329,8 +333,8 @@ public actor MLModelInstaller {
                 throw MLModelInstallError.cancelled
             }
             if let existing = inFlight[destinationKey] {
-                let ownsInstall = existing.requestKey == requestKey
-                if ownsInstall { existing.activity.addOwner() }
+                let sameRequest = existing.requestKey == requestKey
+                let ownsInstall = sameRequest && existing.activity.addOwnerIfLive()
                 #if DEBUG
                     beginInstallWaiter()
                     defer { endInstallWaiter() }
@@ -338,8 +342,8 @@ public actor MLModelInstaller {
                 #endif
                 let result = await waitForResult(of: existing, asOwner: ownsInstall)
                 try Task.checkCancellation()
-                let record = try result.get()
-                if ownsInstall { return record }
+                if ownsInstall { return try result.get() }
+                if !sameRequest { _ = try result.get() }
                 guard !isFenced(entry.id) else {
                     throw MLModelInstallError.cancelled
                 }
@@ -429,9 +433,9 @@ public actor MLModelInstaller {
             "local-"
             + SHA256.hash(data: Data(combined.utf8)).lowercaseHexString.prefix(16)
 
-        if let installed = installedRecord(for: entry, revision: String(revision)) {
-            return installed
-        }
+        let installed = installedRecord(for: entry, revision: String(revision))
+        try Task.checkCancellation()
+        if let installed { return installed }
 
         let staging = layout.stagingDirectory(for: entry.id, revision: String(revision))
         try? fm.removeItem(at: staging)

@@ -407,6 +407,24 @@ final class BackupStatusStabilizerTests: XCTestCase {
         XCTAssertNil(finished.wakeAt)
     }
 
+    func testCompletedStatusClearsWhenAScanHasOnlyFailedRowsToRetry() {
+        var progress = BackupSyncProgress()
+        progress.isRunning = true
+        progress.total = 1
+        progress.failed = 1
+        progress.relaunchRetries = 1
+        let status = BackupStatus(progress: progress, isScanning: true)
+        XCTAssertEqual(status.phase, .scanning)
+        XCTAssertEqual(status.remainingCount, 0)
+        let scan = BackupStatusPresentation(status)
+        var stabilizer = BackupStatusStabilizer()
+        XCTAssertEqual(stabilizer.ingest(restingCompleted(), now: t(0)).display.accessory, .success)
+
+        let decision = stabilizer.ingest(scan, now: t(0.1))
+        XCTAssertEqual(decision.display, scan)
+        XCTAssertNil(decision.wakeAt)
+    }
+
     /// A background step with known work replaces an attention or waiting row after the entry delay.
     func testARestingRowGivesWayToCheckingWithWorkAfterAtMostOneSecond() {
         for rest in [restingAttention(), restingWaiting()] {

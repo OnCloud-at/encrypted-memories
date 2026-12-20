@@ -343,16 +343,10 @@ public actor BackupStatusProjector {
             previous?.remoteIndexPreparationIssue != event.progress.remoteIndexPreparationIssue
             || previous?.failed != event.progress.failed
             || previous?.sourceMissing != event.progress.sourceMissing
-        let previousOutstanding =
-            (previous?.waiting ?? 0) + (previous?.checking ?? 0)
-            + (previous?.uploading ?? 0) + (previous?.blocked ?? 0) + (previous?.pendingSourceRechecks ?? 0)
-        let currentOutstanding =
-            event.progress.waiting + event.progress.checking
-            + event.progress.uploading + event.progress.blocked + event.progress.pendingSourceRechecks
-        let drained = previousOutstanding > 0 && currentOutstanding == 0
+        let unfinishedWorkChanged = (previous?.hasUnfinishedWork ?? false) != rawStatus.hasOutstandingWork
         let terminal = !event.progress.isRunning
 
-        if phaseChanged || issueChanged || drained || terminal {
+        if phaseChanged || issueChanged || unfinishedWorkChanged || terminal {
             delayedPublicationTask?.cancel()
             delayedPublicationTask = nil
             _ = await publishNow(reusingUnchangedSummary: true)

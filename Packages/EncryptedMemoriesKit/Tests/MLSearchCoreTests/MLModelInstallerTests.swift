@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 import Testing
 
 @testable import MLSearchCore
@@ -1010,6 +1011,67 @@ import Testing
 
             await #expect(throws: CancellationError.self) { _ = try await existing.value }
             #expect(installer.installedRecord(for: model, revision: "rev1") == original)
+        }
+
+        @Test func aNewOwnerRetriesAfterTheCancelledWorkerRetires() async throws {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let layout = MLModelInstallLayout(rootDirectory: root)
+            let payload = Data("retry weights".utf8)
+            let url = URL(string: "https://example.test/retry.bin")!
+            let model = entry(id: "retry-weights", plan: plan(files: [("weights.bin", payload, url)]))
+            let transport = GatedTransport(payloads: [url: payload])
+            let installer = MLModelInstaller(layout: layout, transport: transport)
+            let (first, _) = startInstall(installer, model)
+            await transport.gate.waitForFirstStart()
+            first.cancel()
+
+            let (waiting, announceWait) = AsyncStream<Void>.makeStream()
+            let announce: @Sendable () -> Void = { announceWait.yield() }
+            let (successor, successorEnded) = MLModelInstaller.$beforeWaitingForInstalls.withValue(announce) {
+                startInstall(installer, model)
+            }
+            let waitedForRetirement = await startedBeforeInstallEnded(successorEnded) {
+                var iterator = waiting.makeAsyncIterator()
+                return await iterator.next() != nil
+            }
+            await transport.gate.releaseFirst()
+
+            #expect(waitedForRetirement)
+            await #expect(throws: CancellationError.self) { _ = try await first.value }
+            let record = try await successor.value
+            #expect(installer.installedRecord(for: model, revision: "rev1") == record)
+            #expect(await transport.gate.maxActive == 1)
+        }
+
+        @Test func cancellationDuringCachedLocalRecordReadDoesNotReturnARecord() async throws {
+            let root = try makeRoot()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let layout = MLModelInstallLayout(rootDirectory: root)
+            let source = root.appendingPathComponent("import", isDirectory: true)
+            let artifact = source.appendingPathComponent("Model.mlmodelc", isDirectory: true)
+            try FileManager.default.createDirectory(at: artifact, withIntermediateDirectories: true)
+            try Data("weights".utf8).write(to: artifact.appendingPathComponent("weights.bin"))
+            let model = entry(id: "local-weights", plan: nil, track: .developerOnly)
+            let installer = MLModelInstaller(layout: layout, transport: ScriptedTransport(payloads: [:]))
+            let original = try await installer.installFromLocalArtifact(model, artifactDirectory: source)
+            let endReads = Mutex(0)
+            let cached = Task {
+                try await MLModelInstaller.$didReadArtifactChunk.withValue({ reachedEnd in
+                    guard reachedEnd else { return }
+                    let readCount = endReads.withLock { count in
+                        count += 1
+                        return count
+                    }
+                    if readCount == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                }) {
+                    try await installer.installFromLocalArtifact(model, artifactDirectory: source)
+                }
+            }
+
+            await #expect(throws: CancellationError.self) { _ = try await cached.value }
+            #expect(endReads.withLock { $0 } == 2)
+            #expect(installer.installedRecord(for: model, revision: original.revision) == original)
         }
 
         @Test(arguments: [false, true])

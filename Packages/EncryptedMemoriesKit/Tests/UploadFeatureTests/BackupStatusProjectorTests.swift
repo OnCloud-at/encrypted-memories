@@ -124,6 +124,39 @@ final class BackupStatusProjectorTests: XCTestCase {
         await projector.stop()
     }
 
+    func testFirstWorkDuringAScanPublishesWithoutWaitingForTheThrottle() async throws {
+        XCTAssertTrue(queue.upsert(entry(id: "already-backed-up", state: .completed)))
+        let clock = Date(timeIntervalSinceReferenceDate: 42)
+        let projector = BackupStatusProjector(queue: queue, coalescingInterval: 3_600, now: { clock })
+        let generation = UUID()
+        let recorder = Recorder()
+        var context = BackupStatusProjectionContext()
+        await projector.start(generation: generation, context: context) { recorder.append($0) }
+        var stabilizer = BackupStatusStabilizer()
+        let completed = BackupStatusPresentation(try XCTUnwrap(recorder.values.last?.status))
+        XCTAssertEqual(stabilizer.ingest(completed, now: clock).display.accessory, .success)
+
+        context.isScanning = true
+        context.isRunning = true
+        _ = await projector.projectNow(context: context, generation: generation, revision: 1)
+        projector.submit(
+            BackupSyncProgress(summary: try XCTUnwrap(queue.summary()), isRunning: true), generation: generation)
+        await projector.drainSubmittedEvents()
+        let emptyScan = BackupStatusPresentation(try XCTUnwrap(recorder.values.last?.status))
+        XCTAssertEqual(stabilizer.ingest(emptyScan, now: clock).display.accessory, .success)
+
+        XCTAssertTrue(queue.upsert(entry(id: "new-photo", state: .discovered)))
+        projector.submit(
+            BackupSyncProgress(summary: try XCTUnwrap(queue.summary()), isRunning: true), generation: generation)
+        await projector.drainSubmittedEvents()
+        let status = try XCTUnwrap(recorder.values.last?.status)
+        XCTAssertEqual(status.phase, .scanning)
+        XCTAssertTrue(status.hasOutstandingWork)
+        let admitted = BackupStatusPresentation(status)
+        XCTAssertEqual(stabilizer.ingest(admitted, now: clock).display, admitted)
+        await projector.stop()
+    }
+
     func testThePhotoBarNeverFallsWhenTheQueueAndTransfersGrow() async throws {
         let rows =
             (0..<32).map { entry(id: "safe-\($0)", state: .completed) }
