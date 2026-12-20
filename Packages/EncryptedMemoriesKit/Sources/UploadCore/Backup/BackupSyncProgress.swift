@@ -134,6 +134,10 @@ public struct BackupSyncProgress: Sendable, Equatable {
         waiting + checking + uploading + blocked + pendingSourceRechecks > 0
     }
 
+    var hasUnfinishedWork: Bool {
+        hasOutstandingWork || relaunchRetries > 0
+    }
+
     /// Seeds the queue-derived counters from a summary; live fields stay as set by the runner.
     public init(
         summary: UploadBackupSyncQueueSummary,

@@ -554,7 +554,7 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
             try Task.checkCancellation()
             let row = try keyedRow(snapshot)
             guard queue.isOperational() else { throw Self.localStateError("Backup queue could not be read") }
-            guard let row, row.state == .completed || row.state == .alreadyBackedUp else { continue }
+            guard let row, row.state.isBackedUp else { continue }
             guard queue.remove(source: snapshot.source, revision: snapshot.revision) else {
                 throw Self.localStateError("Backup queue could not re-open an asset")
             }

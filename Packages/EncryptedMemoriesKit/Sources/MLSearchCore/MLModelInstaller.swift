@@ -141,7 +141,7 @@ public struct MLModelTransferProgress: Sendable, Equatable {
 /// - **Single-flight.** Concurrent install requests for the same model await one task.
 /// - **Traversal-proof.** Artifact relative paths are validated before any filesystem use.
 public actor MLModelInstaller {
-    private struct InstallRequestKey: Hashable {
+    private struct InstallRequestKey: Hashable, Sendable {
         let compatibility: MLModelInstallCompatibility
         let artifacts: [MLModelArtifactSpec]
     }
@@ -151,10 +151,88 @@ public actor MLModelInstaller {
         let revision: String
     }
 
-    private struct InFlightInstall {
+    private struct InFlightInstall: Sendable {
         let token = UUID()
         let requestKey: InstallRequestKey
+        let activity: InstallActivity
         let task: Task<MLModelInstallRecord, Error>
+    }
+
+    private final class InstallActivity: @unchecked Sendable {
+        private enum Publication {
+            case pending, cancelled, published
+        }
+
+        private struct State {
+            var publication = Publication.pending
+            var owners = 1
+            var wasFenced = false
+
+            mutating func requestCancellation() -> Bool {
+                guard publication == .pending else { return false }
+                publication = .cancelled
+                return true
+            }
+        }
+
+        private let lock = NSLock()
+        private var state = State()
+
+        func addOwnerIfLive() -> Bool {
+            lock.withLock {
+                guard state.publication != .cancelled else { return false }
+                state.owners += 1
+                return true
+            }
+        }
+
+        func ownerCancelled() -> Bool {
+            lock.withLock {
+                state.owners -= 1
+                return state.owners == 0 && state.requestCancellation()
+            }
+        }
+
+        func requestCancellation() -> Bool {
+            lock.withLock {
+                state.wasFenced = true
+                return state.requestCancellation()
+            }
+        }
+
+        var wasFenced: Bool {
+            lock.withLock { state.wasFenced }
+        }
+
+        func publish(_ prepared: PreparedInstall) throws {
+            try lock.withLock {
+                guard state.publication == .pending else { throw CancellationError() }
+                try prepared.replaceDestination()
+                state.publication = .published
+            }
+        }
+    }
+
+    private struct PreparedInstall {
+        let staging: URL
+        let destination: URL
+        let record: MLModelInstallRecord
+
+        func replaceDestination() throws {
+            let fileManager = FileManager.default
+            if fileManager.fileExists(atPath: destination.path) {
+                _ = try fileManager.replaceItemAt(destination, withItemAt: staging, options: .usingNewMetadataOnly)
+            } else {
+                try fileManager.moveItem(at: staging, to: destination)
+            }
+        }
+
+        func recordAfterPublication() -> MLModelInstallRecord {
+            #if ENCRYPTED_MEMORIES_UPGRADE_TEST
+                UpgradeTestProbe.checkpoint("model.promoted")
+            #endif
+            return record
+        }
     }
 
     private let layout: MLModelInstallLayout
@@ -166,6 +244,13 @@ public actor MLModelInstaller {
     private var allInstallFenceOwners = 0
 
     #if DEBUG
+        @TaskLocal internal static var beforeFinalVerification: (@Sendable () async -> Void)?
+        @TaskLocal internal static var beforeWaitingForInstalls: (@Sendable () -> Void)?
+        @TaskLocal internal static var afterWaitingForPredecessor: (@Sendable () async -> Void)?
+        @TaskLocal internal static var beforePublishing: (@Sendable () async -> Void)?
+        @TaskLocal internal static var afterPublishing: (@Sendable () async -> Void)?
+        @TaskLocal internal static var didReadArtifactChunk: (@Sendable (_ reachedEnd: Bool) -> Void)?
+
         private var installWaiterCount = 0
         private var installWaiters: [(minimum: Int, continuation: CheckedContinuation<Void, Never>)] = []
         private var fenceWaiters:
@@ -198,7 +283,7 @@ public actor MLModelInstaller {
         } else {
             expectedArtifacts = nil
         }
-        return Self.readVerifiedRecord(
+        return try? Self.readVerifiedRecord(
             at: layout.installRecordURL(for: entry.id, revision: revision),
             expecting: entry.id,
             revision: revision,
@@ -218,7 +303,7 @@ public actor MLModelInstaller {
         return
             revisions
             .compactMap { revision in
-                Self.readVerifiedRecord(
+                try? Self.readVerifiedRecord(
                     at: layout.installRecordURL(for: entry.id, revision: revision),
                     expecting: entry.id,
                     revision: revision,
@@ -232,6 +317,8 @@ public actor MLModelInstaller {
 
     /// Download and install `entry` from its pinned plan. Progress covers download bytes only;
     /// verification/installation are separate lifecycle phases.
+    /// Return from the progress callback before awaiting cancellation or removal of the install.
+    /// Those operations wait for the callback to finish.
     public func install(
         _ entry: MLModelCatalogEntry,
         onProgress: @escaping @Sendable (MLModelTransferProgress) async -> Void
@@ -248,52 +335,56 @@ public actor MLModelInstaller {
             artifacts: plan.items.map(\.artifact).sorted { $0.relativePath < $1.relativePath }
         )
         let destinationKey = InstallDestinationKey(modelID: entry.id, revision: plan.revision)
-        guard !isFenced(entry.id) else {
-            throw MLModelInstallError.cancelled
-        }
 
         while true {
+            try Task.checkCancellation()
             guard !isFenced(entry.id) else {
                 throw MLModelInstallError.cancelled
             }
             if let existing = inFlight[destinationKey] {
+                let ownsInstall = existing.requestKey == requestKey && existing.activity.addOwnerIfLive()
                 #if DEBUG
                     beginInstallWaiter()
                     defer { endInstallWaiter() }
+                    Self.beforeWaitingForInstalls?()
                 #endif
-                let record = try await existing.task.value
-                guard !isFenced(entry.id) else {
+                let result = await waitForResult(of: existing, asOwner: ownsInstall)
+                try Task.checkCancellation()
+                if ownsInstall { return try result.get() }
+                guard !existing.activity.wasFenced, !isFenced(entry.id) else {
                     throw MLModelInstallError.cancelled
-                }
-                if existing.requestKey == requestKey {
-                    return record
                 }
                 if inFlight[destinationKey]?.token == existing.token {
                     inFlight[destinationKey] = nil
                 }
                 continue
             }
-            if let installed = installedRecord(for: entry, revision: plan.revision) {
-                return installed
-            }
-
+            let installed = installedRecord(for: entry, revision: plan.revision)
             try Task.checkCancellation()
+            if let installed { return installed }
             let layout = self.layout
             let transport = self.transport
             let now = self.now
             let availableCapacity = self.availableCapacity
+            let activity = InstallActivity()
             let install = InFlightInstall(
                 requestKey: requestKey,
+                activity: activity,
                 task: Task {
-                    try await Self.performInstall(
-                        entry: entry,
-                        plan: plan,
-                        layout: layout,
-                        transport: transport,
-                        now: now,
-                        availableCapacity: availableCapacity,
-                        onProgress: onProgress
-                    )
+                    do {
+                        return try await Self.performInstall(
+                            entry: entry,
+                            plan: plan,
+                            layout: layout,
+                            transport: transport,
+                            now: now,
+                            availableCapacity: availableCapacity,
+                            activity: activity,
+                            onProgress: onProgress
+                        )
+                    } catch is CancellationError {
+                        throw MLModelInstallError.cancelled
+                    }
                 })
             inFlight[destinationKey] = install
             // Clear only our entry: a cancel + fresh install may have replaced it while we awaited.
@@ -302,8 +393,26 @@ public actor MLModelInstaller {
                     inFlight[destinationKey] = nil
                 }
             }
-            return try await install.task.value
+            let result = await waitForResult(of: install, asOwner: true)
+            try Task.checkCancellation()
+            return try result.get()
         }
+    }
+
+    private func waitForResult(
+        of install: InFlightInstall, asOwner ownsInstall: Bool
+    ) async -> Result<MLModelInstallRecord, Error> {
+        let result = await withTaskCancellationHandler {
+            await install.task.result
+        } onCancel: {
+            if ownsInstall && install.activity.ownerCancelled() {
+                install.task.cancel()
+            }
+        }
+        #if DEBUG
+            if !ownsInstall { await Self.afterWaitingForPredecessor?() }
+        #endif
+        return result
     }
 
     /// Install `entry` by copying a developer-provided local artifact directory. Checksums are
@@ -335,9 +444,9 @@ public actor MLModelInstaller {
             "local-"
             + SHA256.hash(data: Data(combined.utf8)).lowercaseHexString.prefix(16)
 
-        if let installed = installedRecord(for: entry, revision: String(revision)) {
-            return installed
-        }
+        let installed = installedRecord(for: entry, revision: String(revision))
+        try Task.checkCancellation()
+        if let installed { return installed }
 
         let staging = layout.stagingDirectory(for: entry.id, revision: String(revision))
         try? fm.removeItem(at: staging)
@@ -347,7 +456,7 @@ public actor MLModelInstaller {
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try fm.copyItem(at: artifactDirectory.appendingPathComponent(spec.relativePath), to: destination)
         }
-        return try Self.promote(
+        let prepared = try Self.preparePromotion(
             staging: staging,
             entry: entry,
             revision: String(revision),
@@ -355,6 +464,9 @@ public actor MLModelInstaller {
             layout: layout,
             installedAt: now()
         )
+        try Task.checkCancellation()
+        try prepared.replaceDestination()
+        return prepared.recordAfterPublication()
     }
 
     /// Remove every installed and partial revision of `entry` (used after model switches).
@@ -410,14 +522,19 @@ public actor MLModelInstaller {
     /// only while it still holds the cancelled install's token, so the registry itself is never copied or rebuilt
     /// across the await.
     private func cancelRegisteredInstalls(for id: MLModelID? = nil) async {
-        var cancelled: [(key: InstallDestinationKey, token: UUID, task: Task<MLModelInstallRecord, Error>)] = []
+        var cancelled: [(key: InstallDestinationKey, install: InFlightInstall)] = []
         for (key, install) in inFlight where id == nil || key.modelID == id {
-            cancelled.append((key, install.token, install.task))
+            cancelled.append((key, install))
         }
-        for install in cancelled { install.task.cancel() }
-        for install in cancelled { _ = try? await install.task.value }
-        for install in cancelled where inFlight[install.key]?.token == install.token {
-            inFlight[install.key] = nil
+        for (_, install) in cancelled where install.activity.requestCancellation() {
+            install.task.cancel()
+        }
+        #if DEBUG
+            Self.beforeWaitingForInstalls?()
+        #endif
+        for (_, install) in cancelled { _ = await install.task.result }
+        for (key, install) in cancelled where inFlight[key]?.token == install.token {
+            inFlight[key] = nil
         }
     }
 
@@ -523,6 +640,7 @@ public actor MLModelInstaller {
         transport: any MLModelArtifactTransport,
         now: @Sendable () -> Date,
         availableCapacity: @Sendable (URL) -> Int64?,
+        activity: InstallActivity,
         onProgress: @escaping @Sendable (MLModelTransferProgress) async -> Void
     ) async throws -> MLModelInstallRecord {
         let fm = FileManager.default
@@ -540,16 +658,17 @@ public actor MLModelInstaller {
         // The app can stop after the atomic record write, before the directory rename.
         // Reuse the installed-record verifier; a marker alone never authorizes model loading.
         if try fm.contentsOfDirectory(atPath: staging.path).contains(MLModelInstallLayout.installRecordFileName) {
-            if let record = readVerifiedRecord(
+            if let record = try readVerifiedRecord(
                 at: staging.appendingPathComponent(MLModelInstallLayout.installRecordFileName),
                 expecting: entry.id,
                 revision: plan.revision,
                 compatibility: MLModelInstallCompatibility(entry: entry),
                 expectedArtifacts: plan.items.map(\.artifact),
-                installDirectory: staging
+                installDirectory: staging,
+                cancellable: true
             ) {
                 try Task.checkCancellation()
-                return try promote(
+                let prepared = try preparePromotion(
                     staging: staging,
                     entry: entry,
                     revision: plan.revision,
@@ -558,6 +677,7 @@ public actor MLModelInstaller {
                     installedAt: record.installedAt,
                     recoveredRecord: record
                 )
+                return try await publish(prepared, activity: activity)
             }
             // A failed verification invalidates the whole recorded install, including partials.
             // Propagate deletion errors so a retry cannot silently keep the poisoned tree.
@@ -587,9 +707,9 @@ public actor MLModelInstaller {
             let partial = destination.appendingPathExtension("partial")
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-            if verifyFile(at: destination, against: item.artifact) != nil {
+            if try verifyFile(at: destination, against: item.artifact, cancellable: true) != nil {
                 // An interrupted promotion may have left a complete verified partial.
-                if verifyFile(at: partial, against: item.artifact) == nil {
+                if try verifyFile(at: partial, against: item.artifact, cancellable: true) == nil {
                     try? fm.removeItem(at: destination)
                     try fm.moveItem(at: partial, to: destination)
                 } else {
@@ -606,14 +726,14 @@ public actor MLModelInstaller {
                             await onProgress(
                                 MLModelTransferProgress(bytesReceived: base + received, totalBytes: totalBytes))
                         }
-                    } catch is CancellationError {
-                        throw MLModelInstallError.cancelled
+                    } catch let cancellation as CancellationError {
+                        throw cancellation
                     } catch {
                         // A full disk surfaces through several URLSession and POSIX error shapes.
                         // Measure again instead of guessing from the error.
                         throw insufficientStorage() ?? error
                     }
-                    if let failure = verifyFile(at: partial, against: item.artifact) {
+                    if let failure = try verifyFile(at: partial, against: item.artifact, cancellable: true) {
                         // A completed but invalid transfer must not poison future resumes.
                         try? fm.removeItem(at: partial)
                         throw failure
@@ -628,14 +748,17 @@ public actor MLModelInstaller {
 
         try Task.checkCancellation()
         for item in plan.items {
+            #if DEBUG
+                await beforeFinalVerification?()
+            #endif
             let destination = staging.appendingPathComponent(item.artifact.relativePath)
-            if let failure = verifyFile(at: destination, against: item.artifact) {
+            if let failure = try verifyFile(at: destination, against: item.artifact, cancellable: true) {
                 throw failure
             }
             try? fm.removeItem(at: destination.appendingPathExtension("partial"))
         }
 
-        return try promote(
+        let prepared = try preparePromotion(
             staging: staging,
             entry: entry,
             revision: plan.revision,
@@ -643,11 +766,11 @@ public actor MLModelInstaller {
             layout: layout,
             installedAt: now()
         )
+        return try await publish(prepared, activity: activity)
     }
 
-    /// Atomically promote a fully verified staging directory into the install location and
-    /// stamp it with its install record. The rename is the transaction point.
-    private static func promote(
+    /// Stamp a verified staging directory with its record before publication.
+    private static func preparePromotion(
         staging: URL,
         entry: MLModelCatalogEntry,
         revision: String,
@@ -655,7 +778,7 @@ public actor MLModelInstaller {
         layout: MLModelInstallLayout,
         installedAt: Date,
         recoveredRecord: MLModelInstallRecord? = nil
-    ) throws -> MLModelInstallRecord {
+    ) throws -> PreparedInstall {
         let fm = FileManager.default
         let normalizedSpecs = specs.sorted { $0.relativePath < $1.relativePath }
         guard let modelRootPath = MLModelInstallLayout.modelRootPath(in: normalizedSpecs.map(\.relativePath)) else {
@@ -715,17 +838,27 @@ public actor MLModelInstaller {
 
         let installDir = layout.installDirectory(for: entry.id, revision: revision)
         try fm.createDirectory(at: installDir.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? fm.removeItem(at: installDir)
-        try fm.moveItem(at: staging, to: installDir)
-        #if ENCRYPTED_MEMORIES_UPGRADE_TEST
-            UpgradeTestProbe.checkpoint("model.promoted")
-        #endif
-
-        return record
+        return PreparedInstall(staging: staging, destination: installDir, record: record)
     }
 
-    /// `nil` when the file matches the spec; otherwise the error describing the mismatch.
-    private static func verifyFile(at url: URL, against spec: MLModelArtifactSpec) -> MLModelInstallError? {
+    private static func publish(
+        _ prepared: PreparedInstall, activity: InstallActivity
+    ) async throws -> MLModelInstallRecord {
+        try Task.checkCancellation()
+        #if DEBUG
+            await beforePublishing?()
+        #endif
+        try activity.publish(prepared)
+        #if DEBUG
+            await afterPublishing?()
+        #endif
+        return prepared.recordAfterPublication()
+    }
+
+    /// `nil` when the file matches the spec; otherwise the error describing the mismatch. Cancellation throws.
+    private static func verifyFile(
+        at url: URL, against spec: MLModelArtifactSpec, cancellable: Bool
+    ) throws -> MLModelInstallError? {
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
             values.isRegularFile == true,
             values.isSymbolicLink != true
@@ -739,7 +872,15 @@ public actor MLModelInstaller {
                 actual: (try? fileSize(of: url)) ?? -1
             )
         }
-        guard let digest = try? sha256Hex(of: url), digest == spec.sha256 else {
+        let digest: String
+        do {
+            digest = try sha256Hex(of: url, cancellable: cancellable)
+        } catch let cancellation as CancellationError {
+            throw cancellation
+        } catch {
+            return .checksumMismatch(artifact: spec.relativePath)
+        }
+        guard digest == spec.sha256 else {
             return .checksumMismatch(artifact: spec.relativePath)
         }
         return nil
@@ -751,8 +892,9 @@ public actor MLModelInstaller {
         revision: String,
         compatibility: MLModelInstallCompatibility,
         expectedArtifacts: [MLModelArtifactSpec]?,
-        installDirectory: URL
-    ) -> MLModelInstallRecord? {
+        installDirectory: URL,
+        cancellable: Bool = false
+    ) throws -> MLModelInstallRecord? {
         guard let data = try? Data(contentsOf: recordURL),
             let record = try? JSONDecoder().decode(MLModelInstallRecord.self, from: data),
             record.modelID == id,
@@ -779,7 +921,7 @@ public actor MLModelInstaller {
         else { return nil }
         for artifact in record.artifacts {
             let url = installDirectory.appendingPathComponent(artifact.relativePath)
-            guard verifyFile(at: url, against: artifact) == nil else { return nil }
+            guard try verifyFile(at: url, against: artifact, cancellable: cancellable) == nil else { return nil }
         }
         return record
     }
@@ -848,14 +990,22 @@ public actor MLModelInstaller {
 
     // MARK: - File helpers
 
-    static func sha256Hex(of url: URL) throws -> String {
+    static func sha256Hex(of url: URL, cancellable: Bool = true) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 4 << 20), !chunk.isEmpty {
+        while true {
+            if cancellable { try Task.checkCancellation() }
+            let chunk = try handle.read(upToCount: 4 << 20)
+            #if DEBUG
+                didReadArtifactChunk?(chunk?.isEmpty != false)
+            #endif
+            guard let chunk, !chunk.isEmpty else { break }
             hasher.update(data: chunk)
         }
-        return hasher.finalize().lowercaseHexString
+        let digest = hasher.finalize().lowercaseHexString
+        if cancellable { try Task.checkCancellation() }
+        return digest
     }
 
     private static func fileSize(of url: URL) throws -> Int64 {

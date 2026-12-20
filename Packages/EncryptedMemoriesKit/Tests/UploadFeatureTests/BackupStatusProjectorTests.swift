@@ -88,6 +88,86 @@ final class BackupStatusProjectorTests: XCTestCase {
         await projector.stop()
     }
 
+    #if DEBUG
+        func testAnOverlappingReadCannotRestoreCompletion() async throws {
+            let queue = try XCTUnwrap(queue)
+            XCTAssertTrue(queue.upsert(entry(id: "backed-up", state: .completed)))
+            let projector = BackupStatusProjector(queue: queue)
+            let generation = UUID()
+            let context = BackupStatusProjectionContext()
+            let recorder = Recorder()
+            await projector.start(generation: generation, context: context) { recorder.append($0) }
+            XCTAssertEqual(recorder.values.last?.status.phase, .completed)
+
+            let emptyRead = heldProjection(projector, context: context, generation: generation)
+            var read = emptyRead.started.makeAsyncIterator()
+            let readStarted = await read.next() != nil
+            XCTAssertTrue(readStarted)
+            XCTAssertTrue(queue.upsert(entry(id: "new-photo", state: .discovered)))
+            let busy = await projector.projectNow(context: context, generation: generation, revision: 1)
+            XCTAssertEqual(busy?.status.phase, .waiting)
+            XCTAssertEqual(busy?.status.hasOutstandingWork, true)
+            emptyRead.release.finish()
+
+            let result = await emptyRead.task.value
+            XCTAssertEqual(result, busy)
+            XCTAssertEqual(recorder.values.map(\.status.phase), [.completed, .waiting])
+            await projector.stop()
+        }
+
+        func testAnExplicitReadReturnsTheProjectionOfTheHeldSuccessor() async throws {
+            let queue = try XCTUnwrap(queue)
+            XCTAssertTrue(queue.upsert(entry(id: "backed-up", state: .completed)))
+            let projector = BackupStatusProjector(queue: queue)
+            let generation = UUID()
+            let context = BackupStatusProjectionContext()
+            let recorder = Recorder()
+            await projector.start(generation: generation, context: context) { recorder.append($0) }
+
+            let emptyRead = heldProjection(projector, context: context, generation: generation)
+            var emptyStarts = emptyRead.started.makeAsyncIterator()
+            let emptyStarted = await emptyStarts.next() != nil
+            XCTAssertTrue(emptyStarted)
+            XCTAssertTrue(queue.upsert(entry(id: "new-photo", state: .discovered)))
+            let busyRead = heldProjection(projector, context: context, generation: generation)
+            var busyStarts = busyRead.started.makeAsyncIterator()
+            let busyStarted = await busyStarts.next() != nil
+            XCTAssertTrue(busyStarted)
+            emptyRead.release.finish()
+            busyRead.release.finish()
+
+            let busy = await busyRead.task.value
+            let result = await emptyRead.task.value
+            XCTAssertEqual(busy?.revision, 1)
+            XCTAssertEqual(busy?.status.hasOutstandingWork, true)
+            XCTAssertEqual(result, busy)
+            XCTAssertEqual(recorder.values.map(\.status.phase), [.completed, .waiting])
+            await projector.stop()
+        }
+
+        private func heldProjection(
+            _ projector: BackupStatusProjector, context: BackupStatusProjectionContext, generation: UUID
+        ) -> (
+            task: Task<BackupStatusProjection?, Never>,
+            started: AsyncStream<Void>,
+            release: AsyncStream<Void>.Continuation
+        ) {
+            let (started, announceRead) = AsyncStream<Void>.makeStream()
+            let (release, resumeRead) = AsyncStream<Void>.makeStream()
+            let task = Task {
+                defer { announceRead.finish() }
+                return await BackupStatusProjector.$beforeFileClaimFilter.withValue({
+                    announceRead.yield()
+                    var releases = release.makeAsyncIterator()
+                    _ = await releases.next()
+                }) {
+                    await projector.projectNow(context: context, generation: generation, revision: 1)
+                }
+            }
+            return (task, started, resumeRead)
+        }
+    #endif
+
     func testStopReleasesTheProjectorAndItsCallbackOwner() async {
         var projector: BackupStatusProjector? = BackupStatusProjector(queue: queue)
         var recorder: Recorder? = Recorder()
@@ -121,6 +201,39 @@ final class BackupStatusProjectorTests: XCTestCase {
         XCTAssertEqual(projection.progress.total, 1)
         XCTAssertEqual(projection.progress.waiting, 1)
         XCTAssertEqual(projection.status.phase, .waiting)
+        await projector.stop()
+    }
+
+    func testFirstWorkDuringAScanPublishesWithoutWaitingForTheThrottle() async throws {
+        XCTAssertTrue(queue.upsert(entry(id: "already-backed-up", state: .completed)))
+        let clock = Date(timeIntervalSinceReferenceDate: 42)
+        let projector = BackupStatusProjector(queue: queue, coalescingInterval: 3_600, now: { clock })
+        let generation = UUID()
+        let recorder = Recorder()
+        var context = BackupStatusProjectionContext()
+        await projector.start(generation: generation, context: context) { recorder.append($0) }
+        var stabilizer = BackupStatusStabilizer()
+        let completed = BackupStatusPresentation(try XCTUnwrap(recorder.values.last?.status))
+        XCTAssertEqual(stabilizer.ingest(completed, now: clock).display.accessory, .success)
+
+        context.isScanning = true
+        context.isRunning = true
+        _ = await projector.projectNow(context: context, generation: generation, revision: 1)
+        projector.submit(
+            BackupSyncProgress(summary: try XCTUnwrap(queue.summary()), isRunning: true), generation: generation)
+        await projector.drainSubmittedEvents()
+        let emptyScan = BackupStatusPresentation(try XCTUnwrap(recorder.values.last?.status))
+        XCTAssertEqual(stabilizer.ingest(emptyScan, now: clock).display.accessory, .success)
+
+        XCTAssertTrue(queue.upsert(entry(id: "new-photo", state: .discovered)))
+        projector.submit(
+            BackupSyncProgress(summary: try XCTUnwrap(queue.summary()), isRunning: true), generation: generation)
+        await projector.drainSubmittedEvents()
+        let status = try XCTUnwrap(recorder.values.last?.status)
+        XCTAssertEqual(status.phase, .scanning)
+        XCTAssertTrue(status.hasOutstandingWork)
+        let admitted = BackupStatusPresentation(status)
+        XCTAssertEqual(stabilizer.ingest(admitted, now: clock).display, admitted)
         await projector.stop()
     }
 

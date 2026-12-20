@@ -187,7 +187,7 @@ public actor MLSmartSearchLifecycle {
     private var startIntentSequence: UInt64 = 0
     private var recommendedStartTask: Task<Void, Never>?
     /// The model whose download runs now, so choosing another first model can stop it.
-    private var downloadingModelID: MLModelID?
+    private var hostedDownloads: [UUID: (generation: UInt64, owner: Task<MLModelInstallRecord, Error>)] = [:]
 
     /// `true` while a model switch is mid-flight: the still-running old-epoch index loop must
     /// not overwrite switch/download phases.
@@ -677,12 +677,8 @@ public actor MLSmartSearchLifecycle {
         activationGeneration &+= 1
         let selectionGeneration = activationGeneration
         blockedRuntimeFailure = nil
-        // Another first model while the first one still downloads: stop that download instead of finishing
-        // it for nothing. Its caller sees the newer generation and gives up.
-        if activeModel == nil, let downloading = downloadingModelID, downloading != id {
-            await deps.installer.cancelInstall(of: downloading)
-            guard selectionIsCurrent(selectionGeneration) else { return }
-        }
+        await retireSupersededDownloads(keeping: selectionGeneration)
+        guard selectionIsCurrent(selectionGeneration) else { return }
 
         let previousSelection = persistent.selectedModelID
         let previousActivatedRevision = persistent.activatedRevision
@@ -1213,6 +1209,7 @@ public actor MLSmartSearchLifecycle {
     private func stopActivations() async {
         let tasks = Array(activationTasks.values)
         for task in tasks { task.cancel() }
+        for download in hostedDownloads.values { download.owner.cancel() }
         // Installer children are deliberately coalesced, not cancelled by a single caller.
         // This lifecycle-wide stop owns every installation, so cancel them before joining callers.
         await deps.installer.cancelAllInstalls()
@@ -1532,9 +1529,14 @@ public actor MLSmartSearchLifecycle {
         startIndexingLoopIfAvailable()
     }
 
-    private func isSuperseded(_ expectedGeneration: UInt64?) -> Bool {
-        guard let expectedGeneration else { return false }
-        return isShutDown || activationGeneration != expectedGeneration
+    private func retireSupersededDownloads(keeping generation: UInt64) async {
+        let superseded = hostedDownloads.values.filter { $0.generation != generation }
+        for download in superseded { download.owner.cancel() }
+        for download in superseded { _ = await download.owner.result }
+    }
+
+    private func isSuperseded(_ expectedGeneration: UInt64) -> Bool {
+        isShutDown || activationGeneration != expectedGeneration
     }
 
     /// Download + verify + install `entry`. Returns the record, or `nil` after reporting a
@@ -1542,7 +1544,7 @@ public actor MLSmartSearchLifecycle {
     private func downloadAndInstall(
         _ entry: MLModelCatalogEntry,
         preserving previousModel: MLInstalledModel? = nil,
-        expectedGeneration: UInt64? = nil
+        expectedGeneration: UInt64
     ) async -> MLModelInstallRecord? {
         if isSuperseded(expectedGeneration) { return nil }
         guard isNotPaused else {
@@ -1555,13 +1557,22 @@ public actor MLSmartSearchLifecycle {
         phase = .downloading(MLModelTransferProgress(bytesReceived: 0, totalBytes: entry.downloadPlan?.totalByteCount))
         lastEmittedDownloadFraction = -1
         emit()
-        downloadingModelID = entry.id
-        defer { if downloadingModelID == entry.id { downloadingModelID = nil } }
-        do {
-            let record = try await deps.installer.install(entry) { [weak self] progress in
+        let id = UUID()
+        let owner = Task { [weak self, installer = deps.installer] in
+            try await installer.install(entry) { [weak self] progress in
                 guard let self else { return }
                 await self.noteDownloadProgress(progress, expectedGeneration: expectedGeneration)
             }
+        }
+        hostedDownloads[id] = (expectedGeneration, owner)
+        defer { hostedDownloads[id] = nil }
+        do {
+            let record = try await withTaskCancellationHandler {
+                try await owner.value
+            } onCancel: {
+                owner.cancel()
+            }
+            try Task.checkCancellation()
             if isSuperseded(expectedGeneration) { return nil }
             phase = .installing
             emit()
@@ -1639,7 +1650,7 @@ public actor MLSmartSearchLifecycle {
 
     private func noteDownloadProgress(
         _ progress: MLModelTransferProgress,
-        expectedGeneration: UInt64? = nil
+        expectedGeneration: UInt64
     ) {
         if isSuperseded(expectedGeneration) { return }
         guard case .downloading = phase else { return }
@@ -2617,6 +2628,9 @@ public actor MLSmartSearchLifecycle {
                 || previousEntry.downloadPlan != entry.downloadPlan
         {
             activationGeneration &+= 1
+            let refreshGeneration = activationGeneration
+            await retireSupersededDownloads(keeping: refreshGeneration)
+            guard selectionIsCurrent(refreshGeneration) else { return }
         }
 
         let needsActivation: Bool

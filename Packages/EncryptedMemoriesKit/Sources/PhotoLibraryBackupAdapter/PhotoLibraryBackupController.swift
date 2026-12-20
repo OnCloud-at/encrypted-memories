@@ -2569,7 +2569,10 @@ public final class PhotoLibraryBackupController {
         onLibraryChange?()
     }
 
-    private func noteCatalogPageWritten() {
+    private func noteCatalogPageWritten() async {
+        if activeRefreshScan != nil, !status.hasOutstandingWork {
+            await refreshFromQueue()?.value
+        }
         onCatalogPageWritten?()
     }
 
