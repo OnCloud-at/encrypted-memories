@@ -104,14 +104,12 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertTrue(label.waitForHostedExistence())
         XCTAssertEqual(label.value as? String, "hidden 0 0", "the date label is not permanent")
         var shows = 0
-        var turned = false
         for orientation in [UIDeviceOrientation.landscapeLeft, UIDeviceOrientation.landscapeRight] {
             // A turn straight from one landscape side to the other keeps the window size, so `turnWindow` returns at
             // once while the turn still runs, and the drag after it often moves nothing. A turn through portrait
             // changes the size, which `turnWindow` waits for.
-            if turned { XCTAssertTrue(app.turnWindow(to: .portrait), "the window must return to portrait") }
+            if shows > 0 { XCTAssertTrue(app.turnWindow(to: .portrait), "the window must return to portrait") }
             guard app.turnWindow(to: orientation) else { continue }
-            turned = true
             let window = app.windows.firstMatch
             XCTAssertGreaterThan(window.frame.width, window.frame.height, "the window must be landscape")
             shows += 1
@@ -134,7 +132,8 @@ final class MobileLibraryUITests: XCTestCase {
                 wait(for: label, "value == 'hidden \(shows) \(shows)'", timeout: 10),
                 "the label fades out after the scrolling stops")
         }
-        try XCTSkipUnless(turned, "The window stays in portrait on this display")
+        try XCTSkipUnless(shows > 0, "The window stays in portrait on this display")
+        XCTAssertEqual(shows, 2, "the window must turn to both landscape orientations")
     }
 
     /// A slow scroll reveals the native thumb. Resolve it once after the movement, before it fades.

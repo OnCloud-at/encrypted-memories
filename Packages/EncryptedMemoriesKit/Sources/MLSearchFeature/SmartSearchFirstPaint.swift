@@ -30,10 +30,10 @@ struct SmartSearchFirstPaint: Codable, Sendable, Equatable {
     /// favorites stay out: a saved record cannot check them before the favorites are read. The favorites chip is a
     /// media-type row that lists the favorites.
     static func isEligible(_ row: TimelineSearchSuggestion) -> Bool {
+        guard !row.dependsOnFavorites else { return false }
         switch row.kind {
-        case .place, .placeSeason, .onThisDay, .favorites: false
-        case .mediaType: row.id != "media:\(PhotoTag.favorites.rawValue)"
-        case .date, .trip, .season, .concept: true
+        case .place, .placeSeason, .onThisDay, .favorites: return false
+        case .date, .trip, .season, .concept, .mediaType: return true
         }
     }
 

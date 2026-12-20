@@ -9,6 +9,27 @@ import TimelineCore
 public final class SmartSearchDiscoveryScheduler {
     public private(set) var discovery: SmartSearchDiscoveryModel
     public private(set) var isRefreshing = false
+    @ObservationIgnored private let selectionOwner = UUID()
+    private var selectionInputRevision = 0
+
+    public struct SavedSelection: Equatable, Sendable {
+        fileprivate let row: TimelineSearchSuggestion
+        fileprivate let owner: UUID
+        fileprivate let generation: UInt64
+        fileprivate let searchState: String
+    }
+
+    public struct SavedSelectionRequest: Equatable, Sendable {
+        fileprivate let selection: SavedSelection
+        fileprivate let text: String
+        fileprivate let content: SmartSearchContentIdentity
+        fileprivate let snapshot: MLSmartSearchSnapshot?
+        fileprivate let scope: MLSearchScope
+        fileprivate let inputRevision: Int
+        fileprivate let discovery: ObjectIdentifier
+        fileprivate let settledGeneration: Int
+        fileprivate let isCurrent: Bool
+    }
 
     private struct Input: Sendable {
         let sections: [TimelineSection]
@@ -80,7 +101,6 @@ public final class SmartSearchDiscoveryScheduler {
     @ObservationIgnored private var firstPaintWrittenContentKey: String?
     @ObservationIgnored private var previewWarmer: SmartSearchDiscoveryModel.PreviewWarmer?
     /// The previews that were already decoded, so a later stage or a restore does not decode them again.
-    @ObservationIgnored private var warmedPreviews: Set<PhotoUID> = []
     /// How long a publish waits for the previews to decode. The grid goes first; rows are never held longer.
     @ObservationIgnored private let previewWarmTimeout: Duration
 
@@ -91,6 +111,7 @@ public final class SmartSearchDiscoveryScheduler {
         func waitForRefreshForTesting() async { await task?.value }
         /// The saved-row reads and writes since the last wait, also after a reset dropped them.
         @ObservationIgnored private var firstPaintTasksForTesting: [Task<Void, Never>] = []
+        @ObservationIgnored var waitForPreviewWarmTimeoutForTesting: (@Sendable () async -> Void)?
         /// Ends when every saved-row read, check and write has finished, also those that a finished one started.
         /// Ends when no read, restore, check or refresh task is left and every saved-row write has finished, also
         /// those that a finished task started. The write handle stays set after the write, so it is awaited once.
@@ -327,6 +348,7 @@ public final class SmartSearchDiscoveryScheduler {
             cacheContentIsSettled: cacheContentIsSettled, firstPaintIsSettled: firstPaintIsSettled,
             indexedAssetCount: indexedAssetCount, searchEvidence: searchEvidence, cacheAccess: cacheAccess,
             firstPaintAccess: firstPaintAccess)
+        selectionInputRevision &+= 1
         failedKey = nil
         if input?.contentKey != waitingForPlaceKey { waitingForPlaceKey = nil }
         retryCount = 0
@@ -345,24 +367,136 @@ public final class SmartSearchDiscoveryScheduler {
         schedule(after: debounce)
     }
 
-    /// The decode of previews that a publish waits for: each preview once, and at most `previewWarmTimeout`.
-    private var warmer: SmartSearchDiscoveryModel.PreviewWarmer? {
-        guard let warm = previewWarmer else { return nil }
-        let timeout = previewWarmTimeout
-        return { [weak self] uids in
-            let fresh = await MainActor.run { self?.markWarmed(uids) ?? [] }
-            guard !fresh.isEmpty else { return }
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask { await warm(fresh) }
-                group.addTask { try? await Task.sleep(for: timeout) }
-                await group.next()
-                group.cancelAll()
-            }
+    public func beginSavedSelection(_ row: TimelineSearchSuggestion) -> SavedSelection {
+        SavedSelection(
+            row: row, owner: selectionOwner, generation: generation,
+            searchState: Self.firstPaintKey(input?.snapshot))
+    }
+
+    public func savedSelectionRequest(
+        _ selection: SavedSelection?, text: String, content: SmartSearchContentIdentity,
+        snapshot: MLSmartSearchSnapshot?, scope: MLSearchScope
+    ) -> SavedSelectionRequest? {
+        selection.map {
+            SavedSelectionRequest(
+                selection: $0, text: text, content: content, snapshot: snapshot, scope: scope,
+                inputRevision: selectionInputRevision, discovery: ObjectIdentifier(discovery),
+                settledGeneration: discovery.settledGeneration, isCurrent: discovery.isCurrent(content: content))
         }
     }
 
-    private func markWarmed(_ uids: [PhotoUID]) -> [PhotoUID] {
-        uids.filter { warmedPreviews.insert($0).inserted }
+    /// A chosen row can resolve while automatic suggestions yield to the active search. Compute its result
+    /// separately so selection never publishes or persists a new landing.
+    public func resolveSavedSelection(_ request: SavedSelectionRequest) async -> SmartSearchSavedSelection {
+        guard !Task.isCancelled, selectionIsCurrent(request.selection, snapshot: request.snapshot) else {
+            return .ended
+        }
+        guard request.inputRevision == selectionInputRevision else { return .waiting }
+        let lease = firstPaintLease
+        if let lease, !(await lease.isCurrent()) { return .ended }
+        guard !Task.isCancelled, selectionIsCurrent(request.selection, snapshot: input?.snapshot),
+            selectionInputRevision == request.inputRevision
+        else { return .waiting }
+        let published = publishedSelection(request)
+        guard published == .waiting else { return published }
+        guard let input, input.firstPaintIsSettled || input.cacheContentIsSettled,
+            request.content
+                == SmartSearchContentIdentity(
+                    timelineRevision: input.revision, favoriteUIDs: input.favorites)
+        else { return .waiting }
+        let computed = await computeSavedSelection(request.selection.row, input: input, content: request.content)
+        if let lease, !(await lease.isCurrent()) { return .ended }
+        guard !Task.isCancelled, selectionIsCurrent(request.selection, snapshot: self.input?.snapshot),
+            selectionInputRevision == request.inputRevision
+        else { return .waiting }
+        let latest = publishedSelection(request)
+        return latest == .waiting ? computed : latest
+    }
+
+    private func selectionIsCurrent(_ selection: SavedSelection, snapshot: MLSmartSearchSnapshot?) -> Bool {
+        selection.owner == selectionOwner && selection.generation == generation
+            && selection.searchState == Self.firstPaintKey(snapshot)
+    }
+
+    private func publishedSelection(_ request: SavedSelectionRequest) -> SmartSearchSavedSelection {
+        discovery.savedSelection(
+            request.selection.row, text: request.text, content: request.content, snapshot: request.snapshot,
+            scope: request.scope)
+    }
+
+    private func computeSavedSelection(
+        _ row: TimelineSearchSuggestion, input: Input, content: SmartSearchContentIdentity
+    ) async -> SmartSearchSavedSelection {
+        let visual = row.kind == .concept
+        let search: MLSearchConceptDiscovery.Search?
+        let covered: Int
+        let scannedUIDs: MLScannedUIDMembership
+        if visual {
+            covered = await input.indexedAssetCount()
+            guard covered > 0, !Task.isCancelled else { return .waiting }
+            do {
+                let batch: MLSearchBatchResults
+                if let lifecycle = input.controller?.lifecycleActor {
+                    batch = try await lifecycle.searchSuggestionEvidence(forSelectedSuggestion: true)
+                } else if let searchEvidence = input.searchEvidence {
+                    batch = try await searchEvidence()
+                } else {
+                    return .waiting
+                }
+                search = Self.conceptSearch(in: batch)
+                scannedUIDs = batch.scannedUIDs
+            } catch {
+                return .waiting
+            }
+        } else {
+            covered = 0
+            search = nil
+            scannedUIDs = []
+        }
+        guard !Task.isCancelled else { return .waiting }
+        let model = makeModel()
+        await model.refresh(
+            sections: input.sections, timelineRevision: input.revision, favoriteUIDs: input.favorites,
+            coordinates: [], snapshot: input.snapshot, indexedAssetCount: { covered }, search: search,
+            includeVisualConcepts: visual, metadataOnly: !visual,
+            allowsRepresentative: { !visual || scannedUIDs.contains($0) })
+        if let current = model.resolvableSuggestions(content: content, snapshot: input.snapshot)
+            .first(where: { $0.id == row.id })
+        {
+            return .resolved(current)
+        }
+        return input.libraryIsSettled && model.isDecisive(for: row.kind, content: content) ? .ended : .waiting
+    }
+
+    /// A preview can take longer to decode than the landing can wait. Race the completion signal, so
+    /// cancelling the wait never joins a decode that has already started on its execution queue.
+    private var warmer: SmartSearchDiscoveryModel.PreviewWarmer? {
+        guard let warm = previewWarmer else { return nil }
+        let timeout = previewWarmTimeout
+        let wait: @Sendable () async -> Void = { try? await Task.sleep(for: timeout) }
+        #if DEBUG
+            let waitForTimeout = waitForPreviewWarmTimeoutForTesting ?? wait
+        #else
+            let waitForTimeout = wait
+        #endif
+        return { uids in
+            guard !uids.isEmpty, !Task.isCancelled else { return }
+            let (completion, signal) = AsyncStream<Void>.makeStream()
+            let work = Task {
+                await warm(uids)
+                signal.finish()
+            }
+            await withTaskCancellationHandler {
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { for await _ in completion {} }
+                    group.addTask { await waitForTimeout() }
+                    await group.next()
+                    group.cancelAll()
+                }
+            } onCancel: {
+                work.cancel()
+            }
+        }
     }
 
     /// Photos of `previous` that `current` removed or changed as suggestions see them. Consecutive timelines
@@ -436,7 +570,6 @@ public final class SmartSearchDiscoveryScheduler {
         firstPaintCheckTask = nil
         firstPaintWrittenContentKey = nil
         previewWarmer = nil
-        warmedPreviews = []
         task = nil
         observer = nil
         input = nil
@@ -600,8 +733,7 @@ public final class SmartSearchDiscoveryScheduler {
                     let snapshot =
                         exact
                         ? saved.snapshot
-                        : saved.snapshot.provisional(
-                            library: Set(input.sections.lazy.flatMap(\.items).map(\.uid)), favorites: input.favorites)
+                        : saved.snapshot.provisional(sections: input.sections, favorites: input.favorites)
                     return PreparedCache(
                         fingerprint: fingerprints.content, assetFingerprint: fingerprints.assets, saved: saved,
                         snapshot: snapshot, exact: exact,
@@ -1098,18 +1230,13 @@ public final class SmartSearchDiscoveryScheduler {
             }
         }
         guard let evidence else { return false }
-        let matchesByPrompt = Dictionary(
-            uniqueKeysWithValues: evidence.results.map { ($0.queryText, $0.results.map(\.uid)) })
         let replacesEmptyPreviews = !previous.forYou.contains {
             !$0.representativeUIDs.isEmpty || $0.kind == .concept || $0.kind == .place || $0.kind == .placeSeason
         }
         await model.refresh(
             sections: input.sections, timelineRevision: input.revision, favoriteUIDs: input.favorites,
             coordinates: input.coordinates, snapshot: input.snapshot, indexedAssetCount: { covered },
-            search: { prompt, limit in
-                guard let matches = matchesByPrompt[prompt] else { throw MLSmartSearchQueryError.unavailable }
-                return Array(matches.prefix(max(0, limit)))
-            },
+            search: Self.conceptSearch(in: evidence),
             allowsRepresentative: { evidence.scannedUIDs.contains($0) },
             previewsDidPublish: {
                 // First usable previews need not wait for geocoding. Keep existing places even without preview photos.
@@ -1129,6 +1256,15 @@ public final class SmartSearchDiscoveryScheduler {
         guard model.lastRefreshCompleted else { return false }
         present(model)
         return await persistCompletedSuggestions(input)
+    }
+
+    private static func conceptSearch(in evidence: MLSearchBatchResults) -> MLSearchConceptDiscovery.Search {
+        let matchesByPrompt = Dictionary(
+            uniqueKeysWithValues: evidence.results.map { ($0.queryText, $0.results.map(\.uid)) })
+        return { prompt, limit in
+            guard let matches = matchesByPrompt[prompt] else { throw MLSmartSearchQueryError.unavailable }
+            return Array(matches.prefix(max(0, limit)))
+        }
     }
 
     deinit {

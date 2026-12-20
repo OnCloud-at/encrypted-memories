@@ -175,6 +175,40 @@ import TimelineCore
         #expect(shown.last == restored)
     }
 
+    @MainActor @Test func aProvisionalRestoreDoesNotEndASelectedTripItCannotResolve() throws {
+        let model = SmartSearchDiscoveryModel(refreshPolicy: .background) { _, _ in nil }
+        let previews = [uid("first"), uid("second")]
+        let trip = row("trip", kind: .trip, matching: Set(previews + [uid("removed")]), representatives: previews)
+        let season = row("season", kind: .season, matching: Set(previews), representatives: previews)
+        let stored = snapshot([trip, season])
+        let paint = SmartSearchFirstPaint.make(from: stored, state: Self.off)
+        let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
+        #expect(model.installFirstPaint(paint))
+        let selected = try #require(model.forYou(content: content, snapshot: nil).first)
+
+        let date = Date(timeIntervalSince1970: 0)
+        let items = previews.map { PhotoItem(uid: $0, captureTime: date, mediaType: "image/jpeg") }
+        let sections = [TimelineSection(id: "library", date: date, title: "", items: items)]
+        let provisional = try #require(stored.provisional(sections: sections, favorites: []))
+        model.restore(provisional, content: content, isExactContent: false)
+        #expect(model.savedSelection(selected, text: "trip", content: content, snapshot: nil, scope: .all) == .waiting)
+    }
+
+    @MainActor @Test func aFavoritesEditWithdrawsTheFavoritesChipBeforeARefresh() throws {
+        let model = SmartSearchDiscoveryModel(refreshPolicy: .background) { _, _ in nil }
+        let favorites: Set = [uid("first"), uid("second")]
+        let trip = row("trip", kind: .trip, matching: favorites)
+        let chip = row("media:\(PhotoTag.favorites.rawValue)", kind: .mediaType, matching: favorites)
+        let oldContent = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: favorites)
+        model.restore(
+            snapshot([trip, chip], forYou: [trip.id], chips: [chip.id]), content: oldContent, isExactContent: true)
+        #expect(model.chips.map(\.id) == [chip.id])
+
+        model.invalidateRows(affectedUIDs: [], favoritesChanged: true, locationsChanged: false)
+        #expect(model.chips.isEmpty)
+        #expect(model.forYou.map(\.id) == [trip.id])
+    }
+
     /// The answer of the first install attempt: later steps of the refresh publish rows, and then no install works.
     private actor Installed {
         var value: Bool?

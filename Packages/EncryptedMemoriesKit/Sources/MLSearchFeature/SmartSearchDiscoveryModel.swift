@@ -164,6 +164,8 @@ public final class SmartSearchDiscoveryModel {
     /// of `forYou` left out. Never displayed; a selected or typed suggestion is resolved against it, so a valid
     /// suggestion that is ranked out of the rows is still found. Observed, so hosts follow each publish.
     private var candidates: [TimelineSearchSuggestion] = []
+    /// A filtered restore can confirm a row it retained, but says nothing about a missing row.
+    @ObservationIgnored private var restoredProvisionalRows = false
     /// No on-device analysis is enabled, so only metadata suggestions exist.
     public private(set) var showsSmartSearchHint = false
 
@@ -236,7 +238,7 @@ public final class SmartSearchDiscoveryModel {
         let previousCount = candidates.count
         candidates.removeAll { row in
             (row.matchingUIDs.map { !$0.isDisjoint(with: affectedUIDs) } ?? false)
-                || (favoritesChanged && row.kind == .favorites)
+                || (favoritesChanged && row.dependsOnFavorites)
                 || (locationsChanged && (row.kind == .place || row.kind == .placeSeason))
         }
         guard candidates.count != previousCount else { return }
@@ -344,6 +346,7 @@ public final class SmartSearchDiscoveryModel {
         showsSmartSearchHint = snapshot.showsSmartSearchHint
         computedContent = content
         hasComputed = true
+        restoredProvisionalRows = !isExactContent
         // The exact result replaces every saved row. A provisional one replaces only the rows it has: a saved row
         // that it lacks stays while its previews are in the library.
         if isExactContent { replaceFirstPaint() }
@@ -618,7 +621,7 @@ public final class SmartSearchDiscoveryModel {
         }) {
             return .resolved(current)
         }
-        return hasComputed && isDecisive(for: saved.kind, content: content) ? .ended : .waiting
+        return !restoredProvisionalRows && isDecisive(for: saved.kind, content: content) ? .ended : .waiting
     }
 
     /// `rebind` for the published state of this model.
@@ -1013,6 +1016,7 @@ public final class SmartSearchDiscoveryModel {
     }
 
     private func publish(content: SmartSearchContentIdentity) {
+        restoredProvisionalRows = false
         forYou = Self.rankedForYou(metadata: metadata, concepts: concepts, places: places)
         chips = metadata.chips
         var seenIDs = Set<String>()
@@ -1087,12 +1091,20 @@ extension SmartSearchDiscoveryModel.PersistedSnapshot {
     /// while all its photos are favorites. Places and On This Day rows never come back: their content depends on
     /// the place policy and on the current day, which a changed fingerprint cannot tell apart. Photos that
     /// arrived since cannot enter a row, so nothing here bypasses the sensitive-content gate. Nil when no For You row stays.
-    func provisional(library: Set<PhotoUID>, favorites: Set<PhotoUID>) -> Self? {
+    func provisional(sections: [TimelineSection], favorites: Set<PhotoUID>) -> Self? {
+        let library = Set(sections.lazy.flatMap(\.items).map(\.uid))
+        let favoriteChipUIDs =
+            candidates.contains(where: \.isFavoritesChip)
+            ? TimelineSearchDiscovery.favoritesChipUIDs(sections: sections, favorites: favorites) : nil
         let kept = candidates.filter { row in
             switch row.kind {
             case .place, .placeSeason, .onThisDay: return false
-            case .favorites: if row.matchingUIDs?.isSubset(of: favorites) != true { return false }
             default: break
+            }
+            if row.isFavoritesChip {
+                guard let favoriteChipUIDs, row.matchingUIDs == favoriteChipUIDs else { return false }
+            } else if row.dependsOnFavorites, row.matchingUIDs?.isSubset(of: favorites) != true {
+                return false
             }
             return row.matchingUIDs?.isSubset(of: library) != false
                 && row.representativeUIDs.allSatisfy(library.contains)

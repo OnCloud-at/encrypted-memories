@@ -290,21 +290,39 @@ struct MobileSearchThumbnail: View {
     let cornerRadius: CGFloat
     let placeholderSymbol: String
     let thumbnailFeed: UIKitThumbnailFeed?
-    @State private var image: UIImage?
+    @State private var loaded: LoadedImage?
 
-    private struct LoadIdentity: Equatable {
+    struct LoadIdentity: Equatable {
         let uid: PhotoUID?
         let feed: ObjectIdentifier?
     }
 
+    struct LoadedImage {
+        let identity: LoadIdentity
+        let image: UIImage
+    }
+
+    private var loadIdentity: LoadIdentity {
+        LoadIdentity(uid: uid, feed: thumbnailFeed.map(ObjectIdentifier.init))
+    }
+
     /// A thumbnail that is already in memory shows in the first frame, without the placeholder.
-    private var shownImage: UIImage? {
-        image ?? uid.flatMap { thumbnailFeed?.memoryImage(for: $0) }
+    static func shownImage(
+        loaded: LoadedImage?, for identity: LoadIdentity, memoryImage: () -> UIImage?
+    ) -> UIImage? {
+        if let loaded, loaded.identity == identity { return loaded.image }
+        return memoryImage()
     }
 
     var body: some View {
-        ZStack {
-            if let image = shownImage {
+        let identity = loadIdentity
+        return ZStack {
+            if let image = Self.shownImage(
+                loaded: loaded, for: identity,
+                memoryImage: {
+                    uid.flatMap { thumbnailFeed?.memoryImage(for: $0) }
+                })
+            {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -318,17 +336,15 @@ struct MobileSearchThumbnail: View {
         .frame(width: size, height: size)
         .clipShape(.rect(cornerRadius: cornerRadius))
         .accessibilityHidden(true)
-        .task(id: LoadIdentity(uid: uid, feed: thumbnailFeed.map { ObjectIdentifier($0) })) {
+        .task(id: identity) {
             guard let uid, let thumbnailFeed else {
-                image = nil
+                loaded = nil
                 return
             }
-            image = thumbnailFeed.memoryImage(for: uid)
-            if image == nil {
-                let loaded = await thumbnailFeed.image(for: uid)
-                guard !Task.isCancelled else { return }
-                image = loaded
-            }
+            var image = thumbnailFeed.memoryImage(for: uid)
+            if image == nil { image = await thumbnailFeed.image(for: uid) }
+            guard !Task.isCancelled else { return }
+            loaded = image.map { LoadedImage(identity: identity, image: $0) }
         }
     }
 }

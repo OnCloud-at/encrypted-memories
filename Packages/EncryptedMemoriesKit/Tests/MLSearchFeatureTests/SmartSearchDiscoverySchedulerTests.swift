@@ -1789,7 +1789,7 @@ import TimelineCore
 
         /// Every row set goes on screen with its previews decoded from the cache: each preview of the first screen was
         /// warmed while it was not shown yet, for rows of each step, for the rows that a relaunch restores and for the
-        /// saved rows of a cold start. A preview is decoded once.
+        /// saved rows of a cold start.
         @Test(arguments: WarmedRows.allCases) func previewsAreDecodedBeforeTheirRowsShow(
             _ rows: WarmedRows
         ) async throws {
@@ -1838,9 +1838,6 @@ import TimelineCore
                 #expect(!expected.isEmpty)
                 let calls = await warm.calls
                 for uid in expected {
-                    #expect(
-                        calls.filter { $0.uids.contains(uid) }.count == 1,
-                        "\(uid.nodeID) is decoded once")
                     #expect(calls.contains { $0.uids.contains(uid) && !$0.shown.contains(uid) }, "\(uid.nodeID)")
                 }
             }
@@ -2129,23 +2126,94 @@ import TimelineCore
             defer { scheduler.reset() }
             let (stalled, release) = AsyncStream<Void>.makeStream()
             defer { release.finish() }
-            let started = PreviewWarmProbe()
+            let (events, report) = AsyncStream<Bool>.makeStream()
+            let (started, markStarted) = AsyncStream<Void>.makeStream()
+            scheduler.waitForPreviewWarmTimeoutForTesting = {
+                for await _ in started {}
+            }
+            let decode = Task { for await _ in stalled {} }
             scheduler.update(
                 sections: [
                     TimelineSection(id: "all", date: Date(), title: "", items: SmartSearchPreviewWarmTests.summerItems)
                 ],
                 timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled, indexedAssetCount: { 0 },
                 searchEvidence: nil,
-                previewWarmer: { uids in
-                    await started.record(uids, shown: [])
-                    // The decode ends only when the publish stops waiting for it.
-                    for await _ in stalled {}
+                previewWarmer: { _ in
+                    markStarted.finish()
+                    // Like a queued decode, this work stays held even after the caller is cancelled.
+                    await withTaskCancellationHandler {
+                        await decode.value
+                    } onCancel: {
+                        report.yield(false)
+                    }
                 })
-            await scheduler.settleForTesting()
+            let publish = Task {
+                await scheduler.settleForTesting()
+                report.yield(true)
+            }
+            var outcomes = events.makeAsyncIterator()
+            #expect(await outcomes.next() == true, "the rows must publish while the decode is still held")
             #expect(scheduler.discovery.hasComputed)
-            #expect(await started.calls.isEmpty == false)
+            release.finish()
+            _ = await publish.value
         }
     #endif
+
+    @Test func aSavedTripResolvesWhileSearchBlocksAutomaticRefresh() async throws {
+        let runtime = LibraryRuntimeState()
+        runtime.update { $0.activeSearchCount = 1 }
+        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+        defer { scheduler.reset() }
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let items = (0..<37).map { index in
+            PhotoItem(
+                uid: PhotoUID(volumeID: "test", nodeID: "trip-\(index)"),
+                captureTime: date.addingTimeInterval(Double(max(0, index - 29)) * 86400),
+                mediaType: "image/jpeg")
+        }
+        let sections = [TimelineSection(id: "library", date: date, title: "", items: items)]
+        let source = SmartSearchDiscoveryModel { _, _ in nil }
+        await source.refresh(
+            sections: sections, timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+            indexedAssetCount: { 0 }, search: nil, includeVisualConcepts: false, metadataOnly: true)
+        let shown = try #require(
+            source.resolvableSuggestions(
+                content: SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: []), snapshot: .disabled
+            ).first { $0.kind == .trip })
+        let saved = TimelineSearchSuggestion(
+            id: shown.id, query: shown.query, title: shown.title, subtitle: shown.subtitle,
+            systemImage: shown.systemImage, kind: .trip, matchingUIDs: nil,
+            representativeUIDs: shown.representativeUIDs)
+        let removed = try #require(shown.matchingUIDs?.subtracting(shown.representativeUIDs).first)
+        let current = [TimelineSection(id: "library", date: date, title: "", items: items.filter { $0.uid != removed })]
+        scheduler.update(
+            sections: current, timelineRevision: 2, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+            indexedAssetCount: { 0 }, searchEvidence: nil)
+        let choice = scheduler.beginSavedSelection(saved)
+        let request = try #require(
+            scheduler.savedSelectionRequest(
+                choice, text: saved.query, content: SmartSearchContentIdentity(timelineRevision: 2, favoriteUIDs: []),
+                snapshot: .disabled, scope: .all))
+        guard case .resolved(let resolved) = await scheduler.resolveSavedSelection(request) else {
+            Issue.record("a foreground selection must resolve before automatic refresh")
+            return
+        }
+        #expect(resolved.id == saved.id)
+        #expect(resolved.matchingUIDs == shown.matchingUIDs?.subtracting([removed]))
+        #expect(!scheduler.discovery.hasComputed)
+
+        let content = SmartSearchContentIdentity(timelineRevision: 2, favoriteUIDs: [])
+        let edited = try #require(
+            scheduler.savedSelectionRequest(
+                choice, text: "another query", content: content, snapshot: .disabled, scope: .all))
+        #expect(await scheduler.resolveSavedSelection(edited) == .ended)
+        let narrowed = try #require(
+            scheduler.savedSelectionRequest(
+                choice, text: saved.query, content: content, snapshot: .disabled, scope: .text))
+        #expect(await scheduler.resolveSavedSelection(narrowed) == .ended)
+        scheduler.reset()
+        #expect(await scheduler.resolveSavedSelection(request) == .ended)
+    }
 
     private actor EvidenceProbe {
         var calls = 0

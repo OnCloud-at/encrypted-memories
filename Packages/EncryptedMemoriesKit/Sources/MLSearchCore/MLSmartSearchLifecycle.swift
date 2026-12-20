@@ -1071,9 +1071,8 @@ public actor MLSmartSearchLifecycle {
         )
     }
 
-    /// All reviewed suggestion prompts share one automatic, preemptible scan of the active index.
-    /// The complete result is required before the sensitive gate can authorize any previews.
-    public func searchSuggestionEvidence() async throws -> MLSearchBatchResults {
+    /// Suggestion prompts share one scan of the active index. The sensitive gate needs a complete result.
+    public func searchSuggestionEvidence(forSelectedSuggestion: Bool = false) async throws -> MLSearchBatchResults {
         guard !isShutDown, persistent.isEnabled, let session, lastCoverage.indexed > 0 else {
             throw MLSmartSearchQueryError.unavailable
         }
@@ -1084,7 +1083,9 @@ public actor MLSmartSearchLifecycle {
         }
         let prompts = MLSearchConceptCatalog.suggestionPrompts
         let results = try await deps.resourceCoordinator.withHeavyPermit(
-            LibraryWorkRequest(workload: .mlInference, intent: .automatic, memoryClass: .small)
+            LibraryWorkRequest(
+                workload: .mlInference, intent: forSelectedSuggestion ? .interactive : .automatic,
+                memoryClass: .small)
         ) { lease in
             try await session.searchBatch(prompts, limit: 400, shouldContinue: { lease.shouldContinue() })
         }

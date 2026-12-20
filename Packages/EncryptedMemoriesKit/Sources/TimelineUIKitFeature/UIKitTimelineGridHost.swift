@@ -1176,23 +1176,15 @@
                 let inSearchBar: Bool
             }
 
-            /// The extra top padding for the first row: the missing difference between the lowest counted
-            /// control's bottom edge plus `gap` and the safe-area top. `nil` when no control counts. A control
-            /// counts when it has the shape of a picker and either starts at or below the safe-area top, or
-            /// sits above it inside the search bar and ends within `gap` points of it. A segmented control
-            /// above the safe-area top outside the search bar belongs to another feature and counts for
-            /// nothing. For a `gap` of zero or more, every counted control ends above the safe-area top by
-            /// less than `gap`, or below it, so the result is above zero and needs no clamp.
+            /// The extra padding below the safe-area top. Only the search bar's scope picker can
+            /// reserve this space. Its bottom edge must be close enough to overlap the first row.
             static func clearance(for controls: [Control], safeAreaTop: CGFloat, gap: CGFloat) -> CGFloat? {
                 var bottom: CGFloat?
                 for control in controls {
                     let frame = control.frame
-                    guard frame.minY < safeAreaTop + 120, frame.width > frame.height, frame.height > 8 else {
-                        continue
-                    }
-                    let belowSafeAreaTop = frame.minY >= safeAreaTop - 1
-                    let pickerAboveSafeAreaTop = control.inSearchBar && frame.maxY > safeAreaTop - gap
-                    guard belowSafeAreaTop || pickerAboveSafeAreaTop else { continue }
+                    guard control.inSearchBar, frame.minY < safeAreaTop + 120,
+                        frame.width > frame.height, frame.height > 8, frame.maxY > safeAreaTop - gap
+                    else { continue }
                     bottom = max(bottom ?? frame.maxY, frame.maxY)
                 }
                 return bottom.map { $0 + gap - safeAreaTop }

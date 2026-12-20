@@ -376,6 +376,7 @@ public actor ThumbnailFeedCore {
     /// runs on `decodeExecutor`, never on Swift's cooperative executor.
     nonisolated let decodePermits: DecodePermitPool
     private let decodeExecutor: ThumbnailDecodeWorkExecutor
+    private var previewDecodes: [PhotoUID: Task<Void, Never>] = [:]
     /// A lock-backed latest-value ingress lets AppKit publish every viewport synchronously without creating
     /// one unstructured actor task per display tick. Exactly one actor drain is scheduled at a time; skipped
     /// intermediate generations were never visible long enough to deserve disk work.
@@ -703,32 +704,52 @@ public actor ThumbnailFeedCore {
     /// permit of the feed-wide decode pool at the lowest priority, so the work of the grid goes first. A read of a
     /// blob that fails authentication removes it, as every read of the disk tier does.
     public func warmCachedDecoded(_ uids: [PhotoUID]) async {
-        let cache = self.cache
         let generation = cache.captureWriterGeneration()
-        let maxPixels = configuration.targetPixels
+        let lifetime = visibleAccessLifetime.capture()
         for uid in uids {
             guard !Task.isCancelled, ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
-                readAllowed(uid), !uid.isLocalPending, decoded.image(for: uid) == nil
-            else { continue }
-            guard await decodePermits.acquire(priority: .idleLibraryCrawl) else { return }
-            // The grid can have decoded the thumbnail while this decode waited for its permit.
-            if decoded.image(for: uid) != nil {
-                await decodePermits.release()
-                continue
-            }
-            let result = await decodeExecutor.perform(priority: .idleLibraryCrawl) { () -> (Bool, DecodedThumbnail?) in
-                guard let data = cache.diskData(for: uid) else { return (false, nil) }
-                return (true, ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels))
-            }
+                visibleAccessLifetime.isCurrent(lifetime)
+            else { return }
+            guard readAllowed(uid), !uid.isLocalPending, decoded.image(for: uid) == nil else { continue }
+            await previewDecode(for: uid, generation: generation).value
+        }
+    }
+
+    /// Overlapping warm-ups wait for the same decode, even when a caller stops waiting for its previews.
+    func previewDecode(for uid: PhotoUID, generation: CacheWriterGeneration.Token) -> Task<Void, Never> {
+        if let running = previewDecodes[uid] { return running }
+        let work = Task {
+            await self.warmPreview(uid, generation: generation)
+            self.previewDecodes[uid] = nil
+        }
+        previewDecodes[uid] = work
+        return work
+    }
+
+    private func warmPreview(_ uid: PhotoUID, generation: CacheWriterGeneration.Token) async {
+        guard await decodePermits.acquire(priority: .idleLibraryCrawl) else { return }
+        // The grid can decode the thumbnail while this decode waits for its permit.
+        guard !Task.isCancelled, ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
+            readAllowed(uid), decoded.image(for: uid) == nil
+        else {
             await decodePermits.release()
-            guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation), readAllowed(uid), result.0
-            else { continue }
-            diskPresence.set(uid, present: true)
-            if let image = result.1 {
-                _ = storeDecoded(image, for: uid, decodePixelCap: Int(maxPixels))
-            } else {
-                diagnostics.increment("thumb.diskDecodeFailed")
-            }
+            return
+        }
+        let cache = self.cache
+        let maxPixels = configuration.targetPixels
+        let result = await decodeExecutor.perform(priority: .idleLibraryCrawl) { () -> (Bool, DecodedThumbnail?) in
+            guard let data = cache.diskData(for: uid) else { return (false, nil) }
+            return (true, ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels))
+        }
+        await decodePermits.release()
+        guard !Task.isCancelled, ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
+            readAllowed(uid), result.0
+        else { return }
+        diskPresence.set(uid, present: true)
+        if let image = result.1 {
+            _ = storeDecoded(image, for: uid, decodePixelCap: Int(maxPixels))
+        } else {
+            diagnostics.increment("thumb.diskDecodeFailed")
         }
     }
 
@@ -1713,6 +1734,7 @@ public actor ThumbnailFeedCore {
     private func stopPrefetch(preservingVisibleDemand: Bool) {
         if !preservingVisibleDemand {
             visibleAccessLifetime.invalidate()
+            for work in previewDecodes.values { work.cancel() }
             visibleDiskDemandInbox.cancel()
             visiblePriorityDemand = nil
             // A stopped feed wakes no host for a lapsed refusal, also not for a load that ends after the stop.
@@ -1777,6 +1799,10 @@ public actor ThumbnailFeedCore {
 
     private func stopPrefetchAndWait(preservingVisibleDemand: Bool) async {
         stopPrefetch(preservingVisibleDemand: preservingVisibleDemand)
+        if !preservingVisibleDemand {
+            let retiringPreviews = Array(previewDecodes.values)
+            for work in retiringPreviews { await work.value }
+        }
         while true {
             let retiredWorkers = retiredWorkerTasks
             retiredWorkerTasks.removeAll(keepingCapacity: false)
@@ -1987,11 +2013,13 @@ public actor ThumbnailFeedCore {
             if keepsCrawl {
                 extendCrawl(with: request)
             } else {
-                // Join first, then remove only plaintext which lost thumbnail access. The source and cache
-                // fences already reject a cancellation-ignoring loader, so retained tiles stay immediately usable.
-                decoded.retainOnly(
-                    request.retentionScope.uids.union(localAuthorization.snapshot)
-                        .union(adoptedAuthorization.snapshot))
+                // Access follows the latest scope even when it cannot prove removal. Keep those decoded tiles
+                // for a later scope that admits them again, subject to the normal LRU budget.
+                if cacheResult != .deferred {
+                    decoded.retainOnly(
+                        request.retentionScope.uids.union(localAuthorization.snapshot)
+                            .union(adoptedAuthorization.snapshot))
+                }
                 checkpointPresent.removeAll(keepingCapacity: true)
                 checkpointHints.removeAll(keepingCapacity: true)
                 pendingCheckpointUpdates.removeAll(keepingCapacity: true)
