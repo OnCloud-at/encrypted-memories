@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PhotosCore
 
@@ -23,8 +24,38 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
     /// The active main photos whose lineage named the kept photo as replaced before the trash. Such an edit cannot be
     /// the reason why the kept photo left the library later. Nil when the read failed, and in records without it.
     public var successors: [String]? = nil
-    /// Records that recovery must check the contents of the sources after the trash request.
-    public var verifiesTrashedSources: Bool? = nil
+    /// File and metadata requirements found after dispatch. Older records acquire these on their first check.
+    var recoveryRequirements: [String: RecoveryRequirements]? = nil
+
+    struct RecoveryRequirements: Codable, Equatable, Sendable {
+        struct File: Codable, Hashable, Sendable {
+            let link: String
+            let hash: String
+        }
+
+        var files: Set<File> = []
+        var tags: Set<Int> = []
+        var albums: Set<SeriesAlbumReference> = []
+        var storedDetails: Set<Data> = []
+        var visibleDetails: Set<Data> = []
+        var isShared = false
+
+        mutating func include(_ other: Self) {
+            files.formUnion(other.files)
+            tags.formUnion(other.tags)
+            albums.formUnion(other.albums)
+            storedDetails.formUnion(other.storedDetails)
+            visibleDetails.formUnion(other.visibleDetails)
+            isShared = isShared || other.isShared
+        }
+
+        /// The journal needs equality of values for recovery, so it stores digests of the canonical fields.
+        static func detailDigests<Value: Encodable>(_ values: Set<Value>) throws -> Set<Data> where Value: Hashable {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return try Set(values.map { Data(SHA256.hash(data: try encoder.encode($0))) })
+        }
+    }
 
     /// One intent for each group: the kept photo and the content of the group.
     var key: String { kept + "|" + contentHash }
@@ -38,6 +69,9 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
         for move in members.flatMap(\.moves) {
             links.insert(move.from)
             links.insert(move.to)
+        }
+        for requirement in recoveryRequirements?.values ?? [:].values {
+            links.formUnion(requirement.files.map(\.link))
         }
         return links
     }
@@ -59,6 +93,8 @@ public protocol ExactDuplicateMergeJournaling: Sendable {
     func pendingMerges() -> [ExactDuplicateMergeIntent]?
     /// Records `intents` when none of their links belongs to an open merge. False when the write failed.
     func record(_ intents: [ExactDuplicateMergeIntent]) -> Bool
+    /// Adds recovery evidence only if the journal still has the exact intent that was checked.
+    func updateRecoveryEvidence(from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent) -> Bool
     /// Removes exactly these intents. A newer intent of the same group, which a later merge recorded meanwhile, stays for
     /// its own check. False when the write failed.
     func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool
@@ -115,6 +151,16 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
                 occupied[intent.volumeID, default: []].formUnion(links)
             }
             pending += intents
+            return true
+        }
+    }
+
+    public func updateRecoveryEvidence(
+        from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
+    ) -> Bool {
+        update { pending in
+            guard let index = pending.firstIndex(of: previous), current.key == previous.key else { return false }
+            pending[index] = current
             return true
         }
     }

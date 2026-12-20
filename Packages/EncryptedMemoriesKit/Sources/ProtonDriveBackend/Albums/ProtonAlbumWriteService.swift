@@ -781,6 +781,7 @@ struct AlbumPhotoMetadata: Decodable, Sendable {
         /// Whether the server named a main photo or explicitly gave null for the main photo field.
         let carriesMainPhotoLinkID: Bool
         let hasMalformedMainPhotoLinkID: Bool
+        var allowsMainRole: Bool { mainPhotoLinkID == nil && !hasMalformedMainPhotoLinkID }
         let activeRevision: Revision?
 
         struct Revision: Decodable, Sendable {
@@ -872,18 +873,28 @@ private struct AlbumCreateResponse: Decodable {
     }
 }
 
-private struct AlbumLinksMetadataResponse: Decodable {
-    let links: [AlbumPhotoLinkBody]?
-    enum CodingKeys: String, CodingKey { case links = "Links" }
-}
+private struct AlbumMetadataResponse<Row: Decodable>: Decodable {
+    let links: [Row]?
+    let code: Int?
+    let envelope: ProtonMetadataEnvelope
 
-private struct AlbumPhotoMetadataResponse: Decodable {
-    let links: [AlbumPhotoMetadata]
-    enum CodingKeys: String, CodingKey { case links = "Links" }
+    enum CodingKeys: String, CodingKey {
+        case links = "Links"
+        case code = "Code"
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        links = try values.decodeIfPresent([AlbumPhotoMetadata].self, forKey: .links) ?? []
+        links = try values.decodeIfPresent([Row].self, forKey: .links)
+        code = try? values.decodeIfPresent(Int.self, forKey: .code)
+        envelope = try protonMetadataEnvelope(decoder: decoder)
+    }
+
+    func rows(requiringCompleteResponse: Bool) throws -> [Row] {
+        if requiringCompleteResponse, code != 1000 || !envelope.isComplete || links == nil {
+            throw AlbumReadIncompleteError()
+        }
+        return links ?? []
     }
 }
 
@@ -932,7 +943,9 @@ extension DriveSession {
 
     /// `POST /drive/shares/{shareID}/links/fetch_metadata` with the attach path's tolerant DTO.
     /// Callers chunk to the web client's metadata batch size (150).
-    func fetchPhotoLinksMetadata(shareID: String, linkIDs: [String]) async throws -> [AlbumPhotoLinkBody] {
+    func fetchPhotoLinksMetadata(
+        shareID: String, linkIDs: [String], requiringCompleteResponse: Bool = false
+    ) async throws -> [AlbumPhotoLinkBody] {
         guard !linkIDs.isEmpty else { return [] }
         let data = try await send(
             "/drive/shares/\(shareID)/links/fetch_metadata",
@@ -940,12 +953,15 @@ extension DriveSession {
             body: ["LinkIDs": linkIDs],
             retryOnRateLimit: true
         )
-        return (try JSONDecoder().decode(AlbumLinksMetadataResponse.self, from: data)).links ?? []
+        return try JSONDecoder().decode(AlbumMetadataResponse<AlbumPhotoLinkBody>.self, from: data)
+            .rows(requiringCompleteResponse: requiringCompleteResponse)
     }
 
     /// Current Photos metadata endpoint used by Proton's album client. Unlike the generic legacy metadata
     /// endpoint, it returns `Photo.RelatedPhotosLinkIDs`, which must be honored for Live Photos and bursts.
-    func fetchAlbumPhotoMetadata(volumeID: String, linkIDs: [String]) async throws -> [AlbumPhotoMetadata] {
+    func fetchAlbumPhotoMetadata(
+        volumeID: String, linkIDs: [String], requiringCompleteResponse: Bool = false
+    ) async throws -> [AlbumPhotoMetadata] {
         guard !linkIDs.isEmpty else { return [] }
         let data = try await send(
             "/drive/photos/volumes/\(volumeID)/links",
@@ -953,6 +969,7 @@ extension DriveSession {
             body: ["LinkIDs": linkIDs],
             retryOnRateLimit: true
         )
-        return try JSONDecoder().decode(AlbumPhotoMetadataResponse.self, from: data).links
+        return try JSONDecoder().decode(AlbumMetadataResponse<AlbumPhotoMetadata>.self, from: data)
+            .rows(requiringCompleteResponse: requiringCompleteResponse)
     }
 }

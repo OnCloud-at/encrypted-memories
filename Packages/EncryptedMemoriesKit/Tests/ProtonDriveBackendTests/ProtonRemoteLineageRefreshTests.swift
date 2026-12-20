@@ -60,6 +60,40 @@ extension DriveSessionStubSuite {
             #expect(try await service.compound(ofTrashedMainLink: "main") == nil)
             try routeMetadata([main])
             #expect(try await service.compound(ofTrashedMainLink: "main") == nil)
+
+            var active = main
+            active["State"] = 1
+            var activeVideo = video
+            activeVideo["State"] = 1
+            try routeMetadata([active, activeVideo])
+            StubURLProtocol.route(
+                route, json: photos.replacingOccurrences(of: #""Code":1000"#, with: #""Code":1000,"More":1"#))
+            #expect((try? await service.compound(ofMainLink: "main")) == nil)
+
+            let empty = #"{"Link":{"LinkID":"main"},"Photo":{"Tags":[],"RelatedPhotosLinkIDs":[]}},"#
+            try routeMetadata([active])
+            StubURLProtocol.route(
+                route, json: photos.replacingOccurrences(of: #""Links":["#, with: #""Links":["# + empty))
+            #expect((try? await service.compound(ofMainLink: "main")) == nil)
+
+            StubURLProtocol.route(route, json: photos)
+            ambiguous["State"] = 1
+            try routeMetadata([ambiguous, activeVideo])
+            #expect((try? await service.compound(ofMainLink: "main")) == nil)
+
+            try routeMetadata([active, activeVideo])
+            for invalid in [
+                photos.replacingOccurrences(of: #""Code":1000"#, with: #""Code":2000"#),
+                photos.replacingOccurrences(of: #"["video"]"#, with: #"["video","video"]"#),
+                photos.replacingOccurrences(of: #""Tags":[9999]"#, with: #""Tags":[9999],"MainPhotoLinkID":"other""#),
+            ] {
+                StubURLProtocol.route(route, json: invalid)
+                #expect((try? await service.compound(ofMainLink: "main")) == nil)
+            }
+            StubURLProtocol.route(route, json: photos)
+            activeVideo["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": "other"]]]
+            try routeMetadata([active, activeVideo])
+            #expect((try? await service.compound(ofMainLink: "main")) == nil)
         }
 
         @Test func diagnosticsCountSuccessfulCryptoBeforeLaterFailures() async throws {

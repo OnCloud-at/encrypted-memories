@@ -4,7 +4,7 @@ import PhotosCore
 /// One detail that a copy of a review-list group carries: a field of the review-list comparison with its value. A
 /// copy has a detail only when the field has a value; a missing value is no detail. Two copies with different
 /// values of one field each carry a detail that the other lacks.
-public enum CopyDetail: Hashable, Sendable {
+public enum CopyDetail: Hashable, Sendable, Encodable {
     /// The capture time.
     case date(Date)
     /// The place. A copy with only one coordinate carries that half, so another copy with the full place does not

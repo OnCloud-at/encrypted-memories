@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import PhotosCore
 import XCTest
 
@@ -763,6 +764,36 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await load.value
         XCTAssertEqual(model.totalFreedBytes, 250, "the new group and the size from the ranking add up")
         XCTAssertEqual(model.groups.first { $0.id == "B" }?.freedBytes, 50)
+    }
+
+    func testARescanKeepsTheMemberMissingFromAnEarlierRankingPage() async throws {
+        let earlier = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
+        let finder = FakeDuplicateFinder(scans: [
+            .init(groups: [earlier], coverage: .indexing), .init(groups: [groupA], coverage: .complete),
+        ])
+        finder.buildChanged = true
+        finder.buildGate.close()
+        let delivery = BuildGate()
+        delivery.close()
+        finder.beforeRankingPage = { page in
+            if page.fingerprints["A"]?.count == 2 { await delivery.pass() }
+        }
+        let (model, _) = makeModel(finder)
+        let load = Task { await model.load() }
+        await delivery.waitForArrival()
+        let (coverageChanges, signal) = AsyncStream<Void>.makeStream()
+        withObservationTracking {
+            _ = model.coverage
+        } onChange: {
+            signal.finish()
+        }
+        finder.buildGate.open()
+        for await _ in coverageChanges {}
+        delivery.open()
+        await load.value
+
+        let ranked = try XCTUnwrap(model.visibleGroups.first)
+        XCTAssertEqual(Set(ranked.members), Set(groupA.members))
     }
 
     func testNoGroupHasASizeWhenNothingKnowsIt() async {
@@ -2630,11 +2661,36 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.stored = [
             a1: ExactDuplicateFingerprint(), a2: described, a3: ExactDuplicateFingerprint(mimeType: "image/heic"),
         ]
+        finder.storedDetails = [a1: [], a2: []]
         await model.load(checkAllGroups: true)
         let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
 
         XCTAssertEqual(model.keepAbsence(of: group, in: .differing, item: libraryItem()), .detailsUnknown)
         XCTAssertTrue(model.keepSuggestions(in: .differing, item: libraryItem()).isEmpty)
+    }
+
+    func testCachedDifferingPairCanSuggestAfterACompleteFreshRead() async {
+        let pair = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2])
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [pair], coverage: .complete)])
+        let model = makeSuggestionModel(finder)
+        finder.stored = [a1: ExactDuplicateFingerprint(), a2: described]
+
+        await model.load(checkAllGroups: true)
+
+        let item = libraryItem()
+        var reads = 0
+        let counted: (PhotoUID) -> PhotoItem? = { uid in
+            reads += 1
+            return item(uid)
+        }
+        let first = model.presentedKeepSuggestions(in: .differing, libraryRevision: 1, item: counted)
+        XCTAssertEqual(first.ordered.map(\.keep), [a2])
+        let firstReads = reads
+        let second = model.presentedKeepSuggestions(in: .differing, libraryRevision: 1, item: counted)
+        XCTAssertEqual(second.byGroup, first.byGroup)
+        XCTAssertEqual(reads, firstReads)
+        let third = model.presentedKeepSuggestions(in: .differing, libraryRevision: 2, item: { _ in nil })
+        XCTAssertTrue(third.ordered.isEmpty)
     }
 
     /// The merge refused a suggestion because the group changed. The read that follows replaces the stored fields of
@@ -2872,6 +2928,23 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         XCTAssertEqual(model.keepSuggestions(in: .differing, item: libraryItem()), [suggestion])
     }
+
+    #if DEBUG
+        func testTrashingACopyUpdatesOnlyItsDifferingGroup() async {
+            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+            let model = makeSuggestionModel(finder)
+            finder.fingerprints[b2] = described
+            await model.load(checkAllGroups: true)
+            var inspected = 0
+            model.onDifferingProjectionProbeForTesting = { inspected += 1 }
+
+            model.didTrashElsewhere([b1])
+
+            XCTAssertEqual(model.differingGroups.map(\.id), [groupA.id])
+            XCTAssertEqual(inspected, 1)
+        }
+
+    #endif
 
     func testTheFirstRankingDoesNotReadRawCategoryGroupsTwice() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])

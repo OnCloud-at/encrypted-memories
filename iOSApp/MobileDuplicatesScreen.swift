@@ -77,7 +77,8 @@ struct MobileReviewDuplicatesScreen: View {
         let snapshot = libraryModel.snapshot
         ExactDuplicatesReviewView(
             model: model, list: list, item: { snapshot.item(for: $0) },
-            accent: ProtonColor.primary, cornerRadius: MobileDuplicatesScreen.cornerRadius,
+            libraryRevision: libraryModel.timelineRevision, accent: ProtonColor.primary,
+            cornerRadius: MobileDuplicatesScreen.cornerRadius,
             onOpen: { openPhoto($0, groupID: $1) }
         ) { uid in
             ExactDuplicateThumbnail(

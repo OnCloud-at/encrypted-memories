@@ -457,9 +457,9 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
     public var body: some View {
         // Read here, not in the lazy column, so a change of the groups redraws the list.
         let reviewGroups = model.reviewGroups(list)
-        let groups = Array(reviewGroups.enumerated())
-        let suggestions = model.keepSuggestions(in: list, groups: reviewGroups, item: item)
-        let suggestionByGroup = Dictionary(uniqueKeysWithValues: suggestions.map { ($0.groupID, $0) })
+        let groups = IndexedGroups(base: reviewGroups)
+        let (suggestions, suggestionByGroup) = model.presentedKeepSuggestions(
+            in: list, libraryRevision: libraryRevision, item: item)
         DuplicatesColumn(refreshing: nil) { margin in
             Text(list.message)
                 .font(.footnote)
@@ -671,11 +671,11 @@ private struct ExactDuplicateReviewMembers<Cover: View>: View {
 }
 
 /// The groups with their positions, without copying them.
-private struct IndexedGroups: RandomAccessCollection {
-    let base: [ExactDuplicatesModel.Group]
+private struct IndexedGroups<Group>: RandomAccessCollection {
+    let base: [Group]
     var startIndex: Int { base.startIndex }
     var endIndex: Int { base.endIndex }
-    subscript(position: Int) -> (offset: Int, element: ExactDuplicatesModel.Group) { (position, base[position]) }
+    subscript(position: Int) -> (offset: Int, element: Group) { (position, base[position]) }
 }
 
 /// The count of the copies with its explanation, and the space that merging all frees.

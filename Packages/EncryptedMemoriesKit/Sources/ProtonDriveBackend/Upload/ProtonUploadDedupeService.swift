@@ -334,11 +334,12 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     private func compound(of linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
         let material = try await resolveMaterial()
         let metadata = try await session.fetchAlbumPhotoMetadata(
-            volumeID: material.context.volumeID, linkIDs: [linkID])
-        guard let main = metadata.first(where: { $0.link.linkID == linkID }),
-            main.photo?.hasCompleteRelatedPhotoLinkIDs == true
+            volumeID: material.context.volumeID, linkIDs: [linkID], requiringCompleteResponse: true)
+        guard metadata.count == 1, let main = metadata.first, main.link.linkID == linkID,
+            let photo = main.photo, photo.allowsMainRole, photo.hasCompleteRelatedPhotoLinkIDs
         else { return nil }
-        let related = Set(main.relatedPhotoLinkIDs)
+        let related = Set(photo.relatedPhotoLinkIDs)
+        guard related.count == photo.relatedPhotoLinkIDs.count, !related.contains(linkID) else { return nil }
         // Generic metadata carries State and the main photo of each link; the Photos route names the main photo too.
         let ids = related.union([linkID]).sorted()
         var resources: [AlbumPhotoLinkBody] = []
@@ -346,19 +347,20 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             let end = min(start + UploadDedupePipeline.protonDuplicateBatchSize, ids.count)
             resources.append(
                 contentsOf: try await session.fetchPhotoLinksMetadata(
-                    shareID: material.context.shareID, linkIDs: Array(ids[start..<end])))
+                    shareID: material.context.shareID, linkIDs: Array(ids[start..<end]),
+                    requiringCompleteResponse: true))
         }
         guard let currentMain = resources.first(where: { $0.linkID == linkID }),
             currentMain.state == (trashed ? 2 : 1),
             let role = currentMain.fileProperties?.activeRevision?.photo, role.mainPhotoLinkID == nil,
-            !trashed || role.hasMainPhotoLinkID
+            role.hasMainPhotoLinkID
         else { return nil }
         var files: [String: UploadRemoteCompound.File] = [:]
         for resource in resources {
             guard let resourceID = resource.linkID, related.contains(resourceID) || resourceID == linkID
             else { return nil }
             guard resource.state == 1 || (trashed && resource.state == 2),
-                let photo = resource.fileProperties?.activeRevision?.photo,
+                let photo = resource.fileProperties?.activeRevision?.photo, photo.hasMainPhotoLinkID,
                 photo.mainPhotoLinkID == (resourceID == linkID ? nil : linkID),
                 let armoredName = resource.name, let mimeType = resource.mimeType, !mimeType.isEmpty,
                 let sha1 = try attributes(of: resource, material: material)?.common?.digests?.sha1,

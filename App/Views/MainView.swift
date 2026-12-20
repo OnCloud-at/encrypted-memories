@@ -484,7 +484,7 @@ struct MainView: View {
                     topInset: topBarInset,
                     confirmsMergeAll: $confirmsDuplicateMergeAll,
                     item: { timelineModel.allLibraryItem(matching: $0) },
-                    libraryRevision: timelineModel.wholeLibraryRevision,
+                    libraryRevision: timelineModel.wholeLibraryContentRevision,
                     shownReview: shownReviewList,
                     onOpen: { openDuplicate($0, inGroup: $1) },
                     onShowReview: { duplicatesRoute.show($0, of: duplicates) },

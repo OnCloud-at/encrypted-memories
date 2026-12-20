@@ -455,6 +455,7 @@ public final class ExactDuplicatesModel {
                 groupPositions = Dictionary(
                     groupSlots.indices.map { (groupSlots[$0][0].id, GroupPosition(slot: $0, offset: 0)) },
                     uniquingKeysWith: { first, _ in first })
+                groupSlotsByHash = Dictionary(grouping: newValue.indices) { newValue[$0].scanGroup.contentHash }
                 presentedGroups = newValue
             }
             groupChanges &+= 1
@@ -470,11 +471,12 @@ public final class ExactDuplicatesModel {
     // a slot without shifting the positions of every group after it.
     @ObservationIgnored private var groupSlots: [[Group]] = []
     @ObservationIgnored private var groupPositions: [String: GroupPosition] = [:]
+    @ObservationIgnored private var groupSlotsByHash: [String: [Int]] = [:]
     @ObservationIgnored private var presentedGroups: [Group]?
 
     private func group(at position: GroupPosition) -> Group { groupSlots[position.slot][position.offset] }
 
-    private func publishRankedGroups(_ replacements: [GroupPosition: [Group]]) {
+    private func publishGroupChanges(_ replacements: [GroupPosition: [Group]]) {
         guard !replacements.isEmpty else { return }
         withMutation(keyPath: \.groups) {
             for (slot, changes) in Dictionary(grouping: replacements, by: { $0.key.slot }) {
@@ -502,12 +504,13 @@ public final class ExactDuplicatesModel {
         // Observe the groups even when their order is already cached.
         let groups = differingByHash
         if let orderedDifferingGroups { return orderedDifferingGroups }
-        let ordered = groups.values.sorted { (scannedOrder[$0.id] ?? 0) < (scannedOrder[$1.id] ?? 0) }
+        let ordered = differingPositions.compactMap { groups[orderedScannedHashes[$0]] }
         orderedDifferingGroups = ordered
         return ordered
     }
     @ObservationIgnored private var orderedDifferingGroups: [ExactDuplicateReviewGroup]?
     private var differingByHash: [String: ExactDuplicateReviewGroup] = [:]
+    @ObservationIgnored private var differingPositions = IndexSet()
     @ObservationIgnored private var scannedOrder: [String: Int] = [:]
     private var differingSizes: [PhotoUID: Int64] = [:]
     /// Different files that are possibly the same photo, from the last check that could read the library.
@@ -520,7 +523,14 @@ public final class ExactDuplicatesModel {
     public private(set) var isCheckingPossibleDuplicates = false
     /// Keep suggestions that a confirmation could not carry out, with the reason. Each stays hidden while its group,
     /// its suggested copy and the metadata of its copies stay as they were.
-    private var refusedKeepSuggestions: [String: RefusedKeep] = [:]
+    private var refusedKeepSuggestions: [String: RefusedKeep] = [:] {
+        didSet { keepSuggestionRevision &+= 1 }
+    }
+    private var keepSuggestionRevision: UInt64 = 0
+    @ObservationIgnored private var presentedSuggestions:
+        (
+            revision: UInt64, library: UInt64, ordered: [KeepSuggestion], byGroup: [String: KeepSuggestion]
+        )?
     private var sharedReviewMembers: Set<PhotoUID> = []
     private var checkedRawTagMembers: Set<PhotoUID> = []
     private var rawReviewTags: [PhotoUID: Set<Int>] = [:]
@@ -692,17 +702,11 @@ public final class ExactDuplicatesModel {
     @ObservationIgnored private var knownStoredDetails: [PhotoUID: Set<StoredDetail>] = [:]
     /// The metadata that an earlier launch saved, as the last scan read them.
     @ObservationIgnored private var storedFingerprints: [PhotoUID: ExactDuplicateFingerprint] = [:]
-    /// The groups of the last scan, one for each content hash, in the order of the scan, without the copies that left
-    /// the library since.
-    @ObservationIgnored private var scannedGroups: [ExactDuplicateGroup] = [] {
-        didSet {
-            scannedByHash = Dictionary(
-                scannedGroups.map { ($0.contentHash, $0) }, uniquingKeysWith: { first, _ in first })
-            scannedOrder = Dictionary(
-                scannedGroups.enumerated().map { ($0.element.contentHash, $0.offset) },
-                uniquingKeysWith: { first, _ in first })
-        }
-    }
+    /// The groups of the last scan in order, without the copies that have since left the library.
+    private var scannedGroups: [ExactDuplicateGroup] { orderedScannedHashes.compactMap { scannedByHash[$0] } }
+    @ObservationIgnored private var orderedScannedHashes: [String] = []
+    @ObservationIgnored private var scannedHashesByMember: [PhotoUID: Set<String>] = [:]
+    @ObservationIgnored private var scanRevision: UInt64 = 0
     private var scannedByHash: [String: ExactDuplicateGroup] = [:]
     /// The file size of each content hash of the last scan, for the tiles of the differing copies.
     @ObservationIgnored private var scannedSizes: [String: Int64] = [:]
@@ -1047,6 +1051,9 @@ public final class ExactDuplicatesModel {
             fingerprintOf: reviewFingerprint(of:), storedDetails: knownStoredDetails, item: item)
         guard case .keep(let kept) = decision else { return decision }
         let sources = group.members.filter { $0 != kept }
+        if list == Self.keepSuggestionList, sources.count > ExactDuplicateFinder.maximumTrashRequestSize {
+            return .noSuggestion(.refused(.unreadable))
+        }
         if sources.contains(where: sharedReviewMembers.contains) { return .noSuggestion(.refused(.shared)) }
         if group.members.contains(where: checkedRawTagMembers.contains) {
             guard let tags = rawReviewTags[kept], sources.allSatisfy({ rawReviewTags[$0] != nil }) else {
@@ -1072,6 +1079,21 @@ public final class ExactDuplicatesModel {
             let suggestion = KeepSuggestion(groupID: group.id, members: group.members, keep: keep)
             return refusal(of: suggestion, item: item) == nil ? suggestion : nil
         }
+    }
+
+    /// Reuses the same suggestions during redraws while the list and the timeline stay current.
+    public func presentedKeepSuggestions(
+        in list: ExactDuplicateReviewList, libraryRevision: UInt64, item: (PhotoUID) -> PhotoItem?
+    ) -> (ordered: [KeepSuggestion], byGroup: [String: KeepSuggestion]) {
+        guard list == Self.keepSuggestionList else { return ([], [:]) }
+        let revision = keepSuggestionRevision
+        if let result = presentedSuggestions, result.revision == revision, result.library == libraryRevision {
+            return (result.ordered, result.byGroup)
+        }
+        let ordered = keepSuggestions(in: list, item: item)
+        let byGroup = Dictionary(uniqueKeysWithValues: ordered.map { ($0.groupID, $0) })
+        presentedSuggestions = (revision, libraryRevision, ordered, byGroup)
+        return (ordered, byGroup)
     }
 
     /// A keep suggestion can be confirmed now: no merge, load, or check runs, as for a merge.
@@ -1259,13 +1281,14 @@ public final class ExactDuplicatesModel {
     /// Reads the metadata of the copies of `groups` again and puts them in place of the known ones, without a
     /// moment in which the groups have none.
     private func readFreshFingerprints(of groups: [ExactDuplicateGroup]) async {
+        let revision = scanRevision
         await finder.rankMembers(of: groups) { [weak self] page in
-            await self?.takeFreshFingerprints(page)
+            await self?.takeFreshFingerprints(page, revision: revision)
         }
     }
 
-    private func takeFreshFingerprints(_ page: ExactDuplicateRankingPage) {
-        guard !isRetired else { return }
+    private func takeFreshFingerprints(_ page: ExactDuplicateRankingPage, revision: UInt64) {
+        guard !isRetired, revision == scanRevision else { return }
         rememberReviewTags(page)
         for (id, fingerprints) in page.fingerprints {
             remember(
@@ -1472,20 +1495,20 @@ public final class ExactDuplicatesModel {
     /// to the next copy.
     public func didTrashElsewhere(_ uids: [PhotoUID]) {
         let trashed = Set(uids)
-        leaveDerivedLists(trashed)
-        guard groups.contains(where: { group in group.members.contains(where: trashed.contains) }) else { return }
-        var updated = groups
-        for index in updated.indices.reversed() where updated[index].members.contains(where: trashed.contains) {
-            let reason = updated[index].keptReason
-            let keptLeft = trashed.contains(updated[index].kept)
-            if !updated[index].remove(Array(trashed), keptReason: reason) {
-                updated.remove(at: index)
-            } else if keptLeft {
-                // The chosen photo is gone; the next copy is kept until the person chooses again.
-                updated[index].isKeptChosen = false
+        let hashes = Set(trashed.flatMap { scannedHashesByMember[$0] ?? [] })
+        var replacements: [GroupPosition: [Group]] = [:]
+        for slot in hashes.flatMap({ groupSlotsByHash[$0] ?? [] }) {
+            for (offset, original) in groupSlots[slot].enumerated()
+            where original.members.contains(where: trashed.contains) {
+                var group = original
+                let keptLeft = trashed.contains(group.kept)
+                let remains = group.remove(uids, keptReason: group.keptReason)
+                if keptLeft { group.isKeptChosen = false }
+                replacements[GroupPosition(slot: slot, offset: offset)] = remains ? [group] : []
             }
         }
-        groups = updated
+        publishGroupChanges(replacements)
+        leaveDerivedLists(trashed)
     }
 
     /// Checks the library for different files that are possibly the same photo, by `policy`. The copies of the
@@ -1553,14 +1576,27 @@ public final class ExactDuplicatesModel {
         guard !isRetired, !isMerging, generation == loadGeneration, !Task.isCancelled else { return }
         let refusedIDs = Set(refusedKeepSuggestions.keys)
         let membersToRecheck = sharedReviewMembers.union(checkedRawTagMembers)
-        guard !refusedIDs.isEmpty || !membersToRecheck.isEmpty else { return }
-        let groups = scannedGroups.filter {
-            freshlyRankedGroups[$0.id] != $0.members
-                && (refusedIDs.contains($0.id) || $0.members.contains(where: membersToRecheck.contains))
+        let missingFields = Set(
+            differingByHash.values.lazy.filter { group in
+                guard group.members.count - 1 <= ExactDuplicateFinder.maximumTrashRequestSize,
+                    group.members.contains(where: { self.knownStoredDetails[$0] == nil })
+                else { return false }
+                // Additional details cannot resolve conflicting values already present in the fingerprints.
+                let known = group.members.compactMap { self.reviewFingerprint(of: $0)?.copyDetails }
+                let required = known.reduce(into: Set<CopyDetail>()) { $0.formUnion($1) }
+                return known.count != group.members.count || known.contains(required)
+            }.map(\.id))
+        guard !refusedIDs.isEmpty || !membersToRecheck.isEmpty || !missingFields.isEmpty else { return }
+        let groups = scannedGroups.lazy.filter {
+            self.freshlyRankedGroups[$0.id] != $0.members
+                && (refusedIDs.contains($0.id) || missingFields.contains($0.id)
+                    || $0.members.contains(where: membersToRecheck.contains))
         }
-        if !groups.isEmpty {
-            await finder.rankMembers(of: groups) { [weak self] page in
-                await self?.takeRefreshedRefusals(page, generation: generation)
+        let requested = Array(groups.prefix(checksAllGroups ? scannedByHash.count : 2 * Self.rankingPageSize))
+        let revision = scanRevision
+        if !requested.isEmpty {
+            await finder.rankMembers(of: requested) { [weak self] page in
+                await self?.takeRefreshedRefusals(page, generation: generation, revision: revision)
             }
         }
         guard !refusedIDs.isEmpty, let items = await finder.currentKeepSuggestionItems(),
@@ -1588,9 +1624,10 @@ public final class ExactDuplicatesModel {
         }
     }
 
-    private func takeRefreshedRefusals(_ page: ExactDuplicateRankingPage, generation: Int) {
-        guard !isRetired, !isMerging, generation == loadGeneration, !Task.isCancelled else { return }
-        takeFreshFingerprints(page)
+    private func takeRefreshedRefusals(_ page: ExactDuplicateRankingPage, generation: Int, revision: UInt64) {
+        guard !isRetired, !isMerging, generation == loadGeneration, revision == scanRevision, !Task.isCancelled
+        else { return }
+        takeFreshFingerprints(page, revision: revision)
         for id in page.fingerprints.keys { noteFreshRanking(page, id: id, hash: id) }
     }
 
@@ -1660,7 +1697,19 @@ public final class ExactDuplicatesModel {
             let dates = await finder.captureDates(of: scan.groups.flatMap(\.members))
             let stored = await finder.storedFingerprints(of: scan.groups)
             guard generation == loadGeneration, !isMerging else { return false }
-            // What this session read is newer than what an earlier launch saved.
+            if let epoch = scan.groups.first?.hashKeyEpoch,
+                let earlierEpoch = orderedScannedHashes.first.flatMap({ scannedByHash[$0]?.hashKeyEpoch }),
+                epoch != earlierEpoch
+            {
+                knownFingerprints.removeAll()
+                knownStoredDetails.removeAll()
+                checkedRawTagMembers.removeAll()
+                rawReviewTags.removeAll()
+                sharedReviewMembers.removeAll()
+                freshlyRankedGroups.removeAll()
+                refusedKeepSuggestions.removeAll()
+            }
+            // Prefer a fresh ranking to the fingerprints that an earlier launch saved.
             let known = stored.merging(knownFingerprints) { _, read in read }
             let earlier = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let earlierByHash = Dictionary(grouping: groups, by: \.scanGroup.contentHash)
@@ -1680,7 +1729,8 @@ public final class ExactDuplicatesModel {
                     // A group keeps its ranking and the person's choice while its members and metadata stay, also when
                     // another part of its bytes took its place meanwhile, for example after that part merged.
                     let isSame = { (earlier: Group) in
-                        Set(earlier.members) == Set(part.members) && earlier.scanGroup.fingerprint == part.fingerprint
+                        earlier.scanGroup.hashKeyEpoch == part.hashKeyEpoch && Set(earlier.members) == Set(part.members)
+                            && earlier.scanGroup.fingerprint == part.fingerprint
                     }
                     let same =
                         earlier[part.id].flatMap { isSame($0) ? $0 : nil }
@@ -1707,7 +1757,17 @@ public final class ExactDuplicatesModel {
                 }
             }
             groups = shown
-            scannedGroups = scan.groups
+            if scannedGroups != scan.groups { scanRevision &+= 1 }
+            orderedScannedHashes = scan.groups.map(\.contentHash)
+            scannedByHash = Dictionary(
+                scan.groups.map { ($0.contentHash, $0) }, uniquingKeysWith: { first, _ in first })
+            scannedOrder = Dictionary(
+                orderedScannedHashes.enumerated().map { ($0.element, $0.offset) },
+                uniquingKeysWith: { first, _ in first })
+            scannedHashesByMember = [:]
+            for group in scan.groups {
+                for member in group.members { scannedHashesByMember[member, default: []].insert(group.contentHash) }
+            }
             scannedSizes = scan.byteSizes
             storedFingerprints = stored
             pruneScannedMetadata()
@@ -1836,13 +1896,24 @@ public final class ExactDuplicatesModel {
                 return current.isRanked ? nil : current.scanGroup
             }
             if page.count < ids.count {
-                apply(ExactDuplicateRankingPage(members: [:], groupCount: ids.count - page.count), token: token)
+                apply(
+                    ExactDuplicateRankingPage(members: [:], groupCount: ids.count - page.count), token: token,
+                    revision: scanRevision)
             }
             guard !page.isEmpty else { continue }
+            let revision = scanRevision
             let apply: @Sendable (ExactDuplicateRankingPage) async -> Void = { [weak self] ranked in
-                await self?.apply(ranked, token: token)
+                await self?.apply(ranked, token: token, revision: revision)
             }
             await finder.rankMembers(of: page, ranked: apply)
+            if revision != scanRevision, rankingPublication.owns(token) {
+                let queued = Set(rankingQueue)
+                for id in ids where !queued.contains(id) {
+                    guard let position = groupPositions[id], !group(at: position).isRanked else { continue }
+                    rankingRequested.insert(id)
+                    rankingQueue.append(id)
+                }
+            }
         }
         guard rankingTaskToken == token else { return }
         if Task.isCancelled {
@@ -1878,8 +1949,8 @@ public final class ExactDuplicatesModel {
     /// Takes the ranked order, the size, and the metadata of each group in `page`. Only copies with equal metadata
     /// stay one group: a group splits in place, and leaves when no two copies match. The part with the photo shown
     /// as kept keeps the group's ID and the person's choice. Only active rankings can publish a page.
-    private func apply(_ page: ExactDuplicateRankingPage, token: UUID) {
-        guard rankingPublication.owns(token) else { return }
+    private func apply(_ page: ExactDuplicateRankingPage, token: UUID, revision: UInt64) {
+        guard rankingPublication.owns(token), revision == scanRevision else { return }
         rememberReviewTags(page)
         if token == rankingToken || token == mergeRankingToken, let progress = rankingProgress {
             rankingProgress = ExactDuplicateScanProgress(
@@ -1923,11 +1994,13 @@ public final class ExactDuplicatesModel {
             }
             replacements[index] = parts
         }
-        publishRankedGroups(replacements)
+        publishGroupChanges(replacements)
         updateDifferingGroups(for: affectedHashes)
     }
 
     private func rememberReviewTags(_ page: ExactDuplicateRankingPage) {
+        guard !page.checkedRawTagMembers.isEmpty else { return }
+        keepSuggestionRevision &+= 1
         checkedRawTagMembers.formUnion(page.checkedRawTagMembers)
         for member in page.checkedRawTagMembers { rawReviewTags[member] = page.rawTags[member] }
     }
@@ -1968,12 +2041,15 @@ public final class ExactDuplicatesModel {
     /// Rebuilds the differing list after a scan or after copies leave the library.
     private func showDifferingGroups() {
         orderedDifferingGroups = nil
+        differingPositions = IndexSet(differingByHash.keys.compactMap { scannedOrder[$0] })
         let hashes = Set(scannedByHash.keys).union(differingByHash.keys)
         updateDifferingGroups(for: hashes)
     }
 
     /// A ranking page changes only the differing groups whose facts it read.
     private func updateDifferingGroups(for hashes: Set<String>) {
+        guard !hashes.isEmpty else { return }
+        keepSuggestionRevision &+= 1
         for hash in hashes {
             #if DEBUG
                 onDifferingProjectionProbeForTesting?()
@@ -1984,6 +2060,13 @@ public final class ExactDuplicatesModel {
             if earlier != current {
                 orderedDifferingGroups = nil
                 differingByHash[hash] = current
+                if let position = scannedOrder[hash] {
+                    if current == nil {
+                        differingPositions.remove(position)
+                    } else {
+                        differingPositions.insert(position)
+                    }
+                }
             }
             let shown = Set(current?.members ?? [])
             for member in earlier?.members ?? [] where !shown.contains(member) { differingSizes[member] = nil }
@@ -2031,13 +2114,26 @@ public final class ExactDuplicatesModel {
 
     /// The copies in `trashed` left the library, so they leave the differing copies at once, without a new scan.
     private func leaveDifferingGroups(_ trashed: Set<PhotoUID>) {
-        guard scannedGroups.contains(where: { $0.members.contains(where: trashed.contains) }) else { return }
-        scannedGroups = scannedGroups.map { group in
+        let hashes = Set(trashed.flatMap { scannedHashesByMember[$0] ?? [] })
+        guard !hashes.isEmpty else { return }
+        scanRevision &+= 1
+        for hash in hashes {
+            guard let group = scannedByHash[hash] else { continue }
             let remaining = group.members.filter { !trashed.contains($0) }
-            return remaining.count == group.members.count ? group : group.keeping(remaining)
+            scannedByHash[hash] = group.keeping(remaining)
+            freshlyRankedGroups[hash] = nil
+            refusedKeepSuggestions[hash] = nil
         }
-        pruneScannedMetadata()
-        showDifferingGroups()
+        for member in trashed {
+            scannedHashesByMember[member] = nil
+            knownFingerprints[member] = nil
+            storedFingerprints[member] = nil
+            knownStoredDetails[member] = nil
+            rawReviewTags[member] = nil
+            sharedReviewMembers.remove(member)
+            checkedRawTagMembers.remove(member)
+        }
+        updateDifferingGroups(for: hashes)
     }
 
     private func buildAndRescan(generation: Int) async {
@@ -2290,7 +2386,7 @@ public final class ExactDuplicatesModel {
             // The outcome of every group of the batch is one change of the screen.
             failedBeforeBatch = failedGroupCount
             batchHasRetryableFailure = false
-            var updated = groups
+            var replacements: [GroupPosition: [Group]] = [:]
             var trashed: [PhotoUID] = []
             for (group, result) in zip(batch, results) {
                 do {
@@ -2308,11 +2404,13 @@ public final class ExactDuplicatesModel {
                             stale = true
                         }
                         // A group with a duplicate left keeps its reason, so the person can keep another photo instead.
-                        if let index = updated.firstIndex(where: { $0.id == group.id }) {
-                            if updated[index].remove(moved, keptReason: Self.firstReason(in: keptDuplicates.values)) {
-                                if updated[index].members.contains(keptPhoto) { updated[index].kept = keptPhoto }
+                        if let position = groupPositions[group.id] {
+                            var current = self.group(at: position)
+                            if current.remove(moved, keptReason: Self.firstReason(in: keptDuplicates.values)) {
+                                if current.members.contains(keptPhoto) { current.kept = keptPhoto }
+                                if current != self.group(at: position) { replacements[position] = [current] }
                             } else {
-                                updated.remove(at: index)
+                                replacements[position] = []
                             }
                         }
                     case .skipped(let reason):
@@ -2340,7 +2438,7 @@ public final class ExactDuplicatesModel {
                     }
                 }
             }
-            if updated != groups { groups = updated }
+            publishGroupChanges(replacements)
             leaveDerivedLists(Set(trashed))
             if !trashed.isEmpty { await didTrash(trashed) }
         }
@@ -2551,8 +2649,9 @@ public final class ExactDuplicatesModel {
             mergeRankingInterrupted = false
             let page = pending
             let token = UUID()
+            let revision = scanRevision
             let apply: @Sendable (ExactDuplicateRankingPage) async -> Void = { [weak self] page in
-                await self?.apply(page, token: token)
+                await self?.apply(page, token: token, revision: revision)
             }
             let task = Task { await finder.rankMembers(of: page, ranked: apply) }
             mergeRankingToken = token
@@ -2576,6 +2675,7 @@ public final class ExactDuplicatesModel {
     /// its pages no longer publish until the reload stops it, or until it ends on its own.
     private func forgetFingerprints(of group: Group) {
         rankingPublication.revoke(rankingWorkerToken)
+        keepSuggestionRevision &+= 1
         hasInvalidatedGroups = true
         for member in group.scanGroup.members {
             knownFingerprints[member] = nil
