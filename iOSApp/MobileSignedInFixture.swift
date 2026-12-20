@@ -690,20 +690,27 @@ import os
                 return (group.id, Dictionary(memberFacts, uniquingKeysWith: { first, _ in first }))
             }
             // The copies of a group share their metadata unless `fingerprints` gives a copy other details.
-            let fingerprints = groups.map { group in
-                (
-                    group.id,
-                    Dictionary(
-                        uniqueKeysWithValues: group.members.map {
-                            ($0, self.fingerprints[$0] ?? ExactDuplicateFingerprint())
-                        })
-                )
+            let fingerprints = Dictionary(
+                uniqueKeysWithValues: groups.map { group in
+                    (
+                        group.id,
+                        Dictionary(
+                            uniqueKeysWithValues: group.members.map {
+                                ($0, self.fingerprints[$0] ?? ExactDuplicateFingerprint())
+                            })
+                    )
+                })
+            let storedDetails = fingerprints.mapValues { members in
+                members.mapValues { fingerprint -> Set<StoredDetail> in
+                    guard let width = fingerprint.pixelWidth else { return [] }
+                    return [StoredDetail(section: "Media", field: "Width", value: Data("[\(width)]".utf8))]
+                }
             }
             await ranked(
                 ExactDuplicateRankingPage(
                     members: Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.members) }),
                     groupCount: groups.count, facts: Dictionary(uniqueKeysWithValues: facts),
-                    fingerprints: Dictionary(uniqueKeysWithValues: fingerprints)))
+                    fingerprints: fingerprints, storedDetails: storedDetails))
         }
 
         func prepareIndex(
