@@ -308,6 +308,26 @@ import Testing
         #expect(await client.downloads.map { $0.map(\.sdkCompatibleIdentifier) } == [["volume~first~r1"]])
     }
 
+    @Test func requestAndSessionFailuresOfRevisionsKeepSuccessfulSiblings() async {
+        let errors = [
+            ProtonFailureTestFixture.api(httpCode: 503, wrapped: true),
+            ProtonFailureTestFixture.api(httpCode: 401, wrapped: false),
+            ProtonDriveSDKError(protoError: ProtonFailureTestFixture.wrapped(ProtonFailureTestFixture.cancelled)),
+        ]
+        for error in errors {
+            let client = FakeSDKThumbnailClient(
+                nodes: [first: node(first, revision: "r1"), second: node(second, revision: "r2")],
+                thumbnails: ["volume~first~r1": .sdkFailure(error), "volume~second~r2": .success(Data([2]))])
+            let answers = ThumbnailAnswerBox()
+            await #expect(throws: ProtonDriveSDKError.self) {
+                try await SDKThumbnailReader.read([first, second], type: .thumbnail, client: client) {
+                    answers.set($0, $1)
+                }
+            }
+            #expect(answers.all == [second: .data(Data([2]))])
+        }
+    }
+
     @Test func cancelingTheReadCancelsTheDownloadWithItsOwnToken() async throws {
         let client = FakeSDKThumbnailClient(
             nodes: [first: node(first, revision: "r1")], thumbnails: thumbnails((first, "r1", Data([1]))))
@@ -334,6 +354,7 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
     enum Scripted: Sendable {
         case success(Data)
         case failure(String)
+        case sdkFailure(ProtonDriveSDKError)
     }
 
     private let nodes: [PhotoUID: DriveNode]
@@ -460,7 +481,11 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
         downloadStarted?.resume()
         downloadStarted = nil
         if holdsDownload {
-            try await withCheckedThrowingContinuation { downloadHeld = $0 }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { downloadHeld = $0 }
+            } onCancel: {
+                Task { await self.cancelDownload(cancellationToken) }
+            }
         }
         let answered = revisionUids.map { ($0, thumbnails[$0.sdkCompatibleIdentifier]) } + alsoAnswers.map { ($0, $1) }
         for (revision, scripted) in answered {
@@ -471,6 +496,8 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
                 // The SDK's test initializer exists in debug builds only; a release build has just the public one.
                 let failure = ProtonDriveSDKError(interopError: .wrongResult(message: message))
                 onThumbnailDownloaded(.success(ThumbnailDataWithId(revisionUid: revision, result: .failure(failure))))
+            case .sdkFailure(let failure):
+                onThumbnailDownloaded(.success(ThumbnailDataWithId(revisionUid: revision, result: .failure(failure))))
             case nil:
                 break
             }
@@ -479,7 +506,12 @@ private actor FakeSDKThumbnailClient: SDKThumbnailClient {
     }
 
     func cancelPhotoThumbnailsDownload(cancellationToken: UUID) async throws {
+        cancelDownload(cancellationToken, resumeDownload: false)
+    }
+
+    private func cancelDownload(_ cancellationToken: UUID, resumeDownload: Bool = true) {
         cancelledDownloadTokens.append(cancellationToken)
+        guard resumeDownload else { return }
         downloadHeld?.resume(throwing: CancellationError())
         downloadHeld = nil
     }

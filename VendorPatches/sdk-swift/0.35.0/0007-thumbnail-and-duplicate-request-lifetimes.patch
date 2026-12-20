@@ -1,0 +1,290 @@
+diff --git a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
+index 9010466..e81f500 100644
+--- a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
++++ b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
+@@ -342,5 +341,0 @@ extension EncryptedMemoriesClient {
+-        let cancellationTokenSource = try await createCancellationTokenSource(.findPhotoDuplicates(cancellationToken), logger)
+-        defer {
+-            freeCancellationTokenSourceIfNeeded(identifier: .findPhotoDuplicates(cancellationToken))
+-        }
+-
+@@ -352,6 +347,15 @@ extension EncryptedMemoriesClient {
+-        let request = Proton_Drive_Sdk_DrivePhotosClientFindDuplicatesRequest.with {
+-            $0.clientHandle = Int64(clientHandle)
+-            $0.queries = queries.map { query in
+-                Proton_Drive_Sdk_PhotoDuplicateQuery.with {
+-                    $0.queryID = query.queryId
+-                    $0.name = query.name
++        let _: Void = try await runCancellableRequest(
++            identifier: .findPhotoDuplicates(cancellationToken),
++            makeRequest: { tokenHandle in
++                Proton_Drive_Sdk_DrivePhotosClientFindDuplicatesRequest.with {
++                    $0.clientHandle = Int64(clientHandle)
++                    $0.queries = queries.map { query in
++                        Proton_Drive_Sdk_PhotoDuplicateQuery.with {
++                            $0.queryID = query.queryId
++                            $0.name = query.name
++                        }
++                    }
++                    $0.matchTypes = matchTypes.map(\.sdkMatchType)
++                    $0.generateSha1Action = Int64(ObjectHandle(callback: cGenerateSha1CallbackForFindDuplicates))
++                    $0.cancellationTokenSourceHandle = Int64(tokenHandle)
++                    $0.yieldAction = Int64(ObjectHandle(callback: cPhotoDuplicateResultCallback))
+@@ -359,9 +363 @@ extension EncryptedMemoriesClient {
+-            }
+-            $0.matchTypes = matchTypes.map(\.sdkMatchType)
+-            $0.generateSha1Action = Int64(ObjectHandle(callback: cGenerateSha1CallbackForFindDuplicates))
+-            $0.cancellationTokenSourceHandle = Int64(cancellationTokenSource.handle)
+-            $0.yieldAction = Int64(ObjectHandle(callback: cPhotoDuplicateResultCallback))
+-        }
+-
+-        let _: Void = try await SDKRequestHandler.send(
+-            request,
++            },
+@@ -370,2 +366 @@ extension EncryptedMemoriesClient {
+-            owner: state,
+-            logger: logger
++            owner: state
+@@ -376 +371 @@ extension EncryptedMemoriesClient {
+-        try await cancelOperation(identifier: .findPhotoDuplicates(cancellationToken))
++        try await cancelCancellableRequest(identifier: .findPhotoDuplicates(cancellationToken))
+diff --git a/Sources/Client/ProtonDriveClient/EventEnumerationCancellationState.swift b/Sources/Client/ProtonDriveClient/EventEnumerationCancellationState.swift
+index 2754016..9bf3fbc 100644
+--- a/Sources/Client/ProtonDriveClient/EventEnumerationCancellationState.swift
++++ b/Sources/Client/ProtonDriveClient/EventEnumerationCancellationState.swift
+@@ -11 +11 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
+-    private let cancelNative: @Sendable () async -> Void
++    private let cancelNative: @Sendable () async throws -> Void
+@@ -13 +13 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
+-    private var releaseTask: Task<Void, Never>?
++    private var releaseTask: Task<Void, any Error>?
+@@ -16 +16 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
+-        self.cancelNative = { try? await tokenSource.cancel() }
++        self.cancelNative = { try await tokenSource.cancel() }
+@@ -21 +21 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
+-        cancelNative: @escaping @Sendable () async -> Void,
++        cancelNative: @escaping @Sendable () async throws -> Void,
+@@ -28,0 +29,4 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
++        try? await cancelAndReleaseReportingError()
++    }
++
++    func cancelAndReleaseReportingError() async throws {
+@@ -31 +35 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
+-        await release(cancelNative: true)
++        try await release(cancelNative: true)
+@@ -35 +39 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
+-        await release(cancelNative: false)
++        try? await release(cancelNative: false)
+@@ -38,2 +42,2 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
+-    private func release(cancelNative shouldCancelNative: Bool) async {
+-        let task = lock.withLock { () -> Task<Void, Never> in
++    private func release(cancelNative shouldCancelNative: Bool) async throws {
++        let task = lock.withLock { () -> Task<Void, any Error> in
+@@ -44,2 +48,8 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
+-                if shouldCancelNative {
+-                    await cancelNative()
++                let result: Result<Void, any Error>
++                do {
++                    if shouldCancelNative {
++                        try await cancelNative()
++                    }
++                    result = .success(())
++                } catch {
++                    result = .failure(error)
+@@ -47,0 +58 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
++                try result.get()
+@@ -52 +63 @@ final class EventEnumerationCancellationState: @unchecked Sendable {
+-        await task.value
++        try await task.value
+diff --git a/Sources/FileOperations/Downloads/DownloadThumbnailsManager.swift b/Sources/FileOperations/Downloads/DownloadThumbnailsManager.swift
+index 8c3ab1c..0a1b25c 100644
+--- a/Sources/FileOperations/Downloads/DownloadThumbnailsManager.swift
++++ b/Sources/FileOperations/Downloads/DownloadThumbnailsManager.swift
+@@ -1,0 +2 @@ import Foundation
++import SwiftProtobuf
+@@ -5,10 +5,0 @@ actor DownloadThumbnailsManager {
+-
+-    private final class ActiveDownload: @unchecked Sendable {
+-        let tokenSource: CancellationTokenSource
+-        let requestCancellation = SDKRequestHandler.RequestCancellation()
+-
+-        init(tokenSource: CancellationTokenSource) {
+-            self.tokenSource = tokenSource
+-        }
+-    }
+-
+@@ -17 +8 @@ actor DownloadThumbnailsManager {
+-    private var activeDownloads: [UUID: ActiveDownload] = [:]
++    private var activeDownloads: [UUID: EventEnumerationCancellationState] = [:]
+@@ -25,3 +16,5 @@ actor DownloadThumbnailsManager {
+-        activeDownloads.values.forEach {
+-            $0.requestCancellation.cancel()
+-            $0.tokenSource.free()
++        let downloads = Array(activeDownloads.values)
++        Task {
++            for download in downloads {
++                await download.cancelAndRelease()
++            }
+@@ -38,39 +31,7 @@ actor DownloadThumbnailsManager {
+-        let activeDownload = try await beginDownload(cancellationToken)
+-        let cancellationTokenSource = activeDownload.tokenSource
+-
+-        defer {
+-            // Dictionary membership is the cleanup ownership token. An explicit token cancellation
+-            // removes and frees it in `cancelDownload`; Task cancellation frees it from `onCancel`.
+-            // Normal completion owns the remaining entry and frees it here exactly once.
+-            let stillOwned = activeDownloads[cancellationToken] === activeDownload
+-            if stillOwned {
+-                activeDownloads.removeValue(forKey: cancellationToken)
+-            }
+-            if stillOwned, !Task.isCancelled {
+-                cancellationTokenSource.free()
+-            }
+-        }
+-
+-        let thumbnailsRequest = Proton_Drive_Sdk_DriveClientEnumerateThumbnailsRequest.with {
+-            $0.clientHandle = Int64(clientHandle)
+-            $0.revisionUids = revisionUids.map(\.sdkCompatibleIdentifier)
+-            $0.type = type.sdkType
+-            $0.cancellationTokenSourceHandle = Int64(cancellationTokenSource.handle)
+-            $0.yieldAction = Int64(ObjectHandle(callback: cThumbnailEnumerationCallback))
+-        }
+-
+-        let callbackState = ThumbnailEnumerationCallbackWrapper(callback: onThumbnailDownloaded)
+-
+-        let _: Void = try await withTaskCancellationHandler {
+-            try await SDKRequestHandler.sendCancellable(
+-                thumbnailsRequest,
+-                state: WeakReference(value: callbackState),
+-                scope: .ownerManaged,
+-                owner: callbackState,
+-                requestCancellation: activeDownload.requestCancellation,
+-                logger: logger
+-            )
+-        } onCancel: {
+-            Task {
+-                defer { cancellationTokenSource.free() }
+-                try? await cancellationTokenSource.cancel()
++        try await runDownload(cancellationToken, onThumbnailDownloaded: onThumbnailDownloaded) { tokenHandle in
++            Proton_Drive_Sdk_DriveClientEnumerateThumbnailsRequest.with {
++                $0.clientHandle = Int64(clientHandle)
++                $0.revisionUids = revisionUids.map(\.sdkCompatibleIdentifier)
++                $0.type = type.sdkType
++                $0.cancellationTokenSourceHandle = Int64(tokenHandle)
++                $0.yieldAction = Int64(ObjectHandle(callback: cThumbnailEnumerationCallback))
+@@ -87,10 +48,7 @@ actor DownloadThumbnailsManager {
+-        let activeDownload = try await beginDownload(cancellationToken)
+-        let cancellationTokenSource = activeDownload.tokenSource
+-
+-        defer {
+-            let stillOwned = activeDownloads[cancellationToken] === activeDownload
+-            if stillOwned {
+-                activeDownloads.removeValue(forKey: cancellationToken)
+-            }
+-            if stillOwned, !Task.isCancelled {
+-                cancellationTokenSource.free()
++        try await runDownload(cancellationToken, onThumbnailDownloaded: onThumbnailDownloaded) { tokenHandle in
++            Proton_Drive_Sdk_DrivePhotosClientEnumerateThumbnailsRequest.with {
++                $0.clientHandle = Int64(clientHandle)
++                $0.revisionUids = revisionUids.map(\.sdkCompatibleIdentifier)
++                $0.type = type.sdkType
++                $0.cancellationTokenSourceHandle = Int64(tokenHandle)
++                $0.yieldAction = Int64(ObjectHandle(callback: cThumbnailEnumerationCallback))
+@@ -98,0 +57 @@ actor DownloadThumbnailsManager {
++    }
+@@ -100,6 +59,3 @@ actor DownloadThumbnailsManager {
+-        let thumbnailsRequest = Proton_Drive_Sdk_DrivePhotosClientEnumerateThumbnailsRequest.with {
+-            $0.clientHandle = Int64(clientHandle)
+-            $0.revisionUids = revisionUids.map(\.sdkCompatibleIdentifier)
+-            $0.type = type.sdkType
+-            $0.cancellationTokenSourceHandle = Int64(cancellationTokenSource.handle)
+-            $0.yieldAction = Int64(ObjectHandle(callback: cThumbnailEnumerationCallback))
++    func cancelDownload(with cancellationToken: UUID) async throws {
++        guard let download = activeDownloads.removeValue(forKey: cancellationToken) else {
++            throw ProtonDriveSDKError(interopError: .noCancellationTokenForIdentifier(operation: "thumbnails download"))
+@@ -106,0 +63,2 @@ actor DownloadThumbnailsManager {
++        try await download.cancelAndReleaseReportingError()
++    }
+@@ -107,0 +66,13 @@ actor DownloadThumbnailsManager {
++    private func runDownload<Request: Message>(
++        _ cancellationToken: UUID,
++        onThumbnailDownloaded: @escaping ThumbnailCallback,
++        makeRequest: (ObjectHandle) -> Request
++    ) async throws {
++        try Task.checkCancellation()
++        let tokenSource = try await CancellationTokenSource(logger: logger)
++        guard !Task.isCancelled, activeDownloads[cancellationToken] == nil else {
++            await tokenSource.freeAndWait()
++            throw CancellationError()
++        }
++        let download = EventEnumerationCancellationState(tokenSource: tokenSource)
++        activeDownloads[cancellationToken] = download
+@@ -110,3 +81,3 @@ actor DownloadThumbnailsManager {
+-        let _: Void = try await withTaskCancellationHandler {
+-            try await SDKRequestHandler.sendCancellable(
+-                thumbnailsRequest,
++        do {
++            let _: Void = try await SDKRequestHandler.sendCancellable(
++                makeRequest(tokenSource.handle),
+@@ -116 +87 @@ actor DownloadThumbnailsManager {
+-                requestCancellation: activeDownload.requestCancellation,
++                requestCancellation: download.requestCancellation,
+@@ -119,5 +90,3 @@ actor DownloadThumbnailsManager {
+-        } onCancel: {
+-            Task {
+-                defer { cancellationTokenSource.free() }
+-                try? await cancellationTokenSource.cancel()
+-            }
++        } catch {
++            await releaseDownload(cancellationToken, download, cancelled: Task.isCancelled || error is CancellationError)
++            throw error
+@@ -124,0 +94,2 @@ actor DownloadThumbnailsManager {
++        await releaseDownload(cancellationToken, download, cancelled: Task.isCancelled)
++        try Task.checkCancellation()
+@@ -127,3 +98,8 @@ actor DownloadThumbnailsManager {
+-    func cancelDownload(with cancellationToken: UUID) async throws {
+-        guard let activeDownload = activeDownloads.removeValue(forKey: cancellationToken) else {
+-            throw ProtonDriveSDKError(interopError: .noCancellationTokenForIdentifier(operation: "thumbnails download"))
++    private func releaseDownload(
++        _ token: UUID,
++        _ download: EventEnumerationCancellationState,
++        cancelled: Bool
++    ) async {
++        let ownsRegistration = activeDownloads[token] === download
++        if ownsRegistration {
++            activeDownloads[token] = nil
+@@ -131,11 +107,4 @@ actor DownloadThumbnailsManager {
+-
+-        activeDownload.requestCancellation.cancel()
+-        defer { activeDownload.tokenSource.free() }
+-        try await activeDownload.tokenSource.cancel()
+-    }
+-
+-    private func beginDownload(_ cancellationToken: UUID) async throws -> ActiveDownload {
+-        let tokenSource = try await CancellationTokenSource(logger: logger)
+-        guard activeDownloads[cancellationToken] == nil else {
+-            tokenSource.free()
+-            throw CancellationError()
++        if cancelled || !ownsRegistration {
++            await download.cancelAndRelease()
++        } else {
++            await download.completeAndRelease()
+@@ -143,3 +111,0 @@ actor DownloadThumbnailsManager {
+-        let activeDownload = ActiveDownload(tokenSource: tokenSource)
+-        activeDownloads[cancellationToken] = activeDownload
+-        return activeDownload
+diff --git a/Sources/Plumbing/SDKRequestHandler.swift b/Sources/Plumbing/SDKRequestHandler.swift
+index d404ac7..609693d 100644
+--- a/Sources/Plumbing/SDKRequestHandler.swift
++++ b/Sources/Plumbing/SDKRequestHandler.swift
+@@ -6,0 +7,3 @@ enum SDKRequestHandler {
++#if DEBUG
++    @TaskLocal static var dispatchOverride: (@Sendable (Data, RegistryHandle) -> Void)?
++#endif
+@@ -206,0 +210,6 @@ enum SDKRequestHandler {
++#if DEBUG
++            if let dispatchOverride {
++                dispatchOverride(envelopedRequestData, registryId)
++                return registryId
++            }
++#endif
