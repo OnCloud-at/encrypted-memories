@@ -343,7 +343,8 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
             func file(_ link: Link) -> UploadRemoteCompound.File {
                 .init(
                     linkID: link.linkID, contentHash: link.contentHash,
-                    nameHash: link.nameHash, mimeType: link.mimeType)
+                    nameHash: link.nameHash, mimeType: link.mimeType,
+                    tags: link.favorite ? link.tags.union([PhotoTag.favorites.rawValue]) : link.tags)
             }
             return UploadRemoteCompound(
                 // Proton lists a favorite with its favorite tag.
@@ -1122,6 +1123,10 @@ extension EditScenarioServer: ExactDuplicateRemote {
                             storedDetails: storedDetailsByLink[$0.nodeID] ?? [],
                             isFavorite: table[$0.nodeID].map {
                                 $0.favorite || $0.tags.contains(PhotoTag.favorites.rawValue)
+                            },
+                            categoryTags: table[$0.nodeID].map { row in
+                                let tags = row.tags.filter { PhotoTag(rawValue: $0) != nil }
+                                return row.favorite ? tags.union([PhotoTag.favorites.rawValue]) : tags
                             })
                     )
                 })

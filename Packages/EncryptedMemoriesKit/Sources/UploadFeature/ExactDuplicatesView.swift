@@ -458,7 +458,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         // Read here, not in the lazy column, so a change of the groups redraws the list.
         let reviewGroups = model.reviewGroups(list)
         let groups = IndexedGroups(base: reviewGroups)
-        let (suggestions, suggestionByGroup) = model.presentedKeepSuggestions(
+        let suggestionByGroup = model.presentedKeepSuggestions(
             in: list, libraryRevision: libraryRevision, item: item)
         DuplicatesColumn(refreshing: nil) { margin in
             Text(list.message)
@@ -474,8 +474,9 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 )
                 .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
             }
-            if !suggestions.isEmpty {
+            if !suggestionByGroup.isEmpty {
                 Button {
+                    let suggestions = reviewGroups.compactMap { suggestionByGroup[$0.id] }
                     confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
                 } label: {
                     // A long label at a large text size wraps instead of being cut.

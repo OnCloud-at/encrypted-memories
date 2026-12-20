@@ -487,6 +487,20 @@ extension DriveSessionStubSuite {
             #expect(links?["photo"]?.isActive == true)
         }
 
+        @Test func strictVisibilityRejectsNestedPartialMetadata() async throws {
+            StubURLProtocol.reset()
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata",
+                json:
+                    #"{"Code":1000,"Links":[{"LinkID":"photo","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null,"Partial":true}}}}]}"#
+            )
+
+            await #expect(throws: (any Error).self) {
+                _ = try await makeSession().fetchLinkVisibility(
+                    shareID: "share1", linkIDs: ["photo"], requiresCompleteResponse: true)
+            }
+        }
+
         @Test func linkVisibilityReadsTheStateAndTheMainPhoto() async throws {
             StubURLProtocol.reset()
             StubURLProtocol.route(

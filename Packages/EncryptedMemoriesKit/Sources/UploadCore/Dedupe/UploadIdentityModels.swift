@@ -831,11 +831,15 @@ public struct UploadRemoteCompound: Sendable {
         public let nameHash: String
         public let mimeType: String
 
-        public init(linkID: String, contentHash: String, nameHash: String, mimeType: String) {
+        /// Raw categories from link metadata. Nil means the response did not include them.
+        public let tags: Set<Int>?
+
+        public init(linkID: String, contentHash: String, nameHash: String, mimeType: String, tags: Set<Int>? = nil) {
             self.linkID = linkID
             self.contentHash = contentHash
             self.nameHash = nameHash
             self.mimeType = mimeType
+            self.tags = tags
         }
     }
 
@@ -918,8 +922,10 @@ public protocol UploadDuplicateChecking: Sendable {
     func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound?
     /// One compound with agreeing Photos and link metadata for a duplicate merge.
     func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound?
-    /// Attachment IDs named by the Photos response, even when the link metadata is unreadable.
-    func mergeNamedRelatedLinks(ofMainLink linkID: String, trashed: Bool) async throws -> Set<String>?
+    /// The compound plus every related ID observed in its responses, including an incomplete compound.
+    func mergeCompoundSnapshot(
+        ofMainLink linkID: String, trashed: Bool
+    ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>)
     /// Raw category values for the differing list. A missing link has unknown tags. Nil means the reader has no raw tag source.
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]?
     /// Earlier links named by an active main's lineage. Uses the same completeness boundary as the head reads.
@@ -1015,8 +1021,13 @@ public extension UploadDuplicateChecking {
         if trashed { return try await compound(ofTrashedMainLink: linkID) }
         return try await compound(ofMainLink: linkID)
     }
-    func mergeNamedRelatedLinks(ofMainLink linkID: String, trashed: Bool) async throws -> Set<String>? {
-        try await relatedPhotoLinkIDs(ofMainLinkID: linkID)
+    func mergeCompoundSnapshot(
+        ofMainLink linkID: String, trashed: Bool
+    ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>) {
+        let compound = try? await mergeCompound(ofMainLink: linkID, trashed: trashed)
+        try Task.checkCancellation()
+        if let compound { return (compound, Set(compound.related.map(\.linkID))) }
+        return (nil, (try? await relatedPhotoLinkIDs(ofMainLinkID: linkID)) ?? [])
     }
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? { nil }
     func activeMainLinkIDs(

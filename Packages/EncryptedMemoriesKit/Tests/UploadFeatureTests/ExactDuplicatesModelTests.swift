@@ -1905,6 +1905,21 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertFalse(group.isKeptChosen)
     }
 
+    func testAnOversizedOrdinaryGroupShowsTheExistingRefusalNotice() async {
+        let members = (0...(ExactDuplicateFinder.maximumTrashRequestSize + 1)).map {
+            PhotoUID(volumeID: "v", nodeID: "copy-\($0)")
+        }
+        let group = ExactDuplicateGroup(contentHash: "many", hashKeyEpoch: "e", members: members)
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [group], coverage: .complete)])
+        finder.outcomes[group.id] = .skipped(.groupChanged)
+        let (model, _) = makeModel(finder)
+        await model.load(checkAllGroups: true)
+
+        await model.mergeAll()
+
+        XCTAssertEqual(model.notice, .keptDuplicates(count: members.count - 1, reason: .keptWithItsGroup))
+    }
+
     func testAFailedMergeKeepsTheGroupAndSaysSo() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
         finder.mergeErrors["A"] = URLError(.notConnectedToInternet)
@@ -2705,13 +2720,13 @@ final class ExactDuplicatesModelTests: XCTestCase {
             return item(uid)
         }
         let first = model.presentedKeepSuggestions(in: .differing, libraryRevision: 1, item: counted)
-        XCTAssertEqual(first.ordered.map(\.keep), [a2])
+        XCTAssertEqual(first.values.map(\.keep), [a2])
         let firstReads = reads
         let second = model.presentedKeepSuggestions(in: .differing, libraryRevision: 1, item: counted)
-        XCTAssertEqual(second.byGroup, first.byGroup)
+        XCTAssertEqual(second, first)
         XCTAssertEqual(reads, firstReads)
         let third = model.presentedKeepSuggestions(in: .differing, libraryRevision: 2, item: { _ in nil })
-        XCTAssertTrue(third.ordered.isEmpty)
+        XCTAssertTrue(third.isEmpty)
     }
 
     func testCachedDifferingPairMovesToExactWhenFreshFingerprintsMatch() async {
@@ -2724,6 +2739,18 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.load(checkAllGroups: true)
 
         XCTAssertEqual(model.visibleGroups.map { Set($0.members) }, [Set([a1, a2])])
+        XCTAssertTrue(model.differingGroups.isEmpty)
+    }
+
+    func testFreshMatchingFingerprintsExpandAnOccupiedExactGroup() async {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let model = makeSuggestionModel(finder)
+        finder.stored = [a1: .init(), a2: .init(), a3: described]
+        finder.fingerprints = [a1: .init(), a2: .init(), a3: .init()]
+
+        await model.load(checkAllGroups: true)
+
+        XCTAssertEqual(model.visibleGroups.map { Set($0.members) }, [Set([a1, a2, a3])])
         XCTAssertTrue(model.differingGroups.isEmpty)
     }
 
@@ -3071,6 +3098,24 @@ final class ExactDuplicatesModelTests: XCTestCase {
             XCTAssertLessThanOrEqual(visits, 2 * groups.count)
         }
 
+        func testSuggestionRedrawChecksOnlyTheRankingPageThatChanged() async {
+            let groups = manyGroups(120)
+            let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
+            let item = libraryItem()
+            for group in groups { finder.fingerprints[group.members[1]] = described }
+            let (model, _) = makeModel(finder)
+            var visits = 0
+            model.onScannedGroupProbeForTesting = { _ in visits += 1 }
+            finder.afterRankingPage = { [weak model] in
+                _ = model?.presentedKeepSuggestions(in: .differing, libraryRevision: 1, item: item)
+            }
+
+            await model.load(checkAllGroups: true)
+
+            XCTAssertEqual(model.differingGroups.count, groups.count)
+            XCTAssertLessThanOrEqual(visits, 2 * groups.count)
+        }
+
         func testEachKeepSuggestionLooksUpItsScannedGroupOnce() async {
             let groups = manyGroups(40)
             let finder = FakeDuplicateFinder(scans: [.init(groups: groups, coverage: .complete)])
@@ -3305,7 +3350,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         }
     }
 
-    func testAnActiveKeeperSuppressesAFailureOnlyAfterItsIntentHasResolved() async throws {
+    func testALoneActiveKeeperCannotProveAFailedMergeResolved() async throws {
         for resolved in [false, true] {
             let finder = FakeDuplicateFinder(
                 scans: [.init(groups: [groupA], coverage: .complete), .init(groups: [], coverage: .complete)])
@@ -3318,8 +3363,8 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
             let outcome = await model.confirm([suggestion], in: .differing, item: libraryItem())
 
-            XCTAssertEqual(outcome, resolved ? ReviewKeepOutcome() : ReviewKeepOutcome(stayed: nil, failed: true))
-            XCTAssertEqual(model.notice, resolved ? nil : .keepConfirmationFailed(stayed: nil))
+            XCTAssertEqual(outcome, ReviewKeepOutcome(stayed: nil, failed: true))
+            XCTAssertEqual(model.notice, .keepConfirmationFailed(stayed: nil))
         }
     }
 

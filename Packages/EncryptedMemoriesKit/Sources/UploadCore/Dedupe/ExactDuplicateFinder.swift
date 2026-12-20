@@ -62,11 +62,12 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
     /// such as the orientation or the iCloud identifier.
     public let storedDetails: Set<StoredDetail>
     public let isFavorite: Bool?
+    public let categoryTags: Set<Int>?
 
     public init(
         isShared: Bool, byteSize: Int64?, albums: [SeriesAlbumReference] = [],
         fingerprint: ExactDuplicateFingerprint = ExactDuplicateFingerprint(), hasUnreadableDetails: Bool = false,
-        storedDetails: Set<StoredDetail> = [], isFavorite: Bool? = nil
+        storedDetails: Set<StoredDetail> = [], isFavorite: Bool? = nil, categoryTags: Set<Int>? = nil
     ) {
         self.isShared = isShared
         self.byteSize = byteSize
@@ -75,6 +76,7 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
         self.hasUnreadableDetails = hasUnreadableDetails
         self.storedDetails = storedDetails
         self.isFavorite = isFavorite
+        self.categoryTags = categoryTags
     }
 }
 
@@ -1012,6 +1014,7 @@ public struct ExactDuplicateFinder: Sendable {
         let contentHash: String
         let epoch: String
         let volumeID: String
+        let submitted: [PhotoUID]
         var candidates: [(member: PhotoUID, links: Set<String>, moves: [UploadRemoteLinkMove])] = []
         var relatedCopies: [RelatedCopy] = []
         var keptDuplicates: [PhotoUID: ExactDuplicateKeepReason] = [:]
@@ -1086,11 +1089,28 @@ public struct ExactDuplicateFinder: Sendable {
         guard group.members.contains(kept) else { return .skipped(.keptNotInGroup) }
         let epoch = try await checker.hashKeyEpoch()
         guard epoch == group.hashKeyEpoch else { return .skipped(.keyChanged) }
-        let visibility = try await checker.linkVisibility(batching: group.members.map(\.nodeID))
-        let active = group.members.filter { visibility[$0.nodeID]?.isActiveMain == true }
+        let visibility: [String: RemoteLinkVisibility]
+        do {
+            visibility = try await checker.linkVisibility(
+                batching: group.members.map(\.nodeID), requiresCompleteResponse: true)
+        } catch UploadError.internalFailure(.linkVisibilityIncomplete) {
+            return .skipped(.groupChanged)
+        } catch is DecodingError {
+            return .skipped(.groupChanged)
+        }
+        let active = group.members.filter { member in
+            guard let state = visibility[member.nodeID] else { return false }
+            return Self.isExplicitMain(state) && state.isActive
+        }
         guard active.contains(kept) else { return .skipped(.keptLeftLibrary) }
-        // A group that merges only as a whole moves nothing when a copy that the screen showed left the library.
-        if details.mergesOnlyAsWhole, active.count < group.members.count { return .skipped(.groupChanged) }
+        guard active.count == group.members.count else {
+            let others = group.members.filter { $0 != kept }
+            let left = others.allSatisfy { member in
+                guard let state = visibility[member.nodeID] else { return false }
+                return Self.isExplicitMain(state) && !state.isActive
+            }
+            return .skipped(left && !details.mergesOnlyAsWhole ? .noDuplicateLeft : .groupChanged)
+        }
         guard active.count > 1 else { return .skipped(.noDuplicateLeft) }
         let volumeID = try await remote.ownPhotosVolumeID()
         guard var keptCompound = try await checker.compound(ofMainLink: kept.nodeID),
@@ -1098,7 +1118,8 @@ public struct ExactDuplicateFinder: Sendable {
         else { return .skipped(.keptUnreadable) }
 
         var kept = kept
-        var plan = PlannedMerge(kept: kept, contentHash: group.contentHash, epoch: epoch, volumeID: volumeID)
+        var plan = PlannedMerge(
+            kept: kept, contentHash: group.contentHash, epoch: epoch, volumeID: volumeID, submitted: active)
         var compounds: [PhotoUID: UploadRemoteCompound?] = [:]
         // One node read for each member of this group gives the metadata and the sharing state.
         let facts = try await remote.nodeFacts(of: active)
@@ -1208,7 +1229,8 @@ public struct ExactDuplicateFinder: Sendable {
                         kept = covering
                         keptCompound = compound
                         plan = PlannedMerge(
-                            kept: kept, contentHash: group.contentHash, epoch: epoch, volumeID: volumeID)
+                            kept: kept, contentHash: group.contentHash, epoch: epoch, volumeID: volumeID,
+                            submitted: active)
                     }
                 }
             }
@@ -1222,16 +1244,14 @@ public struct ExactDuplicateFinder: Sendable {
         // The group's link states are read at the first unreadable member. A complete answer stands for the later
         // unreadable members; an answer that omits a member does not, so the next one reads again.
         var checkedLinkStates = false
+        var unreadableCompound = false
         for member in active where member != kept {
             try Task.checkCancellation()
             guard let source = facts[member] else {
-                plan.keptDuplicates[member] = .differentDetails
+                plan.keptDuplicates[member] = .unreadable
                 continue
             }
-            if let reason = Self.detailsKeepReason(source, keeping: finalKeptFacts, rule: details, volumeID: volumeID) {
-                plan.keptDuplicates[member] = reason
-                continue
-            }
+            let reason = Self.detailsKeepReason(source, keeping: finalKeptFacts, rule: details, volumeID: volumeID)
             let read: UploadRemoteCompound?
             if let cached = compounds[member] {
                 read = cached
@@ -1252,7 +1272,12 @@ public struct ExactDuplicateFinder: Sendable {
                 }
             }
             guard let compound = read, compound.main.contentHash == group.contentHash else {
-                plan.keptDuplicates[member] = .unreadable
+                unreadableCompound = true
+                plan.keptDuplicates[member] = reason == .shared ? .shared : .unreadable
+                continue
+            }
+            if let reason {
+                plan.keptDuplicates[member] = reason
                 continue
             }
             let missingTags = compound.tags.subtracting(keptCompound.tags)
@@ -1283,6 +1308,14 @@ public struct ExactDuplicateFinder: Sendable {
             plan.candidates.append((member, Set([member.nodeID] + compound.related.map(\.linkID)), memberMoves))
             plan.memberTags[member] = compound.tags
             if compound.tags.contains(PhotoTag.favorites.rawValue) { plan.taggedFavorites.append(member) }
+        }
+        let unreadable = unreadableCompound || active.contains { facts[$0]?.hasUnreadableDetails != false }
+        if unreadable {
+            for member in active where member != kept && plan.keptDuplicates[member] == nil {
+                plan.keptDuplicates[member] = .keptWithItsGroup
+            }
+            plan.candidates.removeAll()
+            plan.relatedCopies.removeAll()
         }
         return .planned(plan)
     }
@@ -1563,7 +1596,7 @@ public struct ExactDuplicateFinder: Sendable {
     private func dispatchProof(
         for plan: PlannedMerge, marksFavorite: Bool
     ) async throws -> (refused: [PhotoUID: ExactDuplicateKeepReason], requirements: [String: RecoveryRequirements]) {
-        let members = [plan.kept] + plan.trashable
+        let members = plan.submitted
         let visibility = try await checker.linkVisibility(
             batching: members.map(\.nodeID), requiresCompleteResponse: true)
         try Self.requireMainRoles(visibility.values)
@@ -1577,8 +1610,12 @@ public struct ExactDuplicateFinder: Sendable {
             Dictionary(
                 uniqueKeysWithValues: plan.trashable.map { ($0, copyMembers.contains($0) ? .copyFailed : reason) })
         }
-        guard epoch == plan.epoch, members.allSatisfy({ visibility[$0.nodeID]?.isActiveMain == true }),
-            let kept = compounds[plan.kept], kept.main.contentHash == plan.contentHash,
+        guard epoch == plan.epoch,
+            members.allSatisfy({ member in
+                visibility[member.nodeID]?.isActiveMain == true
+                    && compounds[member]?.main.contentHash == plan.contentHash
+                    && facts[member]?.hasUnreadableDetails == false
+            }), let kept = compounds[plan.kept], kept.main.contentHash == plan.contentHash,
             let keptFacts = facts[plan.kept], let keeperValues = Self.singleValues(for: kept, facts: keptFacts)
         else { return (refuseGroup(.unreadable), [:]) }
         if plan.trashable.contains(where: { member in
@@ -1608,7 +1645,8 @@ public struct ExactDuplicateFinder: Sendable {
         {
             return (refuseGroup(.differentDetails), [:])
         }
-        let childDetails = try Self.relatedDetails(for: related, facts: facts, volumeID: plan.volumeID)
+        let childDetails = try Self.relatedDetails(
+            for: compounds.values.flatMap(\.related), facts: facts, volumeID: plan.volumeID)
         let bindings = Dictionary(uniqueKeysWithValues: plan.members.map { ($0.link, $0.moves) })
         var requirements: [String: RecoveryRequirements] = [:]
         for member in plan.trashable {
@@ -1797,13 +1835,7 @@ public struct ExactDuplicateFinder: Sendable {
         }
         guard !dispatched.isEmpty, !Task.isCancelled else { return }
         var restored = false
-        let checks: [String: Result<MergeResolution, any Error>]
-        do {
-            checks = try await resolve(dispatched.map(\.intent), restored: &restored, stopAtFirstFailure: false)
-        } catch {
-            for (index, _, _, trashError) in dispatched { results[index] = .failure(trashError ?? error) }
-            return
-        }
+        let checks = await resolve(dispatched.map(\.intent), restored: &restored, stopAtFirstFailure: false)
         for (index, plan, intent, trashError) in dispatched {
             switch checks[intent.key] ?? .failure(CancellationError()) {
             case .success(.restored):
@@ -1841,8 +1873,8 @@ public struct ExactDuplicateFinder: Sendable {
         return mergeJournal.confirmsNoOpenMerge()
     }
 
-    /// Checks the merges that a failed trash, a failed read, or the end of the process left in `mergeJournal`, with one
-    /// read of all their links. A failed read or a connection failure ends the check, so an offline scan waits for one
+    /// Checks the merges that a failed trash, a failed read, or the end of the process left in `mergeJournal`.
+    /// A connection failure ends the check, so an offline scan waits for one
     /// read and its retries; the merges then stay for the next scan or merge. Any other failure of one merge leaves the
     /// checks of the next merges running. Without a pending merge, nothing is read from the server, so the apps call it
     /// at launch: a group whose copies both left the library comes back before the person opens Duplicates. A check
@@ -1859,13 +1891,9 @@ public struct ExactDuplicateFinder: Sendable {
         let waiting = pending.filter { !mergesInFlight.contains($0) }
         guard !waiting.isEmpty else { return }
         var restored = false
-        do {
-            let checks = try await resolve(waiting, restored: &restored, stopAtFirstFailure: true)
-            if checks.values.contains(where: { (try? $0.get()) == nil }) {
-                log("[Duplicates] a merge waits for the check of its kept photo")
-            }
-        } catch {
-            log("[Duplicates] \(waiting.count) merges wait for the check of their kept photos")
+        let checks = await resolve(waiting, restored: &restored, stopAtFirstFailure: true)
+        if checks.values.contains(where: { (try? $0.get()) == nil }) {
+            log("[Duplicates] a merge waits for the check of its kept photo")
         }
         if restored { await resolver.remoteMainsChangedHere() }
     }
@@ -1903,19 +1931,17 @@ public struct ExactDuplicateFinder: Sendable {
         }
     }
 
-    /// Reads the main links together. Removes each finished intent directly after its last proof.
-    /// Returns checks by key. An intent without a check did not run. Throws when the read
-    /// fails, and every intent stays. `stopAtFirstFailure` ends the checks after the first one that throws for a
-    /// reason in `endsPendingChecks`.
+    /// Checks each intent in its own response so an incomplete answer leaves only that intent pending.
+    /// A connection failure can stop recovery for the remaining intents.
     private func resolve(
         _ intents: [ExactDuplicateMergeIntent], restored: inout Bool, stopAtFirstFailure: Bool
-    ) async throws -> [String: Result<MergeResolution, any Error>] {
-        let links = Set(intents.flatMap { [$0.kept] + $0.members.map(\.link) }).sorted()
-        let visibility = try await readAfterTrash(links, validatingRoles: false)
+    ) async -> [String: Result<MergeResolution, any Error>] {
         var checks: [String: Result<MergeResolution, any Error>] = [:]
         for intent in intents where !Task.isCancelled {
             do {
                 var current = intent
+                let visibility = try await readAfterTrash(
+                    [intent.kept] + intent.members.map(\.link), validatingRoles: false)
                 checks[intent.key] = .success(try await resolve(&current, visibility: visibility, restored: &restored))
                 if !mergeJournal.clear([current]) {
                     checks[intent.key] = .failure(UploadError.internalFailure(.duplicateMergeJournalNotUpdated))
@@ -1940,6 +1966,7 @@ public struct ExactDuplicateFinder: Sendable {
         for compound: UploadRemoteCompound?, facts: ExactDuplicateNodeFacts
     ) -> SingleValues? {
         guard !facts.hasUnreadableDetails, !facts.fingerprint.matchesOnlyItsNode else { return nil }
+        if let compound, !Self.agreesWithNodeTags(compound.tags, facts: facts) { return nil }
         let tag = compound.map { $0.tags.contains(PhotoTag.favorites.rawValue) }
         if let favorite = facts.isFavorite, let tag, favorite != tag { return nil }
         if let date = facts.fingerprint.captureTime, let named = compound?.captureDate, date != named { return nil }
@@ -1952,7 +1979,14 @@ public struct ExactDuplicateFinder: Sendable {
             orientations: orientations.map(\.value), favorite: facts.isFavorite ?? tag)
     }
 
+    private static func agreesWithNodeTags(_ rawTags: Set<Int>, facts: ExactDuplicateNodeFacts) -> Bool {
+        guard let nodeTags = facts.categoryTags else { return true }
+        // The SDK exposes only categories that its enum represents. Keep other values from the raw response.
+        return nodeTags == rawTags.filter { PhotoTag(rawValue: $0) != nil }
+    }
+
     private enum RelatedDetail: Encodable, Hashable {
+        case category(Int)
         case values(SingleValues)
         case stored(StoredDetail)
         case visible(CopyDetail)
@@ -1960,14 +1994,17 @@ public struct ExactDuplicateFinder: Sendable {
     }
 
     private static func relatedDetails(
-        for links: Set<String>, facts: [PhotoUID: ExactDuplicateNodeFacts], volumeID: String
+        for files: [UploadRemoteCompound.File], facts: [PhotoUID: ExactDuplicateNodeFacts], volumeID: String
     ) throws -> [String: Set<Data>] {
         var details: [String: Set<Data>] = [:]
-        for link in links {
-            guard let node = facts[PhotoUID(volumeID: volumeID, nodeID: link)],
+        for file in files {
+            let link = file.linkID
+            guard let node = facts[PhotoUID(volumeID: volumeID, nodeID: link)], let tags = file.tags,
+                Self.agreesWithNodeTags(tags, facts: node),
                 let values = singleValues(for: nil, facts: node), values.favorite != nil
             else { continue }
             var fields: Set<RelatedDetail> = [.values(values)]
+            fields.formUnion(tags.map(RelatedDetail.category))
             fields.formUnion(node.storedDetails.map(RelatedDetail.stored))
             fields.formUnion(node.fingerprint.copyDetails.map(RelatedDetail.visible))
             fields.formUnion(node.albums.map(RelatedDetail.album))
@@ -1983,13 +2020,11 @@ public struct ExactDuplicateFinder: Sendable {
         let requirements: RecoveryRequirements
         let hasCompleteDetails: Bool
 
-        func carries(_ required: RecoveryRequirements, from source: String, onOriginal: Bool) -> Bool {
-            guard hasCompleteDetails else { return false }
+        func carries(_ required: RecoveryRequirements, from source: String) -> Bool {
+            guard hasCompleteDetails, required.namedRelatedLinks.isSubset(of: Set(required.files.map(\.link))),
+                required.files.allSatisfy({ $0.link == source || required.relatedDetails[$0.link]?.isEmpty == false })
+            else { return false }
             let files = requirements.files
-            // Restoring the original retains its current metadata. Its recorded related files must also be active.
-            let proofLinks = Set(required.files.map(\.link))
-            guard required.namedRelatedLinks.isSubset(of: proofLinks) else { return false }
-            if onOriginal { return required.files.isSubset(of: files) }
             // A related file cannot use the holder's main as its twin. An edit successor may keep the
             // original main as a related file, so account for all occurrences when the main hash differs.
             let main = RecoveryRequirements.File(link: source, hash: compound.main.contentHash)
@@ -2015,6 +2050,14 @@ public struct ExactDuplicateFinder: Sendable {
                 && required.singleValues.isSubset(of: requirements.singleValues)
                 && !required.isShared
         }
+
+        func provesOriginal(_ required: RecoveryRequirements, sameEpoch: Bool) -> Bool {
+            guard hasCompleteDetails else { return false }
+            let links = Set(requirements.files.map(\.link))
+            guard required.namedRelatedLinks.isSubset(of: links) else { return false }
+            if sameEpoch { return required.files.isSubset(of: requirements.files) }
+            return required.files.allSatisfy { links.contains($0.link) }
+        }
     }
 
     /// One proof decides if an intent can clear. Recovery writes on doubt and leaves the next check to prove the result.
@@ -2030,51 +2073,47 @@ public struct ExactDuplicateFinder: Sendable {
                 guard let state = visibility[link], Self.isExplicitMain(state) else { return nil }
                 return (link, state)
             })
-        var hasCompleteSources = false
-        if (try? await checker.hashKeyEpoch()) == intent.hashKeyEpoch {
-            let copies = try await recoveryCopies(of: links, visibility: mains, volumeID: intent.volumeID)
-            let named = try await recoveryNames(sources, missingFrom: copies, visibility: mains)
-            if (try? await checker.hashKeyEpoch()) == intent.hashKeyEpoch {
-                try recordRecoveryRequirements(&intent, copies: copies, named: named)
-                hasCompleteSources = sources.allSatisfy { copies[$0]?.hasCompleteDetails == true }
-                if hasCompleteSources, visibility[intent.kept] == nil || mains[intent.kept] != nil {
-                    do {
-                        if let resolved = try await verifiedRecovery(intent, mains: mains, copies: copies) {
-                            return laterDeletion && copiesRestored(resolved) ? .laterDeletion : resolved
-                        }
-                    } catch {
-                        try Task.checkCancellation()
-                        try await restoreRecoverableFiles(intent, laterDeletion: laterDeletion, restored: &restored)
-                        throw error
-                    }
-                }
-            } else {
-                let observed = copies.mapValues { Set($0.compound.related.map(\.linkID)) }
-                try recordRecoveryRequirements(&intent, copies: [:], named: named.merging(observed) { $0.union($1) })
+        do {
+            if let resolution = try await checkRecovery(&intent, mains: mains, visibility: visibility) {
+                return laterDeletion && copiesRestored(resolution) ? .laterDeletion : resolution
             }
-        } else {
-            let named = try await recoveryNames(sources, missingFrom: [:], visibility: mains)
-            try recordRecoveryRequirements(&intent, copies: [:], named: named)
+        } catch {
+            try Task.checkCancellation()
+            try await restoreRecoverableFiles(intent, laterDeletion: laterDeletion, restored: &restored)
+            throw error
         }
-        try Task.checkCancellation()
         try await restoreRecoverableFiles(intent, laterDeletion: laterDeletion, restored: &restored)
-        // If the keeper was explicitly in the trash, a restore may supply a verified active holder in this pass.
-        // A mismatch with an active keeper, an ambiguous read, or unknown source details leaves the record pending.
-        if hasCompleteSources, mains[intent.kept]?.isActive == false,
-            (try? await checker.hashKeyEpoch()) == intent.hashKeyEpoch
-        {
+        // If the keeper was in the trash, recheck after the restore. An active keeper with incomplete evidence
+        // leaves its intent for the next recovery pass.
+        if mains[intent.kept]?.isActive == false {
             let current = try await readAfterTrash(links)
-            let copies = try await recoveryCopies(of: links, visibility: current, volumeID: intent.volumeID)
-            if try await checker.hashKeyEpoch() == intent.hashKeyEpoch {
-                try recordRecoveryRequirements(&intent, copies: copies)
-                if sources.allSatisfy({ copies[$0]?.hasCompleteDetails == true }),
-                    let resolved = try await verifiedRecovery(intent, mains: current, copies: copies)
-                {
-                    return laterDeletion && copiesRestored(resolved) ? .laterDeletion : resolved
-                }
+            if let resolution = try await checkRecovery(&intent, mains: current, visibility: current) {
+                return laterDeletion && copiesRestored(resolution) ? .laterDeletion : resolution
             }
         }
         throw UploadError.internalFailure(.mergedDuplicateLibraryCopyMissing)
+    }
+
+    private func checkRecovery(
+        _ intent: inout ExactDuplicateMergeIntent, mains: [String: RemoteLinkVisibility],
+        visibility: [String: RemoteLinkVisibility]
+    ) async throws -> MergeResolution? {
+        let links = [intent.kept] + intent.members.map(\.link)
+        let firstEpoch = try? await checker.hashKeyEpoch()
+        let (copies, named) = try await recoveryCopies(of: links, visibility: mains, volumeID: intent.volumeID)
+        let currentEpoch = try? await checker.hashKeyEpoch()
+        let sameEpoch = firstEpoch == intent.hashKeyEpoch && currentEpoch == firstEpoch
+        try recordRecoveryRequirements(&intent, copies: sameEpoch ? copies : [:], named: named)
+        guard visibility[intent.kept] == nil || mains[intent.kept] != nil else { return nil }
+        let sourcesComplete = intent.members.allSatisfy { member in
+            if visibility[member.link] != nil { return copies[member.link]?.hasCompleteDetails == true }
+            guard let evidence = intent.recoveryRequirements?[member.link], !evidence.singleValues.isEmpty,
+                evidence.files.contains(.init(link: member.link, hash: intent.contentHash))
+            else { return false }
+            return true
+        }
+        return try await verifiedRecovery(
+            &intent, mains: mains, copies: copies, allowsHolder: sameEpoch && sourcesComplete)
     }
 
     private func copiesRestored(_ resolution: MergeResolution) -> Bool {
@@ -2088,19 +2127,22 @@ public struct ExactDuplicateFinder: Sendable {
 
     private func recoveryCopies(
         of links: [String], visibility: [String: RemoteLinkVisibility], volumeID: String
-    ) async throws -> [String: RecoveryCopy] {
+    ) async throws -> (copies: [String: RecoveryCopy], named: [String: Set<String>]) {
         var compounds: [String: UploadRemoteCompound] = [:]
+        var named: [String: Set<String>] = [:]
         for link in links {
             guard let state = visibility[link] else { continue }
-            let compound = try? await checker.mergeCompound(ofMainLink: link, trashed: !state.isActive)
-            if let compound, compound.main.linkID == link { compounds[link] = compound }
+            let snapshot = try? await checker.mergeCompoundSnapshot(ofMainLink: link, trashed: !state.isActive)
+            if let compound = snapshot?.compound, compound.main.linkID == link { compounds[link] = compound }
+            named[link] = snapshot?.named
         }
         let photos = compounds.keys.sorted().map { PhotoUID(volumeID: volumeID, nodeID: $0) }
         let childLinks = Set(compounds.values.flatMap { $0.related.map(\.linkID) })
         let children = childLinks.sorted().map { PhotoUID(volumeID: volumeID, nodeID: $0) }
         let facts = (try? await remote.nodeFacts(of: photos + children)) ?? [:]
         try Task.checkCancellation()
-        let details = try Self.relatedDetails(for: childLinks, facts: facts, volumeID: volumeID)
+        let details = try Self.relatedDetails(
+            for: compounds.values.flatMap(\.related), facts: facts, volumeID: volumeID)
         var copies: [String: RecoveryCopy] = [:]
         for photo in photos {
             guard let compound = compounds[photo.nodeID] else { continue }
@@ -2118,19 +2160,7 @@ public struct ExactDuplicateFinder: Sendable {
             copies[photo.nodeID] = RecoveryCopy(
                 compound: compound, requirements: requirements, hasCompleteDetails: hasDetails)
         }
-        return copies
-    }
-
-    private func recoveryNames(
-        _ sources: [String], missingFrom copies: [String: RecoveryCopy], visibility: [String: RemoteLinkVisibility]
-    ) async throws -> [String: Set<String>] {
-        var named: [String: Set<String>] = [:]
-        for source in sources where copies[source] == nil {
-            guard let state = visibility[source] else { continue }
-            named[source] = try? await checker.mergeNamedRelatedLinks(ofMainLink: source, trashed: !state.isActive)
-            try Task.checkCancellation()
-        }
-        return named
+        return (copies, named)
     }
 
     private static func recoveryRequirements(
@@ -2169,68 +2199,88 @@ public struct ExactDuplicateFinder: Sendable {
         }
         guard requirements != (intent.recoveryRequirements ?? [:]) else { return }
         current.recoveryRequirements = requirements
-        guard mergeJournal.updateRecoveryEvidence(from: intent, to: current) else {
-            throw UploadError.internalFailure(.duplicateMergeJournalNotUpdated)
-        }
+        let recorded = mergeJournal.updateRecoveryEvidence(from: intent, to: current)
+        // Even when the write fails, this recovery pass can restore the newly observed files.
         intent = current
+        guard recorded else { throw UploadError.internalFailure(.duplicateMergeJournalNotUpdated) }
     }
 
     private func verifiedRecovery(
-        _ intent: ExactDuplicateMergeIntent, mains: [String: RemoteLinkVisibility], copies: [String: RecoveryCopy]
+        _ intent: inout ExactDuplicateMergeIntent, mains: [String: RemoteLinkVisibility],
+        copies: [String: RecoveryCopy],
+        allowsHolder: Bool
     ) async throws -> MergeResolution? {
         let active = ([intent.kept] + intent.members.map(\.link)).filter { mains[$0]?.isActive == true }
-        let requirements = intent.members.map { member in
-            var required = intent.recoveryRequirements?[member.link] ?? RecoveryRequirements()
-            required.files.formUnion(member.moves.map { .init(link: $0.from, hash: $0.contentHash) })
-            required.files.insert(.init(link: member.link, hash: intent.contentHash))
-            return (source: member.link, required: required)
+        let sourceRequirements = { (intent: ExactDuplicateMergeIntent) in
+            intent.members.map { member in
+                var required = intent.recoveryRequirements?[member.link] ?? RecoveryRequirements()
+                required.files.formUnion(member.moves.map { .init(link: $0.from, hash: $0.contentHash) })
+                required.files.insert(.init(link: member.link, hash: intent.contentHash))
+                return (source: member.link, required: required)
+            }
         }
+        let requirements = sourceRequirements(intent)
         let allRestored = requirements.allSatisfy { source, required in
-            mains[source]?.isActive == true && copies[source]?.carries(required, from: source, onOriginal: true) == true
+            mains[source]?.isActive == true && copies[source]?.provesOriginal(required, sameEpoch: allowsHolder) == true
         }
         var planned = RecoveryRequirements()
-        planned.files = Set(intent.members.flatMap(\.moves).map { .init(link: $0.to, hash: $0.contentHash) })
-        planned.files.insert(.init(link: intent.kept, hash: intent.contentHash))
-        let coversSources = { (copy: RecoveryCopy) in
-            requirements.allSatisfy { copy.carries($0.required, from: $0.source, onOriginal: false) }
-                && copy.carries(planned, from: intent.kept, onOriginal: false)
+        for member in intent.members {
+            for move in member.moves {
+                planned.files.insert(.init(link: move.to, hash: move.contentHash))
+                if let signature = intent.recoveryRequirements?[member.link]?.relatedDetails[move.from] {
+                    planned.relatedDetails[move.to, default: []].formUnion(signature)
+                }
+            }
         }
-        let holders = active.filter { link in
-            guard let copy = copies[link], copy.compound.main.contentHash == intent.contentHash else { return false }
-            return coversSources(copy)
+        let keeper = intent.kept
+        planned.files.insert(.init(link: keeper, hash: intent.contentHash))
+        let coversSources = { (copy: RecoveryCopy, requirements: [(source: String, required: RecoveryRequirements)]) in
+            requirements.allSatisfy { copy.carries($0.required, from: $0.source) }
+                && copy.carries(planned, from: keeper)
         }
+        let holders =
+            allowsHolder && !allRestored
+            ? active.filter { link in
+                guard let copy = copies[link], copy.compound.main.contentHash == intent.contentHash else {
+                    return false
+                }
+                return coversSources(copy, requirements)
+            } : []
         let holder = holders.contains(intent.kept) ? intent.kept : (holders.count == 1 ? holders.first : nil)
         var successor: String?
-        if !allRestored, holder == nil, mains[intent.kept]?.isActive != true {
+        if allowsHolder, !allRestored, holder == nil, mains[intent.kept]?.isActive != true {
             let candidates = try await editSuccessors(of: intent)
-            let snapshots = try await recoveryCopies(
+            let (snapshots, _) = try await recoveryCopies(
                 of: candidates.keys.sorted(), visibility: candidates, volumeID: intent.volumeID)
-            let proved = snapshots.filter { coversSources($0.value) }
+            let proved = snapshots.filter { coversSources($0.value, requirements) }
             if proved.count == 1 { successor = proved.keys.first }
         }
         guard allRestored || holder != nil || successor != nil else { return nil }
-        let candidates = holder.map { [$0] } ?? active
         let links = [intent.kept] + intent.members.map(\.link)
         let fresh = try await readAfterTrash(links + (successor.map { [$0] } ?? []))
         if let successor, fresh[successor]?.isActiveMain != true { return nil }
         guard fresh.filter({ $0.key != successor }) == mains else { return nil }
-        var compounds = candidates.compactMap { copies[$0]?.compound }
         let recovered = successor ?? holder
+        let (current, named) = try await recoveryCopies(
+            of: recovered.map { [$0] } ?? active, visibility: fresh, volumeID: intent.volumeID)
+        let sameEpoch = (try? await checker.hashKeyEpoch()) == intent.hashKeyEpoch
+        try recordRecoveryRequirements(&intent, copies: sameEpoch && allowsHolder ? current : [:], named: named)
+        let finalRequirements = sourceRequirements(intent)
+        let compounds: [UploadRemoteCompound]
         if let recovered {
-            let final = try await recoveryCopies(of: [recovered], visibility: fresh, volumeID: intent.volumeID)
-            guard let holder = final[recovered], coversSources(holder) else { return nil }
+            guard sameEpoch, let holder = current[recovered], coversSources(holder, finalRequirements) else {
+                return nil
+            }
             compounds = [holder.compound]
-        } else if allRestored {
-            let current = try await recoveryCopies(of: active, visibility: fresh, volumeID: intent.volumeID)
+        } else {
             guard
-                requirements.allSatisfy({ source, required in
-                    current[source]?.carries(required, from: source, onOriginal: true) == true
+                finalRequirements.allSatisfy({ source, required in
+                    current[source]?.provesOriginal(required, sameEpoch: sameEpoch) == true
                 })
             else { return nil }
             compounds = active.compactMap { current[$0]?.compound }
         }
-        guard try await checker.hashKeyEpoch() == intent.hashKeyEpoch else { return nil }
-        let bindings = successor == nil ? recoveryBindings(for: intent, compounds: compounds) : []
+        let bindings = successor == nil ? recoveryBindings(for: intent, compounds: compounds, sameEpoch: sameEpoch) : []
         guard let bindings else { return nil }
         try rebindRecovery(bindings, for: intent)
         if allRestored, mains[intent.kept]?.isActive != true { return .restored }
@@ -2304,16 +2354,29 @@ public struct ExactDuplicateFinder: Sendable {
     /// Each distinct destination in the intent represents a separate file. Several members can record the same twin.
     /// Recovery prefers those links and the original source links before it uses another verified copy of the bytes.
     private func recoveryBindings(
-        for intent: ExactDuplicateMergeIntent, compounds: [UploadRemoteCompound]
+        for intent: ExactDuplicateMergeIntent, compounds: [UploadRemoteCompound], sameEpoch: Bool
     ) -> [UploadRemoteLinkMove]? {
         var matches: [String: UploadRemoteCompound.File] = [:]
         var mains: [UploadRemoteCompound.File] = []
         var related: [UploadRemoteCompound.File] = []
-        for compound in compounds where compound.main.contentHash == intent.contentHash {
+        let recordedHashes = Dictionary(
+            grouping: intent.members.flatMap(\.moves).flatMap { move in
+                [(link: move.from, hash: move.contentHash), (link: move.to, hash: move.contentHash)]
+            }, by: \.link
+        ).mapValues { Set($0.map(\.hash)) }
+        for compound in compounds where !sameEpoch || compound.main.contentHash == intent.contentHash {
             mains.append(compound.main)
-            related += compound.related
             matches[compound.main.linkID] = compound.main
-            for file in compound.related { matches[file.linkID] = file }
+            for file in compound.related {
+                if sameEpoch {
+                    related.append(file)
+                    matches[file.linkID] = file
+                } else if let hashes = recordedHashes[file.linkID], hashes.count == 1, let hash = hashes.first {
+                    // Across epochs, bind only to proven active original IDs recorded by this intent.
+                    matches[file.linkID] = .init(
+                        linkID: file.linkID, contentHash: hash, nameHash: file.nameHash, mimeType: file.mimeType)
+                }
+            }
         }
         guard let main = mains.first else { return nil }
         let required = intent.relatedMovesByDestination
