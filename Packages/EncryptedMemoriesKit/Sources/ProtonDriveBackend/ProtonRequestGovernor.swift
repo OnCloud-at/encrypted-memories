@@ -29,6 +29,8 @@ enum ProtonRequestPriority: Int, CaseIterable, Sendable, Comparable {
 
 enum ProtonRequestContext {
     @TaskLocal static var priority: ProtonRequestPriority = .userInitiated
+    /// Buffered API reads with their own priority keep it during foreground promotion scopes.
+    @TaskLocal static var fixedAPIPriority: ProtonRequestPriority?
     /// Set by `ProtonRequestCauseScopes.run`; nil in native SDK callbacks.
     @TaskLocal static var cause: ProtonRequestCause?
 }

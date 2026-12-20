@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import PhotosCore
+import Synchronization
 import UploadCore
 
 #if canImport(Darwin)
@@ -156,6 +157,7 @@ public final class PhotoLibraryBackupController {
     public private(set) var isSyncing = false {
         didSet {
             guard isSyncing != oldValue else { return }
+            if isSyncing { backupRecheckGeneration.withLock { $0 &+= 1 } }
             for wake in passStateWakes.values { Task { await wake.signal() } }
         }
     }
@@ -321,7 +323,12 @@ public final class PhotoLibraryBackupController {
     /// The owner that started the active run. A background window may take over only an automatic foreground pass.
     private var activeRunOwner: BackupExecutionOwner?
     private var pendingSyncAfterStop = false
-    private var isShuttingDown = false
+    @ObservationIgnored private nonisolated let backupRecheckGeneration = Mutex<UInt64>(0)
+    private var isShuttingDown = false {
+        didSet {
+            if isShuttingDown { backupRecheckGeneration.withLock { $0 &+= 1 } }
+        }
+    }
     private var isScanning = false
     /// Previously failed items receive one fresh attempt on the first pass of each app launch.
     /// Permanently invalid items are not retried on every pass.
@@ -584,6 +591,10 @@ public final class PhotoLibraryBackupController {
             let relations = pendingRelations, let catalogStore, catalogStore.isOperational(),
             let entries = catalogStore.presentEntries(for: requests.map(\.key.identifier))
         else { return outcomes }
+        let generation = backupRecheckGeneration.withLock { $0 }
+        let isCurrent: @Sendable () -> Bool = { [weak self] in
+            self?.backupRecheckGeneration.withLock { $0 == generation } == true
+        }
         var answers: [RecheckAnswer: Int] = [:]
         defer { logRecheck(answers, outcomes: outcomes) }
         // Fails closed: an incomplete or failed answer proves nothing.
@@ -594,7 +605,7 @@ public final class PhotoLibraryBackupController {
         }
         var reopened = false
         for request in requests {
-            guard recheckMayRun else { break }
+            guard recheckMayRun, isCurrent() else { break }
             let answer = RecheckAnswer(states, link: request.remote.nodeID)
             answers[answer, default: 0] += 1
             switch answer {
@@ -615,9 +626,11 @@ public final class PhotoLibraryBackupController {
             let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: request.key.identifier)
             let record = identities.record(for: candidate.snapshot.source)
             guard identities.forgetRemoteLinks([request.remote.nodeID], of: source) else { continue }
-            guard (try? await engine.reopenSettledRow(candidate)) == true else {
+            guard (try? await engine.reopenSettledRow(candidate, isCurrent: isCurrent)) == true else {
                 // Best effort: the source keeps counting the photo as its backup until the next listing asks again.
-                if let record, record.remoteLinkID == request.remote.nodeID { identities.upsert(record) }
+                if let record, record.remoteLinkID == request.remote.nodeID {
+                    _ = identities.restoreForgottenRemoteLink(record)
+                }
                 continue
             }
             outcomes[request.key] = .reopened
@@ -634,11 +647,17 @@ public final class PhotoLibraryBackupController {
         case active, trashed, absent, related, unclear, readFailed
 
         /// A link that the server no longer knows is absent from a complete answer: the photo was deleted. The
-        /// duplicate check that follows a reopened row decides alone and waits for a copy that is not final. Every
-        /// other answer is read as the duplicate check reads it (`rootCopyAnswer`).
+        /// Reopening lets the duplicate check make a fresh decision. An explicitly inactive link with a trash time
+        /// can reopen a known queue row even when the answer omits its photo data.
         init(_ states: [String: RemoteLinkVisibility], link: String) {
             guard let state = states[link] else {
                 self = .absent
+                return
+            }
+            if state.hasExplicitState, !state.isActive, !state.isExplicitDraft,
+                state.trashTime != nil, !state.hasExplicitPhotoState
+            {
+                self = .trashed
                 return
             }
             switch state.rootCopyAnswer {

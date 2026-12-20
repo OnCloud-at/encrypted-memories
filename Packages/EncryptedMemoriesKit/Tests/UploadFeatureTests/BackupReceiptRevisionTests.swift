@@ -33,6 +33,11 @@ final class BackupReceiptRevisionTests: XCTestCase {
         uploader = MockUploader(workDuration: .milliseconds(1), deliverProgress: false)
         // A new upload of the same name gets its own Proton link, as on the server.
         uploader.distinctNodesForRepeatedNames = true
+        checker.committedVisibility = { [uploader] linkID in
+            guard let upload = uploader?.uploaded.last(where: { $0.uid.nodeID == linkID }) else { return nil }
+            return RemoteLinkVisibility(
+                isActive: true, mainPhotoLinkID: upload.request.mainPhotoUID?.nodeID, hasExplicitState: true)
+        }
     }
 
     override func tearDownWithError() throws {

@@ -492,14 +492,21 @@ extension DriveSession {
                     throw UploadError.internalFailure(.linkVisibilityIncomplete)
                 }
             }
+            let requested = Set(chunk)
             for link in response.links {
+                if requiresCompleteResponse {
+                    guard let id = link.linkID, requested.contains(id), result[id] == nil else {
+                        throw UploadError.internalFailure(.linkVisibilityIncomplete)
+                    }
+                }
                 guard let id = link.linkID else { continue }
+                let stated = link.state.map { (0...2).contains($0) } ?? false
                 result[id] = .init(
                     isActive: link.state == nil || link.state == 1,
                     mainPhotoLinkID: link.fileProperties?.activeRevision?.photo?.mainPhotoLinkID,
-                    hasExplicitState: link.state != nil,
+                    hasExplicitState: stated,
                     trashTime: link.trashed,
-                    hasExplicitPhotoState: link.state != nil && link.fileProperties?.activeRevision?.photo != nil,
+                    hasExplicitPhotoState: stated && link.fileProperties?.activeRevision?.photo != nil,
                     isExplicitDraft: link.state == 0)
             }
         }

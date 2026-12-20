@@ -74,7 +74,7 @@ final class MissingSourceReconciliationTests: XCTestCase {
             remoteProofResolver: proof, exclusions: exclusions, now: { clock?.now ?? Date() })
     }
 
-    func testOnlyPresentUnbackedSourcesWithoutAnyQueueRowReturnAndTheSweepReadsNoRemoteProof() async throws {
+    func testPresentSourcesWithoutQueueRowsReturnForCurrentProof() async throws {
         let missing = try candidate("missing")
         let complete = try candidate("complete")
         let excluded = try candidate("excluded")
@@ -96,11 +96,11 @@ final class MissingSourceReconciliationTests: XCTestCase {
         let proof = ProofSpy()
         let sync = PhotoLibraryCatalogSync(store: catalog, chunkSize: 2)
         try await sync.reconcileMissingSources(engine: engine(proof: proof))
-        XCTAssertEqual(queue.count(), 3)
-        for candidate in [missing, pending] {
+        XCTAssertEqual(queue.count(), 4)
+        for candidate in [missing, pending, complete] {
             XCTAssertNotNil(try queue.entry(for: candidate.snapshot.source, revision: candidate.snapshot.revision))
         }
-        for candidate in [complete, excluded, deleted, removed] {
+        for candidate in [excluded, deleted, removed] {
             XCTAssertNil(try queue.entry(for: candidate.snapshot.source, revision: candidate.snapshot.revision))
         }
         XCTAssertEqual(try queue.entry(for: parked.snapshot.source, revision: parked.snapshot.revision), parkedRow)

@@ -160,6 +160,8 @@ public enum UploadBackupCheckDecision: Sendable, Equatable {
         /// The metadata revision changed, but the adapter could not read enough edit evidence to
         /// safely classify it locally.
         case unreliableEditRevision
+        /// The local record identifies an earlier backup without proving its current remote links.
+        case unverifiedRemoteBackup
     }
 
     case alreadyBackedUp
@@ -203,14 +205,21 @@ public actor UploadBackupPreflightIndex {
     }
 
     public func classifyBatch(_ snapshots: [UploadBackupAssetSnapshot]) throws -> [UploadBackupCheckDecision] {
+        try classifyBatch(snapshots, requiresCurrentRemoteProof: false)
+    }
+
+    func classifyBatch(
+        _ snapshots: [UploadBackupAssetSnapshot], requiresCurrentRemoteProof: Bool
+    ) throws -> [UploadBackupCheckDecision] {
         try zip(snapshots, checkedLookups(snapshots)).map { snapshot, lookup in
-            try classify(snapshot, lookup: lookup)
+            try classify(snapshot, lookup: lookup, requiresCurrentRemoteProof: requiresCurrentRemoteProof)
         }
     }
 
     private func classify(
         _ snapshot: UploadBackupAssetSnapshot,
-        lookup: UploadBackupStateLookup
+        lookup: UploadBackupStateLookup,
+        requiresCurrentRemoteProof: Bool = false
     ) throws -> UploadBackupCheckDecision {
         if let direct = lookup.directRecord {
             return Self.decision(for: direct)
@@ -226,6 +235,7 @@ public actor UploadBackupPreflightIndex {
                 return .needsBackendCheck(.unseenEditRevision)
             }
             if editRecord.isComplete {
+                if requiresCurrentRemoteProof { return .needsBackendCheck(.unverifiedRemoteBackup) }
                 try markBackedUp(snapshot)
                 return .alreadyBackedUp
             }
@@ -249,6 +259,55 @@ public actor UploadBackupPreflightIndex {
         else {
             throw UploadError.internalFailure(.stateNotSaved)
         }
+    }
+
+    struct InvalidatedProof: Sendable {
+        fileprivate let replacements: [UploadBackupAssetRecord]
+        fileprivate let previous: [UploadBackupAssetRecord]
+    }
+
+    /// Clears the completion of the content revision together with the catalog revision. A later metadata change
+    /// must check their bytes again if it uses the same content revision.
+    func invalidateProof(
+        _ snapshot: UploadBackupAssetSnapshot, marksAbsentRevisionPending: Bool = false
+    ) throws -> InvalidatedProof {
+        guard let lookup = try checkedLookups([snapshot]).first else {
+            throw UploadError.internalFailure(.stateNotRead)
+        }
+        let reads = [lookup.directRecord, lookup.editRecord].compactMap { $0 }
+        let previous = reads.filter { $0.isComplete }
+        let now = now()
+        var pending: [UploadBackupAssetRecord] = []
+        if lookup.directRecord?.isComplete ?? marksAbsentRevisionPending {
+            pending.append(
+                UploadBackupAssetRecord(
+                    source: snapshot.source, revision: snapshot.revision, resourceCount: snapshot.resourceCount,
+                    pendingResourceCount: snapshot.resourceCount, updatedAt: now))
+        }
+        if var edit = lookup.editRecord, edit.revision != snapshot.revision, edit.isComplete {
+            edit.pendingResourceCount = edit.resourceCount
+            edit.updatedAt = now
+            pending.append(edit)
+        }
+        guard store.upsertBatch(pending) else { throw UploadError.internalFailure(.stateNotSaved) }
+        return InvalidatedProof(replacements: pending, previous: previous)
+    }
+
+    func restoreProof(_ invalidated: InvalidatedProof) throws {
+        let previous = invalidated.previous
+        let lookups = try checkedLookups(
+            previous.map { record in
+                UploadBackupAssetSnapshot(
+                    source: record.source, revision: record.revision, editRevision: .unavailable,
+                    resourceCount: record.resourceCount)
+            })
+        let restored = zip(previous, lookups).compactMap { record, lookup -> UploadBackupAssetRecord? in
+            guard let replacement = invalidated.replacements.first(where: { $0.revision == record.revision }),
+                lookup.directRecord == replacement
+            else { return nil }
+            return record
+        }
+        guard store.upsertBatch(restored) else { throw UploadError.internalFailure(.completionStateNotSaved) }
     }
 
     /// Whether each exact revision holds a complete state, in the order of `snapshots`.

@@ -324,6 +324,26 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
+    /// The album executor owns this queue while it starts a selection. Retain the unsettled receipts and park
+    /// their rows so this selection can drain its own work without replaying those receipts again.
+    package func clearAlbumScratchKeepingReceipts() -> Bool {
+        connection.withLock {
+            let committed = withDurableCommitsRecordingSetup {
+                connection.immediateTransaction {
+                    requireOperational(
+                        sqlite3_exec(
+                            db,
+                            """
+                            DELETE FROM backup_sync_queue WHERE remote_commit_reconciliation IS NULL;
+                            UPDATE backup_sync_queue SET state='paused' WHERE remote_commit_reconciliation IS NOT NULL;
+                            """, nil, nil, nil) == SQLITE_OK)
+                }
+            }
+            if committed == nil { markFailedOnceUnrecorded() }
+            return committed ?? false
+        }
+    }
+
     public func decisionNextRunnableDate(
         excludingSourcesOf excludedSources: [UploadSourceIdentity], admittingFiles files: BackupFileClaimFilter?
     ) throws -> Date? {

@@ -462,6 +462,10 @@ public protocol UploadIdentityStore: Sendable {
     /// a photo restored from the trash can be their backup. False when the write fails.
     @discardableResult
     func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity) -> Bool
+    /// Restores the old binding only while the row still matches the version that had its binding cleared.
+    func restoreForgottenRemoteLink(_ record: UploadIdentityRecord) -> Bool
+    /// Records deletion of a committed resource only while it has no newer identity or remote binding.
+    func recordDeletedReceipt(_ record: UploadIdentityRecord) -> Bool
     /// Moves every row of the current key epoch that names `move.from` with the content `move.contentHash` to
     /// `move.to` as `duplicateActive`, before the merge of exact duplicates trashes `move.from`. A second call
     /// finds no such row and changes nothing. False when the write fails.
@@ -483,6 +487,9 @@ public struct UploadRemoteLinkMove: Sendable, Equatable, Codable {
 }
 
 extension UploadIdentityStore {
+    public func restoreForgottenRemoteLink(_ record: UploadIdentityRecord) -> Bool { false }
+    public func recordDeletedReceipt(_ record: UploadIdentityRecord) -> Bool { false }
+
     /// Compares and writes in two steps; a store that other writers share overrides it with one step.
     @discardableResult
     public func upsert(_ record: UploadIdentityRecord, keepingRemoteLinkChangedFrom readLinkID: String?) -> Bool {
@@ -872,6 +879,9 @@ public protocol UploadDuplicateChecking: Sendable {
     /// On the Proton backend this read fails closed: an answer that is not complete throws, because an omitted link
     /// and a deleted link look the same there. The Exact Duplicates reads ask for the lenient read below.
     func linkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility]
+    /// A complete metadata read for a background backup proof.
+    func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility]
+    func backupProofLinkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot
     /// `linkVisibility(of:)` that accepts an incomplete answer when `requiresCompleteResponse` is false: a link that
     /// the answer omits is absent. The Exact Duplicates reads use it and keep their behavior on such an answer.
     /// The default ignores the flag, for backends without a completeness signal.
@@ -943,14 +953,22 @@ extension RemoteLinkVisibility {
     }
 
     public var rootCopyAnswer: RootCopyAnswer {
-        guard hasExplicitState else { return .notFinal }
-        guard isActive else { return trashTime == nil ? .notFinal : .trashed }
-        guard hasExplicitPhotoState else { return .notFinal }
+        guard hasExplicitState, hasExplicitPhotoState, !isExplicitDraft else { return .notFinal }
+        guard isActive else { return trashTime != nil && mainPhotoLinkID == nil ? .trashed : .notFinal }
+        guard trashTime == nil else { return .notFinal }
         return isActiveMain ? .activeMain : .elsewhere
     }
 }
 
 public extension UploadDuplicateChecking {
+    func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {
+        try await linkVisibility(of: linkIDs)
+    }
+
+    func backupProofLinkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot {
+        try await linkStateSnapshot(of: linkIDs)
+    }
+
     func linkVisibility(
         of linkIDs: [String], requiresCompleteResponse: Bool
     ) async throws -> [String: RemoteLinkVisibility] {
@@ -1028,6 +1046,10 @@ public struct DedupeUnavailableIdentityResolver: UploadIdentityResolving {
         throw UploadError.internalFailure(.dedupeProtectionUnavailable)
     }
 
+    public func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
+        throw UploadError.internalFailure(.dedupeProtectionUnavailable)
+    }
+
     public func prime(_ descriptors: [UploadResourceDescriptor]) async {}
     public func recordUploaded(
         _ descriptor: UploadResourceDescriptor, identity: UploadIdentity, remoteVolumeID: String, remoteLinkID: String
@@ -1036,6 +1058,12 @@ public struct DedupeUnavailableIdentityResolver: UploadIdentityResolving {
     }
     public func invalidateCachedRemoteState() async {}
     public func uploadDidFail(_ descriptor: UploadResourceDescriptor) async {}
+}
+
+public enum UploadRemoteCommitObsolescence: Error, Sendable {
+    case deleted
+    case moved
+    case presentWithoutMainBinding
 }
 
 /// The pipeline seam `UploadManager` uses to resolve a descriptor into identity and decision.
@@ -1052,6 +1080,15 @@ public protocol UploadIdentityResolving: Sendable {
     /// blocked by a draft: if the already-uploaded primary was subsequently trashed/deleted, the
     /// compound must respect that deletion instead of waiting on the secondary forever.
     func revalidateKnownRemote(_ descriptor: UploadResourceDescriptor) async throws -> UploadDuplicateDecision?
+    /// Checks the current main and every required related link before reusing a prior upload.
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool
+    func remoteCommitObsolescence(
+        linkID: String, expectedMainLinkID: String?, isSecondary: Bool
+    ) async throws
+        -> UploadRemoteCommitObsolescence?
+    func recordDeletedRemoteCommit(
+        _ descriptor: UploadResourceDescriptor, reconciliation: UploadRemoteCommitReconciliation
+    ) async throws
     func remoteAssetProofs(
         for identities: [UploadBackupExternalIdentity]
     ) async throws -> [UploadBackupExternalIdentity: UploadRemoteAssetIndexRecord]
@@ -1102,6 +1139,17 @@ public extension UploadIdentityResolving {
     func endRestoredCompound(_ context: UploadRestoredCompoundContext) async {}
     func identityRecord(for source: UploadSourceIdentity) async -> UploadIdentityRecord? { nil }
     func revalidateKnownRemote(_ descriptor: UploadResourceDescriptor) async throws -> UploadDuplicateDecision? { nil }
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool { false }
+    func remoteCommitObsolescence(
+        linkID: String, expectedMainLinkID: String?, isSecondary: Bool
+    ) async throws
+        -> UploadRemoteCommitObsolescence?
+    { nil }
+    func recordDeletedRemoteCommit(
+        _ descriptor: UploadResourceDescriptor, reconciliation: UploadRemoteCommitReconciliation
+    ) async throws {
+        throw UploadError.internalFailure(.identityManifestNotUpdated)
+    }
     func remoteAssetProofs(
         for identities: [UploadBackupExternalIdentity]
     ) async throws -> [UploadBackupExternalIdentity: UploadRemoteAssetIndexRecord] { [:] }

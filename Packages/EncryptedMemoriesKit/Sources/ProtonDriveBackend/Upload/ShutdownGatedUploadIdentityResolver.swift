@@ -25,6 +25,31 @@ struct ShutdownGatedUploadIdentityResolver: UploadIdentityResolving {
         }
     }
 
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
+        try await admitted {
+            try await self.base.confirmsCurrentBackup(mainLinkID: mainLinkID, relatedLinkIDs: relatedLinkIDs)
+        }
+    }
+
+    func remoteCommitObsolescence(
+        linkID: String, expectedMainLinkID: String?, isSecondary: Bool
+    ) async throws
+        -> UploadRemoteCommitObsolescence?
+    {
+        try await admitted {
+            try await self.base.remoteCommitObsolescence(
+                linkID: linkID, expectedMainLinkID: expectedMainLinkID, isSecondary: isSecondary)
+        }
+    }
+
+    func recordDeletedRemoteCommit(
+        _ descriptor: UploadResourceDescriptor, reconciliation: UploadRemoteCommitReconciliation
+    ) async throws {
+        try await admitted {
+            try await self.base.recordDeletedRemoteCommit(descriptor, reconciliation: reconciliation)
+        }
+    }
+
     func remoteAssetProofs(
         for identities: [UploadBackupExternalIdentity]
     ) async throws -> [UploadBackupExternalIdentity: UploadRemoteAssetIndexRecord] {

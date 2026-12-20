@@ -161,6 +161,12 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
     }
 
     public func scan(_ catalog: any UploadBackupAssetCatalog) async throws -> UploadBackupSyncScanResult {
+        try await scan(catalog, preservingReceiptsFor: [])
+    }
+
+    package func scan(
+        _ catalog: any UploadBackupAssetCatalog, preservingReceiptsFor deferred: Set<PendingSourceKey>
+    ) async throws -> UploadBackupSyncScanResult {
         var result = UploadBackupSyncScanResult()
         var batch: [UploadBackupAssetCandidate] = []
         batch.reserveCapacity(Self.scanBatchSize)
@@ -179,6 +185,7 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
             guard let candidate else { break }
 
             try Task.checkCancellation()
+            guard !deferred.contains(PendingSourceKey(candidate.snapshot.source)) else { continue }
             batch.append(candidate)
             if batch.count == Self.scanBatchSize {
                 result.merge(try await enqueueBatch(batch))
@@ -253,7 +260,8 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
             candidates.append(candidate)
         }
         guard !candidates.isEmpty else { return result }
-        var decisions = try await preflight.classifyBatch(candidates.map(\.snapshot))
+        var decisions = try await preflight.classifyBatch(
+            candidates.map(\.snapshot), requiresCurrentRemoteProof: remoteProofResolver != nil)
         try Task.checkCancellation()
         guard decisions.count == candidates.count else {
             throw UploadError.internalFailure(.preflightClassificationIncomplete)
@@ -265,6 +273,14 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         var settledByProof = Set<Int>()
         var refusedProofs: [Int] = []
         if let remoteProofResolver {
+            for index in candidates.indices where decisions[index] == .alreadyBackedUp {
+                // A completion can reach the state store before its queue write. On replay it still needs proof.
+                let row = try keyedRow(candidates[index].snapshot)
+                guard queue.isOperational() else { throw Self.localStateError("Backup queue could not be read") }
+                if row?.state.isBackedUp != true {
+                    decisions[index] = .needsBackendCheck(.unverifiedRemoteBackup)
+                }
+            }
             let identities: [UploadBackupExternalIdentity] = candidates.indices.compactMap {
                 index -> UploadBackupExternalIdentity? in
                 guard Self.remoteProofCanSettle(decisions[index]) else { return nil }
@@ -282,12 +298,24 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 }
                 try Task.checkCancellation()
                 if !proofs.isEmpty {
+                    // A current proof and resource count can still match two different local sources.
+                    let sourcesByIdentity = Dictionary(
+                        grouping: candidates.compactMap {
+                            candidate -> (UploadBackupExternalIdentity, UploadSourceIdentity)? in
+                            let snapshot = candidate.snapshot
+                            guard let identity = snapshot.externalIdentity,
+                                proofs[identity]?.resourceCount == snapshot.resourceCount
+                            else { return nil }
+                            return (identity, snapshot.source)
+                        }, by: \.0
+                    ).mapValues { Set($0.map(\.1)) }
                     var provenSnapshots: [UploadBackupAssetSnapshot] = []
                     var provable: [Int] = []
                     var found: [BackupFoundHandoff] = []
                     for index in candidates.indices {
                         guard Self.remoteProofCanSettle(decisions[index]),
                             let identity = candidates[index].snapshot.externalIdentity,
+                            sourcesByIdentity[identity]?.count == 1,
                             let proof = proofs[identity],
                             proof.externalIdentity == identity,
                             proof.resourceCount == candidates[index].snapshot.resourceCount
@@ -326,13 +354,17 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 }
             }
         }
+        var droppedProofs = Set<Int>()
+        for index in refusedProofs {
+            switch events?.exclusion(of: candidates[index].snapshot.source) {
+            case .included?: break
+            case .excluded?: droppedProofs.insert(index)
+            case .unreadable?, nil:
+                // Retry the catalog batch when the exclusion can be read.
+                throw Self.localStateError("Backup source exclusion could not be read")
+            }
+        }
         recordHandoffsOfLocalSettles(candidates, decisions: decisions, except: settledByProof)
-        // A proven photo whose handoff was refused gets a row only while the person still includes it, read after the
-        // last await. A photo deleted meanwhile, or whose answer is unknown, gets no row, as if it was excluded before
-        // the scan: the runner's duplicate check would move the Proton photo that the proof found to the trash. The
-        // proof shows that Proton has the photo, so no backup is lost.
-        let droppedProofs = Set(
-            refusedProofs.filter { events?.exclusion(of: candidates[$0].snapshot.source) != .included })
         var entries: [UploadBackupSyncQueueEntry] = []
         entries.reserveCapacity(candidates.count)
         for (index, (candidate, decision)) in zip(candidates, decisions).enumerated()
@@ -427,15 +459,17 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
     /// photo that settled it. A row that is not settled, holds an upload receipt or has a newer revision stays, and
     /// then the backup record of the revision stays as it was too: a pending record, for example one that a restore
     /// check left, stays pending.
-    public func reopenSettledRow(_ candidate: UploadBackupAssetCandidate) async throws -> Bool {
+    public func reopenSettledRow(
+        _ candidate: UploadBackupAssetCandidate, isCurrent: @escaping @Sendable () -> Bool = { true }
+    ) async throws -> Bool {
         try Task.checkCancellation()
+        guard isCurrent() else { return false }
         guard let row = try keyedRow(candidate.snapshot), row.state.isBackedUp, row.remoteCommitReconciliation == nil
         else {
             guard queue.isOperational() else { throw Self.localStateError("Backup queue could not be read") }
             return false
         }
-        let wasBackedUp = try await preflight.classify(candidate.snapshot) == .alreadyBackedUp
-        return try await reopenTerminalRow(row, of: candidate, isCurrent: { true }, restoresRecord: wasBackedUp)
+        return try await reopenTerminalRow(row, of: candidate, isCurrent: isCurrent, restoresRecord: true)
     }
 
     /// Marks the revision pending, then reopens exactly `row`: the runner can claim the reopened row at once and must
@@ -449,17 +483,17 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         guard let reopen = queue.restoredCompoundReopener else {
             throw Self.localStateError("Backup queue does not support a restored compound recheck")
         }
-        try await preflight.markPending(candidate.snapshot)
+        let invalidated = try await preflight.invalidateProof(candidate.snapshot, marksAbsentRevisionPending: true)
         var reopened: Bool? = false
         do {
             try Task.checkCancellation()
             if isCurrent() { reopened = reopen(row, now()) }
         } catch {
-            if restoresRecord, isStillSettled(candidate) { try await preflight.markBackedUpBatch([candidate.snapshot]) }
+            if restoresRecord, isStillSettled(candidate) { try await preflight.restoreProof(invalidated) }
             throw error
         }
         if restoresRecord, reopened != true, isStillSettled(candidate) {
-            try await preflight.markBackedUpBatch([candidate.snapshot])
+            try await preflight.restoreProof(invalidated)
         }
         guard let reopened else { throw Self.localStateError("Backup queue could not recheck a restored compound") }
         return reopened
@@ -491,13 +525,18 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
             throw Self.localStateError("Backup queue could not be read")
         }
         let missing = included.filter { !existing.contains($0.snapshot.source) }
-        let decisions = try await preflight.classifyBatch(missing.map(\.snapshot))
+        let decisions = try await preflight.classifyBatch(
+            missing.map(\.snapshot), requiresCurrentRemoteProof: remoteProofResolver != nil)
         try Task.checkCancellation()
         guard decisions.count == missing.count else {
             throw UploadError.internalFailure(.preflightClassificationIncomplete)
         }
-        let entries = zip(missing, decisions).compactMap { candidate, decision in
-            decision == .alreadyBackedUp ? nil : prepare(candidate, decision: decision).entry
+        let entries = zip(missing, decisions).compactMap { candidate, decision -> UploadBackupSyncQueueEntry? in
+            if decision == .alreadyBackedUp {
+                guard remoteProofResolver != nil else { return nil }
+                return prepare(candidate, decision: .needsBackendCheck(.unverifiedRemoteBackup)).entry
+            }
+            return prepare(candidate, decision: decision).entry
         }
         // The conditional insert also protects a row added while the preflight actor was awaited.
         guard queue.insertMissingSources(entries) else {

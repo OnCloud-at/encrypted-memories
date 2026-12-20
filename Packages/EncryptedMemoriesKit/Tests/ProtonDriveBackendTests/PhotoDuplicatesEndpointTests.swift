@@ -89,6 +89,14 @@ extension DriveSessionStubSuite {
             #expect(rows.map(\.nameHash) == ["h1", "h2", "h3"])
         }
 
+        @Test func duplicateAPIErrorUsesTheExistingMissingAnswerError() async {
+            StubURLProtocol.reset()
+            StubURLProtocol.route("POST /drive/volumes/vol1/photos/duplicates", json: #"{"Code":2000}"#)
+            await #expect(throws: ProtonUploadDedupeError.missingExactAnswer) {
+                try await makeSession().findPhotoDuplicates(volumeID: "vol1", nameHashes: ["aa"])
+            }
+        }
+
         @Test func emptyHashListNeverHitsTheNetwork() async throws {
             StubURLProtocol.reset()
             let entries = try await makeSession().findPhotoDuplicates(volumeID: "vol1", nameHashes: [])
@@ -96,11 +104,18 @@ extension DriveSessionStubSuite {
             #expect(StubURLProtocol.requests().isEmpty)
         }
 
-        @Test func missingDuplicateHashesKeyDecodesAsEmpty() async throws {
+        @Test(arguments: [
+            #"{"Code":1000}"#,
+            #"{"Code":2000}"#,
+            #"{"Code":2000,"DuplicateHashes":[]}"#,
+            #"{"Code":1000,"DuplicateHashes":[],"More":1}"#,
+        ])
+        func anIncompleteDuplicateAnswerDoesNotProveAbsence(_ response: String) async {
             StubURLProtocol.reset()
-            StubURLProtocol.route("POST /drive/volumes/vol1/photos/duplicates", json: #"{"Code":1000}"#)
-            let entries = try await makeSession().findPhotoDuplicates(volumeID: "vol1", nameHashes: ["aa"])
-            #expect(entries.isEmpty)
+            StubURLProtocol.route("POST /drive/volumes/vol1/photos/duplicates", json: response)
+            await #expect(throws: (any Error).self) {
+                try await makeSession().findPhotoDuplicates(volumeID: "vol1", nameHashes: ["aa"])
+            }
         }
     }
 }

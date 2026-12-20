@@ -15,10 +15,10 @@ struct RemotePhotoRelationshipGroups: Sendable {
         }
     }
 
-    func forEachGroup(_ body: ([String]) -> Void) {
+    func forEachGroup(_ body: ([String]) throws -> Void) rethrows {
         var start = 0
         for size in sizes {
-            body(Array(linkIDs[start..<(start + size)]))
+            try body(Array(linkIDs[start..<(start + size)]))
             start += size
         }
     }

@@ -26,10 +26,17 @@ struct ProtonMetadataEnvelope: Equatable {
 /// - `Parents` has to be an array of objects, otherwise it is unsupported and incomplete;
 /// - a marker name as a key of an object in `Links` or `Parents` makes it incomplete.
 func protonMetadataEnvelope(decoder: any Decoder) throws -> ProtonMetadataEnvelope {
+    try protonResponseEnvelope(
+        decoder: decoder, knownFields: protonKnownMetadataEnvelopeFields, arrays: ["Links", "Parents"])
+}
+
+func protonResponseEnvelope(
+    decoder: any Decoder, knownFields: Set<String>, arrays: [String]
+) throws -> ProtonMetadataEnvelope {
     let container = try decoder.container(keyedBy: ProtonResponseField.self)
     var isComplete = true
-    var isUnsupported = container.allKeys.contains { !protonKnownMetadataEnvelopeFields.contains($0.stringValue) }
-    for name in ["Links", "Parents"] {
+    var isUnsupported = container.allKeys.contains { !knownFields.contains($0.stringValue) }
+    for name in arrays {
         let field = ProtonResponseField(name)
         guard container.contains(field) else { continue }
         switch objectsCarryMarker(in: container, key: field) {

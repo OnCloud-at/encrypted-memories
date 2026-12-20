@@ -358,6 +358,12 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         try await linkVisibility(of: linkIDs, requiresCompleteResponse: true)
     }
 
+    func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {
+        try await ProtonRequestContext.$fixedAPIPriority.withValue(.maintenance) {
+            try await linkVisibility(of: linkIDs)
+        }
+    }
+
     func linkVisibility(
         of linkIDs: [String], requiresCompleteResponse: Bool
     ) async throws -> [String: RemoteLinkVisibility] {
@@ -370,6 +376,12 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             where ProtonFailureClassifier.httpStatus(code) == .temporary
         {
             throw UploadError.retryableBackend(code: code, message: message)
+        }
+    }
+
+    func backupProofLinkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot {
+        try await ProtonRequestContext.$fixedAPIPriority.withValue(.maintenance) {
+            try await linkStateSnapshot(of: linkIDs)
         }
     }
 
@@ -492,10 +504,29 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         guard !identities.isEmpty else { return [:] }
         let material = try await resolveMaterial()
         try await refreshRemoteContentIndex(material: material)
-        return contentIndexStore.remoteAssetRecords(
-            for: identities,
-            hashKeyEpoch: material.epoch
-        )
+        let candidates = contentIndexStore.remoteAssetRecords(for: identities, hashKeyEpoch: material.epoch)
+        let ids = Set(candidates.values.flatMap(\.remoteLinkIDs)).sorted()
+        guard !ids.isEmpty else { return [:] }
+        // The index proves which local revision the links represent. Read the links again before allowing a new
+        // backup to settle: a removal on another device can arrive before its event updates this index.
+        let mainsChange = remoteMainsChangedCount
+        let generation = remoteContentIndexGeneration
+        let metadata = try await ProtonRequestContext.$fixedAPIPriority.withValue(.maintenance) {
+            try await session.fetchLinkVisibility(
+                shareID: material.context.shareID, linkIDs: ids, requiresCompleteResponse: true)
+        }
+        try Task.checkCancellation()
+        guard generation == remoteContentIndexGeneration else { throw CancellationError() }
+        guard mainsChange == remoteMainsChangedCount else { return [:] }
+        return candidates.filter { _, proof in
+            guard let main = proof.remoteLinkIDs.first else { return false }
+            return proof.remoteLinkIDs.allSatisfy { id in
+                guard let link = metadata[id], link.isActive, link.hasExplicitState,
+                    link.hasExplicitPhotoState, link.trashTime == nil
+                else { return false }
+                return link.mainPhotoLinkID == (id == main ? nil : main)
+            }
+        }
     }
 
     /// A running build keeps going and a staged build stays: its rows predate the trash, and the trash is an event
@@ -809,10 +840,10 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         // the proof accumulator rather than the full remote listing. Cross-page ambiguity remains global inside the
         // accumulator.
         var proofAccumulator = RemotePhotoAssetProofBuilder.Accumulator(hashKeyEpoch: material.epoch)
-        if try await libraryUnchanged(
-            since: eventID, resumedBuild: resumedBuild, volumeID: material.context.volumeID, session: session)
+        if !resumedBuild,
+            try await libraryUnchanged(since: eventID, volumeID: material.context.volumeID, session: session)
         {
-            proofAccumulator.append(groups: relationshipGroups, externalIdentitiesByLinkID: externalIdentities)
+            try proofAccumulator.append(groups: relationshipGroups, externalIdentitiesByLinkID: externalIdentities)
         } else {
             try await session.forEachPhotosListPage(volumeID: material.context.volumeID) { page in
                 try Task.checkCancellation()
@@ -822,7 +853,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 )
             }
         }
-        let remoteAssetRecords = proofAccumulator.finish()
+        let remoteAssetRecords = try proofAccumulator.finish()
         let checkpoint = UploadRemoteContentIndexCheckpoint(eventID: eventID, refreshedAt: Date())
         guard
             store.finishRemoteContentIndexBuild(
@@ -855,12 +886,12 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
     /// after the first pass could be missing from the groups until its event arrives. An event after the checkpoint
     /// is read by the next event update, as for any change after the proof pass.
     private static func libraryUnchanged(
-        since eventID: String, resumedBuild: Bool, volumeID: String, session: DriveSession
+        since eventID: String, volumeID: String, session: DriveSession
     ) async throws -> Bool {
         do {
             let page = try await session.fetchVolumeEvents(volumeID: volumeID, since: eventID)
             return RemotePhotoRelationshipGroups.replaysFirstPass(
-                resumedBuild: resumedBuild, since: eventID, page: page)
+                resumedBuild: false, since: eventID, page: page)
         } catch {
             try UploadError.rethrowIfCancelled(error, nativeCancellation: .preserveOriginal)
             DebugLog.log("[Dedupe] event check for the proof pass failed; listing again")
@@ -1362,8 +1393,24 @@ struct PhotoDuplicateEntry: Decodable {
 }
 
 private struct PhotoDuplicatesResponse: Decodable {
-    let duplicateHashes: [PhotoDuplicateEntry]?
-    enum CodingKeys: String, CodingKey { case duplicateHashes = "DuplicateHashes" }
+    let duplicateHashes: [PhotoDuplicateEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case code = "Code"
+        case duplicateHashes = "DuplicateHashes"
+    }
+
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let code = try values.decode(Int.self, forKey: .code)
+        guard code == 1000 else {
+            throw ProtonUploadDedupeError.missingExactAnswer
+        }
+        let envelope = try protonResponseEnvelope(
+            decoder: decoder, knownFields: ["Code", "DuplicateHashes"], arrays: ["DuplicateHashes"])
+        guard envelope.isComplete else { throw ProtonUploadDedupeError.missingExactAnswer }
+        duplicateHashes = try values.decode([PhotoDuplicateEntry].self, forKey: .duplicateHashes)
+    }
 }
 
 extension DriveSession {
@@ -1377,54 +1424,6 @@ extension DriveSession {
             body: ["NameHashes": nameHashes],
             retryOnRateLimit: true
         )
-        return (try JSONDecoder().decode(PhotoDuplicatesResponse.self, from: data)).duplicateHashes ?? []
-    }
-}
-
-extension Task where Success: Sendable, Failure == any Error {
-    /// The task's result for one waiter. A cancelled waiter throws `CancellationError` at once; the task itself keeps
-    /// running for its other waiters.
-    func valueUntilCancelled() async throws -> Success {
-        let waiter = CancellableTaskWaiter<Success>()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                guard waiter.attach(continuation) else { return }
-                Task<Void, Never> { waiter.resume(with: await self.result) }
-            }
-        } onCancel: {
-            waiter.cancel()
-        }
-    }
-}
-
-/// Resumes one waiter once, with the first of the task's result and the waiter's cancellation.
-private final class CancellableTaskWaiter<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Value, any Error>?
-    private var outcome: Result<Value, any Error>?
-
-    /// False when the waiter was already cancelled; the continuation is then resumed.
-    func attach(_ continuation: CheckedContinuation<Value, any Error>) -> Bool {
-        let outcome = lock.withLock { () -> Result<Value, any Error>? in
-            if self.outcome == nil { self.continuation = continuation }
-            return self.outcome
-        }
-        guard let outcome else { return true }
-        continuation.resume(with: outcome)
-        return false
-    }
-
-    func cancel() {
-        resume(with: .failure(CancellationError()))
-    }
-
-    func resume(with result: Result<Value, any Error>) {
-        let continuation = lock.withLock { () -> CheckedContinuation<Value, any Error>? in
-            guard outcome == nil else { return nil }
-            outcome = result
-            defer { self.continuation = nil }
-            return self.continuation
-        }
-        continuation?.resume(with: result)
+        return try JSONDecoder().decode(PhotoDuplicatesResponse.self, from: data).duplicateHashes
     }
 }

@@ -140,10 +140,205 @@ extension DriveSessionStubSuite {
 
             let listRequests = StubURLProtocol.requests().filter { $0.path.hasPrefix("/drive/volumes/vol1/photos") }
             #expect(listRequests.count == (feed == .quiet ? 1 : 2))
+            if feed == .resumedBuildOnQuietFeed {
+                #expect(!StubURLProtocol.requests().contains { $0.path == "/drive/volumes/vol1/events/one" })
+            }
             #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "one")
             let proofs = content.remoteAssetRecords(for: [live, simple], hashKeyEpoch: "epoch")
             #expect(proofs[live]?.remoteLinkIDs == ["live", "live-video"] && proofs[live]?.resourceCount == 2)
             #expect(proofs[simple]?.remoteLinkIDs == ["simple"] && proofs[simple]?.resourceCount == 1)
+        }
+
+        @Test func aCachedAssetProofRequiresEveryLinkToStillBelongToAnActiveMain() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let content = try #require(
+                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
+            defer { content.close() }
+            let modified = Date(timeIntervalSince1970: 0)
+            let compound = UploadBackupExternalIdentity(identifier: "compound", modificationDate: modified)
+            let single = UploadBackupExternalIdentity(identifier: "single", modificationDate: modified)
+            let proofs = [
+                UploadRemoteAssetIndexRecord(
+                    externalIdentity: compound, resourceCount: 2, remoteLinkIDs: ["main", "related"],
+                    hashKeyEpoch: "epoch"),
+                UploadRemoteAssetIndexRecord(
+                    externalIdentity: single, resourceCount: 1, remoteLinkIDs: ["other"], hashKeyEpoch: "epoch"),
+            ]
+            try #require(
+                content.seedRemoteContentIndex(
+                    [], remoteAssetRecords: proofs, unresolvedIssues: [], hashKeyEpoch: "epoch",
+                    checkpoint: checkpoint("one")))
+            StubURLProtocol.reset()
+            routeEmptyEvents(from: "one", to: "one")
+            let service = makeService(content: content, lineage: nil)
+            let main: [String: Any] = [
+                "LinkID": "main", "State": 1,
+                "FileProperties": ["ActiveRevision": ["Photo": [:] as [String: Any]]],
+            ]
+            let other: [String: Any] = [
+                "LinkID": "other", "State": 1,
+                "FileProperties": ["ActiveRevision": ["Photo": [:] as [String: Any]]],
+            ]
+            let related: [String: Any] = [
+                "LinkID": "related", "State": 1,
+                "FileProperties": ["ActiveRevision": ["Photo": ["MainPhotoLinkID": "main"]]],
+            ]
+            try routeMetadata([main, related, other])
+            let first = try await service.findRemoteAssetProofs(for: [compound, single])
+            #expect(first[compound] == proofs[0] && first[single] == proofs[1])
+
+            try routeMetadata([main, other])
+            let missing = try await service.findRemoteAssetProofs(for: [compound, single])
+            #expect(missing[compound] == nil && missing[single] == proofs[1])
+
+            try routeMetadata([related, other])
+            let missingMain = try await service.findRemoteAssetProofs(for: [compound, single])
+            #expect(missingMain[compound] == nil && missingMain[single] == proofs[1])
+
+            var extra = main
+            extra["LinkID"] = "unrequested"
+            try routeMetadata([main, related, other, extra])
+            await #expect(throws: UploadError.internalFailure(.linkVisibilityIncomplete)) {
+                try await service.findRemoteAssetProofs(for: [compound, single])
+            }
+
+            var inactive = related
+            inactive["State"] = 0
+            try routeMetadata([main, inactive, other])
+            let draft = try await service.findRemoteAssetProofs(for: [compound, single])
+            #expect(draft[compound] == nil && draft[single] == proofs[1])
+
+            var markedTrashed = related
+            markedTrashed["Trashed"] = 1_000
+            try routeMetadata([main, markedTrashed, other])
+            let activeWithTrashTime = try await service.findRemoteAssetProofs(for: [compound, single])
+            #expect(activeWithTrashTime[compound] == nil && activeWithTrashTime[single] == proofs[1])
+
+            var reassigned = related
+            reassigned["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": "other"]]]
+            try routeMetadata([main, reassigned, other])
+            let moved = try await service.findRemoteAssetProofs(for: [compound, single])
+            #expect(moved[compound] == nil && moved[single] == proofs[1])
+
+            var trashed = related
+            trashed["State"] = 2
+            let queue = try #require(
+                UploadBackupSyncQueueManifestStore(url: directory.appendingPathComponent("queue.sqlite")))
+            defer { queue.close() }
+            let state = try #require(
+                UploadBackupStateManifestStore(url: directory.appendingPathComponent("state.sqlite")))
+            defer { state.close() }
+            let pending = try #require(
+                PendingBackupManifestStore(url: directory.appendingPathComponent("pending.sqlite")))
+            defer { pending.close() }
+            let recorder = PendingBackupEventRecorder(store: pending)
+            defer { recorder.finish() }
+            let engine = UploadBackupSyncEngine(
+                preflight: UploadBackupPreflightIndex(store: state), queue: queue,
+                remoteProofResolver: UploadDedupePipeline(store: content, checker: service), events: recorder)
+            let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "local-live")
+            let revision = UploadBackupRevision(rawValue: 1)
+            let candidate = UploadBackupAssetCandidate(
+                snapshot: UploadBackupAssetSnapshot(
+                    source: source, revision: revision, editRevision: .unavailable, resourceCount: 2,
+                    externalIdentity: compound),
+                originalFilename: "live.heic", byteCount: 10)
+            for rows in [[trashed, related], [related, trashed], [reassigned, related], [related, reassigned]] {
+                try routeMetadata([main, other] + rows)
+                await #expect(throws: (any Error).self) {
+                    try await service.findRemoteAssetProofs(for: [compound, single])
+                }
+                let scan = try await engine.enqueueBatch([candidate])
+                #expect(scan.alreadyBackedUp == 0)
+                let lookup = try queue.decisionEntry(for: source, revision: revision)
+                guard case .found(let row) = lookup else {
+                    Issue.record("Expected a runnable queue row")
+                    continue
+                }
+                #expect(row.state == .discovered)
+                #expect(pending.handoffRead(for: PendingSourceKey(source), revision: revision) == .readable(nil))
+            }
+
+            let body = try JSONSerialization.data(withJSONObject: ["Code": 2000, "Links": [main, related, other]])
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata", json: String(decoding: body, as: UTF8.self))
+            await #expect(throws: (any Error).self) {
+                try await service.findRemoteAssetProofs(for: [compound, single])
+            }
+
+            let partialBody = try JSONSerialization.data(
+                withJSONObject: ["Code": 1000, "Links": [main, related, other], "More": true])
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata", json: String(decoding: partialBody, as: UTF8.self))
+            await #expect(throws: (any Error).self) {
+                try await service.findRemoteAssetProofs(for: [compound, single])
+            }
+
+            var hiddenMain = main
+            hiddenMain.removeValue(forKey: "State")
+            try routeMetadata([hiddenMain, related, other])
+            let uncertain = try await service.findRemoteAssetProofs(for: [compound, single])
+            #expect(uncertain[compound] == nil && uncertain[single] == proofs[1])
+
+            var unknownRole = main
+            unknownRole.removeValue(forKey: "FileProperties")
+            try routeMetadata([unknownRole, related, other])
+            let withoutRole = try await service.findRemoteAssetProofs(for: [compound, single])
+            #expect(withoutRole[compound] == nil && withoutRole[single] == proofs[1])
+
+            StubURLProtocol.fail(
+                "POST /drive/shares/share1/links/fetch_metadata", code: NSURLErrorNotConnectedToInternet)
+            await #expect(throws: (any Error).self) {
+                try await service.findRemoteAssetProofs(for: [compound, single])
+            }
+        }
+
+        enum AssetProofInvalidation: CaseIterable, Sendable {
+            case remoteMainChanged, indexInvalidated, shutdown
+        }
+
+        @Test(arguments: AssetProofInvalidation.allCases)
+        func aLinkReadCannotSettleAfterItsBackupStateChanges(_ invalidation: AssetProofInvalidation) async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let content = try #require(
+                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
+            defer { content.close() }
+            let identity = UploadBackupExternalIdentity(identifier: "single", modificationDate: .distantPast)
+            let proof = UploadRemoteAssetIndexRecord(
+                externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["main"], hashKeyEpoch: "epoch")
+            try #require(
+                content.seedRemoteContentIndex(
+                    [], remoteAssetRecords: [proof], unresolvedIssues: [], hashKeyEpoch: "epoch",
+                    checkpoint: checkpoint("one")))
+            StubURLProtocol.reset()
+            HeldRequestGate.reset()
+            defer { HeldRequestGate.reset() }
+            routeEmptyEvents(from: "one", to: "one")
+            HeldRequestGate.hold { $0.url?.path == "/drive/shares/share1/links/fetch_metadata" }
+            let service = makeService(content: content, lineage: nil, session: Self.makeSession(holdRequests: true))
+            let lookup = Task { try await service.findRemoteAssetProofs(for: [identity]) }
+            defer { lookup.cancel() }
+            try #require(await HeldRequestGate.waitForHold())
+
+            switch invalidation {
+            case .remoteMainChanged: await service.remoteMainsChangedHere()
+            case .indexInvalidated: await service.invalidateCachedRemoteState()
+            case .shutdown: await service.shutdown()
+            }
+            HeldRequestGate.release(
+                body:
+                    #"{"Code":1000,"Links":[{"LinkID":"main","State":1,"FileProperties":{"ActiveRevision":{"Photo":{}}}}]}"#
+            )
+
+            switch invalidation {
+            case .remoteMainChanged: #expect(try await lookup.value.isEmpty)
+            case .indexInvalidated, .shutdown:
+                await #expect(throws: CancellationError.self) { _ = try await lookup.value }
+            }
         }
 
         /// An event page with several photos unlocks the parent key once for the whole page, not once per photo.
@@ -1896,12 +2091,77 @@ extension DriveSessionStubSuite {
             #expect(!Task.isCancelled)
         }
 
+        @Test func unknownAndDraftStatesWithATrashDateDoNotProveDeletion() async throws {
+            StubURLProtocol.reset()
+            let links: [[String: Any]] = [0, 2, 99].map { state in
+                [
+                    "LinkID": "state-\(state)", "Type": 2, "State": state, "Trashed": 1,
+                    "FileProperties": ["ActiveRevision": ["Photo": [:] as [String: Any]]],
+                ]
+            }
+            try routeMetadata(links)
+            let visibility = try await makeSession().fetchLinkVisibility(
+                shareID: "share1", linkIDs: ["state-0", "state-2", "state-99"], requiresCompleteResponse: true)
+            #expect(visibility["state-0"]?.rootCopyAnswer == .notFinal)
+            #expect(visibility["state-99"]?.rootCopyAnswer == .notFinal)
+            #expect(visibility["state-2"]?.rootCopyAnswer == .trashed)
+        }
+
+        #if DEBUG
+            @Test(arguments: [false, true])
+            func backupProofMetadataRunsAfterQueuedForegroundAndBackgroundReads(deletionSnapshot: Bool) async throws {
+                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: directory) }
+                let content = try #require(
+                    UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
+                defer { content.close() }
+                StubURLProtocol.reset()
+                try routeMetadata([])
+
+                let scope = ProtonRequestGovernor.Configuration.Scope(initialConcurrency: 1, maximumConcurrency: 1)
+                let governor = ProtonRequestGovernor(
+                    configuration: .init(
+                        api: scope, storageDownload: scope, storageUpload: scope, successWindowForIncrease: 32,
+                        starvationPromotionInterval: 10), now: { Date(timeIntervalSince1970: 1) })
+                let session = DriveSession(
+                    session: ProtonSession(uid: "test-uid", accessToken: "at", refreshToken: "rt", keyPassword: "kp"),
+                    store: SessionKeychainStore(service: "at.oncloud.encryptedmemories.tests.never-used"),
+                    accountCacheDirectory: directory, requestGovernor: governor,
+                    urlProtocolClasses: [StubURLProtocol.self])
+                let service = makeService(content: content, lineage: nil, session: session)
+                let scopePromotion = await governor.beginPriorityScope(.foregroundPrefetch, promoting: [.api])
+                let held = try await governor.acquire(scope: .api, priority: .immediate)
+                let backup = Task {
+                    if deletionSnapshot {
+                        _ = try await service.backupProofLinkStateSnapshot(of: ["proof"])
+                    } else {
+                        _ = try await service.backupProofLinkVisibility(of: ["proof"])
+                    }
+                }
+                await governor.waitUntilQueued(1, in: .api)
+                let background = Task {
+                    try await ProtonRequestContext.$priority.withValue(.background) {
+                        try await service.linkVisibility(of: ["background"])
+                    }
+                }
+                await governor.waitUntilQueued(2, in: .api)
+                let manual = Task { try await service.linkVisibility(of: ["foreground"]) }
+                await governor.waitUntilQueued(3, in: .api)
+                await governor.finish(held, statusCode: 200)
+                _ = try await (backup.value, background.value, manual.value)
+                await governor.endPriorityScope(scopePromotion)
+
+                #expect(try metadataRequestLinkIDs() == ["foreground", "background", "proof"])
+            }
+        #endif
+
         private func makeService(
             content: UploadIdentityManifestStore, lineage: UploadRemoteLineageIndexStore?,
-            firstBuildGate: TimelineMetadataStartGate? = nil
+            firstBuildGate: TimelineMetadataStartGate? = nil, session: DriveSession? = nil
         ) -> ProtonUploadDedupeService {
             ProtonUploadDedupeService(
-                session: makeSession(), crypto: DriveCrypto(addressKeys: [], signers: []),
+                session: session ?? makeSession(), crypto: DriveCrypto(addressKeys: [], signers: []),
                 photosClient: ScriptedPhotoDuplicatesClient(), contentIndexStore: content, lineageIndexStore: lineage,
                 material: material, firstBuildGate: firstBuildGate
             ) { throw UploadError.backend("The test material is resolved") }
@@ -1921,12 +2181,13 @@ extension DriveSessionStubSuite {
 
         private func makeSession() -> DriveSession { Self.makeSession() }
 
-        private static func makeSession() -> DriveSession {
+        private static func makeSession(holdRequests: Bool = false) -> DriveSession {
             DriveSession(
                 session: ProtonSession(uid: "test-uid", accessToken: "at", refreshToken: "rt", keyPassword: "kp"),
                 store: SessionKeychainStore(service: "at.oncloud.encryptedmemories.tests.never-used"),
                 accountCacheDirectory: FileManager.default.temporaryDirectory,
-                urlProtocolClasses: [StubURLProtocol.self])
+                urlProtocolClasses: holdRequests
+                    ? [HeldRequestGate.self, StubURLProtocol.self] : [StubURLProtocol.self])
         }
 
         private func checkpoint(_ eventID: String) -> UploadRemoteContentIndexCheckpoint {

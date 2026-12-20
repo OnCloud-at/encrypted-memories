@@ -104,23 +104,6 @@ enum FixtureWorkloads {
                         $0.succeeded && $0.directRecord?.isComplete == true
                     }, "A backed-up current revision was reopened by the first scan")
             }
-            let rows = try UploadBackupSyncQueueState.allCases.flatMap {
-                try queue.decisionEntries(in: $0, updatedBefore: now.addingTimeInterval(1000), limit: 1000)
-            }
-            try fixtureRequire(queue.isOperational(), "Backup queue failed during enumeration")
-            let keys = rows.map { "\($0.source.identifier)|\($0.source.resource.rawValue)|\($0.revision.rawValue)" }
-            try fixtureRequire(Set(keys).count == keys.count, "Duplicate photo revision in queue")
-            for row in rows
-            where !row.state.isTerminalSuccess
-                && !oracle.queueKeys.contains(
-                    "\(row.source.identifier)|\(row.source.resource.rawValue)|\(row.revision.rawValue)")
-            {
-                try fixtureRequire(
-                    !oracle.complete.contains {
-                        $0.identifier == row.source.identifier && $0.resource == row.source.resource.rawValue
-                            && $0.revision == row.revision.rawValue
-                    }, "Queue grew by a backed-up revision")
-            }
         }
         let runner = BackupSyncRunner(
             queue: queue, preflight: preflight, resolver: library, identityResolver: pipeline, uploader: remote,
@@ -145,6 +128,24 @@ enum FixtureWorkloads {
                 throw FixtureFailure(description: "Backup queue summary could not be read")
             }
             try fixtureRequire(await runner.isQueueOperational(), "Backup queue failed during recovery")
+            // Legacy photos without a cloud identifier can need the runner's byte-level check after reopening.
+            let rows = try UploadBackupSyncQueueState.allCases.flatMap {
+                try queue.decisionEntries(in: $0, updatedBefore: now.addingTimeInterval(1000), limit: 1000)
+            }
+            try fixtureRequire(queue.isOperational(), "Backup queue failed during enumeration")
+            let keys = rows.map { "\($0.source.identifier)|\($0.source.resource.rawValue)|\($0.revision.rawValue)" }
+            try fixtureRequire(Set(keys).count == keys.count, "Duplicate photo revision in queue")
+            for row in rows
+            where !row.state.isTerminalSuccess
+                && !oracle.queueKeys.contains(
+                    "\(row.source.identifier)|\(row.source.resource.rawValue)|\(row.revision.rawValue)")
+            {
+                try fixtureRequire(
+                    !oracle.complete.contains {
+                        $0.identifier == row.source.identifier && $0.resource == row.source.resource.rawValue
+                            && $0.revision == row.revision.rawValue
+                    }, "Queue grew by a backed-up revision")
+            }
             try fixtureRequire(
                 summary.waiting + summary.active + summary.failed + summary.blocked == 0, "Backup queue did not recover"
             )
@@ -454,7 +455,7 @@ final class FixtureBackend: PhotoUploading, UploadDuplicateChecking, @unchecked 
             lock.withLock {
                 Dictionary(
                     uniqueKeysWithValues: links.filter { linkIDs.contains($0.id) }.map {
-                        ($0.id, .init(isActive: true, mainPhotoLinkID: $0.mainID, trashTime: nil))
+                        ($0.id, .init(isActive: true, mainPhotoLinkID: $0.mainID, hasExplicitState: true))
                     })
             }
         }

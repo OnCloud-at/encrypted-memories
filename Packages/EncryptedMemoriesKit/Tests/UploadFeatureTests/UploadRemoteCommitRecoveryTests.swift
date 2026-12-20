@@ -2,6 +2,7 @@ import AlbumSyncCore
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import XCTest
 
 @testable import PhotoLibraryBackupAdapter
@@ -98,9 +99,26 @@ private final class RecoveryIdentityRecorder: UploadIdentityResolving, @unchecke
     private let preflight: UploadPreflightResult?
     var onRecord: (@Sendable () -> Void)?
 
-    init(failures: Int = 0, preflight: UploadPreflightResult? = nil) {
+    private let currentCopyExists: Bool
+    var onProof: (@Sendable () -> Void)?
+
+    init(failures: Int = 0, preflight: UploadPreflightResult? = nil, currentCopyExists: Bool = true) {
         remainingFailures = failures
         self.preflight = preflight
+        self.currentCopyExists = currentCopyExists
+    }
+
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
+        onProof?()
+        return currentCopyExists
+    }
+
+    func identityRecord(for source: UploadSourceIdentity) async -> UploadIdentityRecord? {
+        UploadIdentityRecord(
+            source: source, filename: "main.heic", correctedName: "main.heic", fileSize: 1,
+            modificationDate: .distantPast, sha1Hex: "sha1", nameHash: "name", contentHash: "content",
+            hashKeyEpoch: "epoch", remoteVolumeID: "remote-volume", remoteLinkID: "compound-main",
+            updatedAt: .distantPast)
     }
 
     var records: [Record] { lock.withLock { values } }
@@ -140,6 +158,10 @@ private final class BlockingRecoveryIdentityRecorder: UploadIdentityResolving, @
     let cancellationObserved = RecoveryTestLatch()
     let release = RecoveryTestLatch()
     let completed = RecoveryTestLatch()
+
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
+        true
+    }
     private let lock = NSLock()
     private var writes = 0
 
@@ -431,6 +453,73 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         XCTAssertNil(try reopened.entry(for: entry.source, revision: entry.revision))
         XCTAssertEqual(identityRecorder.records.first?.descriptor, UploadResourceDescriptorSnapshot(descriptor))
         XCTAssertEqual(identityRecorder.records.first?.linkID, "remote-primary")
+    }
+
+    func testScratchReceiptWithoutCurrentRemoteProofKeepsTheReceiptAndPublishesNothing() async throws {
+        let source = source("purged")
+        let descriptor = descriptor(source: source, filename: "purged.heic", fileExists: false)
+        let receipt = reconciliation(descriptor: descriptor)
+        let entry = seedEntry(reconciliation: receipt)
+        try persist(entry, at: queueURL())
+        let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: queueURL()))
+        defer { queue.close() }
+        let pending = try XCTUnwrap(
+            PendingBackupManifestStore(url: tempDirectory.appendingPathComponent("pending.sqlite")))
+        defer { pending.close() }
+        let events = PendingBackupEventRecorder(store: pending)
+        defer { events.finish() }
+        let identities = RecoveryIdentityRecorder(currentCopyExists: false)
+
+        do {
+            try await UploadRemoteCommitRecovery(
+                queue: queue,
+                resolver: RecoveryResourceResolver(.failure(UploadError.backend("must not resolve"))),
+                identityResolver: identities,
+                events: events
+            ).settleAll()
+            XCTFail("The prior commit does not prove a current copy")
+        } catch {
+            XCTAssertEqual(error as? UploadError, .internalFailure(.remoteCopyNotFinal))
+        }
+
+        let persisted = try queue.entry(for: entry.source, revision: entry.revision)
+        XCTAssertEqual(persisted?.remoteCommitReconciliation, receipt)
+        XCTAssertTrue(pending.unacknowledgedHandoffs().isEmpty)
+        XCTAssertTrue(identities.records.isEmpty)
+    }
+
+    func testCancellingDuringTheReceiptProofPublishesNothing() async throws {
+        let source = source("cancelled-proof")
+        let descriptor = descriptor(source: source, filename: "cancelled-proof.heic", fileExists: false)
+        let receipt = reconciliation(descriptor: descriptor)
+        let entry = seedEntry(reconciliation: receipt)
+        let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: queueURL()))
+        defer { queue.close() }
+        XCTAssertTrue(queue.upsert(entry))
+        let pending = try XCTUnwrap(
+            PendingBackupManifestStore(url: tempDirectory.appendingPathComponent("pending.sqlite")))
+        defer { pending.close() }
+        let events = PendingBackupEventRecorder(store: pending)
+        defer { events.finish() }
+        let identities = RecoveryIdentityRecorder()
+        identities.onProof = { withUnsafeCurrentTask { $0?.cancel() } }
+        let recovery = UploadRemoteCommitRecovery(
+            queue: queue,
+            resolver: RecoveryResourceResolver(.failure(UploadError.backend("must not resolve"))),
+            identityResolver: identities,
+            events: events)
+
+        let settling = Task { try await recovery.settleAll() }
+        do {
+            _ = try await settling.value
+            XCTFail("The receipt must remain after cancellation")
+        } catch is CancellationError {}
+
+        XCTAssertTrue(settling.isCancelled)
+        let persisted = try queue.entry(for: entry.source, revision: entry.revision)
+        XCTAssertEqual(persisted?.remoteCommitReconciliation, receipt)
+        XCTAssertTrue(pending.unacknowledgedHandoffs().isEmpty)
+        XCTAssertTrue(identities.records.isEmpty)
     }
 
     func testDescriptorReceiptRejectsMissingOrWrongQueueBindingAndPrimaryEvidence() async throws {
@@ -1027,6 +1116,139 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         XCTAssertTrue(uploader.requests.isEmpty, "settlement-only replay must have no uploader path")
         let currentRunQueue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: albumQueueURL()))
         XCTAssertEqual(currentRunQueue.count(), 0)
+    }
+
+    func testPurgedAlbumReceiptDoesNotBlockAnotherSelection() async throws {
+        let oldSource = source("purged-album-receipt")
+        let oldDescriptor = descriptor(source: oldSource, filename: "purged-album-receipt.heic", fileExists: false)
+        let entry = seedEntry(reconciliation: reconciliation(descriptor: oldDescriptor))
+        try persist(entry, at: albumQueueURL())
+        let identities = try XCTUnwrap(
+            UploadIdentityManifestStore(url: tempDirectory.appendingPathComponent("purged-album-identities.sqlite")))
+        defer { identities.close() }
+        let checker = FakeChecker()
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
+        let uploader = MockUploader()
+        let resolver = RecoveryResourceResolver(.failure(UploadError.backend("must not resolve old receipt")))
+        let pipeline = UploadDedupePipeline(store: identities, checker: checker)
+        let executor = PhotoAlbumBackupExecutor(
+            accountDataDirectory: tempDirectory,
+            databasePolicy: .conservative,
+            identityResolver: pipeline,
+            uploader: uploader,
+            resourceResolver: resolver,
+            runtimeSignals: .wiFiWithMobileDataOff)
+
+        let report = try await executor.ensureBackedUp(
+            localIdentifiers: ["D4-nonexistent-\(UUID().uuidString)"], onProgress: { _ in })
+
+        XCTAssertEqual(report, AlbumSyncBackupReport())
+        XCTAssertEqual(
+            identities.record(for: oldSource)?.outcome, UploadIdentityManifestStore.Outcome.duplicateTrashed.rawValue)
+        let selectedAgain = try await pipeline.resolve(oldDescriptor.withBackupRevision(entry.revision))
+        XCTAssertEqual(selectedAgain.decision, .skip(.deletedRemotely, remoteLinkID: "remote-primary"))
+
+        var newer = try XCTUnwrap(identities.record(for: oldSource))
+        newer.remoteLinkID = "newer-active-link"
+        newer.outcome = UploadIdentityManifestStore.Outcome.uploaded.rawValue
+        XCTAssertTrue(identities.upsert(newer))
+        try persist(entry, at: albumQueueURL())
+        _ = try await executor.ensureBackedUp(localIdentifiers: [], onProgress: { _ in })
+        XCTAssertEqual(identities.record(for: oldSource), newer, "the obsolete receipt cannot replace a newer binding")
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertEqual(resolver.callCount, 0)
+    }
+
+    func testPresentUnboundAlbumSecondaryReceiptDoesNotBlockAnotherSelection() async throws {
+        let main = source("unbound-album-compound")
+        let video = source(main.identifier, resource: .livePairedVideo)
+        let resource = descriptor(source: video, filename: "unbound-album-compound.mov", fileExists: false)
+        let link = "unbound-video"
+        let entry = seedEntry(source: main, reconciliation: reconciliation(descriptor: resource, linkID: link))
+        try persist(entry, at: albumQueueURL())
+        let identities = try XCTUnwrap(
+            UploadIdentityManifestStore(url: tempDirectory.appendingPathComponent("unbound-compound.sqlite")))
+        defer { identities.close() }
+        let checker = FakeChecker()
+        let uploader = MockUploader(workDuration: .zero)
+        let resolver = RecoveryResourceResolver(.failure(UploadError.backend("Must not resolve old receipt")))
+        let other = source("unrelated")
+        let external = UploadBackupExternalIdentity(identifier: "cloud-unrelated", revision: entry.revision)
+        let pending = UploadBackupAssetCandidate(
+            snapshot: .init(source: main, revision: entry.revision, resourceCount: 2, externalIdentity: nil),
+            originalFilename: entry.originalFilename)
+        let healthy = UploadBackupAssetCandidate(
+            snapshot: .init(source: other, revision: entry.revision, resourceCount: 1, externalIdentity: external),
+            originalFilename: "unrelated.heic")
+        checker.remoteAssetProofs = [
+            external: .init(
+                externalIdentity: external, resourceCount: 1, remoteLinkIDs: ["healthy-link"],
+                hashKeyEpoch: checker.epoch)
+        ]
+        let executor = PhotoAlbumBackupExecutor(
+            accountDataDirectory: tempDirectory, databasePolicy: .conservative,
+            identityResolver: UploadDedupePipeline(store: identities, checker: checker), uploader: uploader,
+            resourceResolver: resolver, proofCatalog: RecoveryProofCatalog(assets: [pending, healthy]),
+            runtimeSignals: .wiFiWithMobileDataOff)
+        let selection = [main.identifier, other.identifier]
+        for (isActive, state) in [(true, 1), (false, 2)] {
+            checker.linkVisibilityByID[link] = .init(
+                isActive: isActive, mainPhotoLinkID: "parent", hasExplicitState: true,
+                trashTime: isActive ? nil : 1)
+            checker.deletionMetadata = .init(states: [link: state], complete: true)
+
+            let report = try await executor.ensureBackedUp(localIdentifiers: selection, onProgress: { _ in })
+
+            XCTAssertEqual(report.total, 2)
+            XCTAssertEqual(report.backedUp, 1)
+            let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: albumQueueURL()))
+            let parked = try XCTUnwrap(try queue.entry(for: main, revision: entry.revision))
+            XCTAssertEqual(parked.state, .paused)
+            XCTAssertEqual(parked.remoteCommitReconciliation, entry.remoteCommitReconciliation)
+            XCTAssertEqual(try queue.entry(for: other, revision: entry.revision)?.state, .alreadyBackedUp)
+            queue.close()
+            XCTAssertNil(identities.record(for: video))
+        }
+        XCTAssertEqual(resolver.callCount, 0)
+        XCTAssertTrue(uploader.requests.isEmpty)
+    }
+
+    func testPurgedAlbumSecondaryReceiptWithoutAMainBindingDoesNotBlockAnotherSelection() async throws {
+        let main = source("purged-album-compound")
+        let video = source(main.identifier, resource: .livePairedVideo)
+        let resource = descriptor(source: video, filename: "purged-album-compound.mov", fileExists: false)
+        let entry = seedEntry(source: main, reconciliation: reconciliation(descriptor: resource, linkID: "gone-video"))
+        try persist(entry, at: albumQueueURL())
+        let identities = try XCTUnwrap(
+            UploadIdentityManifestStore(url: tempDirectory.appendingPathComponent("purged-compound.sqlite")))
+        defer { identities.close() }
+        let checker = FakeChecker()
+        let snapshotRead = AsyncTestSignal()
+        checker.onBackupSnapshotLookup = { links in if links == ["gone-video"] { snapshotRead.fire() } }
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: false)
+        let uploader = MockUploader(workDuration: .zero)
+        let executor = PhotoAlbumBackupExecutor(
+            accountDataDirectory: tempDirectory, databasePolicy: .conservative,
+            identityResolver: UploadDedupePipeline(store: identities, checker: checker), uploader: uploader,
+            resourceResolver: RecoveryResourceResolver(.failure(UploadError.backend("Must not resolve old receipt"))),
+            runtimeSignals: .wiFiWithMobileDataOff)
+
+        do {
+            _ = try await executor.ensureBackedUp(localIdentifiers: [], onProgress: { _ in })
+            XCTFail("An incomplete answer must leave the video receipt available for retry")
+        } catch {
+            XCTAssertEqual(error as? UploadError, .internalFailure(.remoteCopyNotFinal))
+        }
+        XCTAssertNil(identities.record(for: video))
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
+        let report = try await executor.ensureBackedUp(localIdentifiers: [], onProgress: { _ in })
+
+        XCTAssertEqual(report, AlbumSyncBackupReport())
+        XCTAssertTrue(snapshotRead.hasFired)
+        XCTAssertNil(identities.record(for: main))
+        XCTAssertEqual(
+            identities.record(for: video)?.outcome, UploadIdentityManifestStore.Outcome.duplicateTrashed.rawValue)
+        XCTAssertTrue(uploader.requests.isEmpty)
     }
 
     func testEmptyAlbumInvocationSettlesPreviouslySelectedReceiptBeforeReturning() async throws {

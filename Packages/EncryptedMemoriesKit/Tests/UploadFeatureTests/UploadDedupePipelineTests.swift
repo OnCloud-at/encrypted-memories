@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLiteTestSupport
 import XCTest
 
 @testable import UploadCore
@@ -10,6 +11,7 @@ final class FakeIdentityStore: UploadIdentityStore, @unchecked Sendable {
     private var rows: [UploadSourceIdentity: UploadIdentityRecord] = [:]
     private var failNextWrite = false
     var onUpsert: (@Sendable (UploadIdentityRecord) -> Void)?
+    var onForget: (@Sendable () -> Void)?
 
     func rejectNextUpsert() {
         lock.withLock { failNextWrite = true }
@@ -51,7 +53,7 @@ final class FakeIdentityStore: UploadIdentityStore, @unchecked Sendable {
 
     @discardableResult
     func forgetRemoteLinks(_ linkIDs: Set<String>, of owner: UploadSourceIdentity) -> Bool {
-        lock.withLock {
+        let forgotten = lock.withLock {
             if failNextForget {
                 failNextForget = false
                 return false
@@ -66,6 +68,20 @@ final class FakeIdentityStore: UploadIdentityStore, @unchecked Sendable {
                 forgotten.outcome = nil
                 rows[source] = forgotten
             }
+            return true
+        }
+        if forgotten { onForget?() }
+        return forgotten
+    }
+
+    func restoreForgottenRemoteLink(_ record: UploadIdentityRecord) -> Bool {
+        lock.withLock {
+            var forgotten = record
+            forgotten.remoteLinkID = nil
+            forgotten.remoteVolumeID = nil
+            forgotten.outcome = nil
+            guard rows[record.source] == forgotten else { return false }
+            rows[record.source] = record
             return true
         }
     }
@@ -159,6 +175,18 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
     var nameLookupGate: (@Sendable () async -> Void)?
     var exactLookupGate: (@Sendable () async -> Void)?
     var deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: false)
+    var onBackupProofLookup: (@Sendable ([String]) -> Void)?
+    var onBackupSnapshotLookup: (@Sendable ([String]) -> Void)?
+
+    func backupProofLinkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot {
+        onBackupSnapshotLookup?(linkIDs)
+        return try await linkStateSnapshot(of: linkIDs)
+    }
+
+    func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {
+        onBackupProofLookup?(linkIDs)
+        return try await linkVisibility(of: linkIDs)
+    }
 
     func linkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot { deletionMetadata }
 
@@ -256,8 +284,10 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
     var linkVisibilityByID: [String: RemoteLinkVisibility?] = [:]
     /// Answers activity from the same state that another fake of the test holds, so both agree like one server.
     var linkActivityProvider: (@Sendable (String) -> Bool)?
+    var committedVisibility: (@Sendable (String) -> RemoteLinkVisibility?)?
     var linkVisibilityError: Error?
     var onVisibilityLookup: (@Sendable () -> Void)?
+    var visibilityLookupGate: (@Sendable () async -> Void)?
     /// The iCloud identifier of each main link for the lineage reads. A link without an entry answers incomplete,
     /// like the default of the protocol.
     var externalIdentifierByMainLinkID: [String: String] = [:]
@@ -280,6 +310,7 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
 
     func linkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {
         onVisibilityLookup?()
+        await visibilityLookupGate?()
         let failure = lock.withLock {
             visibilityReadCount += 1
             return linkVisibilityError
@@ -303,14 +334,23 @@ final class FakeChecker: UploadDuplicateChecking, @unchecked Sendable {
                     relatedLinkIDsByMainLinkID.first { $0.value.contains(linkID) }?.key
                     ?? provided.first { $0.value.contains(linkID) }?.key
                 if let activity {
-                    result[linkID] = RemoteLinkVisibility(isActive: activity(linkID), mainPhotoLinkID: main)
+                    result[linkID] = RemoteLinkVisibility(
+                        isActive: activity(linkID),
+                        mainPhotoLinkID: committedVisibility?(linkID)?.mainPhotoLinkID ?? main,
+                        hasExplicitState: true)
+                    continue
+                }
+                if let uploaded = committedVisibility?(linkID) {
+                    result[linkID] = uploaded
                     continue
                 }
                 // A link without a row is one that the server no longer knows.
                 guard let row = rows.first(where: { $0.linkID == linkID }), let state = row.linkState else {
                     continue
                 }
-                result[linkID] = RemoteLinkVisibility(isActive: state == .active, mainPhotoLinkID: main)
+                result[linkID] = RemoteLinkVisibility(
+                    isActive: state == .active, mainPhotoLinkID: main, hasExplicitState: true,
+                    trashTime: state == .trashed ? 1 : nil, isExplicitDraft: state == .draft)
             }
             return result
         }
@@ -428,6 +468,21 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertEqual(
             copyRow?.remoteLinkID, "link-a",
             "the copy source must adopt the original's remote link for future fast-path hits")
+    }
+
+    func testANewSourceDoesNotAdoptACachedLinkRemovedDuringItsNameLookup() async throws {
+        let digest = Data(repeating: 7, count: 20)
+        let original = descriptor(path: "/other/original.heic", digest: digest)
+        let first = try await pipeline.resolve(original)
+        try await pipeline.recordUploaded(original, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "a")
+        checker.onNameLookup = { [checker] _ in checker?.linkVisibilityByID["a"] = .some(nil) }
+        let copy = descriptor(digest: digest).withBackupRevision(.init(rawValue: 1))
+
+        do {
+            let result = try await pipeline.resolve(copy)
+            XCTFail("Expected a retry after the remote copy disappeared, got \(result.decision)")
+        } catch UploadError.internalFailure(.remoteCopyNotFinal) {}
+        XCTAssertNil(store.record(for: copy.source)?.remoteLinkID)
     }
 
     func testCachedActiveCopyCannotHideExplicitTrashForANewSourceWithOrWithoutPrime() async throws {
@@ -964,7 +1019,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         let blocked = try await pipeline.resolve(d)
         XCTAssertEqual(blocked.decision, .skip(.draftExists, remoteLinkID: "foreign-draft"))
 
-        checker.linkVisibilityByID["restored"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["restored"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         let reads = checker.linkVisibilityCallCount
         let settled = try await pipeline.resolve(d)
 
@@ -1426,6 +1482,111 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertEqual(second.decision, .skip(.knownFromManifest, remoteLinkID: "new-link"))
     }
 
+    func testACachedSecondaryDoesNotCountWithoutItsMain() async throws {
+        let file = URL(fileURLWithPath: "/photos/IMG_1.MOV")
+        let secondary = UploadResourceDescriptor(
+            source: .file(file, resource: .livePairedVideo), fileURL: file, filename: file.lastPathComponent,
+            fileSize: 1_000, modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            mainRemoteLinkID: "main", backupRevision: .init(rawValue: 1))
+        let prepared = try await pipeline.resolve(secondary)
+        XCTAssertEqual(prepared.decision, .upload)
+        try await pipeline.recordUploaded(
+            secondary, identity: prepared.identity, remoteVolumeID: "vol", remoteLinkID: "video")
+        checker.linkVisibilityByID["video"] = .init(
+            isActive: true, mainPhotoLinkID: "main", hasExplicitState: true)
+        checker.linkVisibilityByID["main"] = .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        let active = try await pipeline.resolve(secondary)
+        XCTAssertEqual(active.decision, .skip(.knownFromManifest, remoteLinkID: "video"))
+
+        checker.linkVisibilityByID.removeValue(forKey: "main")
+        do {
+            _ = try await pipeline.resolve(secondary)
+            XCTFail("The listed video cannot prove a backup whose main is missing")
+        } catch let error as UploadError {
+            guard case .internalFailure(.remoteCopyNotFinal) = error else { throw error }
+        }
+    }
+
+    func testALegacyStandaloneDuplicateLeavesItsMissingRelationRunnable() async throws {
+        let file = URL(fileURLWithPath: "/photos/IMG_1.HEIC")
+        let source = UploadSourceIdentity(
+            kind: .photoLibraryAsset, identifier: "edited", resource: .photoKit(role: "originalPhoto", ordinal: 0))
+        let original = UploadResourceDescriptor(
+            source: source,
+            fileURL: file, filename: file.lastPathComponent, fileSize: 1_000,
+            modificationDate: Date(timeIntervalSince1970: 1_700_000_000),
+            mainRemoteLinkID: "edited-main", backupRevision: .init(rawValue: 1))
+        let first = try await pipeline.resolve(original)
+        XCTAssertEqual(first.decision, .upload)
+        try await pipeline.recordUploaded(
+            original, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "legacy-main")
+        var legacy = try XCTUnwrap(store.record(for: original.source))
+        legacy.remoteLinkID = "legacy-main"
+        legacy.outcome = UploadIdentityManifestStore.Outcome.duplicateActive.rawValue
+        XCTAssertTrue(store.upsert(legacy))
+        let activeMain = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        checker.linkVisibilityByID = ["legacy-main": activeMain, "edited-main": activeMain]
+        let oldCopy = RemotePhotoDuplicate(
+            nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+            linkState: .active, linkID: "legacy-main")
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [oldCopy]
+        checker.remoteItemsByContentHash[first.identity.contentHash] = oldCopy
+
+        var withoutRole = activeMain
+        withoutRole.hasExplicitPhotoState = false
+        var withoutState = activeMain
+        withoutState.hasExplicitState = false
+        var contradictory = activeMain
+        contradictory.trashTime = 1
+        let trashed = RemoteLinkVisibility(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1)
+        for (main, copy) in [
+            (nil, activeMain), (activeMain, withoutRole), (activeMain, withoutState), (activeMain, trashed),
+            (activeMain, contradictory),
+        ] as [(RemoteLinkVisibility?, RemoteLinkVisibility)] {
+            checker.linkVisibilityByID = ["legacy-main": copy]
+            checker.linkVisibilityByID["edited-main"] = main
+            let lookups = checker.findCallCount
+            do {
+                _ = try await pipeline.resolve(original)
+                await pipeline.uploadDidFail(original)
+                XCTFail("An unproved main or legacy role must keep this resource runnable")
+            } catch let error as UploadError {
+                guard case .internalFailure(.remoteCopyNotFinal) = error else { throw error }
+            }
+            XCTAssertEqual(checker.findCallCount, lookups, "Only explicit live evidence can start a legacy recheck")
+        }
+        checker.linkVisibilityByID = ["legacy-main": activeMain, "edited-main": activeMain]
+
+        var uploaded = legacy
+        uploaded.outcome = UploadIdentityManifestStore.Outcome.uploaded.rawValue
+        XCTAssertTrue(store.upsert(uploaded))
+        do {
+            _ = try await pipeline.resolve(original)
+            await pipeline.uploadDidFail(original)
+            XCTFail("A misbound upload must keep this resource runnable")
+        } catch let error as UploadError {
+            guard case .internalFailure(.remoteCopyNotFinal) = error else { throw error }
+        }
+        XCTAssertTrue(store.upsert(legacy))
+
+        checker.onNameLookup = { [checker] _ in checker?.linkVisibilityByID.removeValue(forKey: "edited-main") }
+        do {
+            _ = try await pipeline.resolve(original)
+            await pipeline.uploadDidFail(original)
+            XCTFail("The duplicate query lost the main that the related upload requires")
+        } catch let error as UploadError {
+            guard case .internalFailure(.remoteCopyNotFinal) = error else { throw error }
+        }
+        checker.onNameLookup = nil
+        checker.linkVisibilityByID["edited-main"] = activeMain
+
+        let result = try await pipeline.resolve(original)
+        XCTAssertEqual(result.decision, .upload, "the active original cannot settle the missing relation")
+        XCTAssertEqual(result.identity, first.identity)
+        XCTAssertEqual(hasher.hashCount, 1, "the next check reuses the saved bytes' identity")
+    }
+
     func testKnownUploadedResourceRevalidationUsesSDKExactActiveProof() async throws {
         let d = descriptor()
         let first = try await pipeline.resolve(d)
@@ -1489,6 +1650,311 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertEqual(trashed.decision, .skip(.trashedDuplicate, remoteLinkID: "TRASHED-remote"))
         XCTAssertEqual(gone.decision, .upload)
         XCTAssertEqual(active.decision, .skip(.activeDuplicate, remoteLinkID: "ACTIVE-remote"))
+    }
+
+    func testPurgedMainBindingAllowsTheDeletionChoiceAndFindsAReplacement() async throws {
+        let file = descriptor()
+        let primary = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "purged-main")
+        let d = UploadResourceDescriptor(
+            source: primary, fileURL: file.fileURL, filename: file.filename, fileSize: file.fileSize,
+            modificationDate: file.modificationDate
+        ).withBackupRevision(.init(date: file.modificationDate))
+        let first = try await pipeline.resolve(d)
+        try await pipeline.recordUploaded(d, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "gone-main")
+        checker.linkVisibilityByID["gone-main"] = .some(nil)
+        checker.deletionMetadata = .init(states: [:], complete: true)
+
+        let stale = RemotePhotoDuplicate(
+            nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+            linkState: .active, linkID: "gone-main")
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [stale]
+        let missing = try await pipeline.resolve(d)
+        XCTAssertEqual(missing.decision, .skip(.deletedRemotely, remoteLinkID: "gone-main"))
+
+        let live = RemotePhotoDuplicate(
+            nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+            linkState: .active, linkID: "current-main")
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [stale, live]
+        checker.deletionMetadata = .init(states: [:], complete: false)
+        await assertWaitsForTheRemoteCopy(d)
+        checker.deletionMetadata = .init(states: ["gone-main": 2], complete: true)
+        await assertWaitsForTheRemoteCopy(d)
+        checker.deletionMetadata = .init(states: [:], complete: true)
+        let found = try await pipeline.resolve(d)
+        XCTAssertEqual(found.decision, .skip(.activeDuplicate, remoteLinkID: "current-main"))
+    }
+
+    func testPurgedRelatedBindingsAllowTheDeletionChoiceWithoutPriorTrash() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: dir))
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker, replacementJournal: journal)
+        checker.linkVisibilityByID["retained-main"] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        checker.deletionMetadata = .init(states: [:], complete: true)
+        let resources: [UploadSourceIdentity.Resource] = [.livePairedVideo, .photoKit(role: "photo", ordinal: 1)]
+        for resource in resources {
+            let file = descriptor(path: "/photos/\(resource.rawValue).HEIC")
+            let revision = UploadBackupRevision(date: file.modificationDate)
+            let source = UploadSourceIdentity(
+                kind: .photoLibraryAsset, identifier: resource.rawValue, resource: resource)
+            let d = UploadResourceDescriptor(
+                source: source, fileURL: file.fileURL, filename: file.filename, fileSize: file.fileSize,
+                modificationDate: file.modificationDate
+            ).withBackupRevision(revision).relatedTo(mainRemoteLinkID: "retained-main")
+            let first = try await pipeline.resolve(d)
+            let link = "gone-\(resource.rawValue)"
+            try await pipeline.recordUploaded(d, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: link)
+            checker.linkVisibilityByID[link] = .some(nil)
+
+            let missing = try await pipeline.resolve(d)
+            XCTAssertEqual(missing.decision, .skip(.deletedRemotely, remoteLinkID: link))
+            let primary = UploadSourceIdentity(kind: source.kind, identifier: source.identifier)
+            try journal.backUpAgain(revision: revision, for: primary)
+            let proofSnapshot = AsyncTestSignal()
+            checker.onBackupSnapshotLookup = { links in if links == [link] { proofSnapshot.fire() } }
+            checker.deletionMetadata = .init(states: [:], complete: false)
+            await assertWaitsForTheRemoteCopy(d)
+            checker.deletionMetadata = .init(states: [link: 2], complete: true)
+            await assertWaitsForTheRemoteCopy(d)
+            checker.deletionMetadata = .init(states: [:], complete: true)
+
+            let allowed = try await pipeline.resolve(d)
+
+            XCTAssertEqual(allowed.decision, .upload)
+            XCTAssertTrue(proofSnapshot.hasFired)
+            await pipeline.uploadDidFail(d)
+        }
+    }
+
+    func testDraftWithTrashTimestampDoesNotSettleAnUploadedBindingAsDeleted() async throws {
+        let file = descriptor()
+        let d = file.withBackupRevision(.init(date: file.modificationDate))
+        let first = try await pipeline.resolve(d)
+        try await pipeline.recordUploaded(d, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "draft")
+        checker.linkVisibilityByID["draft"] = .init(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1, isExplicitDraft: true)
+
+        await assertWaitsForTheRemoteCopy(d)
+        XCTAssertEqual(store.record(for: d.source)?.outcome, UploadIdentityManifestStore.Outcome.uploaded.rawValue)
+    }
+
+    func testAutomaticTrustedMatchUsesTheBackupPriorityBeforeCheckingTheName() async throws {
+        let digest = Data(repeating: 7, count: 20)
+        let original = descriptor(path: "/other/original.heic", digest: digest)
+        let initial = try await pipeline.resolve(original)
+        try await pipeline.recordUploaded(
+            original, identity: initial.identity, remoteVolumeID: "vol", remoteLinkID: "a")
+        checker.linkVisibilityByID["a"] = .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        let proof = AsyncTestSignal()
+        let proofBeforeName = AsyncTestSignal()
+        checker.onBackupProofLookup = { links in if links == ["a"] { proof.fire() } }
+        checker.onNameLookup = { _ in if proof.hasFired { proofBeforeName.fire() } }
+
+        let result = try await pipeline.resolve(descriptor(digest: digest).withBackupRevision(.init(rawValue: 1)))
+
+        XCTAssertEqual(result.decision, .skip(.knownFromManifest, remoteLinkID: "a"))
+        XCTAssertTrue(proofBeforeName.hasFired)
+    }
+
+    func testAutomaticReplacingEditReadsTheReplacementCandidatesAtBackupPriority() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: dir))
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker, replacementJournal: journal)
+        let file = descriptor()
+        let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "edited")
+        func edit(_ byte: UInt8, _ revision: Int64) -> UploadResourceDescriptor {
+            .init(
+                source: source, fileURL: file.fileURL, filename: file.filename, fileSize: file.fileSize,
+                modificationDate: file.modificationDate.addingTimeInterval(Double(revision)),
+                precomputedSHA1Digest: Data(repeating: byte, count: 20), isEditedPhoto: revision != 1,
+                backupRevision: .init(rawValue: revision))
+        }
+        let after = edit(2, 2)
+        let content = "ch(\(UploadContentSHA1.hexString(digest: Data(repeating: 2, count: 20))))"
+        checker.remoteItemsByNameHash["nh(IMG_1.HEIC)"] = [activeRow("new", contentHash: content)]
+        let before = edit(1, 1)
+        let initial = try await pipeline.resolve(before)
+        try await pipeline.recordUploaded(
+            before, identity: initial.identity, remoteVolumeID: "vol", remoteLinkID: "old")
+        for link in ["new", "old"] {
+            checker.linkVisibilityByID[link] = .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        }
+        let proof = AsyncTestSignal()
+        checker.onBackupProofLookup = { links in if links == ["new", "old"] { proof.fire() } }
+
+        let result = try await pipeline.resolve(after)
+
+        XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "new"))
+        XCTAssertTrue(proof.hasFired)
+    }
+
+    func testAnUnprimedBackupReadsTheRootRoleThroughTheBackupProofRoute() async throws {
+        let file = descriptor()
+        let d = file.withBackupRevision(.init(date: file.modificationDate))
+        let content = "ch(\(fakeSHA1Hex(seed: file.fileURL.path)))"
+        checker.remoteItemsByNameHash["nh(IMG_1.HEIC)"] = [
+            .init(nameHash: "nh(IMG_1.HEIC)", contentHash: content, linkState: .active, linkID: "main")
+        ]
+        let proofRead = AsyncTestSignal()
+        checker.onBackupProofLookup = { links in if links == ["main"] { proofRead.fire() } }
+
+        let result = try await pipeline.resolve(d)
+
+        XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "main"))
+        XCTAssertTrue(proofRead.hasFired)
+    }
+
+    func testCancellingAManifestProofDoesNotWaitForTransport() async throws {
+        let file = descriptor()
+        let d = file.withBackupRevision(.init(date: file.modificationDate))
+        let first = try await pipeline.resolve(d)
+        try await pipeline.recordUploaded(d, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "active")
+        checker.linkVisibilityByID["active"] = .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        let started = AsyncTestSignal()
+        let release = AsyncTestSignal()
+        let finished = AsyncTestSignal()
+        checker.visibilityLookupGate = {
+            started.fire()
+            await release.wait()
+        }
+        let pipeline = try XCTUnwrap(self.pipeline)
+        let resolver = Task {
+            defer { finished.fire() }
+            return try await pipeline.resolve(d)
+        }
+        await started.wait()
+        resolver.cancel()
+        let watchdog =
+            ProcessInfo.processInfo.environment["EM_TEST_SAFETY_NET_SECONDS"].flatMap(Int.init)
+            .map { Duration.seconds($0) } ?? AsyncTestSignal.hangLimit
+        let cancelledWhileHeld = await finished.wait(limit: watchdog)
+        release.fire()
+
+        XCTAssertTrue(cancelledWhileHeld)
+        do {
+            _ = try await resolver.value
+            XCTFail("Cancelled backup proof must throw")
+        } catch is CancellationError {}
+    }
+
+    func testReplacingEditCannotUploadOverAnotherTrashedVideoWithAnUnknownRole() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: dir))
+        let primary = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "edited")
+        let video = UploadSourceIdentity(kind: primary.kind, identifier: primary.identifier, resource: .livePairedVideo)
+        let file = descriptor(path: "/photos/IMG_1.MOV")
+        let revision = UploadBackupRevision(date: file.modificationDate)
+        let d = UploadResourceDescriptor(
+            source: video, fileURL: file.fileURL, filename: file.filename, fileSize: file.fileSize,
+            modificationDate: file.modificationDate, mainRemoteLinkID: "new-main", requiresRelatedMatch: true,
+            backupRevision: revision)
+        let first = try await pipeline.resolve(d)
+        await pipeline.uploadDidFail(d)
+        try await pipeline.recordUploaded(d, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "purged")
+        var retained = try XCTUnwrap(store.record(for: video))
+        retained.outcome = UploadIdentityManifestStore.Outcome.duplicateTrashed.rawValue
+        XCTAssertTrue(store.upsert(retained))
+        try journal.backUpAgain(revision: revision, for: primary)
+        checker.deletionMetadata = .init(states: [:], complete: true)
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: .trashed, linkID: "unknown-role")
+        ]
+        checker.linkVisibilityByID["unknown-role"] = .init(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1, hasExplicitPhotoState: false)
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker, replacementJournal: journal)
+
+        await assertWaitsForTheRemoteCopy(d)
+        XCTAssertEqual(store.record(for: video)?.remoteLinkID, "purged")
+    }
+
+    func testReplacingEditCannotUploadOverATrashedVideoWithoutALink() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: dir))
+        let primary = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "edited")
+        let video = UploadSourceIdentity(kind: primary.kind, identifier: primary.identifier, resource: .livePairedVideo)
+        let file = descriptor(path: "/photos/IMG_1.MOV")
+        let revision = UploadBackupRevision(date: file.modificationDate)
+        let d = UploadResourceDescriptor(
+            source: video, fileURL: file.fileURL, filename: file.filename, fileSize: file.fileSize,
+            modificationDate: file.modificationDate, mainRemoteLinkID: "new-main", requiresRelatedMatch: true,
+            backupRevision: revision)
+        let first = try await pipeline.resolve(d)
+        await pipeline.uploadDidFail(d)
+        try await pipeline.recordUploaded(d, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "purged")
+        var retained = try XCTUnwrap(store.record(for: video))
+        retained.outcome = UploadIdentityManifestStore.Outcome.duplicateTrashed.rawValue
+        XCTAssertTrue(store.upsert(retained))
+        try journal.backUpAgain(revision: revision, for: primary)
+        checker.deletionMetadata = .init(states: [:], complete: true)
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: .trashed, linkID: nil)
+        ]
+        pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker, replacementJournal: journal)
+
+        await assertWaitsForTheRemoteCopy(d)
+        XCTAssertEqual(store.record(for: video)?.remoteLinkID, "purged")
+    }
+
+    func testSecondaryDraftOrUnknownStateWithATrashDateDoesNotProveDeletion() async throws {
+        let file = descriptor(path: "/photos/IMG_1.MOV")
+        let d = UploadResourceDescriptor(
+            source: .init(kind: .photoLibraryAsset, identifier: "compound", resource: .livePairedVideo),
+            fileURL: file.fileURL, filename: file.filename, fileSize: file.fileSize,
+            modificationDate: file.modificationDate, mainRemoteLinkID: "main",
+            backupRevision: .init(date: file.modificationDate))
+        checker.linkVisibilityByID["main"] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        let content = "ch(\(fakeSHA1Hex(seed: file.fileURL.path)))"
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [
+            activeRow("video", contentHash: content, name: "IMG_1.MOV")
+        ]
+        for isDraft in [true, false] {
+            checker.linkVisibilityByID["video"] = .init(
+                isActive: false, mainPhotoLinkID: "main", hasExplicitState: isDraft, trashTime: 1,
+                hasExplicitPhotoState: isDraft, isExplicitDraft: isDraft)
+            await assertWaitsForTheRemoteCopy(d)
+            XCTAssertNil(store.record(for: d.source)?.outcome)
+        }
+        checker.linkVisibilityByID["video"] = .init(
+            isActive: true, mainPhotoLinkID: "main", hasExplicitState: true)
+        let recovered = try await pipeline.resolve(d)
+        XCTAssertEqual(recovered.decision, .skip(.activeDuplicate, remoteLinkID: "video"))
+    }
+
+    func testAutomaticSecondaryReadsItsRoleThroughTheBackupProofRoute() async throws {
+        let file = descriptor(path: "/photos/IMG_1.MOV")
+        let d = UploadResourceDescriptor(
+            source: .init(kind: .photoLibraryAsset, identifier: "compound", resource: .livePairedVideo),
+            fileURL: file.fileURL, filename: file.filename, fileSize: file.fileSize,
+            modificationDate: file.modificationDate, mainRemoteLinkID: "main",
+            backupRevision: .init(date: file.modificationDate))
+        checker.linkVisibilityByID["main"] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        let content = "ch(\(fakeSHA1Hex(seed: file.fileURL.path)))"
+        checker.remoteItemsByNameHash["nh(IMG_1.MOV)"] = [
+            activeRow("video", contentHash: content, name: "IMG_1.MOV")
+        ]
+        checker.linkVisibilityByID["video"] = .init(
+            isActive: true, mainPhotoLinkID: "main", hasExplicitState: true)
+        let proofRead = AsyncTestSignal()
+        checker.onBackupProofLookup = { links in if links == ["video"] { proofRead.fire() } }
+
+        let result = try await pipeline.resolve(d)
+
+        XCTAssertEqual(result.decision, .skip(.activeDuplicate, remoteLinkID: "video"))
+        XCTAssertTrue(proofRead.hasFired)
     }
 
     func testKnownUploadedResourceRevalidationKeepsIncompleteAbsenceUnknown() async throws {
@@ -2451,7 +2917,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         checker.exactActiveDuplicates = [PhotoUID(volumeID: "vol", nodeID: "sdk-existing")]
         // The exact match proves the photo only when the state read names an explicit active main
         // photo; an answer without role data cannot adopt the skip (#876).
-        checker.linkVisibilityByID["sdk-existing"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["sdk-existing"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
 
         let result = try await pipeline.resolve(descriptor())
 
@@ -2799,7 +3266,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         storePrimaryRow(
             "/copy/IMG_5.HEIC", linkID: "main-link", seed: "shared-bytes", updatedAt: Date(timeIntervalSince1970: 2))
         checker.linkVisibilityByID["frame-link"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: "burst-main")
-        checker.linkVisibilityByID["main-link"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["main-link"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
 
         let result = try await pipeline.resolve(descriptor())
 
@@ -2833,7 +3301,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         storePrimaryRow(
             "/copy/IMG_5.HEIC", linkID: "main-link", seed: "shared-bytes", updatedAt: Date(timeIntervalSince1970: 9))
         checker.linkVisibilityByID["frame-link"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: "burst-main")
-        checker.linkVisibilityByID["main-link"] = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["main-link"] = RemoteLinkVisibility(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
 
         let result = try await pipeline.resolve(descriptor())
 
@@ -2885,12 +3354,86 @@ final class UploadDedupePipelineTests: XCTestCase {
         XCTAssertFalse(Task.isCancelled)
     }
 
+    func testADeletionAfterLookaheadDoesNotSettleAFirstTimeBackup() async throws {
+        let root = try XCTUnwrap(rootsWithActiveTwins(1).first).withBackupRevision(.init(rawValue: 1))
+        await pipeline.prime([root])
+        checker.linkVisibilityByID["link-0"] = .some(nil)
+        do {
+            _ = try await pipeline.resolve(root)
+            XCTFail("The cached active copy vanished before the backup resolved")
+        } catch UploadError.internalFailure(.remoteCopyNotFinal) {}
+        XCTAssertNotEqual(store.record(for: root.source)?.remoteLinkID, "link-0")
+    }
+
+    func testTheSDKFallbackDoesNotAdoptACopyRemovedAfterLookahead() async throws {
+        let primed = rootsWithActiveTwins(1)
+        await pipeline.prime(primed)
+        checker.linkVisibilityByID["link-0"] = .some(nil)
+        checker.findError = UploadError.backend("duplicates endpoint down")
+        checker.exactActiveDuplicates = [PhotoUID(volumeID: "vol", nodeID: "link-0")]
+        let newRoot = descriptor(path: "/photos/another.heic").withBackupRevision(.init(rawValue: 1))
+
+        do {
+            let result = try await pipeline.resolve(newRoot)
+            XCTFail("Expected the detailed lookup error, got \(result.decision)")
+        } catch UploadError.backend("duplicates endpoint down") {}
+        XCTAssertEqual(checker.exactFindCallCount, 1)
+        XCTAssertNil(store.record(for: newRoot.source)?.remoteLinkID)
+    }
+
+    func testAmbiguousActiveRootCannotSettleOrUpload() async throws {
+        let roots = rootsWithActiveTwins(2).map { $0.withBackupRevision(.init(rawValue: 1)) }
+        checker.linkVisibilityByID["link-0"] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1)
+        checker.linkVisibilityByID["link-1"] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, hasExplicitPhotoState: false)
+
+        for root in roots {
+            do {
+                let result = try await pipeline.resolve(root)
+                XCTFail("Ambiguous metadata cannot settle or upload: \(result.decision)")
+            } catch UploadError.internalFailure(.remoteCopyNotFinal) {}
+        }
+    }
+
+    func testAnAmbiguousContentMatchCannotAuthorizeBackup() async throws {
+        let root = descriptor().withBackupRevision(.init(rawValue: 1))
+        let sha1 = fakeSHA1Hex(seed: root.fileURL.path)
+        checker.remoteItemsByContentHash["ch(\(sha1))"] = RemotePhotoDuplicate(
+            nameHash: "nh(other.heic)", contentHash: "ch(\(sha1))", linkState: .active, linkID: "ambiguous")
+        checker.linkVisibilityByID["ambiguous"] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1)
+
+        do {
+            let result = try await pipeline.resolve(root)
+            XCTFail("Contradictory content evidence must wait: \(result.decision)")
+        } catch UploadError.internalFailure(.remoteCopyNotFinal) {}
+        XCTAssertNil(store.record(for: root.source)?.remoteLinkID)
+    }
+
+    func testUnstatedRoleOfAnInactiveManifestCopyCannotConfirmDeletion() async throws {
+        let root = descriptor().withBackupRevision(.init(rawValue: 1))
+        let prepared = try await pipeline.resolve(root)
+        try await pipeline.recordUploaded(
+            root, identity: prepared.identity, remoteVolumeID: "vol", remoteLinkID: "inactive")
+        checker.linkVisibilityByID["inactive"] = .init(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1, hasExplicitPhotoState: false)
+
+        do {
+            let result = try await pipeline.resolve(root)
+            XCTFail("A timestamp without a role must wait: \(result.decision)")
+        } catch UploadError.internalFailure(.remoteCopyNotFinal) {}
+        XCTAssertEqual(store.record(for: root.source)?.outcome, UploadIdentityManifestStore.Outcome.uploaded.rawValue)
+    }
+
     func testPrimeReadsTheVisibilityOfTheUpcomingRootsInBatches() async throws {
         pipeline = UploadDedupePipeline(store: store, hasher: hasher, checker: checker, batchSize: 2)
-        let roots = rootsWithActiveTwins(5)
+        let roots = rootsWithActiveTwins(5).map { $0.withBackupRevision(.init(rawValue: 1)) }
         checker.relatedLinkIDsByMainLinkID["burst-main"] = ["link-4"]
 
         await pipeline.prime(roots)
+        let lookaheadReads = checker.linkVisibilityCallCount
+        XCTAssertEqual(lookaheadReads, 3, "lookahead batches five roots in groups of two")
         var decisions: [UploadDuplicateDecision] = []
         for root in roots {
             decisions.append(try await pipeline.resolve(root).decision)
@@ -2900,7 +3443,9 @@ final class UploadDedupePipelineTests: XCTestCase {
             decisions,
             (0..<4).map { UploadDuplicateDecision.skip(.activeDuplicate, remoteLinkID: "link-\($0)") } + [.upload],
             "a related file is still no backup of a root")
-        XCTAssertEqual(checker.linkVisibilityCallCount, 3, "5 roots in batches of 2 cost 3 reads, not 5")
+        XCTAssertEqual(
+            checker.linkVisibilityCallCount - lookaheadReads, 4,
+            "each active duplicate root starting after lookahead needs a current read")
     }
 
     /// A name row counts as a backup only with a current state (#879). The states that a failed prime read could not
@@ -3034,7 +3579,7 @@ extension UploadDedupePipelineTests {
             donor.outcome = UploadIdentityManifestStore.Outcome.uploaded.rawValue
             XCTAssertTrue(manifest.upsert(donor))
         }
-        checker.linkVisibilityByID["donor"] = .init(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["donor"] = .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         let current = Restore829Validity()
         let context = UploadRestoredCompoundContext(
             source: source, revision: .init(rawValue: 7), generation: 2,
@@ -3229,10 +3774,11 @@ extension UploadDedupePipelineTests {
     }
 
     func testRestoredMemberDecisionWritesNoRowUnderAuthorityRevokedDuringTheSecondRead() async throws {
-        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         let (decision, cancelled, row) = try await restore829PipelineCase(
             confirmed: main, destination: main,
-            member: .init(isActive: true, mainPhotoLinkID: "destination"), underDestination: true,
+            member: .init(isActive: true, mainPhotoLinkID: "destination", hasExplicitState: true),
+            underDestination: true,
             invalidateDuringSecondRead: true)
         XCTAssertNil(decision)
         XCTAssertTrue(cancelled, "Authority revoked during the role read cannot decide the copy")
@@ -3242,10 +3788,11 @@ extension UploadDedupePipelineTests {
     }
 
     func testRestoredMemberUnderDestinationIsAnActiveDuplicate() async throws {
-        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         let (decision, cancelled, row) = try await restore829PipelineCase(
             confirmed: main, destination: main,
-            member: .init(isActive: true, mainPhotoLinkID: "destination"), underDestination: true)
+            member: .init(isActive: true, mainPhotoLinkID: "destination", hasExplicitState: true),
+            underDestination: true)
         XCTAssertFalse(cancelled)
         XCTAssertEqual(decision, .skip(.activeDuplicate, remoteLinkID: "member"))
         XCTAssertEqual(row?.outcome, UploadIdentityManifestStore.Outcome.duplicateActive.rawValue)
@@ -3271,20 +3818,21 @@ extension UploadDedupePipelineTests {
     }
 
     func testRestoredBurstAdoptsAMemberWithFreshStateAndDestinationMembership() async throws {
-        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         let (decision, cancelled, row) = try await restore829PipelineCase(
             confirmed: main, destination: main,
-            member: .init(isActive: true, mainPhotoLinkID: "destination"), underDestination: true, asBurstMember: true)
+            member: .init(isActive: true, mainPhotoLinkID: "destination", hasExplicitState: true),
+            underDestination: true, asBurstMember: true)
         XCTAssertFalse(cancelled)
         XCTAssertEqual(decision, .skip(.activeDuplicate, remoteLinkID: "member"))
         XCTAssertEqual(row?.outcome, UploadIdentityManifestStore.Outcome.duplicateActive.rawValue)
     }
 
     func testRestoredMemberCanCopyOnlyFromTheConfirmedActiveMain() async throws {
-        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         let (decision, cancelled, _) = try await restore829PipelineCase(
             confirmed: main, destination: main,
-            member: .init(isActive: true, mainPhotoLinkID: "confirmed"))
+            member: .init(isActive: true, mainPhotoLinkID: "confirmed", hasExplicitState: true))
         XCTAssertFalse(cancelled)
         XCTAssertTrue(
             try XCTUnwrap(decision).uploadsBytes, "A fresh own member may supply exactly the missing secondary")

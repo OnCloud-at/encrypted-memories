@@ -344,6 +344,48 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         write(record, keepingRemoteLinkChangedFrom: nil, onlyIfUnchanged: false)
     }
 
+    public func recordDeletedReceipt(_ record: UploadIdentityRecord) -> Bool {
+        write(record, keepingRemoteLinkChangedFrom: nil, onlyIfUnchanged: false, matchingReceipt: true)
+    }
+
+    public func restoreForgottenRemoteLink(_ record: UploadIdentityRecord) -> Bool {
+        connection.withLock {
+            var stmt: OpaquePointer?
+            guard
+                sqlite3_prepare_v2(
+                    db,
+                    """
+                    UPDATE upload_identity SET remote_vol=?, remote_link=?, outcome=?
+                    WHERE source_kind=? AND source_id=? AND resource=?
+                      AND remote_vol IS NULL AND remote_link IS NULL AND outcome IS NULL
+                      AND filename=? AND corrected=? AND size=? AND mtime=?
+                      AND sha1_hex=? AND name_hash=? AND content_hash=? AND key_epoch=? AND updated_at=?;
+                    """, -1, &stmt, nil) == SQLITE_OK
+            else { return false }
+            defer { sqlite3_finalize(stmt) }
+            do {
+                try connection.bindText(stmt, 1, record.remoteVolumeID)
+                try connection.bindText(stmt, 2, record.remoteLinkID)
+                try connection.bindText(stmt, 3, record.outcome)
+                try connection.bindText(stmt, 4, record.source.kind.rawValue)
+                try connection.bindText(stmt, 5, record.source.identifier)
+                try connection.bindText(stmt, 6, record.source.resource.rawValue)
+                try connection.bindText(stmt, 7, record.filename)
+                try connection.bindText(stmt, 8, record.correctedName)
+                sqlite3_bind_int64(stmt, 9, record.fileSize)
+                sqlite3_bind_double(stmt, 10, record.modificationDate.timeIntervalSince1970)
+                try connection.bindText(stmt, 11, record.sha1Hex)
+                try connection.bindText(stmt, 12, record.nameHash)
+                try connection.bindText(stmt, 13, record.contentHash)
+                try connection.bindText(stmt, 14, record.hashKeyEpoch)
+                sqlite3_bind_double(stmt, 15, record.updatedAt.timeIntervalSince1970)
+            } catch {
+                return false
+            }
+            return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
+        }
+    }
+
     /// One statement, so a merge that moves the row between the comparison and the write cannot slip in.
     @discardableResult
     public func upsert(_ record: UploadIdentityRecord, keepingRemoteLinkChangedFrom readLinkID: String?) -> Bool {
@@ -351,7 +393,8 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     }
 
     private func write(
-        _ record: UploadIdentityRecord, keepingRemoteLinkChangedFrom readLinkID: String?, onlyIfUnchanged: Bool
+        _ record: UploadIdentityRecord, keepingRemoteLinkChangedFrom readLinkID: String?, onlyIfUnchanged: Bool,
+        matchingReceipt: Bool = false
     ) -> Bool {
         connection.withLock {
             var stmt: OpaquePointer?
@@ -373,7 +416,12 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                       outcome=CASE WHEN ?16 = 0 OR remote_link IS ?17 THEN excluded.outcome ELSE outcome END,
                       remote_link=CASE WHEN ?16 = 0 OR remote_link IS ?17
                         THEN excluded.remote_link ELSE remote_link END,
-                      updated_at=excluded.updated_at;
+                      updated_at=excluded.updated_at
+                    WHERE ?18 = 0 OR (
+                      (remote_link IS NULL OR remote_link IS excluded.remote_link)
+                      AND filename=excluded.filename AND corrected=excluded.corrected
+                      AND size=excluded.size AND mtime=excluded.mtime AND sha1_hex=excluded.sha1_hex
+                    );
                     """,
                     -1, &stmt, nil
                 ) == SQLITE_OK
@@ -397,6 +445,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                 sqlite3_bind_double(stmt, 15, record.updatedAt.timeIntervalSince1970)
                 sqlite3_bind_int(stmt, 16, onlyIfUnchanged ? 1 : 0)
                 try connection.bindText(stmt, 17, readLinkID)
+                sqlite3_bind_int(stmt, 18, matchingReceipt ? 1 : 0)
             } catch {
                 return false
             }

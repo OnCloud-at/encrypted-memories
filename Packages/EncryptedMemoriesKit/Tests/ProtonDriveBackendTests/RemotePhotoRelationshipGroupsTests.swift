@@ -17,7 +17,7 @@ import Testing
             linkID: linkID, captureTime: 0, tags: [], relatedPhotos: related.map { .init(linkID: $0) })
     }
 
-    @Test func replayingGroupsGivesTheProofsOfTheListedPagesIncludingAmbiguityAcrossPages() {
+    @Test func replayingGroupsGivesTheProofsOfTheListedPagesIncludingAmbiguityAcrossPages() throws {
         let pages = [
             [
                 Self.photo("a"), Self.photo("live", related: ["live-video"]),
@@ -42,13 +42,30 @@ import Testing
             groups.append(photos: page)
         }
         var replayed = RemotePhotoAssetProofBuilder.Accumulator(hashKeyEpoch: "epoch")
-        replayed.append(groups: groups, externalIdentitiesByLinkID: identities)
+        try replayed.append(groups: groups, externalIdentitiesByLinkID: identities)
 
-        let expected = listed.finish()
-        #expect(replayed.finish() == expected)
+        let expected = try listed.finish()
+        #expect(try replayed.finish() == expected)
         #expect(
             expected.map(\.remoteLinkIDs) == [["a"], ["live", "live-video"], ["last"]],
             "two photos with one identity are ambiguous and get no proof; repeated or mismatching links get none")
+    }
+
+    @Test func aCancelledBuildCannotReplayGroupsOrFinishProofs() async {
+        await Task {
+            var groups = RemotePhotoRelationshipGroups()
+            groups.append(photos: [Self.photo("one")])
+            var replay = RemotePhotoAssetProofBuilder.Accumulator(hashKeyEpoch: "epoch")
+            var staged = RemotePhotoAssetProofBuilder.Accumulator(hashKeyEpoch: "epoch")
+            staged.append(photos: [Self.photo("one")], externalIdentitiesByLinkID: ["one": Self.identity("cloud")])
+
+            withUnsafeCurrentTask { $0?.cancel() }
+
+            #expect(throws: CancellationError.self) {
+                try replay.append(groups: groups, externalIdentitiesByLinkID: ["one": Self.identity("cloud")])
+            }
+            #expect(throws: CancellationError.self) { _ = try staged.finish() }
+        }.value
     }
 
     private static func page(

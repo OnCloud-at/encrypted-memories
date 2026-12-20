@@ -41,7 +41,7 @@ final class RemotePhotoAssetProofBuilderTests: XCTestCase {
                 relatedPhotos: [.init(linkID: "live-video")]
             ),
         ]
-        let records = RemotePhotoAssetProofBuilder.records(
+        let records = try RemotePhotoAssetProofBuilder.records(
             photos: photos,
             externalIdentitiesByLinkID: [
                 "simple": identity(cloudID: "cloud-simple", timestamp: timestamp),
@@ -67,7 +67,7 @@ final class RemotePhotoAssetProofBuilderTests: XCTestCase {
                 relatedPhotos: [.init(linkID: "video")]
             )
         ]
-        let records = RemotePhotoAssetProofBuilder.records(
+        let records = try RemotePhotoAssetProofBuilder.records(
             photos: photos,
             externalIdentitiesByLinkID: [
                 "primary": identity(cloudID: "cloud-live", timestamp: "2026-07-10T07:00:00.123Z"),
@@ -86,7 +86,7 @@ final class RemotePhotoAssetProofBuilderTests: XCTestCase {
             PhotosListEntry(linkID: "two", captureTime: 0, tags: [], relatedPhotos: []),
         ]
         let metadata = identity(cloudID: "same-cloud-id", timestamp: timestamp)
-        let records = RemotePhotoAssetProofBuilder.records(
+        let records = try RemotePhotoAssetProofBuilder.records(
             photos: photos,
             externalIdentitiesByLinkID: ["one": metadata, "two": metadata],
             hashKeyEpoch: "epoch-1"
@@ -109,7 +109,7 @@ final class RemotePhotoAssetProofBuilderTests: XCTestCase {
             externalIdentitiesByLinkID: ["two": metadata]
         )
 
-        XCTAssertTrue(accumulator.finish().isEmpty)
+        XCTAssertTrue(try accumulator.finish().isEmpty)
     }
 
     private func identity(cloudID: String, timestamp: String) -> UploadBackupExternalIdentity {

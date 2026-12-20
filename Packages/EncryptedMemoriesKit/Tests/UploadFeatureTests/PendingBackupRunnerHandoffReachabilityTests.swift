@@ -271,7 +271,9 @@ private struct ChainDuplicates: UploadDuplicateChecking {
 
     func linkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {
         Dictionary(
-            uniqueKeysWithValues: linkIDs.map { ($0, RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)) })
+            uniqueKeysWithValues: linkIDs.map {
+                ($0, RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true))
+            })
     }
 
     func linkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot {

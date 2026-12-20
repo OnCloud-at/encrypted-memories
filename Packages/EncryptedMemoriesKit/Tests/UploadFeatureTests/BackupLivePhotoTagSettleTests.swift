@@ -36,6 +36,11 @@ final class BackupLivePhotoTagSettleTests: XCTestCase {
         checker = FakeChecker()
         resolver = ScriptedBackupResolver(defaultModified: clock.now.addingTimeInterval(-3600))
         uploader = MockUploader(workDuration: .milliseconds(1), deliverProgress: false)
+        checker.committedVisibility = { [uploader] linkID in
+            guard let upload = uploader?.uploaded.last(where: { $0.uid.nodeID == linkID }) else { return nil }
+            return RemoteLinkVisibility(
+                isActive: true, mainPhotoLinkID: upload.request.mainPhotoUID?.nodeID, hasExplicitState: true)
+        }
         tagAdder = SpyTagAdder(failing: false)
     }
 

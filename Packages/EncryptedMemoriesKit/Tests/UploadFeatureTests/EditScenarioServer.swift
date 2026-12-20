@@ -520,8 +520,15 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
     func contentHash(forSHA1Hex sha1Hex: String) async throws -> String { "ch(\(sha1Hex))" }
     func hashKeyEpoch() async throws -> String { "scenario-epoch" }
 
+    func failNextNameLookup() { lock.withLock { nextNameLookupFails = true } }
+    private var nextNameLookupFails = false
+
     func findDuplicates(nameHashes: [String]) async throws -> [RemotePhotoDuplicate] {
-        lock.withLock {
+        try lock.withLock {
+            if nextNameLookupFails {
+                nextNameLookupFails = false
+                throw UploadError.backend("Name lookup failed")
+            }
             // Trashed mains and active orphaned related files remain visible to duplicate checks.
             // The seam has no deleted link state. A permanently deleted link is absent remotely.
             let names = Set(nameHashes)
@@ -651,8 +658,9 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
                     continue
                 }
                 result[linkID] = RemoteLinkVisibility(
-                    isActive: link.state == .active, mainPhotoLinkID: link.mainLinkID,
-                    trashTime: link.state == .trashed || staleTrashTime ? link.trashTime : nil)
+                    isActive: link.state == .active, mainPhotoLinkID: link.mainLinkID, hasExplicitState: true,
+                    trashTime: link.state == .trashed || staleTrashTime ? link.trashTime : nil,
+                    isExplicitDraft: link.state == .draft)
             }
             return result
         }

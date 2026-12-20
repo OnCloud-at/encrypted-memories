@@ -145,20 +145,16 @@ final class EditUpgradeScenarioTests: XCTestCase {
         XCTAssertTrue((try harness.queue.decisionUnsettledRows()).isEmpty)
         XCTAssertTrue(trashed.isEmpty)
         if fixture == .edited {
-            // v1.0.5 counted the video of the edited version as saved, because the same file already sat under the
-            // first version of the photo. It was never related to the edited version. With the Live effect off, the
-            // video is a secondary of its own kind now, so no v1.0.5 row covers it, and a copy under another main
-            // photo proves nothing. A later queue pass uploads the video once under the edited version. This costs
-            // the size of the video in storage once. Nothing is deleted or changed in Proton.
-            XCTAssertEqual(uploads, 1, "the video uploads once under the edited version")
+            // v1.0.5 used the standalone original and its video to settle the edited main. The recheck adds the
+            // two missing relations to the edited main and preserves the earlier compound.
+            let originalHash = EditScenarioServer.contentHash(Data(Insecure.SHA1.hash(data: asset.original)))
+            XCTAssertEqual(uploads, 2)
             let after = serverState()
             XCTAssertEqual(Array(after.prefix(before.count)), before, "no existing link changes")
-            XCTAssertEqual(after.count, before.count + 1)
-            let added = try XCTUnwrap(harness.server.links.last)
-            XCTAssertEqual(added.mainLinkID, legacyMain, "the video is related to the edited version")
-            XCTAssertEqual(added.contentHash, videoHash)
-            XCTAssertEqual(added.state, .active)
-            XCTAssertEqual(added.tags, [], "the edit backs the video up like the still photo")
+            let added = harness.server.links.dropFirst(before.count)
+            XCTAssertEqual(added.count, 2)
+            XCTAssertEqual(Set(added.map(\.contentHash)), [originalHash, videoHash])
+            XCTAssertTrue(added.allSatisfy { $0.mainLinkID == legacyMain && $0.state == .active && $0.tags.isEmpty })
         } else {
             XCTAssertEqual(uploads, 0)
             XCTAssertEqual(serverState(), before, "a metadata change keeps the Live Photo in Proton")
@@ -223,8 +219,11 @@ final class EditUpgradeScenarioTests: XCTestCase {
         XCTAssertEqual(activeMains, before)
         XCTAssertEqual(uploads, 0)
         XCTAssertTrue(trashed.isEmpty)
-        XCTAssertTrue(harness.journal.entry(for: entry.source).superseded.isEmpty)
-        XCTAssertFalse(harness.journalFileExists)
+        // The current proof can journal the old binding before checking the undo's original bytes.
+        // Neither old main is a replacement target after it settles or after reopening the journal.
+        XCTAssertTrue(harness.journal.entry(for: entry.source).isEmpty)
+        try harness.relaunch()
+        XCTAssertTrue(harness.journal.entry(for: entry.source).isEmpty)
         harness.assertSafety()
         harness.assertQuiescent()
     }
