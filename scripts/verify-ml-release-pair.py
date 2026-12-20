@@ -42,8 +42,14 @@ def unique_json_object(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
+def reject_json_constant(value: str) -> None:
+    raise ValueError(f"non-standard JSON constant: {value}")
+
+
 def read_json(path: Path):
-    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object)
+    return json.loads(
+        path.read_text(encoding="utf-8"), object_pairs_hook=unique_json_object, parse_constant=reject_json_constant
+    )
 
 
 def file_sha256(path: Path) -> str:
@@ -210,7 +216,10 @@ def read_pointer_payload(
     except (ValueError, TypeError):
         raise ValueError("active pointer signature is invalid") from None
     # A pointer without an algorithm carries a legacy Ed25519 signature.
-    if len(signature_bytes) != SIGNATURE_BYTES.get(pointer.get("algorithm", "ed25519")):
+    algorithm = pointer.get("algorithm", "ed25519")
+    if not isinstance(algorithm, str):
+        raise ValueError("active pointer signature algorithm is invalid")
+    if len(signature_bytes) != SIGNATURE_BYTES.get(algorithm):
         raise ValueError("active pointer signature is invalid")
 
     payload = pointer.get("payload")
@@ -372,6 +381,8 @@ def verify_pair(
         raise ValueError("release pair hash mismatch")
 
     manifest = read_json(manifest_path)
+    if not isinstance(manifest, dict):
+        raise ValueError("release pair must be an object")
     if manifest.get("schemaVersion") != 1:
         raise ValueError("unsupported release pair schema")
     sequence = manifest.get("catalogSequence")
@@ -382,17 +393,16 @@ def verify_pair(
     if (
         not isinstance(files, list)
         or len(files) != len(EXPECTED_FILES)
-        or any(not isinstance(item, dict) for item in files)
-        or {item.get("path") for item in files} != EXPECTED_FILES
+        or any(not isinstance(item, dict) or not isinstance(item.get("path"), str) for item in files)
+        or {item["path"] for item in files} != EXPECTED_FILES
     ):
         raise ValueError("release pair file set is invalid")
     for item in files:
-        path = item.get("path")
+        path = item["path"]
         digest = item.get("sha256")
         size = item.get("bytes")
         if (
-            not isinstance(path, str)
-            or not isinstance(digest, str)
+            not isinstance(digest, str)
             or SHA256.fullmatch(digest) is None
             or not isinstance(size, int)
             or isinstance(size, bool)
@@ -553,4 +563,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError) as error:
+        raise SystemExit(" ".join(str(error).splitlines())) from None

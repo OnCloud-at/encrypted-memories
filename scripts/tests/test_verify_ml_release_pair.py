@@ -530,20 +530,49 @@ class ModularCatalogTests(unittest.TestCase):
             capture_output=True, text=True,
         )
 
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
         self.assertIn("Active pointer signature is invalid", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1)
 
-    def test_requires_the_entire_modular_set_when_requested(self) -> None:
-        temporary, root, _ = self.make_pair()
+    def test_cli_reports_validation_and_io_errors_without_tracebacks(self) -> None:
+        temporary, root, manifest = self.make_pair()
         self.addCleanup(temporary.cleanup)
+        manifest_path = root / "release-pair.json"
+        self.write_pointer(root, hashlib.sha256(manifest_path.read_bytes()).hexdigest())
+        pointer_path = (root / "active-pair.json").rename(root / "bad-pointer.json")
+        pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+        pointer["algorithm"] = []
+        pointer_path.write_text(json.dumps(pointer), encoding="utf-8")
+        cases = {
+            "missing V3 files": ([str(root), "--require-modular"], 1, "modular catalog file set is incomplete"),
+            "missing pointer": (["--pointer", str(root / "missing.json")], 1, "No such file or directory"),
+            "pointer algorithm type": (["--pointer", str(pointer_path)], 1, "pointer signature algorithm is invalid"),
+            "missing mode": ([], 2, "directory is required"),
+        }
+        for name, (arguments, code, cause) in cases.items():
+            with self.subTest(name):
+                result = subprocess.run([sys.executable, "-B", str(SCRIPT), *arguments], capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(cause, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                if code == 1:
+                    self.assertEqual(len(result.stderr.splitlines()), 1)
 
-        result = subprocess.run(
-            [sys.executable, "-B", str(SCRIPT), str(root), "--require-modular"],
-            capture_output=True, text=True,
-        )
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("modular catalog file set is incomplete", result.stderr)
+        invalid_path = dict(manifest["files"][0], path=[])
+        invalid_files = [invalid_path, *manifest["files"][1:]]
+        for document, cause in (
+            ([], "release pair must be an object"),
+            (dict(manifest, files=invalid_files), "release pair file set is invalid"),
+            (dict(manifest, extra={"value": float("nan")}), "non-standard JSON constant: NaN"),
+            (dict(manifest, extra={"value": float("inf")}), "non-standard JSON constant: Infinity"),
+            (dict(manifest, extra={"value": float("-inf")}), "non-standard JSON constant: -Infinity"),
+        ):
+            with self.subTest(cause):
+                manifest_path.write_text(json.dumps(document), encoding="utf-8")
+                result = subprocess.run([sys.executable, "-B", str(SCRIPT), str(root)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stderr.splitlines(), [cause])
 
     def test_accepts_percent_encoded_full_artifact_name(self) -> None:
         temporary, root, _ = self.make_modular_pair("Model.mlmodelc/weights file.bin")
