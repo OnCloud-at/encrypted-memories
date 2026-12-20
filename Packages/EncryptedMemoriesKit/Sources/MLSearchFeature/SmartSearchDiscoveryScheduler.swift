@@ -44,6 +44,7 @@ public final class SmartSearchDiscoveryScheduler {
         let visualKey: String
         let cacheKey: String
         let libraryIsSettled: Bool
+        let inventoryAuthority: SourceInventoryAuthority
         let cacheContentIsSettled: Bool
         /// The local library is known and its account scope is open, so saved rows can be checked against it.
         let firstPaintIsSettled: Bool
@@ -111,7 +112,9 @@ public final class SmartSearchDiscoveryScheduler {
         func waitForRefreshForTesting() async { await task?.value }
         /// The saved-row reads and writes since the last wait, also after a reset dropped them.
         @ObservationIgnored private var firstPaintTasksForTesting: [Task<Void, Never>] = []
-        @ObservationIgnored var waitForPreviewWarmTimeoutForTesting: (@Sendable () async -> Void)?
+        @ObservationIgnored var foregroundRowsWillStoreForTesting: (() async -> Void)?
+        @ObservationIgnored var previewWarmNowForTesting: (@Sendable () -> Duration)?
+        @ObservationIgnored var waitForPreviewWarmTimeoutForTesting: (@Sendable (Duration) async -> Void)?
         /// Ends when every saved-row read, check and write has finished, also those that a finished one started.
         /// Ends when no read, restore, check or refresh task is left and every saved-row write has finished, also
         /// those that a finished task started. The write handle stays set after the write, so it is awaited once.
@@ -165,11 +168,13 @@ public final class SmartSearchDiscoveryScheduler {
     /// Callers without a shared snapshot can omit `placeRevision` and supply `coordinateCount`.
     public static func revisionKey(
         timelineRevision: UInt64, favoriteUIDs: Set<PhotoUID>, coordinateCount: Int = 0,
-        smartSearch: MLSmartSearchController?, placeRevision: Int? = nil
+        smartSearch: MLSmartSearchController?, placeRevision: Int? = nil,
+        inventoryAuthorityRevision: UInt64 = 0
     ) -> String {
         revisionKey(
             timelineRevision: timelineRevision, favoriteUIDs: favoriteUIDs, coordinateCount: coordinateCount,
             smartSearch: smartSearch, snapshot: smartSearch?.snapshot, placeRevision: placeRevision)
+            + "|inventoryAuthorityRevision:\(inventoryAuthorityRevision)"
     }
 
     private static func revisionKey(
@@ -212,8 +217,10 @@ public final class SmartSearchDiscoveryScheduler {
     public func update(
         sections: [TimelineSection], timelineRevision: UInt64, favoriteUIDs: Set<PhotoUID>,
         coordinates: [PhotoCoordinate], smartSearch: MLSmartSearchController?, libraryIsSettled: Bool = true,
-        cacheContentIsSettled: Bool = true, firstPaintIsSettled: Bool = false, placeRevision: Int? = nil,
-        locationEvidence: PhotoPlaceEvidence? = nil, previewWarmer: SmartSearchDiscoveryModel.PreviewWarmer? = nil
+        cacheContentIsSettled: Bool = true, firstPaintIsSettled: Bool = false,
+        inventoryAuthority: SourceInventoryAuthority = .authoritative, inventoryAuthorityRevision: UInt64 = 0,
+        placeRevision: Int? = nil, locationEvidence: PhotoPlaceEvidence? = nil,
+        previewWarmer: SmartSearchDiscoveryModel.PreviewWarmer? = nil
     ) {
         let lifecycle = smartSearch?.lifecycleActor
         let searchEvidence: (@Sendable () async throws -> MLSearchBatchResults)?
@@ -234,6 +241,7 @@ public final class SmartSearchDiscoveryScheduler {
             indexedAssetCount: { await lifecycle?.semanticIndexedAssetCount() ?? 0 },
             searchEvidence: searchEvidence, libraryIsSettled: libraryIsSettled,
             cacheContentIsSettled: cacheContentIsSettled, firstPaintIsSettled: firstPaintIsSettled,
+            inventoryAuthority: inventoryAuthority, inventoryAuthorityRevision: inventoryAuthorityRevision,
             cacheAccess: cacheAccess, firstPaintAccess: firstPaintAccess, placeRevision: placeRevision,
             locationEvidence: locationEvidence, previewWarmer: previewWarmer)
     }
@@ -244,6 +252,7 @@ public final class SmartSearchDiscoveryScheduler {
         snapshot: MLSmartSearchSnapshot?, indexedAssetCount: @escaping @Sendable () async -> Int,
         searchEvidence: (@Sendable () async throws -> MLSearchBatchResults)?, libraryIsSettled: Bool = true,
         cacheContentIsSettled: Bool = true, firstPaintIsSettled: Bool = false,
+        inventoryAuthority: SourceInventoryAuthority = .authoritative, inventoryAuthorityRevision: UInt64 = 0,
         cacheAccess: (@Sendable () async -> MLSearchSuggestionCacheAccess?)? = nil,
         firstPaintAccess: (@Sendable (_ readsRecord: Bool) async -> MLSearchFirstPaintAccess?)? = nil,
         placeRevision: Int? = nil, locationEvidence: PhotoPlaceEvidence? = nil,
@@ -264,6 +273,7 @@ public final class SmartSearchDiscoveryScheduler {
                 placeRevision: placeRevision
             ) + "|librarySettled:\(libraryIsSettled)|cacheContentSettled:\(cacheContentIsSettled)"
             + "|firstPaintSettled:\(firstPaintIsSettled)"
+            + "|inventoryAuthority:\(inventoryAuthority.rawValue)|inventoryAuthorityRevision:\(inventoryAuthorityRevision)"
         guard input?.key != key else { return }
         let contentKey = Self.contentKey(
             timelineRevision: timelineRevision, favoriteUIDs: favoriteUIDs, coordinateCount: coordinates.count,
@@ -345,6 +355,7 @@ public final class SmartSearchDiscoveryScheduler {
             coordinates: coordinates, locationEvidence: locationEvidence, controller: smartSearch, snapshot: snapshot,
             key: key,
             contentKey: contentKey, visualKey: visualKey, cacheKey: cacheKey, libraryIsSettled: libraryIsSettled,
+            inventoryAuthority: inventoryAuthority,
             cacheContentIsSettled: cacheContentIsSettled, firstPaintIsSettled: firstPaintIsSettled,
             indexedAssetCount: indexedAssetCount, searchEvidence: searchEvidence, cacheAccess: cacheAccess,
             firstPaintAccess: firstPaintAccess)
@@ -399,12 +410,13 @@ public final class SmartSearchDiscoveryScheduler {
         else { return .waiting }
         let published = publishedSelection(request)
         guard published == .waiting else { return published }
-        guard let input, input.firstPaintIsSettled || input.cacheContentIsSettled,
+        guard let input, input.inventoryAuthority == .authoritative,
+            input.firstPaintIsSettled || input.cacheContentIsSettled,
             request.content
                 == SmartSearchContentIdentity(
                     timelineRevision: input.revision, favoriteUIDs: input.favorites)
         else { return .waiting }
-        let computed = await computeSavedSelection(request.selection.row, input: input, content: request.content)
+        let computed = await computeSavedSelection(request, input: input)
         if let lease, !(await lease.isCurrent()) { return .ended }
         guard !Task.isCancelled, selectionIsCurrent(request.selection, snapshot: self.input?.snapshot),
             selectionInputRevision == request.inputRevision
@@ -421,12 +433,14 @@ public final class SmartSearchDiscoveryScheduler {
     private func publishedSelection(_ request: SavedSelectionRequest) -> SmartSearchSavedSelection {
         discovery.savedSelection(
             request.selection.row, text: request.text, content: request.content, snapshot: request.snapshot,
-            scope: request.scope)
+            scope: request.scope, inventoryIsAuthoritative: input?.inventoryAuthority == .authoritative)
     }
 
     private func computeSavedSelection(
-        _ row: TimelineSearchSuggestion, input: Input, content: SmartSearchContentIdentity
+        _ request: SavedSelectionRequest, input: Input
     ) async -> SmartSearchSavedSelection {
+        let row = request.selection.row
+        let content = request.content
         let visual = row.kind == .concept
         let search: MLSearchConceptDiscovery.Search?
         let covered: Int
@@ -434,27 +448,20 @@ public final class SmartSearchDiscoveryScheduler {
         if visual {
             covered = await input.indexedAssetCount()
             guard covered > 0, !Task.isCancelled else { return .waiting }
-            do {
-                let batch: MLSearchBatchResults
-                if let lifecycle = input.controller?.lifecycleActor {
-                    batch = try await lifecycle.searchSuggestionEvidence(forSelectedSuggestion: true)
-                } else if let searchEvidence = input.searchEvidence {
-                    batch = try await searchEvidence()
-                } else {
-                    return .waiting
-                }
-                search = Self.conceptSearch(in: batch)
-                scannedUIDs = batch.scannedUIDs
-            } catch {
-                return .waiting
-            }
+            guard let batch = await foregroundVisualEvidence(request, input: input) else { return .waiting }
+            search = Self.conceptSearch(in: batch)
+            scannedUIDs = batch.scannedUIDs
         } else {
             covered = 0
             search = nil
             scannedUIDs = []
         }
         guard !Task.isCancelled else { return .waiting }
-        let model = makeModel()
+        // The resolver can outlive a scheduler reset. Its rows must stay within the selection's library.
+        let model = SmartSearchDiscoveryModel(refreshPolicy: .background, placeName: placeName)
+        #if DEBUG
+            model.rowsWillStoreForTesting = foregroundRowsWillStoreForTesting
+        #endif
         await model.refresh(
             sections: input.sections, timelineRevision: input.revision, favoriteUIDs: input.favorites,
             coordinates: [], snapshot: input.snapshot, indexedAssetCount: { covered }, search: search,
@@ -468,19 +475,51 @@ public final class SmartSearchDiscoveryScheduler {
         return input.libraryIsSettled && model.isDecisive(for: row.kind, content: content) ? .ended : .waiting
     }
 
+    private func foregroundVisualEvidence(_ request: SavedSelectionRequest, input: Input) async -> MLSearchBatchResults?
+    {
+        let query: @Sendable () async throws -> MLSearchBatchResults
+        if let lifecycle = input.controller?.lifecycleActor {
+            query = { try await lifecycle.searchSuggestionEvidence(forSelectedSuggestion: true) }
+        } else if let searchEvidence = input.searchEvidence {
+            query = searchEvidence
+        } else {
+            return nil
+        }
+        for attempt in 0...retryDelays.count {
+            guard !Task.isCancelled, selectionInputRevision == request.inputRevision,
+                selectionIsCurrent(request.selection, snapshot: self.input?.snapshot)
+            else { return nil }
+            do {
+                return try await query()
+            } catch is CancellationError {
+                return nil
+            } catch {
+                guard attempt < retryDelays.count, !Task.isCancelled else { return nil }
+                do { try await Task.sleep(for: retryDelays[attempt]) } catch { return nil }
+            }
+        }
+        return nil
+    }
+
     /// A preview can take longer to decode than the landing can wait. Race the completion signal, so
     /// cancelling the wait never joins a decode that has already started on its execution queue.
     private var warmer: SmartSearchDiscoveryModel.PreviewWarmer? {
         guard let warm = previewWarmer else { return nil }
         let timeout = previewWarmTimeout
-        let wait: @Sendable () async -> Void = { try? await Task.sleep(for: timeout) }
+        let clock = ContinuousClock()
+        let origin = clock.now
+        let readClock: @Sendable () -> Duration = { origin.duration(to: clock.now) }
+        let sleep: @Sendable (Duration) async -> Void = { try? await clock.sleep(until: origin.advanced(by: $0)) }
         #if DEBUG
-            let waitForTimeout = waitForPreviewWarmTimeoutForTesting ?? wait
+            let now = previewWarmNowForTesting ?? readClock
+            let waitForTimeout = waitForPreviewWarmTimeoutForTesting ?? sleep
         #else
-            let waitForTimeout = wait
+            let now = readClock
+            let waitForTimeout = sleep
         #endif
         return { uids in
             guard !uids.isEmpty, !Task.isCancelled else { return }
+            let deadline = now() + timeout
             let (completion, signal) = AsyncStream<Void>.makeStream()
             let work = Task {
                 await warm(uids)
@@ -489,7 +528,7 @@ public final class SmartSearchDiscoveryScheduler {
             await withTaskCancellationHandler {
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask { for await _ in completion {} }
-                    group.addTask { await waitForTimeout() }
+                    group.addTask { await waitForTimeout(deadline) }
                     await group.next()
                     group.cancelAll()
                 }

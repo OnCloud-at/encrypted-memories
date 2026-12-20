@@ -376,7 +376,13 @@ public actor ThumbnailFeedCore {
     /// runs on `decodeExecutor`, never on Swift's cooperative executor.
     nonisolated let decodePermits: DecodePermitPool
     private let decodeExecutor: ThumbnailDecodeWorkExecutor
-    private var previewDecodes: [PhotoUID: Task<Void, Never>] = [:]
+    private struct PreviewDecodeKey: Hashable, Sendable {
+        let uid: PhotoUID
+        let generation: CacheWriterGeneration.Token
+        let lifetime: UInt64
+    }
+
+    private var previewDecodes: [PreviewDecodeKey: (id: UUID, task: Task<Void, Never>)] = [:]
     /// A lock-backed latest-value ingress lets AppKit publish every viewport synchronously without creating
     /// one unstructured actor task per display tick. Exactly one actor drain is scheduled at a time; skipped
     /// intermediate generations were never visible long enough to deserve disk work.
@@ -548,6 +554,10 @@ public actor ThumbnailFeedCore {
     #if DEBUG
         /// Deterministic test-only gate for a disk probe. It is absent from release builds.
         private nonisolated let testingHooks = ThumbnailFeedCoreTestingHooks()
+        private var previewRequestDidJoinForTesting: (@Sendable () -> Void)?
+        private var previewDecodeWillReadForTesting: (@Sendable () async -> Void)?
+        private var visibleDecodeDidReadForTesting: (@Sendable () async -> Void)?
+        private var readScopeDidChangeForTesting: (@Sendable () -> Void)?
         private var downloadSlotWaitHookForTesting: (@Sendable () -> Void)?
         private var windowPermitReturnHookForTesting: (@Sendable () async -> Void)?
         /// How often a worker found every crawl lane in use. A worker that sleeps for a lane counts once per wake.
@@ -711,25 +721,33 @@ public actor ThumbnailFeedCore {
                 visibleAccessLifetime.isCurrent(lifetime)
             else { return }
             guard readAllowed(uid), !uid.isLocalPending, decoded.image(for: uid) == nil else { continue }
-            await previewDecode(for: uid, generation: generation).value
+            let work = previewDecode(for: PreviewDecodeKey(uid: uid, generation: generation, lifetime: lifetime))
+            #if DEBUG
+                previewRequestDidJoinForTesting?()
+            #endif
+            await work.value
         }
     }
 
     /// Overlapping warm-ups wait for the same decode, even when a caller stops waiting for its previews.
-    func previewDecode(for uid: PhotoUID, generation: CacheWriterGeneration.Token) -> Task<Void, Never> {
-        if let running = previewDecodes[uid] { return running }
+    private func previewDecode(for key: PreviewDecodeKey) -> Task<Void, Never> {
+        if let running = previewDecodes[key], !running.task.isCancelled { return running.task }
+        let id = UUID()
         let work = Task {
-            await self.warmPreview(uid, generation: generation)
-            self.previewDecodes[uid] = nil
+            await self.warmPreview(key)
+            if self.previewDecodes[key]?.id == id { self.previewDecodes[key] = nil }
         }
-        previewDecodes[uid] = work
+        previewDecodes[key] = (id, work)
         return work
     }
 
-    private func warmPreview(_ uid: PhotoUID, generation: CacheWriterGeneration.Token) async {
+    private func warmPreview(_ key: PreviewDecodeKey) async {
+        let uid = key.uid
+        let generation = key.generation
         guard await decodePermits.acquire(priority: .idleLibraryCrawl) else { return }
         // The grid can decode the thumbnail while this decode waits for its permit.
         guard !Task.isCancelled, ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
+            visibleAccessLifetime.isCurrent(key.lifetime),
             readAllowed(uid), decoded.image(for: uid) == nil
         else {
             await decodePermits.release()
@@ -737,12 +755,19 @@ public actor ThumbnailFeedCore {
         }
         let cache = self.cache
         let maxPixels = configuration.targetPixels
-        let result = await decodeExecutor.perform(priority: .idleLibraryCrawl) { () -> (Bool, DecodedThumbnail?) in
-            guard let data = cache.diskData(for: uid) else { return (false, nil) }
+        #if DEBUG
+            await previewDecodeWillReadForTesting?()
+        #endif
+        let result = await decodeExecutor.perform(priority: .idleLibraryCrawl) {
+            [self] () -> (Bool, DecodedThumbnail?) in
+            guard visibleAccessLifetime.isCurrent(key.lifetime), cache.isCurrentWriterGeneration(generation),
+                let data = cache.diskData(for: uid)
+            else { return (false, nil) }
             return (true, ThumbnailImageDecoder.downsample(data, maxPixelSize: maxPixels))
         }
         await decodePermits.release()
         guard !Task.isCancelled, ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation),
+            visibleAccessLifetime.isCurrent(key.lifetime),
             readAllowed(uid), result.0
         else { return }
         diskPresence.set(uid, present: true)
@@ -1228,13 +1253,16 @@ public actor ThumbnailFeedCore {
                 )
             }
             await decodePermits.release()
+            #if DEBUG
+                await visibleDecodeDidReadForTesting?()
+            #endif
             guard ownerLeaseIsCurrent(), cache.isCurrentWriterGeneration(generation) else {
                 decoded.removeAll()
                 visibleDiskDemand.complete(job)
                 continue
             }
             guard readAllowed(job.uid) else {
-                decoded.remove(job.uid)
+                // The new scope can be provisional. Retention reconciliation owns eviction of the old tile.
                 visibleDiskDemand.complete(job)
                 continue
             }
@@ -1254,10 +1282,7 @@ public actor ThumbnailFeedCore {
             decoded.removeAll()
             return
         }
-        guard readAllowed(tile.uid) else {
-            decoded.remove(tile.uid)
-            return
-        }
+        guard readAllowed(tile.uid) else { return }
         recordSlowDecodeStages(tile)
         diagnostics.increment("thumb.ramDecodeMiss")
         guard tile.diskHadData else {
@@ -1734,7 +1759,7 @@ public actor ThumbnailFeedCore {
     private func stopPrefetch(preservingVisibleDemand: Bool) {
         if !preservingVisibleDemand {
             visibleAccessLifetime.invalidate()
-            for work in previewDecodes.values { work.cancel() }
+            for flight in previewDecodes.values { flight.task.cancel() }
             visibleDiskDemandInbox.cancel()
             visiblePriorityDemand = nil
             // A stopped feed wakes no host for a lapsed refusal, also not for a load that ends after the stop.
@@ -1800,7 +1825,7 @@ public actor ThumbnailFeedCore {
     private func stopPrefetchAndWait(preservingVisibleDemand: Bool) async {
         stopPrefetch(preservingVisibleDemand: preservingVisibleDemand)
         if !preservingVisibleDemand {
-            let retiringPreviews = Array(previewDecodes.values)
+            let retiringPreviews = previewDecodes.values.map(\.task)
             for work in retiringPreviews { await work.value }
         }
         while true {
@@ -1903,6 +1928,9 @@ public actor ThumbnailFeedCore {
         // boundary. That owner consumes only the newest queued revision, so an older continuation can never
         // overwrite a newer feed state after one of the awaits below.
         thumbnailReadAuthorization.apply(retentionScope)
+        #if DEBUG
+            readScopeDidChangeForTesting?()
+        #endif
         noteMembership(retentionScope.uids)
         // Handed-over photos the scope now covers need no exception any more.
         adoptedAuthorization.subtract(retentionScope.uids)
@@ -3963,6 +3991,22 @@ public actor ThumbnailFeedCore {
 
         func setBatchDeadlineForTesting(_ wait: @escaping @Sendable (Double) async -> Void) {
             waitForBatchDeadline = wait
+        }
+
+        func observePreviewWarmForTesting(
+            joined: @escaping @Sendable () -> Void,
+            beforeRead: (@Sendable () async -> Void)? = nil
+        ) {
+            previewRequestDidJoinForTesting = joined
+            previewDecodeWillReadForTesting = beforeRead
+        }
+
+        func observeVisibleDecodeForTesting(
+            afterRead: @escaping @Sendable () async -> Void,
+            scopeChanged: @escaping @Sendable () -> Void
+        ) {
+            visibleDecodeDidReadForTesting = afterRead
+            readScopeDidChangeForTesting = scopeChanged
         }
 
         func setDownloadSlotWaitHookForTesting(_ hook: (@Sendable () -> Void)?) {

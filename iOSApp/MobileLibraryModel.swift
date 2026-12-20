@@ -514,7 +514,8 @@ final class MobileLibraryModel {
     /// Wakes analysis-only presentation after a source inventory becomes readable.
     private(set) var sourceAnalysisRevision: UInt64 = 0
     private var smartSearchAssets: MLAssetUniverse { smartSearchSession.assets }
-    private var primaryInventoryAuthority: SourceInventoryAuthority {
+    var primaryInventoryAuthorityRevision: UInt64 { timeline?.wholeLibraryInventoryAuthorityRevision ?? 0 }
+    var primaryInventoryAuthority: SourceInventoryAuthority {
         timeline?.wholeLibraryInventoryAuthority ?? .hydrating
     }
     /// The identities of the whole library that the location crawl last received.

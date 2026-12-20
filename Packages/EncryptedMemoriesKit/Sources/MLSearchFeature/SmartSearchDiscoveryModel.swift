@@ -189,6 +189,7 @@ public final class SmartSearchDiscoveryModel {
 
     #if DEBUG
         var metadataDidRunForTesting: (() -> Void)?
+        var rowsWillStoreForTesting: (() async -> Void)?
         var clusteringDidRunForTesting: (() -> Void)?
     #endif
 
@@ -611,11 +612,12 @@ public final class SmartSearchDiscoveryModel {
     /// current result no longer has the row.
     public func savedSelection(
         _ saved: TimelineSearchSuggestion, text: String, content: SmartSearchContentIdentity,
-        snapshot: MLSmartSearchSnapshot?, scope: MLSearchScope
+        snapshot: MLSmartSearchSnapshot?, scope: MLSearchScope, inventoryIsAuthoritative: Bool = true
     ) -> SmartSearchSavedSelection {
         guard Self.usesSuggestionResults(in: scope), saved.owns(searchText: text),
             saved.kind != .concept || Self.visualConceptsAvailable(snapshot)
         else { return .ended }
+        guard inventoryIsAuthoritative, computedContent == content else { return .waiting }
         if let current = resolvableSuggestions(content: content, snapshot: snapshot).first(where: {
             $0.id == saved.id
         }) {
@@ -628,9 +630,10 @@ public final class SmartSearchDiscoveryModel {
     public func rebind(
         _ active: TimelineSearchSuggestion,
         content: SmartSearchContentIdentity,
-        snapshot: MLSmartSearchSnapshot?
+        snapshot: MLSmartSearchSnapshot?,
+        activeFavoriteUIDs: Set<PhotoUID>? = nil
     ) -> SmartSearchSuggestionRebindResult {
-        Self.rebind(
+        let result = Self.rebind(
             active,
             displayable: resolvableSuggestions(content: content, snapshot: snapshot),
             // A settle that skipped the visual stages does not prove that a visual concept is gone.
@@ -638,6 +641,15 @@ public final class SmartSearchDiscoveryModel {
                 ? isDecisive(for: .concept, content: content) : isSettled(content: content),
             visualAvailable: Self.visualConceptsAvailable(snapshot)
         )
+        // A selected chip still filters the current grid while the landing waits for a new curation pass.
+        guard active.isFavoritesChip, let activeFavoriteUIDs,
+            result == .pending || computedContent != content
+        else { return result }
+        return .keep(
+            TimelineSearchSuggestion(
+                id: active.id, query: active.query, title: active.title, subtitle: active.subtitle,
+                systemImage: active.systemImage, kind: active.kind, matchingUIDs: activeFavoriteUIDs,
+                representativeUIDs: active.representativeUIDs.filter(activeFavoriteUIDs.contains)))
     }
 
     /// Coarse indexing progress: evidence is recomputed at most once per 10 % of coverage gained.
@@ -755,6 +767,9 @@ public final class SmartSearchDiscoveryModel {
             rows = await Self.background {
                 TimelineSearchDiscovery.libraryRows(sections: sections, context: context)
             }
+            #if DEBUG
+                await rowsWillStoreForTesting?()
+            #endif
             guard !Task.isCancelled, generation == refreshGeneration else { return }
             libraryRows.store(rows, for: rowsKey)
         }

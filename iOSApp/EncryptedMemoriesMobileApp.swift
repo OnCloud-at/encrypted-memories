@@ -355,7 +355,8 @@ private struct MobileMainTabView: View {
         SmartSearchDiscoveryScheduler.revisionKey(
             timelineRevision: libraryModel.timelineRevision, favoriteUIDs: libraryModel.favoriteUIDs,
             smartSearch: libraryModel.smartSearch,
-            placeRevision: mapAndPlacesEnabled ? libraryModel.locationIndex.placeRevision : nil
+            placeRevision: mapAndPlacesEnabled ? libraryModel.locationIndex.placeRevision : nil,
+            inventoryAuthorityRevision: libraryModel.primaryInventoryAuthorityRevision
         ) + "|librarySettled:\(libraryModel.allowsAutomaticSuggestionRefresh)"
             + "|cacheContentSettled:\(libraryModel.allowsSuggestionCacheRestore)"
             + "|firstPaintSettled:\(libraryModel.allowsFirstPaintSuggestions)"
@@ -446,6 +447,8 @@ private struct MobileMainTabView: View {
                     libraryIsSettled: libraryModel.allowsAutomaticSuggestionRefresh,
                     cacheContentIsSettled: libraryModel.allowsSuggestionCacheRestore,
                     firstPaintIsSettled: libraryModel.allowsFirstPaintSuggestions,
+                    inventoryAuthority: libraryModel.primaryInventoryAuthority,
+                    inventoryAuthorityRevision: libraryModel.primaryInventoryAuthorityRevision,
                     placeRevision: mapAndPlacesEnabled ? libraryModel.locationIndex.placeRevision : nil,
                     locationEvidence: mapAndPlacesEnabled ? libraryModel.locationIndex.placeEvidence() : nil,
                     previewWarmer: libraryModel.thumbnailFeed.map { feed -> SmartSearchDiscoveryModel.PreviewWarmer in
@@ -739,7 +742,8 @@ private struct MobileSearchTabScreen: View {
     private func rebindActiveSuggestion() {
         guard let activeSuggestion else { return }
         switch discovery.rebind(
-            activeSuggestion, content: discoveryContent, snapshot: libraryModel.smartSearch?.snapshot)
+            activeSuggestion, content: discoveryContent, snapshot: libraryModel.smartSearch?.snapshot,
+            activeFavoriteUIDs: libraryModel.favoriteUIDs)
         {
         case .keep(let current):
             if current != activeSuggestion {

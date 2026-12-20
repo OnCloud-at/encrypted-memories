@@ -1166,23 +1166,15 @@
             applyTopAccessoryClearance(topAccessory.current)
         }
 
-        /// Decides which segmented control is the search scope picker and how far it pushes the first row
-        /// down. A pure function of the controls' frames in the grid's coordinates, so it holds on every
-        /// runtime.
         enum ScopePickerClearance {
-            struct Control: Equatable {
-                let frame: CGRect
-                /// Whether a `UISearchBar` is an ancestor of the control.
-                let inSearchBar: Bool
+            static func isScopePicker(in searchBar: UISearchBar?, owningSearchBar: UISearchBar) -> Bool {
+                searchBar === owningSearchBar
             }
 
-            /// The extra padding below the safe-area top. Only the search bar's scope picker can
-            /// reserve this space. Its bottom edge must be close enough to overlap the first row.
-            static func clearance(for controls: [Control], safeAreaTop: CGFloat, gap: CGFloat) -> CGFloat? {
+            static func clearance(for frames: [CGRect], safeAreaTop: CGFloat, gap: CGFloat) -> CGFloat? {
                 var bottom: CGFloat?
-                for control in controls {
-                    let frame = control.frame
-                    guard control.inSearchBar, frame.minY < safeAreaTop + 120,
+                for frame in frames {
+                    guard frame.minY < safeAreaTop + 120,
                         frame.width > frame.height, frame.height > 8, frame.maxY > safeAreaTop - gap
                     else { continue }
                     bottom = max(bottom ?? frame.maxY, frame.maxY)
@@ -1191,35 +1183,36 @@
             }
         }
 
-        /// Collects the visible segmented controls of the navigation bars that contain this grid, with their
-        /// frames in the grid's coordinates. The navigation bar can include the picker in the safe area or
-        /// let it extend below that area.
-        private func scopeBarControls() -> [ScopePickerClearance.Control] {
-            var controls: [ScopePickerClearance.Control] = []
-            var views: [(UIView, Int, Bool)] = []
-            var responder: UIResponder? = self
-            while let next = responder?.next {
-                responder = next
-                if let bar = (next as? UINavigationController)?.navigationBar { views.append((bar, 0, false)) }
-            }
+        /// Collects the scope picker frames from the navigation bar that presents this grid's search controller.
+        private func scopeBarControls() -> [CGRect] {
+            var responder = next
+            while let current = responder, !(current is UINavigationController) { responder = current.next }
+            guard let navigation = responder as? UINavigationController,
+                let presentedView = navigation.topViewController?.viewIfLoaded, isDescendant(of: presentedView),
+                let owningSearchBar = navigation.navigationBar.topItem?.searchController?.searchBar
+            else { return [] }
+
+            var frames: [CGRect] = []
+            var views: [(UIView, Int, UISearchBar?)] = [(navigation.navigationBar, 0, nil)]
             var index = 0
             while index < views.count && index < 400 {
-                let (view, depth, inSearchBar) = views[index]
+                let (view, depth, searchBar) = views[index]
                 index += 1
                 guard depth <= 40, !view.isHidden, view.alpha > 0 else { continue }
                 // A collapsed search bar can still contain a full-size, completely clipped picker.
                 if view.clipsToBounds && view.bounds.isEmpty { continue }
-                if let control = view as? UISegmentedControl {
-                    controls.append(
-                        ScopePickerClearance.Control(
-                            frame: control.convert(control.bounds, to: self), inSearchBar: inSearchBar))
+                if let control = view as? UISegmentedControl,
+                    ScopePickerClearance.isScopePicker(in: searchBar, owningSearchBar: owningSearchBar)
+                {
+                    frames.append(control.convert(control.bounds, to: self))
                 }
                 guard depth < 40, views.count < 400 else { continue }
+                let ancestor = (view as? UISearchBar) ?? searchBar
                 for child in view.subviews {
-                    views.append((child, depth + 1, inSearchBar || view is UISearchBar))
+                    views.append((child, depth + 1, ancestor))
                 }
             }
-            return controls
+            return frames
         }
 
         /// Stop the render loop and drop all in-flight warm work - used both when the view leaves its window and

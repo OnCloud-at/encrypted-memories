@@ -2330,6 +2330,8 @@ struct MainView: View {
                     libraryIsSettled: librarySettled && !backgroundLibraryActivityActive,
                     cacheContentIsSettled: suggestionCacheContentReady,
                     firstPaintIsSettled: firstPaintContentReady,
+                    inventoryAuthority: timelineModel.wholeLibraryInventoryAuthority,
+                    inventoryAuthorityRevision: timelineModel.wholeLibraryInventoryAuthorityRevision,
                     placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil,
                     locationEvidence: mapAndPlacesEnabled
                         ? OfflineLibraryManager.shared.locationIndex.placeEvidence() : nil
@@ -2390,7 +2392,8 @@ struct MainView: View {
             timelineRevision: UInt64(truncatingIfNeeded: timelineModel.contentRevision),
             favoriteUIDs: favorites,
             smartSearch: model.smartSearch,
-            placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil
+            placeRevision: mapAndPlacesEnabled ? OfflineLibraryManager.shared.locationIndex.placeRevision : nil,
+            inventoryAuthorityRevision: timelineModel.wholeLibraryInventoryAuthorityRevision
         ) + "|librarySettled:\(librarySettled)|thumbnailWork:\(backgroundLibraryActivityActive)"
             + "|cacheContentSettled:\(suggestionCacheContentReady)"
             + "|firstPaintSettled:\(firstPaintContentReady)"
@@ -2425,7 +2428,8 @@ struct MainView: View {
     private var committedSuggestionMatches: Set<PhotoUID>? {
         guard let active = activeCommittedSuggestion else { return nil }
         switch searchDiscovery.rebind(
-            active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot)
+            active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot,
+            activeFavoriteUIDs: favorites)
         {
         case .keep(let current): return current.matchingUIDs
         case .pending: return active.matchingUIDs
@@ -2442,7 +2446,8 @@ struct MainView: View {
     private func rebindCommittedSuggestion() {
         guard let active = activeCommittedSuggestion, active.owns(searchText: searchText) else { return }
         switch searchDiscovery.rebind(
-            active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot)
+            active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot,
+            activeFavoriteUIDs: favorites)
         {
         case .keep(let current):
             guard current != active else { break }

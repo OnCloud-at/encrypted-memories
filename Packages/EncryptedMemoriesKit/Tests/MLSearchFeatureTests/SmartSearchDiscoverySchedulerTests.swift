@@ -2121,14 +2121,17 @@ import TimelineCore
         /// A publish waits for the previews no longer than the timeout: the rows show although a decode does not end.
         @Test func aSlowWarmDoesNotHoldTheRows() async throws {
             let scheduler = SmartSearchDiscoveryScheduler(
-                runtimeState: LibraryRuntimeState(), debounce: .zero, previewWarmTimeout: .zero
+                runtimeState: LibraryRuntimeState(), debounce: .zero
             ) { _, _ in nil }
             defer { scheduler.reset() }
             let (stalled, release) = AsyncStream<Void>.makeStream()
             defer { release.finish() }
             let (events, report) = AsyncStream<Bool>.makeStream()
             let (started, markStarted) = AsyncStream<Void>.makeStream()
-            scheduler.waitForPreviewWarmTimeoutForTesting = {
+            let origin = Duration.seconds(100)
+            scheduler.previewWarmNowForTesting = { origin }
+            scheduler.waitForPreviewWarmTimeoutForTesting = { deadline in
+                #expect(deadline == origin + .milliseconds(300))
                 for await _ in started {}
             }
             let decode = Task { for await _ in stalled {} }
@@ -2215,6 +2218,201 @@ import TimelineCore
         #expect(await scheduler.resolveSavedSelection(request) == .ended)
     }
 
+    private func tripSections(_ prefix: String, busyDayCount: Int) -> [TimelineSection] {
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let items = (0..<(busyDayCount + 7)).map { index in
+            PhotoItem(
+                uid: PhotoUID(volumeID: "test", nodeID: "\(prefix)-\(index)"),
+                captureTime: date.addingTimeInterval(Double(max(0, index - busyDayCount + 1)) * 86400),
+                mediaType: "image/jpeg")
+        }
+        return [TimelineSection(id: "library", date: date, title: "", items: items)]
+    }
+
+    private func savedTrip(in sections: [TimelineSection]) async throws -> TimelineSearchSuggestion {
+        let model = SmartSearchDiscoveryModel { _, _ in nil }
+        await model.refresh(
+            sections: sections, timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+            indexedAssetCount: { 0 }, search: nil, includeVisualConcepts: false, metadataOnly: true)
+        let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
+        let row = try #require(
+            model.resolvableSuggestions(content: content, snapshot: .disabled).first { $0.kind == .trip })
+        return TimelineSearchSuggestion(
+            id: row.id, query: row.query, title: row.title, subtitle: row.subtitle,
+            systemImage: row.systemImage, kind: row.kind, matchingUIDs: nil,
+            representativeUIDs: row.representativeUIDs)
+    }
+
+    @Test(arguments: [25, 26]) func aSavedTripWaitsForProofOfItsMembership(busyDayCount: Int) async throws {
+        let runtime = LibraryRuntimeState()
+        let hold = runtime.beginActivity(.search)
+        defer { hold.end() }
+        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+        defer { scheduler.reset() }
+        let sections = tripSections("authority", busyDayCount: busyDayCount)
+        let saved = try await savedTrip(in: sections)
+        let items = sections.flatMap(\.items)
+        let removed = try #require(items.prefix(busyDayCount).first { !saved.representativeUIDs.contains($0.uid) })
+        let partial = [
+            TimelineSection(
+                id: "library", date: sections[0].date, title: "",
+                items: items.filter {
+                    $0.uid != removed.uid
+                })
+        ]
+        func apply(_ sections: [TimelineSection], revision: UInt64, authority: SourceInventoryAuthority) {
+            scheduler.update(
+                sections: sections, timelineRevision: revision, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                indexedAssetCount: { 0 }, searchEvidence: nil, firstPaintIsSettled: true, inventoryAuthority: authority)
+        }
+        func request(
+            _ choice: SmartSearchDiscoveryScheduler.SavedSelection, revision: UInt64
+        ) throws
+            -> SmartSearchDiscoveryScheduler.SavedSelectionRequest
+        {
+            try #require(
+                scheduler.savedSelectionRequest(
+                    choice, text: saved.query,
+                    content: SmartSearchContentIdentity(timelineRevision: revision, favoriteUIDs: []),
+                    snapshot: .disabled, scope: .all))
+        }
+        apply(partial, revision: 1, authority: .cached)
+        let choice = scheduler.beginSavedSelection(saved)
+        let incomplete = try request(choice, revision: 1)
+        #expect(await scheduler.resolveSavedSelection(incomplete) == .waiting)
+        await scheduler.discovery.refresh(
+            sections: partial, timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+            indexedAssetCount: { 0 }, search: nil, includeVisualConcepts: false, metadataOnly: true)
+        #expect(await scheduler.resolveSavedSelection(try request(choice, revision: 1)) == .waiting)
+        apply(sections, revision: 2, authority: .cached)
+        let restored = try request(choice, revision: 2)
+        #expect(await scheduler.resolveSavedSelection(restored) == .waiting)
+        apply(sections, revision: 2, authority: .authoritative)
+        let proven = try request(choice, revision: 2)
+        #expect(proven != restored)
+        guard case .resolved(let fresh) = await scheduler.resolveSavedSelection(proven) else {
+            Issue.record("the selected trip needs the complete library")
+            return
+        }
+        #expect(fresh.matchingUIDs == Set(items.prefix(busyDayCount).map(\.uid)))
+    }
+
+    #if DEBUG
+        @Test func aRetiredForegroundTripCannotSupplyRowsToAnotherLibrary() async throws {
+            let runtime = LibraryRuntimeState()
+            let hold = runtime.beginActivity(.search)
+            defer { hold.end() }
+            let scheduler = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+            defer { scheduler.reset() }
+            let first = tripSections("first", busyDayCount: 25)
+            let second = tripSections("second", busyDayCount: 25)
+            let saved = try await savedTrip(in: first)
+            let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
+            func request(_ sections: [TimelineSection]) throws -> SmartSearchDiscoveryScheduler.SavedSelectionRequest {
+                scheduler.update(
+                    sections: sections, timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+                    indexedAssetCount: { 0 }, searchEvidence: nil)
+                return try #require(
+                    scheduler.savedSelectionRequest(
+                        scheduler.beginSavedSelection(saved), text: saved.query, content: content,
+                        snapshot: .disabled, scope: .all))
+            }
+            let a = try request(first)
+            let (entered, markEntered) = AsyncStream<Void>.makeStream()
+            let (held, release) = AsyncStream<Void>.makeStream()
+            scheduler.foregroundRowsWillStoreForTesting = {
+                markEntered.finish()
+                for await _ in held {}
+            }
+            let retired = Task { _ = await scheduler.resolveSavedSelection(a) }
+            for await _ in entered {}
+            scheduler.reset()
+            scheduler.foregroundRowsWillStoreForTesting = nil
+            release.finish()
+            await retired.value
+            guard case .resolved(let fresh) = await scheduler.resolveSavedSelection(try request(second)) else {
+                Issue.record("the second library must resolve its own trip")
+                return
+            }
+            #expect(fresh.matchingUIDs == Set(second.flatMap(\.items).prefix(25).map(\.uid)))
+        }
+
+        @Test func aSavedConceptRetriesEvidenceWhileSearchIsActive() async throws {
+            let runtime = LibraryRuntimeState()
+            let scheduler = SmartSearchDiscoveryScheduler(
+                runtimeState: runtime, debounce: .zero, retryDelays: [.zero]
+            ) { _, _ in nil }
+            defer { scheduler.reset() }
+            let sections = tripSections("visual-retry", busyDayCount: 25)
+            let uids = sections.flatMap(\.items).map(\.uid)
+            let snapshot = visualSnapshot(settled: uids.count, ready: true)
+            let probe = EvidenceProbe()
+            func apply(revision: UInt64) {
+                scheduler.update(
+                    sections: sections, timelineRevision: revision, favoriteUIDs: [], coordinates: [],
+                    snapshot: snapshot,
+                    indexedAssetCount: { uids.count },
+                    searchEvidence: {
+                        try await probe.retryableQuery(
+                            sensitive: uids[0], scanned: Set(uids), conceptUIDs: Array(uids[1...8]))
+                    })
+            }
+            apply(revision: 1)
+            await scheduler.settleForTesting()
+            let shown = try #require(scheduler.discovery.forYou.first { $0.kind == .concept })
+            let saved = TimelineSearchSuggestion(
+                id: shown.id, query: shown.query, title: shown.title, subtitle: shown.subtitle,
+                systemImage: shown.systemImage, kind: shown.kind, matchingUIDs: nil,
+                representativeUIDs: shown.representativeUIDs)
+            scheduler.reset()
+            let hold = runtime.beginActivity(.search)
+            defer { hold.end() }
+            await probe.failNext(1)
+            let before = await probe.calls
+            apply(revision: 2)
+            let request = try #require(
+                scheduler.savedSelectionRequest(
+                    scheduler.beginSavedSelection(saved), text: saved.query,
+                    content: SmartSearchContentIdentity(timelineRevision: 2, favoriteUIDs: []), snapshot: snapshot,
+                    scope: .all))
+            guard case .resolved(let fresh) = await scheduler.resolveSavedSelection(request) else {
+                Issue.record("a transient evidence error must not strand the saved concept")
+                return
+            }
+            #expect(fresh.matchingUIDs == shown.matchingUIDs)
+            #expect(await probe.calls == before + 2)
+        }
+
+        @Test func aSelectedFavoritesChipTracksEditsDuringActiveSearch() async throws {
+            let runtime = LibraryRuntimeState()
+            let scheduler = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+            defer { scheduler.reset() }
+            let sections = tripSections("favorite-chip", busyDayCount: 25)
+            let favorites = Set(sections.flatMap(\.items).prefix(8).map(\.uid))
+            func update(_ favorites: Set<PhotoUID>) {
+                scheduler.update(
+                    sections: sections, timelineRevision: 1, favoriteUIDs: favorites, coordinates: [], smartSearch: nil)
+            }
+            update(favorites)
+            await scheduler.settleForTesting()
+            let chip = try #require(scheduler.discovery.chips.first { $0.isFavoritesChip })
+            let removed = try #require(favorites.first)
+            let current = favorites.subtracting([removed])
+            let hold = runtime.beginActivity(.search)
+            defer { hold.end() }
+            update(current)
+            let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: current)
+            guard
+                case .keep(let fresh) = scheduler.discovery.rebind(
+                    chip, content: content, snapshot: nil, activeFavoriteUIDs: current)
+            else {
+                Issue.record("the favorites chip must update while search holds the landing refresh")
+                return
+            }
+            #expect(fresh.matchingUIDs == current)
+        }
+    #endif
+
     private actor EvidenceProbe {
         var calls = 0
         var placeCalls = 0
@@ -2224,13 +2422,15 @@ import TimelineCore
         }
         var failuresRemaining = 0
         func failNext(_ count: Int) { failuresRemaining = count }
-        func retryableQuery(sensitive: PhotoUID) throws -> MLSearchBatchResults {
+        func retryableQuery(
+            sensitive: PhotoUID, scanned: Set<PhotoUID>? = nil, conceptUIDs: [PhotoUID] = []
+        ) throws -> MLSearchBatchResults {
             if failuresRemaining > 0 {
                 failuresRemaining -= 1
                 calls += 1
                 throw MLSmartSearchQueryError.unavailable
             }
-            return query(sensitive: sensitive)
+            return query(sensitive: sensitive, conceptUIDs: conceptUIDs, scanned: scanned)
         }
         nonisolated static func evidence(
             sensitive: [PhotoUID], scanned: Set<PhotoUID>, conceptUIDs: [PhotoUID] = []

@@ -1,23 +1,16 @@
-import GridCore
 import UIKit
 import XCTest
 
 @testable import TimelineUIKitFeature
 
 final class MobileSearchScopeBarLayoutTests: XCTestCase {
-    func testOnlyTheSearchPickerCanMoveTheGrid() {
+    @MainActor func testOnlyTheGridSearchControllerCanSupplyItsScopePicker() {
         typealias Clearance = UIKitTimelineGridHostView.ScopePickerClearance
-        let safeAreaTop: CGFloat = 116
-        let gap = SquareTileGridEngine.standardOuterMargin
-        let searchPicker = Clearance.Control(
-            frame: CGRect(x: 24, y: 86, width: 180, height: 25), inSearchBar: true)
-        let unrelated = Clearance.Control(
-            frame: CGRect(x: 24, y: 116, width: 180, height: 25), inSearchBar: false)
+        let owner = UISearchController(searchResultsController: nil)
+        let unrelated = UISearchController(searchResultsController: nil)
 
-        let searchClearance = Clearance.clearance(for: [searchPicker], safeAreaTop: safeAreaTop, gap: gap)
-        XCTAssertNotNil(searchClearance)
-        XCTAssertNil(Clearance.clearance(for: [unrelated], safeAreaTop: safeAreaTop, gap: gap))
-        XCTAssertEqual(
-            Clearance.clearance(for: [searchPicker, unrelated], safeAreaTop: safeAreaTop, gap: gap), searchClearance)
+        XCTAssertTrue(Clearance.isScopePicker(in: owner.searchBar, owningSearchBar: owner.searchBar))
+        XCTAssertFalse(Clearance.isScopePicker(in: unrelated.searchBar, owningSearchBar: owner.searchBar))
+        XCTAssertFalse(Clearance.isScopePicker(in: nil, owningSearchBar: owner.searchBar))
     }
 }

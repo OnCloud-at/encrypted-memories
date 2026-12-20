@@ -14,7 +14,7 @@ import UIKit
 @testable import EncryptedMemoriesMobile
 @testable import ProtonDriveBackend
 
-@MainActor @Suite struct MobileSearchThumbnailTests {
+@MainActor @Suite struct MobileSearchThumbnailIdentityTests {
     @Test func aReusedSuggestionPreviewShowsOnlyItsCurrentPhoto() {
         let first = PhotoUID(volumeID: "fixture", nodeID: "first")
         let next = PhotoUID(volumeID: "fixture", nodeID: "next")

@@ -126,15 +126,24 @@ extension XCUIApplication {
         XCTAssertTrue(wait(for: .runningForeground, timeout: 10))
     }
 
-    /// Turns the device and waits up to `timeout` seconds until the window has the shape of `orientation`: wider than
-    /// tall for a landscape orientation, otherwise taller. The window decides, not the device: a display that keeps
-    /// its portrait window has no landscape layout. Returns whether the window turned.
-    func turnWindow(to orientation: UIDeviceOrientation, timeout: TimeInterval = 5) -> Bool {
+    /// Waits for the requested window shape and, when supplied, confirmation from the app's window scene.
+    func turnWindow(
+        to orientation: UIDeviceOrientation, confirming scene: XCUIElement? = nil, timeout: TimeInterval = 5
+    )
+        -> Bool
+    {
         XCUIDevice.shared.orientation = orientation
         let window = windows.firstMatch
         let landscape = orientation.isLandscape
         let turned = XCTNSPredicateExpectation(
-            predicate: NSPredicate { _, _ in (window.frame.width > window.frame.height) == landscape }, object: nil)
+            predicate: NSPredicate { _, _ in
+                let frame = window.frame
+                guard (frame.width > frame.height) == landscape else { return false }
+                guard let scene else { return true }
+                // UIKit assigns matching raw values to the device orientation and the resulting interface orientation.
+                let value = scene.value as? String
+                return value?.hasPrefix("\(orientation.rawValue) ") == true
+            }, object: nil)
         return XCTWaiter.wait(for: [turned], timeout: timeout) == .completed
     }
 
