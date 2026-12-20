@@ -4,7 +4,7 @@ import XCTest
 @testable import UploadCore
 
 final class ExactDuplicateMergeJournalTests: XCTestCase {
-    func testClearingAnOlderRecordRetainsSameTimeReplacementsWithDifferentPayloads() throws {
+    func testAChangedIntentCanOnlyReplaceAnIntentThatHasCleared() throws {
         let directory = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let writer = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
@@ -41,9 +41,10 @@ final class ExactDuplicateMergeJournalTests: XCTestCase {
             XCTAssertNotEqual(replacement, older)
             XCTAssertTrue(writer.record([older]))
             XCTAssertEqual(checker.pendingMerges(), [older])
+            XCTAssertFalse(writer.record([replacement]))
+            XCTAssertEqual(checker.pendingMerges(), [older])
+            XCTAssertTrue(checker.clear([older]))
             XCTAssertTrue(writer.record([replacement]))
-            XCTAssertEqual(checker.pendingMerges(), [replacement])
-
             XCTAssertTrue(checker.clear([older]))
 
             XCTAssertEqual(
@@ -68,7 +69,8 @@ final class ExactDuplicateMergeJournalTests: XCTestCase {
             volumeID: "volume", kept: kept, contentHash: "main-hash", hashKeyEpoch: "epoch",
             members: [
                 .init(
-                    link: "duplicate-of-\(kept)", moves: [.init(from: "duplicate", to: kept, contentHash: "main-hash")])
+                    link: "duplicate-of-\(kept)",
+                    moves: [.init(from: "duplicate-of-\(kept)", to: kept, contentHash: "main-hash")])
             ],
             trashedAt: 1_720_000_000, successors: successors)
     }
@@ -76,7 +78,7 @@ final class ExactDuplicateMergeJournalTests: XCTestCase {
     /// The JSON of `intent("kept")`, keys sorted.
     private let keptJSON = """
         {"contentHash":"main-hash","hashKeyEpoch":"epoch","kept":"kept",\
-        "members":[{"link":"duplicate-of-kept","moves":[{"contentHash":"main-hash","from":"duplicate","to":"kept"}]}],\
+        "members":[{"link":"duplicate-of-kept","moves":[{"contentHash":"main-hash","from":"duplicate-of-kept","to":"kept"}]}],\
         "successors":["earlier-edit"],"trashedAt":1720000000,"volumeID":"volume"}
         """
 
@@ -101,6 +103,7 @@ final class ExactDuplicateMergeJournalTests: XCTestCase {
         try assertFile(in: directory, holds: "[\(keptJSON)]")
 
         XCTAssertTrue(store.record([intent("second")]))
+        XCTAssertTrue(store.clear([intent("kept")]))
         XCTAssertTrue(store.record([intent("kept", successors: nil)]))
         let expected = try XCTUnwrap(
             String(data: JSONEncoder().encode([intent("second"), intent("kept", successors: nil)]), encoding: .utf8))

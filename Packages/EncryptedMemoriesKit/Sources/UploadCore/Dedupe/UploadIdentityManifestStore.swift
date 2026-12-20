@@ -75,7 +75,6 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
             );
             CREATE INDEX IF NOT EXISTS upload_identity_content_idx
               ON upload_identity(content_hash, key_epoch);
-            CREATE INDEX IF NOT EXISTS upload_identity_remote_link_idx ON upload_identity(remote_link);
             CREATE TABLE IF NOT EXISTS remote_content_index(
               key_epoch     TEXT NOT NULL,
               content_hash  TEXT NOT NULL,
@@ -512,32 +511,39 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
     private func verifyOwners(
         of moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expected: [String: [UploadSourceIdentity]]
     ) -> Bool {
+        var proofs: [String: (hash: String, remaining: Set<UploadSourceIdentity>)] = [:]
+        for move in moves {
+            guard let owners = expected[move.from], proofs[move.from] == nil else { return false }
+            proofs[move.from] = (move.contentHash, Set(owners))
+        }
+        // Scan once for all source links. An owner with a different hash, epoch, or missing outcome must still veto.
+        guard let links = try? String(decoding: JSONEncoder().encode(proofs.keys.sorted()), as: UTF8.self) else {
+            return false
+        }
         let sql = """
-            SELECT source_kind, source_id, resource, content_hash, key_epoch, outcome
-            FROM upload_identity WHERE remote_link=? AND (outcome IS NULL OR outcome != 'duplicateTrashed');
+            SELECT remote_link, source_kind, source_id, resource, content_hash, key_epoch, outcome
+            FROM upload_identity WHERE remote_link IN (SELECT value FROM json_each(?))
+              AND (outcome IS NULL OR outcome != 'duplicateTrashed');
             """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(stmt) }
-        for move in moves {
-            guard let expectedOwners = expected[move.from] else { return false }
-            sqlite3_reset(stmt)
-            do { try connection.bindText(stmt, 1, move.from) } catch { return false }
-            var actual: Set<UploadSourceIdentity> = []
-            var result = sqlite3_step(stmt)
-            while result == SQLITE_ROW {
-                let outcome = columnText(stmt, 5)
-                guard let kind = columnText(stmt, 0).flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
-                    let identifier = columnText(stmt, 1), let resource = columnText(stmt, 2),
-                    columnText(stmt, 3) == move.contentHash, columnText(stmt, 4) == hashKeyEpoch,
-                    outcome == Outcome.uploaded.rawValue || outcome == Outcome.duplicateActive.rawValue
-                else { return false }
-                actual.insert(.init(kind: kind, identifier: identifier, resource: .init(rawValue: resource)))
-                result = sqlite3_step(stmt)
-            }
-            guard result == SQLITE_DONE, actual == Set(expectedOwners) else { return false }
+        do { try connection.bindText(stmt, 1, links) } catch { return false }
+        var result = sqlite3_step(stmt)
+        while result == SQLITE_ROW {
+            let outcome = columnText(stmt, 6)
+            guard let link = columnText(stmt, 0), let hash = proofs[link]?.hash,
+                let kind = columnText(stmt, 1).flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
+                let identifier = columnText(stmt, 2), let resource = columnText(stmt, 3),
+                columnText(stmt, 4) == hash, columnText(stmt, 5) == hashKeyEpoch,
+                outcome == Outcome.uploaded.rawValue || outcome == Outcome.duplicateActive.rawValue
+            else { return false }
+            let owner = UploadSourceIdentity(
+                kind: kind, identifier: identifier, resource: .init(rawValue: resource))
+            guard proofs[link]?.remaining.remove(owner) != nil else { return false }
+            result = sqlite3_step(stmt)
         }
-        return true
+        return result == SQLITE_DONE && proofs.values.allSatisfy { $0.remaining.isEmpty }
     }
 
     // MARK: UploadRemoteContentIndexStore

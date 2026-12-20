@@ -914,7 +914,9 @@ public protocol UploadDuplicateChecking: Sendable {
     func externalIdentifier(ofMainLink linkID: String) async throws -> (identifier: String?, complete: Bool)
     /// Live complete compound metadata. Missing or unreadable evidence returns nil.
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound?
-    /// Raw category values for review. A missing link has unknown tags. Nil means the reader has no raw tag source.
+    /// A complete compound for a source that is in the trash. Nil when its files or tags cannot be proved.
+    func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound?
+    /// Raw category values for the differing list. A missing link has unknown tags. Nil means the reader has no raw tag source.
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]?
     /// Earlier links named by an active main's lineage. Uses the same completeness boundary as the head reads.
     func replacedLinkIDs(ofReplacingMain linkID: String) async throws -> (links: Set<String>, complete: Bool)
@@ -1004,6 +1006,7 @@ public extension UploadDuplicateChecking {
     }
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
+    func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
     func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? { nil }
     func activeMainLinkIDs(
         forExternalIdentifier identifier: String

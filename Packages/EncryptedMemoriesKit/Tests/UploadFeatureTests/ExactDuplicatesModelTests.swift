@@ -1428,6 +1428,16 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertFalse(model.canRetryFailedMerges)
     }
 
+    func testMergeAllShowsIncompleteNoticeWhenAConfirmedGroupMovesNothing() async {
+        let (model, finder, _) = await loadedModel(groups: 2)
+        let group = model.groups[0]
+        finder.outcomes[group.id] = .merged(kept: group.kept, trashed: [], keptDuplicates: [:])
+
+        await model.mergeAll()
+
+        XCTAssertNotNil(model.notice)
+    }
+
     func testTransportCancellationOfAWholeBatchLeavesALibraryWarning() async {
         let (model, finder, _) = await loadedModel(groups: 60)
         for group in model.groups.prefix(25) { finder.mergeErrors[group.id] = CancellationError() }
@@ -2554,6 +2564,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
     ) -> ExactDuplicatesModel {
         finder.fingerprints[a1] = ExactDuplicateFingerprint()
         finder.fingerprints[a2] = described
+        finder.keepSuggestionItems = groupA.members.compactMap(libraryItem())
         finder.fingerprints[a3] = ExactDuplicateFingerprint()
         return ExactDuplicatesModel(finder: finder, didTrash: { log.calls.append($0) })
     }
@@ -2841,6 +2852,58 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.load(checkAllGroups: true)
 
         XCTAssertEqual(model.keepSuggestions(in: .differing, item: libraryItem()), [])
+    }
+
+    func testReturningGroupDoesNotInheritTheRefusalOfADisappearedGroup() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let model = makeSuggestionModel(finder)
+        await model.load(checkAllGroups: true)
+        let suggestion = try XCTUnwrap(model.keepSuggestions(in: .differing, item: libraryItem()).first)
+        finder.outcomes[groupA.id] = .merged(
+            kept: a2, trashed: [], keptDuplicates: [a1: .pendingEditReplacement, a3: .keptWithItsGroup])
+        _ = await model.confirm([suggestion], in: .differing, item: libraryItem())
+        XCTAssertTrue(model.keepSuggestions(in: .differing, item: libraryItem()).isEmpty)
+
+        finder.replaceScans([.init(groups: [], coverage: .complete)])
+        await model.load(checkAllGroups: true)
+        XCTAssertEqual(model.reviewGroupCount(.differing), 0)
+        finder.replaceScans([.init(groups: [groupA], coverage: .complete)])
+        await model.load(checkAllGroups: true)
+
+        XCTAssertEqual(model.keepSuggestions(in: .differing, item: libraryItem()), [suggestion])
+    }
+
+    func testTheFirstRankingDoesNotReadRawCategoryGroupsTwice() async {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        finder.rawCategoryMembers = Set(groupA.members)
+        let unshared = ExactDuplicateKeepFacts(
+            isInOwnAlbum: false, isFavorite: false, isNamedByManifest: false, captureDate: nil)
+        finder.facts[groupA.id] = Dictionary(uniqueKeysWithValues: groupA.members.map { ($0, unshared) })
+        let model = makeSuggestionModel(finder)
+
+        await model.load(checkAllGroups: true)
+
+        XCTAssertEqual(finder.rankedGroups.flatMap { $0 }, [groupA.id])
+    }
+
+    func testReloadChecksTheNewSuggestedKeeperAfterAnEditRefusal() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let unshared = ExactDuplicateKeepFacts(
+            isInOwnAlbum: false, isFavorite: false, isNamedByManifest: false, captureDate: nil)
+        finder.facts["A"] = [a1: unshared, a2: unshared, a3: unshared]
+        let model = makeSuggestionModel(finder)
+        await model.load(checkAllGroups: true)
+        let suggestion = try XCTUnwrap(model.keepSuggestions(in: .differing, item: libraryItem()).first)
+        finder.outcomes["A"] = .merged(
+            kept: a2, trashed: [], keptDuplicates: [a1: .pendingEditReplacement, a3: .keptWithItsGroup])
+        _ = await model.confirm([suggestion], in: .differing, item: libraryItem())
+        finder.fingerprints = [a1: described, a2: ExactDuplicateFingerprint(), a3: ExactDuplicateFingerprint()]
+        finder.eligibleKeepRetries.insert("A")
+        finder.requiredRetryKeeper = a1
+
+        await model.load(checkAllGroups: true)
+
+        XCTAssertEqual(model.keepSuggestions(in: .differing, item: libraryItem()).map(\.keep), [a1])
     }
 
     func testReloadCanOfferAKeepAfterTheSourceIsUnshared() async throws {
@@ -3359,14 +3422,22 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
     var mergeErrors: [String: Error] = [:]
     var activeAfterFailedMerge: Set<PhotoUID>?
     var confirmsResolvedMerges = false
+    var keepSuggestionItems: [PhotoItem]?
     var eligibleKeepRetries: Set<String> = []
+    var requiredRetryKeeper: PhotoUID?
+    var rawCategoryMembers: Set<PhotoUID> = []
 
     func confirmsNoPendingMerges(overlapping members: Set<PhotoUID>) -> Bool {
         lock.withLock { confirmsResolvedMerges }
     }
 
+    func currentKeepSuggestionItems() async -> [PhotoItem]? { lock.withLock { keepSuggestionItems } }
+
     func canRetryKeepSuggestion(_ request: ExactDuplicateMergeRequest) async -> Bool {
-        lock.withLock { eligibleKeepRetries.contains(request.group.id) }
+        lock.withLock {
+            eligibleKeepRetries.contains(request.group.id)
+                && (requiredRetryKeeper == nil || requiredRetryKeeper == request.kept)
+        }
     }
     var beforeFailedMergeVisibility: (@Sendable () async -> Void)?
     private var visibilityRequests: [[PhotoUID]] = []
@@ -3509,7 +3580,8 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
             return ExactDuplicateRankingPage(
                 members: members, groupCount: groups.count, byteSizes: sizes, shared: sharedMembers,
                 facts: pageFacts, memberByteSizes: pageSizes, fingerprints: pageFingerprints,
-                storedDetails: pageStoredDetails)
+                storedDetails: pageStoredDetails, checkedRawTagMembers: rawCategoryMembers,
+                rawTags: Dictionary(uniqueKeysWithValues: rawCategoryMembers.map { ($0, []) }))
         }
         let beforeReport = lock.withLock { beforeRankingPage }
         await beforeReport?(page)

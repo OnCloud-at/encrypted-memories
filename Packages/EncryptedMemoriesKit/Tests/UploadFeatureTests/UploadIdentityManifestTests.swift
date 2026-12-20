@@ -416,6 +416,136 @@ final class UploadIdentityManifestTests: XCTestCase {
         XCTAssertEqual(reopened.record(for: record.source), record)
     }
 
+    func testOpensAnExistingVersionEightManifestAndPreservesItsBackupProof() throws {
+        let url = tempDir.appendingPathComponent(UploadIdentityManifestStore.databaseFileName)
+        var record = makeRecord()
+        record.remoteVolumeID = "volume"
+        record.remoteLinkID = "original"
+        record.outcome = UploadIdentityManifestStore.Outcome.uploaded.rawValue
+        try withSQLiteDatabase(at: url, flags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE) { database in
+            XCTAssertEqual(sqlite3_exec(database, Self.versionEightSchema, nil, nil, nil), SQLITE_OK)
+            let fixture = """
+                INSERT INTO manifest_info(key, value) VALUES('schema', 8);
+                INSERT INTO upload_identity VALUES (
+                    '\(record.source.kind.rawValue)', '\(record.source.identifier)', '\(record.source.resource.rawValue)',
+                    '\(record.filename)', '\(record.correctedName)', \(record.fileSize),
+                    \(record.modificationDate.timeIntervalSince1970), '\(record.sha1Hex)', '\(record.nameHash)',
+                    '\(record.contentHash)', '\(record.hashKeyEpoch)', 'volume', 'original', 'uploaded',
+                    \(record.updatedAt.timeIntervalSince1970)
+                );
+                """
+            XCTAssertEqual(sqlite3_exec(database, fixture, nil, nil, nil), SQLITE_OK)
+        }
+
+        let store = try XCTUnwrap(UploadIdentityManifestStore(url: url))
+        XCTAssertEqual(store.record(for: record.source), record)
+        XCTAssertEqual(try identityRowCount(), 1)
+    }
+
+    // Schema of a version 8 manifest created before verified duplicate-merge rebinds.
+    private static let versionEightSchema = """
+        CREATE TABLE IF NOT EXISTS manifest_info(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS upload_identity(
+          source_kind   TEXT NOT NULL,
+          source_id     TEXT NOT NULL,
+          resource      TEXT NOT NULL,
+          filename      TEXT NOT NULL,
+          corrected     TEXT NOT NULL,
+          size          INTEGER NOT NULL,
+          mtime         REAL NOT NULL,
+          sha1_hex      TEXT NOT NULL,
+          name_hash     TEXT NOT NULL,
+          content_hash  TEXT NOT NULL,
+          key_epoch     TEXT NOT NULL,
+          remote_vol    TEXT,
+          remote_link   TEXT,
+          outcome       TEXT,
+          updated_at    REAL NOT NULL,
+          PRIMARY KEY (source_kind, source_id, resource)
+        );
+        CREATE INDEX IF NOT EXISTS upload_identity_content_idx
+          ON upload_identity(content_hash, key_epoch);
+        CREATE TABLE IF NOT EXISTS remote_content_index(
+          key_epoch     TEXT NOT NULL,
+          content_hash  TEXT NOT NULL,
+          remote_link   TEXT NOT NULL,
+          PRIMARY KEY (key_epoch, content_hash, remote_link)
+        );
+        CREATE INDEX IF NOT EXISTS remote_content_index_lookup_idx
+          ON remote_content_index(key_epoch, content_hash);
+        CREATE TABLE IF NOT EXISTS remote_content_unresolved(
+          key_epoch     TEXT NOT NULL,
+          remote_link   TEXT NOT NULL,
+          reason        TEXT NOT NULL DEFAULT 'missingContentHash',
+          first_observed REAL NOT NULL DEFAULT 0,
+          last_observed REAL NOT NULL DEFAULT 0,
+          last_repair   REAL,
+          generation    TEXT NOT NULL,
+          PRIMARY KEY (key_epoch, remote_link)
+        );
+        CREATE TABLE IF NOT EXISTS remote_content_index_checkpoint(
+          key_epoch     TEXT PRIMARY KEY,
+          event_id      TEXT NOT NULL,
+          refreshed_at  REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS remote_asset_index(
+          key_epoch      TEXT NOT NULL,
+          external_id    TEXT NOT NULL,
+          revision_us    INTEGER NOT NULL,
+          resource_count INTEGER NOT NULL,
+          primary_link   TEXT NOT NULL,
+          PRIMARY KEY (key_epoch, external_id, revision_us)
+        );
+        CREATE INDEX IF NOT EXISTS remote_asset_index_lookup_idx
+          ON remote_asset_index(key_epoch, external_id, revision_us);
+        CREATE TABLE IF NOT EXISTS remote_asset_index_link(
+          key_epoch   TEXT NOT NULL,
+          external_id TEXT NOT NULL,
+          revision_us INTEGER NOT NULL,
+          remote_link TEXT NOT NULL,
+          PRIMARY KEY (key_epoch, external_id, revision_us, remote_link)
+        );
+        CREATE INDEX IF NOT EXISTS remote_asset_index_link_lookup_idx
+          ON remote_asset_index_link(key_epoch, remote_link);
+        CREATE TABLE IF NOT EXISTS remote_asset_index_checkpoint(
+          key_epoch    TEXT PRIMARY KEY,
+          event_id     TEXT NOT NULL,
+          refreshed_at REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS remote_content_build_checkpoint(
+          key_epoch          TEXT PRIMARY KEY,
+          build_id           TEXT NOT NULL,
+          event_id           TEXT NOT NULL,
+          source_fingerprint TEXT NOT NULL,
+          cursor             INTEGER NOT NULL,
+          total              INTEGER NOT NULL,
+          updated_at         REAL NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS remote_content_build_record(
+          key_epoch    TEXT NOT NULL,
+          content_hash TEXT NOT NULL,
+          remote_link  TEXT NOT NULL,
+          PRIMARY KEY (key_epoch, content_hash, remote_link)
+        );
+        CREATE TABLE IF NOT EXISTS remote_content_build_unresolved(
+          key_epoch      TEXT NOT NULL,
+          remote_link    TEXT NOT NULL,
+          reason         TEXT NOT NULL DEFAULT 'missingContentHash',
+          first_observed REAL NOT NULL DEFAULT 0,
+          last_observed  REAL NOT NULL DEFAULT 0,
+          last_repair    REAL,
+          generation     TEXT NOT NULL,
+          PRIMARY KEY (key_epoch, remote_link)
+        );
+        CREATE TABLE IF NOT EXISTS remote_content_build_external(
+          key_epoch   TEXT NOT NULL,
+          remote_link TEXT NOT NULL,
+          external_id TEXT NOT NULL,
+          revision_us INTEGER NOT NULL,
+          PRIMARY KEY (key_epoch, remote_link)
+        );
+        """
+
     func testNewerSchemaFailsClosedAndPreservesUploadState() throws {
         let url = tempDir.appendingPathComponent(UploadIdentityManifestStore.databaseFileName)
         do {

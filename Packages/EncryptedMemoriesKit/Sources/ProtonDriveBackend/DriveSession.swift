@@ -471,7 +471,7 @@ extension DriveSession {
     }
 
     /// The web client's `BATCH_REQUEST_SIZE` for link mutations - larger batches get per-item errors.
-    private static let batchRequestSize = 50
+    private static let batchRequestSize = ExactDuplicateFinder.maximumTrashRequestSize
     /// The web client's chunk size for `links/fetch_metadata`.
     private static let metadataBatchSize = 150
 

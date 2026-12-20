@@ -326,13 +326,20 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         return compound
     }
 
-    private func readCompound(ofMainLink linkID: String) throws -> UploadRemoteCompound? {
+    func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? {
+        lock.withLock { counted.compound += 1 }
+        return try readCompound(ofMainLink: linkID, state: .trashed)
+    }
+
+    private func readCompound(ofMainLink linkID: String, state: State = .active) throws -> UploadRemoteCompound? {
         try lock.withLock {
             if cancelCompoundRead { throw CancellationError() }
             if failCompoundRead { throw UploadError.backend("The scenario compound read failed") }
-            guard let main = table[linkID], main.state == .active, main.mainLinkID == nil else { return nil }
+            guard let main = table[linkID], main.state == state, main.mainLinkID == nil else { return nil }
             let resources = orderedLinks().filter { $0.mainLinkID == linkID && $0.state != .deleted }
-            guard resources.allSatisfy({ $0.state == .active }) else { return nil }
+            guard resources.allSatisfy({ $0.state == .active || (state == .trashed && $0.state == .trashed) }) else {
+                return nil
+            }
             func file(_ link: Link) -> UploadRemoteCompound.File {
                 .init(
                     linkID: link.linkID, contentHash: link.contentHash,
@@ -1076,11 +1083,11 @@ extension EditScenarioServer: ExactDuplicateRemote {
     }
 
     func restoreDuplicates(_ uids: [PhotoUID]) async throws {
-        try lock.withLock {
-            guard uids.contains(where: { refusedRestoreLinks.contains($0.nodeID) }) else { return }
+        let refused = lock.withLock { refusedRestoreLinks }
+        for uid in uids where !refused.contains(uid.nodeID) { personRestore(uid) }
+        if uids.contains(where: { refused.contains($0.nodeID) }) {
             throw UploadError.backend("The scenario restore was refused")
         }
-        for uid in uids { personRestore(uid) }
         try lock.withLock {
             guard failRestoreAfterApplying else { return }
             failRestoreAfterApplying = false
@@ -1258,6 +1265,10 @@ final class EditScenarioDeviceIndex: UploadDuplicateChecking, @unchecked Sendabl
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
         try await server.compound(ofMainLink: linkID)
+    }
+
+    func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? {
+        try await server.compound(ofTrashedMainLink: linkID)
     }
 
     func findRemoteAssetProofs(

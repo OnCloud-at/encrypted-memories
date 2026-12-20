@@ -490,7 +490,7 @@ struct MainView: View {
                     onShowReview: { duplicatesRoute.show($0, of: duplicates) },
                     onOpenReview: { openReviewCopy($1, in: $0, groupID: $2) }
                 )
-                .onChange(of: ExactDuplicateReviewList.allCases.map { duplicates.reviewGroups($0).isEmpty }) {
+                .onChange(of: ExactDuplicateReviewList.allCases.map { duplicates.reviewGroupCount($0) == 0 }) {
                     duplicatesRoute.follow(duplicates)
                 }
                 .padding(.leading, leadingObstructionInset)

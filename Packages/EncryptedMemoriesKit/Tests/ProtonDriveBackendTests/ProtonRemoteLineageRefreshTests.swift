@@ -19,6 +19,49 @@ private let lineageCryptoReady: Void = {
 
 extension DriveSessionStubSuite {
     @Suite struct ProtonRemoteLineageRefreshTests {
+        @Test func trashedCompoundRequiresAnExplicitMainAndCompleteRelatedFiles() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = try #require(UploadIdentityManifestStore(url: directory.appendingPathComponent("manifest")))
+            defer { store.close() }
+            let keys = try LineageKeys()
+            let service = ProtonUploadDedupeService(
+                session: makeSession(), crypto: keys.crypto, photosClient: ScriptedPhotoDuplicatesClient(),
+                contentIndexStore: store, material: Self.material(rootKey: keys.root)
+            ) { throw UploadError.backend("The test material is resolved") }
+            let attributes = #"{"Common":{"Digests":{"SHA1":"0123456789abcdef0123456789abcdef01234567"}}}"#
+            var main = try keys.activePhoto("main", attributes: attributes)
+            main["State"] = 2
+            main["Name"] = try keys.crypto.encrypt(text: "photo.heic", to: keys.root)
+            main["MIMEType"] = "image/heic"
+            main["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": NSNull()]]]
+            var video = try keys.activePhoto("video", attributes: attributes)
+            video["State"] = 2
+            video["Name"] = try keys.crypto.encrypt(text: "video.mov", to: keys.root)
+            video["MIMEType"] = "video/quicktime"
+            video["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": "main"]]]
+            StubURLProtocol.reset()
+            let route = "POST /drive/photos/volumes/vol1/links"
+            let photos =
+                #"{"Code":1000,"Links":[{"Link":{"LinkID":"main"},"Photo":{"Tags":[9999],"RelatedPhotosLinkIDs":["video"]}}]}"#
+            StubURLProtocol.route(route, json: photos)
+            try routeMetadata([main, video])
+
+            let trashed = try #require(try await service.compound(ofTrashedMainLink: "main"))
+            #expect(trashed.main.linkID == "main")
+            #expect(trashed.related.map(\.linkID) == ["video"])
+            #expect(trashed.tags == [9999])
+            #expect(try await service.compound(ofMainLink: "main") == nil)
+
+            var ambiguous = main
+            ambiguous["FileProperties"] = ["ActiveRevision": ["Photo": [:] as [String: Any]]]
+            try routeMetadata([ambiguous, video])
+            #expect(try await service.compound(ofTrashedMainLink: "main") == nil)
+            try routeMetadata([main])
+            #expect(try await service.compound(ofTrashedMainLink: "main") == nil)
+        }
+
         @Test func diagnosticsCountSuccessfulCryptoBeforeLaterFailures() async throws {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

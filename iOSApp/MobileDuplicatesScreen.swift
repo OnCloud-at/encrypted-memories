@@ -25,7 +25,7 @@ struct MobileDuplicatesScreen: View {
     var body: some View {
         // Read in the body, so a list closes when its last group left, for example after the person deleted a copy.
         let shown = ExactDuplicateReviewList.allCases.first { route.shows($0, of: model) }
-        let emptyLists = ExactDuplicateReviewList.allCases.map { model.reviewGroups($0).isEmpty }
+        let emptyLists = ExactDuplicateReviewList.allCases.map { model.reviewGroupCount($0) == 0 }
         ExactDuplicatesView(
             model: model, confirmsMergeAll: $confirmsMergeAll, accent: ProtonColor.primary,
             cornerRadius: Self.cornerRadius, canOpen: { libraryModel.snapshot.item(for: $0) != nil },

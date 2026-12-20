@@ -727,7 +727,14 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
             let photo: Photo?
             struct Photo: Decodable, Sendable {
                 let mainPhotoLinkID: String?
+                let hasMainPhotoLinkID: Bool
                 enum CodingKeys: String, CodingKey { case mainPhotoLinkID = "MainPhotoLinkID" }
+
+                init(from decoder: any Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    hasMainPhotoLinkID = container.contains(.mainPhotoLinkID)
+                    mainPhotoLinkID = try container.decodeIfPresent(String.self, forKey: .mainPhotoLinkID)
+                }
             }
             enum CodingKeys: String, CodingKey {
                 case xAttr = "XAttr"
