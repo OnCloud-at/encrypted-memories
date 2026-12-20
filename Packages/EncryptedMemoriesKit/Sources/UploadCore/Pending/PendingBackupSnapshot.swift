@@ -1,6 +1,24 @@
 import Foundation
 import PhotosCore
 
+/// Identifies the exact pending handoff checked against a Proton listing.
+public struct PendingHandoffIdentity: Hashable, Sendable {
+    public let key: PendingSourceKey
+    public let revision: UploadBackupRevision
+    public let remote: PhotoUID
+
+    init(key: PendingSourceKey, revision: UploadBackupRevision, remote: PhotoUID) {
+        self.key = key
+        self.revision = revision
+        self.remote = remote
+    }
+
+    public init?(_ tile: PendingTile) {
+        guard tile.isSettled, let revision = tile.revision, let remote = tile.handoff else { return nil }
+        self.init(key: tile.key, revision: revision, remote: remote)
+    }
+}
+
 /// The upload state a pending tile shows.
 public enum PendingUploadBadge: Sendable, Equatable {
     /// Waiting, checking, retrying or paused: the empty circle.
@@ -73,7 +91,7 @@ public struct PendingGridCounts: Sendable, Equatable {
     public var tilesDroppedAtSettle = 0
     /// Rows that failed, were paused or were blocked before their check decided, without upload evidence.
     public var parkedSources = 0
-    /// Whether parked photos may show now: they fit the admission limit beside the unchecked ones.
+    /// Whether the known inventory permits parked photos to show after their earlier revisions are checked.
     public var parkedAdmitted = false
     /// Unchecked or parked sources whose earlier revisions could not be read; they wait out of the grid.
     public var earlierRevisionsUnknown = 0

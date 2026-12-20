@@ -819,7 +819,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         else { return false }
         return connection.withLock {
             SQLiteTransaction.immediate(db) {
-                guard let build = readBuildCheckpointLocked(hashKeyEpoch: hashKeyEpoch),
+                guard !Task.isCancelled, let build = readBuildCheckpointLocked(hashKeyEpoch: hashKeyEpoch),
                     build.buildID == buildID,
                     build.eventID == checkpoint.eventID,
                     build.cursor == build.total
@@ -846,7 +846,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                     && writeRemoteContentCheckpointLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
                     && writeRemoteAssetCheckpointLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
                     && clearRemoteContentBuildLocked(hashKeyEpoch: hashKeyEpoch)
-                return ok
+                return ok && !Task.isCancelled
             }
         }
     }

@@ -175,10 +175,10 @@ public final class PendingTimelinePresenter {
     /// A new presentation; the host installs it in its grid and viewer.
     public var onChange: ((PendingTimelinePresentation) -> Void)?
     /// Sources whose Proton photo is listed now. The host forwards them to the pending coordinator.
-    public var onRemotePresence: ((Set<PendingSourceKey>) -> Void)?
+    public var onRemotePresence: ((Set<PendingHandoffIdentity>) -> Void)?
     /// Settled sources whose Proton photo a complete listing lacks, with their revision, and the start of that listing.
     /// The host forwards them to the pending coordinator.
-    public var onRemoteAbsence: ((_ absent: [PendingSourceKey: UploadBackupRevision], _ listedSince: Date) -> Void)?
+    public var onRemoteAbsence: ((_ absent: Set<PendingHandoffIdentity>, _ listedSince: Date) -> Void)?
     /// Local photos the feed may load, and decoded images to hand to the Proton photos that replaced them.
     /// `revised` photos changed content in Apple Photos; their decoded images are out of date.
     public var onFeedUpdate:
@@ -281,12 +281,16 @@ public final class PendingTimelinePresenter {
         let membershipChanged =
             enabled != isEnabled || snapshot.membershipRevision != pending.membershipRevision
             || lastMembershipRevision == nil || !hasPendingInput
+        let countsChanged = snapshot.counts != pending.counts
         hasPendingInput = true
         pending = snapshot
         isEnabled = enabled
         if membershipChanged {
             rebuild()
         } else {
+            if countsChanged {
+                supportSources.publishPendingGrid { Self.writeQueueCounts(snapshot.counts, to: &$0) }
+            }
             refreshBadges()
         }
     }
@@ -380,23 +384,27 @@ public final class PendingTimelinePresenter {
             grid.anchoredPhotos = anchored
             grid.trashedEarlierPhotosHidden = trashed
             grid.photosWaitingForTheirTile = waiting
-            grid.inaccessibleSources = counts.inaccessibleSources
-            grid.sourcesWithoutMetadata = counts.sourcesWithoutMetadata
-            grid.settledWithoutHandoff = counts.settledWithoutHandoff
-            grid.unacknowledgedHandoffs = counts.unacknowledgedHandoffs
-            grid.tilesHeldByEarlierHandoff = counts.tilesHeldByEarlierHandoff
-            grid.tilesDroppedAtSettle = counts.tilesDroppedAtSettle
-            grid.parkedSources = counts.parkedSources
-            grid.parkedAdmitted = counts.parkedAdmitted
-            grid.earlierRevisionsUnknown = counts.earlierRevisionsUnknown
-            grid.rechecksReopened = counts.rechecksReopened
-            grid.rechecksStillInProton = counts.rechecksStillInProton
-            grid.rechecksNotDone = counts.rechecksNotDone
-            grid.recheckEndedBackedUp = counts.recheckEndedBackedUp
-            grid.recheckEndedUploaded = counts.recheckEndedUploaded
-            grid.recheckEndedSkippedDeletion = counts.recheckEndedSkippedDeletion
-            grid.oldestOpenHandoffAgeSeconds = counts.oldestOpenHandoffAgeSeconds
+            Self.writeQueueCounts(counts, to: &grid)
         }
+    }
+
+    private static func writeQueueCounts(_ counts: PendingGridCounts, to grid: inout PendingGridSupportSnapshot) {
+        grid.inaccessibleSources = counts.inaccessibleSources
+        grid.sourcesWithoutMetadata = counts.sourcesWithoutMetadata
+        grid.settledWithoutHandoff = counts.settledWithoutHandoff
+        grid.unacknowledgedHandoffs = counts.unacknowledgedHandoffs
+        grid.tilesHeldByEarlierHandoff = counts.tilesHeldByEarlierHandoff
+        grid.tilesDroppedAtSettle = counts.tilesDroppedAtSettle
+        grid.parkedSources = counts.parkedSources
+        grid.parkedAdmitted = counts.parkedAdmitted
+        grid.earlierRevisionsUnknown = counts.earlierRevisionsUnknown
+        grid.rechecksReopened = counts.rechecksReopened
+        grid.rechecksStillInProton = counts.rechecksStillInProton
+        grid.rechecksNotDone = counts.rechecksNotDone
+        grid.recheckEndedBackedUp = counts.recheckEndedBackedUp
+        grid.recheckEndedUploaded = counts.recheckEndedUploaded
+        grid.recheckEndedSkippedDeletion = counts.recheckEndedSkippedDeletion
+        grid.oldestOpenHandoffAgeSeconds = counts.oldestOpenHandoffAgeSeconds
     }
 
     private func apply(_ result: MergeResult, generation: UInt64) {
@@ -446,9 +454,9 @@ public final class PendingTimelinePresenter {
         )
         publishSupportCounts(result)
         onFeedUpdate?(result.localUIDs, result.adoptions, result.revised)
-        if !result.presentKeys.isEmpty { onRemotePresence?(result.presentKeys) }
-        if let listedSince = result.listedSince, !result.absentKeys.isEmpty {
-            onRemoteAbsence?(result.absentKeys, listedSince)
+        if !result.listedHandoffs.isEmpty { onRemotePresence?(result.listedHandoffs) }
+        if let listedSince = result.listedSince, !result.absentHandoffs.isEmpty {
+            onRemoteAbsence?(result.absentHandoffs, listedSince)
         }
         presentLocal = result.presentLocal
         onChange?(presentation)
@@ -561,9 +569,9 @@ public final class PendingTimelinePresenter {
         let snapshot: TimelineSnapshot
         let snapshotChanged: Bool
         let localUIDs: Set<PhotoUID>
-        let presentKeys: Set<PendingSourceKey>
+        let listedHandoffs: Set<PendingHandoffIdentity>
         /// Settled tiles whose Proton photo the complete listing that started at `listedSince` lacks.
-        let absentKeys: [PendingSourceKey: UploadBackupRevision]
+        let absentHandoffs: Set<PendingHandoffIdentity>
         let listedSince: Date?
         let newAnchors: [PhotoUID: Anchor]
         let tileKeys: [PendingSourceKey: PhotoItem]
@@ -615,8 +623,8 @@ public final class PendingTimelinePresenter {
         var anchors = input.anchors
         var newAnchors: [PhotoUID: Anchor] = [:]
         var present: [PhotoUID: PendingTile] = [:]
-        var presentKeys = Set<PendingSourceKey>()
-        var absentKeys: [PendingSourceKey: UploadBackupRevision] = [:]
+        var listedHandoffs = Set<PendingHandoffIdentity>()
+        var absentHandoffs = Set<PendingHandoffIdentity>()
         var adoptions: [(local: PhotoUID, remote: PhotoUID)] = []
         var visible: [PhotoItem] = []
         // Tiles of edits, at the place of their earlier photo.
@@ -629,13 +637,13 @@ public final class PendingTimelinePresenter {
                 input.remote.index(of: remoteUID) != nil
             else {
                 // `apply` reports these only for a complete listing, which alone proves that Proton lacks the photo.
-                if tile.isSettled, let revision = tile.revision { absentKeys[tile.key] = revision }
+                if let absent = PendingHandoffIdentity(tile) { absentHandoffs.insert(absent) }
                 if key == tile.item { visible.append(tile.item) } else { placed.append((key, tile.item)) }
                 continue
             }
             // The Proton photo is listed: it takes over the tile, in the tile's position.
             present[remoteUID] = tile
-            presentKeys.insert(tile.key)
+            if let listed = PendingHandoffIdentity(tile) { listedHandoffs.insert(listed) }
             if anchors[remoteUID] == nil {
                 let anchor = Anchor(key: key, tile: tile.item.uid)
                 anchors[remoteUID] = anchor
@@ -668,7 +676,7 @@ public final class PendingTimelinePresenter {
             let changed = input.remote != input.shown
             return MergeResult(
                 snapshot: changed ? input.remote : input.shown, snapshotChanged: changed, localUIDs: [],
-                presentKeys: presentKeys, absentKeys: absentKeys, listedSince: input.listedSince,
+                listedHandoffs: listedHandoffs, absentHandoffs: absentHandoffs, listedSince: input.listedSince,
                 newAnchors: newAnchors, tileKeys: replacements.tileKeys,
                 trashedEarlier: replacements.trashedEarlier, waitingForTile: replacements.waitingForTile,
                 heldTileDeadlines: replacements.heldTileDeadlines, hidesRemote: false, adoptions: adoptions,
@@ -734,8 +742,8 @@ public final class PendingTimelinePresenter {
             snapshot: changed ? TimelineSnapshot(trustingOrderOf: merged) : input.shown,
             snapshotChanged: changed,
             localUIDs: localUIDs,
-            presentKeys: presentKeys,
-            absentKeys: absentKeys,
+            listedHandoffs: listedHandoffs,
+            absentHandoffs: absentHandoffs,
             listedSince: input.listedSince,
             newAnchors: newAnchors,
             tileKeys: replacements.tileKeys,

@@ -821,6 +821,54 @@ import Testing
         }
 
         @Test(.timeLimit(.minutes(1)))
+        func anAdmittedCrawlUsesTheLatestInventoryAfterSixOvertakingPublications() async throws {
+            let fixture = try await LocationInventoryFixture.make()
+            let release = InventoryGate()
+            defer { release.open() }
+            let prerequisite = Task { await release.wait() }
+            await fixture.publish(fixture.items, awaiting: prerequisite)
+            var replacements = 0
+            fixture.session.afterInventoryReadForTesting = {
+                guard replacements < 6 else { return }
+                replacements += 1
+                fixture.session.updateInventory([inventoryItem(replacements == 6 ? "a" : "b")])
+            }
+            release.open()
+            await prerequisite.value
+            await fixture.session.startingTask?.value
+
+            #expect(replacements == 6)
+            #expect(fixture.session.crawlStartsForTesting == 1)
+            if fixture.session.crawlStartsForTesting == 1 {
+                await fixture.finishAdmittedCrawl()
+                #expect(Set(fixture.probes.values) == [inventoryUID("a")])
+            }
+            await fixture.close()
+        }
+
+        @Test(.timeLimit(.minutes(1)))
+        func aPublicationDuringTheFinalRefreshAddsItsNewPhoto() async throws {
+            let fixture = try await LocationInventoryFixture.make()
+            let release = InventoryGate()
+            defer { release.open() }
+            let prerequisite = Task { await release.wait() }
+            await fixture.publish([inventoryItem("a")], awaiting: prerequisite)
+            var reads = 0
+            fixture.session.afterInventoryReadForTesting = {
+                reads += 1
+                // The first two reads admit the session and start the crawl. The next is its final refresh.
+                if reads == 3 { fixture.session.updateInventory([inventoryItem("a"), inventoryItem("b")]) }
+            }
+            release.open()
+            await prerequisite.value
+            await fixture.finishAdmittedCrawl()
+
+            #expect(reads >= 3)
+            #expect(Set(fixture.probes.values) == [inventoryUID("a"), inventoryUID("b")])
+            await fixture.close()
+        }
+
+        @Test(.timeLimit(.minutes(1)))
         func coalescedUnknownMutationsConsumeOneCompletePublication() async throws {
             let fixture = try await LocationInventoryFixture.make()
             fixture.seed(["b", "d"])

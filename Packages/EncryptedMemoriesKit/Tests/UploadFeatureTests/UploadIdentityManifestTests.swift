@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import UploadTestSupport
 import XCTest
 
@@ -626,6 +627,105 @@ final class UploadIdentityManifestTests: XCTestCase {
         XCTAssertNotNil(reopened.remoteContentRecord(contentHash: "hash-2", hashKeyEpoch: epoch))
         XCTAssertGreaterThan(reopened.remoteContentIndexHealth(hashKeyEpoch: epoch).unresolvedCount, 0)
         XCTAssertNil(reopened.remoteContentIndexBuildCheckpoint(hashKeyEpoch: epoch))
+    }
+
+    func testCancellingWhileWaitingForTheWriterKeepsTheStagedBuild() async throws {
+        let url = tempDir.appendingPathComponent(UploadIdentityManifestStore.databaseFileName)
+        let store = try XCTUnwrap(UploadIdentityManifestStore(url: url))
+        defer { store.close() }
+        let epoch = "epoch"
+        let prior = UploadRemoteContentIndexCheckpoint(eventID: "prior", refreshedAt: Date(timeIntervalSince1970: 1))
+        let next = UploadRemoteContentIndexCheckpoint(eventID: "next", refreshedAt: Date(timeIntervalSince1970: 2))
+        let priorRecord = UploadRemoteContentIndexRecord(
+            contentHash: "old", hashKeyEpoch: epoch, remoteLinkID: "old-link")
+        XCTAssertTrue(
+            store.seedRemoteContentIndex([priorRecord], unresolvedIssues: [], hashKeyEpoch: epoch, checkpoint: prior))
+        let build = try XCTUnwrap(
+            store.beginRemoteContentIndexBuild(
+                hashKeyEpoch: epoch, eventID: next.eventID, sourceFingerprint: "photos", total: 0,
+                updatedAt: next.refreshedAt))
+
+        var other: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(url.path, &other, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        let writer = try XCTUnwrap(other)
+        defer { sqlite3_close(writer) }
+        XCTAssertEqual(sqlite3_exec(writer, "BEGIN IMMEDIATE;", nil, nil, nil), SQLITE_OK)
+        let attemptedWrite = try SQLiteStatementFaults(in: store) {
+            $0.contains("DELETE FROM remote_content_index WHERE key_epoch=")
+        }
+        defer { attemptedWrite.stop() }
+        let connection = try storeConnection(store)
+        let gate = ManifestWriterWait()
+        defer { gate.release.signal() }
+        XCTAssertEqual(
+            connection.withLock {
+                sqlite3_busy_handler(
+                    connection.database,
+                    { context, attempts in
+                        guard attempts == 0, let context else { return 0 }
+                        let gate = Unmanaged<ManifestWriterWait>.fromOpaque(context).takeUnretainedValue()
+                        gate.arrived.continuation.yield(())
+                        gate.release.wait()
+                        return 1
+                    }, Unmanaged.passUnretained(gate).toOpaque())
+            }, SQLITE_OK)
+        let finishing = Task.detached {
+            defer { gate.arrived.continuation.finish() }
+            return store.finishRemoteContentIndexBuild(
+                remoteAssetRecords: [], hashKeyEpoch: epoch, buildID: build.buildID, checkpoint: next)
+        }
+        var waiting = gate.arrived.stream.makeAsyncIterator()
+        guard await waiting.next() != nil else {
+            XCTAssertEqual(sqlite3_exec(writer, "ROLLBACK;", nil, nil, nil), SQLITE_OK)
+            return XCTFail("The finishing task ended without waiting for the writer")
+        }
+        finishing.cancel()
+        XCTAssertEqual(sqlite3_exec(writer, "COMMIT;", nil, nil, nil), SQLITE_OK)
+        gate.release.signal()
+        let didCommit = await finishing.value
+
+        XCTAssertFalse(didCommit)
+        XCTAssertEqual(attemptedWrite.firedCount, 0)
+        XCTAssertEqual(store.remoteContentIndexCheckpoint(hashKeyEpoch: epoch), prior)
+        XCTAssertEqual(store.remoteContentIndexBuildCheckpoint(hashKeyEpoch: epoch), build)
+        XCTAssertEqual(store.remoteContentRecord(contentHash: "old", hashKeyEpoch: epoch), priorRecord)
+    }
+
+    func testCancellingBeforeTheCheckpointCommitKeepsTheStagedBuild() async throws {
+        let store = try makeStore()
+        let epoch = "epoch"
+        let prior = UploadRemoteContentIndexCheckpoint(eventID: "prior", refreshedAt: Date(timeIntervalSince1970: 1))
+        let next = UploadRemoteContentIndexCheckpoint(eventID: "next", refreshedAt: Date(timeIntervalSince1970: 2))
+        XCTAssertTrue(store.seedRemoteContentIndex([], unresolvedIssues: [], hashKeyEpoch: epoch, checkpoint: prior))
+        let build = try XCTUnwrap(
+            store.beginRemoteContentIndexBuild(
+                hashKeyEpoch: epoch, eventID: next.eventID, sourceFingerprint: "photos", total: 0,
+                updatedAt: next.refreshedAt))
+        let connection = try storeConnection(store)
+        XCTAssertEqual(
+            connection.withLock {
+                sqlite3_trace_v2(
+                    connection.database, UInt32(SQLITE_TRACE_PROFILE),
+                    { _, _, pointer, _ in
+                        guard let pointer, let sql = sqlite3_sql(OpaquePointer(pointer)),
+                            String(cString: sql).hasPrefix("DELETE FROM remote_content_build_checkpoint ")
+                        else { return 0 }
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        return 0
+                    }, nil)
+            }, SQLITE_OK)
+        defer { connection.withLock { _ = sqlite3_trace_v2(connection.database, 0, nil, nil) } }
+
+        let finishing = Task.detached {
+            store.finishRemoteContentIndexBuild(
+                remoteAssetRecords: [], hashKeyEpoch: epoch, buildID: build.buildID, checkpoint: next)
+        }
+        let didCommit = await finishing.value
+
+        XCTAssertTrue(finishing.isCancelled)
+        XCTAssertFalse(didCommit)
+        XCTAssertEqual(store.remoteContentIndexCheckpoint(hashKeyEpoch: epoch), prior)
+        XCTAssertEqual(store.remoteContentIndexBuildCheckpoint(hashKeyEpoch: epoch), build)
     }
 
     func testChangedRemoteBuildFrontierDiscardsPartialStaging() throws {
@@ -1367,4 +1467,9 @@ final class UploadIdentityManifestTests: XCTestCase {
     func testRecordInvalidWhenSourceIdentifierChanged() {
         XCTAssertFalse(makeRecord().isValid(for: descriptor(identifier: "/photos/other.HEIC")))
     }
+}
+
+private final class ManifestWriterWait: Sendable {
+    let arrived = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let release = DispatchSemaphore(value: 0)
 }

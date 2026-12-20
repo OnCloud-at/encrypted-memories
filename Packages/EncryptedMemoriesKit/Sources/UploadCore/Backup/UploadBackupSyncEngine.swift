@@ -364,7 +364,7 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 throw Self.localStateError("Backup source exclusion could not be read")
             }
         }
-        recordHandoffsOfLocalSettles(candidates, decisions: decisions, except: settledByProof)
+        try recordHandoffsOfLocalSettles(candidates, decisions: decisions, except: settledByProof)
         var entries: [UploadBackupSyncQueueEntry] = []
         entries.reserveCapacity(candidates.count)
         for (index, (candidate, decision)) in zip(candidates, decisions).enumerated()
@@ -383,49 +383,49 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         return result
     }
 
-    /// A revision that the local check settles without moving bytes (a favorite, an album, other metadata) holds the
-    /// content of the source's settled revision. While that revision's Proton photo is not listed yet, the new
-    /// revision takes over its handoff, so the photo stays in the grid also after a relaunch. Only the handoff of the
-    /// source's one settled queue row qualifies: an older handoff can outlive a newer acknowledged one, which the
-    /// store deletes after seven days, and name a photo that an edit moved to the Proton trash. Revision values do not
-    /// order a burst main (its revision is hashed), so with several settled rows nothing is taken over. Best effort: a
-    /// failed read or record leaves the row as the local check decided. A source that the person excluded meanwhile
-    /// takes nothing over, so this record never schedules a trash.
+    /// Carry a handoff across metadata revisions while each settled predecessor still names the same unlisted photo.
+    /// A missing, acknowledged or different predecessor leaves that photo to the Proton listing.
     private func recordHandoffsOfLocalSettles(
         _ candidates: [UploadBackupAssetCandidate], decisions: [UploadBackupCheckDecision], except proven: Set<Int>
-    ) {
+    ) throws {
         guard let events else { return }
         let settled = candidates.indices.filter { index in
             guard !proven.contains(index), case .alreadyBackedUp = decisions[index] else { return false }
             return true
         }
         guard !settled.isEmpty else { return }
-        let handoffs = events.latestUnacknowledgedHandoffs(of: settled.map { candidates[$0].snapshot.source })
+        let handoffs = try events.latestUnacknowledgedHandoffs(of: settled.map { candidates[$0].snapshot.source })
         let withHandoff = settled.filter { handoffs[candidates[$0].snapshot.source] != nil }
         guard !withHandoff.isEmpty else { return }
         var rows: [UploadBackupQueueRowState] = []
         for (kind, indices) in Dictionary(grouping: withHandoff, by: { candidates[$0].snapshot.source.kind }) {
             let identifiers = Set(indices.map { candidates[$0].snapshot.source.identifier })
-            // An unknown read takes nothing over; the rows settle as the local check decided.
-            if case .found(let kindRows) = StoreLookup(catchingRows: {
-                try queue.decisionRows(kind: kind, identifiers: identifiers)
-            }) {
-                rows += kindRows
-            }
+            rows += try queue.decisionRows(kind: kind, identifiers: identifiers)
         }
+        let settledRowsBySource = Dictionary(grouping: rows.filter { $0.state.isBackedUp }, by: \.source)
         var found: [BackupFoundHandoff] = []
+        var priorRevisions: [PendingSourceKey: Set<UploadBackupRevision>] = [:]
         for index in withHandoff {
             let snapshot = candidates[index].snapshot
             guard let handoff = handoffs[snapshot.source] else { continue }
-            let settledRevisions = rows.filter {
-                $0.source == snapshot.source && $0.revision != snapshot.revision && $0.state.isBackedUp
-            }.map(\.revision)
-            guard settledRevisions == [handoff.revision] else { continue }
+            let settledRevisions = settledRowsBySource[snapshot.source, default: []].map(\.revision)
+            guard !settledRevisions.isEmpty, !settledRevisions.contains(snapshot.revision) else { continue }
+            // A crash can leave the inherited handoff ahead of its queue row. Its UID must still match each
+            // settled revision with a handoff before the next revision can inherit it.
+            let chain = Set(settledRevisions).union([handoff.revision])
+            guard try events.canInheritHandoff(handoff, revisions: chain) else { continue }
+            priorRevisions[handoff.key] = chain
             found.append(
                 BackupFoundHandoff(
                     source: snapshot.source, revision: snapshot.revision, remote: handoff.remote, kind: handoff.kind))
         }
-        _ = events.recordFoundHandoffs(found)
+        let recorded = events.recordFoundHandoffs(found, inheriting: priorRevisions)
+        guard recorded.count == found.count else { throw UploadError.internalFailure(.pendingHandoffNotSaved) }
+        for (index, item) in found.enumerated() where recorded[index] == .failed {
+            if events.exclusion(of: item.source) != .excluded {
+                throw UploadError.internalFailure(.pendingHandoffNotSaved)
+            }
+        }
     }
 
     public func missingSourceDiscardGeneration() async throws -> Int64 {

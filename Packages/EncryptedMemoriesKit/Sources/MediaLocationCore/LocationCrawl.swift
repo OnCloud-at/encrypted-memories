@@ -6,6 +6,7 @@ import PhotosCore
 public struct LocationCrawlInventory: Sendable, Equatable {
     public let uids: [PhotoUID]
     public let captureDates: [PhotoUID: Date]
+    static let preparationBatchSize = 256
 
     public init(uids: [PhotoUID] = [], captureDates: [PhotoUID: Date] = [:]) {
         self.uids = uids
@@ -14,11 +15,19 @@ public struct LocationCrawlInventory: Sendable, Equatable {
 
     /// Builds the one canonical newest-first crawl inventory used by every platform shell.
     public init(items: [PhotoItem]) {
-        uids = items.reversed().map(\.uid)
-        captureDates = Dictionary(
-            items.map { ($0.uid, $0.captureTime) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        self = Self(items: items, canContinue: { true }) ?? Self()
+    }
+
+    init?(items: [PhotoItem], canContinue: () -> Bool) {
+        var uids: [PhotoUID] = []
+        var dates: [PhotoUID: Date] = [:]
+        for (offset, item) in items.reversed().enumerated() {
+            if offset.isMultiple(of: Self.preparationBatchSize), !canContinue() { return nil }
+            uids.append(item.uid)
+            dates[item.uid] = item.captureTime
+        }
+        guard canContinue() else { return nil }
+        self.init(uids: uids, captureDates: dates)
     }
 }
 
@@ -42,7 +51,7 @@ public actor LocationCrawl {
     private var generation: UInt64 = 0
     private var accountUID: String?
     private let throttle: Duration
-    private let backoff: Duration
+    let backoff: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let mergeEvery: Int
     private let saveEvery: Int
@@ -110,24 +119,63 @@ public actor LocationCrawl {
                 return await isCurrent()
             }
 
+            func waitUntilReady(scanned: Int, total: Int) async -> Bool {
+                var yieldWait = LocationCrawlYieldWait(base: backoff)
+                var waited = false
+                while await shouldYield() {
+                    guard await current() else { return false }
+                    if !waited {
+                        waited = true
+                        log("[LocationCrawl] backing off scanned=\(scanned)/\(total)")
+                    }
+                    do {
+                        // The device signal can end its wait early. Other waits check at the base interval.
+                        try await waitWhileYielding(await stateCanEndTheWait() ? yieldWait.next() : backoff)
+                    } catch {
+                        return false
+                    }
+                }
+                guard await current() else { return false }
+                if waited { log("[LocationCrawl] resumed scanned=\(scanned)/\(total)") }
+                return true
+            }
+
+            guard await waitUntilReady(scanned: 0, total: uids.count) else { return }
             let alreadyIndexed = await index.indexedUIDs()
             guard await current() else { return }
             var queued = alreadyIndexed
             var pending: [PhotoUID] = []
             var dates = captureDates
-            var inventoryCall = LocationCrawlInventory(uids: uids, captureDates: captureDates)
-            if let inventory {
-                let currentInventory = await inventory()
-                inventoryCall = LocationCrawlInventory(
-                    uids: uids + currentInventory.uids,
-                    captureDates: currentInventory.captureDates
-                )
-                dates.merge(currentInventory.captureDates, uniquingKeysWith: { _, current in current })
+            func addUIDs(_ uids: [PhotoUID], scanned: Int, total: Int) async -> Bool {
+                for (offset, uid) in uids.enumerated() {
+                    if offset.isMultiple(of: LocationCrawlInventory.preparationBatchSize),
+                        !(await waitUntilReady(scanned: scanned, total: total))
+                    {
+                        return false
+                    }
+                    if queued.insert(uid).inserted { pending.append(uid) }
+                }
+                return true
             }
-            for (offset, uid) in inventoryCall.uids.enumerated() {
-                if offset.isMultiple(of: 256), !(await current()) { return }
-                if queued.insert(uid).inserted { pending.append(uid) }
+
+            func readAndAddInventory(scanned: Int, total: Int) async -> Bool {
+                guard let inventory else { return await current() }
+                guard await waitUntilReady(scanned: scanned, total: total) else { return false }
+                let refreshed = await inventory()
+                guard await waitUntilReady(scanned: scanned, total: total) else { return false }
+                for (offset, pair) in refreshed.captureDates.enumerated() {
+                    if offset.isMultiple(of: LocationCrawlInventory.preparationBatchSize),
+                        !(await waitUntilReady(scanned: scanned, total: total))
+                    {
+                        return false
+                    }
+                    dates[pair.key] = pair.value
+                }
+                return await addUIDs(refreshed.uids, scanned: scanned, total: total)
             }
+            guard await addUIDs(uids, scanned: 0, total: uids.count),
+                await readAndAddInventory(scanned: 0, total: uids.count)
+            else { return }
 
             var progress = PhotoLocationScanProgress(
                 phase: .scanning,
@@ -148,7 +196,6 @@ public actor LocationCrawl {
             var sinceSave = 0
             var sinceLog = 0
             var failureCategories: [String: Int] = [:]
-            var loggedBackoff = false
             var nextIndex = 0
 
             func mergeNow() async -> Bool {
@@ -164,14 +211,8 @@ public actor LocationCrawl {
             }
 
             func refreshInventoryIfCurrent() async -> Bool {
-                guard let inventory else { return await current() }
-                guard await current() else { return false }
-                let refreshed = await inventory()
-                dates.merge(refreshed.captureDates, uniquingKeysWith: { _, current in current })
-                for (offset, uid) in refreshed.uids.enumerated() {
-                    if offset.isMultiple(of: 256), !(await current()) { return false }
-                    if queued.insert(uid).inserted { pending.append(uid) }
-                }
+                guard inventory != nil else { return await current() }
+                guard await readAndAddInventory(scanned: progress.scanned, total: progress.total) else { return false }
                 progress.total = pending.count
                 await index.updateScanProgress(progress)
                 return await current()
@@ -201,30 +242,7 @@ public actor LocationCrawl {
 
             while true {
                 while nextIndex < pending.count {
-                    guard await current() else { return }
-                    var yieldWait = LocationCrawlYieldWait(base: backoff)
-                    while await shouldYield() {
-                        guard await current() else { return }
-                        if !loggedBackoff {
-                            loggedBackoff = true
-                            log(
-                                "[LocationCrawl] backing off scanned=\(progress.scanned)/\(progress.total)"
-                            )
-                        }
-                        do {
-                            // A wait that the device state can end early may be long. Any other wait is polled at the
-                            // base interval, so the crawl continues as soon as before.
-                            try await waitWhileYielding(await stateCanEndTheWait() ? yieldWait.next() : backoff)
-                        } catch {
-                            return
-                        }
-                    }
-                    guard await current() else { return }
-                    if loggedBackoff {
-                        loggedBackoff = false
-                        log("[LocationCrawl] resumed scanned=\(progress.scanned)/\(progress.total)")
-                    }
-
+                    guard await waitUntilReady(scanned: progress.scanned, total: progress.total) else { return }
                     let uid = pending[nextIndex]
                     nextIndex += 1
                     guard await current() else { return }

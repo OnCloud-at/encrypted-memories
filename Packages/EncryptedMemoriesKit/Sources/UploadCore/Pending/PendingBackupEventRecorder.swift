@@ -8,18 +8,8 @@ public enum PendingRuntimeEvent: Sendable, Equatable {
     case handoff(PendingHandoff, PendingHandoffOutcome)
     /// Handoffs that one batch recorded together.
     case handoffs([PendingRecordedHandoff])
+    case excludedUpload(PendingSourceKey)
     case progress(PendingSourceKey, UploadBackupRevision, step: Int?)
-}
-
-/// A handoff that the store wrote, with the answer of the write.
-public struct PendingRecordedHandoff: Sendable, Equatable {
-    public let handoff: PendingHandoff
-    public let outcome: PendingHandoffOutcome
-
-    public init(handoff: PendingHandoff, outcome: PendingHandoffOutcome) {
-        self.handoff = handoff
-        self.outcome = outcome
-    }
 }
 
 /// The runner's event sink. It writes durable facts to the pending store synchronously, then forwards every
@@ -283,90 +273,82 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
         record(source: source, revision: revision, remote: remote, kind: kind, trashesExcluded: false)
     }
 
-    /// Writes the found handoffs in one transaction and tells the coordinator once. The store keeps the first time of a
-    /// repeated upload record, so an uploaded handoff reads its stored time back, as `recordFoundHandoff` does. A read
-    /// that fails answers `.failed` for that source only. A handoff of another kind equals the stored row as far as the
-    /// stored precision of the time reaches (seconds since 1970 as a double).
+    /// Writes the found handoffs in one transaction.
     public func recordFoundHandoffs(_ found: [BackupFoundHandoff]) -> [PendingHandoffOutcome] {
+        recordFoundHandoffs(found, inheriting: [:])
+    }
+
+    public func recordFoundHandoffs(
+        _ found: [BackupFoundHandoff], inheriting priorRevisions: [PendingSourceKey: Set<UploadBackupRevision>]
+    ) -> [PendingHandoffOutcome] {
         guard !found.isEmpty else { return [] }
         let createdAt = now()
-        var handoffs = found.map {
+        let handoffs = found.map {
             PendingHandoff(
                 key: PendingSourceKey($0.source), revision: $0.revision, remote: $0.remote, kind: $0.kind,
                 createdAt: createdAt)
         }
-        var outcomes = store.recordFoundHandoffs(handoffs)
-        for index in handoffs.indices where outcomes[index] != .failed && handoffs[index].kind == .uploaded {
-            let handoff = handoffs[index]
-            guard case .readable(let stored?) = store.handoffRead(for: handoff.key, revision: handoff.revision) else {
-                outcomes[index] = .failed
-                continue
-            }
-            handoffs[index] = PendingHandoff(
-                key: handoff.key, revision: handoff.revision, remote: handoff.remote, kind: handoff.kind,
-                createdAt: stored.createdAt)
-        }
+        let verified = store.recordVerifiedFoundHandoffs(handoffs, inheriting: priorRevisions)
         var recorded: [PendingRecordedHandoff] = []
-        for ((item, handoff), outcome) in zip(zip(found, handoffs), outcomes) where outcome != .failed {
-            if item.source.resource == .primary {
-                replacementLedger.recordHandoff(handoff) { [replacementJournal] in
-                    // Without a journal nothing is superseded.
-                    guard let replacementJournal else { return [] }
-                    return replacementJournal.entry(for: item.source).allSuperseded
-                }
-            }
-            recorded.append(PendingRecordedHandoff(handoff: handoff, outcome: outcome))
+        for (item, handoff) in zip(found, verified) {
+            guard let handoff, !handoff.handoff.acknowledged else { continue }
+            registerHandoff(handoff.handoff, source: item.source)
+            recorded.append(handoff)
         }
-        guard !recorded.isEmpty else { return outcomes }
-        handoffCount.withLock { $0 += recorded.count }
-        continuation.yield(.handoffs(recorded))
-        return outcomes
+        if !recorded.isEmpty { publish(.handoffs(recorded), count: recorded.count) }
+        return verified.map { $0?.outcome ?? .failed }
     }
 
     private func record(
         source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID, kind: PendingHandoffKind,
         trashesExcluded: Bool
     ) -> PendingHandoffOutcome {
-        var handoff = PendingHandoff(
-            key: PendingSourceKey(source),
-            revision: revision,
-            remote: remote,
-            kind: kind,
-            createdAt: now()
-        )
-        let outcome = store.recordHandoff(handoff, trashesExcluded: trashesExcluded)
-        guard outcome != .failed else { return outcome }
-        // The store keeps the first time of a repeated upload record, and the coordinator orders by that time.
-        guard case .readable(let stored?) = store.handoffRead(for: handoff.key, revision: revision) else {
-            return .failed
+        let handoff = PendingHandoff(
+            key: PendingSourceKey(source), revision: revision, remote: remote, kind: kind, createdAt: now())
+        guard let item = store.recordVerifiedHandoff(handoff, trashesExcluded: trashesExcluded) else { return .failed }
+        if !item.handoff.acknowledged {
+            registerHandoff(item.handoff, source: source)
+            publish(.handoff(item.handoff, item.outcome), count: 1)
+        } else if item.outcome == .excludedRemoteNeedsTrash {
+            continuation.yield(.excludedUpload(item.handoff.key))
         }
-        if stored.createdAt != handoff.createdAt {
-            handoff = PendingHandoff(
-                key: handoff.key, revision: revision, remote: remote, kind: kind, createdAt: stored.createdAt)
+        return item.outcome
+    }
+
+    private func registerHandoff(_ handoff: PendingHandoff, source: UploadSourceIdentity) {
+        guard source.resource == .primary else { return }
+        replacementLedger.recordHandoff(handoff) { [replacementJournal] in
+            guard let replacementJournal else { return [] }
+            return replacementJournal.entry(for: source).allSuperseded
         }
-        if source.resource == .primary {
-            replacementLedger.recordHandoff(handoff) { [replacementJournal] in
-                // Without a journal nothing is superseded.
-                guard let replacementJournal else { return [] }
-                return replacementJournal.entry(for: source).allSuperseded
-            }
-        }
-        handoffCount.withLock { $0 += 1 }
-        continuation.yield(.handoff(handoff, outcome))
-        return outcome
+    }
+
+    private func publish(_ event: PendingRuntimeEvent, count: Int) {
+        handoffCount.withLock { $0 += count }
+        continuation.yield(event)
     }
 
     public func latestUnacknowledgedHandoffs(
         of sources: [UploadSourceIdentity]
-    ) -> [UploadSourceIdentity: PendingHandoff] {
+    ) throws -> [UploadSourceIdentity: PendingHandoff] {
         guard !sources.isEmpty else { return [:] }
-        let latest = store.latestHandoffs(for: sources.map(PendingSourceKey.init))
+        let latest = store.latestHandoffsRead(for: sources.map(PendingSourceKey.init))
         var handoffs: [UploadSourceIdentity: PendingHandoff] = [:]
         for source in sources {
-            guard let handoff = latest[PendingSourceKey(source)], !handoff.acknowledged else { continue }
-            handoffs[source] = handoff
+            guard case .readable(let handoff)? = latest[PendingSourceKey(source)] else { continue }
+            if let handoff, !handoff.acknowledged { handoffs[source] = handoff }
         }
         return handoffs
+    }
+
+    public func canInheritHandoff(_ handoff: PendingHandoff, revisions: Set<UploadBackupRevision>) throws -> Bool {
+        for revision in revisions {
+            guard case .readable(let predecessor) = store.handoffRead(for: handoff.key, revision: revision) else {
+                throw UploadError.internalFailure(.pendingHandoffNotSaved)
+            }
+            guard predecessor?.remote == handoff.remote, predecessor?.acknowledged == false else { return false }
+        }
+        return true
     }
 
     public func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? {

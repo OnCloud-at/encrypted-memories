@@ -103,8 +103,8 @@ public final class PendingGridSession {
             ledger.replacementHandoffs()
         })
         self.photoBackup = photoBackup
-        presenter.onRemotePresence = { [coordinator] keys in
-            Task { await coordinator.noteRemotePresence(keys) }
+        presenter.onRemotePresence = { [coordinator] handoffs in
+            Task { await coordinator.noteRemotePresence(handoffs) }
         }
         presenter.onRemoteAbsence = { [coordinator] absent, listedSince in
             Task { await coordinator.noteRemoteAbsence(absent, listedSince: listedSince) }
