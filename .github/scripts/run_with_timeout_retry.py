@@ -87,9 +87,10 @@ def end_group(process):
 
     The leader (a shell script) ends on TERM at once, and the real work (xcodebuild) runs in a child. KILL right after the
     leader would take the grace away from that child and leave its result bundle without screenshots and hierarchies.
-    The last KILL also covers a child that outlives its leader, and it raises when the end of the group is not confirmed."""
+    The last KILL also covers a child that outlives its leader. Return whether TERM was delivered, or raise when the
+    end of the group is unconfirmed."""
     if not signal_group(process, signal.SIGTERM):
-        return
+        return False
     deadline = time.monotonic() + KILL_GRACE_SECONDS
     while not group_gone(process) and time.monotonic() < deadline:
         time.sleep(POLL_SECONDS)
@@ -99,6 +100,13 @@ def end_group(process):
             if time.monotonic() >= deadline:
                 raise RuntimeError("The test process group did not end after KILL.")
             time.sleep(POLL_SECONDS)
+    return True
+
+
+def discard_stdout():
+    # Prevent a second broken pipe when Python flushes standard output at exit.
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), sys.stdout.fileno())
 
 
 def copy_output(process, capture):
@@ -110,9 +118,7 @@ def copy_output(process, capture):
         sys.stdout.buffer.write(chunk)
         sys.stdout.buffer.flush()
     except BrokenPipeError:
-        # Prevent a second broken pipe when Python flushes standard output at exit.
-        with open(os.devnull, "wb") as sink:
-            os.dup2(sink.fileno(), sys.stdout.fileno())
+        discard_stdout()
         raise
     return True
 
@@ -166,8 +172,11 @@ def run_attempt(command, seconds, capture=None, *, env=None):
                         # Reap a leader that exited on the deadline, even when a descendant kept the pipe open.
                         status = process.poll()
                     if capture is not None or status is None or status < 0 or interrupted is not None:
-                        end_group(process)
-                        process.wait()
+                        signalled = end_group(process)
+                        waited = process.wait()
+                        # A signal sent to a descendant is not evidence that the deadline ended the leader.
+                        if status is None and (not signalled or waited not in (-signal.SIGTERM, -signal.SIGKILL)):
+                            status = waited
                     if capture is not None and not capture_error:
                         try:
                             while copy_output(process, capture):
@@ -198,7 +207,7 @@ def swift_pass_count(text):
     started, reported = False, None
     active, passed = {}, set()
     for line in text.splitlines():
-        line = line.lstrip(" \t")
+        line = evidence.record_text(line)
         if line.startswith("✘ "):
             raise ValueError("a Swift Testing failure was recorded")
         if not re.match(r"^[◇✔━] Test ", line):
@@ -234,10 +243,14 @@ def can_retry_bundle(bundle, log):
         return False
     try:
         summary = evidence.read_summary(Path(bundle), timeout=30)
-        _, passed, failed, skipped, expected = evidence.summary_counts(summary)
+        counts = evidence.summary_counts(summary)
+        _, passed, failed, skipped, expected = counts
         text = evidence.plain(Path(log).read_text(encoding="utf-8"))
         if any(evidence.CASE_ERROR.search(line) or evidence.ERROR_DIAGNOSTIC.search(line)
-               or evidence.FAILED_TEST_RUN.search(line) for line in map(str.strip, text.splitlines())):
+               or evidence.CRASH_DIAGNOSTIC.search(line) or evidence.RUNNER_ERROR.fullmatch(line)
+               or evidence.FAILED_TEST_RUN.search(line) for line in map(evidence.record_text, text.splitlines())):
+            return False
+        if not evidence.configurations_agree(summary, counts):
             return False
         cases = evidence.case_results(text, require_complete=True)
         swift_passed = swift_pass_count(text)
@@ -258,6 +271,15 @@ def move_bundle_aside():
 
 
 def main(argv):
+    try:
+        return run_command(argv)
+    except BrokenPipeError:
+        discard_stdout()
+        print("Cannot write the test status to standard output.", file=sys.stderr)
+        return 74
+
+
+def run_command(argv):
     if len(argv) < 3:
         print(__doc__, file=sys.stderr)
         return 64

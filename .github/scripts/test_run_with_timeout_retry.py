@@ -36,6 +36,103 @@ class RunWithTimeoutRetryTests(unittest.TestCase):
                 self.assertEqual(65, retry.run_attempt(["test"], 1, BytesIO()))
             self.assertEqual({123}, retired)
 
+    def test_a_leader_that_exits_before_term_keeps_its_status(self):
+        for signal_delivered, exit_status, expected in ((False, 65, 65), (True, 65, 65),
+                                                        (True, -signal.SIGTERM, None)):
+            child = Mock(pid=123)
+            child.poll.return_value = None
+            child.wait.return_value = exit_status
+
+            def send(_child, signum):
+                return signal_delivered if signum == signal.SIGTERM else False
+
+            with self.subTest(signal_delivered=signal_delivered, exit_status=exit_status), \
+                    patch.object(subprocess, "Popen", return_value=child), patch.object(retry.os, "set_blocking"), \
+                    patch.object(retry, "signal_group", side_effect=send), patch.object(retry, "group_gone", return_value=True), \
+                    patch.object(retry, "copy_output", return_value=False), \
+                    patch.object(retry.time, "monotonic", side_effect=[0, 1, 1]):
+                self.assertEqual(expected, retry.run_attempt(["test"], 1, BytesIO()))
+
+    def test_a_passing_summary_cannot_cover_tool_or_runner_failures(self):
+        case = "Test Case '-[Kit.Tests testCase]'"
+        passed = f"{case} started.\n{case} passed (0.01 seconds).\n"
+        summary = {"result": "Passed", "totalTestCount": 1, "passedTests": 1,
+                   "failedTests": 0, "skippedTests": 0, "expectedFailures": 0, "testFailures": []}
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "attempt.log"
+            for diagnostic in (
+                "xcodebuild: error: Failed to build project",
+                "EncryptedMemoriesMobileTests-Runner (123) encountered an error "
+                "(The test runner crashed while preparing to run tests)",
+                "[ResourcePermit] action=acquire inte✘ Test stale() failed after 0.02 seconds with 1 issue.",
+            ):
+                log.write_text(passed + diagnostic + "\n")
+                with self.subTest(diagnostic=diagnostic), patch.object(retry.evidence, "read_summary", return_value=summary):
+                    self.assertFalse(retry.can_retry_bundle(directory, log))
+
+    def test_device_repetitions_must_agree_with_the_aggregate_and_the_log(self):
+        case = "Test Case '-[Kit.Tests testCase]'"
+        counts = {"passedTests": 1, "failedTests": 0, "skippedTests": 0, "expectedFailures": 0}
+        summary = {"result": "Passed", "totalTestCount": 1, **counts, "testFailures": []}
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "attempt.log"
+            log.write_text(f"{case} started.\n{case} passed (0.01 seconds).\n")
+            for fields, agrees in (({}, True), ({"failedTests": 1}, False), ({"passedTests": 2}, False)):
+                bundle = dict(summary, devicesAndConfigurations=[dict(counts, **fields)])
+                with self.subTest(fields=fields), patch.object(retry.evidence, "read_summary", return_value=bundle):
+                    self.assertEqual(agrees, retry.can_retry_bundle(directory, log))
+
+    def test_closed_stdout_during_the_timeout_report_returns_an_output_error(self):
+        script = (f"import sys; sys.path.insert(0, {str(SCRIPT.parent)!r}); "
+                  "import run_with_timeout_retry as retry; retry.run_attempt = lambda *a, **k: None; "
+                  "sys.exit(retry.main(['wrapper', '1', 'test']))")
+        with subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            child.stdout.close()
+            self.assertEqual(74, child.wait(timeout=10), child.stderr.read().decode())
+
+    def test_an_exited_leader_retires_its_group_before_draining_output(self):
+        import stop_after_failed_cases as stop
+
+        child = Mock(pid=123, returncode=65)
+        child.poll.return_value = 65
+        retired = set()
+
+        def read_output(_fd, _size):
+            if retired:
+                return b"buffered output\n" if not output.getvalue() else b""
+            raise AssertionError("the orphan pipe was read before retiring the group")
+
+        console = Mock(buffer=BytesIO())
+        with patch.object(stop.subprocess, "Popen", return_value=child), \
+                patch.object(stop, "stop_command", side_effect=lambda command: retired.add(command.pid)), \
+                patch.object(stop.signal, "signal"), patch.object(stop.os, "set_blocking"), \
+                patch.object(stop.select, "select", return_value=([child.stdout], [], [])), \
+                patch.object(stop.os, "read", side_effect=read_output), patch.object(stop.sys, "stdout", console):
+            output = console.buffer
+            self.assertEqual(65, stop.main(["wrapper", "0", "test"]))
+        self.assertEqual(b"buffered output\n", output.getvalue())
+        self.assertEqual({123}, retired)
+
+    def test_timestamped_passes_break_a_streak_and_quoted_diagnostics_leave_it_intact(self):
+        import stop_after_failed_cases as stop
+
+        def lines(name, result, prefix=""):
+            case = f"{prefix}Test Case '-[Kit.Tests {name}]'"
+            return f"{case} started.\n{case} {result} (0.01 seconds).\n".encode().splitlines(keepends=True)
+
+        before = lines("testA", "failed") + lines("testB", "failed")
+        after = lines("testC", "failed")
+        quoted = b"[ResourcePermit] action=acquire message: Test Case '-[Kit.Tests testQuoted]' passed (0.01 seconds).\n"
+        for between, status in ((lines("testPass", "passed", "2026-12-01 11:22:33 "), 65), ([quoted], 123)):
+            child = Mock(pid=123, returncode=65)
+            console = Mock(buffer=BytesIO())
+            with self.subTest(between=between), patch.object(stop.subprocess, "Popen", return_value=child), \
+                    patch.object(stop.signal, "signal"), patch.object(stop, "stop_command"), \
+                    patch.dict(os.environ, GITHUB_ACTIONS="true"), patch.object(stop.sys, "stdout", console), \
+                    patch.object(stop, "output_lines", return_value=iter(before + between + after)):
+                self.assertEqual(status, stop.main(["wrapper", "3", "test"]))
+                self.assertNotIn("Uncertain UI test evidence", "".join(call.args[0] for call in console.write.call_args_list))
+
     def test_a_passing_bundle_requires_positive_and_consistent_log_evidence(self):
         case = "Test Case '-[Kit.Tests testCase]'"
         start = f"{case} started.\n"
@@ -118,7 +215,7 @@ class RunWithTimeoutRetryTests(unittest.TestCase):
                 patch.object(stop, "output_lines", return_value=iter(lines)), \
                 patch.object(stop, "stop_command", side_effect=lambda command: stopped.add(command.pid)):
             self.assertEqual(65, stop.main(["wrapper", "3", "test"]))
-        self.assertEqual(set(), stopped)
+        self.assertEqual({123}, stopped)
         self.assertNotIn("Uncertain UI test evidence", "".join(call.args[0] for call in output.write.call_args_list))
 
     def test_a_worker_verdict_cannot_consume_a_serial_start(self):
@@ -126,10 +223,10 @@ class RunWithTimeoutRetryTests(unittest.TestCase):
 
         active = set()
         stop.case_result("Test Case '-[Kit.Tests testA]' started.", active)
-        for record in ("Test case 'Kit.Tests.testA()' failed on 'Phone' (0.01 seconds)",
-                       "[ResourcePermit] action=acquire message: Test Case '-[Kit.Tests testA]' failed (0.01 seconds)."):
-            with self.subTest(record=record), self.assertRaises(ValueError):
-                stop.case_result(record, active)
+        with self.assertRaises(ValueError):
+            stop.case_result("Test case 'Kit.Tests.testA()' failed on 'Phone' (0.01 seconds)", active)
+        self.assertIsNone(stop.case_result(
+            "[ResourcePermit] action=acquire message: Test Case '-[Kit.Tests testA]' failed (0.01 seconds).", active))
         self.assertEqual((("Kit.Tests", "testA"), "passed"),
                          stop.case_result("Test Case '-[Kit.Tests testA]' passed (0.01 seconds).", active))
 

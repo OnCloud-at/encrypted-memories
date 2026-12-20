@@ -67,15 +67,22 @@ def stop_command(process):
             end_group(process)
 
 
-def output_lines(process):
+def output_lines(process, retire):
     pending = b""
+    fd = process.stdout.fileno()
+    os.set_blocking(fd, False)
     while True:
-        if not select.select([process.stdout], [], [], POLL_SECONDS)[0]:
-            status = process.poll()
-            if status is not None and status < 0:
+        exited = process.poll() is not None
+        if exited:
+            retire()
+        elif not select.select([process.stdout], [], [], POLL_SECONDS)[0]:
+            continue
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            if exited:
                 break
             continue
-        chunk = os.read(process.stdout.fileno(), 65536)
         if not chunk:
             break
         lines = (pending + chunk).split(b"\n")
@@ -95,30 +102,34 @@ def main(argv):
     # signal that arrives while it starts must still end it. The signal is kept until the process exists.
     state = {"process": None, "signal": None}
 
+    def retire():
+        command = state["process"]
+        if command is not None:
+            state["process"] = None
+            stop_command(command)
+
     def forward(signum, _frame):
         if state["signal"] is not None:
             return
         state["signal"] = signum
         if state["process"] is not None:
-            stop_command(state["process"])
+            retire()
             sys.exit(128 + signum)
 
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, forward)
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     state["process"] = process
-    if state["signal"] is not None:
-        stop_command(process)
-        process.stdout.close()
-        process.wait()
-        return 128 + state["signal"]
     failed, active = [], set()
     failed_iterations = {}
     annotate = os.environ.get("GITHUB_ACTIONS") == "true"
     iterations = 2 if "-retry-tests-on-failure" in os.environ.get("IOS_TEST_EXTRA_XCODEBUILD_ARGS", "").split() else 1
     stopped = False
     try:
-        for raw in output_lines(process):
+        if state["signal"] is not None:
+            retire()
+            return 128 + state["signal"]
+        for raw in output_lines(process, retire):
             sys.stdout.buffer.write(raw)
             sys.stdout.buffer.flush()
             if stopped:
@@ -147,35 +158,31 @@ def main(argv):
                 failed.append(case)
                 if len(failed) >= limit:
                     stopped = True
-                    stop_command(process)
+                    retire()
                     names = [short_name(case) for case in failed][:MAX_NAMES]
                     text = "; ".join(names) + (f"; and {len(failed) - MAX_NAMES} more" if len(failed) > MAX_NAMES else "")
                     print(f"::error title=UI tests stopped after {len(failed)} failed cases in a row::{text}", flush=True)
                     summarize(f"UI tests: stopped after {len(failed)} different failed test cases in a row. "
                               f"The cases that did not run yet have no result. Failed: {text}.")
     except BrokenPipeError:
-        stop_command(process)
+        retire()
         # Avoid a second broken pipe when Python flushes standard output at exit.
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), sys.stdout.fileno())
         return 128 + signal.SIGPIPE
     except BaseException:
-        if state["signal"] is None:
-            stop_command(process)
+        retire()
         raise
     finally:
         process.stdout.close()
         process.wait()
-    status = process.returncode
+    retire()
+    if state["signal"] is not None:
+        return 128 + state["signal"]
     if stopped:
         return STOPPED_STATUS
-    if status < 0:
-        try:
-            stop_command(process)
-        except (OSError, RuntimeError) as error:
-            print(f"Test process cleanup could not be confirmed: {error}", file=sys.stderr)
-        return 128 - status
-    return status
+    status = process.returncode
+    return 128 - status if status < 0 else status
 
 
 if __name__ == "__main__":

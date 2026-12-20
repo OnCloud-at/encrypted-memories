@@ -19,7 +19,8 @@ from pathlib import Path
 
 # Isolated invocation omits the script directory from Python's import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nightly_ui_evidence import CASE_ERROR, ERROR_DIAGNOSTIC, case_results, plain
+from nightly_ui_evidence import (CASE_ERROR, CRASH_DIAGNOSTIC, ERROR_DIAGNOSTIC, FAILED_TEST_RUN,
+                                 RUNNER_ERROR, case_results, plain, record_text)
 
 MAX_CASES = 20
 
@@ -121,12 +122,12 @@ def blocking_error(text, cases, swift=()):
     if log.count("◇ Test run started") != len(SWIFT_TESTING_PASSED_RUN.findall(log)) + failed_runs:
         return "incomplete Swift Testing run"
     names = {f"{klass} {method}" for klass, method in cases}
-    for line in log.splitlines():
-        if "error:" not in line:
-            continue
+    for raw in log.splitlines():
+        line = record_text(raw)
         # Concurrent output can put two diagnostics on one line. Ignore only the known case headers.
         if (any(error["name"] not in names for error in CASE_ERROR.finditer(line))
-                or ERROR_DIAGNOSTIC.search(CASE_ERROR.sub("", line))):
+                or ERROR_DIAGNOSTIC.search(CASE_ERROR.sub("", line))
+                or CRASH_DIAGNOSTIC.search(line) or RUNNER_ERROR.fullmatch(line)):
             return f"an error that no failed XCTest case explains: {line.strip()[:200]}"
     return ""
 
@@ -207,7 +208,8 @@ def command(argv):
             print(f"[tests] invalid XCTest retry: {error}", file=sys.stderr)
             return 1
         if (not retry_filter(first, selected)[0] or failed or actual != selected
-                or reported != len(selected) or actual_xctest != expected or blocking_error(retry, ())):
+                or reported != len(selected) or actual_xctest != expected or blocking_error(retry, ())
+                or any(FAILED_TEST_RUN.search(record_text(line)) for line in retry.splitlines())):
             print("[tests] the retry must pass each selected test exactly once with the same arguments", file=sys.stderr)
             return 1
         return 0

@@ -349,14 +349,12 @@ latest attempt. It acts only when the run is at attempt 1 and the check-run anno
 infrastructure (`.github/scripts/ci_failure_kind.py`). A separate test failure on a hosted Mac blocks the retry,
 even when GitHub also reports a lost runner or a timeout. A full disk or a manual cancellation blocks the retry.
 For a step timeout, the annotation must identify one completed step with a failure, cancellation or timeout.
-A step timeout of a nightly UI job (the preparation, the build or the tests, which all run before the evidence steps)
-can leave an unreadable or missing result bundle, so the steps `Write the UI test evidence` and `Retain the UI test evidence` can fail as well.
-The retry accepts exactly these two failures, and only when the step that timed out comes before them in the job and the
-annotations for the same simulator say that the result bundle is missing or unreadable and that the evidence file is missing.
-Both evidence steps must be completed failures, in their workflow order. A timeout during the hosted test step requires
-successful test evidence. A timeout of a later step does not excuse evidence failures. The annotation `The operation was canceled.` that GitHub adds after a timeout does not block the retry.
-A job timeout does not excuse these steps. Any other failed step, any other failure annotation or incomplete step record
-blocks the retry.
+A nightly UI timeout requires successful test evidence. The only exception is a timeout in a known preparation or build
+step while the test step is still unstarted. If a step timeout in this exception causes `Write the UI test evidence` and
+`Retain the UI test evidence` to fail, both steps must be completed failures in workflow order. The annotations for the
+same simulator must report a missing or unreadable result bundle and a missing evidence file. The annotation
+`The operation was canceled.` that GitHub adds after a timeout does not block the retry. A job timeout does not excuse
+evidence failures. Any other failed step, failure annotation or incomplete step record blocks the retry.
 The write job checks that the first attempt still has a final result of failure or cancellation.
 A failure in attempt 2 fails the run.
 The default-simulator job prefers the repository's self-hosted Mac runner (#1773). That Mac also runs other work, so a

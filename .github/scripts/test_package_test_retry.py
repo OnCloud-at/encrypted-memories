@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -40,6 +41,28 @@ SWIFT_TESTING_FAILS = """◇ Test alwaysRed() started.
 
 
 class FilterTests(unittest.TestCase):
+    def test_crash_diagnostics_block_retry_but_xctest_failure_counts_do_not(self):
+        self.assertIsNotNone(retry.retry_filter(XCTEST_FAILS)[0])
+        for diagnostic in ("*** Signal 11: Backtracing from 0x123 done ***", "  error: fatalError"):
+            with self.subTest(diagnostic=diagnostic):
+                self.assertIsNone(retry.retry_filter(XCTEST_FAILS + diagnostic + "\n")[0])
+
+    def test_a_failed_suite_or_run_cannot_verify_passing_retry_cases(self):
+        names = ("Kit.TimingTests testTickCoalesces", "Kit.Outer.Probe testHealthRace")
+        passed = "".join(f"Test Case '-[{name}]' started.\nTest Case '-[{name}]' passed (0.01 seconds).\n"
+                         for name in names)
+        with tempfile.TemporaryDirectory() as directory:
+            first, second = (Path(directory) / name for name in ("first.log", "second.log"))
+            first.write_text(XCTEST_FAILS)
+            with patch.object(retry, "swift_results", return_value=({}, {})):
+                command = ["package_test_retry.py", "verify", str(first), str(second)]
+                second.write_text(passed)
+                self.assertEqual(0, retry.command(command))
+                for diagnostic in ("Test Suite 'All tests' failed at 2026-12-01", "  Executed 2 tests, with 1 failure (0 unexpected)"):
+                    second.write_text(passed + diagnostic + "\n")
+                    with self.subTest(diagnostic=diagnostic):
+                        self.assertEqual(1, retry.command(command))
+
     def test_a_partial_start_or_quoted_verdict_cannot_hide_an_unfinished_case(self):
         start = "Test Case '-[Kit.Tests testUnfinished]' started"
         for tail in (start, start.replace("Kit.", ""),

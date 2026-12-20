@@ -191,6 +191,9 @@ def classify_timeout(job, kind, notes):
             or any(names.count(name) != 1 for name in (test_step, EVIDENCE_STEP, RETAIN_STEP))):
         return "real" if consequences else "unknown"
     test_at, write_at, retain_at = map(names.index, (test_step, EVIDENCE_STEP, RETAIN_STEP))
+    if any(step_state(step) == ("completed", "cancelled")
+           and step["name"].startswith("Run all UI tests without building") for step in remaining):
+        return "real"
     if not test_at < write_at < retain_at or upgrade.step_problem(remaining):
         return "real" if consequences else "unknown"
     test, written, retained = (step_state(steps[index]) for index in (test_at, write_at, retain_at))

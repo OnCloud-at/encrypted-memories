@@ -92,6 +92,12 @@ class ClassifyTests(unittest.TestCase):
                 self.assertNotIn(kinds.classify_job(record, reader({record["id"]: annotations})),
                                  ("step-timeout", "job-timeout"))
 
+    def test_preparation_timeout_cannot_excuse_a_cancelled_alternate_test(self):
+        record, notes = preparation_timeout()
+        record["steps"].insert(3, {"name": "Run all UI tests without building on the iPhone Duo (2)",
+                                   "status": "completed", "conclusion": "cancelled"})
+        self.assertNotEqual("step-timeout", kinds.classify_timeout(record, "step-timeout", notes))
+
     def test_timeout_cannot_excuse_another_active_step(self):
         record, notes = preparation_timeout()
         for name in (kinds.NIGHTLY_JOBS[record["name"]][1] + " (2)", "Run all UI tests without building"):
