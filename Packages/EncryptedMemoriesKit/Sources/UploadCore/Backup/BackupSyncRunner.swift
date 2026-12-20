@@ -1492,7 +1492,7 @@ public actor BackupSyncRunner {
                     // Respect the user's remote deletion: no upload, and explicitly not backed up.
                     // No preflight record either - the next scan re-checks, so restoring from the
                     // Proton trash naturally flips this to alreadyBackedUp later.
-                    finishSkippedRemoteDeletion(entry, from: persistedState, resolved: resolved)
+                    await finishSkippedRemoteDeletion(entry, from: persistedState, resolved: resolved)
 
                 case .draftExists:
                     // Another upload (possibly our own crashed one) occupies the name.
@@ -1694,6 +1694,20 @@ public actor BackupSyncRunner {
             return
         }
         do {
+            let link = reconciliation.receipt.remoteLinkID
+            let isMain = reconciliation.source == resolved.descriptor.source
+            let expectedMain: String?
+            if isMain {
+                expectedMain = link
+            } else {
+                expectedMain = await identityResolver.identityRecord(for: resolved.descriptor.source)?.remoteLinkID
+            }
+            guard let expectedMain,
+                try await identityResolver.confirmsCurrentBackup(
+                    mainLinkID: expectedMain, relatedLinkIDs: isMain ? [] : [link])
+            else {
+                throw UploadError.internalFailure(.remoteCopyNotFinal)
+            }
             let recorded = try await UploadRemoteCommitRecording.record(
                 reconciliation, for: entry, events: events, identityResolver: identityResolver,
                 descriptorOrPark: {
@@ -1918,7 +1932,7 @@ public actor BackupSyncRunner {
             case .blockedByDraft:
                 do {
                     if try await primaryWasDeletedAfterUpload(resolved.descriptor) {
-                        finishSkippedRemoteDeletion(entry, from: persistedState, resolved: resolved)
+                        await finishSkippedRemoteDeletion(entry, from: persistedState, resolved: resolved)
                         return
                     }
                 } catch {
@@ -1929,7 +1943,7 @@ public actor BackupSyncRunner {
                     entry, from: persistedState, key: Self.key(entry), endsExecutionOnPermanentPark: false)
                 return
             case .skippedRemoteDeletion:
-                finishSkippedRemoteDeletion(entry, from: persistedState, resolved: resolved)
+                await finishSkippedRemoteDeletion(entry, from: persistedState, resolved: resolved)
                 return
             case .cancelled:
                 revert(entry, from: persistedState)
@@ -2013,7 +2027,7 @@ public actor BackupSyncRunner {
                 case .replacementGone:
                     // The person removed the photo that the earlier ones waited for. Like every deletion in
                     // Proton, it stays out of the backup until a restore.
-                    finishSkippedRemoteDeletion(entry, from: persistedState, resolved: resolved)
+                    await finishSkippedRemoteDeletion(entry, from: persistedState, resolved: resolved)
                     return
                 case .kept:
                     break
@@ -2377,7 +2391,13 @@ public actor BackupSyncRunner {
     private func finishSkippedRemoteDeletion(
         _ entry: UploadBackupSyncQueueEntry, from oldState: UploadBackupSyncQueueState,
         resolved: BackupResolvedResource?
-    ) {
+    ) async {
+        do {
+            if let resolved { _ = try await preflight.invalidateProof(resolved.candidate.snapshot) }
+        } catch {
+            retryOrPark(entry, from: oldState, error: error)
+            return
+        }
         finish(
             entry, from: oldState, as: .skippedRemoteDeletion,
             message: L10n.string("backup.state_skipped_remote_deletion"), resolved: resolved)

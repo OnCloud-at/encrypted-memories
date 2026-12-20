@@ -492,7 +492,13 @@ extension DriveSession {
                     throw UploadError.internalFailure(.linkVisibilityIncomplete)
                 }
             }
+            let requested = Set(chunk)
             for link in response.links {
+                if requiresCompleteResponse {
+                    guard let id = link.linkID, requested.contains(id), result[id] == nil else {
+                        throw UploadError.internalFailure(.linkVisibilityIncomplete)
+                    }
+                }
                 guard let id = link.linkID else { continue }
                 result[id] = .init(
                     isActive: link.state == nil || link.state == 1,

@@ -2,6 +2,7 @@ import Foundation
 import PhotosCore
 import SQLite3
 import SQLiteTestSupport
+import Synchronization
 import XCTest
 
 @testable import UploadCore
@@ -2135,17 +2136,16 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         // A proof without a link cannot name the Proton photo: the photo keeps its check, as for a failed record.
         let linkless = UploadRemoteAssetIndexRecord(
             externalIdentity: identity, resourceCount: 2, remoteLinkIDs: [], hashKeyEpoch: "epoch-1")
-        let cases: [(PendingHandoffOutcome, UploadRemoteAssetIndexRecord, exclusionKnown: Bool)] = [
-            (.recorded, proof, true), (.failed, proof, true), (.recorded, linkless, true), (.failed, proof, false),
+        let cases: [(PendingHandoffOutcome, UploadRemoteAssetIndexRecord)] = [
+            (.recorded, proof), (.failed, proof), (.recorded, linkless),
         ]
-        for (outcome, proof, exclusionKnown) in cases {
+        for (outcome, proof) in cases {
             let settles = outcome == .recorded && !proof.remoteLinkIDs.isEmpty
             let queue = try XCTUnwrap(
                 UploadBackupSyncQueueManifestStore(
                     url: tempDir.appendingPathComponent("remote-proof-handoff-\(UUID().uuidString).sqlite")))
             let events = SpyBackupItemEvents(queue: queue)
             events.handoffOutcome = outcome
-            events.exclusionsUnknown = !exclusionKnown
             let engine = UploadBackupSyncEngine(
                 preflight: UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false)),
                 queue: queue, remoteProofResolver: RemoteProofResolver(proofs: [identity: proof]), events: events)
@@ -2164,8 +2164,7 @@ final class UploadBackupSyncQueueTests: XCTestCase {
                 XCTAssertEqual(state, .alreadyBackedUp)
             } else {
                 XCTAssertEqual(result.alreadyBackedUp, 0, "a photo without its handoff is not settled by the proof")
-                XCTAssertEqual(
-                    state, exclusionKnown ? .discovered : nil, "\(outcome), exclusion known: \(exclusionKnown)")
+                XCTAssertEqual(state, .discovered, "\(outcome)")
             }
             queue.close()
         }
@@ -2257,6 +2256,67 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         XCTAssertEqual(result.alreadyBackedUp, 0)
         XCTAssertEqual(
             try queue.entry(for: proven.snapshot.source, revision: proven.snapshot.revision)?.state, .discovered)
+    }
+
+    func testUnreadableExclusionDefersARefusedRemoteProofUntilItCanBeRead() async throws {
+        let identity = UploadBackupExternalIdentity(identifier: "icloud-asset", modificationDate: .distantPast)
+        let proof = UploadRemoteAssetIndexRecord(
+            externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["main-link"], hashKeyEpoch: "epoch-1")
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("remote-proof-deferred.sqlite")))
+        defer { queue.close() }
+        let engine = UploadBackupSyncEngine(
+            preflight: UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false)),
+            queue: queue, remoteProofResolver: RemoteProofResolver(proofs: [identity: proof]),
+            events: SilentFoundHandoffEvents(answer: .unreadable))
+        let asset = candidate(id: "proven", revision: 10, externalIdentity: identity)
+
+        do {
+            _ = try await engine.enqueueBatch([asset])
+            XCTFail("The catalog must retry the candidate after an unreadable exclusion")
+        } catch {
+            XCTAssertNil(try queue.entry(for: asset.snapshot.source, revision: asset.snapshot.revision))
+        }
+
+        let recovered = UploadBackupSyncEngine(
+            preflight: UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false)),
+            queue: queue, remoteProofResolver: RemoteProofResolver(proofs: [identity: proof]),
+            events: SilentFoundHandoffEvents())
+        let result = try await recovered.enqueueBatch([asset])
+        XCTAssertEqual(result.alreadyBackedUp, 0)
+        XCTAssertEqual(
+            try queue.entry(for: asset.snapshot.source, revision: asset.snapshot.revision)?.state, .discovered)
+    }
+
+    func testMetadataOnlyRevisionRequiresCurrentRemoteProof() async throws {
+        let earlier = candidate(id: "favorite", revision: 10, editRevision: .revision(revision(4)))
+        let later = candidate(id: "favorite", revision: 11, editRevision: .revision(revision(4)))
+        let store = MemoryBackupStateStore(removesRecords: false)
+        let preflight = UploadBackupPreflightIndex(store: store)
+        try await preflight.markBackedUp(earlier.snapshot)
+
+        let decision = try await preflight.classifyBatch([later.snapshot], requiresCurrentRemoteProof: true)
+
+        XCTAssertEqual(decision, [.needsBackendCheck(.unverifiedRemoteBackup)])
+        XCTAssertNil(store.record(for: later.snapshot.source, revision: later.snapshot.revision))
+    }
+
+    func testTheMissingSourceSweepDoesNotSkipACompletionWithoutCurrentProof() async throws {
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("missing-local-proof.sqlite")))
+        defer { queue.close() }
+        let identity = UploadBackupExternalIdentity(identifier: "icloud-asset", modificationDate: .distantPast)
+        let saved = candidate(id: "saved", revision: 10, externalIdentity: identity)
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        try await preflight.markBackedUp(saved.snapshot)
+        let engine = UploadBackupSyncEngine(
+            preflight: preflight, queue: queue,
+            remoteProofResolver: RemoteProofResolver(proofs: [:]))
+
+        try await engine.enqueueMissingSources([saved])
+
+        let row = try XCTUnwrap(queue.entry(for: saved.snapshot.source, revision: saved.snapshot.revision))
+        XCTAssertFalse(row.state.isBackedUp)
     }
 
     func testRemoteProofRetiresOlderFailuresAndPreservesPendingWork() async throws {
@@ -2866,8 +2926,8 @@ extension UploadBackupSyncQueueTests {
         let inner = try XCTUnwrap(
             UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("settled-reopen.sqlite")))
         defer { inner.close() }
-        let settled = candidate(id: "settled", revision: 42)
-        let overtaken = candidate(id: "edited", revision: 42)
+        let settled = candidate(id: "settled", revision: 42, editRevision: .revision(revision(4)))
+        let overtaken = candidate(id: "edited", revision: 42, editRevision: .revision(revision(4)))
         let waiting = candidate(id: "waiting", revision: 42)
         let waitingPending = candidate(id: "waiting-pending", revision: 42)
         let restoring = candidate(id: "restoring", revision: 42)
@@ -2904,6 +2964,12 @@ extension UploadBackupSyncQueueTests {
             try inner.entry(for: settled.snapshot.source, revision: settled.snapshot.revision)?.state, .discovered)
         let pending = try await preflight.classify(settled.snapshot)
         XCTAssertNotEqual(pending, .alreadyBackedUp)
+        let laterSettled = candidate(id: "settled", revision: 44, editRevision: .revision(revision(4)))
+        let laterOvertaken = candidate(id: "edited", revision: 44, editRevision: .revision(revision(4)))
+        let laterDecision = try await preflight.classify(laterSettled.snapshot)
+        let restoredDecision = try await preflight.classify(laterOvertaken.snapshot)
+        XCTAssertNotEqual(laterDecision, .alreadyBackedUp)
+        XCTAssertEqual(restoredDecision, .alreadyBackedUp)
         XCTAssertEqual([refused, unsettled, unsettledPending, restoreRefused], [false, false, false, false])
         for photo in [overtaken, waiting] {
             let kept = try await preflight.classify(photo.snapshot)
@@ -2916,6 +2982,35 @@ extension UploadBackupSyncQueueTests {
         XCTAssertEqual(
             try inner.entry(for: overtaken.snapshot.source, revision: overtaken.snapshot.revision)?.state,
             .alreadyBackedUp)
+    }
+
+    func testARecheckThatLosesAuthorityDuringInvalidationRestoresItsProof() async throws {
+        let inner = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("stale-recheck.sqlite")))
+        defer { inner.close() }
+        let photo = candidate(id: "settled", revision: 42, editRevision: .revision(revision(4)))
+        let row = UploadBackupSyncQueueEntry(
+            source: photo.snapshot.source, revision: photo.snapshot.revision, originalFilename: photo.originalFilename,
+            state: .alreadyBackedUp, updatedAt: Date(timeIntervalSince1970: 1_000))
+        XCTAssertTrue(inner.upsert(row))
+        let authority = Mutex(true)
+        let state = MemoryBackupStateStore(removesRecords: false) { record in
+            if !record.isComplete { authority.withLock { $0 = false } }
+        }
+        let preflight = UploadBackupPreflightIndex(store: state)
+        try await preflight.markBackedUpBatch([photo.snapshot])
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: inner)
+
+        let reopened = try await engine.reopenSettledRow(photo, isCurrent: { authority.withLock { $0 } })
+
+        XCTAssertFalse(authority.withLock { $0 })
+        XCTAssertFalse(reopened)
+        XCTAssertEqual(try inner.entry(for: row.source, revision: row.revision), row)
+        let exact = try await preflight.classify(photo.snapshot)
+        let next = candidate(id: "settled", revision: 43, editRevision: .revision(revision(4)))
+        let structural = try await preflight.classify(next.snapshot)
+        XCTAssertEqual(exact, .alreadyBackedUp)
+        XCTAssertEqual(structural, .alreadyBackedUp)
     }
 
     /// Two rechecks of one photo can run into each other on the engine actor. One reopens the row; the other must not
@@ -3338,12 +3433,13 @@ private final class RecordedQueueChanges: @unchecked Sendable {
 
 /// A sink whose answer to a batch of found handoffs is empty, whatever the batch holds.
 private struct SilentFoundHandoffEvents: BackupItemEventSink {
+    var answer: BackupSourceExclusion? = .included
     func recordUploadEvidence(source: UploadSourceIdentity, revision: UploadBackupRevision, replaces: [PhotoUID]) {}
     func settleUploadEvidence(source: UploadSourceIdentity, revision: UploadBackupRevision, retired: Set<String>) {}
     func recordHandoff(
         source: UploadSourceIdentity, revision: UploadBackupRevision, remote: PhotoUID, kind: PendingHandoffKind
     ) -> PendingHandoffOutcome { .failed }
     func recordFoundHandoffs(_ found: [BackupFoundHandoff]) -> [PendingHandoffOutcome] { [] }
-    func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? { .included }
+    func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? { answer }
     func reportProgress(source: UploadSourceIdentity, revision: UploadBackupRevision, step: Int?) {}
 }

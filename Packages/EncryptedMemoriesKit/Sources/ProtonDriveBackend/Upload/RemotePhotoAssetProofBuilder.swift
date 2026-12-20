@@ -89,8 +89,9 @@ enum RemotePhotoAssetProofBuilder {
         mutating func append(
             groups: RemotePhotoRelationshipGroups,
             externalIdentitiesByLinkID: [String: UploadBackupExternalIdentity]
-        ) {
-            groups.forEachGroup { linkIDs in
+        ) throws {
+            try groups.forEachGroup { linkIDs in
+                try Task.checkCancellation()
                 append(linkIDs: linkIDs, externalIdentitiesByLinkID: externalIdentitiesByLinkID)
             }
         }
@@ -122,9 +123,10 @@ enum RemotePhotoAssetProofBuilder {
                 ))
         }
 
-        func finish() -> [UploadRemoteAssetIndexRecord] {
-            guard !ambiguous.isEmpty else { return result }
-            return result.filter { !ambiguous.contains($0.externalIdentity) }
+        func finish() throws -> [UploadRemoteAssetIndexRecord] {
+            let proofs = ambiguous.isEmpty ? result : result.filter { !ambiguous.contains($0.externalIdentity) }
+            try Task.checkCancellation()
+            return proofs
         }
     }
 
@@ -132,12 +134,12 @@ enum RemotePhotoAssetProofBuilder {
         photos: [PhotosListEntry],
         externalIdentitiesByLinkID: [String: UploadBackupExternalIdentity],
         hashKeyEpoch: String
-    ) -> [UploadRemoteAssetIndexRecord] {
+    ) throws -> [UploadRemoteAssetIndexRecord] {
         var accumulator = Accumulator(hashKeyEpoch: hashKeyEpoch)
         accumulator.append(
             photos: photos,
             externalIdentitiesByLinkID: externalIdentitiesByLinkID
         )
-        return accumulator.finish()
+        return try accumulator.finish()
     }
 }

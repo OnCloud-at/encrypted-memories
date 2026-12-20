@@ -462,6 +462,8 @@ public protocol UploadIdentityStore: Sendable {
     /// a photo restored from the trash can be their backup. False when the write fails.
     @discardableResult
     func forgetRemoteLinks(_ linkIDs: Set<String>, of source: UploadSourceIdentity) -> Bool
+    /// Restores the old binding only while the row still matches the version that had its binding cleared.
+    func restoreForgottenRemoteLink(_ record: UploadIdentityRecord) -> Bool
     /// Moves every row of the current key epoch that names `move.from` with the content `move.contentHash` to
     /// `move.to` as `duplicateActive`, before the merge of exact duplicates trashes `move.from`. A second call
     /// finds no such row and changes nothing. False when the write fails.
@@ -483,6 +485,8 @@ public struct UploadRemoteLinkMove: Sendable, Equatable, Codable {
 }
 
 extension UploadIdentityStore {
+    public func restoreForgottenRemoteLink(_ record: UploadIdentityRecord) -> Bool { false }
+
     /// Compares and writes in two steps; a store that other writers share overrides it with one step.
     @discardableResult
     public func upsert(_ record: UploadIdentityRecord, keepingRemoteLinkChangedFrom readLinkID: String?) -> Bool {
@@ -1052,6 +1056,8 @@ public protocol UploadIdentityResolving: Sendable {
     /// blocked by a draft: if the already-uploaded primary was subsequently trashed/deleted, the
     /// compound must respect that deletion instead of waiting on the secondary forever.
     func revalidateKnownRemote(_ descriptor: UploadResourceDescriptor) async throws -> UploadDuplicateDecision?
+    /// Checks the current main and every required related link before reusing a prior upload.
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool
     func remoteAssetProofs(
         for identities: [UploadBackupExternalIdentity]
     ) async throws -> [UploadBackupExternalIdentity: UploadRemoteAssetIndexRecord]
@@ -1102,6 +1108,7 @@ public extension UploadIdentityResolving {
     func endRestoredCompound(_ context: UploadRestoredCompoundContext) async {}
     func identityRecord(for source: UploadSourceIdentity) async -> UploadIdentityRecord? { nil }
     func revalidateKnownRemote(_ descriptor: UploadResourceDescriptor) async throws -> UploadDuplicateDecision? { nil }
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool { false }
     func remoteAssetProofs(
         for identities: [UploadBackupExternalIdentity]
     ) async throws -> [UploadBackupExternalIdentity: UploadRemoteAssetIndexRecord] { [:] }

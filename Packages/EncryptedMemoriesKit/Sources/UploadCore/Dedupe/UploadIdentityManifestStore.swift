@@ -344,6 +344,44 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         write(record, keepingRemoteLinkChangedFrom: nil, onlyIfUnchanged: false)
     }
 
+    public func restoreForgottenRemoteLink(_ record: UploadIdentityRecord) -> Bool {
+        connection.withLock {
+            var stmt: OpaquePointer?
+            guard
+                sqlite3_prepare_v2(
+                    db,
+                    """
+                    UPDATE upload_identity SET remote_vol=?, remote_link=?, outcome=?
+                    WHERE source_kind=? AND source_id=? AND resource=?
+                      AND remote_vol IS NULL AND remote_link IS NULL AND outcome IS NULL
+                      AND filename=? AND corrected=? AND size=? AND mtime=?
+                      AND sha1_hex=? AND name_hash=? AND content_hash=? AND key_epoch=? AND updated_at=?;
+                    """, -1, &stmt, nil) == SQLITE_OK
+            else { return false }
+            defer { sqlite3_finalize(stmt) }
+            do {
+                try connection.bindText(stmt, 1, record.remoteVolumeID)
+                try connection.bindText(stmt, 2, record.remoteLinkID)
+                try connection.bindText(stmt, 3, record.outcome)
+                try connection.bindText(stmt, 4, record.source.kind.rawValue)
+                try connection.bindText(stmt, 5, record.source.identifier)
+                try connection.bindText(stmt, 6, record.source.resource.rawValue)
+                try connection.bindText(stmt, 7, record.filename)
+                try connection.bindText(stmt, 8, record.correctedName)
+                sqlite3_bind_int64(stmt, 9, record.fileSize)
+                sqlite3_bind_double(stmt, 10, record.modificationDate.timeIntervalSince1970)
+                try connection.bindText(stmt, 11, record.sha1Hex)
+                try connection.bindText(stmt, 12, record.nameHash)
+                try connection.bindText(stmt, 13, record.contentHash)
+                try connection.bindText(stmt, 14, record.hashKeyEpoch)
+                sqlite3_bind_double(stmt, 15, record.updatedAt.timeIntervalSince1970)
+            } catch {
+                return false
+            }
+            return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
+        }
+    }
+
     /// One statement, so a merge that moves the row between the comparison and the write cannot slip in.
     @discardableResult
     public func upsert(_ record: UploadIdentityRecord, keepingRemoteLinkChangedFrom readLinkID: String?) -> Bool {

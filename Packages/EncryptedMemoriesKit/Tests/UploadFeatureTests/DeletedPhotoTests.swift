@@ -55,6 +55,44 @@ final class DeletedPhotoTests: XCTestCase {
         XCTAssertNil(journal.entry(for: source).deletionCheckStartedAt)
     }
 
+    func testBackUpAgainOfAKnownTrashedDuplicateRequiresEmptyTrashAndExactConsent() async throws {
+        let checker = FakeChecker()
+        let pipeline = pipeline(checker)
+        let revision = UploadBackupRevision(rawValue: 7)
+        let resource = descriptor(revision: revision)
+        checker.remoteItemsByNameHash["nh(photo.heic)"] = [
+            .init(nameHash: "nh(photo.heic)", contentHash: contentHash, linkState: .trashed, linkID: "trash")
+        ]
+        let first = try await pipeline.resolve(resource)
+        XCTAssertEqual(first.decision, .skip(.trashedDuplicate, remoteLinkID: "trash"))
+
+        try journal.backUpAgain(revision: revision, for: source)
+        let stillTrashed = try await pipeline.resolve(resource)
+        XCTAssertEqual(stillTrashed.decision, .skip(.trashedDuplicate, remoteLinkID: "trash"))
+
+        checker.remoteItemsByNameHash.removeAll()
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
+        let differentRevision = try await pipeline.resolve(descriptor(revision: .init(rawValue: 8)))
+        XCTAssertEqual(differentRevision.decision, .skip(.deletedRemotely, remoteLinkID: "trash"))
+        if differentRevision.decision == .upload {
+            await pipeline.uploadDidFail(descriptor(revision: .init(rawValue: 8)))
+        }
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: ["trash": 2], complete: true)
+        let omittedTrash = try await pipeline.resolve(resource)
+        XCTAssertEqual(omittedTrash.decision, .skip(.trashedDuplicate, remoteLinkID: "trash"))
+        if omittedTrash.decision == .upload { await pipeline.uploadDidFail(resource) }
+
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: false)
+        let uncertain = try await pipeline.resolve(resource)
+        XCTAssertNotEqual(uncertain.decision, .upload)
+        if uncertain.decision == .upload { await pipeline.uploadDidFail(resource) }
+
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
+        let consented = try await pipeline.resolve(resource)
+        XCTAssertEqual(consented.decision, .upload)
+        await pipeline.uploadDidFail(resource)
+    }
+
     func testContentUnderAnotherNameProvesLiveEvenAfterKeepDeleted() async throws {
         try addEarlierUpload()
         try journal.recordKeptDeletionForFixture(for: source)
@@ -1760,6 +1798,54 @@ final class DeletedPhotoTests: XCTestCase {
         await controller.shutdown()
     }
 
+    @MainActor
+    func testARefusedRecheckKeepsAnUploadSavedAfterTheOldLinkWasForgotten() async throws {
+        let fixture = try makeRecheckFixture(["overtaken"])
+        defer { fixture.cleanup() }
+        let photo = try XCTUnwrap(fixture.candidates["overtaken"])
+        fixture.checker.linkVisibilityByID["link-overtaken"] = .some(nil)
+        var newer = try XCTUnwrap(fixture.identities.record(for: photo.snapshot.source))
+        newer.remoteLinkID = "new-upload"
+        newer.updatedAt = date.addingTimeInterval(30)
+        fixture.identities.onForget = { [store = fixture.identities, newer] in
+            XCTAssertTrue(store.upsert(newer))
+        }
+        let outcomes = await fixture.controller.recheckBackup(fixture.requests)
+
+        XCTAssertFalse(outcomes.values.contains(.reopened))
+        XCTAssertEqual(fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID, "new-upload")
+        fixture.identities.onForget = nil
+        await fixture.controller.shutdown()
+    }
+
+    func testRestoringAForgottenBindingRequiresTheSameManifestRow() throws {
+        let store = try XCTUnwrap(UploadIdentityManifestStore(url: directory.appendingPathComponent("binding.sqlite")))
+        defer { store.close() }
+        let record = UploadIdentityRecord(
+            source: source, filename: "photo.heic", correctedName: "photo.heic", fileSize: 20,
+            modificationDate: date, sha1Hex: "sha", nameHash: "name", contentHash: "content", hashKeyEpoch: "epoch",
+            remoteVolumeID: "volume", remoteLinkID: "old", outcome: "uploaded", updatedAt: date)
+        XCTAssertTrue(store.upsert(record))
+        XCTAssertTrue(store.forgetRemoteLinks(["old"], of: source))
+        XCTAssertTrue(store.restoreForgottenRemoteLink(record))
+        XCTAssertEqual(store.record(for: source), record)
+
+        XCTAssertTrue(store.forgetRemoteLinks(["old"], of: source))
+        var newer = record
+        newer.remoteLinkID = "new"
+        XCTAssertTrue(store.upsert(newer))
+        XCTAssertFalse(store.restoreForgottenRemoteLink(record))
+        XCTAssertEqual(store.record(for: source), newer)
+
+        XCTAssertTrue(store.forgetRemoteLinks(["new"], of: source))
+        let forgotten = try XCTUnwrap(store.record(for: source))
+        var recomputed = forgotten
+        recomputed.updatedAt = date.addingTimeInterval(30)
+        XCTAssertTrue(store.upsert(recomputed))
+        XCTAssertFalse(store.restoreForgottenRemoteLink(record))
+        XCTAssertEqual(store.record(for: source), recomputed)
+    }
+
     /// The server omits the link of a photo that Proton deleted for good, so the check reopens its settled row. The
     /// duplicate check then decides alone. It waits for a copy that is not final, and uploads nothing past it.
     @MainActor
@@ -1849,6 +1935,32 @@ final class DeletedPhotoTests: XCTestCase {
             XCTAssertEqual(outcomes.values.map { $0 }, [.reopened], "without a pass the same recheck reopens the row")
             XCTAssertEqual(try fixture.queue.entry(for: photo.snapshot.source, revision: revision)?.state, .discovered)
             XCTAssertNil(fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID)
+            await controller.shutdown()
+        }
+
+        @MainActor
+        func testARecheckCannotUseAnAnswerThatCrossedACompletedBackupPass() async throws {
+            let fixture = try makeRecheckFixture(["deleted"])
+            defer { fixture.cleanup() }
+            let controller = fixture.controller
+            let photo = try XCTUnwrap(fixture.candidates["deleted"])
+            let row = try XCTUnwrap(fixture.requests.first?.row)
+            fixture.checker.linkVisibilityByID["link-deleted"] = .some(nil)
+            fixture.checker.visibilityLookupGate = { @MainActor in
+                let pass = Task {}
+                XCTAssertTrue(controller.installSyncRunForTesting(runID: "crossed-pass", task: pass))
+                await pass.value
+                await controller.finishSyncForTesting(runID: "crossed-pass")
+                XCTAssertFalse(controller.isSyncing)
+            }
+
+            let outcomes = await controller.recheckBackup(fixture.requests)
+
+            XCTAssertEqual(outcomes.values.map { $0 }, [.notDone])
+            XCTAssertEqual(fixture.checker.linkVisibilityCallCount, 1)
+            XCTAssertEqual(
+                try fixture.queue.entry(for: photo.snapshot.source, revision: row.revision)?.state, .alreadyBackedUp)
+            XCTAssertEqual(fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID, "link-deleted")
             await controller.shutdown()
         }
 

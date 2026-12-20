@@ -1070,6 +1070,10 @@ final class SpyIdentityResolver: UploadIdentityResolving, @unchecked Sendable {
         self.log = log
     }
 
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
+        try await inner.confirmsCurrentBackup(mainLinkID: mainLinkID, relatedLinkIDs: relatedLinkIDs)
+    }
+
     func resolve(_ descriptor: UploadResourceDescriptor) async throws -> UploadPreflightResult {
         try await inner.resolve(descriptor)
     }
@@ -1109,6 +1113,10 @@ final class SpyIdentityResolver: UploadIdentityResolving, @unchecked Sendable {
     func remoteIndexPreparationNotNeeded() async {
         log.append("manifest.remoteIndexPreparationNotNeeded")
         await inner.remoteIndexPreparationNotNeeded()
+    }
+
+    func identityRecord(for source: UploadSourceIdentity) async -> UploadIdentityRecord? {
+        await inner.identityRecord(for: source)
     }
 }
 
@@ -1207,6 +1215,10 @@ final class RecordFailingIdentityResolver: UploadIdentityResolving, @unchecked S
 
     func remoteIndexPreparationNotNeeded() async { await inner.remoteIndexPreparationNotNeeded() }
 
+    func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool {
+        try await inner.confirmsCurrentBackup(mainLinkID: mainLinkID, relatedLinkIDs: relatedLinkIDs)
+    }
+
     func resolve(_ descriptor: UploadResourceDescriptor) async throws -> UploadPreflightResult {
         try await inner.resolve(descriptor)
     }
@@ -1254,6 +1266,10 @@ final class RecordFailingIdentityResolver: UploadIdentityResolving, @unchecked S
 
     func uploadDidFail(_ descriptor: UploadResourceDescriptor) async {
         await inner.uploadDidFail(descriptor)
+    }
+
+    func identityRecord(for source: UploadSourceIdentity) async -> UploadIdentityRecord? {
+        await inner.identityRecord(for: source)
     }
 }
 
@@ -1592,6 +1608,11 @@ final class BackupSyncRunnerTests: XCTestCase {
         checker = FakeChecker()
         resolver = ScriptedBackupResolver(defaultModified: clock.now.addingTimeInterval(-3600))
         uploader = MockUploader(workDuration: .milliseconds(1), deliverProgress: false)
+        checker.committedVisibility = { [uploader] linkID in
+            guard let upload = uploader?.uploaded.last(where: { $0.uid.nodeID == linkID }) else { return nil }
+            return RemoteLinkVisibility(
+                isActive: true, mainPhotoLinkID: upload.request.mainPhotoUID?.nodeID, hasExplicitState: true)
+        }
     }
 
     override func tearDownWithError() throws {
@@ -1898,8 +1919,10 @@ final class BackupSyncRunnerTests: XCTestCase {
                 XCTAssertTrue(queue.upsert(entry))
                 let secondaryName = UUID().uuidString + ".mov"
                 if secondary { resolver.setSecondaries([secondaryName], for: entry.source.identifier) }
+                let replayChecker = FakeChecker()
+                replayChecker.committedVisibility = checker.committedVisibility
                 let inner = UploadDedupePipeline(
-                    store: FakeIdentityStore(), hasher: FakeHasher(), checker: FakeChecker())
+                    store: FakeIdentityStore(), hasher: FakeHasher(), checker: replayChecker)
                 let identity = RecordFailingIdentityResolver(
                     inner: inner, failures: 2, failure: failure,
                     failureFilename: secondary ? secondaryName : name)
@@ -4785,6 +4808,8 @@ final class BackupSyncRunnerTests: XCTestCase {
             try queueStore.entry(for: entry.source, revision: entry.revision)?.remoteCommitReconciliation?.receipt
                 .remoteLinkID, testUID(name).nodeID)
 
+        checker.linkVisibilityByID[testUID(name).nodeID] = .init(
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         _ = await runner.runUntilDrained()
 
         XCTAssertEqual(state(of: entry), .completed)
@@ -4967,16 +4992,57 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertNil(try queueStore.entry(for: entry.source, revision: entry.revision)?.remoteCommitReconciliation)
     }
 
+    func testAReplayedReceiptDoesNotSettleADeletedMain() async throws {
+        let entry = seedEntry("receipt.jpg")
+        let failing = RecordFailingIdentityResolver(inner: makePipeline(), failures: 2)
+        _ = await makeRunner(identityResolver: failing).runUntilDrained(mode: .eligibleOnly)
+        let receipt = try XCTUnwrap(queueStore.entry(for: entry.source, revision: entry.revision))
+        XCTAssertEqual(receipt.state, .needsRemoteReconciliation)
+        let uid = try XCTUnwrap(receipt.remoteCommitReconciliation?.receipt.uid)
+        checker.linkVisibilityByID[uid.nodeID] = .some(nil)
+        clock.advance(by: max(0, receipt.updatedAt.timeIntervalSince(clock.now)) + 60)
+
+        let progress = await makeRunner().runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(progress.uploaded + progress.alreadyBackedUp, 0)
+        XCTAssertEqual(uploader.requests.map(\.name), ["receipt.jpg"])
+        XCTAssertTrue([.needsRemoteReconciliation, .discovered].contains(try XCTUnwrap(state(of: entry))))
+    }
+
+    func testARelaunchDoesNotSettleALivePhotoFromAManifestWhoseVideoIsGone() async throws {
+        let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "/backup/live.heic")
+        let entry = seedEntry("live.heic", source: source)
+        resolver.setSecondaries(["live.mov"], for: source.identifier)
+        let resource = try await resolver.resolve(entry)
+        let resolved = try XCTUnwrap(resource)
+        let video = try XCTUnwrap(resolved.secondaries.first).descriptor.relatedTo(mainRemoteLinkID: "main")
+        let original = makePipeline()
+        let mainIdentity = try await original.resolve(resolved.descriptor).identity
+        try await original.recordUploaded(
+            resolved.descriptor, identity: mainIdentity, remoteVolumeID: "vol", remoteLinkID: "main")
+        let videoIdentity = try await original.resolve(video).identity
+        try await original.recordUploaded(video, identity: videoIdentity, remoteVolumeID: "vol", remoteLinkID: "video")
+        checker.linkVisibilityByID["main"] = .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
+        checker.linkVisibilityByID["video"] = .some(nil)
+
+        let progress = await makeRunner().runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(progress.uploaded + progress.alreadyBackedUp, 0)
+        XCTAssertTrue(uploader.requests.isEmpty)
+        XCTAssertTrue([.discovered, .queuedForUpload].contains(try XCTUnwrap(state(of: entry))))
+    }
+
     private func seedEntry(
         _ id: String,
         state: UploadBackupSyncQueueState = .discovered,
         attempts: Int = 0,
         ageSeconds: TimeInterval = 60,
         revisionOffset: Int64 = 0,
-        lastError: String? = nil
+        lastError: String? = nil,
+        source: UploadSourceIdentity? = nil
     ) -> UploadBackupSyncQueueEntry {
         let entry = UploadBackupSyncQueueEntry(
-            source: .file(URL(fileURLWithPath: "/backup/\(id)")),
+            source: source ?? .file(URL(fileURLWithPath: "/backup/\(id)")),
             // A nonzero offset queues the same source again under a new revision, as a rescan does.
             revision: UploadBackupRevision(
                 rawValue: UploadBackupRevision(date: resolver.defaultModified).rawValue + revisionOffset),
@@ -8152,7 +8218,8 @@ final class BackupSyncRunnerTests: XCTestCase {
     /// The person trashed a Live Photo's video in Proton, and the trash was emptied later. The photo stays deleted in
     /// Proton like while its video was in the trash: nothing uploads and it does not end as a failure (#984).
     func testALivePhotoWhoseTrashedVideoIsEmptiedStaysDeletedInProton() async throws {
-        let entry = seedEntry("live.heic")
+        let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "/backup/live.heic")
+        let entry = seedEntry("live.heic", source: source)
         resolver.setSecondaries(["live.mov"], for: entry.source.identifier)
         checker.remoteItemsByNameHash["nh(live.heic)"] = [
             RemotePhotoDuplicate(
@@ -8167,13 +8234,30 @@ final class BackupSyncRunnerTests: XCTestCase {
         checker.remoteItemsByNameHash["nh(live.mov)"] = []
         checker.relatedLinkIDsByMainLinkID["existing-main"] = []
         clock.advance(by: 60)
-        _ = seedEntry("live.heic", ageSeconds: 0)  // A rescan checks the photo again.
+        _ = seedEntry("live.heic", ageSeconds: 0, source: source)  // A rescan checks the photo again.
         let progress = await makeRunner().runUntilDrained()
 
         XCTAssertTrue(uploader.requests.isEmpty, "nothing uploads")
         XCTAssertEqual(state(of: entry), .skippedRemoteDeletion)
         XCTAssertEqual(progress.failed, 0)
         XCTAssertEqual(progress.needsAttention, 0)
+
+        let consented = seedEntry("live.heic", ageSeconds: 0, source: source)
+        let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: tempDir))
+        try journal.backUpAgain(revision: consented.revision, for: consented.source)
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
+        let pipeline = UploadDedupePipeline(
+            store: identityStore, hasher: hasher, checker: checker, replacementJournal: journal,
+            now: { [clock] in clock!.now })
+        let replacement = EditedPhotoReplacement(
+            remote: FakeEditReplacementRemote(), albums: FakeAlbumCarryOver(), relations: checker,
+            identities: identityStore, journal: journal)
+        _ = await makeRunner(identityResolver: pipeline, editReplacement: replacement).runUntilDrained()
+
+        XCTAssertEqual(uploader.requests.map(\.name), ["live.mov"])
+        XCTAssertEqual(uploader.requests.last?.mainPhotoUID?.nodeID, "existing-main")
+        XCTAssertEqual(state(of: consented), .alreadyBackedUp)
+        XCTAssertNil(journal.entry(for: consented.source).backUpAgainRevision)
     }
 
     /// The person trashed one photo of a series in Proton, and the trash was emptied later. A later version of the
