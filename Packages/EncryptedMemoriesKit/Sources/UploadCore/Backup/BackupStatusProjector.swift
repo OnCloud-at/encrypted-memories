@@ -122,6 +122,7 @@ public actor BackupStatusProjector {
     private var generation = UUID()
     private var contextRevision: UInt64 = 0
     private var projectionSequence: UInt64 = 0
+    private var latestProjectionTask: Task<BackupStatusProjection?, Never>?
     private var context = BackupStatusProjectionContext()
     private var handler: Handler?
     private var streamTask: Task<Void, Never>?
@@ -274,7 +275,7 @@ public actor BackupStatusProjector {
         contextRevision = revision
         delayedPublicationTask?.cancel()
         delayedPublicationTask = nil
-        return await publishNow()
+        return await publishNow(followingSuccessors: true)
     }
 
     public func stop() async {
@@ -290,6 +291,7 @@ public actor BackupStatusProjector {
         latestRunnerProgress = nil
         generation = UUID()
         contextRevision = 0
+        latestProjectionTask = nil
         photoDisplayCycleID = nil
         photoDisplayHighWatermark = nil
     }
@@ -365,23 +367,51 @@ public actor BackupStatusProjector {
             if delay > 0 {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
-            guard !Task.isCancelled, let self else { return }
+            guard let self else { return }
             await self.flushCoalescedPublication()
         }
     }
 
     private func flushCoalescedPublication() async {
+        guard !Task.isCancelled else { return }
         delayedPublicationTask = nil
         _ = await publishNow(reusingUnchangedSummary: true)
     }
 
     /// Runner ticks reuse the last summary while the queue is unchanged; the start and an explicit projection always
     /// read the queue.
-    private func publishNow(reusingUnchangedSummary: Bool = false) async -> BackupStatusProjection? {
+    private func publishNow(
+        reusingUnchangedSummary: Bool = false, followingSuccessors: Bool = false
+    ) async -> BackupStatusProjection? {
         projectionSequence &+= 1
         let sequence = projectionSequence
         let generation = self.generation
         let revision = contextRevision
+        let task = Task { [weak self] in
+            await self?.readAndPublish(
+                generation: generation, revision: revision, sequence: sequence,
+                reusingUnchangedSummary: reusingUnchangedSummary)
+        }
+        latestProjectionTask = task
+
+        var result = await task.value
+        guard followingSuccessors else { return result }
+        var finishedSequence = sequence
+        while result == nil, generation == self.generation, finishedSequence != projectionSequence,
+            let latestProjectionTask
+        {
+            finishedSequence = projectionSequence
+            result = await latestProjectionTask.value
+        }
+        return generation == self.generation ? result : nil
+    }
+
+    private func readAndPublish(
+        generation: UUID, revision: UInt64, sequence: UInt64, reusingUnchangedSummary: Bool
+    ) async -> BackupStatusProjection? {
+        guard generation == self.generation, revision == contextRevision, sequence == projectionSequence else {
+            return nil
+        }
         let context = self.context
         guard queue.isOperational() else { return nil }
         // Read before the summary: a write between the two then changes the token, and the next tick reads again.

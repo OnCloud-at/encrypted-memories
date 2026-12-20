@@ -99,9 +99,62 @@ final class BackupStatusProjectorTests: XCTestCase {
             await projector.start(generation: generation, context: context) { recorder.append($0) }
             XCTAssertEqual(recorder.values.last?.status.phase, .completed)
 
-            let (reads, announceRead) = AsyncStream<Void>.makeStream()
+            let emptyRead = heldProjection(projector, context: context, generation: generation)
+            var read = emptyRead.started.makeAsyncIterator()
+            let readStarted = await read.next() != nil
+            XCTAssertTrue(readStarted)
+            XCTAssertTrue(queue.upsert(entry(id: "new-photo", state: .discovered)))
+            let busy = await projector.projectNow(context: context, generation: generation, revision: 1)
+            XCTAssertEqual(busy?.status.phase, .waiting)
+            XCTAssertEqual(busy?.status.hasOutstandingWork, true)
+            emptyRead.release.finish()
+
+            let result = await emptyRead.task.value
+            XCTAssertEqual(result, busy)
+            XCTAssertEqual(recorder.values.map(\.status.phase), [.completed, .waiting])
+            await projector.stop()
+        }
+
+        func testAnExplicitReadReturnsTheProjectionOfTheHeldSuccessor() async throws {
+            let queue = try XCTUnwrap(queue)
+            XCTAssertTrue(queue.upsert(entry(id: "backed-up", state: .completed)))
+            let projector = BackupStatusProjector(queue: queue)
+            let generation = UUID()
+            let context = BackupStatusProjectionContext()
+            let recorder = Recorder()
+            await projector.start(generation: generation, context: context) { recorder.append($0) }
+
+            let emptyRead = heldProjection(projector, context: context, generation: generation)
+            var emptyStarts = emptyRead.started.makeAsyncIterator()
+            let emptyStarted = await emptyStarts.next() != nil
+            XCTAssertTrue(emptyStarted)
+            XCTAssertTrue(queue.upsert(entry(id: "new-photo", state: .discovered)))
+            let busyRead = heldProjection(projector, context: context, generation: generation)
+            var busyStarts = busyRead.started.makeAsyncIterator()
+            let busyStarted = await busyStarts.next() != nil
+            XCTAssertTrue(busyStarted)
+            emptyRead.release.finish()
+            busyRead.release.finish()
+
+            let busy = await busyRead.task.value
+            let result = await emptyRead.task.value
+            XCTAssertEqual(busy?.revision, 1)
+            XCTAssertEqual(busy?.status.hasOutstandingWork, true)
+            XCTAssertEqual(result, busy)
+            XCTAssertEqual(recorder.values.map(\.status.phase), [.completed, .waiting])
+            await projector.stop()
+        }
+
+        private func heldProjection(
+            _ projector: BackupStatusProjector, context: BackupStatusProjectionContext, generation: UUID
+        ) -> (
+            task: Task<BackupStatusProjection?, Never>,
+            started: AsyncStream<Void>,
+            release: AsyncStream<Void>.Continuation
+        ) {
+            let (started, announceRead) = AsyncStream<Void>.makeStream()
             let (release, resumeRead) = AsyncStream<Void>.makeStream()
-            let emptyRead = Task {
+            let task = Task {
                 defer { announceRead.finish() }
                 return await BackupStatusProjector.$beforeFileClaimFilter.withValue({
                     announceRead.yield()
@@ -111,19 +164,7 @@ final class BackupStatusProjectorTests: XCTestCase {
                     await projector.projectNow(context: context, generation: generation, revision: 1)
                 }
             }
-            var read = reads.makeAsyncIterator()
-            let readStarted = await read.next() != nil
-            XCTAssertTrue(readStarted)
-            XCTAssertTrue(queue.upsert(entry(id: "new-photo", state: .discovered)))
-            let busy = await projector.projectNow(context: context, generation: generation, revision: 1)
-            XCTAssertEqual(busy?.status.phase, .waiting)
-            XCTAssertEqual(busy?.status.hasOutstandingWork, true)
-            resumeRead.finish()
-
-            let stale = await emptyRead.value
-            XCTAssertNil(stale)
-            XCTAssertEqual(recorder.values.map(\.status.phase), [.completed, .waiting])
-            await projector.stop()
+            return (task, started, resumeRead)
         }
     #endif
 
