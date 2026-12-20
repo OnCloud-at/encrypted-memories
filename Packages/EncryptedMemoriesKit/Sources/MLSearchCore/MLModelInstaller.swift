@@ -1,7 +1,6 @@
 import CryptoKit
 import Foundation
 import PhotosCore
-import Synchronization
 
 /// Byte transport for one artifact download. Implementations (URLSession in the Apple adapter,
 /// scripted fakes in tests) write the complete artifact to `destination`, reporting progress as
@@ -159,7 +158,7 @@ public actor MLModelInstaller {
         let task: Task<MLModelInstallRecord, Error>
     }
 
-    private final class InstallActivity: Sendable {
+    private final class InstallActivity: @unchecked Sendable {
         private enum Publication {
             case pending, cancelled, published
         }
@@ -175,10 +174,11 @@ public actor MLModelInstaller {
             }
         }
 
-        private let state = Mutex(State())
+        private let lock = NSLock()
+        private var state = State()
 
         func addOwnerIfLive() -> Bool {
-            state.withLock { state in
+            lock.withLock {
                 guard state.publication != .cancelled else { return false }
                 state.owners += 1
                 return true
@@ -186,18 +186,18 @@ public actor MLModelInstaller {
         }
 
         func ownerCancelled() -> Bool {
-            state.withLock { state in
+            lock.withLock {
                 state.owners -= 1
                 return state.owners == 0 && state.requestCancellation()
             }
         }
 
         func requestCancellation() -> Bool {
-            state.withLock { $0.requestCancellation() }
+            lock.withLock { state.requestCancellation() }
         }
 
         func publish(_ prepared: PreparedInstall) throws {
-            try state.withLock { state in
+            try lock.withLock {
                 guard state.publication == .pending else { throw CancellationError() }
                 try prepared.replaceDestination()
                 state.publication = .published
