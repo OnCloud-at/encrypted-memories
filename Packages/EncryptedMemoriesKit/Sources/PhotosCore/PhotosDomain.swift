@@ -193,10 +193,12 @@ public struct RemoteLinkVisibility: Equatable, Sendable {
     public var trashTime: Int64?
     /// Whether the answer explicitly gives State 0: the link is an unfinished upload (a draft).
     public var isExplicitDraft: Bool
+    /// The attachment IDs named by the link metadata. Nil when the response omits the list.
+    public var relatedPhotoLinkIDs: Set<String>?
 
     public init(
         isActive: Bool, mainPhotoLinkID: String?, hasExplicitState: Bool = false, trashTime: Int64? = nil,
-        hasExplicitPhotoState: Bool = true, isExplicitDraft: Bool = false
+        hasExplicitPhotoState: Bool = true, isExplicitDraft: Bool = false, relatedPhotoLinkIDs: Set<String>? = nil
     ) {
         self.isActive = isActive
         self.mainPhotoLinkID = mainPhotoLinkID
@@ -204,6 +206,7 @@ public struct RemoteLinkVisibility: Equatable, Sendable {
         self.trashTime = trashTime
         self.hasExplicitPhotoState = hasExplicitPhotoState
         self.isExplicitDraft = isExplicitDraft
+        self.relatedPhotoLinkIDs = relatedPhotoLinkIDs
     }
 }
 

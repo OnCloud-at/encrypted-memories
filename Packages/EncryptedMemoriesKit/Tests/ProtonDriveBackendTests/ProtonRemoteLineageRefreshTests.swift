@@ -130,6 +130,27 @@ extension DriveSessionStubSuite {
                 #expect(snapshot.named == Set(expectedNames))
             }
             try routeMetadata([active, activeVideo])
+            var malformedChild = activeVideo
+            malformedChild["FileProperties"] = [
+                "ActiveRevision": [
+                    "Photo": [
+                        "MainPhotoLinkID": "main", "CaptureTime": "bad",
+                    ]
+                ]
+            ]
+            try routeMetadata([active, malformedChild])
+            #expect(try await service.mergeCompound(ofMainLink: "main", trashed: false) == nil)
+            var planningMain = active
+            planningMain["FileProperties"] = [
+                "ActiveRevision": [
+                    "Photo": [
+                        "MainPhotoLinkID": NSNull(), "RelatedPhotosLinkIDs": ["video", "late"],
+                    ]
+                ]
+            ]
+            try routeMetadata([planningMain, activeVideo])
+            #expect(try await service.compound(ofMainLink: "main") == nil)
+            try routeMetadata([active, activeVideo])
             StubURLProtocol.route(
                 route, json: datedPhotos.replacingOccurrences(of: #""CaptureTime":1"#, with: #""CaptureTime":"bad""#))
             #expect((try? await service.mergeCompound(ofMainLink: "main", trashed: false)) == nil)

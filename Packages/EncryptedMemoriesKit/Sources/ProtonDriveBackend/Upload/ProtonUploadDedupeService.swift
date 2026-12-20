@@ -385,7 +385,7 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             }
             resources.append(contentsOf: metadata.links ?? [])
         }
-        guard !confirmsPhotosRole || (related == named && photo.hasValidCaptureTime) else { return (nil, named) }
+        guard related == named, !confirmsPhotosRole || photo.hasValidCaptureTime else { return (nil, named) }
         do {
             let compound = try decodeCompound(
                 of: linkID, resources: resources, photo: photo, related: related, material: material,
@@ -422,6 +422,9 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             guard resource.state == 1 || (expectedState == 2 && resource.state == 2),
                 let photo = resource.fileProperties?.activeRevision?.photo, photo.hasMainPhotoLinkID,
                 photo.mainPhotoLinkID == (resourceID == linkID ? nil : linkID),
+                !strict
+                    || (photo.hasValidCompoundFields
+                        && (resourceID == linkID || photo.relatedPhotoLinkIDs?.isEmpty != false)),
                 let armoredName = resource.name, let mimeType = resource.mimeType, !mimeType.isEmpty,
                 let sha1 = try attributes(of: resource, material: material)?.common?.digests?.sha1,
                 UploadContentSHA1.digest(fromHex: sha1) != nil
@@ -433,7 +436,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 linkID: resourceID,
                 contentHash: ProtonPhotoHMAC.hex(message: sha1.lowercased(), key: material.hashKey),
                 nameHash: ProtonPhotoHMAC.hex(message: correctedName, key: material.hashKey), mimeType: mimeType,
-                tags: resource.photoProperties?.tags.map(Set.init))
+                tags: resource.photoProperties?.tags.map(Set.init),
+                captureDate: photo.captureTime.flatMap { $0.isFinite ? Date(timeIntervalSince1970: $0) : nil })
         }
         guard Set(files.keys) == related.union([linkID]), let mainFile = files[linkID],
             let tags = photosRow.tags
@@ -454,18 +458,26 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
 
     func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {
         try await ProtonRequestContext.$fixedAPIPriority.withValue(.maintenance) {
-            try await linkVisibility(of: linkIDs)
+            try await readLinkVisibility(of: linkIDs, requiresCompleteResponse: true, requiresExplicitPhotoRole: false)
         }
     }
 
     func linkVisibility(
         of linkIDs: [String], requiresCompleteResponse: Bool
     ) async throws -> [String: RemoteLinkVisibility] {
+        try await readLinkVisibility(
+            of: linkIDs, requiresCompleteResponse: requiresCompleteResponse, requiresExplicitPhotoRole: true)
+    }
+
+    private func readLinkVisibility(
+        of linkIDs: [String], requiresCompleteResponse: Bool, requiresExplicitPhotoRole: Bool
+    ) async throws -> [String: RemoteLinkVisibility] {
         guard !linkIDs.isEmpty else { return [:] }
         let context = try await resolveMaterial().context
         do {
             return try await session.fetchLinkVisibility(
-                shareID: context.shareID, linkIDs: linkIDs, requiresCompleteResponse: requiresCompleteResponse)
+                shareID: context.shareID, linkIDs: linkIDs, requiresCompleteResponse: requiresCompleteResponse,
+                requiresExplicitPhotoRole: requiresExplicitPhotoRole)
         } catch ProtonAuthError.apiError(let code, let message)
             where ProtonFailureClassifier.httpStatus(code) == .temporary
         {

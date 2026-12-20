@@ -479,10 +479,14 @@ extension DriveSession {
     /// `retryOnRateLimit` false answers a rate limit with an error at once, for a read that has a cheaper fallback.
     /// `requiresCompleteResponse` true throws on an answer that is not complete: there, an omitted link and a
     /// deleted link look the same.
+    /// Only a complete read may infer a main role from a Photo object with no parent key. Destructive checks can
+    /// require the parent key even in a complete response.
     func fetchLinkVisibility(
-        shareID: String, linkIDs: [String], retryOnRateLimit: Bool = true, requiresCompleteResponse: Bool = false
+        shareID: String, linkIDs: [String], retryOnRateLimit: Bool = true, requiresCompleteResponse: Bool = false,
+        requiresExplicitPhotoRole: Bool = false
     ) async throws -> [String: TimelineRemoteVisibilityRequirement.Link] {
         var result: [String: TimelineRemoteVisibilityRequirement.Link] = [:]
+        let allowsImplicitMainRole = requiresCompleteResponse && !requiresExplicitPhotoRole
         for chunk in linkIDs.chunked(by: Self.metadataBatchSize) {
             try Task.checkCancellation()
             let response = try await linkVisibilityResponse(
@@ -500,15 +504,22 @@ extension DriveSession {
                     }
                 }
                 guard let id = link.linkID else { continue }
+                let photo = link.fileProperties?.activeRevision?.photo
+                let related = photo?.relatedPhotoLinkIDs.map(Set.init)
+                if requiresCompleteResponse, let named = photo?.relatedPhotoLinkIDs,
+                    related?.count != named.count || named.contains(id) || named.contains("")
+                {
+                    throw UploadError.internalFailure(.linkVisibilityIncomplete)
+                }
                 let stated = link.state.map { (0...2).contains($0) } ?? false
+                let hasExplicitRole = link.state != 0 && photo?.hasMainPhotoLinkID == true
                 result[id] = .init(
                     isActive: link.state == nil || link.state == 1,
-                    mainPhotoLinkID: link.fileProperties?.activeRevision?.photo?.mainPhotoLinkID,
+                    mainPhotoLinkID: photo?.mainPhotoLinkID,
                     hasExplicitState: stated,
                     trashTime: link.trashed,
-                    hasExplicitPhotoState: (link.state == 1 || link.state == 2)
-                        && link.fileProperties?.activeRevision?.photo?.hasMainPhotoLinkID == true,
-                    isExplicitDraft: link.state == 0)
+                    hasExplicitPhotoState: stated && photo != nil && (allowsImplicitMainRole || hasExplicitRole),
+                    isExplicitDraft: link.state == 0, relatedPhotoLinkIDs: related)
             }
         }
         return result
@@ -731,9 +742,11 @@ struct TrashLink: Decodable {
                 let captureTime: Double?
                 let mainPhotoLinkID: String?
                 let hasMainPhotoLinkID: Bool
+                let relatedPhotoLinkIDs: [String]?
                 enum CodingKeys: String, CodingKey {
                     case captureTime = "CaptureTime"
                     case mainPhotoLinkID = "MainPhotoLinkID"
+                    case relatedPhotoLinkIDs = "RelatedPhotosLinkIDs"
                 }
 
                 init(from decoder: any Decoder) throws {
@@ -741,6 +754,7 @@ struct TrashLink: Decodable {
                     captureTime = try fields.decodeIfPresent(Double.self, forKey: .captureTime)
                     mainPhotoLinkID = try fields.decodeIfPresent(String.self, forKey: .mainPhotoLinkID)
                     hasMainPhotoLinkID = fields.contains(.mainPhotoLinkID)
+                    relatedPhotoLinkIDs = try fields.decodeIfPresent([String].self, forKey: .relatedPhotoLinkIDs)
                 }
             }
             enum CodingKeys: String, CodingKey { case photo = "Photo" }

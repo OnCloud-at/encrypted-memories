@@ -833,13 +833,18 @@ public struct UploadRemoteCompound: Sendable {
 
         /// Raw categories from link metadata. Nil means the response did not include them.
         public let tags: Set<Int>?
+        public let captureDate: Date?
 
-        public init(linkID: String, contentHash: String, nameHash: String, mimeType: String, tags: Set<Int>? = nil) {
+        public init(
+            linkID: String, contentHash: String, nameHash: String, mimeType: String, tags: Set<Int>? = nil,
+            captureDate: Date? = nil
+        ) {
             self.linkID = linkID
             self.contentHash = contentHash
             self.nameHash = nameHash
             self.mimeType = mimeType
             self.tags = tags
+            self.captureDate = captureDate
         }
     }
 

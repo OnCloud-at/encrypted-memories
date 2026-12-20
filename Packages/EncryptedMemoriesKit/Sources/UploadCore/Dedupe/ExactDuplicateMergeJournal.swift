@@ -26,6 +26,10 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
     public var successors: [String]? = nil
     /// File and metadata requirements found after dispatch. Older records acquire these on their first check.
     var recoveryRequirements: [String: RecoveryRequirements]? = nil
+    /// A reduced evidence record has the discovered IDs but cannot authorize a substitute holder.
+    var recoveryRequiresOriginals: Bool? = nil
+    /// A recovery read can find evidence that a later response omits. Keep this checkpoint if its write fails.
+    var recoveryReadPending: Bool? = nil
 
     struct RecoveryRequirements: Codable, Equatable, Sendable {
         struct File: Codable, Hashable, Sendable {
@@ -103,6 +107,9 @@ public protocol ExactDuplicateMergeJournaling: Sendable {
     func record(_ intents: [ExactDuplicateMergeIntent]) -> Bool
     /// Adds recovery evidence only if the journal still has the exact intent that was checked.
     func updateRecoveryEvidence(from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent) -> Bool
+    func recordIncompleteRecovery(
+        from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
+    ) -> Bool
     /// Removes exactly these intents. A newer intent of the same group, which a later merge recorded meanwhile, stays for
     /// its own check. False when the write failed.
     func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool
@@ -173,6 +180,12 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
             pending[index] = current
             return true
         }
+    }
+
+    public func recordIncompleteRecovery(
+        from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
+    ) -> Bool {
+        updateRecoveryEvidence(from: previous, to: current)
     }
 
     public func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool {
@@ -279,6 +292,8 @@ extension ExactDuplicateMergeIntent {
     fileprivate var withoutRecoveryEvidence: Self {
         var copy = self
         copy.recoveryRequirements = nil
+        copy.recoveryRequiresOriginals = nil
+        copy.recoveryReadPending = nil
         return copy
     }
 }

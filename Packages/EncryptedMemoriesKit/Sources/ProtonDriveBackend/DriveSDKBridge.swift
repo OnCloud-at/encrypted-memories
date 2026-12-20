@@ -3995,7 +3995,8 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
         return try await withOpenSession(cause: .series) { bridge in
             let context = try await bridge.photosShareContext()
             let links = try await bridge.driveSession.fetchLinkVisibility(
-                shareID: context.shareID, linkIDs: uids.map(\.nodeID), requiresCompleteResponse: true)
+                shareID: context.shareID, linkIDs: uids.map(\.nodeID), requiresCompleteResponse: true,
+                requiresExplicitPhotoRole: true)
             return Dictionary(
                 uids.compactMap { uid in links[uid.nodeID].map { (uid, $0) } }, uniquingKeysWith: { first, _ in first })
         }

@@ -308,8 +308,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             .merged(
                 kept: kept, trashed: [],
                 keptDuplicates: [
-                    plain: .differentDetails, tagged: .differentDetails, rotated: .differentDetails,
-                    attached: .differentDetails,
+                    plain: .unreadable, tagged: .unreadable, rotated: .unreadable, attached: .unreadable,
                 ]))
         for (copy, owner) in zip(copies, owners) {
             XCTAssertEqual(state(of: copy), .active)
@@ -1357,10 +1356,11 @@ final class ExactDuplicateFinderTests: XCTestCase {
         }
 
         XCTAssertEqual(
-            outcome, .merged(kept: setup.kept, trashed: [second], keptDuplicates: [setup.source: .copyFailed]))
+            outcome,
+            .merged(kept: setup.kept, trashed: [], keptDuplicates: [setup.source: .copyFailed, second: .copyFailed]))
         XCTAssertEqual(state(of: setup.source), .active)
         XCTAssertEqual(state(of: setup.related), .active)
-        XCTAssertEqual(state(of: second), .trashed)
+        XCTAssertEqual(state(of: second), .active)
         XCTAssertEqual(violations, [])
     }
 
@@ -2477,6 +2477,215 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertTrue(canEmptyAfterRestore)
     }
 
+    func testFinalVisibilityRecordsANewChildBeforeRefusingToClear() async throws {
+        let base = try XCTUnwrap(server)
+        let kept = base.seedLink(digest: digest("still"))
+        let source = base.seedLink(digest: digest("still"))
+        let plainRead = try await base.compound(ofMainLink: source.nodeID)
+        let plain = try XCTUnwrap(plainRead)
+        let child = base.seedLink(digest: digest("late child"), main: source)
+        indexServer()
+        XCTAssertTrue(mergeJournal.record([plainRecoveryIntent(kept: kept, source: source)]))
+        base.personTrash(source)
+        base.personTrash(child)
+        base.refusedRestores = [child.nodeID]
+        let beforeFinalRead = CopyEvidenceSwitch()
+        let checker = CopyBoundaryChecker(
+            base: base,
+            trashedCompoundRewrite: { link, copy in link == source.nodeID ? plain : copy },
+            visibilityRewrite: { links, answer in
+                guard links.contains(source.nodeID) else { return answer }
+                defer { beforeFinalRead.set() }
+                guard beforeFinalRead.isSet else { return answer }
+                var answer = answer
+                answer[source.nodeID]?.relatedPhotoLinkIDs = [child.nodeID]
+                return answer
+            })
+        let canEmpty = await finder(checker: checker).confirmNoPendingMerges()
+        XCTAssertFalse(canEmpty)
+        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+        XCTAssertEqual(
+            mergeJournal.pendingMerges()?.first?.recoveryRequirements?[source.nodeID]?.namedRelatedLinks,
+            [child.nodeID])
+    }
+
+    func testRecoveryDoesNotForgetAnUnrecordedChildAcrossLaunches() async throws {
+        let base = try XCTUnwrap(server)
+        let kept = base.seedLink(digest: digest("still"))
+        let source = base.seedLink(digest: digest("still"))
+        let read = try await base.compound(ofMainLink: source.nodeID)
+        let plain = try XCTUnwrap(read)
+        let child = base.seedLink(digest: digest("late child"), main: source)
+        indexServer()
+        XCTAssertTrue(mergeJournal.record([plainRecoveryIntent(kept: kept, source: source)]))
+        base.personTrash(source)
+        base.personTrash(child)
+        base.refusedRestores = [child.nodeID]
+        let failingJournal = CopyStoppingJournal(base: mergeJournal, onRecord: {}, canWriteEvidence: false)
+        let initial = await finder(mergeJournal: failingJournal).confirmNoPendingMerges()
+        XCTAssertFalse(initial)
+        XCTAssertEqual(state(of: child), .trashed)
+        let relaunched = finder(
+            checker: CopyBoundaryChecker(
+                base: base, compoundRewrite: { link, copy in link == source.nodeID ? plain : copy }))
+        let canEmpty = await relaunched.confirmNoPendingMerges()
+        XCTAssertFalse(canEmpty)
+        XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
+    }
+
+    func testRecoveryStillBlocksAfterBothEvidenceWritesFailAndAnotherDeviceRestoresTheMain() async throws {
+        let base = try XCTUnwrap(server)
+        let kept = base.seedLink(digest: digest("still"))
+        let source = base.seedLink(digest: digest("still"))
+        let read = try await base.compound(ofMainLink: source.nodeID)
+        let plain = try XCTUnwrap(read)
+        let child = base.seedLink(digest: digest("late child"), main: source)
+        indexServer()
+        XCTAssertTrue(mergeJournal.record([plainRecoveryIntent(kept: kept, source: source)]))
+        base.personTrash(source)
+        base.personTrash(child)
+        let diskFull = CopyStoppingJournal(
+            base: mergeJournal, onRecord: {}, canWriteEvidence: false, canWriteNewChildIDs: false)
+        let initial = await finder(mergeJournal: diskFull).confirmNoPendingMerges()
+        XCTAssertFalse(initial)
+        XCTAssertEqual(state(of: source), .trashed)
+        base.personRestore(source)
+
+        let checker = CopyBoundaryChecker(
+            base: base, compoundRewrite: { link, copy in link == source.nodeID ? plain : copy })
+        let reopenedJournal = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory)
+        let afterLaunch = await finder(checker: checker, mergeJournal: reopenedJournal).confirmNoPendingMerges()
+
+        XCTAssertFalse(afterLaunch)
+        XCTAssertEqual(state(of: child), .trashed)
+        XCTAssertEqual(reopenedJournal.pendingMerges()?.count, 1)
+    }
+
+    func testRecoveryRestoresTheKeepersUniqueChildWhenAPlainSourceReturns() async throws {
+        let base = try XCTUnwrap(server)
+        let kept = base.seedLink(digest: digest("still"))
+        let source = base.seedLink(digest: digest("still"))
+        let child = base.seedLink(digest: digest("only video"), main: kept)
+        indexServer()
+        let group = try await onlyGroup()
+        let remote = AfterTrashRemote(base: base) {
+            base.personTrash(kept)
+            base.personTrash(child)
+        }
+        _ = try? await finder(remote: remote).merge(group, keeping: kept)
+
+        XCTAssertFalse(trashCalls.isEmpty)
+        XCTAssertEqual(state(of: source), .active)
+        XCTAssertEqual(state(of: kept), .active)
+        XCTAssertEqual(state(of: child), .active)
+    }
+
+    func testAContradictorySharedMemberRefusesEveryOtherSource() async throws {
+        let base = try XCTUnwrap(server)
+        let kept = base.seedLink(digest: digest("still"))
+        let source = base.seedLink(digest: digest("still"))
+        let shared = base.seedLink(digest: digest("still"))
+        base.share(shared)
+        indexServer()
+        let group = try await onlyGroup()
+        let remote = SharedMemberFactsRemote(base: base, member: shared)
+        _ = try? await finder(remote: remote).merge(group, keeping: kept)
+
+        XCTAssertEqual(state(of: source), .active)
+        XCTAssertTrue(trashCalls.isEmpty)
+    }
+
+    func testOriginalIDsAndHashesCanProveAChildWithoutRawTags() async throws {
+        let base = try XCTUnwrap(server)
+        let kept = base.seedLink(digest: digest("still"))
+        let source = base.seedLink(digest: digest("still"))
+        let child = base.seedLink(digest: digest("video"), main: source)
+        indexServer()
+        let intent = ExactDuplicateMergeIntent(
+            volumeID: kept.volumeID, kept: kept.nodeID, contentHash: hash("still"), hashKeyEpoch: epoch,
+            members: [
+                .init(
+                    link: source.nodeID,
+                    moves: [
+                        .init(from: child.nodeID, to: "old-twin", contentHash: hash("video"))
+                    ])
+            ], trashedAt: nil)
+        XCTAssertTrue(mergeJournal.record([intent]))
+        let checker = CopyBoundaryChecker(
+            base: base,
+            compoundRewrite: { link, copy in
+                guard link == source.nodeID, let copy else { return copy }
+                return UploadRemoteCompound(
+                    main: copy.main,
+                    related: copy.related.map {
+                        .init(
+                            linkID: $0.linkID, contentHash: $0.contentHash, nameHash: $0.nameHash, mimeType: $0.mimeType
+                        )
+                    }, tags: copy.tags, externalIdentifier: copy.externalIdentifier, captureDate: copy.captureDate,
+                    modificationDate: copy.modificationDate)
+            })
+        let canEmpty = await finder(checker: checker).confirmNoPendingMerges()
+        XCTAssertTrue(canEmpty)
+    }
+
+    func testMalformedCompressedVisibilityDoesNotBlockAnotherIntent() async throws {
+        let base = try XCTUnwrap(server)
+        let first = base.seedLink(digest: digest("first"))
+        let firstSource = base.seedLink(digest: digest("first"))
+        let kept = base.seedLink(digest: digest("still"))
+        let source = base.seedLink(digest: digest("still"))
+        indexServer()
+        XCTAssertTrue(
+            mergeJournal.record([
+                pendingIntent(kept: first, duplicate: firstSource, seed: "first", trashedAt: 100),
+                plainRecoveryIntent(kept: kept, source: source),
+            ]))
+        base.personTrash(firstSource)
+        base.personTrash(kept)
+        base.personTrash(source)
+        base.setVisibilityError(URLError(.cannotDecodeContentData), whenAskingFor: first.nodeID)
+        var checking = finder()
+        checking.keptReadRetryDelay = .zero
+        _ = await checking.confirmNoPendingMerges()
+
+        XCTAssertEqual(state(of: source), .active)
+        XCTAssertEqual(mergeJournal.pendingMerges()?.map(\.kept), [first.nodeID])
+    }
+
+    func testTheUploadOfAMissingChildCarriesItsCategories() async throws {
+        let base = try XCTUnwrap(server)
+        let kept = base.seedLink(digest: digest("still"))
+        let source = base.seedLink(digest: digest("still"))
+        let remote = CopyingDuplicateRemote(base: base)
+        copyRemotes.append((remote, 1, 1))
+        let child = try remote.seed(Data("video bytes".utf8), under: source, in: directory)
+        base.setTags([PhotoTag.screenshots.rawValue], of: child)
+        indexServer()
+
+        _ = try? await finder(remote: remote).merge(try await onlyGroup(), keeping: kept)
+
+        XCTAssertEqual(remote.requests.map(\.tags), [[PhotoTag.screenshots.rawValue]])
+        XCTAssertEqual(state(of: source), .trashed)
+    }
+
+    func testEqualBytesAndDifferentChildTagsPairWithTheMatchingTwin() async throws {
+        let base = try XCTUnwrap(server)
+        let kept = base.seedLink(digest: digest("still"))
+        let source = base.seedLink(digest: digest("still"))
+        let keptX = base.seedLink(digest: digest("frame"), main: kept)
+        let keptY = base.seedLink(digest: digest("frame"), main: kept)
+        let sourceY = base.seedLink(digest: digest("frame"), main: source)
+        let sourceX = base.seedLink(digest: digest("frame"), main: source)
+        for frame in [keptX, sourceX] { base.setTags([PhotoTag.screenshots.rawValue], of: frame) }
+        for frame in [keptY, sourceY] { base.setTags([PhotoTag.videos.rawValue], of: frame) }
+        indexServer()
+
+        _ = try? await finder.merge(try await onlyGroup(), keeping: kept)
+
+        XCTAssertEqual(state(of: source), .trashed)
+        XCTAssertEqual(state(of: kept), .active)
+    }
+
     func testRecoveryRechecksTheKeepersVideoAfterReadingTheSource() async throws {
         let base = try XCTUnwrap(server)
         let kept = base.seedLink(digest: digest("still"))
@@ -3375,14 +3584,15 @@ final class ExactDuplicateFinderTests: XCTestCase {
     private func assertRestoresTheDuplicate(
         editFiles: [String], withVideo: Bool, file: StaticString = #filePath, line: UInt = #line
     ) async throws {
-        let (_, duplicate, _, finder) = try await pendingMergeReplacedByEdit(
+        let (kept, duplicate, _, finder) = try await pendingMergeReplacedByEdit(
             editFiles: editFiles, withVideo: withVideo)
 
         _ = try await finder.duplicateGroups()
 
         XCTAssertEqual(
             state(of: duplicate), .active, "one copy of every file stays in the library", file: file, line: line)
-        XCTAssertEqual(restores, ["person restore \(duplicate.nodeID)"], file: file, line: line)
+        let expected = [duplicate] + (withVideo ? [kept] : [])
+        XCTAssertEqual(restores, expected.map { "person restore \($0.nodeID)" }, file: file, line: line)
         XCTAssertEqual(mergeJournal.pendingMerges(), [], file: file, line: line)
         XCTAssertEqual(violations, [], file: file, line: line)
     }
@@ -3581,10 +3791,17 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges()?.map(\.key), [intent.key])
 
         server.refusedRestores = [kept.nodeID]
-        let canEmptyAfterBothFilesReturn = await finder.confirmNoPendingMerges()
+        let canEmptyWithSeparateHolders = await finder.confirmNoPendingMerges()
 
-        XCTAssertTrue(canEmptyAfterBothFilesReturn)
-        XCTAssertEqual(store.record(for: videoOwner)?.remoteLinkID, secondVideo.nodeID)
+        XCTAssertFalse(canEmptyWithSeparateHolders)
+        XCTAssertEqual(store.record(for: videoOwner)?.remoteLinkID, secondTwin.nodeID)
+        XCTAssertEqual(mergeJournal.pendingMerges()?.map(\.key), [intent.key])
+
+        server.refusedRestores = []
+        let canEmptyAfterKeeperReturns = await finder.confirmNoPendingMerges()
+
+        XCTAssertTrue(canEmptyAfterKeeperReturns)
+        XCTAssertEqual(store.record(for: videoOwner)?.remoteLinkID, secondTwin.nodeID)
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
@@ -3604,7 +3821,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         await finder.resolvePendingMerges()
 
         XCTAssertEqual(state(of: duplicateB), .active)
-        XCTAssertEqual(mergeJournal.pendingMerges(), [first])
+        XCTAssertEqual(mergeJournal.pendingMerges()?.map(\.key), [first.key])
     }
 
     func testAPendingMergeWhoseRestoreIsRefusedLeavesTheNextMergeChecked() async throws {
@@ -4502,7 +4719,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let check = Task { await finder.resolvePendingMerges() }
         await gate.waitForArrival()
 
-        XCTAssertTrue(mergeJournal.clear([read]))
+        let checking = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
+        XCTAssertEqual(checking.key, read.key)
+        XCTAssertTrue(mergeJournal.clear([checking]))
         let newer = pendingIntent(kept: kept, duplicate: duplicate, seed: "a", trashedAt: 200)
         XCTAssertTrue(mergeJournal.record([newer]))
         gate.open()
@@ -6480,6 +6699,20 @@ private struct AfterTrashRemote: EditScenarioDuplicateRemote {
     }
 }
 
+private struct SharedMemberFactsRemote: EditScenarioDuplicateRemote {
+    let base: EditScenarioServer
+    let member: PhotoUID
+    private let read = CopyEvidenceSwitch()
+
+    func nodeFacts(of uids: [PhotoUID]) async throws -> [PhotoUID: ExactDuplicateNodeFacts] {
+        if uids.contains(member) {
+            if read.isSet { base.setTags([PhotoTag.screenshots.rawValue], of: member) }
+            read.set()
+        }
+        return try await base.nodeFacts(of: uids)
+    }
+}
+
 private struct LastHolderFactsRemote: EditScenarioDuplicateRemote {
     let base: EditScenarioServer
     let holder: PhotoUID
@@ -7048,6 +7281,7 @@ private struct CopyStoppingJournal: ExactDuplicateMergeJournaling {
     let base: ExactDuplicateMergeJournalFileStore
     let onRecord: @Sendable () -> Void
     var canWriteEvidence: Bool = true
+    var canWriteNewChildIDs: Bool = true
     func prepareForWrites() -> ExactDuplicateMergeJournalState { base.prepareForWrites() }
     func pendingMerges() -> [ExactDuplicateMergeIntent]? { base.pendingMerges() }
     func record(_ intents: [ExactDuplicateMergeIntent]) -> Bool {
@@ -7059,6 +7293,19 @@ private struct CopyStoppingJournal: ExactDuplicateMergeJournaling {
         from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
     ) -> Bool {
         canWriteEvidence && base.updateRecoveryEvidence(from: previous, to: current)
+    }
+    func recordIncompleteRecovery(
+        from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
+    ) -> Bool {
+        let knownNames = previous.recoveryRequirements?.mapValues(\.namedRelatedLinks) ?? [:]
+        if !canWriteNewChildIDs,
+            current.recoveryRequirements?.contains(where: { link, required in
+                !required.namedRelatedLinks.isSubset(of: knownNames[link, default: []])
+            }) == true
+        {
+            return false
+        }
+        return base.recordIncompleteRecovery(from: previous, to: current)
     }
     func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool { base.clear(intents) }
 }
