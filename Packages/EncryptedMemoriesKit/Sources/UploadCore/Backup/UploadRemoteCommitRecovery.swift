@@ -46,7 +46,30 @@ public struct UploadRemoteCommitRecovery: Sendable {
         }
     }
 
-    private func settle(_ entry: UploadBackupSyncQueueEntry) async throws {
+    /// Attempts each saved receipt once per album selection. A present secondary without a local parent stays
+    /// in the scratch queue, where a later selection can retry it with a fresh answer.
+    package func settleAlbumReceipts() async throws -> Set<PendingSourceKey> {
+        try Task.checkCancellation()
+        let entries = try queue.entriesWithRemoteCommitReconciliation(limit: Int(Int32.max))
+        guard queue.isOperational() else { throw UploadRemoteCommitRecoveryError.storeUnavailable }
+        var deferred = Set<PendingSourceKey>()
+        for entry in entries {
+            try Task.checkCancellation()
+            do {
+                try await settle(entry, mayDeferUnboundSecondary: true)
+            } catch UploadRemoteCommitObsolescence.presentWithoutMainBinding {
+                deferred.insert(PendingSourceKey(entry.source))
+            } catch is UploadRemoteCommitObsolescence {
+                try removeReceipt(entry)
+            }
+        }
+        try Task.checkCancellation()
+        return deferred
+    }
+
+    private func settle(
+        _ entry: UploadBackupSyncQueueEntry, mayDeferUnboundSecondary: Bool = false
+    ) async throws {
         guard let reconciliation = entry.remoteCommitReconciliation else {
             throw UploadRemoteCommitRecoveryError.malformedReceipt(entry.source, entry.revision)
         }
@@ -80,7 +103,9 @@ public struct UploadRemoteCommitRecovery: Sendable {
                 entry: entry,
                 requireDigestMatch: false
             )
-            try await recordAndRemove(descriptor, reconciliation: reconciliation, entry: entry)
+            try await recordAndRemove(
+                descriptor, reconciliation: reconciliation, entry: entry,
+                mayDeferUnboundSecondary: mayDeferUnboundSecondary)
             return
         }
 
@@ -102,7 +127,9 @@ public struct UploadRemoteCommitRecovery: Sendable {
             entry: entry,
             requireDigestMatch: true
         )
-        try await recordAndRemove(descriptor, reconciliation: reconciliation, entry: entry)
+        try await recordAndRemove(
+            descriptor, reconciliation: reconciliation, entry: entry,
+            mayDeferUnboundSecondary: mayDeferUnboundSecondary)
     }
 
     private func validateQueueBinding(
@@ -154,7 +181,8 @@ public struct UploadRemoteCommitRecovery: Sendable {
     private func recordAndRemove(
         _ descriptor: UploadResourceDescriptor,
         reconciliation: UploadRemoteCommitReconciliation,
-        entry: UploadBackupSyncQueueEntry
+        entry: UploadBackupSyncQueueEntry,
+        mayDeferUnboundSecondary: Bool
     ) async throws {
         // The pending grid needs the handoff before the receipt disappears; a failed write keeps the receipt.
         do {
@@ -162,7 +190,8 @@ public struct UploadRemoteCommitRecovery: Sendable {
                 try await UploadRemoteCommitRecording.record(
                     reconciliation, for: entry, events: events, identityResolver: identityResolver,
                     descriptorOrPark: { descriptor },
-                    onHandoffFailure: { throw UploadRemoteCommitRecoveryError.storeUnavailable })
+                    onHandoffFailure: { throw UploadRemoteCommitRecoveryError.storeUnavailable },
+                    mayDeferUnboundSecondary: mayDeferUnboundSecondary)
             else { throw UploadRemoteCommitRecoveryError.storeUnavailable }
         } catch UploadRemoteCommitObsolescence.deleted {
             try await identityResolver.recordDeletedRemoteCommit(descriptor, reconciliation: reconciliation)

@@ -179,9 +179,10 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         let links = try await checker.backupProofLinkVisibility(of: [linkID])
         try Task.checkCancellation()
         if let link = links[linkID] {
-            guard !isSecondary || expectedMainLinkID != nil,
-                link.hasExplicitState, link.hasExplicitPhotoState, !link.isExplicitDraft
-            else { return nil }
+            guard link.hasExplicitState, link.hasExplicitPhotoState, !link.isExplicitDraft else { return nil }
+            if isSecondary, expectedMainLinkID == nil {
+                return link.isActive == (link.trashTime == nil) ? .presentWithoutMainBinding : nil
+            }
             if !link.isActive, link.trashTime != nil, link.mainPhotoLinkID == expectedMainLinkID {
                 return .deleted
             }
@@ -638,7 +639,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                             blockedByDraft
                             ? try await relatedLinks(
                                 among: Set(contentCandidates.items.compactMap(\.linkID)), requiresActiveMain: true,
-                                reads: &relatedReads)
+                                backupProof: descriptor.backupRevision != nil, reads: &relatedReads)
                             : []
                         var adopted: RemotePhotoDuplicate?
                         for item in contentCandidates.items {
@@ -865,7 +866,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 }
             }
             guard !knownForeign.contains(target) else { return scope }
-            candidateVisibility = try await checker.linkVisibility(of: asked.sorted())
+            candidateVisibility =
+                if descriptor.backupRevision != nil {
+                    try await readCurrentBackupLinks(asked.sorted())
+                } else {
+                    try await checker.linkVisibility(of: asked.sorted())
+                }
             try Task.checkCancellation()
             head = target
             ancestors = ancestry.links.subtracting(knownForeign)
@@ -1066,6 +1072,13 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
             let countsOnlyUnderTheMainPhoto: (RemotePhotoDuplicate) -> Bool = {
                 $0.linkState == .active || $0.linkState == .trashed
             }
+            if descriptor.requiresRelatedMatch, descriptor.backupRevision != nil,
+                remoteItems.contains(where: {
+                    $0.linkState == .trashed && $0.contentHash == contentHash && ($0.linkID?.isEmpty ?? true)
+                })
+            {
+                throw UploadError.internalFailure(.remoteCopyNotFinal)
+            }
             let toProve = Set(
                 remoteItems.filter { countsOnlyUnderTheMainPhoto($0) && $0.contentHash == contentHash }
                     .compactMap(\.linkID))
@@ -1079,12 +1092,6 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     // The main photo of a replacing edit is the upload that just finished, so its list can be read.
                     relatedLinkIDs = try await relatedPhotos(of: mainLinkID, reads: &relatedReads)
                     if descriptor.backupRevision != nil {
-                        guard
-                            !remoteItems.contains(where: {
-                                $0.linkState == .trashed && $0.contentHash == contentHash
-                                    && ($0.linkID?.isEmpty ?? true)
-                            })
-                        else { throw UploadError.internalFailure(.remoteCopyNotFinal) }
                         let unlisted = trashedToProve.subtracting(relatedLinkIDs)
                         try await readInThisCheck(unlisted, reads: &relatedReads, backupProof: true)
                         let absent = unlisted.filter { relatedReads.visibility[$0] == nil }
@@ -1109,13 +1116,15 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     // role: a failed read, a copy the answer leaves out, or an answer without the photo state fails
                     // the check, so an unproven own copy never uploads a second time. A trashed copy proves deletion
                     // only when its stated role names this main photo.
-                    let unasked = toProve.subtracting(relatedReads.askedLinks)
-                    if !unasked.isEmpty {
-                        let read = try await checker.linkVisibility(of: unasked.sorted())
-                        try Task.checkCancellation()
-                        relatedReads.askedLinks.formUnion(unasked)
-                        relatedReads.visibility.merge(read) { _, new in new }
-                        relatedReads.noteAnswered(unasked, at: now())
+                    let automatic = descriptor.backupRevision != nil
+                    try await readInThisCheck(toProve, reads: &relatedReads, backupProof: automatic)
+                    if automatic,
+                        activeToProve.contains(where: { link in
+                            guard let state = relatedReads.visibility[link] else { return false }
+                            return state.isExplicitDraft || (!state.isActive && !state.hasExplicitState)
+                        })
+                    {
+                        throw UploadError.internalFailure(.remoteCopyNotFinal)
                     }
                     let stated = toProve.filter { relatedReads.visibility[$0]?.hasExplicitPhotoState == true }
                     let unknown = toProve.subtracting(stated)
@@ -1166,10 +1175,8 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         if let optional = replacement.candidateVisibility {
             visibility = optional
         } else {
-            visibility = try await checker.linkVisibility(of: asked.sorted())
-            relatedReads.askedLinks.formUnion(asked)
-            relatedReads.visibility.merge(visibility) { _, new in new }
-            relatedReads.noteAnswered(asked, at: now())
+            try await readInThisCheck(asked, reads: &relatedReads, backupProof: descriptor.backupRevision != nil)
+            visibility = relatedReads.visibility
         }
         try Task.checkCancellation()
         func isLiveMain(_ linkID: String) -> Bool {
@@ -1360,7 +1367,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         // A failed read adopts nothing; the remote check below decides.
         func read(_ linkIDs: Set<String>) async throws -> Bool {
             do {
-                try await readInThisCheck(linkIDs, reads: &reads)
+                try await readInThisCheck(linkIDs, reads: &reads, backupProof: descriptor.backupRevision != nil)
                 return true
             } catch {
                 if Task.isCancelled || UploadError.isCancellation(error) { throw error }
@@ -1634,12 +1641,17 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 } else {
                     try await readPrimedState(linkID, reads: &reads)
                 }
+                let state = reads.visibility[linkID]
+                if requiresCurrentState, let state {
+                    if isRoot
+                        ? state.rootCopyAnswer == .notFinal
+                        : (state.isExplicitDraft || (!state.isActive && !state.hasExplicitState))
+                    {
+                        throw UploadError.internalFailure(.remoteCopyNotFinal)
+                    }
+                }
                 if countsAsBackup(linkID, isRoot: isRoot, reads: reads) {
                     return decision
-                }
-                let state = reads.visibility[linkID]
-                if isRoot, requiresCurrentState, state?.rootCopyAnswer == .notFinal {
-                    throw UploadError.internalFailure(.remoteCopyNotFinal)
                 }
                 items = items.compactMap { item in
                     guard item.linkID == linkID else { return item }

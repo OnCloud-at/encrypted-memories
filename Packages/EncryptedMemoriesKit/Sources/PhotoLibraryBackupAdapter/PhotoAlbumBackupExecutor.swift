@@ -159,23 +159,26 @@ public final class PhotoAlbumBackupExecutor: AlbumSyncBackupExecuting, @unchecke
         else {
             throw AlbumSyncError.mappingStoreUnavailable
         }
+        let deferred: Set<PendingSourceKey>
         do {
-            try await UploadRemoteCommitRecovery(
+            deferred = try await UploadRemoteCommitRecovery(
                 queue: recoveryQueue,
                 resolver: resourceResolver,
                 identityResolver: identityResolver
-            ).settleAll()
+            ).settleAlbumReceipts()
             try Task.checkCancellation()
+            if !deferred.isEmpty, !recoveryQueue.clearAlbumScratchKeepingReceipts() {
+                throw AlbumSyncError.mappingStoreUnavailable
+            }
         } catch {
             recoveryQueue.close()
             throw error
         }
         recoveryQueue.close()
 
-        // AlbumSyncRunner serializes calls. Reset is allowed only after the complete strict receipt
-        // scan above succeeds while this registered operation still owns the stores.
+        // Reset the queue file only after every receipt has settled or been proved obsolete.
         try Task.checkCancellation()
-        try resetScratchDatabaseFiles(urls: [queueURL, stateURL])
+        try resetScratchDatabaseFiles(urls: deferred.isEmpty ? [queueURL, stateURL] : [stateURL])
         guard !localIdentifiers.isEmpty else { return AlbumSyncBackupReport() }
         let refusals = refusalStore.read()
         guard
@@ -218,7 +221,7 @@ public final class PhotoAlbumBackupExecutor: AlbumSyncBackupExecuting, @unchecke
 
         await runner.setOnProgress { snapshot in onProgress(snapshot) }
         let catalog = injectedProofCatalog ?? PhotoLibraryBackupCatalog(localIdentifiers: localIdentifiers)
-        _ = try await engine.scan(catalog)
+        _ = try await engine.scan(catalog, preservingReceiptsFor: deferred)
         let carried = carry(refusals, into: queueStore)
         // The one-shot drain waits for retries. A photo that Photos cannot hand out stops waiting after a bound, so the
         // album attaches the photos that are backed up and lists that photo; the next sync tries it again (#1719).

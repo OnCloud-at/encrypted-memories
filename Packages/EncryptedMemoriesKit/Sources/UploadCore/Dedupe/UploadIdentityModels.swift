@@ -1063,6 +1063,7 @@ public struct DedupeUnavailableIdentityResolver: UploadIdentityResolving {
 public enum UploadRemoteCommitObsolescence: Error, Sendable {
     case deleted
     case moved
+    case presentWithoutMainBinding
 }
 
 /// The pipeline seam `UploadManager` uses to resolve a descriptor into identity and decision.

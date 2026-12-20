@@ -654,7 +654,9 @@ public final class PhotoLibraryBackupController {
                 self = .absent
                 return
             }
-            if state.hasExplicitState, !state.isActive, state.trashTime != nil, !state.hasExplicitPhotoState {
+            if state.hasExplicitState, !state.isActive, !state.isExplicitDraft,
+                state.trashTime != nil, !state.hasExplicitPhotoState
+            {
                 self = .trashed
                 return
             }

@@ -161,6 +161,12 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
     }
 
     public func scan(_ catalog: any UploadBackupAssetCatalog) async throws -> UploadBackupSyncScanResult {
+        try await scan(catalog, preservingReceiptsFor: [])
+    }
+
+    package func scan(
+        _ catalog: any UploadBackupAssetCatalog, preservingReceiptsFor deferred: Set<PendingSourceKey>
+    ) async throws -> UploadBackupSyncScanResult {
         var result = UploadBackupSyncScanResult()
         var batch: [UploadBackupAssetCandidate] = []
         batch.reserveCapacity(Self.scanBatchSize)
@@ -179,6 +185,7 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
             guard let candidate else { break }
 
             try Task.checkCancellation()
+            guard !deferred.contains(PendingSourceKey(candidate.snapshot.source)) else { continue }
             batch.append(candidate)
             if batch.count == Self.scanBatchSize {
                 result.merge(try await enqueueBatch(batch))

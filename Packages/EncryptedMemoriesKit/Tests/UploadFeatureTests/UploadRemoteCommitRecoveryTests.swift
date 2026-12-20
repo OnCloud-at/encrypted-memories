@@ -1159,6 +1159,60 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         XCTAssertEqual(resolver.callCount, 0)
     }
 
+    func testPresentUnboundAlbumSecondaryReceiptDoesNotBlockAnotherSelection() async throws {
+        let main = source("unbound-album-compound")
+        let video = source(main.identifier, resource: .livePairedVideo)
+        let resource = descriptor(source: video, filename: "unbound-album-compound.mov", fileExists: false)
+        let link = "unbound-video"
+        let entry = seedEntry(source: main, reconciliation: reconciliation(descriptor: resource, linkID: link))
+        try persist(entry, at: albumQueueURL())
+        let identities = try XCTUnwrap(
+            UploadIdentityManifestStore(url: tempDirectory.appendingPathComponent("unbound-compound.sqlite")))
+        defer { identities.close() }
+        let checker = FakeChecker()
+        let uploader = MockUploader(workDuration: .zero)
+        let resolver = RecoveryResourceResolver(.failure(UploadError.backend("Must not resolve old receipt")))
+        let other = source("unrelated")
+        let external = UploadBackupExternalIdentity(identifier: "cloud-unrelated", revision: entry.revision)
+        let pending = UploadBackupAssetCandidate(
+            snapshot: .init(source: main, revision: entry.revision, resourceCount: 2, externalIdentity: nil),
+            originalFilename: entry.originalFilename)
+        let healthy = UploadBackupAssetCandidate(
+            snapshot: .init(source: other, revision: entry.revision, resourceCount: 1, externalIdentity: external),
+            originalFilename: "unrelated.heic")
+        checker.remoteAssetProofs = [
+            external: .init(
+                externalIdentity: external, resourceCount: 1, remoteLinkIDs: ["healthy-link"],
+                hashKeyEpoch: checker.epoch)
+        ]
+        let executor = PhotoAlbumBackupExecutor(
+            accountDataDirectory: tempDirectory, databasePolicy: .conservative,
+            identityResolver: UploadDedupePipeline(store: identities, checker: checker), uploader: uploader,
+            resourceResolver: resolver, proofCatalog: RecoveryProofCatalog(assets: [pending, healthy]),
+            runtimeSignals: .wiFiWithMobileDataOff)
+        let selection = [main.identifier, other.identifier]
+        for (isActive, state) in [(true, 1), (false, 2)] {
+            checker.linkVisibilityByID[link] = .init(
+                isActive: isActive, mainPhotoLinkID: "parent", hasExplicitState: true,
+                trashTime: isActive ? nil : 1)
+            checker.deletionMetadata = .init(states: [link: state], complete: true)
+
+            let report = try await executor.ensureBackedUp(localIdentifiers: selection, onProgress: { _ in })
+
+            XCTAssertEqual(report.total, 2)
+            XCTAssertEqual(report.backedUp, 1)
+            let queue = try XCTUnwrap(UploadBackupSyncQueueManifestStore(url: albumQueueURL()))
+            let parked = try XCTUnwrap(try queue.entry(for: main, revision: entry.revision))
+            XCTAssertEqual(parked.state, .paused)
+            XCTAssertEqual(parked.remoteCommitReconciliation, entry.remoteCommitReconciliation)
+            XCTAssertEqual(try queue.entry(for: other, revision: entry.revision)?.state, .alreadyBackedUp)
+            queue.close()
+            XCTAssertNil(identities.record(for: video))
+        }
+        XCTAssertEqual(resolver.callCount, 0)
+        XCTAssertTrue(uploader.requests.isEmpty)
+    }
+
     func testPurgedAlbumSecondaryReceiptWithoutAMainBindingDoesNotBlockAnotherSelection() async throws {
         let main = source("purged-album-compound")
         let video = source(main.identifier, resource: .livePairedVideo)

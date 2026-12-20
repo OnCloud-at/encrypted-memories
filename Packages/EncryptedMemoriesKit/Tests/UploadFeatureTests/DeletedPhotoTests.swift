@@ -1799,6 +1799,25 @@ final class DeletedPhotoTests: XCTestCase {
     }
 
     @MainActor
+    func testADraftWithoutPhotoDataAndWithATrashDateDoesNotReopenTheBackup() async throws {
+        let fixture = try makeRecheckFixture(["draft"])
+        defer { fixture.cleanup() }
+        let photo = try XCTUnwrap(fixture.candidates["draft"])
+        fixture.checker.linkVisibilityByID["link-draft"] = .init(
+            isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1,
+            hasExplicitPhotoState: false, isExplicitDraft: true)
+
+        let outcomes = await fixture.controller.recheckBackup(fixture.requests)
+
+        XCTAssertEqual(outcomes[PendingSourceKey(photo.snapshot.source)], .notDone)
+        XCTAssertEqual(
+            try fixture.queue.entry(for: photo.snapshot.source, revision: photo.snapshot.revision)?.state,
+            .alreadyBackedUp)
+        XCTAssertEqual(fixture.identities.record(for: photo.snapshot.source)?.remoteLinkID, "link-draft")
+        await fixture.controller.shutdown()
+    }
+
+    @MainActor
     func testARefusedRecheckKeepsAnUploadSavedAfterTheOldLinkWasForgotten() async throws {
         let fixture = try makeRecheckFixture(["overtaken"])
         defer { fixture.cleanup() }
