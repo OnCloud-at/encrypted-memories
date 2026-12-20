@@ -32,12 +32,13 @@ struct ShutdownGatedUploadIdentityResolver: UploadIdentityResolving {
     }
 
     func remoteCommitObsolescence(
-        linkID: String, expectedMainLinkID: String?
+        linkID: String, expectedMainLinkID: String?, isSecondary: Bool
     ) async throws
         -> UploadRemoteCommitObsolescence?
     {
         try await admitted {
-            try await self.base.remoteCommitObsolescence(linkID: linkID, expectedMainLinkID: expectedMainLinkID)
+            try await self.base.remoteCommitObsolescence(
+                linkID: linkID, expectedMainLinkID: expectedMainLinkID, isSecondary: isSecondary)
         }
     }
 

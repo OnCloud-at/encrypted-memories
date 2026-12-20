@@ -1158,6 +1158,32 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
         XCTAssertEqual(resolver.callCount, 0)
     }
 
+    func testPurgedAlbumSecondaryReceiptWithoutAMainBindingDoesNotBlockAnotherSelection() async throws {
+        let main = source("purged-album-compound")
+        let video = source(main.identifier, resource: .livePairedVideo)
+        let resource = descriptor(source: video, filename: "purged-album-compound.mov", fileExists: false)
+        let entry = seedEntry(source: main, reconciliation: reconciliation(descriptor: resource, linkID: "gone-video"))
+        try persist(entry, at: albumQueueURL())
+        let identities = try XCTUnwrap(
+            UploadIdentityManifestStore(url: tempDirectory.appendingPathComponent("purged-compound.sqlite")))
+        defer { identities.close() }
+        let checker = FakeChecker()
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
+        let uploader = MockUploader()
+        let executor = PhotoAlbumBackupExecutor(
+            accountDataDirectory: tempDirectory, databasePolicy: .conservative,
+            identityResolver: UploadDedupePipeline(store: identities, checker: checker), uploader: uploader,
+            resourceResolver: RecoveryResourceResolver(.failure(UploadError.backend("Must not resolve old receipt"))),
+            runtimeSignals: .wiFiWithMobileDataOff)
+
+        let report = try await executor.ensureBackedUp(localIdentifiers: [], onProgress: { _ in })
+
+        XCTAssertEqual(report, AlbumSyncBackupReport())
+        XCTAssertNil(identities.record(for: main))
+        XCTAssertEqual(identities.record(for: video)?.outcome, UploadIdentityManifestStore.Outcome.duplicateTrashed.rawValue)
+        XCTAssertTrue(uploader.requests.isEmpty)
+    }
+
     func testEmptyAlbumInvocationSettlesPreviouslySelectedReceiptBeforeReturning() async throws {
         let queueSource = source("previously-selected")
         let descriptor = descriptor(

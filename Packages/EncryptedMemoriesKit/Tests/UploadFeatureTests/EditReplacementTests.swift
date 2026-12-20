@@ -666,7 +666,7 @@ final class EditReplacementTests: XCTestCase {
                 nameHash: "nh(IMG_1.JPG)", contentHash: contentHash("rotated"),
                 linkState: .active, linkID: "related")
         ]
-        checker.linkVisibilityByID["related"] = .init(isActive: true, mainPhotoLinkID: "some-main")
+        checker.linkVisibilityByID["related"] = .init(isActive: true, mainPhotoLinkID: "some-main", hasExplicitState: true)
 
         let related = try await pipeline.resolve(d)
 
@@ -679,7 +679,7 @@ final class EditReplacementTests: XCTestCase {
                 nameHash: "nh(IMG_1.JPG)", contentHash: contentHash("rotated"),
                 linkState: .active, linkID: "live")
         ]
-        checker.linkVisibilityByID["live"] = .init(isActive: true, mainPhotoLinkID: nil)
+        checker.linkVisibilityByID["live"] = .init(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         await pipeline.invalidateCachedRemoteState()
 
         let live = try await pipeline.resolve(d)

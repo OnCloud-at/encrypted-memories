@@ -51,6 +51,14 @@ final class BurstMainChangeScenarioTests: XCTestCase {
     }
 
     func testRemovedPickCannotSettleAgainstTheEarlierMainAfterPriming() async throws {
+        try await assertRemovedPickDoesNotSettle(failPriming: false)
+    }
+
+    func testRemovedPickCannotSettleAgainstTheEarlierMainAfterFailedPriming() async throws {
+        try await assertRemovedPickDoesNotSettle(failPriming: true)
+    }
+
+    private func assertRemovedPickDoesNotSettle(failPriming: Bool) async throws {
         let harness = try EditScenarioHarness()
         defer { try? harness.cleanup() }
         harness.library.addSeries("S", identifiers: ["s-1", "s-2"], representative: "s-1")
@@ -66,6 +74,7 @@ final class BurstMainChangeScenarioTests: XCTestCase {
             harness.queue.entry(for: candidate.snapshot.source, revision: candidate.snapshot.revision))
         let server = harness.server
         let memberUID = member.uid
+        if failPriming { server.failNextNameLookup() }
         server.afterNextVisibilityRead { server.personTrash(memberUID) }
 
         let pass = harness.startPass()

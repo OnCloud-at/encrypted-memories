@@ -881,6 +881,7 @@ public protocol UploadDuplicateChecking: Sendable {
     func linkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility]
     /// A complete metadata read for a background backup proof.
     func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility]
+    func backupProofLinkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot
     /// `linkVisibility(of:)` that accepts an incomplete answer when `requiresCompleteResponse` is false: a link that
     /// the answer omits is absent. The Exact Duplicates reads use it and keep their behavior on such an answer.
     /// The default ignores the flag, for backends without a completeness signal.
@@ -952,7 +953,7 @@ extension RemoteLinkVisibility {
     }
 
     public var rootCopyAnswer: RootCopyAnswer {
-        guard hasExplicitState, hasExplicitPhotoState else { return .notFinal }
+        guard hasExplicitState, hasExplicitPhotoState, !isExplicitDraft else { return .notFinal }
         guard isActive else { return trashTime != nil && mainPhotoLinkID == nil ? .trashed : .notFinal }
         guard trashTime == nil else { return .notFinal }
         return isActiveMain ? .activeMain : .elsewhere
@@ -962,6 +963,10 @@ extension RemoteLinkVisibility {
 public extension UploadDuplicateChecking {
     func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility] {
         try await linkVisibility(of: linkIDs)
+    }
+
+    func backupProofLinkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot {
+        try await linkStateSnapshot(of: linkIDs)
     }
 
     func linkVisibility(
@@ -1077,7 +1082,7 @@ public protocol UploadIdentityResolving: Sendable {
     /// Checks the current main and every required related link before reusing a prior upload.
     func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool
     func remoteCommitObsolescence(
-        linkID: String, expectedMainLinkID: String?
+        linkID: String, expectedMainLinkID: String?, isSecondary: Bool
     ) async throws
         -> UploadRemoteCommitObsolescence?
     func recordDeletedRemoteCommit(
@@ -1135,7 +1140,7 @@ public extension UploadIdentityResolving {
     func revalidateKnownRemote(_ descriptor: UploadResourceDescriptor) async throws -> UploadDuplicateDecision? { nil }
     func confirmsCurrentBackup(mainLinkID: String, relatedLinkIDs: Set<String>) async throws -> Bool { false }
     func remoteCommitObsolescence(
-        linkID: String, expectedMainLinkID: String?
+        linkID: String, expectedMainLinkID: String?, isSecondary: Bool
     ) async throws
         -> UploadRemoteCommitObsolescence?
     { nil }

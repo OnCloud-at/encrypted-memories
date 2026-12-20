@@ -2236,6 +2236,27 @@ final class UploadBackupSyncQueueTests: XCTestCase {
             pending.handoffRead(for: PendingSourceKey(refused.source), revision: refused.revision), .readable(nil))
     }
 
+    func testTwoSourcesCannotSettleFromTheSameExternalIdentityProof() async throws {
+        let identity = UploadBackupExternalIdentity(identifier: "shared-icloud-asset", revision: revision(10))
+        let proof = UploadRemoteAssetIndexRecord(
+            externalIdentity: identity, resourceCount: 1, remoteLinkIDs: ["main-link"], hashKeyEpoch: "epoch-1")
+        let queue = try XCTUnwrap(
+            UploadBackupSyncQueueManifestStore(url: tempDir.appendingPathComponent("ambiguous-proof.sqlite")))
+        defer { queue.close() }
+        let engine = UploadBackupSyncEngine(
+            preflight: UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false)),
+            queue: queue, remoteProofResolver: RemoteProofResolver(proofs: [identity: proof]))
+        let candidates = ["first-render", "second-render"].map { candidate(id: $0, revision: 10, externalIdentity: identity) }
+
+        let result = try await engine.enqueueBatch(candidates)
+
+        XCTAssertEqual(result.alreadyBackedUp, 0)
+        for candidate in candidates {
+            XCTAssertEqual(try queue.entry(for: candidate.snapshot.source, revision: candidate.snapshot.revision)?.state,
+                           .discovered)
+        }
+    }
+
     /// A sink that answers fewer handoffs than the batch holds settles no photo without an answer.
     func testARemoteProofWithoutAnAnswerOfTheSinkDoesNotSettleThePhoto() async throws {
         let identity = UploadBackupExternalIdentity(

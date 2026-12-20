@@ -1,4 +1,5 @@
 import Foundation
+import PhotosCore
 
 enum PhotosRootMaterialError: Error { case missingHashKey }
 

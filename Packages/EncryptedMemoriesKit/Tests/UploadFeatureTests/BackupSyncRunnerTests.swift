@@ -5010,6 +5010,45 @@ final class BackupSyncRunnerTests: XCTestCase {
         XCTAssertTrue([.needsRemoteReconciliation, .discovered].contains(try XCTUnwrap(state(of: entry))))
     }
 
+    func testBackUpAgainRecoversAPurgedMainAfterItsManifestAndReceiptWereSaved() async throws {
+        uploader = MockUploader(workDuration: .zero, deliverProgress: false)
+        let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "/backup/receipt.jpg")
+        let entry = seedEntry("receipt.jpg", source: source)
+        let pipeline = makePipeline()
+        let failing = RecordFailingIdentityResolver(inner: pipeline, failures: 2)
+        _ = await makeRunner(identityResolver: failing).runUntilDrained(mode: .eligibleOnly)
+        let pending = try XCTUnwrap(queueStore.entry(for: source, revision: entry.revision))
+        let committed = try XCTUnwrap(pending.remoteCommitReconciliation)
+        let resource = try await resolver.resolve(entry)
+        let descriptor = try XCTUnwrap(resource).descriptor
+        try await pipeline.recordUploaded(
+            descriptor, identity: committed.identity, remoteVolumeID: committed.receipt.remoteVolumeID,
+            remoteLinkID: committed.receipt.remoteLinkID)
+        checker.linkVisibilityByID[committed.receipt.remoteLinkID] = .some(nil)
+        checker.deletionMetadata = .init(states: [:], complete: true)
+        clock.advance(by: max(0, pending.updatedAt.timeIntervalSince(clock.now)) + 1)
+
+        _ = await makeRunner().runUntilDrained(mode: .eligibleOnly)
+        guard case .found(let parked) = try queueStore.decisionEntry(for: source, revision: entry.revision) else {
+            return XCTFail("The purged main must have a parked queue row")
+        }
+        XCTAssertTrue(parked.acceptsDeletionChoice(.backUpAgain))
+        XCTAssertEqual(uploader.requests.count, 1)
+        let journal = try XCTUnwrap(EditReplacementJournalFileStore(accountDataDirectory: tempDir))
+        try await DeletionDecisionReplay.record(
+            .backUpAgain(entry.revision), revisions: [entry.revision], for: source,
+            queue: queueStore, journal: journal, at: clock.now)
+        let retrying = UploadDedupePipeline(
+            store: identityStore, hasher: hasher, checker: checker, replacementJournal: journal,
+            now: { [clock] in clock!.now })
+
+        let result = await makeRunner(identityResolver: retrying).runUntilDrained(mode: .eligibleOnly)
+
+        XCTAssertEqual(result.uploaded, 1)
+        XCTAssertEqual(state(of: entry), .completed)
+        XCTAssertEqual(uploader.requests.map(\.name), ["receipt.jpg", "receipt.jpg"])
+    }
+
     func testARelaunchDoesNotSettleALivePhotoFromAManifestWhoseVideoIsGone() async throws {
         let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "/backup/live.heic")
         let entry = seedEntry("live.heic", source: source)

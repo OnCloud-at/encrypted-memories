@@ -2091,8 +2091,23 @@ extension DriveSessionStubSuite {
             #expect(!Task.isCancelled)
         }
 
+        @Test func unknownAndDraftStatesWithATrashDateDoNotProveDeletion() async throws {
+            StubURLProtocol.reset()
+            let links: [[String: Any]] = [0, 2, 99].map { state in
+                ["LinkID": "state-\(state)", "Type": 2, "State": state, "Trashed": 1,
+                 "FileProperties": ["ActiveRevision": ["Photo": [:] as [String: Any]]]]
+            }
+            try routeMetadata(links)
+            let visibility = try await makeSession().fetchLinkVisibility(
+                shareID: "share1", linkIDs: ["state-0", "state-2", "state-99"], requiresCompleteResponse: true)
+            #expect(visibility["state-0"]?.rootCopyAnswer == .notFinal)
+            #expect(visibility["state-99"]?.rootCopyAnswer == .notFinal)
+            #expect(visibility["state-2"]?.rootCopyAnswer == .trashed)
+        }
+
         #if DEBUG
-            @Test func backupProofMetadataRunsAfterQueuedForegroundAndBackgroundReads() async throws {
+            @Test(arguments: [false, true])
+            func backupProofMetadataRunsAfterQueuedForegroundAndBackgroundReads(deletionSnapshot: Bool) async throws {
                 let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 defer { try? FileManager.default.removeItem(at: directory) }
@@ -2115,7 +2130,13 @@ extension DriveSessionStubSuite {
                 let service = makeService(content: content, lineage: nil, session: session)
                 let scopePromotion = await governor.beginPriorityScope(.foregroundPrefetch, promoting: [.api])
                 let held = try await governor.acquire(scope: .api, priority: .immediate)
-                let backup = Task { try await service.backupProofLinkVisibility(of: ["proof"]) }
+                let backup = Task {
+                    if deletionSnapshot {
+                        _ = try await service.backupProofLinkStateSnapshot(of: ["proof"])
+                    } else {
+                        _ = try await service.backupProofLinkVisibility(of: ["proof"])
+                    }
+                }
                 await governor.waitUntilQueued(1, in: .api)
                 let background = Task {
                     try await ProtonRequestContext.$priority.withValue(.background) {
