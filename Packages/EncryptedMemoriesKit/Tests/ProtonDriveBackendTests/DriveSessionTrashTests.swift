@@ -487,6 +487,42 @@ extension DriveSessionStubSuite {
             #expect(links?["photo"]?.isActive == true)
         }
 
+        @Test func visibilityChangesWhenTheGenericResponseNamesARelatedFile() async throws {
+            StubURLProtocol.reset()
+            let route = "POST /drive/shares/share1/links/fetch_metadata"
+            let plain =
+                #"{"Code":1000,"Links":[{"LinkID":"photo","State":2,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}]}"#
+            StubURLProtocol.routeSequence(
+                route,
+                responses: [
+                    (200, plain),
+                    (
+                        200,
+                        plain.replacingOccurrences(
+                            of: #""MainPhotoLinkID":null"#,
+                            with: #""MainPhotoLinkID":null,"RelatedPhotosLinkIDs":["late"]"#)
+                    ),
+                ])
+            let session = makeSession()
+            let before = try await session.fetchLinkVisibility(shareID: "share1", linkIDs: ["photo"])
+            let after = try await session.fetchLinkVisibility(shareID: "share1", linkIDs: ["photo"])
+            #expect(before != after)
+        }
+
+        @Test func strictVisibilityRejectsNestedPartialMetadata() async throws {
+            StubURLProtocol.reset()
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata",
+                json:
+                    #"{"Code":1000,"Links":[{"LinkID":"photo","State":1,"FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null,"Partial":true}}}}]}"#
+            )
+
+            await #expect(throws: (any Error).self) {
+                _ = try await makeSession().fetchLinkVisibility(
+                    shareID: "share1", linkIDs: ["photo"], requiresCompleteResponse: true)
+            }
+        }
+
         @Test func linkVisibilityReadsTheStateAndTheMainPhoto() async throws {
             StubURLProtocol.reset()
             StubURLProtocol.route(
@@ -509,6 +545,38 @@ extension DriveSessionStubSuite {
                         isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1_790_000_000))
             #expect(links["original"] == .init(isActive: true, mainPhotoLinkID: "trashed-edit", hasExplicitState: true))
             #expect(links["deleted"] == nil, "a link that the server no longer knows is absent")
+        }
+
+        @Test(arguments: ["{}", #"{"LinkID":"unknown"}"#, #"{"LinkID":"photo"},{"LinkID":"photo"}"#])
+        func strictLinkVisibilityRejectsRowsWithoutUniqueRequestedIDs(_ rows: String) async {
+            StubURLProtocol.reset()
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata",
+                json: """
+                    {"Code":1000,"Links":[\(rows)]}
+                    """)
+
+            await #expect(throws: UploadError.internalFailure(.linkVisibilityIncomplete)) {
+                try await makeSession().fetchLinkVisibility(
+                    shareID: "share1", linkIDs: ["photo"], requiresCompleteResponse: true)
+            }
+        }
+
+        @Test func linkVisibilityDoesNotProveAPhotoStateWithAnUnknownValue() async throws {
+            StubURLProtocol.reset()
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata",
+                json: #"""
+                    {"Code":1000,"Links":[
+                        {"LinkID":"photo","Type":2,"State":99,
+                         "FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}
+                    ]}
+                    """#)
+
+            let links = try await makeSession().fetchLinkVisibility(
+                shareID: "share1", linkIDs: ["photo"], requiresCompleteResponse: true)
+
+            #expect(links["photo"]?.hasExplicitPhotoState == false)
         }
 
         @Test func linkVisibilityWithoutAStateKeepsTheMainPhotoButNoExplicitState() async throws {
@@ -581,6 +649,7 @@ extension DriveSessionStubSuite {
         @Test(arguments: [
             #"{"LinkID":"photo","State":1}"#,
             #"{"LinkID":"photo","State":1,"FileProperties":{}}"#,
+            #"{"LinkID":"photo","State":1,"FileProperties":{"ActiveRevision":{"Photo":{}}}}"#,
             #"{"LinkID":"photo","State":1,"FileProperties":{"ActiveRevision":{}}}"#,
             #"{"LinkID":"photo","FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}"#,
         ])

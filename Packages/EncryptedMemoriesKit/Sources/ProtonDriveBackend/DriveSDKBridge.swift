@@ -3881,7 +3881,7 @@ extension DriveSDKBridge: PhotoTagAdding {
             // Backup may know only the main photo's link id; see `PhotoUploadRequest.mainPhotoUID`.
             let volumeID = uid.volumeID.isEmpty ? try await bridge.resolvePhotosRoot().volumeID : uid.volumeID
             try await SDKPhotoTagAdder(client: bridge.photosClient).addTags(
-                tags.compactMap(ProtonDriveSDK.PhotoTag.init(rawValue:)),
+                tags,
                 to: SDKNodeUid(volumeID: volumeID, nodeID: uid.nodeID)
             )
         }
@@ -3995,7 +3995,8 @@ extension DriveSDKBridge: SeriesDissolutionRemote {
         return try await withOpenSession(cause: .series) { bridge in
             let context = try await bridge.photosShareContext()
             let links = try await bridge.driveSession.fetchLinkVisibility(
-                shareID: context.shareID, linkIDs: uids.map(\.nodeID), requiresCompleteResponse: true)
+                shareID: context.shareID, linkIDs: uids.map(\.nodeID), requiresCompleteResponse: true,
+                requiresExplicitPhotoRole: true)
             return Dictionary(
                 uids.compactMap { uid in links[uid.nodeID].map { (uid, $0) } }, uniquingKeysWith: { first, _ in first })
         }

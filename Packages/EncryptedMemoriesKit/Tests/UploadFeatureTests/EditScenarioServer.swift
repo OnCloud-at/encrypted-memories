@@ -326,17 +326,25 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
         return compound
     }
 
-    private func readCompound(ofMainLink linkID: String) throws -> UploadRemoteCompound? {
+    func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? {
+        lock.withLock { counted.compound += 1 }
+        return try readCompound(ofMainLink: linkID, state: .trashed)
+    }
+
+    private func readCompound(ofMainLink linkID: String, state: State = .active) throws -> UploadRemoteCompound? {
         try lock.withLock {
             if cancelCompoundRead { throw CancellationError() }
             if failCompoundRead { throw UploadError.backend("The scenario compound read failed") }
-            guard let main = table[linkID], main.state == .active, main.mainLinkID == nil else { return nil }
+            guard let main = table[linkID], main.state == state, main.mainLinkID == nil else { return nil }
             let resources = orderedLinks().filter { $0.mainLinkID == linkID && $0.state != .deleted }
-            guard resources.allSatisfy({ $0.state == .active }) else { return nil }
+            guard resources.allSatisfy({ $0.state == .active || (state == .trashed && $0.state == .trashed) }) else {
+                return nil
+            }
             func file(_ link: Link) -> UploadRemoteCompound.File {
                 .init(
                     linkID: link.linkID, contentHash: link.contentHash,
-                    nameHash: link.nameHash, mimeType: link.mimeType)
+                    nameHash: link.nameHash, mimeType: link.mimeType,
+                    tags: link.favorite ? link.tags.union([PhotoTag.favorites.rawValue]) : link.tags)
             }
             return UploadRemoteCompound(
                 // Proton lists a favorite with its favorite tag.
@@ -354,6 +362,14 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
     }
 
     /// Adds tags to a link without clearing the tags it already carries, like a backend tag update.
+    func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? {
+        lock.withLock {
+            Dictionary(
+                linkIDs.compactMap { id in table[id].map { (id, $0.tags) } },
+                uniquingKeysWith: { first, _ in first })
+        }
+    }
+
     func addTags(_ tags: Set<Int>, to uid: PhotoUID) {
         lock.withLock { table[uid.nodeID]?.tags.formUnion(tags) }
     }
@@ -1068,11 +1084,11 @@ extension EditScenarioServer: ExactDuplicateRemote {
     }
 
     func restoreDuplicates(_ uids: [PhotoUID]) async throws {
-        try lock.withLock {
-            guard uids.contains(where: { refusedRestoreLinks.contains($0.nodeID) }) else { return }
+        let refused = lock.withLock { refusedRestoreLinks }
+        for uid in uids where !refused.contains(uid.nodeID) { personRestore(uid) }
+        if uids.contains(where: { refused.contains($0.nodeID) }) {
             throw UploadError.backend("The scenario restore was refused")
         }
-        for uid in uids { personRestore(uid) }
         try lock.withLock {
             guard failRestoreAfterApplying else { return }
             failRestoreAfterApplying = false
@@ -1104,7 +1120,14 @@ extension EditScenarioServer: ExactDuplicateRemote {
                                 ($0.volumeID, $0.albumID) < ($1.volumeID, $1.albumID)
                             }, fingerprint: nodeFingerprints[$0.nodeID] ?? ExactDuplicateFingerprint(),
                             hasUnreadableDetails: unreadableDetailLinks.contains($0.nodeID),
-                            storedDetails: storedDetailsByLink[$0.nodeID] ?? [])
+                            storedDetails: storedDetailsByLink[$0.nodeID] ?? [],
+                            isFavorite: table[$0.nodeID].map {
+                                $0.favorite || $0.tags.contains(PhotoTag.favorites.rawValue)
+                            },
+                            categoryTags: table[$0.nodeID].map { row in
+                                let tags = row.tags.filter { PhotoTag(rawValue: $0) != nil }
+                                return row.favorite ? tags.union([PhotoTag.favorites.rawValue]) : tags
+                            })
                     )
                 })
         }
@@ -1250,6 +1273,10 @@ final class EditScenarioDeviceIndex: UploadDuplicateChecking, @unchecked Sendabl
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
         try await server.compound(ofMainLink: linkID)
+    }
+
+    func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? {
+        try await server.compound(ofTrashedMainLink: linkID)
     }
 
     func findRemoteAssetProofs(

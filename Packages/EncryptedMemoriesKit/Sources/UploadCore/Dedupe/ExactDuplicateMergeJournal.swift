@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import PhotosCore
 
@@ -23,16 +24,74 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
     /// The active main photos whose lineage named the kept photo as replaced before the trash. Such an edit cannot be
     /// the reason why the kept photo left the library later. Nil when the read failed, and in records without it.
     public var successors: [String]? = nil
+    /// File and metadata requirements found after dispatch. Older records acquire these on their first check.
+    var recoveryRequirements: [String: RecoveryRequirements]? = nil
+    /// A reduced evidence record has the discovered IDs but cannot authorize a substitute holder.
+    var recoveryRequiresOriginals: Bool? = nil
+    /// A recovery read can find evidence that a later response omits. Keep this checkpoint if its write fails.
+    var recoveryReadPending: Bool? = nil
+
+    struct RecoveryRequirements: Codable, Equatable, Sendable {
+        struct File: Codable, Hashable, Sendable {
+            let link: String
+            let hash: String
+        }
+
+        var files: Set<File> = []
+        /// The Photos response can name an attachment even when generic metadata cannot prove its content.
+        var namedRelatedLinks: Set<String> = []
+        var singleValues: Set<Data> = []
+        var relatedDetails: [String: Set<Data>] = [:]
+        var tags: Set<Int> = []
+        var albums: Set<SeriesAlbumReference> = []
+        var storedDetails: Set<Data> = []
+        var visibleDetails: Set<Data> = []
+        var isShared = false
+
+        mutating func include(_ other: Self) {
+            files.formUnion(other.files)
+            namedRelatedLinks.formUnion(other.namedRelatedLinks)
+            singleValues.formUnion(other.singleValues)
+            relatedDetails.merge(other.relatedDetails) { $0.union($1) }
+            tags.formUnion(other.tags)
+            albums.formUnion(other.albums)
+            storedDetails.formUnion(other.storedDetails)
+            visibleDetails.formUnion(other.visibleDetails)
+            isShared = isShared || other.isShared
+        }
+
+        /// The journal needs equality of values for recovery, so it stores digests of the canonical fields.
+        static func detailDigests<Value: Encodable>(_ values: Set<Value>) throws -> Set<Data> where Value: Hashable {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            return try Set(values.map { Data(SHA256.hash(data: try encoder.encode($0))) })
+        }
+    }
 
     /// One intent for each group: the kept photo and the content of the group.
     var key: String { kept + "|" + contentHash }
+
+    var relatedMovesByDestination: [String: [UploadRemoteLinkMove]] {
+        Dictionary(grouping: members.flatMap(\.moves).filter { $0.to != kept }, by: \.to)
+    }
+
+    var links: Set<String> {
+        var links = Set(members.map(\.link) + [kept])
+        for move in members.flatMap(\.moves) {
+            links.insert(move.from)
+            links.insert(move.to)
+        }
+        for requirement in recoveryRequirements?.values ?? [:].values {
+            links.formUnion(requirement.files.map(\.link))
+            links.formUnion(requirement.namedRelatedLinks)
+        }
+        return links
+    }
 }
 
 /// Whether a merge can record its trash.
 public enum ExactDuplicateMergeJournalState: Sendable, Equatable {
     case ready
-    /// The journal file held no intents that decode. It moved aside under another name, and a new file starts.
-    case replacedUnreadable
     /// The journal could not be read or written, for example after an I/O error. It stays as it is, and a merge must
     /// not start its writes.
     case unavailable
@@ -44,39 +103,41 @@ public protocol ExactDuplicateMergeJournaling: Sendable {
     func prepareForWrites() -> ExactDuplicateMergeJournalState
     /// Nil when the journal cannot be read.
     func pendingMerges() -> [ExactDuplicateMergeIntent]?
-    /// Records `intents` in place of earlier intents of the same groups. False when the write failed.
+    /// Records `intents` when none of their links belongs to an open merge. False when the write failed.
     func record(_ intents: [ExactDuplicateMergeIntent]) -> Bool
+    /// Adds recovery evidence only if the journal still has the exact intent that was checked.
+    /// A pending checkpoint requires a durable write even when the evidence matches.
+    func updateRecoveryEvidence(from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent) -> Bool
+    func recordIncompleteRecovery(
+        from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
+    ) -> Bool
     /// Removes exactly these intents. A newer intent of the same group, which a later merge recorded meanwhile, stays for
     /// its own check. False when the write failed.
     func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool
 }
 
 extension ExactDuplicateMergeJournaling {
-    /// True only when the journal is readable and holds no merge. A file that does not decode protects nothing, so it is
-    /// moved aside as before a merge: this answer stays false, and the next one can be true. A file that cannot be read
-    /// stays, because it can hold merges.
+    /// True only when the journal is readable and holds no merge.
     func confirmsNoOpenMerge() -> Bool {
-        guard let pending = pendingMerges() else {
-            _ = prepareForWrites()
-            return false
-        }
-        return pending.isEmpty
+        pendingMerges()?.isEmpty == true
     }
 }
 
-/// The journal of the account in one small JSON file, `fileName`, next to the upload manifest. A sign-out removes it
-/// with the account's other files. Each call reads the file again, so two stores of one file agree.
+/// The account journal keeps a version 1 record and stores its recovery evidence beside it. A sign-out removes both.
+/// Each call reads both files so stores for the same account agree.
 public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJournaling {
     public static let fileName = "exact-duplicate-merge-intents-v1.json"
 
     /// Serializes the writes of every store in the process.
     private static let lock = NSLock()
     private let url: URL
+    private let evidenceURL: URL
     /// Writes and removes the file. Reads and the move aside of a damaged file use the file manager.
     private let fileSystem: any DurableFileSystem
 
     public init(accountDataDirectory: URL, fileSystem: any DurableFileSystem = LocalDurableFileSystem()) {
         url = accountDataDirectory.appendingPathComponent(Self.fileName)
+        evidenceURL = accountDataDirectory.appendingPathComponent("exact-duplicate-merge-evidence-v1.json")
         self.fileSystem = fileSystem
     }
 
@@ -84,42 +145,56 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
         Self.lock.withLock { read().intents }
     }
 
-    /// True only when the journal cannot be read. No contents or names are returned.
+    /// True when the journal cannot be read or decoded.
     public func cannotBeRead() -> Bool {
-        Self.lock.withLock {
-            guard case .unavailable = read() else { return false }
-            return true
-        }
+        Self.lock.withLock { read().intents == nil }
     }
 
-    /// Moves a file that does not decode aside, so a damaged file never blocks every later merge. The moved file stays
-    /// in the account folder for diagnostics. A file that cannot be read stays, because it can hold intents.
     public func prepareForWrites() -> ExactDuplicateMergeJournalState {
         Self.lock.withLock {
-            var state = ExactDuplicateMergeJournalState.ready
-            switch read() {
-            case .absent, .decoded: break
-            case .unavailable: return .unavailable
-            case .damaged:
-                let aside = url.deletingLastPathComponent().appendingPathComponent(
-                    "exact-duplicate-merge-intents-v1.unreadable-\(UUID().uuidString).json")
-                guard (try? FileManager.default.moveItem(at: url, to: aside)) != nil else { return .unavailable }
-                state = .replacedUnreadable
-            }
-            guard FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path) else {
-                return .unavailable
-            }
-            return state
+            guard read().intents != nil,
+                FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path)
+            else { return .unavailable }
+            return .ready
         }
     }
 
     public func record(_ intents: [ExactDuplicateMergeIntent]) -> Bool {
-        let keys = Set(intents.map(\.key))
-        return update { $0 = $0.filter { !keys.contains($0.key) } + intents }
+        update { pending in
+            var occupied: [String: Set<String>] = [:]
+            for intent in pending { occupied[intent.volumeID, default: []].formUnion(intent.links) }
+            for intent in intents {
+                let links = intent.links
+                guard occupied[intent.volumeID, default: []].isDisjoint(with: links) else { return false }
+                occupied[intent.volumeID, default: []].formUnion(links)
+            }
+            pending += intents
+            return true
+        }
+    }
+
+    public func updateRecoveryEvidence(
+        from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
+    ) -> Bool {
+        let rewriteEvidence = previous == current && current.recoveryReadPending == true
+        return update(rewriteEvidence: rewriteEvidence) { pending in
+            guard let index = pending.firstIndex(of: previous), current.key == previous.key else { return false }
+            pending[index] = current
+            return true
+        }
+    }
+
+    public func recordIncompleteRecovery(
+        from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
+    ) -> Bool {
+        updateRecoveryEvidence(from: previous, to: current)
     }
 
     public func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool {
-        update { $0.removeAll { intents.contains($0) } }
+        update { pending in
+            pending.removeAll { intents.contains($0) }
+            return true
+        }
     }
 
     private enum Read {
@@ -142,6 +217,22 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
 
     /// Reads the file directly: a failed lookup of `fileExists` also reports a missing file.
     private func read() -> Read {
+        let legacy = read(url)
+        let evidence = read(evidenceURL)
+        guard let intents = legacy.intents else { return legacy }
+        guard let enriched = evidence.intents else { return evidence }
+        // Both records can survive a crash between writes. Evidence always wins for the same intent.
+        let projected = Set(enriched.map(\.key))
+        let overlap = intents.filter { projected.contains($0.key) }
+        guard overlap.allSatisfy({ plain in enriched.contains { $0.withoutRecoveryEvidence == plain } }) else {
+            return .damaged
+        }
+        let replacements = Dictionary(enriched.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
+        let savedKeys = Set(intents.map(\.key))
+        return .decoded(intents.map { replacements[$0.key] ?? $0 } + enriched.filter { !savedKeys.contains($0.key) })
+    }
+
+    private func read(_ url: URL) -> Read {
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -165,22 +256,46 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
     }
 
     /// Writes only after a read that found no file or decoded it, so a failed read never replaces pending intents.
-    private func update(_ change: (inout [ExactDuplicateMergeIntent]) -> Void) -> Bool {
+    private func update(rewriteEvidence: Bool = false, _ change: (inout [ExactDuplicateMergeIntent]) -> Bool) -> Bool {
         Self.lock.withLock {
             guard var intents = read().intents else { return false }
             let before = intents
-            change(&intents)
-            guard intents != before else { return true }
-            guard !intents.isEmpty else {
-                do {
-                    try fileSystem.remove(url)
-                    return true
-                } catch {
-                    return Self.isMissingFile(error)
-                }
+            guard change(&intents) else { return false }
+            guard rewriteEvidence || intents != before else { return true }
+            let records = intents.map(\.withoutRecoveryEvidence)
+            let evidence = intents.filter { $0.recoveryRequirements != nil }
+            let beforeRecords = before.map(\.withoutRecoveryEvidence)
+            let beforeEvidence = before.filter { $0.recoveryRequirements != nil }
+            // Persist new evidence before allowing trash or restore. Clear the compatibility record before
+            // clearing the evidence so an interrupted clear still leaves the stronger record.
+            if evidence.count < beforeEvidence.count {
+                return (records == beforeRecords || write(records, to: url)) && write(evidence, to: evidenceURL)
             }
-            guard let data = try? JSONEncoder().encode(intents) else { return false }
-            return (try? fileSystem.replace(url, with: data)) != nil
+            return ((!rewriteEvidence && evidence == beforeEvidence) || write(evidence, to: evidenceURL))
+                && (records == beforeRecords || write(records, to: url))
         }
+    }
+
+    private func write(_ intents: [ExactDuplicateMergeIntent], to url: URL) -> Bool {
+        guard !intents.isEmpty else {
+            do {
+                try fileSystem.remove(url)
+                return true
+            } catch {
+                return Self.isMissingFile(error)
+            }
+        }
+        guard let data = try? JSONEncoder().encode(intents) else { return false }
+        return (try? fileSystem.replace(url, with: data)) != nil
+    }
+}
+
+extension ExactDuplicateMergeIntent {
+    fileprivate var withoutRecoveryEvidence: Self {
+        var copy = self
+        copy.recoveryRequirements = nil
+        copy.recoveryRequiresOriginals = nil
+        copy.recoveryReadPending = nil
+        return copy
     }
 }

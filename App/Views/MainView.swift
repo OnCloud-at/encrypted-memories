@@ -484,13 +484,13 @@ struct MainView: View {
                     topInset: topBarInset,
                     confirmsMergeAll: $confirmsDuplicateMergeAll,
                     item: { timelineModel.allLibraryItem(matching: $0) },
-                    libraryRevision: timelineModel.wholeLibraryRevision,
+                    libraryRevision: timelineModel.wholeLibraryContentRevision,
                     shownReview: shownReviewList,
                     onOpen: { openDuplicate($0, inGroup: $1) },
                     onShowReview: { duplicatesRoute.show($0, of: duplicates) },
                     onOpenReview: { openReviewCopy($1, in: $0, groupID: $2) }
                 )
-                .onChange(of: ExactDuplicateReviewList.allCases.map { duplicates.reviewGroups($0).isEmpty }) {
+                .onChange(of: ExactDuplicateReviewList.allCases.map { duplicates.reviewGroupCount($0) == 0 }) {
                     duplicatesRoute.follow(duplicates)
                 }
                 .padding(.leading, leadingObstructionInset)

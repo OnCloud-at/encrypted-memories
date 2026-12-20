@@ -720,14 +720,54 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
     let nodePassphrase: String?
     let xAttr: String?
     let fileProperties: FileProps?
+    let photoProperties: PhotoProperties?
+    struct PhotoProperties: Decodable, Sendable {
+        let tags: [Int]?
+        let hasValidTags: Bool
+        enum CodingKeys: String, CodingKey { case tags = "Tags" }
+
+        init(from decoder: any Decoder) throws {
+            guard let fields = try? decoder.container(keyedBy: CodingKeys.self) else {
+                tags = nil
+                hasValidTags = false
+                return
+            }
+            tags = try? fields.decode([Int].self, forKey: .tags)
+            hasValidTags = !fields.contains(.tags) || tags != nil
+        }
+    }
     struct FileProps: Decodable, Sendable {
         let activeRevision: Revision?
         struct Revision: Decodable, Sendable {
             let xAttr: String?
             let photo: Photo?
+            let observedRelatedPhotoLinkIDs: [String]
             struct Photo: Decodable, Sendable {
                 let mainPhotoLinkID: String?
-                enum CodingKeys: String, CodingKey { case mainPhotoLinkID = "MainPhotoLinkID" }
+                let hasMainPhotoLinkID: Bool
+                let hasMalformedRole: Bool
+                let captureTime: Double?
+                let relatedPhotoLinkIDs: [String]?
+                let hasValidCompoundFields: Bool
+                enum CodingKeys: String, CodingKey {
+                    case mainPhotoLinkID = "MainPhotoLinkID"
+                    case captureTime = "CaptureTime"
+                    case relatedPhotoLinkIDs = "RelatedPhotosLinkIDs"
+                }
+
+                init(from decoder: any Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    hasMainPhotoLinkID = container.contains(.mainPhotoLinkID)
+                    mainPhotoLinkID = try? container.decode(String.self, forKey: .mainPhotoLinkID)
+                    hasMalformedRole =
+                        hasMainPhotoLinkID && mainPhotoLinkID == nil
+                        && (try? container.decodeNil(forKey: .mainPhotoLinkID)) != true
+                    captureTime = try? container.decode(Double.self, forKey: .captureTime)
+                    relatedPhotoLinkIDs = try? container.decode([String].self, forKey: .relatedPhotoLinkIDs)
+                    hasValidCompoundFields =
+                        (!container.contains(.captureTime) || captureTime?.isFinite == true)
+                        && (!container.contains(.relatedPhotoLinkIDs) || relatedPhotoLinkIDs != nil)
+                }
             }
             enum CodingKeys: String, CodingKey {
                 case xAttr = "XAttr"
@@ -737,9 +777,10 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
             init(from decoder: any Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 xAttr = try container.decodeIfPresent(String.self, forKey: .xAttr)
-                // Only the lineage index reads the photo section. A malformed one leaves the role unknown and must
-                // not fail the metadata of the whole batch, which the content index and albums read as well.
-                photo = (try? container.decodeIfPresent(Photo.self, forKey: .photo)) ?? nil
+                let decoded = try? container.decode(Photo.self, forKey: .photo)
+                // Keep names for recovery when the role in the same response cannot be checked.
+                observedRelatedPhotoLinkIDs = decoded?.relatedPhotoLinkIDs ?? []
+                photo = decoded?.hasMalformedRole == true ? nil : decoded
             }
         }
         enum CodingKeys: String, CodingKey { case activeRevision = "ActiveRevision" }
@@ -757,6 +798,7 @@ struct AlbumPhotoLinkBody: Decodable, Sendable {
             nodePassphrase = "NodePassphrase"
         case xAttr = "XAttr"
         case fileProperties = "FileProperties"
+        case photoProperties = "PhotoProperties"
     }
 }
 
@@ -768,12 +810,14 @@ struct AlbumPhotoMetadata: Decodable, Sendable {
         let relatedPhotoLinkIDs: [String]
         let hasCompleteRelatedPhotoLinkIDs: Bool
         let captureTime: Double?
+        let hasValidCaptureTime: Bool
         let tags: [Int]?
         /// Set for a related file: the main photo that it belongs to.
         let mainPhotoLinkID: String?
         /// Whether the server named a main photo or explicitly gave null for the main photo field.
         let carriesMainPhotoLinkID: Bool
         let hasMalformedMainPhotoLinkID: Bool
+        var allowsMainRole: Bool { mainPhotoLinkID == nil && !hasMalformedMainPhotoLinkID }
         let activeRevision: Revision?
 
         struct Revision: Decodable, Sendable {
@@ -793,6 +837,9 @@ struct AlbumPhotoMetadata: Decodable, Sendable {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             let related = try values.decodeIfPresent([String].self, forKey: .relatedPhotoLinkIDs)
             captureTime = try? values.decodeIfPresent(Double.self, forKey: .captureTime)
+            hasValidCaptureTime =
+                !values.contains(.captureTime)
+                || (try? values.decodeNil(forKey: .captureTime)) == true || captureTime?.isFinite == true
             tags = try? values.decodeIfPresent([Int].self, forKey: .tags)
             let mainPhotoLinkID = try? values.decode(String.self, forKey: .mainPhotoLinkID)
             self.mainPhotoLinkID = mainPhotoLinkID
@@ -865,18 +912,30 @@ private struct AlbumCreateResponse: Decodable {
     }
 }
 
-private struct AlbumLinksMetadataResponse: Decodable {
-    let links: [AlbumPhotoLinkBody]?
-    enum CodingKeys: String, CodingKey { case links = "Links" }
-}
+struct AlbumMetadataResponse<Row: Decodable>: Decodable {
+    let links: [Row]?
+    let code: Int?
+    let envelope: ProtonMetadataEnvelope
 
-private struct AlbumPhotoMetadataResponse: Decodable {
-    let links: [AlbumPhotoMetadata]
-    enum CodingKeys: String, CodingKey { case links = "Links" }
+    enum CodingKeys: String, CodingKey {
+        case links = "Links"
+        case code = "Code"
+    }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        links = try values.decodeIfPresent([AlbumPhotoMetadata].self, forKey: .links) ?? []
+        links = try values.decodeIfPresent([Row].self, forKey: .links)
+        code = try? values.decodeIfPresent(Int.self, forKey: .code)
+        envelope = try protonMetadataEnvelope(decoder: decoder)
+    }
+
+    var isComplete: Bool { code == 1000 && envelope.isComplete && links != nil }
+
+    func rows(requiringCompleteResponse: Bool) throws -> [Row] {
+        if requiringCompleteResponse, !isComplete {
+            throw AlbumReadIncompleteError()
+        }
+        return links ?? []
     }
 }
 
@@ -925,27 +984,45 @@ extension DriveSession {
 
     /// `POST /drive/shares/{shareID}/links/fetch_metadata` with the attach path's tolerant DTO.
     /// Callers chunk to the web client's metadata batch size (150).
-    func fetchPhotoLinksMetadata(shareID: String, linkIDs: [String]) async throws -> [AlbumPhotoLinkBody] {
+    func fetchPhotoLinksMetadata(
+        shareID: String, linkIDs: [String], requiringCompleteResponse: Bool = false
+    ) async throws -> [AlbumPhotoLinkBody] {
         guard !linkIDs.isEmpty else { return [] }
+        return try await readPhotoLinksMetadata(shareID: shareID, linkIDs: linkIDs)
+            .rows(requiringCompleteResponse: requiringCompleteResponse)
+    }
+
+    func readPhotoLinksMetadata(
+        shareID: String, linkIDs: [String]
+    ) async throws -> AlbumMetadataResponse<AlbumPhotoLinkBody> {
         let data = try await send(
             "/drive/shares/\(shareID)/links/fetch_metadata",
             method: "POST",
             body: ["LinkIDs": linkIDs],
             retryOnRateLimit: true
         )
-        return (try JSONDecoder().decode(AlbumLinksMetadataResponse.self, from: data)).links ?? []
+        return try JSONDecoder().decode(AlbumMetadataResponse<AlbumPhotoLinkBody>.self, from: data)
     }
 
     /// Current Photos metadata endpoint used by Proton's album client. Unlike the generic legacy metadata
     /// endpoint, it returns `Photo.RelatedPhotosLinkIDs`, which must be honored for Live Photos and bursts.
-    func fetchAlbumPhotoMetadata(volumeID: String, linkIDs: [String]) async throws -> [AlbumPhotoMetadata] {
+    func fetchAlbumPhotoMetadata(
+        volumeID: String, linkIDs: [String], requiringCompleteResponse: Bool = false
+    ) async throws -> [AlbumPhotoMetadata] {
         guard !linkIDs.isEmpty else { return [] }
+        return try await readAlbumPhotoMetadata(volumeID: volumeID, linkIDs: linkIDs)
+            .rows(requiringCompleteResponse: requiringCompleteResponse)
+    }
+
+    func readAlbumPhotoMetadata(
+        volumeID: String, linkIDs: [String]
+    ) async throws -> AlbumMetadataResponse<AlbumPhotoMetadata> {
         let data = try await send(
             "/drive/photos/volumes/\(volumeID)/links",
             method: "POST",
             body: ["LinkIDs": linkIDs],
             retryOnRateLimit: true
         )
-        return try JSONDecoder().decode(AlbumPhotoMetadataResponse.self, from: data).links
+        return try JSONDecoder().decode(AlbumMetadataResponse<AlbumPhotoMetadata>.self, from: data)
     }
 }

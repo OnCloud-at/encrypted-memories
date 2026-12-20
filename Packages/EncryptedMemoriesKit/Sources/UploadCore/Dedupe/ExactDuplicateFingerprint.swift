@@ -120,9 +120,13 @@ extension ExactDuplicateGroup {
     /// has the same details. A member whose fingerprint matches only itself, such as a node without photo details, is
     /// left out.
     public func differing(by fingerprints: [PhotoUID: ExactDuplicateFingerprint]) -> ExactDuplicateReviewGroup? {
+        differing { fingerprints[$0] }
+    }
+
+    func differing(fingerprintOf: (PhotoUID) -> ExactDuplicateFingerprint?) -> ExactDuplicateReviewGroup? {
         var known: [(member: PhotoUID, fingerprint: ExactDuplicateFingerprint)] = []
         for member in members {
-            guard let fingerprint = fingerprints[member] else { return nil }
+            guard let fingerprint = fingerprintOf(member) else { return nil }
             if !fingerprint.matchesOnlyItsNode { known.append((member, fingerprint)) }
         }
         guard known.count > 1, let first = known.first?.fingerprint else { return nil }
@@ -143,6 +147,13 @@ extension ExactDuplicateGroup {
         by fingerprints: [PhotoUID: ExactDuplicateFingerprint], keepingIDWith primary: PhotoUID? = nil,
         avoiding taken: Set<String> = []
     ) -> [ExactDuplicateGroup] {
+        split(by: fingerprints, keepingIDWith: primary, isTaken: taken.contains)
+    }
+
+    func split(
+        by fingerprints: [PhotoUID: ExactDuplicateFingerprint], keepingIDWith primary: PhotoUID?,
+        isTaken: (String) -> Bool
+    ) -> [ExactDuplicateGroup] {
         var order: [ExactDuplicateFingerprint] = []
         var parts: [ExactDuplicateFingerprint: [PhotoUID]] = [:]
         for member in members {
@@ -158,15 +169,15 @@ extension ExactDuplicateGroup {
             let members = parts[fingerprint] ?? []
             return ExactDuplicateGroup(
                 contentHash: contentHash, hashKeyEpoch: hashKeyEpoch, members: members, fingerprint: fingerprint,
-                id: fingerprint == primaryPart ? id : partID(fingerprint, first: members[0], avoiding: taken))
+                id: fingerprint == primaryPart ? id : partID(fingerprint, first: members[0], isTaken: isTaken))
         }
     }
 
     private func partID(
-        _ fingerprint: ExactDuplicateFingerprint, first: PhotoUID, avoiding taken: Set<String>
+        _ fingerprint: ExactDuplicateFingerprint, first: PhotoUID, isTaken: (String) -> Bool
     ) -> String {
         let base = "\(contentHash)/\(fingerprint.key)"
-        return base == id || taken.contains(base) ? "\(base)#\(first.nodeID)" : base
+        return base == id || isTaken(base) ? "\(base)#\(first.nodeID)" : base
     }
 
     /// This group under another ID.

@@ -471,6 +471,16 @@ public protocol UploadIdentityStore: Sendable {
     /// finds no such row and changes nothing. False when the write fails.
     @discardableResult
     func rebindRemoteLinks(_ moves: [UploadRemoteLinkMove], hashKeyEpoch: String) -> Bool
+    /// Before dispatching a trash, proves every current row on a source link and moves the rows in one transaction.
+    func rebindVerifiedRemoteLinks(
+        _ moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
+    ) -> Bool
+}
+
+extension UploadIdentityStore {
+    public func rebindVerifiedRemoteLinks(
+        _ moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
+    ) -> Bool { false }
 }
 
 /// One manifest move of the duplicate merge: rows that name `from` with this content name `to` afterwards.
@@ -821,11 +831,20 @@ public struct UploadRemoteCompound: Sendable {
         public let nameHash: String
         public let mimeType: String
 
-        public init(linkID: String, contentHash: String, nameHash: String, mimeType: String) {
+        /// Raw categories from link metadata. Nil means the response did not include them.
+        public let tags: Set<Int>?
+        public let captureDate: Date?
+
+        public init(
+            linkID: String, contentHash: String, nameHash: String, mimeType: String, tags: Set<Int>? = nil,
+            captureDate: Date? = nil
+        ) {
             self.linkID = linkID
             self.contentHash = contentHash
             self.nameHash = nameHash
             self.mimeType = mimeType
+            self.tags = tags
+            self.captureDate = captureDate
         }
     }
 
@@ -877,13 +896,13 @@ public protocol UploadDuplicateChecking: Sendable {
     /// The current state and main photo of each link. A link that the server no longer knows is absent. The edit
     /// replacement reads it, because only the state of a photo proves that the person deleted it.
     /// On the Proton backend this read fails closed: an answer that is not complete throws, because an omitted link
-    /// and a deleted link look the same there. The Exact Duplicates reads ask for the lenient read below.
+    /// and a deleted link look the same there. Exact Duplicates asks for the lenient read below while planning.
     func linkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility]
     /// A complete metadata read for a background backup proof.
     func backupProofLinkVisibility(of linkIDs: [String]) async throws -> [String: RemoteLinkVisibility]
     func backupProofLinkStateSnapshot(of linkIDs: [String]) async throws -> UploadLinkStateSnapshot
     /// `linkVisibility(of:)` that accepts an incomplete answer when `requiresCompleteResponse` is false: a link that
-    /// the answer omits is absent. The Exact Duplicates reads use it and keep their behavior on such an answer.
+    /// the answer omits is absent. Exact Duplicates requires completeness when it verifies a trash.
     /// The default ignores the flag, for backends without a completeness signal.
     func linkVisibility(
         of linkIDs: [String], requiresCompleteResponse: Bool
@@ -904,6 +923,16 @@ public protocol UploadDuplicateChecking: Sendable {
     func externalIdentifier(ofMainLink linkID: String) async throws -> (identifier: String?, complete: Bool)
     /// Live complete compound metadata. Missing or unreadable evidence returns nil.
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound?
+    /// A complete compound for a source that is in the trash. Nil when its files or tags cannot be proved.
+    func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound?
+    /// One compound with agreeing Photos and link metadata for a duplicate merge.
+    func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound?
+    /// The compound plus every related ID observed in its responses, including an incomplete compound.
+    func mergeCompoundSnapshot(
+        ofMainLink linkID: String, trashed: Bool
+    ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>)
+    /// Raw category values for the differing list. A missing link has unknown tags. Nil means the reader has no raw tag source.
+    func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]?
     /// Earlier links named by an active main's lineage. Uses the same completeness boundary as the head reads.
     func replacedLinkIDs(ofReplacingMain linkID: String) async throws -> (links: Set<String>, complete: Bool)
     /// Brings the persistent remote identity index current before a queue starts resolving items.
@@ -975,22 +1004,37 @@ public extension UploadDuplicateChecking {
         try await linkVisibility(of: linkIDs)
     }
 
-    /// `linkVisibility(of:requiresCompleteResponse: false)` in requests of at most `batchSize` links, the limit of
-    /// Proton's metadata endpoint. A failed request fails the whole read. The Exact Duplicates reads use it.
+    /// Read at most `batchSize` links per request. A failed request fails the whole read.
     func linkVisibility(
-        batching linkIDs: [String], batchSize: Int = UploadDedupePipeline.protonDuplicateBatchSize
+        batching linkIDs: [String], batchSize: Int = UploadDedupePipeline.protonDuplicateBatchSize,
+        requiresCompleteResponse: Bool = false
     ) async throws -> [String: RemoteLinkVisibility] {
         var visibility: [String: RemoteLinkVisibility] = [:]
         let size = max(1, batchSize)
         for start in stride(from: 0, to: linkIDs.count, by: size) {
             try Task.checkCancellation()
             let chunk = Array(linkIDs[start..<min(start + size, linkIDs.count)])
-            visibility.merge(try await linkVisibility(of: chunk, requiresCompleteResponse: false)) { _, new in new }
+            let read = try await linkVisibility(of: chunk, requiresCompleteResponse: requiresCompleteResponse)
+            visibility.merge(read) { _, new in new }
         }
         return visibility
     }
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
+    func compound(ofTrashedMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
+    func mergeCompound(ofMainLink linkID: String, trashed: Bool) async throws -> UploadRemoteCompound? {
+        if trashed { return try await compound(ofTrashedMainLink: linkID) }
+        return try await compound(ofMainLink: linkID)
+    }
+    func mergeCompoundSnapshot(
+        ofMainLink linkID: String, trashed: Bool
+    ) async throws -> (compound: UploadRemoteCompound?, named: Set<String>) {
+        let compound = try? await mergeCompound(ofMainLink: linkID, trashed: trashed)
+        try Task.checkCancellation()
+        if let compound { return (compound, Set(compound.related.map(\.linkID))) }
+        return (nil, (try? await relatedPhotoLinkIDs(ofMainLinkID: linkID)) ?? [])
+    }
+    func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? { nil }
     func activeMainLinkIDs(
         forExternalIdentifier identifier: String
     ) async throws -> (links: Set<String>, complete: Bool) {

@@ -24,7 +24,7 @@ struct ProtonMetadataEnvelope: Equatable {
 /// - a top-level field other than `Code`, `Links` and `Parents` makes it unsupported and incomplete, and so does a
 ///   key that only differs in case from one of them; a marker name at the top level is such a field;
 /// - `Parents` has to be an array of objects, otherwise it is unsupported and incomplete;
-/// - a marker name as a key of an object in `Links` or `Parents` makes it incomplete.
+/// - a marker at any depth inside `Links` or `Parents` makes it incomplete.
 func protonMetadataEnvelope(decoder: any Decoder) throws -> ProtonMetadataEnvelope {
     try protonResponseEnvelope(
         decoder: decoder, knownFields: protonKnownMetadataEnvelopeFields, arrays: ["Links", "Parents"])
@@ -58,11 +58,35 @@ private func objectsCarryMarker(
     var carriesMarker = false
     while !objects.isAtEnd {
         guard let object = try? objects.nestedContainer(keyedBy: ProtonResponseField.self) else { return nil }
-        if object.allKeys.contains(where: { protonPartialResponseMarkers.contains($0.stringValue.lowercased()) }) {
+        if carriesPartialMarker(object) || nestedObjectsCarryMarker(object) {
             carriesMarker = true
         }
     }
     return carriesMarker
+}
+
+private func carriesPartialMarker(_ object: KeyedDecodingContainer<ProtonResponseField>) -> Bool {
+    object.allKeys.contains { protonPartialResponseMarkers.contains($0.stringValue.lowercased()) }
+}
+
+private func nestedObjectsCarryMarker(_ object: KeyedDecodingContainer<ProtonResponseField>) -> Bool {
+    object.allKeys.contains { key in
+        guard let value = try? object.superDecoder(forKey: key) else { return true }
+        return valueCarriesMarker(value)
+    }
+}
+
+private func valueCarriesMarker(_ decoder: any Decoder) -> Bool {
+    if let object = try? decoder.container(keyedBy: ProtonResponseField.self) {
+        return carriesPartialMarker(object) || nestedObjectsCarryMarker(object)
+    }
+    if var array = try? decoder.unkeyedContainer() {
+        while !array.isAtEnd {
+            guard let element = try? array.superDecoder() else { return true }
+            if valueCarriesMarker(element) { return true }
+        }
+    }
+    return false
 }
 
 private struct ProtonResponseField: CodingKey {

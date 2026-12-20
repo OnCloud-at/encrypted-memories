@@ -29,7 +29,7 @@ public struct SeriesMemberSource: Sendable, Equatable {
 }
 
 /// One album that contains a photo. `volumeID` tells an album of the own library from a shared album.
-public struct SeriesAlbumReference: Sendable, Hashable {
+public struct SeriesAlbumReference: Sendable, Hashable, Codable {
     public let volumeID: String
     public let albumID: String
 

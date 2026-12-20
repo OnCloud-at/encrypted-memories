@@ -14,13 +14,19 @@ extension EncryptedMemoriesClient: SDKPhotoTagsClient {}
 
 /// Adds tags to one existing photo. A missing or failed per-node result is a failure, as for favorites.
 struct SDKPhotoTagAdder: Sendable {
+    enum Failure: Error {
+        case unsupportedTag
+    }
+
     private let client: any SDKPhotoTagsClient
 
     init(client: any SDKPhotoTagsClient) {
         self.client = client
     }
 
-    func addTags(_ tags: [ProtonDriveSDK.PhotoTag], to uid: SDKNodeUid) async throws {
+    func addTags(_ rawTags: [Int], to uid: SDKNodeUid) async throws {
+        let tags = rawTags.compactMap(ProtonDriveSDK.PhotoTag.init(rawValue:))
+        guard tags.count == rawTags.count else { throw Failure.unsupportedTag }
         guard !tags.isEmpty else { return }
         let collector = SDKEnumerationCollector<NodeResult>()
         try await client.updatePhotos(

@@ -12,7 +12,7 @@ public struct ExactDuplicatesRoute {
 
     /// `list` is shown.
     public func shows(_ list: ExactDuplicateReviewList, of model: ExactDuplicatesModel) -> Bool {
-        opened == list && !model.reviewGroups(list).isEmpty
+        opened == list && model.reviewGroupCount(list) > 0
     }
 
     /// Merge All belongs to the duplicates, not to a review list.
@@ -32,6 +32,6 @@ public struct ExactDuplicatesRoute {
 
     /// Call when the listed groups change: once the last group of the opened list left, the list closes for good.
     public mutating func follow(_ model: ExactDuplicatesModel) {
-        if let opened, model.reviewGroups(opened).isEmpty { self.opened = nil }
+        if let opened, model.reviewGroupCount(opened) == 0 { self.opened = nil }
     }
 }

@@ -61,7 +61,9 @@ public struct ExactDuplicatesView<Cover: View>: View {
             }
             .alert(
                 model.notice?.title ?? "",
-                isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.dismissNotice() } })
+                isPresented: Binding(
+                    get: { !isCoveredByReview && model.notice != nil },
+                    set: { if !$0, !isCoveredByReview { model.dismissNotice() } })
             ) {
                 if model.canRetryFailedMerges {
                     Button(L10n.string("duplicates.retry_merge")) {
@@ -454,10 +456,10 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
 
     public var body: some View {
         // Read here, not in the lazy column, so a change of the groups redraws the list.
-        let groups = Array(model.reviewGroups(list).enumerated())
-        // The model offers the keep suggestion in the "Same Photo, Different Details" list only.
-        let suggestions = model.keepSuggestions(in: list, item: item)
-        let suggestionByGroup = Dictionary(uniqueKeysWithValues: suggestions.map { ($0.groupID, $0) })
+        let reviewGroups = model.reviewGroups(list)
+        let groups = IndexedGroups(base: reviewGroups)
+        let suggestionByGroup = model.presentedKeepSuggestions(
+            in: list, libraryRevision: libraryRevision, item: item)
         DuplicatesColumn(refreshing: nil) { margin in
             Text(list.message)
                 .font(.footnote)
@@ -472,8 +474,9 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
                 )
                 .padding(.horizontal, DuplicatesLayout.cards ? margin : 0)
             }
-            if !suggestions.isEmpty {
+            if !suggestionByGroup.isEmpty {
                 Button {
+                    let suggestions = reviewGroups.compactMap { suggestionByGroup[$0.id] }
                     confirmingAll = (suggestions, model.keepAllSummary(of: suggestions, in: list))
                 } label: {
                     // A long label at a large text size wraps instead of being cut.
@@ -519,8 +522,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         } message: {
             if let summary = confirmingAll?.summary { Text(summary) }
         }
-        // The model keeps the result until this list shows it, also after the person left the list while the
-        // confirmation ran. No other screen shows it.
+        // A failure is available on either screen until the person dismisses it.
         .alert(
             model.keepResult(for: list)?.title ?? "",
             isPresented: Binding(
@@ -670,11 +672,11 @@ private struct ExactDuplicateReviewMembers<Cover: View>: View {
 }
 
 /// The groups with their positions, without copying them.
-private struct IndexedGroups: RandomAccessCollection {
-    let base: [ExactDuplicatesModel.Group]
+private struct IndexedGroups<Group>: RandomAccessCollection {
+    let base: [Group]
     var startIndex: Int { base.startIndex }
     var endIndex: Int { base.endIndex }
-    subscript(position: Int) -> (offset: Int, element: ExactDuplicatesModel.Group) { (position, base[position]) }
+    subscript(position: Int) -> (offset: Int, element: Group) { (position, base[position]) }
 }
 
 /// The count of the copies with its explanation, and the space that merging all frees.

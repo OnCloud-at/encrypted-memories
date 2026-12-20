@@ -19,6 +19,172 @@ private let lineageCryptoReady: Void = {
 
 extension DriveSessionStubSuite {
     @Suite struct ProtonRemoteLineageRefreshTests {
+        @Test func oneCompoundReadRetainsTheFirstPhotosAttachmentWhenGenericMetadataFails() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = try #require(UploadIdentityManifestStore(url: directory.appendingPathComponent("manifest")))
+            defer { store.close() }
+            let keys = try LineageKeys()
+            let service = ProtonUploadDedupeService(
+                session: makeSession(), crypto: keys.crypto, photosClient: ScriptedPhotoDuplicatesClient(),
+                contentIndexStore: store, material: Self.material(rootKey: keys.root)
+            ) { throw UploadError.backend("The test material is resolved") }
+            StubURLProtocol.reset()
+            let route = "POST /drive/photos/volumes/vol1/links"
+            let photos =
+                #"{"Code":1000,"Links":[{"Link":{"LinkID":"main","State":2},"#
+                + #""Photo":{"MainPhotoLinkID":null,"Tags":[],"RelatedPhotosLinkIDs":["video"]}}]}"#
+            StubURLProtocol.routeSequence(
+                route,
+                responses: [
+                    (200, photos), (200, photos.replacingOccurrences(of: #"["video"]"#, with: "[]")),
+                ])
+            StubURLProtocol.route("POST /drive/shares/share1/links/fetch_metadata", json: #"{"Code":1000}"#)
+
+            let snapshot = try await service.mergeCompoundSnapshot(ofMainLink: "main", trashed: true)
+
+            #expect(snapshot.compound == nil)
+            #expect(snapshot.named == ["video"])
+            #expect(StubURLProtocol.requests().filter { $0.path == "/drive/photos/volumes/vol1/links" }.count == 1)
+        }
+
+        @Test func trashedCompoundRequiresAnExplicitMainAndCompleteRelatedFiles() async throws {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = try #require(UploadIdentityManifestStore(url: directory.appendingPathComponent("manifest")))
+            defer { store.close() }
+            let keys = try LineageKeys()
+            let service = ProtonUploadDedupeService(
+                session: makeSession(), crypto: keys.crypto, photosClient: ScriptedPhotoDuplicatesClient(),
+                contentIndexStore: store, material: Self.material(rootKey: keys.root)
+            ) { throw UploadError.backend("The test material is resolved") }
+            let attributes = #"{"Common":{"Digests":{"SHA1":"0123456789abcdef0123456789abcdef01234567"}}}"#
+            var main = try keys.activePhoto("main", attributes: attributes)
+            main["State"] = 2
+            main["Name"] = try keys.crypto.encrypt(text: "photo.heic", to: keys.root)
+            main["MIMEType"] = "image/heic"
+            main["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": NSNull()]]]
+            var video = try keys.activePhoto("video", attributes: attributes)
+            video["State"] = 2
+            video["Name"] = try keys.crypto.encrypt(text: "video.mov", to: keys.root)
+            video["MIMEType"] = "video/quicktime"
+            video["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": "main"]]]
+            StubURLProtocol.reset()
+            let route = "POST /drive/photos/volumes/vol1/links"
+            let photos =
+                #"{"Code":1000,"Links":[{"Link":{"LinkID":"main"},"Photo":{"Tags":[9999],"RelatedPhotosLinkIDs":["video"]}}]}"#
+            StubURLProtocol.route(route, json: photos)
+            try routeMetadata([main, video])
+
+            let trashed = try #require(try await service.compound(ofTrashedMainLink: "main"))
+            #expect(trashed.main.linkID == "main")
+            #expect(trashed.related.map(\.linkID) == ["video"])
+            #expect(trashed.tags == [9999])
+            #expect(try await service.compound(ofMainLink: "main") == nil)
+
+            var ambiguous = main
+            ambiguous["FileProperties"] = ["ActiveRevision": ["Photo": [:] as [String: Any]]]
+            try routeMetadata([ambiguous, video])
+            #expect(try await service.compound(ofTrashedMainLink: "main") == nil)
+            try routeMetadata([main])
+            #expect(try await service.compound(ofTrashedMainLink: "main") == nil)
+
+            let activeLink = #""Link":{"LinkID":"main","State":1}"#
+            let activeRole = #""Photo":{"MainPhotoLinkID":null,"Tags":[9999],"RelatedPhotosLinkIDs":["video"]}"#
+            let activePhotos = #"{"Code":1000,"Links":[{"# + activeLink + "," + activeRole + #"}]}"#
+            var active = main
+            active["State"] = 1
+            var activeVideo = video
+            activeVideo["State"] = 1
+            try routeMetadata([active, activeVideo])
+            for invalid in [
+                activePhotos.replacingOccurrences(of: #""State":1"#, with: #""State":2"#),
+                activePhotos.replacingOccurrences(of: #""MainPhotoLinkID":null,"#, with: ""),
+                activePhotos.replacingOccurrences(of: #""Tags":[9999]"#, with: #""Partial":true,"Tags":[9999]"#),
+            ] {
+                StubURLProtocol.route(route, json: invalid)
+                #expect((try? await service.mergeCompound(ofMainLink: "main", trashed: false)) == nil)
+            }
+            StubURLProtocol.route(route, json: activePhotos)
+            let verified = try #require(try await service.mergeCompound(ofMainLink: "main", trashed: false))
+            #expect(verified.related.map(\.linkID) == ["video"])
+            let datedPhotos = activePhotos.replacingOccurrences(
+                of: #""Tags":[9999]"#, with: #""Tags":[9999],"CaptureTime":1"#)
+            StubURLProtocol.route(route, json: datedPhotos)
+            for extra: [String: Any] in [
+                ["CaptureTime": 2],
+                ["RelatedPhotosLinkIDs": ["video", "other"]],
+                ["PhotoProperties": ["Tags": [3]]],
+            ] {
+                var conflicting = active
+                var genericRole = extra
+                conflicting["PhotoProperties"] = genericRole.removeValue(forKey: "PhotoProperties")
+                genericRole["MainPhotoLinkID"] = NSNull()
+                conflicting["FileProperties"] = ["ActiveRevision": ["Photo": genericRole]]
+                try routeMetadata([conflicting, activeVideo])
+                let snapshot = try await service.mergeCompoundSnapshot(ofMainLink: "main", trashed: false)
+                #expect(snapshot.compound == nil)
+                let expectedNames = extra["RelatedPhotosLinkIDs"] as? [String] ?? ["video"]
+                #expect(snapshot.named == Set(expectedNames))
+            }
+            try routeMetadata([active, activeVideo])
+            var malformedChild = activeVideo
+            malformedChild["FileProperties"] = [
+                "ActiveRevision": [
+                    "Photo": [
+                        "MainPhotoLinkID": "main", "CaptureTime": "bad",
+                    ]
+                ]
+            ]
+            try routeMetadata([active, malformedChild])
+            #expect(try await service.mergeCompound(ofMainLink: "main", trashed: false) == nil)
+            var planningMain = active
+            planningMain["FileProperties"] = [
+                "ActiveRevision": [
+                    "Photo": [
+                        "MainPhotoLinkID": NSNull(), "RelatedPhotosLinkIDs": ["video", "late"],
+                    ]
+                ]
+            ]
+            try routeMetadata([planningMain, activeVideo])
+            #expect(try await service.compound(ofMainLink: "main") == nil)
+            try routeMetadata([active, activeVideo])
+            StubURLProtocol.route(
+                route, json: datedPhotos.replacingOccurrences(of: #""CaptureTime":1"#, with: #""CaptureTime":"bad""#))
+            #expect((try? await service.mergeCompound(ofMainLink: "main", trashed: false)) == nil)
+
+            StubURLProtocol.route(
+                route, json: photos.replacingOccurrences(of: #""Code":1000"#, with: #""Code":1000,"More":1"#))
+            #expect((try? await service.compound(ofMainLink: "main")) == nil)
+
+            let empty = #"{"Link":{"LinkID":"main"},"Photo":{"Tags":[],"RelatedPhotosLinkIDs":[]}},"#
+            try routeMetadata([active])
+            StubURLProtocol.route(
+                route, json: photos.replacingOccurrences(of: #""Links":["#, with: #""Links":["# + empty))
+            #expect((try? await service.compound(ofMainLink: "main")) == nil)
+
+            StubURLProtocol.route(route, json: photos)
+            ambiguous["State"] = 1
+            try routeMetadata([ambiguous, activeVideo])
+            #expect((try? await service.compound(ofMainLink: "main")) == nil)
+
+            try routeMetadata([active, activeVideo])
+            for invalid in [
+                photos.replacingOccurrences(of: #""Code":1000"#, with: #""Code":2000"#),
+                photos.replacingOccurrences(of: #"["video"]"#, with: #"["video","video"]"#),
+                photos.replacingOccurrences(of: #""Tags":[9999]"#, with: #""Tags":[9999],"MainPhotoLinkID":"other""#),
+            ] {
+                StubURLProtocol.route(route, json: invalid)
+                #expect((try? await service.compound(ofMainLink: "main")) == nil)
+            }
+            StubURLProtocol.route(route, json: photos)
+            activeVideo["FileProperties"] = ["ActiveRevision": ["Photo": ["MainPhotoLinkID": "other"]]]
+            try routeMetadata([active, activeVideo])
+            #expect((try? await service.compound(ofMainLink: "main")) == nil)
+        }
+
         @Test func diagnosticsCountSuccessfulCryptoBeforeLaterFailures() async throws {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
