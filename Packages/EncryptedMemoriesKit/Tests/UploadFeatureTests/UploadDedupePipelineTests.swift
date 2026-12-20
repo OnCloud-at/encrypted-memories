@@ -3829,10 +3829,10 @@ extension UploadDedupePipelineTests {
     }
 
     func testRestoredMemberCanCopyOnlyFromTheConfirmedActiveMain() async throws {
-        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil)
+        let main = RemoteLinkVisibility(isActive: true, mainPhotoLinkID: nil, hasExplicitState: true)
         let (decision, cancelled, _) = try await restore829PipelineCase(
             confirmed: main, destination: main,
-            member: .init(isActive: true, mainPhotoLinkID: "confirmed"))
+            member: .init(isActive: true, mainPhotoLinkID: "confirmed", hasExplicitState: true))
         XCTAssertFalse(cancelled)
         XCTAssertTrue(
             try XCTUnwrap(decision).uploadsBytes, "A fresh own member may supply exactly the missing secondary")

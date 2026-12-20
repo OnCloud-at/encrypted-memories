@@ -1121,7 +1121,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     if automatic,
                         activeToProve.contains(where: { link in
                             guard let state = relatedReads.visibility[link] else { return false }
-                            return state.isExplicitDraft || (!state.isActive && !state.hasExplicitState)
+                            return !state.hasExplicitState || state.isExplicitDraft
                         })
                     {
                         throw UploadError.internalFailure(.remoteCopyNotFinal)
@@ -1175,8 +1175,15 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
         if let optional = replacement.candidateVisibility {
             visibility = optional
         } else {
-            try await readInThisCheck(asked, reads: &relatedReads, backupProof: descriptor.backupRevision != nil)
-            visibility = relatedReads.visibility
+            visibility =
+                if descriptor.backupRevision != nil {
+                    try await readCurrentBackupLinks(asked.sorted())
+                } else {
+                    try await checker.linkVisibility(of: asked.sorted())
+                }
+            relatedReads.askedLinks.formUnion(asked)
+            relatedReads.visibility.merge(visibility) { _, new in new }
+            relatedReads.noteAnswered(asked, at: now())
         }
         try Task.checkCancellation()
         func isLiveMain(_ linkID: String) -> Bool {
@@ -1645,7 +1652,7 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                 if requiresCurrentState, let state {
                     if isRoot
                         ? state.rootCopyAnswer == .notFinal
-                        : (state.isExplicitDraft || (!state.isActive && !state.hasExplicitState))
+                        : (!state.hasExplicitState || state.isExplicitDraft)
                     {
                         throw UploadError.internalFailure(.remoteCopyNotFinal)
                     }
