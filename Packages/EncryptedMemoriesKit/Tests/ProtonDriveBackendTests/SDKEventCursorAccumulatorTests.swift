@@ -83,6 +83,15 @@ struct SDKEventCursorAccumulatorTests {
                 ))
     }
 
+    @Test func callbackFailureCannotEraseAnObservedHistoryReset() throws {
+        let accumulator = SDKEventCursorAccumulator(cursor: "event-7")
+        accumulator.receive(.success(SDKDriveEvent(eventId: "event-8", kind: .continuityLost)))
+        accumulator.receive(.failure(URLError(.cancelled)))
+        let result = try accumulator.result()
+        #expect(result.requiresAuthoritativeRefresh)
+        #expect(result.cursor == "event-7")
+    }
+
     @Test func continuityLossWithoutASeedDoesNotInventACommittableCursor() throws {
         let accumulator = SDKEventCursorAccumulator(cursor: nil)
 

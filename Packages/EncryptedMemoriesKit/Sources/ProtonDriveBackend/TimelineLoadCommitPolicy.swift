@@ -266,6 +266,8 @@ enum TimelineContinuityInventoryFingerprint {
     }
 }
 
+struct TimelineLocalInventoryChanged: TimelineInventoryConvergenceError {}
+
 struct TimelineContinuityRecoveryPendingError: LocalizedError, TimelineInventoryConvergenceError {
     var errorDescription: String? {
         "The Proton Photos inventory is still converging after its event history was reset."
@@ -343,7 +345,7 @@ struct TimelineRemoteEventChanges: Equatable {
     var active: Set<String> = []
     /// Files that were deleted or moved to the trash. The photos listing can still return them for a short time.
     var removed: Set<String> = []
-    /// Every page of the range, in feed order, for the event delta (`TimelineEventDelta`).
+    /// The range in feed order when it fits the comparison limits. Visibility sets can also represent larger ranges.
     var pages: [VolumeEventPage] = []
 }
 
@@ -378,17 +380,15 @@ enum TimelineRemoteEventVisibilityPolicy {
         to changes: inout TimelineRemoteEventChanges
     ) {
         for event in events {
-            let isFile = event.linkType == nil || event.linkType == 2
-            if event.eventType == 0 || (isFile && event.linkState == 2) {
+            switch TimelineEventDelta.visibility(of: event, photosShareID: photosShareID, allowsSharelessTrash: true) {
+            case .success(.removed):
                 changes.active.remove(event.linkID)
                 changes.removed.insert(event.linkID)
-            } else if event.contextShareID == photosShareID,
-                event.linkState != 0,
-                isFile,
-                event.linkState == nil || event.linkState == 1
-            {
+            case .success(.active):
                 changes.active.insert(event.linkID)
                 changes.removed.remove(event.linkID)
+            case .success(.ignored), .failure:
+                break
             }
         }
     }

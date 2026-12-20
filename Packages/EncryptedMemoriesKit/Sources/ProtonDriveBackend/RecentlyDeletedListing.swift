@@ -247,6 +247,7 @@ final class RecentlyDeletedListingStore: @unchecked Sendable {
 struct LibraryListingRead: Sendable, Equatable {
     var listed: Set<PhotoUID>
     var restoredElsewhere: Set<PhotoUID> = []
+    var confirmedLocalRestores: Set<PhotoUID> = []
     var readAt: Date
 }
 
@@ -255,7 +256,7 @@ struct LibraryListingRead: Sendable, Equatable {
 /// A listing is the authority, but it can lag behind a change made here. Photos trashed here join the stored
 /// listing at once, so their thumbnails survive a relaunch before a listing shows them. A photo that two listings
 /// after the trash request both lack was restored or deleted elsewhere and leaves. Restored photos stay registered
-/// until the library lists them again, so their thumbnails never lose their place.
+/// until the authoritative library admits them again, so their thumbnails remain protected.
 struct RecentlyDeletedIdentities: Sendable, Equatable {
     /// Taken when a listing starts. A listing is stale when a trash change here finished while it ran, or when a
     /// listing that started later was already applied; a stale listing changes nothing.
@@ -279,10 +280,8 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
     private var trashedHereItems: [PhotoUID: PhotoItem] = [:]
     /// Listings since the trash request that lacked the photo. The second one proves that it moved on elsewhere.
     private var trashedHereMisses: [PhotoUID: Int] = [:]
-    /// Photos restored here. A library refresh that lists one marks it; the next refresh releases it, because by
-    /// then the library that lists it was published.
+    /// Photos restored here keep their thumbnails until the source graph admits them to the authoritative inventory.
     private var restoredHere: [PhotoUID] = []
-    private var restoredListedByLibrary: Set<PhotoUID> = []
     /// Photos trashed here, with the moment of the trash, that a library listing may still return. The library
     /// listing lags behind a trash; without this, a refresh would bring them back into the library and into the
     /// stored timeline, and a relaunch would show them until the listing caught up.
@@ -305,7 +304,7 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
     /// photos in the trash, so the thumbnail cache must not sweep by them. The first applied listing ends it.
     private(set) var trashIsUnknown = false
 
-    /// What survives a relaunch: the last listing and the photos trashed here that no second listing settled.
+    /// The last listing and unsettled trash changes.
     struct Persisted: Sendable, Equatable {
         struct TrashedHere: Sendable, Equatable {
             let uid: PhotoUID
@@ -374,6 +373,8 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
 
     var photosTrashedHereAwaitingLibraryCount: Int { trashedAwaitingLibrary.count }
 
+    var photosTrashedHereAwaitingLibrary: Set<PhotoUID> { Set(trashedAwaitingLibrary.keys) }
+
     var hasRestoredPhotos: Bool { !restoredHere.isEmpty }
 
     mutating func beginListing() -> ListingTicket {
@@ -418,7 +419,6 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
         needsListing = true
         let moved = Set(uids)
         restoredHere.removeAll { moved.contains($0) }
-        restoredListedByLibrary.subtract(moved)
         trashedHere.removeAll { moved.contains($0) }
         trashedHere.append(contentsOf: uids)
         trashedHereMisses = trashedHereMisses.filter { !moved.contains($0.key) }
@@ -433,7 +433,6 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
         trashedHereItems = trashedHereItems.filter { !moved.contains($0.key) }
         trashedHereMisses = trashedHereMisses.filter { !moved.contains($0.key) }
         restoredHere.removeAll { moved.contains($0) }
-        restoredListedByLibrary.subtract(moved)
         restoredHere.append(contentsOf: uids)
         for uid in uids {
             trashedAwaitingLibrary[uid] = nil
@@ -466,7 +465,7 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
         return true
     }
 
-    /// The trash is empty now; restored photos keep their thumbnails until the library lists them again.
+    /// The trash is empty now; restored photos keep their thumbnails until authoritative admission.
     mutating func emptied() {
         changesHere &+= 1
         receivedListing = []
@@ -480,23 +479,31 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
     /// The photos trashed here or removed by an event that a listing still returns; the caller leaves them out.
     func lagging(in read: LibraryListingRead, now: Date) -> Set<PhotoUID> {
         let waits = { (wait: (key: PhotoUID, value: Date)) in
-            read.listed.contains(wait.key) && !read.restoredElsewhere.contains(wait.key)
-                && Self.awaitsLibrary(trashedAt: wait.value, now: now)
+            read.listed.contains(wait.key) && Self.awaitsLibrary(trashedAt: wait.value, now: now)
         }
-        return Set(trashedAwaitingLibrary.filter(waits).keys).union(removedElsewhereAwaitingLibrary.filter(waits).keys)
+        // A replayed active event can predate a local trash. Keep the wait until the current link state is known.
+        let local = Set(
+            trashedAwaitingLibrary.filter {
+                waits($0) || (read.listed.contains($0.key) && read.restoredElsewhere.contains($0.key))
+            }.keys
+        ).subtracting(read.confirmedLocalRestores)
+        let remote = removedElsewhereAwaitingLibrary.filter(waits).keys
+        return local.union(Set(remote).subtracting(read.restoredElsewhere))
     }
 
-    /// Called once the library of a refresh is accepted; a discarded refresh must not end a wait. Ends the wait of a
-    /// photo that another device restored, that waited `libraryLagLimit`, or that was trashed before the listing
-    /// and that the listing no longer returns. Returns whether the persisted state changed.
+    /// Called once the library of a refresh is accepted; a discarded refresh must not end a wait.
     mutating func libraryAccepted(_ read: LibraryListingRead, now: Date) -> Bool {
         let before = (trashedAwaitingLibrary, removedElsewhereAwaitingLibrary)
         let waits = { (wait: (key: PhotoUID, value: Date)) in
-            Self.awaitsLibrary(trashedAt: wait.value, now: now) && !read.restoredElsewhere.contains(wait.key)
+            Self.awaitsLibrary(trashedAt: wait.value, now: now)
                 && (read.listed.contains(wait.key) || wait.value > read.readAt)
         }
-        trashedAwaitingLibrary = trashedAwaitingLibrary.filter(waits)
-        removedElsewhereAwaitingLibrary = removedElsewhereAwaitingLibrary.filter(waits)
+        trashedAwaitingLibrary = trashedAwaitingLibrary.filter {
+            waits($0) && !read.confirmedLocalRestores.contains($0.key)
+        }
+        removedElsewhereAwaitingLibrary = removedElsewhereAwaitingLibrary.filter {
+            waits($0) && !read.restoredElsewhere.contains($0.key)
+        }
         return trashedAwaitingLibrary != before.0 || removedElsewhereAwaitingLibrary != before.1
     }
 
@@ -506,12 +513,10 @@ struct RecentlyDeletedIdentities: Sendable, Equatable {
         return waited >= 0 && waited < libraryLagLimit
     }
 
-    /// Called after each library refresh. Releases restored photos that the previous refresh already listed and
-    /// marks the ones this refresh lists. Returns whether a photo was released.
-    mutating func libraryRefreshed(lists isListed: (PhotoUID) -> Bool) -> Bool {
-        let released = restoredHere.filter { restoredListedByLibrary.contains($0) }
-        restoredHere.removeAll { restoredListedByLibrary.contains($0) }
-        restoredListedByLibrary = Set(restoredHere.filter(isListed))
-        return !released.isEmpty
+    /// The authoritative inventory now keeps the bytes for these photos.
+    mutating func libraryAdmitted(lists isListed: (PhotoUID) -> Bool) -> Bool {
+        let before = restoredHere.count
+        restoredHere.removeAll(where: isListed)
+        return restoredHere.count != before
     }
 }

@@ -287,6 +287,27 @@ extension DriveSessionStubSuite {
                 }
             }
 
+            @Test func anObserverCanEndPreviewsWhileTheInventoryCompletes() async throws {
+                try await withFixture { bridge, store, _, _ in
+                    let demand = ProvisionalTimelineDemand()
+                    let observations = ProvisionalObservations()
+                    let finished = AsyncTestSignal()
+                    let load = Task {
+                        defer { finished.fire() }
+                        return try await bridge.loadTimelineSnapshot(demand: demand) { observations.received($0) }
+                    }
+                    defer { load.cancel() }
+                    try #require(await HeldRequestGate.waitForHoldSignal(until: finished))
+                    #expect(await bridge.timelineProvisionalProjectionBuilds == 1)
+                    demand.end()
+                    Self.releaseSecondPage()
+                    let completed = try await load.value
+                    #expect(await bridge.timelineProvisionalProjectionBuilds == 1)
+                    #expect(completed.sections.flatMap(\.items).count == 501)
+                    #expect(try store.load().count == 501)
+                }
+            }
+
             @Test func aLateObserverJoinsAnUnobservedListingWithOneProjectionOfTheAccumulatedInventory() async throws {
                 try await withFixture { bridge, store, _, _ in
                     let unobserved = Task { try await bridge.loadTimelineSnapshot() }

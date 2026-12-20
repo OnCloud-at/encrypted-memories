@@ -3,8 +3,8 @@ import PhotosCore
 
 extension TimelineEventDelta {
     /// The end of a plan that the caller ran with `resolve`.
-    enum Resolution: Equatable {
-        case apply([PhotoItem])
+    enum Resolution {
+        case apply([TimelineSection])
         case fallback(String)
     }
 
@@ -21,7 +21,7 @@ extension TimelineEventDelta {
         var inputs = inputs
         for _ in 0..<maximumRounds {
             switch plan(inputs) {
-            case .apply(let sections): return .apply(sections.flatMap(\.items))
+            case .apply(let sections): return .apply(sections)
             case .fallback(let reason): return .fallback(reason.rawValue)
             case .needs(let needs):
                 if !needs.facts.isEmpty {
@@ -40,17 +40,27 @@ extension TimelineEventDelta {
         }
         // The reads of the last round are in. The plan may still ask: that is more rounds than the bound.
         switch plan(inputs) {
-        case .apply(let sections): return .apply(sections.flatMap(\.items))
+        case .apply(let sections): return .apply(sections)
         case .fallback(let reason): return .fallback(reason.rawValue)
         case .needs: return .fallback(tooManyRounds)
         }
     }
 
-    /// Whether the items of a plan are the items of the listing: the same photos with the same fields in the same order,
-    /// compared the way the saved library keeps them (no durations and no order details).
-    static func agrees(_ planned: [PhotoItem], with listed: [PhotoItem], mediaTypeEvidence: [String: String]) -> Bool {
-        TimelineLocalRebuild.sections(from: planned, mediaTypeEvidence: mediaTypeEvidence).flatMap(\.items)
-            == TimelineLocalRebuild.sections(from: listed, mediaTypeEvidence: mediaTypeEvidence).flatMap(\.items)
+    /// One prepared library contains at most one photo per UID.
+    static func byUID(_ items: [PhotoItem]) -> [PhotoUID: PhotoItem] {
+        Dictionary(items.map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func normalizedByUID(_ items: [PhotoItem], mediaTypeEvidence: [String: String]) -> [PhotoUID: PhotoItem] {
+        byUID(items.map { TimelineLocalRebuild.normalizedItem($0, mediaTypeEvidence: mediaTypeEvidence) })
+    }
+
+    /// Compares the fields that the saved library keeps. Section order, durations and precise order data
+    /// are outside the comparison. A repeated UID cannot count as agreement.
+    static func agrees(
+        _ planned: [PhotoUID: PhotoItem], with listed: [PhotoItem], mediaTypeEvidence: [String: String]
+    ) -> Bool {
+        planned.count == listed.count && planned == normalizedByUID(listed, mediaTypeEvidence: mediaTypeEvidence)
     }
 
     /// The motions that the saved library already holds for the Live Photos in `asked`: a saved video that is still one
@@ -109,21 +119,23 @@ struct TimelineEventDeltaCheckInput: Sendable {
         readMotions: @Sendable ([String: [String]]) async throws -> [String: LivePhotoMotion],
         probeCursor: @Sendable () async throws -> TimelineEventDeltaCursorProbe
     ) async throws -> TimelineEventDeltaCheckOutcome {
-        let resolution: TimelineEventDelta.Resolution
+        let items: [PhotoItem]
         if let planned {
-            resolution = .apply(planned)
+            items = planned
         } else {
-            resolution = try await TimelineEventDelta.resolve(plan, readFacts: readFacts, readMotions: readMotions)
-        }
-        guard case .apply(let items) = resolution else {
-            if case .fallback(let reason) = resolution { return .fallback(reason) }
-            return .fallback(TimelineEventDelta.tooManyRounds)
+            switch try await TimelineEventDelta.resolve(plan, readFacts: readFacts, readMotions: readMotions) {
+            case .apply(let sections): items = sections.flatMap(\.items)
+            case .fallback(let reason): return .fallback(reason)
+            }
         }
         guard try await !probeCursor().moved(from: plan.cursor) else { return .cursorMoved }
         let evidence = plan.mediaTypeEvidence
+        let plannedByUID = TimelineEventDelta.byUID(items)
         return .compared(
-            agrees: TimelineEventDelta.agrees(items, with: listed, mediaTypeEvidence: evidence),
-            kinds: TimelineEventDeltaQualification.kinds(from: plan.saved, to: items, mediaTypeEvidence: evidence),
+            agrees: plannedByUID.count == items.count
+                && TimelineEventDelta.agrees(plannedByUID, with: listed, mediaTypeEvidence: evidence),
+            kinds: TimelineEventDeltaQualification.kinds(
+                from: TimelineEventDelta.normalizedByUID(plan.saved, mediaTypeEvidence: evidence), to: plannedByUID),
             hadEvents: plan.pages.contains { !$0.events.isEmpty })
     }
 }
@@ -146,12 +158,13 @@ extension TimelineEventDeltaCheckInput {
         let resolution = try await TimelineEventDelta.resolve(plan, readFacts: readFacts, readMotions: readMotions)
         switch resolution {
         case .fallback(let reason): return .fallback(reason)
-        case .apply(let items):
+        case .apply(let sections):
+            let items = sections.flatMap(\.items)
             return .items(
-                items,
-                sections: TimelineLocalRebuild.sections(from: items, mediaTypeEvidence: plan.mediaTypeEvidence),
+                items, sections: sections,
                 kinds: TimelineEventDeltaQualification.kinds(
-                    from: plan.saved, to: items, mediaTypeEvidence: plan.mediaTypeEvidence))
+                    from: TimelineEventDelta.normalizedByUID(plan.saved, mediaTypeEvidence: plan.mediaTypeEvidence),
+                    to: TimelineEventDelta.byUID(items)))
         }
     }
 }
@@ -200,6 +213,8 @@ extension TimelineEventDelta.LinkFacts {
         let role: TimelineEventDelta.Role
         if let photo = metadata.photo, photo.carriesMainPhotoLinkID {
             role = photo.mainPhotoLinkID.map { .related(of: $0) } ?? .main
+        } else if metadata.photo?.hasMalformedMainPhotoLinkID == true {
+            role = .invalid
         } else {
             role = .unknown
         }

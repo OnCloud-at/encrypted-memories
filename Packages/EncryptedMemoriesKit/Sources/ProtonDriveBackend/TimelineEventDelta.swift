@@ -43,8 +43,7 @@ enum TimelineEventDelta {
         /// A link that is not a file, in an event or in its details: a folder or an album.
         case notAFile
         /// A delete event names no kind, so it shows a photo leave the library only when the saved library holds that
-        /// link (a photo, its Live Photo video or a frame of its series), or an event of the same feed made it a photo.
-        /// Another link can be a folder or an album.
+        /// link (a photo, its Live Photo video or a frame of its series). Another link can be a folder or an album.
         case deleteOfUnknownLink
         case unknownLinkState
         case foreignOrMissingShare
@@ -83,6 +82,7 @@ enum TimelineEventDelta {
         case related(of: String)
         /// The answer did not say.
         case unknown
+        case invalid
     }
 
     /// What one read of a link returned. A nil field is a field that the answer did not carry.
@@ -147,7 +147,7 @@ enum TimelineEventDelta {
         case fallback(Fallback)
     }
 
-    private enum Reduced {
+    enum Reduced {
         case removed
         case active
         case ignored
@@ -169,9 +169,12 @@ enum TimelineEventDelta {
         let events = inputs.pages.flatMap(\.events)
 
         // The motions and the series that the saved library names.
-        let motionOwners = Dictionary(
-            inputs.saved.compactMap { item in item.relatedVideoID.map { ($0, item.uid.nodeID) } },
-            uniquingKeysWith: { first, _ in first })
+        var motionOwners: [String: String] = [:]
+        for item in inputs.saved {
+            if let video = item.relatedVideoID, motionOwners.updateValue(item.uid.nodeID, forKey: video) != nil {
+                return .fallback(.motionChangedAlone)
+            }
+        }
         let seriesIDs = Set(inputs.saved.flatMap(\.burstMemberIDs))
 
         let reduced: [String: Reduced]
@@ -199,6 +202,7 @@ enum TimelineEventDelta {
                 switch facts.role {
                 // The round of the main photos checks the role of a link that does not name another main photo.
                 case .main, .unknown: mains.insert(id)
+                case .invalid: return .fallback(.incompleteLinkFacts)
                 case .related(let main):
                     // A listing would no longer show the saved photo; only the listing can tell where it went.
                     guard saved[id] == nil else { return .fallback(.savedPhotoBecameRelated) }
@@ -219,6 +223,7 @@ enum TimelineEventDelta {
                 // A main photo that is itself a related file would need a chain of reads.
                 case .related: return .fallback(.relatedChainUnresolved)
                 case .unknown: return .fallback(.roleUnknown)
+                case .invalid: return .fallback(.incompleteLinkFacts)
                 }
                 switch classify(facts, isSaved: saved[id] != nil) {
                 case .failure(let reason): return .fallback(reason)
@@ -256,8 +261,14 @@ enum TimelineEventDelta {
         // A series or a motion that changes with its photo is fine; a series or a motion that changes alone is not.
         let changed = removed.union(mainFacts.keys)
         if !changed.isDisjoint(with: seriesIDs) { return .fallback(.burstInvolved) }
-        for id in changed {
+        for id in changed.union(touched) {
             if let owner = motionOwners[id], !changed.contains(owner) { return .fallback(.motionChangedAlone) }
+        }
+        for entry in entries where entry.isLivePhoto {
+            guard let video = entry.relatedLinkIDs.first else { continue }
+            if let owner = motionOwners.updateValue(entry.linkID, forKey: video), owner != entry.linkID {
+                return .fallback(.motionChangedAlone)
+            }
         }
         // A kept Live Photo without a known video: a listing reads its related files again and can find the video.
         let kept = inputs.saved.filter { !removed.contains($0.uid.nodeID) && mainFacts[$0.uid.nodeID] == nil }
@@ -290,7 +301,9 @@ enum TimelineEventDelta {
     private static func feedFallback(_ pages: [VolumeEventPage], cursor: String) -> Fallback? {
         guard let last = pages.last else { return .feedIncomplete }
         if pages.contains(where: \.requiresRefresh) { return .refreshRequested }
-        if pages.dropLast().contains(where: { !$0.hasMore }) || last.hasMore { return .feedIncomplete }
+        guard pages.allSatisfy(\.isComplete), pages.dropLast().allSatisfy(\.hasMore), !last.hasMore else {
+            return .feedIncomplete
+        }
         guard last.eventID == cursor else { return .cursorMismatch }
         guard pages.count <= maximumPages else { return .tooManyPages }
         guard pages.reduce(0, { $0 + $1.events.count }) <= maximumEvents else { return .tooManyEvents }
@@ -306,41 +319,46 @@ enum TimelineEventDelta {
         var held: Set<String>?
         for event in events {
             let id = event.linkID
-            // A delete carries no share and no kind (the published event schema gives its link as the ID alone); a delete
-            // in another share, for example an album, is not shown to leave the library.
-            if let share = event.contextShareID, share != photosShareID { return .failure(.foreignOrMissingShare) }
-            if event.eventType == deleteKind {
-                // A delete event usually names neither share nor kind; one that names a folder or an album is no photo.
-                if let type = event.linkType, type != fileType { return .failure(.notAFile) }
-                if held == nil {
-                    held = Set(saved.keys).union(saved.values.compactMap(\.relatedVideoID))
-                        .union(saved.values.flatMap(\.burstMemberIDs))
-                }
-                guard held?.contains(id) == true || result[id] != nil else { return .failure(.deleteOfUnknownLink) }
-                result[id] = .removed
-                continue
-            }
-            guard event.eventType == createKind || event.eventType == updateKind else {
+            guard event.eventType == deleteKind || event.eventType == createKind || event.eventType == updateKind else {
                 return .failure(.unhandledEventKind)
             }
-            // A file of another share or a file without a share is not shown to be a photo of the listing or to have
-            // left it.
-            guard event.contextShareID == photosShareID else { return .failure(.foreignOrMissingShare) }
-            if let type = event.linkType, type != fileType { return .failure(.notAFile) }
-            switch event.linkState {
-            case nil, activeState?:
-                result[id] = .active
-            case trashedState?:
-                result[id] = .removed
-            case draftState?:
-                // A draft of a saved photo, or a draft after an event that made the link active, is not understood.
-                if saved[id] != nil || result[id] == .active { return .failure(.unknownLinkState) }
-                result[id] = .ignored
-            default:
-                return .failure(.unknownLinkState)
+            switch visibility(of: event, photosShareID: photosShareID) {
+            case .failure(let reason): return .failure(reason)
+            case .success(let change):
+                if event.eventType == deleteKind {
+                    if held == nil {
+                        held = Set(saved.keys).union(saved.values.compactMap(\.relatedVideoID))
+                            .union(saved.values.flatMap(\.burstMemberIDs))
+                    }
+                    guard held?.contains(id) == true else { return .failure(.deleteOfUnknownLink) }
+                }
+                if change == .ignored, saved[id] != nil || result[id] == .active {
+                    return .failure(.unknownLinkState)
+                }
+                result[id] = change
             }
         }
         return .success(result)
+    }
+
+    static func visibility(
+        of event: VolumeEventPage.Item, photosShareID: String, allowsSharelessTrash: Bool = false
+    ) -> Result<Reduced, Fallback> {
+        // A delete can carry its link ID alone. A share that it names must be the Photos share.
+        if let share = event.contextShareID, share != photosShareID { return .failure(.foreignOrMissingShare) }
+        if event.eventType == deleteKind {
+            if let type = event.linkType, type != fileType { return .failure(.notAFile) }
+            return .success(.removed)
+        }
+        if let type = event.linkType, type != fileType { return .failure(.notAFile) }
+        guard event.contextShareID == photosShareID || (allowsSharelessTrash && event.linkState == trashedState)
+        else { return .failure(.foreignOrMissingShare) }
+        switch event.linkState {
+        case nil, activeState?: return .success(.active)
+        case trashedState?: return .success(.removed)
+        case draftState?: return .success(.ignored)
+        default: return .failure(.unknownLinkState)
+        }
     }
 
     /// What a read link is now: removed from the library, not a listed photo, or active.

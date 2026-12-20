@@ -8,6 +8,13 @@ import Testing
 @testable import TimelineCore
 
 @Suite struct ProvisionalTimelinePresentationTests {
+    @Test func aFinishedProducerEndsTheWaitForAnUndeliveredPage() async {
+        let page = AsyncTestSignal()
+        let finished = AsyncTestSignal()
+        finished.fire()
+        #expect(await page.wait(until: finished) == false)
+    }
+
     #if DEBUG
         @MainActor @Test func cancellationRemovesProvisionalRowsWithoutCertifyingEmpty() async throws {
             try await withHeldPresentation { model, repository in
@@ -53,6 +60,20 @@ import Testing
     #endif
 
     #if DEBUG
+        @MainActor @Test func leavingAllPhotosEndsPreviewDemandWhileTheLibraryLoads() async throws {
+            try await withHeldPresentation { model, repository in
+                let demand = try #require(await repository.demand)
+                #expect(demand.isActive)
+                await model.select(.trash)
+                #expect(!demand.isActive)
+                await repository.release()
+            } after: { model in
+                #expect(model.wholeLibraryUIDs.count == 10)
+                #expect(model.wholeLibraryInventoryAuthority == .authoritative)
+                #expect(model.filter == .trash)
+            }
+        }
+
         @MainActor private func withHeldPresentation(
             count: Int = 10,
             loader: any ThumbnailBatchLoader = NoThumbnails(),
@@ -64,9 +85,13 @@ import Testing
             let repository = HeldProvisionalRepository(count: count)
             let feed = ThumbnailFeedCore(cache: ThumbnailCache(rootDirectory: directory), loader: loader)
             let model = TimelineViewModel(repository: repository, feed: feed)
-            let loading = Task { await model.load() }
+            let finished = AsyncTestSignal()
+            let loading = Task {
+                defer { finished.fire() }
+                await model.load()
+            }
             do {
-                try #require(await repository.waitUntilPageWasDelivered())
+                try #require(await repository.waitUntilPageWasDelivered(until: finished))
                 try await during(model, repository)
                 await loading.value
                 after(model)
@@ -121,10 +146,15 @@ import Testing
             let feed = ThumbnailFeedCore(
                 cache: ThumbnailCache(rootDirectory: directory), loader: NoThumbnails())
             let model = TimelineViewModel(repository: repository, feed: feed)
-            let loading = Task { await model.load() }
+            let finished = AsyncTestSignal()
+            let loading = Task {
+                defer { finished.fire() }
+                await model.load()
+            }
             do {
                 try #require(
-                    await repository.waitUntilPageWasDelivered(), "SETUP: the page producer must enter its hold")
+                    await repository.waitUntilPageWasDelivered(until: finished),
+                    "SETUP: the page producer must enter its hold")
                 let expected = Set((0..<10).map { PhotoUID(volumeID: "volume", nodeID: "photo-\($0)") })
                 #expect(Set(model.gridItems.map(\.uid)) == expected, "Only the grid receives provisional known rows")
                 #expect(model.gridItems.count == 10, "Never invent an estimated total")
@@ -164,6 +194,7 @@ import Testing
 private actor HeldProvisionalRepository: PhotosRepository {
     private enum Fault: Error { case laterPage }
     private let sections: [TimelineSection]
+    private(set) var demand: ProvisionalTimelineDemand?
     private var onProvisional: (@Sendable (ProvisionalTimelineSnapshot) async -> Void)?
     private let pageDeliveredSignal = AsyncTestSignal()
     private var released = false
@@ -185,6 +216,14 @@ private actor HeldProvisionalRepository: PhotosRepository {
     }
 
     func loadTimelineSnapshot(
+        demand: ProvisionalTimelineDemand,
+        onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
+    ) async throws -> TimelineLoadSnapshot {
+        self.demand = demand
+        return try await loadTimelineSnapshot(onProvisional: onProvisional)
+    }
+
+    func loadTimelineSnapshot(
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
     ) async throws -> TimelineLoadSnapshot {
         self.onProvisional = onProvisional
@@ -201,9 +240,8 @@ private actor HeldProvisionalRepository: PhotosRepository {
         await onProvisional?(page)
     }
 
-    /// The page callback fires the signal; the limit only ends a hung test.
-    func waitUntilPageWasDelivered() async -> Bool {
-        await pageDeliveredSignal.wait(limit: AsyncTestSignal.hangLimit)
+    func waitUntilPageWasDelivered(until producerFinished: AsyncTestSignal) async -> Bool {
+        await pageDeliveredSignal.wait(until: producerFinished)
     }
 
     func release(failing: Bool = false) {

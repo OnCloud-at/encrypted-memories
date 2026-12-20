@@ -109,7 +109,8 @@ public enum ProtonDriveBackendFactory {
         let librarySources = LibrarySourceCoordinator(
             remote: bridge.makeAlbumCatalogBackend(),
             thumbnailLoader: bridge,
-            inventoryStore: sourceInventoryStore
+            inventoryStore: sourceInventoryStore,
+            didAdmitPrimaryInventory: { [weak bridge] items in await bridge?.authoritativeLibraryAdmitted(items) }
         )
         await librarySources.prepare()
         // Before any consumer binds: the first cache sweep keeps the thumbnails of the photos in Recently Deleted,

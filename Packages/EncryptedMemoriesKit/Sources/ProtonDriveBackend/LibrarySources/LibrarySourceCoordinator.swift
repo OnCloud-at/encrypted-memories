@@ -43,6 +43,7 @@ public actor LibrarySourceCoordinator: PriorityThumbnailBatchLoader, Provisional
 
     private let remote: any LibrarySourceRemoteBackend
     private let thumbnailLoader: any ThumbnailBatchLoader
+    private let didAdmitPrimaryInventory: (@Sendable ([LibrarySourceItem]) async -> Void)?
     private var inventoryStore: LibrarySourceInventoryStore?
     private var inventorySession: LibrarySourceInventoryStore.SessionLease?
     private var graph = LibrarySourceGraph()
@@ -69,11 +70,13 @@ public actor LibrarySourceCoordinator: PriorityThumbnailBatchLoader, Provisional
     init(
         remote: any LibrarySourceRemoteBackend,
         thumbnailLoader: any ThumbnailBatchLoader,
-        inventoryStore: LibrarySourceInventoryStore?
+        inventoryStore: LibrarySourceInventoryStore?,
+        didAdmitPrimaryInventory: (@Sendable ([LibrarySourceItem]) async -> Void)? = nil
     ) {
         self.remote = remote
         self.thumbnailLoader = thumbnailLoader
         self.inventoryStore = inventoryStore
+        self.didAdmitPrimaryInventory = didAdmitPrimaryInventory
     }
 
     /// Opens the optional rebuildable inventory store before any platform consumer binds to the graph.
@@ -156,9 +159,11 @@ public actor LibrarySourceCoordinator: PriorityThumbnailBatchLoader, Provisional
         let sourceItems = items.map { item in
             // A Live Photo tag does not prove that the listing resolved its companion. Keep the raw tag,
             // but do not claim a complete relationship or erase an earlier known pairing.
-            let knownFields: LibrarySourceMetadataFields =
-                item.isLivePhoto && item.relatedVideoID == nil
-                ? .complete.subtracting(.livePhotoRelationship) : .complete
+            var knownFields = LibrarySourceMetadataFields.complete
+            if item.relatedVideoID == nil && (item.isLivePhoto || authority == .cached) {
+                knownFields.remove(.livePhotoRelationship)
+            }
+            if authority == .cached && item.burstMemberIDs.isEmpty { knownFields.remove(.burstRelationship) }
             return LibrarySourceItem(item: item, knownFields: knownFields)
         }
         if authority == .cached {
@@ -174,20 +179,25 @@ public actor LibrarySourceCoordinator: PriorityThumbnailBatchLoader, Provisional
             }
             return .rejected
         }
-        if let current = graph.inventory(for: Self.primarySourceID),
-            current.accessState == .available,
-            current.authority == .authoritative,
-            current.items == sourceItems
-        {
-            return .accepted
+        if authoritativePrimaryInventory()?.items != sourceItems {
+            guard let lease = graph.beginRefresh(Self.primarySourceID) else { return .unavailable }
+            guard let change = graph.commit(sourceItems, validationToken: nil, using: lease) else {
+                if let failed = graph.failRefresh(using: lease) { await publish(failed) }
+                return .rejected
+            }
+            await publish(change)
         }
-        guard let lease = graph.beginRefresh(Self.primarySourceID) else { return .unavailable }
-        guard let change = graph.commit(sourceItems, validationToken: nil, using: lease) else {
-            if let failed = graph.failRefresh(using: lease) { await publish(failed) }
-            return .rejected
+        if !closed, let didAdmitPrimaryInventory, let admitted = authoritativePrimaryInventory() {
+            await didAdmitPrimaryInventory(admitted.items)
         }
-        await publish(change)
         return closed ? .unavailable : .accepted
+    }
+
+    private func authoritativePrimaryInventory() -> LibrarySourceInventory? {
+        guard let inventory = graph.inventory(for: Self.primarySourceID),
+            inventory.accessState == .available, inventory.authority == .authoritative
+        else { return nil }
+        return inventory
     }
 
     /// Registers the photos in Recently Deleted, newest first; they are outside every inventory.

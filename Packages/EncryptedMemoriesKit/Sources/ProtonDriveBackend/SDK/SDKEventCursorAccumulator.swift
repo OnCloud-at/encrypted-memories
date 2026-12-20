@@ -37,36 +37,29 @@ final class SDKEventCursorAccumulator: @unchecked Sendable {
 
     func receive(_ result: Result<SDKDriveEvent, any Error>) {
         lock.withLock {
-            guard firstError == nil, !scopeAccessLost else { return }
             switch result {
             case .failure(let error):
-                firstError = error
+                if firstError == nil { firstError = error }
             case .success(let event):
-                if requiresAuthoritativeRefresh {
-                    // No later ordinary callback belongs to a committable chain after history continuity is
-                    // lost. A later scope-loss event remains terminal and must still reach the host.
-                    if case .scopeAccessLost = event.kind { scopeAccessLost = true }
-                    return
-                }
                 switch event.kind {
                 case .continuityLost:
-                    // This event identifies an invalidated history boundary, not a cursor that can be paired
-                    // with the current Photos inventory. Keep the last committable cursor and reseed separately.
+                    // A reset invalidates the committable cursor even if another callback failed.
                     requiresAuthoritativeRefresh = true
                 case .scopeAccessLost:
-                    // The terminal event invalidates this scope. Keep the last usable cursor only;
-                    // callers must stop the monitor and must not persist this event's cursor.
                     scopeAccessLost = true
                 case .nodeUpdated, .nodeDeleted, .sharedWithMeUpdated, .cursorAdvanced:
+                    guard firstError == nil, !requiresAuthoritativeRefresh, !scopeAccessLost else { return }
                     cursor = event.eventId
                 }
             }
         }
     }
 
+    var observedContinuityLoss: Bool { lock.withLock { requiresAuthoritativeRefresh } }
+
     func result() throws -> SDKEventCursorResult {
         try lock.withLock {
-            if let firstError { throw firstError }
+            if let firstError, !requiresAuthoritativeRefresh, !scopeAccessLost { throw firstError }
             if cursor == nil, !requiresAuthoritativeRefresh, !scopeAccessLost {
                 throw SDKEventCursorError.missingCursor
             }

@@ -307,6 +307,7 @@ struct VolumeEventPage: Decodable, Equatable {
     let eventID: String
     let hasMore: Bool
     let requiresRefresh: Bool
+    let isComplete: Bool
 
     enum CodingKeys: String, CodingKey {
         case events = "Events"
@@ -320,14 +321,19 @@ struct VolumeEventPage: Decodable, Equatable {
         self.eventID = eventID
         self.hasMore = hasMore
         self.requiresRefresh = requiresRefresh
+        isComplete = !eventID.isEmpty
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        events = try values.decodeIfPresent([Item].self, forKey: .events) ?? []
+        let listed = try values.decodeIfPresent([Item].self, forKey: .events)
+        let more = try values.decodeIfPresent(Int.self, forKey: .more)
+        let refresh = try values.decodeIfPresent(Int.self, forKey: .refresh)
         eventID = try values.decode(String.self, forKey: .eventID)
-        hasMore = (try values.decodeIfPresent(Int.self, forKey: .more) ?? 0) != 0
-        requiresRefresh = (try values.decodeIfPresent(Int.self, forKey: .refresh) ?? 0) != 0
+        events = listed ?? []
+        hasMore = more.map { $0 != 0 } ?? false
+        requiresRefresh = refresh.map { $0 != 0 } ?? false
+        isComplete = listed != nil && (more == 0 || more == 1) && (refresh == 0 || refresh == 1) && !eventID.isEmpty
     }
 }
 

@@ -39,6 +39,7 @@ struct TimelineEventDeltaQualification: Codable, Equatable, Sendable {
     private(set) var checks = 0
     /// Checks that started, whatever their end.
     private(set) var attempts = 0
+    private(set) var attemptInProgress = false
     /// Agreeing checks whose events were not empty.
     private(set) var matches = 0
     private(set) var mismatches = 0
@@ -55,6 +56,7 @@ struct TimelineEventDeltaQualification: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case appVersion, checks, attempts, matches, mismatches, matchedKinds, mismatchedKinds, roleFieldMissing
+        case attemptInProgress
     }
 
     /// Reads a state with the fields that every build wrote (`appVersion`, `checks`, `matches`, `mismatches`). A field
@@ -68,6 +70,7 @@ struct TimelineEventDeltaQualification: Codable, Equatable, Sendable {
         matches = try values.decode(Int.self, forKey: .matches)
         mismatches = try values.decode(Int.self, forKey: .mismatches)
         attempts = try values.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
+        attemptInProgress = try values.decodeIfPresent(Bool.self, forKey: .attemptInProgress) ?? false
         matchedKinds = try values.decodeIfPresent([String: Int].self, forKey: .matchedKinds) ?? [:]
         mismatchedKinds = try values.decodeIfPresent([String: Int].self, forKey: .mismatchedKinds) ?? [:]
         roleFieldMissing = try values.decodeIfPresent(Bool.self, forKey: .roleFieldMissing) ?? false
@@ -102,12 +105,20 @@ struct TimelineEventDeltaQualification: Codable, Equatable, Sendable {
         }
     }
 
+    /// An unresolved reservation invalidates the matches and keeps the checks already spent.
+    var withoutCompletedMatches: Self {
+        var state = self
+        state.matches = 0
+        state.matchedKinds = [:]
+        return state
+    }
+
     var isOff: Bool { mismatches > 0 }
 
     /// Whether a listing may start a check: the update is not off and not unusable, and either allowed already or still
     /// within the checks and the attempts that this version may spend.
     var mayCheck: Bool {
-        !isOff && !roleFieldMissing
+        !isOff && !roleFieldMissing && !attemptInProgress
             && (allows([]) || (checks < Self.maximumChecks && attempts < Self.maximumAttempts))
     }
 
@@ -116,9 +127,19 @@ struct TimelineEventDeltaQualification: Codable, Equatable, Sendable {
         attempts = Self.increment(attempts)
     }
 
+    mutating func beginAttempt() {
+        attemptInProgress = true
+        recordAttempt()
+    }
+
+    mutating func finishAttempt() {
+        attemptInProgress = false
+    }
+
     /// Whether a delta with these kinds of change may replace the listing.
     func allows(_ kinds: Set<ChangeKind>) -> Bool {
-        !isOff && matches >= Self.requiredMatches && kinds.allSatisfy { (matchedKinds[$0.rawValue] ?? 0) > 0 }
+        !isOff && !attemptInProgress && matches >= Self.requiredMatches
+            && kinds.allSatisfy { (matchedKinds[$0.rawValue] ?? 0) > 0 }
     }
 
     /// An agreeing check. Only a check whose events were not empty counts toward the required matches: a range without
@@ -153,14 +174,8 @@ struct TimelineEventDeltaQualification: Codable, Equatable, Sendable {
 
     /// The kinds of change from `saved` to `planned`. Both are compared the way the saved library keeps them.
     static func kinds(
-        from saved: [PhotoItem], to planned: [PhotoItem], mediaTypeEvidence: [String: String]
+        from before: [PhotoUID: PhotoItem], to after: [PhotoUID: PhotoItem]
     ) -> Set<ChangeKind> {
-        let before = Dictionary(
-            TimelineLocalRebuild.sections(from: saved, mediaTypeEvidence: mediaTypeEvidence).flatMap(\.items)
-                .map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
-        let after = Dictionary(
-            TimelineLocalRebuild.sections(from: planned, mediaTypeEvidence: mediaTypeEvidence).flatMap(\.items)
-                .map { ($0.uid, $0) }, uniquingKeysWith: { first, _ in first })
         var kinds = Set<ChangeKind>()
         if after.keys.contains(where: { before[$0] == nil }) { kinds.insert(.added) }
         if before.keys.contains(where: { after[$0] == nil }) { kinds.insert(.removed) }

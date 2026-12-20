@@ -363,11 +363,52 @@ import Testing
         }
     }
 
-    @Test func aPhotoThatIsCreatedAndDeletedInOneFeedIsNotInTheLibrary() {
+    @Test func aNewPhotoDeletedInTheSameFeedStillNeedsAListing() {
         let server = Self.server(Self.plainA)
         let saved = Self.listed(server, evidence: [:])
         let events = [Self.event(1, "n"), Self.event(0, "n", share: nil, state: nil, linkType: nil)]
-        #expect(Self.items(of: Self.settle(saved: saved, events: events, server: server).0) == saved)
+        #expect(Self.reason(of: Self.settle(saved: saved, events: events, server: server).0) == .deleteOfUnknownLink)
+    }
+
+    @Test func anUnknownDraftThenDeletedStillNeedsAListing() {
+        let server = Self.server(Self.plainA)
+        let saved = Self.listed(server, evidence: [:])
+        let events = [Self.event(1, "draft", state: 0), Self.event(0, "draft", share: nil, state: nil, linkType: nil)]
+        #expect(Self.reason(of: Self.settle(saved: saved, events: events, server: server).0) == .deleteOfUnknownLink)
+    }
+
+    @Test func aMotionThatMovesToAnotherPhotoDoesNotStayOnBothPhotos() {
+        var server = Self.server(
+            Link(id: "a", kind: .main, captureTime: 10, tags: [3], related: ["motion"]),
+            Link(id: "b", kind: .main, captureTime: 11),
+            Link(id: "motion", kind: .related(of: "a"), captureTime: 10, mimeType: "video/quicktime"))
+        let saved = Self.listed(server, evidence: [:])
+        server.links["a"]?.tags = []
+        server.links["a"]?.related = []
+        server.links["b"]?.tags = [3]
+        server.links["b"]?.related = ["motion"]
+        server.links["motion"]?.kind = .related(of: "b")
+        #expect(
+            Self.reason(of: Self.settle(saved: saved, events: [Self.event(2, "motion")], server: server).0)
+                == .motionChangedAlone)
+    }
+
+    @Test(arguments: [false, true])
+    func aMotionCannotHaveTwoOwners(alreadySaved: Bool) {
+        var server = Self.server(
+            Link(id: "a", kind: .main, captureTime: 10),
+            Link(id: "b", kind: .main, captureTime: 11),
+            Link(id: "motion", kind: .related(of: "a"), captureTime: 10, mimeType: "video/quicktime"))
+        let before = Self.listed(server, evidence: [:])
+        for id in ["a", "b"] {
+            server.links[id]?.tags = [3]
+            server.links[id]?.related = ["motion"]
+        }
+        let after = Self.listed(server, evidence: [:])
+        #expect(after.compactMap(\.relatedVideoID) == ["motion", "motion"])
+        let saved = alreadySaved ? after : before
+        let events = alreadySaved ? [] : [Self.event(2, "a"), Self.event(2, "b")]
+        #expect(Self.reason(of: Self.settle(saved: saved, events: events, server: server).0) == .motionChangedAlone)
     }
 
     @Test func aRelatedFileEventRebuildsItsMainPhotoInThreeRounds() {
@@ -379,6 +420,20 @@ import Testing
         let (outcome, rounds) = Self.settle(saved: saved, events: [Self.event(2, "m-v")], server: server)
         #expect(rounds == TimelineEventDelta.maximumRounds)
         #expect(Self.items(of: outcome) == Self.listed(server, evidence: [:]))
+    }
+
+    @Test func aSharelessTrashUpdateStillSuppressesTheLaggingListing() throws {
+        let json = #"""
+            {"Code":1000,"EventID":"event-2","More":0,"Refresh":0,"Events":[
+                {"EventType":2,"Link":{"LinkID":"missing","Type":2,"State":2}},
+                {"EventType":2,"ContextShareID":null,"Link":{"LinkID":"null","Type":2,"State":2}},
+                {"EventType":2,"ContextShareID":"other","Link":{"LinkID":"foreign","Type":2,"State":2}}
+            ]}
+            """#
+        let page = try JSONDecoder().decode(VolumeEventPage.self, from: Data(json.utf8))
+        var changes = TimelineRemoteEventChanges()
+        TimelineRemoteEventVisibilityPolicy.apply(page.events, photosShareID: "photos", to: &changes)
+        #expect(changes.removed == ["missing", "null"])
     }
 
     @Test func aPhotoThatIsTrashedAndRestoredInOneFeedIsInTheLibrary() {

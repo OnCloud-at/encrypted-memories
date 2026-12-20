@@ -109,6 +109,7 @@ public final class TimelineViewModel {
     private var provisionalProjection: TimelineContentProjection?
     private(set) var provisionalRevision: UInt64 = 0
     @ObservationIgnored private var provisionalGeneration: UInt64 = 0
+    @ObservationIgnored private var provisionalDemand: ProvisionalTimelineDemand?
 
     public var isProvisionalPresentation: Bool { filter == .all && provisionalProjection != nil }
     /// Flat, chronological items of the currently active route (whole library for `.all`, else the
@@ -262,6 +263,7 @@ public final class TimelineViewModel {
     public private(set) var filter: PhotoFilter = .all {
         didSet {
             if (filter == .all) != (oldValue == .all) {
+                if filter != .all { provisionalDemand?.end() }
                 presentationItems = filter == .all ? allItems : Array(allItems.reversed())
                 updateLaunchRefreshActivity()
             }
@@ -1117,6 +1119,7 @@ public final class TimelineViewModel {
         }
 
         let publishedBeforeLoad = wholeLibraryPublication
+        provisionalDemand?.end()
         provisionalGeneration &+= 1
         let progressGeneration = provisionalGeneration
         let access = hadInventoryBaseline ? nil : await feed.beginProvisionalThumbnailAccess()
@@ -1151,7 +1154,17 @@ public final class TimelineViewModel {
             if hadInventoryBaseline {
                 refreshed = try await repository.loadTimelineSnapshot()
             } else {
-                refreshed = try await repository.loadTimelineSnapshot { [weak self] page in
+                let demand = ProvisionalTimelineDemand()
+                if filter == .all, progressGeneration == provisionalGeneration {
+                    provisionalDemand = demand
+                } else {
+                    demand.end()
+                }
+                defer {
+                    demand.end()
+                    if provisionalDemand === demand { provisionalDemand = nil }
+                }
+                refreshed = try await repository.loadTimelineSnapshot(demand: demand) { [weak self] page in
                     await self?.applyProvisionalTimeline(
                         page, generation: progressGeneration, publishedBeforeLoad: publishedBeforeLoad,
                         thumbnailAccess: thumbnailAccess)

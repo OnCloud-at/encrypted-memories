@@ -771,9 +771,9 @@ struct AlbumPhotoMetadata: Decodable, Sendable {
         let tags: [Int]?
         /// Set for a related file: the main photo that it belongs to.
         let mainPhotoLinkID: String?
-        /// Whether the answer carried the main photo field at all, also without a value. Without it the answer does not
-        /// say whether the link is a main photo.
+        /// Whether the server named a main photo or explicitly gave null for the main photo field.
         let carriesMainPhotoLinkID: Bool
+        let hasMalformedMainPhotoLinkID: Bool
         let activeRevision: Revision?
 
         struct Revision: Decodable, Sendable {
@@ -794,8 +794,11 @@ struct AlbumPhotoMetadata: Decodable, Sendable {
             let related = try values.decodeIfPresent([String].self, forKey: .relatedPhotoLinkIDs)
             captureTime = try? values.decodeIfPresent(Double.self, forKey: .captureTime)
             tags = try? values.decodeIfPresent([Int].self, forKey: .tags)
-            mainPhotoLinkID = try? values.decodeIfPresent(String.self, forKey: .mainPhotoLinkID)
-            carriesMainPhotoLinkID = values.contains(.mainPhotoLinkID)
+            let mainPhotoLinkID = try? values.decode(String.self, forKey: .mainPhotoLinkID)
+            self.mainPhotoLinkID = mainPhotoLinkID
+            carriesMainPhotoLinkID =
+                mainPhotoLinkID != nil || ((try? values.decodeNil(forKey: .mainPhotoLinkID)) == true)
+            hasMalformedMainPhotoLinkID = values.contains(.mainPhotoLinkID) && !carriesMainPhotoLinkID
             hasCompleteRelatedPhotoLinkIDs = related != nil
             relatedPhotoLinkIDs = related ?? []
             activeRevision = try values.decodeIfPresent(Revision.self, forKey: .activeRevision)

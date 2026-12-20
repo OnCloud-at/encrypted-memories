@@ -29,11 +29,13 @@ extension DriveSDKBridge {
     static func testBridge(
         directory: URL, session: DriveSession, governor: ProtonRequestGovernor, protocols: [AnyClass],
         crypto: DriveCrypto = DriveCrypto(addressKeys: [], signers: []),
-        timelineStore: TimelineMetadataStore? = nil, startsFirstBuild: Bool = false,
+        timelineStore: TimelineMetadataStore? = nil, orderStore: TimelineOrderMetadataStore? = nil,
+        startsFirstBuild: Bool = false,
         relatedFileOperations: RelatedFileOperations = .sdk,
         seriesRestoreRetry: BackupRetryPolicy = .init(baseDelay: 60, maxDelay: 900),
         checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]? = nil,
-        seedingRecentlyDeletedWith diagnostics: PhotoDiagnostics? = nil
+        seedingRecentlyDeletedWith diagnostics: PhotoDiagnostics? = nil,
+        photoNames: PhotoNameStore? = nil
     ) async throws -> DriveSDKBridge {
         let client = try await EncryptedMemoriesClient.testClient(
             session: session, governor: governor, protocols: protocols)
@@ -48,11 +50,12 @@ extension DriveSDKBridge {
             prepared: PreparedSession(
                 photosClient: client, uploadClientUID: "fixture", driveSession: session,
                 requestGovernor: governor, expensiveUploadAccess: ExpensiveUploadAccess(),
-                timelineStore: timelineStore, timelineOrderStore: nil, firstIndexBuildGate: gate,
+                timelineStore: timelineStore, timelineStoreURL: directory.appendingPathComponent("library.sqlite"),
+                timelineOrderStore: orderStore, firstIndexBuildGate: gate,
                 metadataReconciliation: TimelineMetadataReconciliation(startGate: gate), crypto: crypto,
                 photosVolumeBootstrap: PhotosVolumeBootstrapService(session: session, crypto: crypto),
                 recentlyDeletedStore: recentlyDeletedStore,
-                photoNames: nil, recentlyDeleted: recentlyDeleted,
+                photoNames: photoNames, recentlyDeleted: recentlyDeleted,
                 uploadManifestURL: directory.appendingPathComponent("manifest.sqlite"),
                 uploadManifestPolicy: .conservative),
             relatedFileOperations: relatedFileOperations, seriesRestoreRetry: seriesRestoreRetry,

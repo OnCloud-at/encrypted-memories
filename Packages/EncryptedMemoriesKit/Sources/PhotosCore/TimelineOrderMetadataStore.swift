@@ -585,9 +585,18 @@ public final class TimelineOrderMetadataStore {
             throw TimelineOrderMetadataError.readFailed
         }
         let changed = sqlite3_changes(db) > 0
-        if changed, note(sqlite3_exec(db, "UPDATE order_revision SET value=value+1;", nil, nil, nil)) != SQLITE_OK {
-            _ = rollback()
-            throw TimelineOrderMetadataError.readFailed
+        if changed {
+            let advance = """
+                INSERT INTO order_revision(value) SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM order_revision);
+                UPDATE order_revision SET value=CASE
+                    WHEN typeof(value)='integer' AND value>=0 THEN value+1
+                    ELSE 1
+                END;
+                """
+            guard note(sqlite3_exec(db, advance, nil, nil, nil)) == SQLITE_OK else {
+                _ = rollback()
+                throw TimelineOrderMetadataError.readFailed
+            }
         }
         guard note(sqlite3_exec(db, "COMMIT;", nil, nil, nil)) == SQLITE_OK else {
             _ = rollback()
@@ -597,23 +606,40 @@ public final class TimelineOrderMetadataStore {
         return changed
     }
 
-    public var revision: Int {
+    public var revision: Int { (try? readRevision()) ?? 0 }
+
+    public func readRevision() throws -> Int {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT value FROM order_revision;", -1, &stmt, nil) == SQLITE_OK else { return 0 }
         defer { sqlite3_finalize(stmt) }
-        return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int(stmt, 0)) : 0
+        guard sqlite3_prepare_v2(db, "SELECT value FROM order_revision;", -1, &stmt, nil) == SQLITE_OK else {
+            throw TimelineMetadataReadError.readFailed
+        }
+        let step = sqlite3_step(stmt)
+        if step == SQLITE_DONE { return 0 }
+        guard step == SQLITE_ROW else { throw TimelineMetadataReadError.readFailed }
+        guard sqlite3_column_type(stmt, 0) == SQLITE_INTEGER else { return 0 }
+        return max(0, Int(sqlite3_column_int64(stmt, 0)))
     }
 
     /// One indexed cache scan merges into the existing timeline. No full-library metadata dictionary is built.
-    public func enrich(_ items: [PhotoItem]) -> [PhotoItem] {
+    public func enrich(_ items: [PhotoItem], rebuildOnReadFailure: Bool = true) -> [PhotoItem] {
         guard !items.isEmpty else { return items }
+        return enrich(items, revision: revision, rebuildOnReadFailure: rebuildOnReadFailure)
+    }
+
+    public func enrichWithVerifiedRevision(_ items: [PhotoItem]) throws -> [PhotoItem] {
+        guard !items.isEmpty else { return items }
+        return enrich(items, revision: try readRevision(), rebuildOnReadFailure: false)
+    }
+
+    private func enrich(_ items: [PhotoItem], revision: Int, rebuildOnReadFailure: Bool) -> [PhotoItem] {
         var result = TimelineOrder.orderedByCaptureSecond(items, by: TimelineOrder.areInBaseOrder)
         var stmt: OpaquePointer?
         let sql =
             "SELECT vol,node,t,exact,identity FROM photo_order INDEXED BY order_timeline WHERE t>=?1 AND t<=?2 AND published=1 AND exact IS NOT NULL ORDER BY t,vol,node LIMIT ?3;"
         guard note(sqlite3_prepare_v2(db, sql, -1, &stmt, nil)) == SQLITE_OK else {
             sqlite3_finalize(stmt)
-            rebuildUnlessFull()
+            if rebuildOnReadFailure { rebuildUnlessFull() }
             return items
         }
         // Execute with a zero limit to validate SQLite's schema without scanning a new cache.
@@ -622,7 +648,7 @@ public final class TimelineOrderMetadataStore {
             let step = note(sqlite3_step(stmt))
             sqlite3_finalize(stmt)
             guard step == SQLITE_DONE else {
-                rebuildUnlessFull()
+                if rebuildOnReadFailure { rebuildUnlessFull() }
                 return items
             }
             return TimelineOrder.orderedByCaptureSecond(result, by: TimelineOrder.areInIncreasingOrder)
@@ -631,7 +657,7 @@ public final class TimelineOrderMetadataStore {
         var readFailed = false
         defer {
             sqlite3_finalize(stmt)
-            if readFailed { rebuildUnlessFull() }
+            if readFailed && rebuildOnReadFailure { rebuildUnlessFull() }
         }
         sqlite3_bind_double(stmt, 1, result[0].captureTime.timeIntervalSince1970)
         sqlite3_bind_double(stmt, 2, result[result.count - 1].captureTime.timeIntervalSince1970)

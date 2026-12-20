@@ -463,6 +463,28 @@ import Testing
         #expect(changes.removed == Set(["removed"]))
     }
 
+    @Test func aRemovalInAnotherShareDoesNotRemoveAPhotoFromTheListing() {
+        let events = [
+            TimelineEventDeltaTests.event(0, "deleted", share: "album"),
+            TimelineEventDeltaTests.event(2, "trashed", share: "album", state: 2),
+        ]
+        var changes = TimelineRemoteEventChanges(active: ["deleted", "trashed"])
+        TimelineRemoteEventVisibilityPolicy.apply(events, photosShareID: "photos", to: &changes)
+        #expect(changes.active == ["deleted", "trashed"])
+        #expect(changes.removed.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func photoVisibilityUsesTheLastFileStateEvenForOtherEventKinds(trashLast: Bool) {
+        let trash = TimelineEventDeltaTests.event(2, "photo", share: "photos", state: 2)
+        let active = TimelineEventDeltaTests.event(3, "photo", share: "photos", state: 1)
+        var changes = TimelineRemoteEventChanges()
+        TimelineRemoteEventVisibilityPolicy.apply(
+            trashLast ? [active, trash] : [trash, active], photosShareID: "photos", to: &changes)
+        #expect(changes.active == (trashLast ? [] : ["photo"]))
+        #expect(changes.removed == (trashLast ? ["photo"] : []))
+    }
+
     @Test func aPhotoMovedToTheTrashCountsAsRemovedUntilItIsRestored() throws {
         let data = Data(
             #"""

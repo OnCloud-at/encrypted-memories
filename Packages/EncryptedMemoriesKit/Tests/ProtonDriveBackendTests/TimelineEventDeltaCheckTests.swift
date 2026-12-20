@@ -104,6 +104,18 @@ import Testing
         #expect(Qualification(read: .stored(text()), appVersion: Self.version) != nil)
     }
 
+    @Test func anInterruptedComparisonDisablesChecksForItsVersion() throws {
+        var state = Self.state()
+        for _ in 0..<3 { state.recordMatch(kinds: [.added], hadEvents: true) }
+        try #require(state.allows([.added]))
+        state.beginAttempt()
+        let text = try #require(state.stored)
+        let reopened = Self.state(.stored(text))
+        #expect(!reopened.allows([.added]))
+        #expect(!reopened.mayCheck)
+        #expect(Qualification(read: .stored(text), appVersion: "next")?.mayCheck == true)
+    }
+
     @Test func aStateThatAnEarlierBuildOfTheSameVersionWroteStillReads() {
         // Every local build has the same version string; a field added later must not make the stored state unreadable.
         let early =
@@ -142,11 +154,14 @@ import Testing
                 mediaType: "image/jpeg")
         }
         let saved = [item("a", 1), item("b", 2)]
-        #expect(Qualification.kinds(from: saved, to: saved, mediaTypeEvidence: [:]).isEmpty)
-        #expect(Qualification.kinds(from: saved, to: saved + [item("c", 3)], mediaTypeEvidence: [:]) == [.added])
-        #expect(Qualification.kinds(from: saved, to: [item("a", 1)], mediaTypeEvidence: [:]) == [.removed])
-        #expect(
-            Qualification.kinds(from: saved, to: [item("a", 1), item("b", 5)], mediaTypeEvidence: [:]) == [.changed])
+        let before = TimelineEventDelta.byUID(saved)
+        func kinds(_ planned: [PhotoItem]) -> Set<Qualification.ChangeKind> {
+            Qualification.kinds(from: before, to: TimelineEventDelta.byUID(planned))
+        }
+        #expect(kinds(saved).isEmpty)
+        #expect(kinds(saved + [item("c", 3)]) == [.added])
+        #expect(kinds([item("a", 1)]) == [.removed])
+        #expect(kinds([item("a", 1), item("b", 5)]) == [.changed])
     }
 
     @Test func theStoreSaysWhatItHoldsAndWhenItCannotSay() throws {
@@ -183,7 +198,11 @@ import Testing
                 reads.note()
                 return asked.mapValues { _ in .video("m-v") }
             })
-        #expect(resolution == .apply(Model.listed(server, evidence: [:])))
+        guard case .apply(let sections) = resolution else {
+            Issue.record("The changed photo must produce an update")
+            return
+        }
+        #expect(sections.flatMap(\.items) == Model.listed(server, evidence: [:]))
         #expect(reads.total == TimelineEventDelta.maximumRounds, "the changed link, its main photo, the video")
     }
 
@@ -191,7 +210,11 @@ import Testing
         let saved = Model.listed(Model.server(Model.plainA), evidence: [:])
         let resolution = try await TimelineEventDelta.resolve(
             Model.inputs(saved, [Model.event(2, "a")]), readFacts: { _ in [] }, readMotions: { _ in [:] })
-        #expect(resolution == .fallback(TimelineEventDelta.Fallback.linkFactMissing.rawValue))
+        guard case .fallback(let reason) = resolution else {
+            Issue.record("An omitted link must require a listing")
+            return
+        }
+        #expect(reason == TimelineEventDelta.Fallback.linkFactMissing.rawValue)
     }
 
     @Test func theSavedVideosOfLivePhotosHoldWhileTheyAreStillRelatedFiles() {
@@ -211,10 +234,14 @@ import Testing
     @Test func theComparisonFindsEveryFieldThatALoadKeeps() {
         let uid = PhotoUID(volumeID: "v", nodeID: "a")
         let base = PhotoItem(uid: uid, captureTime: Date(timeIntervalSince1970: 10), mediaType: "image/jpeg")
+        func agrees(_ items: [PhotoItem]) -> Bool {
+            let normalized = TimelineEventDelta.normalizedByUID(items, mediaTypeEvidence: [:])
+            return TimelineEventDelta.agrees(normalized, with: [base], mediaTypeEvidence: [:])
+        }
         // Durations are not part of a listing; the saved library may carry them.
         let withDuration = PhotoItem(
             uid: uid, captureTime: base.captureTime, mediaType: "image/jpeg", durationSeconds: 3)
-        #expect(TimelineEventDelta.agrees([withDuration], with: [base], mediaTypeEvidence: [:]))
+        #expect(agrees([withDuration]))
         let changes = [
             PhotoItem(uid: uid, captureTime: Date(timeIntervalSince1970: 11), mediaType: "image/jpeg"),
             PhotoItem(uid: uid, captureTime: base.captureTime, mediaType: "image/jpeg", tags: [.favorites]),
@@ -223,11 +250,11 @@ import Testing
                 relatedVideoID: "v"),
         ]
         for changed in changes {
-            #expect(!TimelineEventDelta.agrees([changed], with: [base], mediaTypeEvidence: [:]))
+            #expect(!agrees([changed]))
         }
         let other = PhotoItem(
             uid: PhotoUID(volumeID: "v", nodeID: "b"), captureTime: base.captureTime, mediaType: "image/jpeg")
-        #expect(!TimelineEventDelta.agrees([base, other], with: [base], mediaTypeEvidence: [:]))
+        #expect(!agrees([base, other]))
     }
 
     @Test(arguments: [
@@ -297,6 +324,31 @@ import Testing
             probeCursor: { Probe(cursor: Model.cursor) })
         #expect(outcome == .compared(agrees: true, kinds: [.added], hadEvents: true))
     }
+
+    #if DEBUG
+        @Test func aLibraryUpdateSortsItsInventoryOnce() async throws {
+            let before = Model.server(Model.plainA)
+            var after = before
+            after.links["b"] = .init(id: "b", kind: .main, captureTime: 20)
+            let input = Self.checkInput(before: before, after: after, events: [Model.event(1, "b")])
+            let links = after.links
+            let sorts = Calls()
+            let update = try await TimelineLocalRebuild.$didSort.withValue(
+                { sorts.note() },
+                operation: {
+                    try await input.update(
+                        readFacts: { ids in ids.compactMap { links[$0].map(Model.facts(of:)) } },
+                        readMotions: { _ in [:] })
+                })
+            guard case .items(_, let sections, let kinds) = update else {
+                Issue.record("The changed photo must produce an update")
+                return
+            }
+            #expect(sections.flatMap(\.items) == Model.listed(after, evidence: [:]))
+            #expect(kinds == [.added])
+            #expect(sorts.total == 1)
+        }
+    #endif
 
     @Test func aCheckThatDisagreesWithTheListingSaysSo() async throws {
         let before = Model.server(Model.plainA)

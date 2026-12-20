@@ -55,7 +55,9 @@ enum StubbedLibrary {
 
     /// A bridge over `store` whose requests go through `protocols`, with the first index build started.
     static func makeBridge(
-        directory: URL, store: TimelineMetadataStore, uid: String, protocols: [AnyClass]
+        directory: URL, store: TimelineMetadataStore?, uid: String, protocols: [AnyClass],
+        orderStore: TimelineOrderMetadataStore? = nil, photoNames: PhotoNameStore? = nil,
+        seedRecentlyDeleted: Bool = false
     ) async throws -> (bridge: DriveSDKBridge, governor: ProtonRequestGovernor) {
         let governor = ProtonRequestGovernor()
         let session = DriveSession(
@@ -64,7 +66,8 @@ enum StubbedLibrary {
             accountCacheDirectory: directory, requestGovernor: governor, urlProtocolClasses: protocols)
         let bridge = try await DriveSDKBridge.testBridge(
             directory: directory, session: session, governor: governor, protocols: protocols,
-            timelineStore: store, startsFirstBuild: true)
+            timelineStore: store, orderStore: orderStore, startsFirstBuild: true,
+            seedingRecentlyDeletedWith: seedRecentlyDeleted ? .shared : nil, photoNames: photoNames)
         return (bridge, governor)
     }
 }

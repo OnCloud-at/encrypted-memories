@@ -213,6 +213,11 @@ public enum StoredMetaValue: Equatable, Sendable {
     case stored(String)
     case absent
     case unreadable
+
+    var value: String? {
+        guard case .stored(let value) = self else { return nil }
+        return value
+    }
 }
 
 /// App-owned SQLite timeline metadata store (schema v1). UI-free, SDK-free, platform-universal:
@@ -235,6 +240,7 @@ public enum StoredMetaValue: Equatable, Sendable {
 public final class TimelineMetadataStore {
     private var db: OpaquePointer?
     private let policy: LibraryDatabasePolicy
+    private let continuityRecoveryFallbackURL: URL
 
     /// Feature schema versions this build understands. Any mismatch preserves the store and rejects opening it.
     private static let supportedFeatureVersions: [String: Int] = [
@@ -247,7 +253,9 @@ public final class TimelineMetadataStore {
     private static let metaDigestKey = "timeline.digest"
     private static let metaGenerationKey = "timeline.generation"
     private static let metaValidationTokenKey = "timeline.validationToken"
+    private static let metaContinuityPendingKey = "timeline.continuityPending"
     private static let metaValidationTokenStoredAtKey = "timeline.validationTokenStoredAt"
+    private static let metaContinuityProbeKey = "timeline.continuityProbe"
     private static let metaMediaTypeEvidenceRevisionKey = "mediaTypeEvidence.revision"
     private static let metaRelatedVideoRuleKey = "timeline.relatedVideoRule"
     private static let metaEventDeltaQualificationKey = "timeline.eventDeltaQualification"
@@ -274,6 +282,7 @@ public final class TimelineMetadataStore {
         guard let handle = Self.openVerified(url: url, policy: policy) else { return nil }
         db = handle
         self.policy = policy
+        continuityRecoveryFallbackURL = url.appendingPathExtension("continuity-pending")
         PhotoDiagnostics.shared.recordDBQuery(
             queryName: "library.sqlite.setup",
             durationMs: Date().timeIntervalSince(setupStart) * 1000,
@@ -538,16 +547,77 @@ public final class TimelineMetadataStore {
     /// `nil` explicitly invalidates fast-launch validation. Unlike `save(_:)`, this overload also updates
     /// the token when the timeline digest is unchanged, without advancing the content generation.
     @discardableResult
-    public func save(_ items: [PhotoItem], validationToken: String?) -> TimelineSaveResult {
+    public func save(
+        _ items: [PhotoItem], validationToken: String?, completesContinuityRecovery: Bool = false
+    ) -> TimelineSaveResult {
         PhotoPerformanceSignposts.database.interval("db.save") {
-            saveInstrumented(items, validationTokenUpdate: .replace(validationToken))
+            let result = saveInstrumented(
+                items, validationTokenUpdate: .replace(validationToken),
+                completesContinuityRecovery: completesContinuityRecovery)
+            if result.succeeded, completesContinuityRecovery, let validationToken, !validationToken.isEmpty {
+                // A failed removal leaves the marker in place for another proof.
+                Self.removeRecoveryMarker(at: continuityRecoveryFallbackURL)
+            }
+            return result
         }
     }
 
     /// Server revision paired with the persisted timeline, or nil when the last enumeration could not be
     /// proven stable. Reading this is O(1) and does not touch timeline rows.
     public func validationToken() -> String? {
-        readMeta(Self.metaValidationTokenKey)
+        validationTokenState().value
+    }
+
+    public func validationTokenState() -> StoredMetaValue {
+        metaRead(Self.metaValidationTokenKey)
+    }
+
+    public func continuityRecoveryState() -> StoredMetaValue {
+        let stored = metaRead(Self.metaContinuityPendingKey)
+        guard stored == .absent else { return stored }
+        return Self.recoveryMarker(at: continuityRecoveryFallbackURL)
+    }
+
+    public static func recoveryMarker(at url: URL) -> StoredMetaValue {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            switch attributes[.type] as? FileAttributeType {
+            case .typeRegular: return .stored("1")
+            case .typeDirectory: return .absent
+            default: return .unreadable
+            }
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return .absent
+        } catch {
+            return .unreadable
+        }
+    }
+
+    public static func removeRecoveryMarker(at url: URL) {
+        guard recoveryMarker(at: url) == .stored("1") else { return }
+        url.withUnsafeFileSystemRepresentation { path in
+            if let path { _ = unlink(path) }
+        }
+    }
+
+    public func continuityProbeState() -> StoredMetaValue {
+        metaRead(Self.metaContinuityProbeKey)
+    }
+
+    public func setContinuityProbePending(_ pending: Bool) -> Bool {
+        pending ? writeMeta(Self.metaContinuityProbeKey, "1") : deleteMeta(Self.metaContinuityProbeKey)
+    }
+
+    @discardableResult
+    public func markContinuityRecoveryPending() -> Bool {
+        if writeMeta(Self.metaContinuityPendingKey, "1") { return true }
+        // Preserve the need for proof if the database cannot take the marker write.
+        do {
+            try Data().write(to: continuityRecoveryFallbackURL, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Nil for stores written before cursor timing was recorded, or when no cursor is stored.
@@ -561,7 +631,8 @@ public final class TimelineMetadataStore {
     @discardableResult
     private func saveInstrumented(
         _ items: [PhotoItem],
-        validationTokenUpdate: ValidationTokenUpdate
+        validationTokenUpdate: ValidationTokenUpdate,
+        completesContinuityRecovery: Bool = false
     ) -> TimelineSaveResult {
         let start = Date()
         // Canonical order: identical input sets digest identically regardless of arrival order,
@@ -585,8 +656,11 @@ public final class TimelineMetadataStore {
             switch validationTokenUpdate {
             case .preserve:
                 tokenWriteSucceeded = true
-            case .replace(let token):
-                tokenWriteSucceeded = SQLiteTransaction.immediate(db) { writeValidationToken(token) }
+            case .replace:
+                tokenWriteSucceeded = SQLiteTransaction.immediate(db) {
+                    applyValidationTokenUpdate(
+                        validationTokenUpdate, completesContinuityRecovery: completesContinuityRecovery)
+                }
             }
             PhotoDiagnostics.shared.recordDBQuery(
                 queryName: tokenWriteSucceeded
@@ -638,7 +712,8 @@ public final class TimelineMetadataStore {
             guard syncTags(ordered), syncBurstMembers(ordered) else { return false }
             guard writeMeta(Self.metaDigestKey, digest),
                 writeMeta(Self.metaGenerationKey, String(newGeneration)),
-                applyValidationTokenUpdate(validationTokenUpdate)
+                applyValidationTokenUpdate(
+                    validationTokenUpdate, completesContinuityRecovery: completesContinuityRecovery)
             else { return false }
             return true
         }
@@ -681,12 +756,17 @@ public final class TimelineMetadataStore {
         )
     }
 
-    private func applyValidationTokenUpdate(_ update: ValidationTokenUpdate) -> Bool {
+    private func applyValidationTokenUpdate(_ update: ValidationTokenUpdate, completesContinuityRecovery: Bool) -> Bool
+    {
         switch update {
         case .preserve:
             return true
         case .replace(let token):
-            return writeValidationToken(token)
+            guard writeValidationToken(token) else { return false }
+            if completesContinuityRecovery, let token, !token.isEmpty {
+                return deleteMeta(Self.metaContinuityPendingKey)
+            }
+            return true
         }
     }
 
@@ -952,13 +1032,23 @@ public final class TimelineMetadataStore {
     /// lets an already-open grid reload after a background reconciliation without pretending that
     /// the server's volume event token changed.
     public func mediaTypeEvidenceRevision() -> Int {
-        metaInt(Self.metaMediaTypeEvidenceRevisionKey) ?? 0
+        (try? readMediaTypeEvidenceRevision()) ?? 0
+    }
+
+    public func readMediaTypeEvidenceRevision() throws -> Int {
+        switch metaRead(Self.metaMediaTypeEvidenceRevisionKey) {
+        case .absent: return 0
+        case .stored(let value):
+            return max(0, Int(value) ?? 0)
+        case .unreadable: throw TimelineMetadataReadError.readFailed
+        }
     }
 
     /// The revision after the stored one, or nil when the stored one cannot be read. A failed read must not publish a
     /// revision that moves back.
     private func nextMediaTypeEvidenceRevision() -> Int? {
-        metaInt(Self.metaMediaTypeEvidenceRevisionKey).map { $0 + 1 }
+        guard let revision = try? readMediaTypeEvidenceRevision(), revision < Int.max else { return nil }
+        return revision + 1
     }
 
     /// Publishes one coalesced foreground-refresh signal after a multi-batch reconciliation. The
@@ -1143,11 +1233,7 @@ public final class TimelineMetadataStore {
     /// text, or a read that failed. The owner must tell the last two apart, because a state that it cannot read may hold
     /// a switch-off. `store_meta` holds it; the schema stays unchanged.
     public func eventDeltaQualification() -> StoredMetaValue {
-        switch metaRead(Self.metaEventDeltaQualificationKey) {
-        case .stored(let value): .stored(value)
-        case .absent: .absent
-        case .unreadable: .unreadable
-        }
+        metaRead(Self.metaEventDeltaQualificationKey)
     }
 
     /// Stores the state of the event delta check; false when the write failed.
@@ -1277,19 +1363,7 @@ public final class TimelineMetadataStore {
 
     // MARK: store_meta
 
-    /// A `store_meta` read: the stored value, no stored value, or a read that failed in its prepare, bind or step.
-    private enum MetaRead: Equatable {
-        case stored(String)
-        case absent
-        case unreadable
-
-        var value: String? {
-            guard case .stored(let value) = self else { return nil }
-            return value
-        }
-    }
-
-    private func metaRead(_ key: String) -> MetaRead {
+    private func metaRead(_ key: String) -> StoredMetaValue {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT value FROM store_meta WHERE key = ?;", -1, &stmt, nil) == SQLITE_OK else {
             return .unreadable
