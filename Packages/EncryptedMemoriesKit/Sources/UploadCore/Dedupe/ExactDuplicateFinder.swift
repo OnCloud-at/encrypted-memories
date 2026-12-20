@@ -1693,7 +1693,7 @@ public struct ExactDuplicateFinder: Sendable {
             {
                 return .init(refused: refuseGroup(reason))
             }
-            guard values == keeperValues, Set(sourceFacts.albums).isSubset(of: keptFacts.albums),
+            guard keeperValues.preserves(values), Set(sourceFacts.albums).isSubset(of: keptFacts.albums),
                 compound.tags == plan.memberTags[member], compound.tags.isSubset(of: kept.tags),
                 !copyMembers.contains(member) || !keptFacts.isShared,
                 Self.confirmsDispatchBindings(moves, from: compound, to: kept),
@@ -2027,6 +2027,12 @@ public struct ExactDuplicateFinder: Sendable {
         let date: Date?
         let orientations: [Data]
         let favorite: Bool?
+
+        var withoutFavorite: Self { .init(date: date, orientations: orientations, favorite: false) }
+
+        func preserves(_ required: Self) -> Bool {
+            self == required || (favorite == true && withoutFavorite == required)
+        }
     }
 
     private static func singleValues(
@@ -2086,6 +2092,7 @@ public struct ExactDuplicateFinder: Sendable {
     private struct RecoveryCopy {
         let compound: UploadRemoteCompound
         let requirements: RecoveryRequirements
+        let coveredSingleValues: Set<Data>
         let hasCompleteDetails: Bool
 
         func carries(_ required: RecoveryRequirements, from source: String) -> Bool {
@@ -2115,7 +2122,7 @@ public struct ExactDuplicateFinder: Sendable {
                 && required.albums.isSubset(of: requirements.albums)
                 && required.storedDetails.isSubset(of: requirements.storedDetails)
                 && required.visibleDetails.isSubset(of: requirements.visibleDetails)
-                && required.singleValues.isSubset(of: requirements.singleValues)
+                && required.singleValues.isSubset(of: coveredSingleValues)
                 && !required.isShared
         }
 
@@ -2175,12 +2182,31 @@ public struct ExactDuplicateFinder: Sendable {
         let links = [intent.kept] + intent.members.map(\.link)
         try recordRecoveryRequirements(&intent, copies: [:], named: Self.relatedNames(in: visibility))
         let firstEpoch = try? await checker.hashKeyEpoch()
-        let (copies, named) = try await recoveryCopies(of: links, visibility: mains, volumeID: intent.volumeID)
+        let (copies, observedNames) = try await recoveryCopies(of: links, visibility: mains, volumeID: intent.volumeID)
+        var named = observedNames
+        var refreshedCheckpoint = interruptedRead
+        if interruptedRead {
+            // Corroborate the complete compound. A restored main can omit a child that is still in the trash.
+            for link in links {
+                guard let copy = copies[link] else {
+                    refreshedCheckpoint = false
+                    continue
+                }
+                var corroborated = visibility[link]?.relatedPhotoLinkIDs
+                if corroborated == nil {
+                    corroborated = try? await checker.relatedPhotoLinkIDs(ofMainLinkID: link)
+                }
+                if let corroborated { named[link, default: []].formUnion(corroborated) }
+                if corroborated != copy.requirements.namedRelatedLinks { refreshedCheckpoint = false }
+            }
+        }
         let currentEpoch = try? await checker.hashKeyEpoch()
         let sameEpoch = firstEpoch == intent.hashKeyEpoch && currentEpoch == firstEpoch
-        try recordRecoveryRequirements(&intent, copies: sameEpoch ? copies : [:], named: named)
+        try recordRecoveryRequirements(
+            &intent, copies: sameEpoch ? copies : [:], named: named, refreshingCheckpoint: refreshedCheckpoint)
         try Task.checkCancellation()
-        guard !interruptedRead, visibility[intent.kept] == nil || mains[intent.kept] != nil else { return nil }
+        guard !interruptedRead || refreshedCheckpoint else { return nil }
+        guard visibility[intent.kept] == nil || mains[intent.kept] != nil else { return nil }
         let sourcesComplete = intent.members.allSatisfy { member in
             if visibility[member.link] != nil { return copies[member.link]?.hasCompleteDetails == true }
             guard let evidence = intent.recoveryRequirements?[member.link], !evidence.singleValues.isEmpty,
@@ -2234,11 +2260,15 @@ public struct ExactDuplicateFinder: Sendable {
             }
             let requirements = try Self.recoveryRequirements(
                 for: compound, facts: node, related: details, sharedChild: sharedChild)
-            let hasDetails =
-                node.flatMap { Self.singleValues(for: compound, facts: $0) } != nil
-                && compound.related.allSatisfy { details[$0.linkID] != nil }
+            let values = node.flatMap { Self.singleValues(for: compound, facts: $0) }
+            let hasDetails = values != nil && compound.related.allSatisfy { details[$0.linkID] != nil }
+            var coveredSingleValues = requirements.singleValues
+            if let values, values.favorite == true {
+                coveredSingleValues.formUnion(try RecoveryRequirements.detailDigests([values.withoutFavorite]))
+            }
             copies[photo.nodeID] = RecoveryCopy(
-                compound: compound, requirements: requirements, hasCompleteDetails: hasDetails)
+                compound: compound, requirements: requirements, coveredSingleValues: coveredSingleValues,
+                hasCompleteDetails: hasDetails)
         }
         return (copies, named)
     }
@@ -2275,7 +2305,8 @@ public struct ExactDuplicateFinder: Sendable {
     }
 
     private func recordRecoveryRequirements(
-        _ intent: inout ExactDuplicateMergeIntent, copies: [String: RecoveryCopy], named: [String: Set<String>] = [:]
+        _ intent: inout ExactDuplicateMergeIntent, copies: [String: RecoveryCopy], named: [String: Set<String>] = [:],
+        refreshingCheckpoint: Bool = false
     ) throws {
         var current = intent
         var requirements = current.recoveryRequirements ?? [:]
@@ -2286,12 +2317,13 @@ public struct ExactDuplicateFinder: Sendable {
                 requirements[link, default: .init()].namedRelatedLinks.formUnion(named)
             }
         }
-        guard requirements != (intent.recoveryRequirements ?? [:]) else { return }
+        guard refreshingCheckpoint || requirements != (intent.recoveryRequirements ?? [:]) else { return }
         current.recoveryRequirements = requirements
         if mergeJournal.updateRecoveryEvidence(from: intent, to: current) {
             intent = current
             return
         }
+        if refreshingCheckpoint { throw RecoveryEvidenceFailure.unsafeToRestore }
         // A restore can hide a still-trashed child from the main's next response. Persist its ID or leave the main alone.
         var incomplete = intent
         incomplete.recoveryRequiresOriginals = true

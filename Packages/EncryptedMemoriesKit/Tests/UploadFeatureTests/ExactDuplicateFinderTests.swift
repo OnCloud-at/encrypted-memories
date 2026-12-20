@@ -2533,6 +2533,97 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges()?.count, 1)
     }
 
+    func testAHealthyRetryClearsAnInterruptedRecoveryCheckpoint() async throws {
+        let kept = server.seedLink(digest: digest("still"))
+        let source = server.seedLink(digest: digest("still"))
+        indexServer()
+        var checkpoint = plainRecoveryIntent(kept: kept, source: source)
+        checkpoint.recoveryRequirements = [:]
+        checkpoint.recoveryReadPending = true
+        checkpoint.recoveryRequiresOriginals = true
+        XCTAssertTrue(mergeJournal.record([checkpoint]))
+        let trash = CountingTrash()
+        let unreadableKeeper = CopyBoundaryChecker(
+            base: server, compoundRewrite: { link, copy in link == kept.nodeID ? nil : copy })
+        await assertKeepsTheTrash(
+            try await RecentlyDeletedEmptying.empty(
+                trash, checkingMergesWith: finder(checker: unreadableKeeper), accountDataDirectory: directory))
+        XCTAssertEqual(trash.emptied, 0)
+
+        try await RecentlyDeletedEmptying.empty(trash, checkingMergesWith: finder, accountDataDirectory: directory)
+
+        XCTAssertEqual(trash.emptied, 1)
+        XCTAssertEqual(mergeJournal.pendingMerges(), [])
+    }
+
+    func testAnInterruptedRecoveryWaitsForCorroborationOfTheRelatedNames() async throws {
+        let kept = server.seedLink(digest: digest("still"))
+        let source = server.seedLink(digest: digest("still"))
+        indexServer()
+        var checkpoint = plainRecoveryIntent(kept: kept, source: source)
+        checkpoint.recoveryRequirements = [:]
+        checkpoint.recoveryReadPending = true
+        XCTAssertTrue(mergeJournal.record([checkpoint]))
+        server.personTrash(source)
+        server.relatedLookupFailsForTrashedMain = true
+
+        let beforeRecovery = await finder.confirmNoPendingMerges()
+
+        XCTAssertFalse(beforeRecovery)
+        XCTAssertEqual(state(of: source), .active, "the incomplete read still permits a safe restore")
+        let afterRecovery = await finder.confirmNoPendingMerges()
+        XCTAssertTrue(afterRecovery)
+    }
+
+    func testAnInterruptedRecoveryRequiresAnEvidenceWriteEvenWhenTheEvidenceMatches() async throws {
+        let kept = server.seedLink(digest: digest("still"))
+        let source = server.seedLink(digest: digest("still"))
+        indexServer()
+        XCTAssertTrue(mergeJournal.record([plainRecoveryIntent(kept: kept, source: source)]))
+        let failedClear = CopyStoppingJournal(base: mergeJournal, onRecord: {}, canClear: false)
+        let first = await finder(mergeJournal: failedClear).confirmNoPendingMerges()
+        XCTAssertFalse(first)
+        let checkpoint = try XCTUnwrap(mergeJournal.pendingMerges()?.first)
+        XCTAssertEqual(checkpoint.recoveryReadPending, true)
+        XCTAssertEqual(Set(checkpoint.recoveryRequirements?.keys.sorted() ?? []), [kept.nodeID, source.nodeID])
+
+        let writes = CopyEvidenceSwitch()
+        let files = StorageFaultFiles()
+        files.watch(
+            failing: [1],
+            onStart: { operation in
+                if operation == "replace exact-duplicate-merge-evidence-v1.json" { writes.set() }
+            })
+        let diskFull = ExactDuplicateMergeJournalFileStore(accountDataDirectory: directory, fileSystem: files)
+        let trash = CountingTrash()
+        await assertKeepsTheTrash(
+            try await RecentlyDeletedEmptying.empty(
+                trash, checkingMergesWith: finder(mergeJournal: diskFull), accountDataDirectory: directory))
+
+        XCTAssertTrue(writes.isSet, "A retry must attempt a durable write even when the evidence matches")
+        XCTAssertEqual(trash.emptied, 0)
+        XCTAssertEqual(mergeJournal.pendingMerges(), [checkpoint])
+    }
+
+    func testEitherKeeperChoicePreservesTheFavoriteAndClearsRecovery() async throws {
+        for keeperStartsFavorite in [true, false] {
+            let seed = "favorite-\(keeperStartsFavorite)"
+            let kept = server.seedLink(digest: digest(seed))
+            let source = server.seedLink(digest: digest(seed))
+            try await server.markFavorite([keeperStartsFavorite ? kept : source])
+            indexServer()
+            let groups = try await finder.duplicateGroups().groups
+            let group = try XCTUnwrap(groups.first { $0.members.contains(kept) })
+
+            let outcome = try await finder.merge(group, keeping: kept)
+
+            XCTAssertEqual(outcome, .merged(kept: kept, trashed: [source], keptDuplicates: [:]))
+            XCTAssertEqual(server.links.first { $0.linkID == kept.nodeID }?.favorite, true)
+            XCTAssertEqual(state(of: source), .trashed)
+            XCTAssertEqual(mergeJournal.pendingMerges(), [])
+        }
+    }
+
     func testRecoveryStillBlocksAfterBothEvidenceWritesFailAndAnotherDeviceRestoresTheMain() async throws {
         let base = try XCTUnwrap(server)
         let kept = base.seedLink(digest: digest("still"))
@@ -2557,8 +2648,9 @@ final class ExactDuplicateFinderTests: XCTestCase {
         let afterLaunch = await finder(checker: checker, mergeJournal: reopenedJournal).confirmNoPendingMerges()
 
         XCTAssertFalse(afterLaunch)
-        XCTAssertEqual(state(of: child), .trashed)
-        XCTAssertEqual(reopenedJournal.pendingMerges()?.count, 1)
+        XCTAssertEqual(state(of: child), .active, "the retry restored the child identified by the separate name read")
+        let pending = try XCTUnwrap(reopenedJournal.pendingMerges()?.first)
+        XCTAssertEqual(pending.recoveryRequirements?[source.nodeID]?.namedRelatedLinks, [child.nodeID])
     }
 
     func testRecoveryRestoresTheKeepersUniqueChildWhenAPlainSourceReturns() async throws {
@@ -4957,15 +5049,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
             let results = await finder(remote: remote).merge(preselected(try await onlyGroup(), a))
 
-            if freshFavorite {
-                guard case .merged(let selected, let moved, _) = try results[0].get() else {
-                    return XCTFail("Expected a refusal with the fresh keeper")
-                }
-                XCTAssertEqual(selected, kept)
-                XCTAssertTrue(moved.isEmpty)
-            } else {
-                XCTAssertEqual(try results[0].get(), .merged(kept: kept, trashed: trashed, keptDuplicates: [:]))
-            }
+            XCTAssertEqual(try results[0].get(), .merged(kept: kept, trashed: trashed, keptDuplicates: [:]))
             XCTAssertEqual(violations, [])
         }
     }
@@ -6363,7 +6447,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(violations, [])
     }
 
-    func testABatchRefusesAPreselectionWhenAnotherDeviceRemovedAFavoriteAfterTheRunReadTheFavorites() async throws {
+    func testABatchKeepsAPreselectionWhenAnotherDeviceRemovedAFavoriteAfterTheRunReadTheFavorites() async throws {
         let (first, second, groups, run) = try await twoGroupsInOneRun()
         try await server.markFavorite([second.1])
         let finder = finder
@@ -6373,8 +6457,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         let merged = await finder.merge(preselected(groups[1], second.0), in: run)
 
-        XCTAssertEqual(
-            try merged[0].get(), .merged(kept: second.0, trashed: [], keptDuplicates: [second.1: .differentDetails]))
+        XCTAssertEqual(try merged[0].get(), .merged(kept: second.0, trashed: [second.1], keptDuplicates: [:]))
         XCTAssertEqual(violations, [])
     }
 
@@ -6531,17 +6614,10 @@ final class ExactDuplicateFinderTests: XCTestCase {
 
         await model.mergeAll()
 
-        XCTAssertEqual(activeMains(hash("a")), [first, second])
+        XCTAssertEqual(activeMains(hash("a")), [second])
         XCTAssertEqual(activeMains(hash("b")), [otherFirst, otherSecond], "Merge All skips the other changed group")
         XCTAssertEqual(model.groups.first { $0.members.contains(otherFirst) }?.kept, otherSecond)
 
-        await model.mergeAll()
-        XCTAssertEqual(activeMains(hash("b")), [otherFirst, otherSecond], "the favorite states still differ")
-
-        try await server.markFavorite([first, otherFirst])
-        server.fileIntoOwnAlbum(second)
-        server.fileIntoOwnAlbum(otherSecond)
-        await model.load()
         await model.mergeAll()
 
         XCTAssertEqual(activeMains(hash("b")), [otherSecond])
@@ -7282,6 +7358,7 @@ private struct CopyStoppingJournal: ExactDuplicateMergeJournaling {
     let onRecord: @Sendable () -> Void
     var canWriteEvidence: Bool = true
     var canWriteNewChildIDs: Bool = true
+    var canClear: Bool = true
     func prepareForWrites() -> ExactDuplicateMergeJournalState { base.prepareForWrites() }
     func pendingMerges() -> [ExactDuplicateMergeIntent]? { base.pendingMerges() }
     func record(_ intents: [ExactDuplicateMergeIntent]) -> Bool {
@@ -7307,7 +7384,7 @@ private struct CopyStoppingJournal: ExactDuplicateMergeJournaling {
         }
         return base.recordIncompleteRecovery(from: previous, to: current)
     }
-    func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool { base.clear(intents) }
+    func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool { canClear && base.clear(intents) }
 }
 
 private final class VisibilityReadLog: @unchecked Sendable {

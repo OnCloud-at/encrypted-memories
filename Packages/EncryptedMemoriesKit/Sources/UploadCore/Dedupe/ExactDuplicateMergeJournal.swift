@@ -106,6 +106,7 @@ public protocol ExactDuplicateMergeJournaling: Sendable {
     /// Records `intents` when none of their links belongs to an open merge. False when the write failed.
     func record(_ intents: [ExactDuplicateMergeIntent]) -> Bool
     /// Adds recovery evidence only if the journal still has the exact intent that was checked.
+    /// A pending checkpoint requires a durable write even when the evidence matches.
     func updateRecoveryEvidence(from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent) -> Bool
     func recordIncompleteRecovery(
         from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
@@ -175,7 +176,8 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
     public func updateRecoveryEvidence(
         from previous: ExactDuplicateMergeIntent, to current: ExactDuplicateMergeIntent
     ) -> Bool {
-        update { pending in
+        let rewriteEvidence = previous == current && current.recoveryReadPending == true
+        return update(rewriteEvidence: rewriteEvidence) { pending in
             guard let index = pending.firstIndex(of: previous), current.key == previous.key else { return false }
             pending[index] = current
             return true
@@ -254,12 +256,12 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
     }
 
     /// Writes only after a read that found no file or decoded it, so a failed read never replaces pending intents.
-    private func update(_ change: (inout [ExactDuplicateMergeIntent]) -> Bool) -> Bool {
+    private func update(rewriteEvidence: Bool = false, _ change: (inout [ExactDuplicateMergeIntent]) -> Bool) -> Bool {
         Self.lock.withLock {
             guard var intents = read().intents else { return false }
             let before = intents
             guard change(&intents) else { return false }
-            guard intents != before else { return true }
+            guard rewriteEvidence || intents != before else { return true }
             let records = intents.map(\.withoutRecoveryEvidence)
             let evidence = intents.filter { $0.recoveryRequirements != nil }
             let beforeRecords = before.map(\.withoutRecoveryEvidence)
@@ -269,7 +271,7 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
             if evidence.count < beforeEvidence.count {
                 return (records == beforeRecords || write(records, to: url)) && write(evidence, to: evidenceURL)
             }
-            return (evidence == beforeEvidence || write(evidence, to: evidenceURL))
+            return ((!rewriteEvidence && evidence == beforeEvidence) || write(evidence, to: evidenceURL))
                 && (records == beforeRecords || write(records, to: url))
         }
     }
