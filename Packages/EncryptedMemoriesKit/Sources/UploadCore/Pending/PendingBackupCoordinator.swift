@@ -95,7 +95,11 @@ public actor PendingBackupCoordinator {
 
     private var evidence: [PendingSourceKey: Set<UploadBackupRevision>] = [:]
     private var replacements: [PendingSourceKey: [UploadBackupRevision: [PhotoUID]]] = [:]
-    private var handoffs: [PendingSourceKey: PendingHandoff] = [:]
+    private var handoffs: [PendingSourceKey: PendingHandoff] = [:] {
+        didSet { oldestOpenHandoffNeedsRefresh = true }
+    }
+    private var oldestOpenHandoffNeedsRefresh = true
+    private var oldestOpenHandoff: Date?
     private var sourceStates: [PendingSourceKey: PendingSourceState] = [:] {
         didSet { excludedListsCache = nil }
     }
@@ -197,13 +201,12 @@ public actor PendingBackupCoordinator {
     private var settledWithoutHandoff = Set<PendingSourceKey>()
     private var heldByEarlierHandoff = Set<PendingSourceKey>()
     private var tilesDroppedAtSettle = 0
-    /// The last recheck of each source in this session: the Proton photo that a listing lacked, that listing, and
-    /// whether the recheck took effect or found nothing to do.
+    /// The latest complete absence checked for each source and handoff.
     private var rechecks: [PendingSourceKey: Recheck] = [:]
     private struct Recheck {
         let remote: PhotoUID
+        let revision: UploadBackupRevision
         let listedSince: Date
-        var answered: Bool
     }
     /// Sources whose recheck runs now. A second listing skips them: two rechecks of one photo could run into each other,
     /// and the one that loses could give the manifest back the link that the other one made it forget.
@@ -220,7 +223,7 @@ public actor PendingBackupCoordinator {
     /// then, so it never leaves the grid for a moment (the camera finishing a photo creates a revision).
     private var staleMetadata = Set<PendingSourceKey>()
     private var liveProgress: [PendingSourceKey: (revision: UploadBackupRevision, step: Int)] = [:]
-    private var retiring: [PendingSourceKey: UploadBackupRevision] = [:]
+    private var retiring: [PendingSourceKey: PendingHandoffIdentity] = [:]
     private var actions: [PendingAction] = []
     /// The newest delete or restore of each source, see `nextActionToken(for:)`.
     private var actionTokens: [PendingSourceKey: UInt64] = [:]
@@ -851,18 +854,14 @@ public actor PendingBackupCoordinator {
 
     /// Called by the host after each timeline merge with the sources whose Proton photo is now listed.
     /// Settled sources retire after the checkmark lingered; deferred actions run for all of them.
-    public func noteRemotePresence(_ keys: Set<PendingSourceKey>) async {
-        guard !keys.isEmpty, !closed else { return }
-        var acknowledged: [(PendingSourceKey, UploadBackupRevision)] = []
-        for key in keys {
-            guard let tile = tilesByKey[key], tile.isSettled, let revision = tile.revision,
-                retiring[key] != revision
-            else { continue }
-            retiring[key] = revision
-            acknowledged.append((key, revision))
+    public func noteRemotePresence(_ listed: Set<PendingHandoffIdentity>) async {
+        guard !listed.isEmpty, !closed else { return }
+        let current = listed.filter { item in
+            tilesByKey[item.key].flatMap(PendingHandoffIdentity.init) == item && retiring[item.key] != item
         }
-        if !acknowledged.isEmpty, store.acknowledgeHandoffs(acknowledged) {
-            recorder?.replacementLedger.drop(acknowledged)
+        if !current.isEmpty, let acknowledged = store.acknowledgeListedHandoffs(current), !acknowledged.isEmpty {
+            for item in acknowledged { retiring[item.key] = item }
+            recorder?.replacementLedger.drop(acknowledged.map { ($0.key, $0.revision) })
             let linger = configuration.doneLinger
             Task { [weak self, sleep] in
                 try? await sleep(linger)
@@ -882,22 +881,25 @@ public actor PendingBackupCoordinator {
     /// handoff holds, because a recovered commit removed its queue row, is not checked again either: the check
     /// reopens a queue row, and a removed row does not come back. Its tile stays until its Proton photo is listed. A
     /// photo that Proton deleted for good keeps its tile then and does not upload again.
-    public func noteRemoteAbsence(_ absent: [PendingSourceKey: UploadBackupRevision], listedSince: Date) async {
+    public func noteRemoteAbsence(_ absent: Set<PendingHandoffIdentity>, listedSince: Date) async {
         guard !absent.isEmpty, !closed else { return }
         var requests: [PendingBackupRecheck] = []
-        for (key, revision) in absent where key.kind == .photoLibraryAsset && !rechecksRunning.contains(key) {
+        for item in absent where item.key.kind == .photoLibraryAsset && !rechecksRunning.contains(item.key) {
+            let key = item.key
+            let revision = item.revision
             // Only the handoff that shows the tile counts, and only when the listing started after it was recorded.
-            guard tilesByKey[key] != nil, let handoff = handoffs[key], handoff.revision == revision,
-                handoff.createdAt < listedSince, let row = rows[key], row.state.isBackedUp
+            guard tilesByKey[key] != nil, let handoff = handoffs[key],
+                handoff.revision == revision, handoff.remote == item.remote,
+                handoff.createdAt < listedSince, let row = rows[key], row.state.isBackedUp,
+                reopenedRechecks[key] != row.revision
             else { continue }
-            // Once per Proton photo in a session when the recheck answered, so a photo that the listing never shows is
-            // not checked after every listing. A recheck that could not run tries again with the next listing.
-            if let earlier = rechecks[key], earlier.remote == handoff.remote,
-                earlier.answered || earlier.listedSince == listedSince
+            // A newer complete listing can observe a removal after an earlier lookup found the photo active.
+            if let earlier = rechecks[key], earlier.remote == handoff.remote, earlier.revision == revision,
+                earlier.listedSince >= listedSince
             {
                 continue
             }
-            rechecks[key] = Recheck(remote: handoff.remote, listedSince: listedSince, answered: false)
+            rechecks[key] = Recheck(remote: handoff.remote, revision: revision, listedSince: listedSince)
             requests.append(PendingBackupRecheck(key: key, row: row, remote: handoff.remote))
         }
         guard !requests.isEmpty else { return }
@@ -914,9 +916,6 @@ public actor PendingBackupCoordinator {
             case .stillInProton: rechecksStillInProton += 1
             case .unchanged: break
             case .notDone: rechecksNotDone += 1
-            }
-            if outcome != .notDone, rechecks[request.key]?.remote == request.remote {
-                rechecks[request.key]?.answered = true
             }
         }
         // The support counts changed; the tiles change with the queue write of a reopened row.
@@ -1325,6 +1324,9 @@ public actor PendingBackupCoordinator {
             await absorbHandoffs([PendingRecordedHandoff(handoff: handoff, outcome: outcome)])
         case .handoffs(let recorded):
             await absorbHandoffs(recorded)
+        case .excludedUpload(let key):
+            reloadSourceStates([key])
+            await reconcile()
         case .progress(let key, let revision, let step):
             if let step {
                 guard liveProgress[key]?.step != step || liveProgress[key]?.revision != revision else { return }
@@ -1465,24 +1467,26 @@ public actor PendingBackupCoordinator {
         // Mutation row M24 (#1004) survives by design: removing this line has no output or I/O effect.
         earlierRevisionsUnknown.subtract(
             (candidates ?? earlierRevisionsUnknown).subtracting(unchecked).subtracting(parked))
-        // Each group is read only while it fits the limit; a group above it cannot show before its check.
         let limit = configuration.uncheckedAdmissionLimit
-        let read = [unchecked, parked].filter { $0.count <= limit }.flatMap { $0 }
-        guard !read.isEmpty else { return }
+        // Read parked photos in pages so each source retains its duplicate guard at any queue size.
+        let read = (unchecked.count <= limit ? unchecked : []) + parked
         for (kind, keys) in Dictionary(grouping: read, by: \.kind) {
             guard let queue = queues[kind] else { continue }
-            let fetched: [UploadBackupQueueRowState]
-            switch queue.decisionRowSet(kind: kind, identifiers: Set(keys.map(\.identifier))) {
-            case .found(let rows): fetched = rows
-            case .absent: fetched = []
-            case .unknown:
-                earlierRevisionsUnknown.formUnion(keys)
-                continue
+            for offset in stride(from: 0, to: keys.count, by: max(1, limit)) {
+                let page = keys[offset..<min(keys.count, offset + max(1, limit))]
+                let fetched: [UploadBackupQueueRowState]
+                switch queue.decisionRowSet(kind: kind, identifiers: Set(page.map(\.identifier))) {
+                case .found(let rows): fetched = rows
+                case .absent: fetched = []
+                case .unknown:
+                    earlierRevisionsUnknown.formUnion(page)
+                    continue
+                }
+                let answered = earlierRevisionsUnknown.intersection(page)
+                earlierRevisionsUnknown.subtract(answered)
+                dirty.formUnion(answered)
+                noteBackedUpBefore(fetched)
             }
-            let answered = earlierRevisionsUnknown.intersection(keys)
-            earlierRevisionsUnknown.subtract(answered)
-            dirty.formUnion(answered)
-            noteBackedUpBefore(fetched)
         }
     }
 
@@ -1555,11 +1559,19 @@ public actor PendingBackupCoordinator {
     }
 
     /// Retires exactly the acknowledged revisions; a newer revision of the same source keeps its state.
-    private func retire(_ items: [(PendingSourceKey, UploadBackupRevision)]) {
+    private func retire(_ listed: Set<PendingHandoffIdentity>) {
         guard !closed else { return }
-        for (key, revision) in items {
-            if retiring[key] == revision { retiring[key] = nil }
-            if handoffs[key]?.revision == revision { handoffs[key] = nil }
+        var retired: [(PendingSourceKey, UploadBackupRevision)] = []
+        for item in listed where retiring[item.key] == item {
+            let key = item.key
+            let revision = item.revision
+            retiring[key] = nil
+            guard let persisted = store.handoffRead(for: key, revision: revision).handoff,
+                persisted.remote == item.remote, persisted.acknowledged
+            else { continue }
+            if let current = handoffs[key], current.revision != revision || current.remote != item.remote { continue }
+            handoffs[key] = nil
+            retired.append((key, revision))
             evidence[key]?.remove(revision)
             if evidence[key]?.isEmpty == true { evidence[key] = nil }
             replacements[key]?[revision] = nil
@@ -1572,7 +1584,7 @@ public actor PendingBackupCoordinator {
             // A source without a row and without a handoff is gone, as after a row reload.
             if rows[key] == nil, handoffs[key] == nil { dropSourceState(key) }
         }
-        _ = store.removeEvidence(items)
+        if !retired.isEmpty { _ = store.removeEvidence(retired) }
         scheduleMembershipPublish()
     }
 
@@ -1602,13 +1614,13 @@ public actor PendingBackupCoordinator {
 
     /// A few new photos (a normal day's shots) show at once with an empty ring; a large scan waits for checks.
     /// Counts every unchecked photo, shown ones included, so a scan that arrives in many small steps cannot
-    /// slip past the limit. Parked photos show while they fit the limit beside the unchecked ones; they never keep an
-    /// unchecked photo out, so many permanent failures cannot hide the new photos of a day.
+    /// slip past the limit. Each parked photo can show once its own earlier revisions are known.
     ///
     /// Every change to a row, its evidence, its accessibility, or the person's choice marks the source dirty, so
     /// one event costs O(dirty sources), not O(queue).
     private func updateUncheckedAdmission() {
         var newUnchecked = false
+        var newParked = Set<PendingSourceKey>()
         for key in dirty {
             if countsAsUnchecked(key) {
                 if uncheckedSources.insert(key).inserted, photoChecks[key] == nil, !shownSources.contains(key) {
@@ -1618,7 +1630,7 @@ public actor PendingBackupCoordinator {
                 uncheckedSources.remove(key)
             }
             if countsAsParked(key) {
-                parkedSources.insert(key)
+                if parkedSources.insert(key).inserted { newParked.insert(key) }
             } else {
                 parkedSources.remove(key)
             }
@@ -1635,8 +1647,8 @@ public actor PendingBackupCoordinator {
         let needsCount = newUnchecked || (!admitsUnchecked && !uncheckedSources.isEmpty)
         let count = needsCount ? uncheckedCountWithinLimit(adding: []) : uncheckedSources.count
         let admits = inventoryOwed.isEmpty && count.map { $0 <= limit } == true
-        let admitsParkedNow = admits && count.map { $0 + parkedSources.count <= limit } == true
-        var admitted = Set<PendingSourceKey>()
+        let admitsParkedNow = inventoryOwed.isEmpty
+        var admitted = admitsParkedNow ? newParked : []
         if admits != admitsUnchecked {
             admitsUnchecked = admits
             if admits { admitted.formUnion(uncheckedSources) }
@@ -1714,7 +1726,7 @@ public actor PendingBackupCoordinator {
                 guard !backedUpBefore.contains(key), earlierUploads(of: key).isEmpty,
                     recorder?.defersAdmission(key) != true
                 else { return false }
-                // A parked photo shows by the limit as well: after a relaunch nothing tells whether it showed before.
+                // A parked photo still needs a complete inventory and a readable history after a relaunch.
                 guard Self.isUnchecked(row.state) ? admitsUnchecked : admitsParked,
                     !earlierRevisionsUnknown.contains(key)
                 else { return false }
@@ -2110,7 +2122,11 @@ public actor PendingBackupCoordinator {
         counts.recheckEndedBackedUp = recheckEndedBackedUp
         counts.recheckEndedUploaded = recheckEndedUploaded
         counts.recheckEndedSkippedDeletion = recheckEndedSkippedDeletion
-        counts.oldestOpenHandoffAgeSeconds = handoffs.values.lazy.map(\.createdAt).min().map {
+        if oldestOpenHandoffNeedsRefresh {
+            oldestOpenHandoff = handoffs.values.lazy.map(\.createdAt).min()
+            oldestOpenHandoffNeedsRefresh = false
+        }
+        counts.oldestOpenHandoffAgeSeconds = oldestOpenHandoff.map {
             max(0, Int(now().timeIntervalSince($0).rounded(.down)))
         }
         return counts

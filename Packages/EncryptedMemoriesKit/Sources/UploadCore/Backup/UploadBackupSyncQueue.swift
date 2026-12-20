@@ -152,23 +152,21 @@ public struct UploadBackupSyncQueueEntry: Sendable, Equatable {
 }
 
 extension UploadBackupSyncQueueEntry {
-    /// The claim order of runnable rows: the newest revision first, then the oldest update. The queue store states the
-    /// same rule in SQL (`claimOrderSQL`) for every read of its index. Every place that merges or sorts rows of a claim
-    /// in Swift uses this one rule, so a change of the order has one Swift place to change.
+    /// Matches the queue's SQL claim order, including SQLite's byte order for the source key.
     func isClaimedBefore(_ other: UploadBackupSyncQueueEntry) -> Bool {
         if revision != other.revision { return revision > other.revision }
-        return updatedAt < other.updatedAt
+        if updatedAt != other.updatedAt { return updatedAt < other.updatedAt }
+        if source.kind != other.source.kind { return source.kind.rawValue < other.source.kind.rawValue }
+        if !source.identifier.utf8.elementsEqual(other.source.identifier.utf8) {
+            return source.identifier.utf8.lexicographicallyPrecedes(other.source.identifier.utf8)
+        }
+        return source.resource.rawValue.utf8.lexicographicallyPrecedes(other.source.resource.rawValue.utf8)
     }
 
-    /// `elements` in claim order. Elements with an equal revision and update keep their order in `elements`.
     static func inClaimOrder<Element>(
         _ elements: [Element], entry: (Element) -> UploadBackupSyncQueueEntry
     ) -> [Element] {
-        elements.enumerated().sorted { left, right in
-            let (a, b) = (entry(left.element), entry(right.element))
-            if a.revision != b.revision || a.updatedAt != b.updatedAt { return a.isClaimedBefore(b) }
-            return left.offset < right.offset
-        }.map(\.element)
+        elements.sorted { entry($0).isClaimedBefore(entry($1)) }
     }
 }
 

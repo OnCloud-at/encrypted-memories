@@ -5,6 +5,34 @@ import Testing
 
 @testable import MediaLocationCore
 
+@Test(.timeLimit(.minutes(1)))
+@MainActor func crawlOnlyReadsInventoryWhenTheDeviceCanWork() async {
+    let directory = tempDir()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let index = PhotoLocationIndex()
+    let crawl = LocationCrawl(throttle: .zero, saveEvery: 1, sleep: { _ in })
+    let hot = Flag()
+    hot.set(true)
+    let (messages, log) = AsyncStream<String>.makeStream()
+    await crawl.start(
+        uids: [], captureDates: [:],
+        location: { _ in
+            hot.set(true)
+            return .noLocation
+        },
+        index: index, store: makeStore(directory),
+        shouldYield: { hot.get() },
+        waitWhileYielding: { _ in hot.set(false) },
+        log: { log.yield($0) },
+        inventory: {
+            #expect(!hot.get(), "inventory preparation and refresh wait for the device to cool")
+            return LocationCrawlInventory(uids: [uid("photo")])
+        })
+    for await message in messages where message.contains("completed") || message.contains("FAILED") { break }
+    #expect(index.scanProgress.scanned == 1)
+    await crawl.cancel()
+}
+
 private func uid(_ n: String) -> PhotoUID { PhotoUID(volumeID: "v", nodeID: n) }
 private func tempDir() -> URL {
     let d = FileManager.default.temporaryDirectory.appendingPathComponent("crawltest-" + UUID().uuidString)

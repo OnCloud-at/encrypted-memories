@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import XCTest
 
 @testable import UploadCore
@@ -107,6 +108,12 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                 )))
     }
 
+    private func noteListedSources(_ keys: Set<PendingSourceKey>) async {
+        let snapshot = await coordinator.currentSnapshot()
+        let listed = snapshot.tiles.filter { keys.contains($0.key) }.compactMap(PendingHandoffIdentity.init)
+        await coordinator.noteRemotePresence(Set(listed))
+    }
+
     private func setState(_ id: String, _ state: UploadBackupSyncQueueState) {
         XCTAssertTrue(
             queue.updateState(
@@ -118,15 +125,8 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         _ description: String,
         _ predicate: @escaping @Sendable (PendingBackupSnapshot) -> Bool
     ) async -> PendingBackupSnapshot {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            let snapshot = await coordinator.currentSnapshot()
-            if predicate(snapshot) { return snapshot }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        let snapshot = await coordinator.currentSnapshot()
-        XCTAssertTrue(predicate(snapshot), description)
-        return snapshot
+        if let snapshot = try? await awaitSnapshot(description, predicate) { return snapshot }
+        return await coordinator.currentSnapshot()
     }
 
     /// The current snapshot when it matches, else the first published snapshot that matches. The wait ends on the
@@ -355,15 +355,15 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let excluded = try XCTUnwrap(store.sourceState(for: sourceKey))
         XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [excluded]), [sourceKey])
         XCTAssertTrue(
-            Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: id, at: storeURL))
+            setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: id, at: storeURL))
         await coordinator.start()
         let later = date.timeIntervalSince1970 + 5000
         if changesGeneration {
-            effects.onReturn = { [storeURL] in
+            effects.onReturn = { [storeURL, store = store!] in
                 XCTAssertTrue(
                     PendingBackupCoordinatorTests.setColumns(
                         "generation=generation+1, remote_link_id='newer-marker-photo', next_attempt_at=\(later)",
-                        of: id, at: storeURL))
+                        of: id, at: storeURL, serializedBy: store))
             }
         }
 
@@ -518,14 +518,14 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             XCTAssertEqual(sqlite3_exec($0, "DELETE FROM handoff;", nil, nil, nil), SQLITE_OK)
         }
 
-        XCTAssertTrue(Self.setColumns("remote_op='unknown-effect'", of: sourceKey.identifier, at: storeURL))
+        XCTAssertTrue(setColumns("remote_op='unknown-effect'", of: sourceKey.identifier, at: storeURL))
         XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [])
         let keptDuties = try rawCount(
             "SELECT COUNT(*) FROM source_state WHERE needs_remote_trash=1 AND remote_op='unknown-effect';")
         XCTAssertEqual(keptDuties, 1, "an operation of an unknown kind keeps its duty")
         XCTAssertEqual(try rawCount("SELECT COUNT(*) FROM remote_operation;"), 1)
 
-        XCTAssertTrue(Self.setColumns("remote_op='remoteTrash'", of: sourceKey.identifier, at: storeURL))
+        XCTAssertTrue(setColumns("remote_op='remoteTrash'", of: sourceKey.identifier, at: storeURL))
         XCTAssertEqual(store.beginRemoteOperation(.remoteTrash, for: [stored]), [])
         let kept = try XCTUnwrap(store.sourceState(for: sourceKey))
         XCTAssertNil(kept.remoteOperation)
@@ -1549,7 +1549,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let settled = await coordinator.currentSnapshot()
         XCTAssertEqual(settled.tiles.first?.revision, edit)
         XCTAssertEqual(settled.tiles.first?.isSettled, true)
-        await coordinator.noteRemotePresence([key("p")])
+        await noteListedSources([key("p")])
         XCTAssertNil(recorder.replacementLedger.evidence(for: key("p"), revision: revision))
         XCTAssertNil(recorder.replacementLedger.evidence(for: key("p"), revision: edit))
         XCTAssertNotNil(recorder.replacementLedger.evidence(for: key("p"), revision: newer))
@@ -2253,9 +2253,8 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(snapshot.tiles.map(\.badge), [.waiting, .waiting, .waiting, .attention])
     }
 
-    /// Parked photos count toward the admission limit together with the unchecked ones, but they never keep an
-    /// unchecked photo out: many permanent failures must not hide the new photos of a normal day.
-    func testParkedPhotosShowOnlyWhileTheyFitTheAdmissionLimitBesideTheUncheckedOnes() async {
+    /// Parked photos keep their tiles when the unchecked photos reach the admission limit.
+    func testParkedPhotosShowBesideAnUncheckedPhotoAtItsAdmissionLimit() async {
         await coordinator.close()
         coordinator = makeCoordinator(uncheckedAdmissionLimit: 1)
         enqueue("new", state: .discovered)
@@ -2263,24 +2262,29 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         enqueue("refused", state: .failedPermanent, captureOffset: 2)
         await coordinator.start()
         let started = await coordinator.currentSnapshot()
-        XCTAssertEqual(tileIDs(started), ["new"], "two parked photos do not fit beside the unchecked one")
+        XCTAssertEqual(tileIDs(started), ["new", "stuck", "refused"])
         XCTAssertEqual(started.counts.parkedSources, 2)
-        XCTAssertFalse(started.counts.parkedAdmitted)
+        XCTAssertTrue(started.counts.parkedAdmitted)
 
-        // The queue reports the marker after the dismissal, so its tile shows after the coordinator handled it.
         setState("refused", .dismissedFailure)
         enqueue("marker", state: .queuedForUpload, captureOffset: 3)
         let dismissed = await waitForSnapshot("the dismissal arrived") {
             $0.tiles.contains { $0.key.identifier == "marker" }
         }
-        XCTAssertEqual(tileIDs(dismissed), ["new", "marker"], "one parked photo does not fit beside the unchecked one")
+        XCTAssertEqual(tileIDs(dismissed), ["new", "stuck", "marker"])
+        XCTAssertEqual(dismissed.counts.parkedSources, 1)
+        XCTAssertTrue(dismissed.counts.parkedAdmitted)
+    }
 
-        setState("new", .queuedForUpload)
-        let fitting = await waitForSnapshot("the parked photo fits once the check passed") {
-            $0.tiles.map(\.key.identifier) == ["new", "stuck", "marker"]
+    func testParkedPhotosStayVisibleAfterRestartAcrossAdmissionPages() async {
+        let ids = (0..<65).map { "parked-\($0)" }
+        for (index, id) in ids.enumerated() {
+            enqueue(id, state: index.isMultiple(of: 2) ? .failed : .paused, captureOffset: Double(index))
         }
-        XCTAssertEqual(fitting.counts.parkedSources, 1)
-        XCTAssertTrue(fitting.counts.parkedAdmitted)
+        await coordinator.start()
+        let snapshot = await coordinator.currentSnapshot()
+        XCTAssertEqual(tileIDs(snapshot), ids)
+        XCTAssertEqual(snapshot.counts.parkedSources, ids.count)
     }
 
     /// A parked edit of a backed-up photo does not show beside its Proton photo after a restart: its earlier revision is
@@ -2351,8 +2355,216 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(settled.tiles.first?.badge, .done)
         XCTAssertEqual(settled.tiles.first?.handoff, remote)
 
-        await coordinator.noteRemotePresence([key("done")])
+        await noteListedSources([key("done")])
         await waitForSnapshot("the tile retires after the checkmark lingered") { $0.tiles.isEmpty }
+        XCTAssertTrue(store.unacknowledgedHandoffs().isEmpty)
+    }
+
+    func testALateExcludedUploadWriteCannotChangeItsHandoff() throws {
+        let sourceKey = key("late")
+        let remote = PhotoUID(volumeID: "vol", nodeID: "upload")
+        let upload = PendingHandoff(
+            key: sourceKey, revision: revision, remote: remote, kind: .uploaded, createdAt: date)
+        let exclusion = PendingExclusionRequest(key: sourceKey, presentation: nil, remote: nil)
+        let before = try XCTUnwrap(store.exclude([exclusion], at: date)?.first)
+        let connection = try storeConnection(try XCTUnwrap(store))
+        XCTAssertEqual(
+            connection.withLock {
+                sqlite3_exec(
+                    connection.database,
+                    """
+                    CREATE TRIGGER change_upload AFTER UPDATE ON source_state WHEN NEW.source_id='late' BEGIN
+                        UPDATE handoff SET remote_link_id='unproven' WHERE source_id='late';
+                    END;
+                    """, nil, nil, nil)
+            }, SQLITE_OK)
+
+        XCTAssertEqual(store.recordHandoff(upload), .failed)
+        XCTAssertEqual(store.handoffRead(for: sourceKey, revision: revision), .readable(nil))
+        XCTAssertEqual(store.sourceState(for: sourceKey), before)
+    }
+
+    func testAListedOlderHandoffCannotAcknowledgeANewerSameLinkHandoff() throws {
+        let sourceKey = key("photo")
+        let remote = PhotoUID(volumeID: "vol", nodeID: "shared")
+        let next = UploadBackupRevision(rawValue: revision.rawValue + 1)
+        let first = PendingHandoff(
+            key: sourceKey, revision: revision, remote: remote, kind: .deduplicated, createdAt: date)
+        let second = PendingHandoff(
+            key: sourceKey, revision: next, remote: remote, kind: .deduplicated, createdAt: date)
+        XCTAssertEqual(store.recordHandoff(first), .recorded)
+        XCTAssertEqual(store.recordHandoff(second), .recorded)
+        let listed = PendingHandoffIdentity(key: sourceKey, revision: revision, remote: remote)
+
+        XCTAssertEqual(store.acknowledgeListedHandoffs([listed]), [listed])
+        XCTAssertEqual(store.unacknowledgedHandoffs(), [second])
+    }
+
+    func testAFoundHandoffCannotChangeAnEarlierSourcesTrashAuthority() async throws {
+        let a = PendingHandoff(
+            key: key("a"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "prior"),
+            kind: .deduplicated, createdAt: date)
+        let b = PendingHandoff(
+            key: key("b"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "second"),
+            kind: .deduplicated, createdAt: date)
+        XCTAssertEqual(store.recordHandoff(a), .recorded)
+        let connection = try storeConnection(try XCTUnwrap(store))
+        XCTAssertEqual(
+            connection.withLock {
+                sqlite3_exec(
+                    connection.database,
+                    """
+                    CREATE TRIGGER change_prior_handoff AFTER INSERT ON handoff WHEN NEW.source_id='b' BEGIN
+                        UPDATE handoff SET kind='uploaded', remote_link_id='unproven' WHERE source_id='a';
+                    END;
+                    """, nil, nil, nil)
+            }, SQLITE_OK)
+        XCTAssertEqual(store.recordFoundHandoffs([a, b]), [.failed, .failed])
+        XCTAssertEqual(
+            connection.withLock {
+                sqlite3_exec(connection.database, "DROP TRIGGER change_prior_handoff;", nil, nil, nil)
+            }, SQLITE_OK)
+        await coordinator.close()
+        recorder.finish()
+        store.close()
+        store = try XCTUnwrap(PendingBackupManifestStore(url: storeURL))
+        recorder = PendingBackupEventRecorder(store: store, now: { [date] in date })
+        coordinator = makeCoordinator()
+        XCTAssertEqual(store.handoffRead(for: a.key, revision: a.revision), .readable(a))
+        XCTAssertEqual(store.handoffRead(for: b.key, revision: b.revision), .readable(nil))
+
+        enqueue("a", state: .alreadyBackedUp)
+        await coordinator.start()
+        await coordinator.exclude([a.key.localUID])
+        XCTAssertFalse(effects.trashed.flatMap { $0 }.contains(PhotoUID(volumeID: "vol", nodeID: "unproven")))
+    }
+
+    func testReplayingAnAcknowledgedHandoffDoesNotPublishASecondTile() async throws {
+        enqueue("done", state: .completed)
+        let remote = PhotoUID(volumeID: "vol", nodeID: "listed")
+        let handoff = PendingHandoff(
+            key: key("done"), revision: revision, remote: remote, kind: .uploaded, createdAt: date)
+        XCTAssertEqual(store.recordHandoff(handoff), .recorded)
+        XCTAssertTrue(store.acknowledgeHandoffs([(handoff.key, handoff.revision)]))
+        await coordinator.start()
+        let before = await coordinator.currentSnapshot()
+        XCTAssertTrue(before.tiles.isEmpty)
+
+        let publications = recorder.recordedHandoffs
+        XCTAssertEqual(
+            recorder.recordHandoff(source: source("done"), revision: revision, remote: remote, kind: .uploaded),
+            .recorded)
+        XCTAssertEqual(recorder.recordedHandoffs, publications)
+        XCTAssertTrue(store.unacknowledgedHandoffs().isEmpty)
+        let after = await coordinator.currentSnapshot()
+        XCTAssertTrue(after.tiles.isEmpty)
+    }
+
+    func testAListingOfAReplacedHandoffCannotAcknowledgeItsSuccessor() async throws {
+        enqueue("changing", state: .completed)
+        let first = PhotoUID(volumeID: "vol", nodeID: "first")
+        let second = PhotoUID(volumeID: "vol", nodeID: "second")
+        let recorded = PendingHandoff(
+            key: key("changing"), revision: revision, remote: first, kind: .uploaded, createdAt: date)
+        XCTAssertEqual(store.recordHandoff(recorded), .recorded)
+        await coordinator.start()
+        let listed = await coordinator.currentSnapshot()
+        let original = try XCTUnwrap(listed.tiles.first)
+        XCTAssertEqual(original.handoff, first)
+
+        XCTAssertEqual(
+            recorder.recordHandoff(source: source("changing"), revision: revision, remote: second, kind: .uploaded),
+            .recorded)
+        _ = try await awaitSnapshot("the replacement shows") { $0.tiles.first?.handoff == second }
+        await coordinator.noteRemotePresence([try XCTUnwrap(PendingHandoffIdentity(original))])
+        XCTAssertEqual(store.unacknowledgedHandoffs().map(\.remote), [second])
+        let current = await coordinator.currentSnapshot()
+        XCTAssertEqual(current.tiles.first?.handoff, second)
+    }
+
+    func testFinishingTheLingerDoesNotRemoveASameRevisionReplacement() async throws {
+        let linger = LookupGate()
+        await coordinator.close()
+        coordinator = makeCoordinator(sleep: { duration in
+            if duration == .milliseconds(20) { await linger.pass() }
+        })
+        defer { linger.open() }
+        for id in ["changing", "unchanged"] {
+            enqueue(id, state: .completed)
+            XCTAssertEqual(
+                store.recordHandoff(
+                    PendingHandoff(
+                        key: key(id), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: id),
+                        kind: .uploaded, createdAt: date)),
+                .recorded)
+        }
+        await coordinator.start()
+        _ = try await awaitSnapshot("both settled tiles show") { $0.tiles.count == 2 }
+        await noteListedSources([key("changing"), key("unchanged")])
+        await linger.entered()
+
+        let replacement = PhotoUID(volumeID: "vol", nodeID: "replacement")
+        XCTAssertEqual(
+            recorder.recordHandoff(
+                source: source("changing"), revision: revision, remote: replacement, kind: .uploaded),
+            .recorded)
+        _ = try await awaitSnapshot("the replacement shows") { $0.tiles.contains { $0.handoff == replacement } }
+        linger.open()
+
+        let retired = try await awaitSnapshot("the unchanged handoff retires") {
+            $0.tiles.allSatisfy { $0.key.identifier != "unchanged" }
+        }
+        XCTAssertEqual(retired.tiles.compactMap(\.handoff), [replacement])
+        XCTAssertEqual(store.unacknowledgedHandoffs().map(\.remote), [replacement])
+    }
+
+    private func handoffIdentity(_ id: String, revision: UploadBackupRevision? = nil) -> PendingHandoffIdentity {
+        PendingHandoffIdentity(
+            key: key(id), revision: revision ?? self.revision, remote: PhotoUID(volumeID: "vol", nodeID: id))
+    }
+
+    func testAnAbsenceOfAReplacedHandoffDoesNotRecheckItsSuccessor() async throws {
+        enqueue("proven", state: .alreadyBackedUp)
+        let earlier = PhotoUID(volumeID: "vol", nodeID: "earlier")
+        let current = PhotoUID(volumeID: "vol", nodeID: "current")
+        XCTAssertEqual(
+            store.recordHandoff(
+                PendingHandoff(
+                    key: key("proven"), revision: revision, remote: earlier, kind: .deduplicated, createdAt: date)),
+            .recorded)
+        await coordinator.start()
+        let oldListing = try await awaitSnapshot("the earlier handoff shows") { $0.tiles.first?.handoff == earlier }
+        let tile = try XCTUnwrap(oldListing.tiles.first)
+        XCTAssertEqual(
+            recorder.recordHandoff(source: source("proven"), revision: revision, remote: current, kind: .deduplicated),
+            .recorded)
+        _ = try await awaitSnapshot("the new handoff shows") { $0.tiles.first?.handoff == current }
+
+        await coordinator.noteRemoteAbsence(
+            [try XCTUnwrap(PendingHandoffIdentity(tile))], listedSince: date.addingTimeInterval(1))
+
+        XCTAssertTrue(effects.rechecked.isEmpty, "the earlier listing cannot recheck the new link")
+    }
+
+    func testAnAcknowledgementWriteFailureLetsTheNextListingRetireTheHandoff() async throws {
+        enqueue("proven", state: .alreadyBackedUp)
+        let remote = PhotoUID(volumeID: "vol", nodeID: "proven")
+        let handoff = PendingHandoff(
+            key: key("proven"), revision: revision, remote: remote, kind: .deduplicated, createdAt: date)
+        XCTAssertEqual(store.recordHandoff(handoff), .recorded)
+        await coordinator.start()
+        let settled = try await awaitSnapshot("the settled tile shows") { $0.tiles.first?.isSettled == true }
+        let listed = try XCTUnwrap(settled.tiles.compactMap(PendingHandoffIdentity.init).first)
+        let failure = try SQLiteStatementFaults(in: store!) { $0.contains("UPDATE handoff SET acknowledged=1") }
+        defer { failure.stop() }
+
+        await coordinator.noteRemotePresence([listed])
+        XCTAssertGreaterThan(failure.firedCount, 0)
+        XCTAssertEqual(store.unacknowledgedHandoffs(), [handoff])
+        failure.stop()
+
+        await coordinator.noteRemotePresence([listed])
+        _ = try await awaitSnapshot("the second listing retires the handoff") { $0.tiles.isEmpty }
         XCTAssertTrue(store.unacknowledgedHandoffs().isEmpty)
     }
 
@@ -2370,11 +2582,11 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         await coordinator.start()
         await waitForSnapshot("the proven photo shows") { $0.tiles.first?.isSettled == true }
 
-        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date.addingTimeInterval(1))
+        await coordinator.noteRemoteAbsence([handoffIdentity("proven")], listedSince: date.addingTimeInterval(1))
         XCTAssertEqual(effects.rechecked.map(\.key), [key("proven")])
         XCTAssertEqual(effects.rechecked.first?.row.revision, revision)
         XCTAssertEqual(effects.rechecked.first?.remote, PhotoUID(volumeID: "vol", nodeID: "proven"))
-        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date.addingTimeInterval(2))
+        await coordinator.noteRemoteAbsence([handoffIdentity("proven")], listedSince: date.addingTimeInterval(2))
         XCTAssertEqual(effects.rechecked.count, 1, "a recheck that took effect runs once per session")
         await waitForSnapshot("the support report counts the reopen") { $0.counts.rechecksReopened == 1 }
 
@@ -2416,23 +2628,23 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let started = await waitForSnapshot("the photos with metadata show") { $0.tiles.count == 2 }
         XCTAssertEqual(started.counts.oldestOpenHandoffAgeSeconds, 90)
 
-        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date)
-        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date.addingTimeInterval(-1))
+        await coordinator.noteRemoteAbsence([handoffIdentity("proven")], listedSince: date)
+        await coordinator.noteRemoteAbsence([handoffIdentity("proven")], listedSince: date.addingTimeInterval(-1))
         let other = UploadBackupRevision(rawValue: revision.rawValue + 1)
-        await coordinator.noteRemoteAbsence([key("proven"): other], listedSince: date.addingTimeInterval(1))
-        await coordinator.noteRemoteAbsence([key("uploading"): revision], listedSince: date.addingTimeInterval(1))
-        await coordinator.noteRemoteAbsence([key("gone"): revision], listedSince: date.addingTimeInterval(1))
+        await coordinator.noteRemoteAbsence(
+            [handoffIdentity("proven", revision: other)], listedSince: date.addingTimeInterval(1))
+        await coordinator.noteRemoteAbsence([handoffIdentity("uploading")], listedSince: date.addingTimeInterval(1))
+        await coordinator.noteRemoteAbsence([handoffIdentity("gone")], listedSince: date.addingTimeInterval(1))
         XCTAssertTrue(effects.rechecked.isEmpty, "\(effects.rechecked.map(\.key.identifier))")
         let unchanged = await coordinator.currentSnapshot()
         XCTAssertEqual(unchanged.counts.rechecksReopened + unchanged.counts.rechecksNotDone, 0)
 
         await coordinator.close()
-        await coordinator.noteRemoteAbsence([key("proven"): revision], listedSince: date.addingTimeInterval(1))
+        await coordinator.noteRemoteAbsence([handoffIdentity("proven")], listedSince: date.addingTimeInterval(1))
         XCTAssertTrue(effects.rechecked.isEmpty, "a closed coordinator asks for nothing")
     }
 
-    /// A recheck that could not run asks again with the next complete listing, not with the same one. A recheck that
-    /// found the photo still in Proton is not asked again in the session.
+    /// A complete listing can carry new evidence even after a direct lookup found the photo in Proton.
     func testARecheckThatCouldNotRunAsksAgainWithTheNextListing() async throws {
         enqueue("proven", state: .alreadyBackedUp)
         XCTAssertEqual(
@@ -2443,7 +2655,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             .recorded)
         await coordinator.start()
         await waitForSnapshot("the proven photo shows") { $0.tiles.first?.isSettled == true }
-        let absent = [key("proven"): revision]
+        let absent: Set = [handoffIdentity("proven")]
 
         effects.recheckOutcome = .notDone
         await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(1))
@@ -2453,13 +2665,14 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         effects.recheckOutcome = .stillInProton
         await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(2))
         XCTAssertEqual(effects.rechecked.count, 2, "the next listing asks again")
+        effects.recheckOutcome = .reopened
         await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(3))
-        XCTAssertEqual(effects.rechecked.count, 2, "an answered recheck runs once per session")
-        let counted = await waitForSnapshot("the support report counts the answers") {
-            $0.counts.rechecksStillInProton == 1
-        }
+        await coordinator.noteRemoteAbsence(absent, listedSince: date.addingTimeInterval(3))
+        XCTAssertEqual(effects.rechecked.count, 3, "the latest absence must be checked")
+        let counted = await coordinator.currentSnapshot()
+        XCTAssertEqual(counted.counts.rechecksStillInProton, 1)
         XCTAssertEqual(counted.counts.rechecksNotDone, 1)
-        XCTAssertEqual(counted.counts.rechecksReopened, 0)
+        XCTAssertEqual(counted.counts.rechecksReopened, 1)
     }
 
     /// A second complete listing does not start a second recheck of a photo while the first one runs: the two could run
@@ -2474,7 +2687,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             .recorded)
         await coordinator.start()
         await waitForSnapshot("the proven photo shows") { $0.tiles.first?.isSettled == true }
-        let absent = [key("proven"): revision]
+        let absent: Set = [handoffIdentity("proven")]
         let gate = LookupGate()
         effects.recheckGate = gate
         effects.recheckOutcome = .notDone
@@ -2513,7 +2726,9 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         await coordinator.start()
         await waitForSnapshot("the watched file shows") { $0.tiles.first?.isSettled == true }
 
-        await coordinator.noteRemoteAbsence([fileKey: revision], listedSince: date.addingTimeInterval(1))
+        let absent = PendingHandoffIdentity(
+            key: fileKey, revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "watched"))
+        await coordinator.noteRemoteAbsence([absent], listedSince: date.addingTimeInterval(1))
         XCTAssertTrue(effects.rechecked.isEmpty)
     }
 
@@ -2687,13 +2902,17 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let engine = UploadBackupSyncEngine(preflight: preflight, queue: queue, events: recorder)
         _ = try await engine.enqueueBatch(
             [UploadBackupAssetCandidate(snapshot: snapshot(newer), originalFilename: "favorited.heic", byteCount: 1)])
+        let newest = UploadBackupRevision(rawValue: revision.rawValue + 2)
+        _ = try await engine.enqueueBatch(
+            [UploadBackupAssetCandidate(snapshot: snapshot(newest), originalFilename: "favorited.heic", byteCount: 1)])
         await coordinator.close()
         coordinator = makeCoordinator()
         await coordinator.start()
         let shown = await coordinator.currentSnapshot()
         XCTAssertEqual(tileIDs(shown), ["favorited"])
+        XCTAssertEqual(shown.tiles.first?.revision, newest)
 
-        await coordinator.noteRemotePresence([key("favorited")])
+        await noteListedSources([key("favorited")])
         await coordinator.close()
         coordinator = makeCoordinator()
         await coordinator.start()
@@ -2773,7 +2992,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         }
         await coordinator.start()
         try await awaitSnapshot("both handoffs show") { $0.tiles.count == 2 }
-        await coordinator.noteRemotePresence([key("gone"), key("kept")])
+        await noteListedSources([key("gone"), key("kept")])
         await coordinator.noteSourcesMissing([PhotoUID(localPending: .photoLibrary, identifier: "gone")])
         try await awaitSnapshot("the deleted photo is hidden") { $0.counts.inaccessibleSources == 1 }
 
@@ -2908,6 +3127,29 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         await coordinator.start()
         let shown = await coordinator.currentSnapshot()
         XCTAssertFalse(tileIDs(shown).contains("trashed"), "no tile beside the edited Proton photo")
+    }
+
+    func testHandoffInheritanceRejectsADifferentOrAcknowledgedPredecessor() throws {
+        let sourceKey = key("edited")
+        let remote = PhotoUID(volumeID: "vol", nodeID: "current")
+        let next = UploadBackupRevision(rawValue: revision.rawValue + 1)
+        let prior = PendingHandoff(
+            key: sourceKey, revision: revision, remote: remote, kind: .deduplicated, createdAt: date)
+        let inherited = PendingHandoff(
+            key: sourceKey, revision: next, remote: remote, kind: .deduplicated, createdAt: date)
+        let required = [sourceKey: Set([revision])]
+
+        let different = PendingHandoff(
+            key: sourceKey, revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "earlier"),
+            kind: .deduplicated, createdAt: date)
+        XCTAssertEqual(store.recordHandoff(different), .recorded)
+        XCTAssertNil(store.recordVerifiedFoundHandoffs([inherited], inheriting: required).first ?? nil)
+
+        XCTAssertEqual(store.recordHandoff(prior), .recorded)
+        let listed = PendingHandoffIdentity(key: sourceKey, revision: revision, remote: remote)
+        XCTAssertEqual(store.acknowledgeListedHandoffs([listed]), [listed])
+        XCTAssertNil(store.recordVerifiedFoundHandoffs([inherited], inheriting: required).first ?? nil)
+        XCTAssertEqual(store.handoffRead(for: sourceKey, revision: next), .readable(nil))
     }
 
     /// Accepted limit: a queue write that fails after a remote proof recorded its handoff leaves that handoff without
@@ -3270,7 +3512,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(snapshot.counts.unacknowledgedHandoffs, 1)
         XCTAssertEqual(snapshot.counts.settledWithoutHandoff, 0)
 
-        await coordinator.noteRemotePresence([key("photo")])
+        await noteListedSources([key("photo")])
         let retired = try await awaitSnapshot("the tile retires once the Proton photo is listed") {
             $0.tiles.map(\.key.identifier) == ["marker"]
         }
@@ -3491,7 +3733,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             source: source("fav"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "fav-link"),
             kind: .uploaded)
         await waitForSnapshot("handoff known") { $0.tiles.first?.handoff != nil }
-        await coordinator.noteRemotePresence([key("fav")])
+        await noteListedSources([key("fav")])
 
         XCTAssertEqual(effects.favorites, [PhotoUID(volumeID: "vol", nodeID: "fav-link")])
         XCTAssertTrue(store.actions().isEmpty)
@@ -3991,7 +4233,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             source: source("album"), revision: revision, remote: PhotoUID(volumeID: "vol", nodeID: "x"),
             kind: .uploaded)
         await waitForSnapshot("handoff known") { $0.tiles.first?.handoff != nil }
-        await coordinator.noteRemotePresence([key("album")])
+        await noteListedSources([key("album")])
 
         // The dispatch of the action parks inside the album effect while the handoff publish
         // already shows the tile badge, so the badge cannot prove the retry write. The gate
@@ -4094,7 +4336,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             store.exclude(
                 [PendingExclusionRequest(key: key("bad"), presentation: nil, remote: nil)], at: date))
         XCTAssertTrue(
-            Self.setColumns(
+            setColumns(
                 "desired='invalid', needs_queue_sync=0", of: "bad",
                 at: directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName)))
         let remote = PhotoUID(volumeID: "vol", nodeID: "link-free")
@@ -4134,7 +4376,9 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             .failed)
         XCTAssertTrue(store.setFavoriteIntent(key("back"), favorite: true, at: date))
         let url = directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName)
-        effects.onReturn = { try? Self.setDesired("invalid", of: "back", at: url) }
+        effects.onReturn = { [store = store!] in
+            XCTAssertTrue(Self.setColumns("desired='invalid'", of: "back", at: url, serializedBy: store))
+        }
         let retry = OpenGate()
         await coordinator.close()
         coordinator = makeCoordinator(
@@ -4151,7 +4395,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
 
         // The repaired state owes no further effect, so only the retry of the unreadable source reads it again.
         XCTAssertTrue(
-            Self.setColumns(
+            setColumns(
                 "desired='included', needs_queue_sync=0", of: "back",
                 at: directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName)))
         retry.open()
@@ -4197,7 +4441,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                 ],
                 at: date))
         let url = directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName)
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 500)", of: "s", at: url))
+        XCTAssertTrue(setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 500)", of: "s", at: url))
         let gate = OpenGate()
         defer { gate.open() }
         let retryGate = OpenGate()
@@ -4231,7 +4475,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                     kind: .uploaded, createdAt: date), trashesExcluded: true),
             .excludedRemoteNeedsTrash)
         XCTAssertTrue(
-            Self.setColumns("remote_link_id='b', next_attempt_at=\(date.timeIntervalSince1970)", of: "s", at: url))
+            setColumns("remote_link_id='b', next_attempt_at=\(date.timeIntervalSince1970)", of: "s", at: url))
         gate.open()
         guard await trashGate.entered(within: .seconds(5)) else {
             XCTFail("photo B never reached the trash gate")
@@ -4268,7 +4512,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                         key: key("bad"), presentation: nil, remote: PhotoUID(volumeID: "vol", nodeID: "x"))
                 ],
                 at: date))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: "bad", at: url))
+        XCTAssertTrue(setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: "bad", at: url))
         // A known included state, so only the incomplete due read can hold the favorite.
         includedLater("fav")
         let remote = PhotoUID(volumeID: "vol", nodeID: "link-fav")
@@ -4285,13 +4529,13 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             })
         await coordinator.start()
         XCTAssertTrue(
-            Self.setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: url))
+            setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: url))
         XCTAssertTrue(store.setFavoriteIntent(key("fav"), favorite: true, at: date))
 
         _ = await coordinator.restore([PhotoUID(localPending: .photoLibrary, identifier: "other")])
 
         XCTAssertTrue(effects.favorites.isEmpty, "an incomplete due read is no permission to act")
-        XCTAssertTrue(Self.setColumns("desired='excluded'", of: "bad", at: url))
+        XCTAssertTrue(setColumns("desired='excluded'", of: "bad", at: url))
         retry.open()
         let deadline = ContinuousClock.now + .seconds(5)
         while effects.favorites.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
@@ -4312,8 +4556,8 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertNotNil(
             store.exclude([PendingExclusionRequest(key: key("fav"), presentation: nil, remote: nil)], at: date))
         XCTAssertNotNil(store.include([key("fav")], at: date))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(later)", of: "bad", at: url))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(later)", of: "fav", at: url))
+        XCTAssertTrue(setColumns("next_attempt_at=\(later)", of: "bad", at: url))
+        XCTAssertTrue(setColumns("next_attempt_at=\(later)", of: "fav", at: url))
         let remote = PhotoUID(volumeID: "vol", nodeID: "link-fav")
         XCTAssertNotEqual(
             store.recordHandoff(
@@ -4324,8 +4568,8 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             checkmarkDuration: .seconds(5), sleep: { _ in try await Task.sleep(for: .seconds(3600)) })
         await coordinator.start()
         let now = date.timeIntervalSince1970
-        XCTAssertTrue(Self.setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: url))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(now)", of: "fav", at: url))
+        XCTAssertTrue(setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: url))
+        XCTAssertTrue(setColumns("next_attempt_at=\(now)", of: "fav", at: url))
         XCTAssertTrue(store.setFavoriteIntent(key("fav"), favorite: true, at: date))
         keepStateAfterReturn("fav")
 
@@ -4342,7 +4586,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             PendingExclusionRequest(key: key($0), presentation: nil, remote: PhotoUID(volumeID: "vol", nodeID: $0))
         }
         XCTAssertNotNil(store.exclude(requests, at: date))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 90)", of: "healthy", at: url))
+        XCTAssertTrue(setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 90)", of: "healthy", at: url))
         try setDesired("invalid", of: "bad")
         let delays = DelayLog()
         await coordinator.close()
@@ -4365,7 +4609,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     /// A second incomplete load keeps the last known state of a source that it could not list, so a restore from the
     /// Proton trash still finds the deleted source.
     func testASecondIncompleteLoadKeepsTheLastKnownStates() async throws {
-        let url = directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName)
         let requests = ["kept", "bad"].map {
             PendingExclusionRequest(
                 key: key($0), presentation: nil, remote: PhotoUID(volumeID: "vol", nodeID: "link-\($0)"))
@@ -4420,7 +4663,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             PendingExclusionRequest(key: key($0), presentation: nil, remote: PhotoUID(volumeID: "vol", nodeID: $0))
         }
         XCTAssertNotNil(store.exclude(requests, at: date))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 100_000)", of: "second", at: url))
+        XCTAssertTrue(setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 100_000)", of: "second", at: url))
         try setDesired("invalid", of: "first")
         let gate = OpenGate()
         let delays = DelayLog()
@@ -4448,7 +4691,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(5))
         }
         XCTAssertTrue(
-            Self.setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "second", at: url))
+            setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "second", at: url))
         _ = await coordinator.restore([PhotoUID(localPending: .photoLibrary, identifier: "other")])
 
         deadline = ContinuousClock.now + .seconds(5)
@@ -4605,7 +4848,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                 at: date.addingTimeInterval(1))?.first)
         XCTAssertEqual(newer.generation, original.generation + 1)
         XCTAssertTrue(
-            Self.setColumns(
+            setColumns(
                 "next_attempt_at=\(date.timeIntervalSince1970 + 600)"
                     + (rejected.isQueue ? "" : ", needs_queue_sync=0"),
                 of: "write", at: storeURL))
@@ -4671,10 +4914,11 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let (failure, clock, _) = try prepareRejectedWrite(.queueCompletion)
         defer { failure.remove(from: store) }
         defer { clock.releaseAll() }
-        effects.onRemove = { [storeURL, date] in
+        effects.onRemove = { [storeURL, date, store = store!] in
             XCTAssertTrue(
                 Self.setColumns(
-                    "next_attempt_at=\(date.timeIntervalSince1970 + 10)", of: "write", at: storeURL))
+                    "next_attempt_at=\(date.timeIntervalSince1970 + 10)", of: "write", at: storeURL,
+                    serializedBy: store))
         }
         let healthyRemote = PhotoUID(volumeID: "vol", nodeID: "healthy-link")
         if healthyOther {
@@ -4683,7 +4927,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                 store.exclude(
                     [PendingExclusionRequest(key: key("healthy"), presentation: nil, remote: healthyRemote)], at: date))
             XCTAssertTrue(
-                Self.setColumns(
+                setColumns(
                     "needs_queue_sync=0, next_attempt_at=\(date.timeIntervalSince1970 + 30)",
                     of: "healthy", at: storeURL))
             try failure.install(on: store)
@@ -4761,7 +5005,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                             key: key("write"), presentation: nil, remote: rejected.isQueue ? nil : remote)
                     ], at: date))
             if !rejected.isQueue {
-                XCTAssertTrue(Self.setColumns("needs_queue_sync=0", of: "write", at: storeURL))
+                XCTAssertTrue(setColumns("needs_queue_sync=0", of: "write", at: storeURL))
             }
         }
         if rejected == .trashRetry { effects.trashRetry = [remote] }
@@ -4961,7 +5205,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertNotNil(
             store.exclude([PendingExclusionRequest(key: key(id), presentation: nil, remote: nil)], at: date))
         XCTAssertNotNil(store.include([key(id)], at: date))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: id, at: storeURL))
+        XCTAssertTrue(setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: id, at: storeURL))
     }
 
     /// An excluded source with a Proton photo whose trash is due only later.
@@ -4973,17 +5217,17 @@ final class PendingBackupCoordinatorTests: XCTestCase {
                         key: key(id), presentation: nil, remote: PhotoUID(volumeID: "vol", nodeID: id))
                 ],
                 at: date))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: id, at: storeURL))
+        XCTAssertTrue(setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: id, at: storeURL))
     }
 
     /// A newer decision lands while the source returns to the backup, so the store keeps its included state with a
     /// queue sync that is due only later: the source keeps a known state after the pass.
     private func keepStateAfterReturn(_ id: String) {
         let later = date.timeIntervalSince1970 + 5000
-        effects.onReturn = { [storeURL] in
+        effects.onReturn = { [storeURL, store = store!] in
             XCTAssertTrue(
                 PendingBackupCoordinatorTests.setColumns(
-                    "generation=generation+1, next_attempt_at=\(later)", of: id, at: storeURL))
+                    "generation=generation+1, next_attempt_at=\(later)", of: id, at: storeURL, serializedBy: store))
         }
     }
 
@@ -5002,7 +5246,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let remote = favoriteFixture("k")
         try setDesired("invalid", of: "bad")
         await restartIdle()
-        XCTAssertTrue(Self.setColumns("desired='invalid'", of: "k", at: storeURL))
+        XCTAssertTrue(setColumns("desired='invalid'", of: "k", at: storeURL))
         XCTAssertTrue(store.setFavoriteIntent(key("k"), favorite: true, at: date))
 
         _ = await coordinator.restore([PhotoUID(localPending: .photoLibrary, identifier: "other")])
@@ -5010,7 +5254,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertTrue(effects.favorites.isEmpty, "a stale state from an incomplete load is no permission to act")
         XCTAssertEqual(store.actions().filter { $0.key == key("k") && !$0.failed }.count, 1, "the action stays owed")
         try setDesired("excluded", of: "bad")
-        XCTAssertTrue(Self.setColumns("desired='included'", of: "k", at: storeURL))
+        XCTAssertTrue(setColumns("desired='included'", of: "k", at: storeURL))
         _ = await coordinator.restore([PhotoUID(localPending: .photoLibrary, identifier: "again")])
         XCTAssertEqual(effects.favorites, [remote], "after a complete load the action runs")
     }
@@ -5041,8 +5285,8 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         let gate = LookupGate()
         effects.trashGate = gate
         let now = date.timeIntervalSince1970
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(now)", of: "x", at: storeURL))
-        XCTAssertTrue(Self.setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: storeURL))
+        XCTAssertTrue(setColumns("next_attempt_at=\(now)", of: "x", at: storeURL))
+        XCTAssertTrue(setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: storeURL))
         let running = try XCTUnwrap(coordinator)
         let pass = Task { await running.restore([PhotoUID(localPending: .photoLibrary, identifier: "other")]) }
         guard await gate.entered(within: .seconds(5)) else {
@@ -5064,7 +5308,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     func testAZeroOrNegativeRetryLimitStillWaitsASecond() async throws {
         excludedLater("bad")
         XCTAssertTrue(
-            Self.setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: storeURL)
+            setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: storeURL)
         )
         for limit in [Duration.zero, .seconds(-5)] {
             let delays = DelayLog()
@@ -5092,7 +5336,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     func testARetryLimitBelowTheFirstDelayCapsTheFirstWait() async throws {
         excludedLater("bad")
         XCTAssertTrue(
-            Self.setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: storeURL)
+            setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: storeURL)
         )
         let delays = DelayLog()
         await coordinator.close()
@@ -5113,7 +5357,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     func testABackoffNearTheLargestDurationStaysAtTheLimit() async throws {
         excludedLater("bad")
         XCTAssertTrue(
-            Self.setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: storeURL)
+            setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: storeURL)
         )
         // Above half of the largest Duration, so that twice this limit overflows.
         let limit = Duration.seconds(Int64.max) * 10
@@ -5138,10 +5382,10 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         excludedLater("bad")
         includedLater("stuck")
         let now = date.timeIntervalSince1970
-        XCTAssertTrue(Self.setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: storeURL))
+        XCTAssertTrue(setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: storeURL))
         // A restore without a Proton photo is never sent, so this readable row stays due with a past date.
         XCTAssertTrue(
-            Self.setColumns(
+            setColumns(
                 "needs_queue_sync=0, needs_remote_restore=1, remote_volume_id=NULL, remote_link_id=NULL, "
                     + "next_attempt_at=\(now - 10)", of: "stuck", at: storeURL))
         let delays = DelayLog()
@@ -5184,8 +5428,8 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         includedLater("y")
         await restartIdle()
         let now = date.timeIntervalSince1970
-        XCTAssertTrue(Self.setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: storeURL))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(now)", of: "y", at: storeURL))
+        XCTAssertTrue(setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: storeURL))
+        XCTAssertTrue(setColumns("next_attempt_at=\(now)", of: "y", at: storeURL))
         keepStateAfterReturn("y")
         _ = await coordinator.restore([PhotoUID(localPending: .photoLibrary, identifier: "first")])
         XCTAssertEqual(effects.returned, [[key("y")]], "the first incomplete pass decoded the source")
@@ -5210,8 +5454,9 @@ final class PendingBackupCoordinatorTests: XCTestCase {
 
     /// Breaks the key of a source row, so a keyed read finds nothing while the full reads fail to decode it.
     private func breakKeyWhileItLeavesTheBackup(_ id: String) {
-        effects.onRemove = { [storeURL] in
-            XCTAssertTrue(PendingBackupCoordinatorTests.setColumns("source_kind='broken'", of: id, at: storeURL))
+        effects.onRemove = { [storeURL, store = store!] in
+            XCTAssertTrue(
+                Self.setColumns("source_kind='broken'", of: id, at: storeURL, serializedBy: store))
         }
     }
 
@@ -5266,9 +5511,9 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         try setDesired("invalid", of: "bad")
         XCTAssertNotNil(
             store.exclude([PendingExclusionRequest(key: key("k"), presentation: nil, remote: nil)], at: date))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: "k", at: storeURL))
+        XCTAssertTrue(setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: "k", at: storeURL))
         await restartIdle()
-        XCTAssertTrue(Self.setColumns("source_kind='broken'", of: "k", at: storeURL))
+        XCTAssertTrue(setColumns("source_kind='broken'", of: "k", at: storeURL))
         let uid = PhotoUID(localPending: .photoLibrary, identifier: "k")
         let unlisted = await coordinator.removeFromTrashList([uid])
         XCTAssertTrue(unlisted, "the keyed reread answers absent")
@@ -5305,15 +5550,15 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         includedLater("y")
         await restartIdle()
         let now = date.timeIntervalSince1970
-        XCTAssertTrue(Self.setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: storeURL))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(now)", of: "y", at: storeURL))
+        XCTAssertTrue(setColumns("desired='invalid', next_attempt_at=\(now)", of: "bad", at: storeURL))
+        XCTAssertTrue(setColumns("next_attempt_at=\(now)", of: "y", at: storeURL))
         keepStateAfterReturn("y")
         _ = await coordinator.restore([PhotoUID(localPending: .photoLibrary, identifier: "first")])
         XCTAssertEqual(effects.returned, [[key("y")]], "the first incomplete pass decoded the source")
         let remote = favoriteFixture("y")
         let gate = LookupGate()
         effects.trashGate = gate
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(now)", of: "x", at: storeURL))
+        XCTAssertTrue(setColumns("next_attempt_at=\(now)", of: "x", at: storeURL))
         let running = try XCTUnwrap(coordinator)
         let pass = Task { await running.restore([PhotoUID(localPending: .photoLibrary, identifier: "second")]) }
         guard await gate.entered(within: .seconds(5)) else {
@@ -5669,7 +5914,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             store.exclude([PendingExclusionRequest(key: key("p"), presentation: nil, remote: retained)], at: date))
         XCTAssertNotNil(store.include([key("p")], at: date))
         // Its return to the backup is due only later, so the start keeps the row and its photo.
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: "p", at: storeURL))
+        XCTAssertTrue(setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: "p", at: storeURL))
         XCTAssertEqual(store.sourceState(for: key("p"))?.remote, retained, "the included state keeps its photo")
         let identities = FakeIdentityStore()
         identities.upsert(identityRow("p", linkID: earlier.nodeID))
@@ -6014,7 +6259,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertNotNil(
             store.exclude([PendingExclusionRequest(key: key("p"), presentation: nil, remote: retained)], at: date))
         XCTAssertNotNil(store.include([key("p")], at: date))
-        XCTAssertTrue(Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: "p", at: storeURL))
+        XCTAssertTrue(setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 5000)", of: "p", at: storeURL))
         let identities = FakeIdentityStore()
         identities.upsert(identityRow("p", linkID: earlier.nodeID))
         try await startPendingEditWithoutHandoff(identities: identities)
@@ -6135,7 +6380,7 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     func testACleanActionReadKeepsTheWaitOfAnUnreadableState() async throws {
         excludedLater("bad")
         XCTAssertTrue(
-            Self.setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: storeURL)
+            setColumns("desired='invalid', next_attempt_at=\(date.timeIntervalSince1970)", of: "bad", at: storeURL)
         )
         includedLater("k")
         _ = favoriteFixture("k")
@@ -6243,40 +6488,30 @@ final class PendingBackupCoordinatorTests: XCTestCase {
     }
 
     private func setDesired(_ value: String, of id: String) throws {
-        let url = directory.appendingPathComponent(PendingBackupManifestStore.databaseFileName)
-        try Self.setDesired(value, of: id, at: url)
+        XCTAssertTrue(setColumns("desired='\(value)'", of: id, at: storeURL))
     }
-
-    /// How long a write of a second connection waits for the lock of the coordinator's own write. It returns when the
-    /// lock is free; only a lock that is never released uses the whole time.
-    private static let testBusyTimeoutMs: Int32 = 5_000
 
     @discardableResult
-    private static func setColumns(_ assignments: String, of id: String, at url: URL) -> Bool {
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db = handle else {
-            sqlite3_close(handle)
-            return false
-        }
-        defer { sqlite3_close(db) }
-        // The coordinator writes the result of an effect through its own connection. Without a busy timeout this write
-        // fails at once with SQLITE_BUSY when it meets that write, and the row stays as it was.
-        sqlite3_busy_timeout(db, Self.testBusyTimeoutMs)
-        return sqlite3_exec(db, "UPDATE source_state SET \(assignments) WHERE source_id='\(id)';", nil, nil, nil)
-            == SQLITE_OK && sqlite3_changes(db) == 1
+    private func setColumns(_ assignments: String, of id: String, at url: URL) -> Bool {
+        Self.setColumns(assignments, of: id, at: url, serializedBy: store)
     }
 
-    /// Writes through a second SQLite connection, so the store's own connection sees an unreadable row.
-    private static func setDesired(_ value: String, of id: String, at url: URL) throws {
-        var handle: OpaquePointer?
-        XCTAssertEqual(sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
-        let db = try XCTUnwrap(handle)
-        defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, Self.testBusyTimeoutMs)
-        XCTAssertEqual(
-            sqlite3_exec(db, "UPDATE source_state SET desired='\(value)' WHERE source_id='\(id)';", nil, nil, nil),
-            SQLITE_OK)
-        XCTAssertEqual(sqlite3_changes(db), 1)
+    /// Waits for the store connection's lock before writing a deliberate fault through a second connection.
+    @discardableResult
+    private static func setColumns(
+        _ assignments: String, of id: String, at url: URL, serializedBy store: PendingBackupManifestStore
+    ) -> Bool {
+        guard let connection = try? storeConnection(store) else { return false }
+        return connection.withLock {
+            var handle: OpaquePointer?
+            guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let db = handle else {
+                sqlite3_close(handle)
+                return false
+            }
+            defer { sqlite3_close(db) }
+            return sqlite3_exec(db, "UPDATE source_state SET \(assignments) WHERE source_id='\(id)';", nil, nil, nil)
+                == SQLITE_OK && sqlite3_changes(db) == 1
+        }
     }
 
     /// A decode failure stays recorded for the open connection; a repair is seen after a reopen.
@@ -7417,7 +7652,7 @@ extension PendingBackupCoordinatorTests {
         XCTAssertNotNil(
             store.exclude([PendingExclusionRequest(key: key(futureID), presentation: nil, remote: nil)], at: date))
         XCTAssertTrue(
-            Self.setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 61)", of: futureID, at: storeURL))
+            setColumns("next_attempt_at=\(date.timeIntervalSince1970 + 61)", of: futureID, at: storeURL))
         effects.onRemove = {
             _ = backingQueue.removeSources(kind: .photoLibraryAsset, identifiers: [id])
         }
@@ -7484,7 +7719,7 @@ extension PendingBackupCoordinatorTests {
         // The foreground event runs before the already scheduled action timer, so this await observes the whole
         // dispatch. Waking both at once can return here while another runDueActions call still awaits its effect.
         clock.advance(by: .seconds(60), wakingTimers: false)
-        await coordinator.noteRemotePresence([favoriteKey])
+        await noteListedSources([favoriteKey])
 
         XCTAssertTrue(effects.favorites.isEmpty, "an earlier complete read grants no action while the store is unknown")
         XCTAssertEqual(store.actions().count, 1, "the favorite stays owed until the decision is readable")
@@ -7559,7 +7794,7 @@ extension PendingBackupCoordinatorTests {
             XCTAssertTrue(store.completeEffect(.remoteTrash, for: key(id), generation: 1, at: date))
         }
         if tile {
-            XCTAssertTrue(Self.setColumns("listed_in_trash=1", of: id, at: storeURL))
+            XCTAssertTrue(setColumns("listed_in_trash=1", of: id, at: storeURL))
             metadata.set(key(id), Self.trashTilePresentation)
         }
     }

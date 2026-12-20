@@ -100,6 +100,17 @@ public struct PendingHandoff: Sendable, Equatable {
     }
 }
 
+/// A handoff that the store wrote, with the answer of the write.
+public struct PendingRecordedHandoff: Sendable, Equatable {
+    public let handoff: PendingHandoff
+    public let outcome: PendingHandoffOutcome
+
+    public init(handoff: PendingHandoff, outcome: PendingHandoffOutcome) {
+        self.handoff = handoff
+        self.outcome = outcome
+    }
+}
+
 /// What a handoff record changed for a source that the person excluded while it uploaded.
 public enum PendingHandoffOutcome: Sendable, Equatable {
     case recorded

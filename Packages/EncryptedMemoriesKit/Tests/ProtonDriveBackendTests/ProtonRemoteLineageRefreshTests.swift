@@ -2283,6 +2283,96 @@ extension DriveSessionStubSuite {
             #expect(savedDetails("photo-b", in: cache, at: snapshot).isEmpty)
         }
 
+        enum RejectedUploadIndexPage: CaseIterable, Sendable {
+            case incomplete, unsuccessful, emptyCursor, invalidMore, invalidRefresh
+            case repeatedCursor, cycle, unchangedWithChanges
+
+            var page: String {
+                switch self {
+                case .incomplete:
+                    #"{"EventID":"two"}"#
+                case .unsuccessful:
+                    #"{"Code":2000,"EventID":"two","More":0,"Refresh":0,"Events":[]}"#
+                case .emptyCursor:
+                    #"{"Code":1000,"EventID":"","More":0,"Refresh":0,"Events":[]}"#
+                case .invalidMore:
+                    #"{"Code":1000,"EventID":"two","More":2,"Refresh":0,"Events":[]}"#
+                case .invalidRefresh:
+                    #"{"Code":1000,"EventID":"two","More":0,"Refresh":2,"Events":[]}"#
+                case .repeatedCursor:
+                    #"{"Code":1000,"EventID":"one","More":1,"Refresh":0,"Events":[]}"#
+                case .cycle:
+                    #"{"Code":1000,"EventID":"one","More":0,"Refresh":0,"Events":[]}"#
+                case .unchangedWithChanges:
+                    #"{"Code":1000,"EventID":"one","More":0,"Refresh":0,"Events":[{"EventType":0,"Link":{"LinkID":"photo-a"}}]}"#
+                }
+            }
+        }
+
+        @Test(arguments: RejectedUploadIndexPage.allCases)
+        func anInvalidEventPageCannotAdvanceTheUploadIndexes(_ input: RejectedUploadIndexPage) async throws {
+            let fixture = try RepairFixture(unresolved: [])
+            defer { fixture.close() }
+            let cache = try seededFingerprintCache(fixture)
+            defer { cache.close() }
+            let checkpointBeforeBadPage = input == .cycle ? "two" : "one"
+            if input == .cycle {
+                routeEventPage(from: "one", json: #"{"Code":1000,"EventID":"two","More":1,"Refresh":0,"Events":[]}"#)
+            }
+            // Supply a final response so a regression that rereads a cursor ends without a clock timeout.
+            StubURLProtocol.routeSequence(
+                "GET /drive/volumes/vol1/events/\(checkpointBeforeBadPage)",
+                responses: [
+                    (200, input.page),
+                    (200, #"{"Code":1000,"EventID":"three","More":0,"Refresh":0,"Events":[]}"#),
+                ])
+
+            await #expect(throws: (any Error).self) {
+                try await refresh(
+                    content: fixture.content, lineage: fixture.lineage, rootKey: fixture.keys.root,
+                    fingerprintCache: cache)
+            }
+
+            #expect(
+                fixture.content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == checkpointBeforeBadPage)
+            #expect(fixture.lineage.hasCheckpoint(hashKeyEpoch: "epoch", eventID: checkpointBeforeBadPage))
+            let snapshot = try #require(cache.currentSnapshot())
+            #expect(snapshot.eventID == checkpointBeforeBadPage)
+            #expect(savedDetails("photo-a", in: cache, at: snapshot) == [photo("photo-a"): fingerprint("camera-a")])
+            #expect(StubURLProtocol.requests().filter { $0.path.hasSuffix("/\(checkpointBeforeBadPage)") }.count == 1)
+        }
+
+        @Test func aForeignRemovalCannotDeleteLocalShareIndexEvidence() async throws {
+            let fixture = try RepairFixture(unresolved: ["photo-a"])
+            defer { fixture.close() }
+            let record = UploadRemoteContentIndexRecord(
+                contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "photo-a")
+            try #require(
+                fixture.content.seedRemoteContentIndex(
+                    [record], unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            let cache = try seededFingerprintCache(fixture)
+            defer { cache.close() }
+            routeEventPage(
+                from: "one",
+                json:
+                    #"{"Code":1000,"EventID":"two","More":0,"Refresh":0,"Events":[{"EventType":0,"ContextShareID":"other-share","Link":{"LinkID":"photo-a"}}]}"#
+            )
+            try await refresh(
+                content: fixture.content, lineage: fixture.lineage, rootKey: fixture.keys.root,
+                fingerprintCache: cache)
+
+            let snapshot = try #require(cache.currentSnapshot())
+            #expect(snapshot.eventID == "two")
+            #expect(fixture.content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "two")
+            #expect(fixture.lineage.hasCheckpoint(hashKeyEpoch: "epoch", eventID: "two"))
+            #expect(savedDetails("photo-a", in: cache, at: snapshot) == [photo("photo-a"): fingerprint("camera-a")])
+            #expect(
+                fixture.lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint("two"))
+                    == .incomplete)
+            #expect(
+                fixture.content.remoteContentRecords(contentHash: "hash", hashKeyEpoch: "epoch", limit: 1) == [record])
+        }
+
         /// A launch without a fingerprint store (unreadable or absent) keeps the refresh working unchanged.
         @Test func anEventRefreshWithoutAFingerprintCacheAdvancesTheIndex() async throws {
             let fixture = try RepairFixture(unresolved: [])

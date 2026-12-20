@@ -917,12 +917,20 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             $0.hasCheckpoint(hashKeyEpoch: material.epoch, eventID: checkpoint.eventID) ? $0 : nil
         }
         var lineageSaveFailed = false
+        var visitedCursors: Set<String> = [eventID]
         while true {
             try Task.checkCancellation()
-            let page = try await session.fetchVolumeEvents(
-                volumeID: material.context.volumeID,
-                since: eventID
-            )
+            let volumeID = material.context.volumeID
+            let response = try await session.getJSON(
+                "/drive/volumes/\(volumeID)/events/\(eventID)", as: UploadIndexEventResponse.self)
+            let page = response.page
+            try Task.checkCancellation()
+            if page.eventID == eventID {
+                // An unchanged cursor can only end the feed. A page at that cursor cannot carry changes.
+                guard !page.hasMore, page.events.isEmpty else { throw ProtonAuthError.invalidResponse }
+            } else {
+                guard visitedCursors.insert(page.eventID).inserted else { throw ProtonAuthError.invalidResponse }
+            }
             if page.requiresRefresh {
                 // The refresh rebuild runs inside its own indexRebuild pass: end the event update first, so one
                 // rebuild failure stays one failed pass and the event update duration excludes the rebuild time.
@@ -937,8 +945,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             }
 
             let relevant = page.events.filter { event in
-                event.eventType == 0
-                    || event.contextShareID == material.context.shareID
+                event.contextShareID == material.context.shareID
+                    || (event.eventType == 0 && event.contextShareID == nil)
             }
             let removedIDs = Array(Set(relevant.map(\.linkID)))
             let activeFileIDs = Set(
@@ -1017,6 +1025,33 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                     store: eventLineageStore, eventID: eventID, material: material,
                     session: session, crypto: crypto, measurement: measurement)
             }
+        }
+    }
+
+    /// Requires every field that proves this volume response is complete before it can move an index cursor.
+    private struct UploadIndexEventResponse: Decodable {
+        let page: VolumeEventPage
+
+        private enum CodingKeys: String, CodingKey {
+            case code = "Code"
+            case eventID = "EventID"
+            case more = "More"
+            case refresh = "Refresh"
+            case events = "Events"
+        }
+
+        init(from decoder: any Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            let code = try values.decode(Int.self, forKey: .code)
+            guard code == 1000 else { throw ProtonAuthError.invalidResponse }
+            let eventID = try values.decode(String.self, forKey: .eventID)
+            let more = try values.decode(Int.self, forKey: .more)
+            let refresh = try values.decode(Int.self, forKey: .refresh)
+            let events = try values.decode([VolumeEventPage.Item].self, forKey: .events)
+            guard !eventID.isEmpty, (0...1).contains(more), (0...1).contains(refresh) else {
+                throw ProtonAuthError.invalidResponse
+            }
+            page = VolumeEventPage(events: events, eventID: eventID, hasMore: more == 1, requiresRefresh: refresh == 1)
         }
     }
 

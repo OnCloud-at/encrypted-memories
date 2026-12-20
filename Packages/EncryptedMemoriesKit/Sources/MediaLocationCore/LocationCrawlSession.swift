@@ -72,7 +72,9 @@ public final class LocationCrawlSession {
     private var generation: UInt64 = 0
     private var startTask: Task<Void, Never>?
     private var privacyStopTask: Task<Void, Never>?
-    private var inventoryTask: Task<LocationCrawlInventory, Never>?
+    private var inventoryItems: [PhotoItem]?
+    private var inventoryTask: Task<LocationCrawlInventory?, Never>?
+    private var inventoryAcceptance: Task<Void, Never>?
     private var inventoryRevision: UInt64 = 0
     private var crawlInventoryRevision: UInt64 = 0
     private struct PendingReconciliation {
@@ -115,6 +117,7 @@ public final class LocationCrawlSession {
         public var beforeWholeLibraryUIDProjectionForTesting: (@Sendable () async -> Void)? = nil
         /// Runs after a read of the inventory returned and before its revision is compared with the newest one.
         var afterInventoryReadForTesting: (@MainActor () async -> Void)?
+        var beforeInventoryBuildForTesting: (@Sendable () -> Void)?
     #endif
 
     public init(
@@ -141,10 +144,12 @@ public final class LocationCrawlSession {
     /// The task that stops the crawl last (`pause()` or an empty library), for hosts that join it.
     public var stoppingTask: Task<Void, Never>? { privacyStopTask }
 
-    /// Builds the crawl inventory of `items` off the main actor. A running crawl reads it at its next checkpoint.
+    /// Publishes the items for the next inventory read. Preparation waits for the device to cool if necessary.
     public func updateInventory(_ items: [PhotoItem]) {
+        inventoryAcceptance?.cancel()
         inventoryTask?.cancel()
-        inventoryTask = Task.detached(priority: .utility) { LocationCrawlInventory(items: items) }
+        inventoryTask = nil
+        inventoryItems = items
         inventoryRevision &+= 1
     }
 
@@ -176,11 +181,14 @@ public final class LocationCrawlSession {
     /// Lets the index accept the library that was just published once its inventory is built off the main actor. The
     /// revision keeps a late result from replacing a newer one or from undoing a clean-up.
     private func acceptPublishedInventory() {
-        guard let task = inventoryTask else { return }
         let revision = inventoryRevision
-        Task { [weak self] in
-            let inventory = await task.value
-            self?.index.accept(inventory, revision: revision)
+        let owner = generation
+        inventoryAcceptance = Task { [weak self] in
+            guard let self, let inventory = await self.prepareInventory(revision: revision, log: { _ in }),
+                await self.waitForInventoryHeat(log: { _ in }),
+                self.generation == owner, self.inventoryRevision == revision, self.isEnabled()
+            else { return }
+            self.index.accept(inventory, revision: revision)
         }
     }
 
@@ -337,10 +345,7 @@ public final class LocationCrawlSession {
         let previousPrivacyStop = privacyStopTask
         let awaiting = start.awaiting
         previousStarter?.cancel()
-        if inventoryTask == nil {
-            inventoryTask = Task.detached(priority: .utility) { LocationCrawlInventory(items: items) }
-        }
-        let initialInventory = inventoryTask
+        if inventoryItems == nil { updateInventory(items) }
         crawlInventoryRevision = inventoryRevision
         let index = index
         let store = store
@@ -376,13 +381,15 @@ public final class LocationCrawlSession {
             // the start waited, and the crawl must not probe a photo that the newer library lacks. A publication can
             // also land while the inventory is awaited, so the revision is checked again, a bounded number of times,
             // and nothing is awaited between that check, the acceptance and the start.
-            var newest = await self.newestInventory(startedWith: initialInventory)
+            var newest = await self.readLatestInventory(log: start.log)
             var rereads = 0
-            while newest.revision != self.inventoryRevision, rereads < 5, self.admits(crawlGeneration, start) {
+            while newest?.revision != self.inventoryRevision, rereads < 5, self.admits(crawlGeneration, start) {
                 rereads += 1
-                newest = await self.newestInventory(startedWith: initialInventory)
+                newest = await self.readLatestInventory(log: start.log)
             }
-            guard self.admits(crawlGeneration, start) else { return }
+            guard self.admits(crawlGeneration, start), let newest, newest.revision == self.inventoryRevision else {
+                return
+            }
             let inventory = newest.inventory
             if acceptingInventory { index.accept(inventory, revision: newest.revision) }
             self.crawlStartsForTesting += 1
@@ -398,7 +405,9 @@ public final class LocationCrawlSession {
                 stateCanEndTheWait: { await yieldPolicy.stateCanEndTheWait() },
                 waitWhileYielding: { try await yieldPolicy.waitForChange(upTo: $0) },
                 log: start.log,
-                inventory: { @MainActor [weak self] in await self?.latestInventory() ?? LocationCrawlInventory() }
+                inventory: { @MainActor [weak self] in
+                    await self?.readLatestInventory(log: start.log)?.inventory ?? LocationCrawlInventory()
+                }
             )
             guard !Task.isCancelled, crawlGeneration == self.generation, start.isCurrent() else {
                 await crawl.cancel()
@@ -425,6 +434,9 @@ public final class LocationCrawlSession {
         generation &+= 1
         isStarted = false
         startTask?.cancel()
+        inventoryAcceptance?.cancel()
+        inventoryTask?.cancel()
+        inventoryTask = nil
         let previousStop = privacyStopTask
         let crawl = crawl
         let index = index
@@ -466,8 +478,10 @@ public final class LocationCrawlSession {
         starter?.cancel()
         startTask = nil
         isStarted = false
+        inventoryAcceptance?.cancel()
         inventoryTask?.cancel()
         inventoryTask = nil
+        inventoryItems = nil
         return starter
     }
 
@@ -476,36 +490,64 @@ public final class LocationCrawlSession {
     public func resetForTeardown() {
         discardPendingReconciliation()
         isStarted = false
+        inventoryAcceptance?.cancel()
         inventoryTask?.cancel()
         inventoryTask = nil
+        inventoryItems = nil
     }
 
     private func admits(_ crawlGeneration: UInt64, _ start: Start) -> Bool {
         !Task.isCancelled && crawlGeneration == generation && start.isCurrent() && isEnabled()
     }
 
-    private func newestInventory(
-        startedWith initial: Task<LocationCrawlInventory, Never>?
-    ) async -> (inventory: LocationCrawlInventory, revision: UInt64) {
-        guard inventoryTask != nil else {
-            return (await initial?.value ?? LocationCrawlInventory(), inventoryRevision)
+    /// Waits before starting expensive work and again before using its answer.
+    private func waitForInventoryHeat(log: @Sendable (String) -> Void) async -> Bool {
+        guard runtimeState.snapshot().thermalLevel == .critical else { return !Task.isCancelled }
+        let runtimeState = runtimeState
+        let yields = LocationCrawlYield(
+            runtimeState: runtimeState, yieldsAlways: { false }, visibleDemand: { false }, sleep: sleep)
+        var waits = LocationCrawlYieldWait(base: crawl.backoff)
+        log("[LocationCrawl] backing off before preparing inventory")
+        while runtimeState.snapshot().thermalLevel == .critical, !Task.isCancelled {
+            do { try await yields.waitForChange(upTo: waits.next()) } catch { return false }
         }
-        return await readLatestInventory()
+        return !Task.isCancelled
     }
 
-    private func latestInventory() async -> LocationCrawlInventory {
-        guard inventoryTask != nil else { return LocationCrawlInventory() }
-        return await readLatestInventory().inventory
+    private func prepareInventory(
+        revision: UInt64, log: @Sendable (String) -> Void
+    ) async -> LocationCrawlInventory? {
+        while await waitForInventoryHeat(log: log), revision == inventoryRevision, let items = inventoryItems {
+            if inventoryTask == nil {
+                let runtimeState = runtimeState
+                #if DEBUG
+                    let beforeBuild = beforeInventoryBuildForTesting
+                #endif
+                inventoryTask = Task.detached(priority: .utility) {
+                    guard !Task.isCancelled, runtimeState.snapshot().thermalLevel != .critical else { return nil }
+                    #if DEBUG
+                        beforeBuild?()
+                    #endif
+                    return LocationCrawlInventory(items: items)
+                }
+            }
+            guard let task = inventoryTask else { return nil }
+            if let inventory = await task.value { return inventory }
+            if revision == inventoryRevision, inventoryTask == task { inventoryTask = nil }
+        }
+        return nil
     }
 
     /// The inventory of the revision that was current when the read began, with that revision.
-    private func readLatestInventory() async -> (inventory: LocationCrawlInventory, revision: UInt64) {
-        guard let task = inventoryTask else { return (LocationCrawlInventory(), inventoryRevision) }
+    private func readLatestInventory(
+        log: @Sendable (String) -> Void
+    ) async -> (inventory: LocationCrawlInventory, revision: UInt64)? {
         let revision = inventoryRevision
-        let inventory = await task.value
+        guard let inventory = await prepareInventory(revision: revision, log: log) else { return nil }
         #if DEBUG
             await afterInventoryReadForTesting?()
         #endif
+        guard await waitForInventoryHeat(log: log), inventoryRevision == revision else { return nil }
         crawlInventoryRevision = max(crawlInventoryRevision, revision)
         return (inventory, revision)
     }

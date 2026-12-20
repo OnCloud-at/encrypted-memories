@@ -54,6 +54,64 @@ import Testing
         session.pause()
     }
 
+    #if DEBUG
+        @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+        func aSessionDefersInventoryPreparationAtCriticalHeat(afterPublication: Bool) async throws {
+            let fixture = Fixture()
+            defer { fixture.remove() }
+            let state = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
+            let session = fixture.session(
+                headStart: .zero, crawl: LocationCrawl(throttle: .zero), runtimeState: state)
+            if afterPublication { session.updateInventory(fixture.items) }
+            let builds = Counter()
+            session.beforeInventoryBuildForTesting = { _ = builds.increment() }
+            let (lines, sink) = AsyncStream<String>.makeStream()
+            var progress = lines.makeAsyncIterator()
+            session.start(items: fixture.items, fixture.start(log: { sink.yield($0) }))
+            while let line = await progress.next(), !line.contains("backing off") {
+                try #require(!line.contains("completed") && !line.contains("FAILED"))
+            }
+            #expect(builds.value() == 0)
+            #expect(session.crawlStartsForTesting == 0)
+            state.update { $0.thermalLevel = .nominal }
+            while let line = await progress.next(), !line.contains("completed") {
+                try #require(!line.contains("FAILED"))
+            }
+            #expect(builds.value() == 1)
+            #expect(fixture.probes.value() == fixture.items.count)
+            session.pause()
+            await session.stoppingTask?.value
+        }
+
+        @Test(.timeLimit(.minutes(1)))
+        func aSessionRechecksHeatAfterTheInventoryRead() async throws {
+            let fixture = Fixture()
+            defer { fixture.remove() }
+            let state = LibraryRuntimeState()
+            let session = fixture.session(headStart: .zero, runtimeState: state)
+            let reads = Counter()
+            session.afterInventoryReadForTesting = {
+                if reads.increment() == 1 { state.update { $0.thermalLevel = .critical } }
+            }
+            let (lines, sink) = AsyncStream<String>.makeStream()
+            var progress = lines.makeAsyncIterator()
+            session.start(items: fixture.items, fixture.start(log: { sink.yield($0) }))
+            while let line = await progress.next(), !line.contains("backing off") {
+                try #require(!line.contains("completed") && !line.contains("FAILED"))
+            }
+            #expect(reads.value() == 1)
+            #expect(session.crawlStartsForTesting == 0)
+            #expect(fixture.probes.value() == 0)
+            state.update { $0.thermalLevel = .nominal }
+            while let line = await progress.next(), !line.contains("completed") {
+                try #require(!line.contains("FAILED"))
+            }
+            #expect(fixture.probes.value() == fixture.items.count)
+            session.pause()
+            await session.stoppingTask?.value
+        }
+    #endif
+
     @Test(.timeLimit(.minutes(1)))
     func aCrawlKeepsGoingAtSeriousHeat() async throws {
         let fixture = Fixture()

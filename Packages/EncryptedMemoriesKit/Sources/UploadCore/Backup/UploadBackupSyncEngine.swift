@@ -383,14 +383,8 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
         return result
     }
 
-    /// A revision that the local check settles without moving bytes (a favorite, an album, other metadata) holds the
-    /// content of the source's settled revision. While that revision's Proton photo is not listed yet, the new
-    /// revision takes over its handoff, so the photo stays in the grid also after a relaunch. Only the handoff of the
-    /// source's one settled queue row qualifies: an older handoff can outlive a newer acknowledged one, which the
-    /// store deletes after seven days, and name a photo that an edit moved to the Proton trash. Revision values do not
-    /// order a burst main (its revision is hashed), so with several settled rows nothing is taken over. Best effort: a
-    /// failed read or record leaves the row as the local check decided. A source that the person excluded meanwhile
-    /// takes nothing over, so this record never schedules a trash.
+    /// Carry a handoff across metadata revisions while each settled predecessor still names the same unlisted photo.
+    /// A missing, acknowledged or different predecessor leaves that photo to the Proton listing.
     private func recordHandoffsOfLocalSettles(
         _ candidates: [UploadBackupAssetCandidate], decisions: [UploadBackupCheckDecision], except proven: Set<Int>
     ) {
@@ -414,18 +408,20 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
             }
         }
         var found: [BackupFoundHandoff] = []
+        var priorRevisions: [PendingSourceKey: Set<UploadBackupRevision>] = [:]
         for index in withHandoff {
             let snapshot = candidates[index].snapshot
             guard let handoff = handoffs[snapshot.source] else { continue }
             let settledRevisions = rows.filter {
                 $0.source == snapshot.source && $0.revision != snapshot.revision && $0.state.isBackedUp
             }.map(\.revision)
-            guard settledRevisions == [handoff.revision] else { continue }
+            guard settledRevisions.contains(handoff.revision) else { continue }
+            priorRevisions[handoff.key] = Set(settledRevisions)
             found.append(
                 BackupFoundHandoff(
                     source: snapshot.source, revision: snapshot.revision, remote: handoff.remote, kind: handoff.kind))
         }
-        _ = events.recordFoundHandoffs(found)
+        _ = events.recordFoundHandoffs(found, inheriting: priorRevisions)
     }
 
     public func missingSourceDiscardGeneration() async throws -> Int64 {

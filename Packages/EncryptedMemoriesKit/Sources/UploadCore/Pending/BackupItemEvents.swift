@@ -37,6 +37,10 @@ public protocol BackupItemEventSink: Sendable {
     /// of `found`, and a refused source changes no other. A sink that can write the batch at once does so; the default
     /// records one by one.
     func recordFoundHandoffs(_ found: [BackupFoundHandoff]) -> [PendingHandoffOutcome]
+    /// Carries an open handoff forward only when every settled revision still proves the same remote photo.
+    func recordFoundHandoffs(
+        _ found: [BackupFoundHandoff], inheriting priorRevisions: [PendingSourceKey: Set<UploadBackupRevision>]
+    ) -> [PendingHandoffOutcome]
     /// Whether the person excluded the source, or nil when that is unknown. The runner removes excluded work
     /// before bytes move, lets only an unreadable source wait, and pauses without removing anything when the
     /// answer is unknown.
@@ -73,6 +77,12 @@ public extension BackupItemEventSink {
         found.map {
             recordFoundHandoff(source: $0.source, revision: $0.revision, remote: $0.remote, kind: $0.kind)
         }
+    }
+
+    func recordFoundHandoffs(
+        _ found: [BackupFoundHandoff], inheriting priorRevisions: [PendingSourceKey: Set<UploadBackupRevision>]
+    ) -> [PendingHandoffOutcome] {
+        Array(repeating: .failed, count: found.count)
     }
 
     /// A sink without stored handoffs knows none.

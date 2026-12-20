@@ -529,9 +529,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         case failed
     }
 
-    /// The claim order in SQL: newest revision first, then the oldest update. Every read of claim candidates uses this
-    /// text. `UploadBackupSyncQueueEntry.inClaimOrder` is the same rule for Swift; a test keeps the two equal.
-    static let claimOrderSQL = "revision_us DESC, updated_at ASC"
+    /// Every read of claim candidates matches the revision, update time and source order in `inClaimOrder`.
+    static let claimOrderSQL = "revision_us DESC, updated_at ASC, source_kind ASC, source_id ASC, resource ASC"
 
     /// The claim order is newest revision first, then the oldest update. `dueTerm` is `updated_at` or `+updated_at`: the
     /// unary plus keeps the due test from choosing the `updated_at` index, so the read of one state follows

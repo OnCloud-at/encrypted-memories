@@ -70,7 +70,7 @@ import Testing
     /// listing. A listing of unknown completeness, an unsettled tile and a listed photo report nothing.
     @Test func aCompleteListingReportsTheSettledTilesWhosePhotoItLacks() async {
         let presenter = PendingTimelinePresenter()
-        var reports: [([PendingSourceKey: UploadBackupRevision], Date)] = []
+        var reports: [(Set<PendingHandoffIdentity>, Date)] = []
         presenter.onRemoteAbsence = { reports.append(($0, $1)) }
         let listed = remote("listed", second: 10)
         presenter.setPending(
@@ -89,7 +89,10 @@ import Testing
         presenter.setRemote(TimelineSnapshot(orderedItems: [listed]), listedSince: start)
         _ = await settle(presenter)
         let missing = PendingSourceKey(kind: .photoLibraryAsset, identifier: "missing")
-        #expect(reports.map(\.0) == [[missing: UploadBackupRevision(rawValue: 1)]])
+        #expect(reports.count == 1)
+        #expect(reports.first?.0.map(\.key) == [missing])
+        #expect(reports.first?.0.map(\.revision) == [UploadBackupRevision(rawValue: 1)])
+        #expect(reports.first?.0.map(\.remote) == [PhotoUID(volumeID: "vol", nodeID: "missing")])
         #expect(reports.map(\.1) == [start])
     }
 
@@ -116,6 +119,19 @@ import Testing
         #expect(grid.recheckEndedUploaded == 5)
         #expect(grid.recheckEndedSkippedDeletion == 6)
         #expect(grid.oldestOpenHandoffAgeSeconds == 90)
+    }
+
+    @Test func aCountOnlySnapshotUpdatesSupportWithoutAMembershipChange() async {
+        let sources = SupportDiagnosticsSources(trail: SupportEventTrail())
+        let presenter = PendingTimelinePresenter(now: { Date(timeIntervalSince1970: 1) }, supportSources: sources)
+        presenter.setPending(PendingBackupSnapshot(membershipRevision: 1), enabled: true)
+        _ = await settle(presenter)
+        var counts = PendingGridCounts()
+        counts.rechecksStillInProton = 1
+
+        presenter.setPending(PendingBackupSnapshot(membershipRevision: 1, counts: counts), enabled: true)
+
+        #expect(sources.pendingGridSnapshot().rechecksStillInProton == 1)
     }
 
     @Test(arguments: [false, true])
@@ -439,7 +455,8 @@ import Testing
         presenter.setPending(settled, enabled: true)
         #expect(await settle(presenter).items.map(\.uid) == [newest.uid])
 
-        await harness.coordinator.noteRemotePresence([harness.key])
+        let listedHandoffs = await harness.coordinator.currentSnapshot().tiles.compactMap(PendingHandoffIdentity.init)
+        await harness.coordinator.noteRemotePresence(Set(listedHandoffs))
         #expect(harness.recorder.replacementLedger.replacementHandoffs().isEmpty)
         let retired = await harness.wait { $0.tiles.isEmpty }
         presenter.setPending(retired, enabled: true)
@@ -523,7 +540,8 @@ import Testing
         #expect(snapshot.tiles.first?.revision == UploadBackupRevision(rawValue: 3))
         #expect(snapshot.tiles.first?.isSettled == true)
         #expect(snapshot.tiles.first?.replaces == [previous.uid])
-        await harness.coordinator.noteRemotePresence([harness.key])
+        let listedHandoffs = await harness.coordinator.currentSnapshot().tiles.compactMap(PendingHandoffIdentity.init)
+        await harness.coordinator.noteRemotePresence(Set(listedHandoffs))
         #expect(
             harness.recorder.replacementLedger.evidence(
                 for: harness.key, revision: UploadBackupRevision(rawValue: 3)) == nil)
@@ -587,7 +605,8 @@ import Testing
         presenter.setPending(settled, enabled: true)
         #expect(await settle(presenter).items.map(\.uid) == [newest.uid])
 
-        await harness.coordinator.noteRemotePresence([harness.key])
+        let listedHandoffs = await harness.coordinator.currentSnapshot().tiles.compactMap(PendingHandoffIdentity.init)
+        await harness.coordinator.noteRemotePresence(Set(listedHandoffs))
         let retired = await harness.wait { $0.tiles.isEmpty }
         presenter.setPending(retired, enabled: true)
         #expect(Set(await settle(presenter).items.map(\.uid)) == [original.uid, newest.uid])
@@ -849,7 +868,8 @@ import Testing
             settled.tiles.first?.replaces == [earlier.uid], "this revision never recovers the older retired history")
         presenter.setPending(settled, enabled: true)
         _ = await settle(presenter)
-        await harness.coordinator.noteRemotePresence([harness.key])
+        let listedHandoffs = await harness.coordinator.currentSnapshot().tiles.compactMap(PendingHandoffIdentity.init)
+        await harness.coordinator.noteRemotePresence(Set(listedHandoffs))
         presenter.setPending(await harness.wait { $0.tiles.isEmpty }, enabled: true)
         #expect(await settle(presenter).items.map(\.uid) == [uploaded.uid])
 
@@ -897,7 +917,8 @@ import Testing
         harness.enqueue(revision: 2, state: .completed)
         presenter.setPending(await harness.wait { $0.tiles.first?.isSettled == true }, enabled: true)
         _ = await settle(presenter)
-        await harness.coordinator.noteRemotePresence([harness.key])
+        let listedHandoffs = await harness.coordinator.currentSnapshot().tiles.compactMap(PendingHandoffIdentity.init)
+        await harness.coordinator.noteRemotePresence(Set(listedHandoffs))
         presenter.setPending(await harness.wait { $0.tiles.isEmpty }, enabled: true)
         #expect(await settle(presenter).items.map(\.uid) == [uploaded.uid])
 
@@ -933,7 +954,8 @@ import Testing
         presenter.setPending(await harness.wait { $0.tiles.first?.isSettled == true }, enabled: true)
         presenter.setRemote(TimelineSnapshot(orderedItems: [uploaded]))
         #expect(await settle(presenter).items.map(\.uid) == [uploaded.uid])
-        await harness.coordinator.noteRemotePresence([harness.key])
+        let listedHandoffs = await harness.coordinator.currentSnapshot().tiles.compactMap(PendingHandoffIdentity.init)
+        await harness.coordinator.noteRemotePresence(Set(listedHandoffs))
         presenter.setPending(await harness.wait { $0.tiles.isEmpty }, enabled: true)
         _ = await settle(presenter)
 

@@ -90,15 +90,34 @@ final class PendingInventoryFailClosedTests: XCTestCase {
     /// Waits for a tile that the coordinator shows once it handled every earlier queue change.
     @discardableResult
     private func waitForTile(_ id: String) async -> PendingBackupSnapshot {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while ContinuousClock.now < deadline {
-            let snapshot = await coordinator.currentSnapshot()
-            if snapshot.tiles.contains(where: { $0.key.identifier == id }) { return snapshot }
-            try? await Task.sleep(for: .milliseconds(5))
+        await waitForSnapshot("the tile \(id) shows") { snapshot in
+            snapshot.tiles.contains { $0.key.identifier == id }
         }
-        let snapshot = await coordinator.currentSnapshot()
-        XCTFail("the tile \(id) never showed; tiles: \(snapshot.tiles.map(\.key.identifier))")
-        return snapshot
+    }
+
+    private func waitForSnapshot(
+        _ description: String,
+        matching predicate: @escaping @Sendable (PendingBackupSnapshot) -> Bool
+    ) async -> PendingBackupSnapshot {
+        let coordinator = coordinator!
+        let current = await coordinator.currentSnapshot()
+        if predicate(current) { return current }
+        let published = expectation(description: description)
+        let listener = Task { () -> PendingBackupSnapshot? in
+            for await _ in coordinator.snapshots {
+                let snapshot = await coordinator.currentSnapshot()
+                if predicate(snapshot) {
+                    published.fulfill()
+                    return snapshot
+                }
+            }
+            return nil
+        }
+        // test-rule-exception: The published snapshot signals completion. The timeout only reports a missing signal.
+        await fulfillment(of: [published], timeout: 10)
+        listener.cancel()
+        if let snapshot = await listener.value { return snapshot }
+        return await coordinator.currentSnapshot()
     }
 
     /// Fails when the condition stops holding at any point within the window.
@@ -353,15 +372,9 @@ final class PendingInventoryFailClosedTests: XCTestCase {
     // MARK: - Review round: settled rows, earlier revisions, retry cost
 
     private func waitForBadge(_ id: String, _ badge: PendingUploadBadge) async {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while ContinuousClock.now < deadline {
-            if await coordinator.currentSnapshot().tiles.first(where: { $0.key.identifier == id })?.badge == badge {
-                return
-            }
-            try? await Task.sleep(for: .milliseconds(5))
+        _ = await waitForSnapshot("the tile \(id) shows \(badge)") { snapshot in
+            snapshot.tiles.first(where: { $0.key.identifier == id })?.badge == badge
         }
-        let shown = await coordinator.currentSnapshot().tiles.first { $0.key.identifier == id }?.badge
-        XCTFail("the tile \(id) never showed \(badge); it shows \(String(describing: shown))")
     }
 
     /// After a complete inventory, a source whose keyed reload fails keeps its cached row: a photo that just settled,
@@ -369,8 +382,6 @@ final class PendingInventoryFailClosedTests: XCTestCase {
     func testAFailedReloadAfterACompleteInventoryKeepsTheCachedRow() async throws {
         enqueue("settling", .uploading)
         enqueue("stuck", .failed)
-        // Two parked photos do not fit the limit of one, so the failed photo shows only once the requeue made it
-        // the one unchecked photo.
         enqueue("refused", .failedPermanent)
         let coordinator = makeCoordinator(uncheckedAdmissionLimit: 1)
         await coordinator.start()
@@ -383,10 +394,12 @@ final class PendingInventoryFailClosedTests: XCTestCase {
                 source: source("settling"), revision: revision, state: .completed, attempts: nil, lastError: nil,
                 updatedAt: date))
         await waitUntil("the keyed reload failed") { fault.firedCount > 0 }
+        let afterKeyed = fault.firedCount
+        // A keyed read of the marker still includes the owed row and fails. The full inventory reads the marker.
+        enqueue("after-reload", .queuedForUpload)
         XCTAssertEqual(queue.requeueFailed(updatedAt: date), 1, "the requeue announces a change of every row")
-        await waitUntil("the reload after the complete inventory failed") { fault.firedCount > 1 }
-        // The requeued photo becomes unchecked and shows once the coordinator handled the `.all` event.
-        let snapshot = await waitForTile("stuck")
+        let snapshot = await waitForTile("after-reload")
+        XCTAssertGreaterThan(fault.firedCount, afterKeyed, "the full inventory's keyed reload failed")
         XCTAssertTrue(
             snapshot.tiles.contains { $0.key.identifier == "settling" },
             "a failed reload is not an absent row: \(snapshot.tiles.map(\.key.identifier))")
@@ -595,8 +608,6 @@ final class PendingInventoryFailClosedTests: XCTestCase {
     func testAFailedReloadAfterACompleteInventoryKeepsTheEarlierRevisionHold() async throws {
         enqueue("held", .checking)
         enqueue("stuck", .failed)
-        // The parked photos do not fit the limit of two beside the unchecked one, so the failed photo shows only once
-        // the requeue made it the second unchecked photo.
         enqueue("refused", .failedPermanent)
         let fault = try faulting(["held"])
         let coordinator = makeCoordinator(uncheckedAdmissionLimit: 2)
@@ -612,10 +623,11 @@ final class PendingInventoryFailClosedTests: XCTestCase {
                 updatedAt: date))
         await waitUntil("the keyed reload failed") { fault.firedCount > atStart }
         let afterKeyed = fault.firedCount
+        // A keyed read of the marker still includes the owed row and fails. The full inventory reads the marker.
+        enqueue("after-reload", .queuedForUpload)
         XCTAssertEqual(queue.requeueFailed(updatedAt: date), 1, "the requeue announces a change of every row")
-        await waitUntil("the reload after the complete inventory failed") { fault.firedCount > afterKeyed }
-        // The requeued photo becomes unchecked and shows once the coordinator handled the `.all` event.
-        let snapshot = await waitForTile("stuck")
+        let snapshot = await waitForTile("after-reload")
+        XCTAssertGreaterThan(fault.firedCount, afterKeyed, "the full inventory's keyed reload failed")
         XCTAssertFalse(
             snapshot.tiles.contains { $0.key.identifier == "held" },
             "the restored row keeps its earlier-revision hold: \(snapshot.tiles.map(\.key.identifier))")

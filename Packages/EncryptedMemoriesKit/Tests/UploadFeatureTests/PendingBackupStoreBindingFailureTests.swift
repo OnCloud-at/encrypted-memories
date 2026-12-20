@@ -134,7 +134,7 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         let recorder = PendingBackupEventRecorder(store: store, replacementLedger: ledger, now: { replayTime })
         let fault = BindFailureUntilStep(
             on: try connection(), statement: "FROM handoff WHERE source_kind=? AND source_id=? AND revision_us=?",
-            after: "COMMIT", limit: Self.limit)
+            after: "INSERT INTO handoff", limit: Self.limit)
         defer { fault.remove() }
 
         let result = recorder.recordHandoff(
@@ -143,14 +143,15 @@ final class PendingBackupStoreBindingFailureTests: XCTestCase {
         var events: [PendingRuntimeEvent] = []
         for await event in recorder.events { events.append(event) }
 
-        XCTAssertTrue(fault.lowered, "The handoff transaction must commit before the time read fails")
+        XCTAssertTrue(fault.lowered, "The time read must fail after the handoff write")
         XCTAssertFalse(fault.stepped, "The follow-up read whose key bind failed must not step")
-        XCTAssertEqual(result, .failed, "A durable write with an unreadable time must remain retryable")
+        XCTAssertEqual(result, .failed, "An unreadable receipt must roll back and remain retryable")
         XCTAssertEqual(events, [], "A failed time read must not publish the replay with the current clock time")
         XCTAssertTrue(ledger.replacementHandoffs().isEmpty, "The unreadable handoff must not reach replacement state")
         fault.remove()
         try assertBindFailureRecorded()
         XCTAssertEqual(store.latestHandoffsRead(for: [key])[key], .readable(current))
+        XCTAssertEqual(store.handoffRead(for: key, revision: earlier.revision), .readable(earlier))
 
         let retry = PendingBackupEventRecorder(store: store, replacementLedger: ledger, now: { replayTime })
         XCTAssertEqual(

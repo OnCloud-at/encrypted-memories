@@ -95,74 +95,119 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
     /// the same transaction schedules that photo for the Proton trash. With `trashesExcluded` false, an excluded source
     /// records nothing and the answer is `.failed`, so the record never schedules a trash.
     public func recordHandoff(_ handoff: PendingHandoff, trashesExcluded: Bool) -> PendingHandoffOutcome {
+        recordVerifiedHandoff(handoff, trashesExcluded: trashesExcluded)?.outcome ?? .failed
+    }
+
+    public func recordVerifiedHandoff(_ handoff: PendingHandoff, trashesExcluded: Bool) -> PendingRecordedHandoff? {
         connection.withLock {
             var outcome = PendingHandoffOutcome.recorded
+            var verified: PendingHandoff?
             let committed = transaction {
-                if !trashesExcluded {
-                    guard case .readable(let state) = sourceStateLocked(handoff.key), state?.desired != .excluded else {
-                        return false
-                    }
-                }
-                // A handoff of this revision that this build cannot read stays as it is (#982).
-                guard case .readable = handoffReadLocked(handoff.key, revision: handoff.revision) else { return false }
-                guard insertHandoffLocked(handoff) else { return false }
-                guard case .readable(let current) = sourceStateLocked(handoff.key) else { return false }
-                guard let state = current, state.desired == .excluded, handoff.kind == .uploaded else { return true }
-                outcome = .excludedRemoteNeedsTrash
-                guard !handoff.remote.nodeID.isEmpty,
-                    let duties = trashDutiesLocked(for: handoff.key, generation: state.generation)
+                guard case .readable(let prior) = sourceStateLocked(handoff.key),
+                    trashesExcluded || prior?.desired != .excluded,
+                    case .readable = handoffReadLocked(handoff.key, revision: handoff.revision),
+                    insertHandoffLocked(handoff),
+                    case .readable(let current) = sourceStateLocked(handoff.key)
                 else { return false }
-                // Receipt replay must not re-arm a photo this delete already trashed.
-                if duties.completed.contains(handoff.remote) { return true }
-                guard
-                    writeTrashMetadata(
-                        for: handoff.key, remote: handoff.remote, completed: false, generation: state.generation),
-                    writeTrashProof(for: handoff.key, remote: handoff.remote)
-                else { return false }
-                // The delete of an unfinished edit still owes the trash of the earlier upload. That photo stays the
-                // state's photo; its completed trash moves on to this handoff, see `completeEffectResult`.
-                if state.needsRemoteTrash, let pending = state.remote, pending.nodeID != handoff.remote.nodeID {
-                    return true
+                if let state = current, state.desired == .excluded, handoff.kind == .uploaded {
+                    guard trashesExcluded, recordExcludedUploadLocked(handoff, state: state) else { return false }
+                    outcome = .excludedRemoteNeedsTrash
                 }
-                return execute(
-                    """
-                    UPDATE source_state
-                    SET needs_remote_trash=1, needs_remote_restore=0, remote_volume_id=?, remote_link_id=?,
-                        next_attempt_at=?, updated_at=?
-                    WHERE source_kind=? AND source_id=?;
-                    """
-                ) { stmt in
-                    try connection.bindText(stmt, 1, handoff.remote.volumeID)
-                    try connection.bindText(stmt, 2, handoff.remote.nodeID)
-                    sqlite3_bind_double(stmt, 3, handoff.createdAt.timeIntervalSince1970)
-                    sqlite3_bind_double(stmt, 4, handoff.createdAt.timeIntervalSince1970)
-                    try connection.bindText(stmt, 5, handoff.key.kind.rawValue)
-                    try connection.bindText(stmt, 6, handoff.key.identifier)
-                }
+                verified = verifiedHandoffLocked(handoff)
+                return verified != nil
             }
-            return committed ? outcome : .failed
+            guard committed, let verified else { return nil }
+            return PendingRecordedHandoff(handoff: verified, outcome: outcome)
         }
     }
 
-    /// `recordHandoff(_:trashesExcluded: false)` for several handoffs in one transaction. The answers follow the order of
-    /// `handoffs`. A handoff that the single record refuses (the person excluded its source, or a stored handoff of its
-    /// revision cannot be read) writes nothing and answers `.failed`; it changes no other handoff. A failed write
-    /// rolls the whole batch back, and every answer is `.failed`.
+    private func recordExcludedUploadLocked(_ handoff: PendingHandoff, state: PendingSourceState) -> Bool {
+        guard !handoff.remote.nodeID.isEmpty,
+            let duties = trashDutiesLocked(for: handoff.key, generation: state.generation)
+        else { return false }
+        if duties.completed.contains(handoff.remote) { return true }
+        guard
+            writeTrashMetadata(
+                for: handoff.key, remote: handoff.remote, completed: false, generation: state.generation),
+            writeTrashProof(for: handoff.key, remote: handoff.remote)
+        else { return false }
+        // Satisfy the earlier upload's trash duty before selecting this upload as the next target.
+        if state.needsRemoteTrash, let pending = state.remote, pending.nodeID != handoff.remote.nodeID { return true }
+        return execute(
+            """
+            UPDATE source_state
+            SET needs_remote_trash=1, needs_remote_restore=0, remote_volume_id=?, remote_link_id=?,
+                next_attempt_at=?, updated_at=?
+            WHERE source_kind=? AND source_id=?;
+            """
+        ) { stmt in
+            try connection.bindText(stmt, 1, handoff.remote.volumeID)
+            try connection.bindText(stmt, 2, handoff.remote.nodeID)
+            sqlite3_bind_double(stmt, 3, handoff.createdAt.timeIntervalSince1970)
+            sqlite3_bind_double(stmt, 4, handoff.createdAt.timeIntervalSince1970)
+            try connection.bindText(stmt, 5, handoff.key.kind.rawValue)
+            try connection.bindText(stmt, 6, handoff.key.identifier)
+        }
+    }
+
+    /// Each answer follows the input order. A refused source is preserved. An inconsistent write rolls back the batch.
     public func recordFoundHandoffs(_ handoffs: [PendingHandoff]) -> [PendingHandoffOutcome] {
+        recordVerifiedFoundHandoffs(handoffs, inheriting: [:]).map { $0?.outcome ?? .failed }
+    }
+
+    public func recordVerifiedFoundHandoffs(
+        _ handoffs: [PendingHandoff], inheriting priorRevisions: [PendingSourceKey: Set<UploadBackupRevision>]
+    ) -> [PendingRecordedHandoff?] {
         guard !handoffs.isEmpty else { return [] }
         return connection.withLock {
-            var outcomes = [PendingHandoffOutcome](repeating: .failed, count: handoffs.count)
-            let committed = transaction {
-                for (index, handoff) in handoffs.enumerated() {
-                    guard case .readable(let state) = sourceStateLocked(handoff.key), state?.desired != .excluded,
-                        case .readable = handoffReadLocked(handoff.key, revision: handoff.revision)
-                    else { continue }
-                    guard insertHandoffLocked(handoff) else { return false }
-                    outcomes[index] = .recorded
+            let failed = [PendingRecordedHandoff?](repeating: nil, count: handoffs.count)
+            var preimages: [PendingHandoffRead] = []
+            var refusedWrites = Set<Int>()
+
+            func attempt(retrying: Bool) -> [PendingRecordedHandoff?]? {
+                var recorded = failed
+                let committed = transaction {
+                    if !retrying {
+                        preimages = handoffs.map { handoffReadLocked($0.key, revision: $0.revision) }
+                    }
+                    let writable = handoffs.indices.filter { index in
+                        let handoff = handoffs[index]
+                        guard !refusedWrites.contains(index), case .readable = preimages[index],
+                            case .readable(let state) = sourceStateLocked(handoff.key), state?.desired != .excluded
+                        else { return false }
+                        return inheritanceMatches(handoff)
+                    }
+                    let written = Set(writable)
+                    guard writable.allSatisfy({ insertHandoffLocked(handoffs[$0]) }) else { return false }
+                    for (index, handoff) in handoffs.enumerated() {
+                        guard written.contains(index) else {
+                            // A trigger on one source can write another source, even one this attempt did not insert.
+                            guard handoffReadLocked(handoff.key, revision: handoff.revision) == preimages[index] else {
+                                return false
+                            }
+                            continue
+                        }
+                        guard let verified = verifiedHandoffLocked(handoff), inheritanceMatches(handoff) else {
+                            refusedWrites.insert(index)
+                            continue
+                        }
+                        recorded[index] = PendingRecordedHandoff(handoff: verified, outcome: .recorded)
+                    }
+                    return writable.allSatisfy { recorded[$0] != nil }
                 }
-                return true
+                return committed ? recorded : nil
             }
-            return committed ? outcomes : [PendingHandoffOutcome](repeating: .failed, count: handoffs.count)
+
+            func inheritanceMatches(_ handoff: PendingHandoff) -> Bool {
+                priorRevisions[handoff.key]?.allSatisfy { revision in
+                    let prior = handoffReadLocked(handoff.key, revision: revision).handoff
+                    return prior?.remote == handoff.remote && prior?.acknowledged == false
+                } ?? true
+            }
+
+            if let recorded = attempt(retrying: false) { return recorded }
+            guard !refusedWrites.isEmpty else { return failed }
+            return attempt(retrying: true) ?? failed
         }
     }
 
@@ -271,6 +316,46 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                     }
                 }
             }
+        }
+    }
+
+    public func acknowledgeListedHandoffs(_ handoffs: Set<PendingHandoffIdentity>) -> Set<PendingHandoffIdentity>? {
+        connection.withLock {
+            var acknowledged = Set<PendingHandoffIdentity>()
+            let committed = transaction {
+                for listed in handoffs {
+                    guard case .readable(let current) = handoffReadLocked(listed.key, revision: listed.revision) else {
+                        return false
+                    }
+                    guard current?.remote == listed.remote else { continue }
+                    let latest = latestHandoffLocked(listed.key).handoff
+                    let includesPredecessors = latest?.revision == listed.revision && latest?.remote == listed.remote
+                    guard
+                        execute(
+                            """
+                            UPDATE handoff SET acknowledged=1
+                            WHERE source_kind=?1 AND source_id=?2 AND kind IN (\(Self.sqlList(PendingHandoffKind.self)))
+                              AND remote_volume_id=?4 AND remote_link_id=?5 AND (revision_us=?3 OR ?6=1) AND EXISTS (
+                                SELECT 1 FROM handoff listed WHERE listed.source_kind=?1 AND listed.source_id=?2
+                                  AND listed.revision_us=?3 AND listed.remote_volume_id=?4 AND listed.remote_link_id=?5
+                              );
+                            """,
+                            bind: { stmt in
+                                try bindKey(stmt, listed.key)
+                                sqlite3_bind_int64(stmt, 3, listed.revision.rawValue)
+                                try connection.bindText(stmt, 4, listed.remote.volumeID)
+                                try connection.bindText(stmt, 5, listed.remote.nodeID)
+                                sqlite3_bind_int(stmt, 6, includesPredecessors ? 1 : 0)
+                            })
+                    else { return false }
+                    acknowledged.insert(listed)
+                }
+                return acknowledged.allSatisfy { listed in
+                    let persisted = handoffReadLocked(listed.key, revision: listed.revision).handoff
+                    return persisted?.remote == listed.remote && persisted?.acknowledged == true
+                }
+            }
+            return committed ? acknowledged : nil
         }
     }
 
@@ -1412,6 +1497,14 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
             })
     }
 
+    /// Reads the proof before commit so an incorrect row cannot become durable evidence for a later operation.
+    private func verifiedHandoffLocked(_ expected: PendingHandoff) -> PendingHandoff? {
+        guard case .readable(let stored?) = handoffReadLocked(expected.key, revision: expected.revision),
+            stored.remote == expected.remote, stored.kind == expected.kind
+        else { return nil }
+        return stored
+    }
+
     /// The handoff of `revision`, or `unreadable` when its query failed or its row does not decode.
     private func handoffReadLocked(_ key: PendingSourceKey, revision: UploadBackupRevision) -> PendingHandoffRead {
         let read = handoffsReadLocked(where: "source_kind=? AND source_id=? AND revision_us=?") { stmt in
@@ -1941,9 +2034,13 @@ public protocol PendingBackupStore: UploadBackupExclusionFiltering, AnyObject, S
     /// Records that a revision has a Proton photo, and schedules the Proton trash when the person excluded it. With
     /// `trashesExcluded` false, an excluded source records nothing and the answer is `.failed`.
     func recordHandoff(_ handoff: PendingHandoff, trashesExcluded: Bool) -> PendingHandoffOutcome
+    func recordVerifiedHandoff(_ handoff: PendingHandoff, trashesExcluded: Bool) -> PendingRecordedHandoff?
     /// `recordHandoff(_:trashesExcluded: false)` for several handoffs in one transaction: the answers follow the order of
     /// `handoffs`, a refused handoff answers `.failed` and changes no other, and a failed write answers `.failed` for all.
     func recordFoundHandoffs(_ handoffs: [PendingHandoff]) -> [PendingHandoffOutcome]
+    func recordVerifiedFoundHandoffs(
+        _ handoffs: [PendingHandoff], inheriting priorRevisions: [PendingSourceKey: Set<UploadBackupRevision>]
+    ) -> [PendingRecordedHandoff?]
     /// Display only: handoffs without an acknowledgement. A handoff that cannot be read stays out.
     func unacknowledgedHandoffs() -> [PendingHandoff]
     /// The stored handoff of one revision, or `unreadable` when its query failed or its row did not decode.
@@ -1956,7 +2053,7 @@ public protocol PendingBackupStore: UploadBackupExclusionFiltering, AnyObject, S
     func handoffsRead(forRemoteLinkIDs linkIDs: [String]) -> PendingHandoffsRead
     /// Marks these handoffs acknowledged. False when the write failed.
     @discardableResult
-    func acknowledgeHandoffs(_ handoffs: [(PendingSourceKey, UploadBackupRevision)]) -> Bool
+    func acknowledgeListedHandoffs(_ handoffs: Set<PendingHandoffIdentity>) -> Set<PendingHandoffIdentity>?
     /// Deletes acknowledged handoffs older than the cutoff. False when the write failed.
     @discardableResult
     func pruneAcknowledgedHandoffs(olderThan cutoff: Date) -> Bool
