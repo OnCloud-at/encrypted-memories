@@ -74,6 +74,104 @@ import Testing
         await fixture.close()
     }
 
+    /// A listing that is shown before its proof is complete (after a lost event history) is a library that can still lag
+    /// the server. The sources admit it like the saved library, which deletes no thumbnail, search entry or saved
+    /// place; the launch line ends all the same, because the person sees the library.
+    @Test(.timeLimit(.minutes(1)))
+    func anUnprovenListingIsShownAsTheSavedLibraryAndEndsTheLaunchLine() async throws {
+        let fixture = try await AdmissionFixture(answers: [.accepted, .accepted], cached: true)
+        await fixture.library.setProven(false)
+        await fixture.timeline.load()
+
+        #expect(fixture.admitter.authorities == [.cached, .cached], "nothing authorizes a deletion")
+        #expect(fixture.timeline.wholeLibraryUIDs == fixture.library.uids, "the listing is shown")
+        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .cached)
+        #expect(!fixture.timeline.libraryAwaitsConfirmation, "the line ends")
+        #expect(fixture.timeline.wholeLibraryLocationRevision == nil, "no saved place is pruned")
+        await fixture.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theProvenListingThatFollowsIsAdmittedAsAuthoritative() async throws {
+        let fixture = try await AdmissionFixture(answers: Array(repeating: .accepted, count: 5), cached: true)
+        await fixture.library.setProven(false)
+        await fixture.timeline.load()
+
+        // A second listing that differs is shown, and it is still not confirmed.
+        await fixture.library.add(admissionItem("corrected"))
+        #expect(await fixture.timeline.refreshLibrary().failureReason == nil)
+        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .cached)
+        #expect(fixture.timeline.wholeLibraryUIDs.contains(admissionItem("corrected").uid))
+
+        // A listing that equals the shown library changes nothing, and it is still not confirmed.
+        #expect(await fixture.timeline.refreshLibrary().failureReason == nil)
+        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .cached)
+        #expect(fixture.timeline.wholeLibraryLocationRevision == nil)
+
+        await fixture.library.setProven(true)
+        #expect(await fixture.timeline.refreshLibrary().failureReason == nil)
+        #expect(fixture.admitter.authorities == [.cached, .cached, .cached, .cached, .authoritative])
+        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .authoritative)
+        #expect(fixture.timeline.wholeLibraryLocationRevision != nil, "the proven library is known for location work")
+        await fixture.close()
+    }
+
+    /// The listing of the first load settles the whole library while another route is shown. It is still a library that
+    /// can lag the server, so it is admitted like the saved library, and the launch line ends. The host that has no
+    /// source inventory (macOS) takes the authority of this model straight, so the model itself must not confirm it.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func anUnprovenListingThatSettlesDuringARouteSwitchIsNotConfirmed(admits: Bool) async throws {
+        let fixture = try await AdmissionFixture(
+            answers: [.accepted, .accepted], cached: true, holdsListing: true, admits: admits)
+        await fixture.library.setProven(false)
+        let loading = Task { await fixture.timeline.load() }
+        await fixture.library.waitForHeldListing()
+        await fixture.timeline.select(PhotoFilter.album(id: "other", title: "Other"))
+        await fixture.library.releaseListing()
+        await loading.value
+
+        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .cached)
+        #expect(fixture.timeline.wholeLibraryUIDs == fixture.library.uids, "the library is known for the viewer")
+        #expect(fixture.timeline.wholeLibraryLocationRevision == nil, "no saved place is pruned")
+        #expect(fixture.timeline.launchRefreshRetired, "the line ends")
+        if admits { #expect(fixture.admitter.authorities == [.cached, .cached]) }
+        await fixture.close()
+    }
+
+    /// The read for the Map and the album picker under another route has the same rule.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func anUnprovenListingThatThePickerReadsIsNotConfirmed(admits: Bool) async throws {
+        let fixture = try await AdmissionFixture(
+            answers: Array(repeating: .accepted, count: 6), cached: true, admits: admits)
+        await fixture.library.setProven(false)
+        await fixture.timeline.load()
+        await fixture.timeline.select(PhotoFilter.album(id: "other", title: "Other"))
+
+        _ = await fixture.timeline.loadWholeLibraryIfNeeded()
+
+        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .cached)
+        #expect(fixture.timeline.wholeLibraryLocationRevision == nil, "no saved place is pruned")
+        if admits { #expect(Set(fixture.admitter.authorities) == [.cached], "nothing authorizes a deletion") }
+        await fixture.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func anUnprovenListingDoesNotLowerAConfirmedLibrary() async throws {
+        let fixture = try await AdmissionFixture(answers: [.accepted, .accepted])
+        await fixture.timeline.load()
+        let shown = fixture.timeline.wholeLibraryUIDs
+        await fixture.library.add(admissionItem("lagging"))
+        await fixture.library.setProven(false)
+
+        let result = await fixture.timeline.refreshLibrary()
+
+        #expect(result.failureReason == .superseded)
+        #expect(fixture.timeline.wholeLibraryUIDs == shown)
+        #expect(fixture.timeline.wholeLibraryInventoryAuthority == .authoritative)
+        #expect(fixture.admitter.authorities == [.authoritative], "the unproven listing was not even offered")
+        await fixture.close()
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [TimelineViewModel.WholeLibraryAdmission.rejected, .superseded])
     func aRefreshThatTheSourcesDoNotAdmitShowsNothingAndStaysSilent(
         answer: TimelineViewModel.WholeLibraryAdmission
@@ -494,6 +592,16 @@ private actor AdmissionLibrary: PhotosRepository, PhotoLibraryProvider, LibraryC
     private var listingStart: Date?
     func setListingStart(_ start: Date?) { listingStart = start }
 
+    private var isProven = true
+    func setProven(_ proven: Bool) { isProven = proven }
+
+    private var holdWaiter: CheckedContinuation<Void, Never>?
+    /// Returns when a listing is held, at once when one is held already. No clock and no polling.
+    func waitForHeldListing() async {
+        if held != nil { return }
+        await withCheckedContinuation { holdWaiter = $0 }
+    }
+
     func loadTimeline() async throws -> [TimelineSection] { admissionSections(items) }
 
     func loadTimelineSnapshot() async throws -> TimelineLoadSnapshot {
@@ -504,10 +612,15 @@ private actor AdmissionLibrary: PhotosRepository, PhotoLibraryProvider, LibraryC
         }
         if holdsListing, held == nil, !isHeld {
             isHeld = true
-            await withCheckedContinuation { held = $0 }
+            await withCheckedContinuation {
+                held = $0
+                holdWaiter?.resume()
+                holdWaiter = nil
+            }
         }
         return TimelineLoadSnapshot(
-            sections: admissionSections(items), validationToken: "token-\(items.count)", listingStartedAt: listingStart)
+            sections: admissionSections(items), validationToken: "token-\(items.count)", listingStartedAt: listingStart,
+            isProven: isProven)
     }
 
     func cachedTimelineSnapshot() async -> CachedTimelineSnapshot? {

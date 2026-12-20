@@ -12,12 +12,15 @@ struct TimelineLoadCommitDecision: Equatable {
 }
 
 enum TimelineLoadCommitPolicy {
+    /// `continuityProofPending` is true for a listing after a lost event history that the quiet window has not proven
+    /// yet. Its library can be shown, but it is not saved and its cursor is not kept.
     static func decide(
         startEventToken: String,
         endEventToken: String,
-        enrichmentComplete: Bool
+        enrichmentComplete: Bool,
+        continuityProofPending: Bool = false
     ) -> TimelineLoadCommitDecision {
-        guard enrichmentComplete else {
+        guard enrichmentComplete, !continuityProofPending else {
             return TimelineLoadCommitDecision(
                 persistedValidationToken: nil,
                 monitorBaseline: ""
@@ -167,7 +170,9 @@ final class TimelineContinuityRecoveryCoordinator: @unchecked Sendable {
         return try await fetch()
     }
 
-    /// Records one stable, authoritative inventory pass. A non-ready decision always remains uncommitted.
+    /// Records one authoritative inventory pass. A pass that the quiet window has not proven yet returns
+    /// `recoveryQualified == false`: the caller may show its library, but must not save it. A pass whose cursor moved or
+    /// whose event history was lost again throws, and the caller shows nothing.
     func qualify(
         startCursor: String,
         inventoryFingerprint: String,
@@ -177,7 +182,8 @@ final class TimelineContinuityRecoveryCoordinator: @unchecked Sendable {
         // A failed final save must cause a fresh inventory and a fresh post-list event probe on retry. Keep this
         // probe inside the same seam instead of reusing an earlier observation from the caller.
         let probe = try await postInventoryProbe()
-        let ready = lock.withLock { () -> Bool in
+        // Nil: the window restarted, so this pass proves nothing and the caller shows nothing.
+        let ready = lock.withLock { () -> Bool? in
             switch TimelineContinuityRecoveryPolicy.decide(
                 previous: storedState,
                 startCursor: startCursor,
@@ -188,7 +194,7 @@ final class TimelineContinuityRecoveryCoordinator: @unchecked Sendable {
             ) {
             case .restartWindow:
                 storedState = nil
-                return false
+                return nil
             case .wait(let nextState):
                 storedState = nextState
                 return false
@@ -196,8 +202,8 @@ final class TimelineContinuityRecoveryCoordinator: @unchecked Sendable {
                 return true
             }
         }
-        guard ready else { throw TimelineContinuityRecoveryPendingError() }
-        return TimelineContinuityQualification(endCursor: probe.cursor, recoveryQualified: true)
+        guard let ready else { throw TimelineContinuityRecoveryPendingError() }
+        return TimelineContinuityQualification(endCursor: probe.cursor, recoveryQualified: ready)
     }
 
     /// Runs the real inventory-and-token save boundary. A qualified recovery clears its memory-only proof only

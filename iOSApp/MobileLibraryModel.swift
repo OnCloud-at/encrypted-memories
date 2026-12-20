@@ -806,12 +806,21 @@ final class MobileLibraryModel {
         await timeline.commitTrash(uids: uids)
         try requireCurrentMutation(mutationLease)
         publishSmartSearchInventory(timeline.wholeLibraryTimeline.items)
+        await retainSavedPlaces(of: timeline, sessionLease: locationStoreLease)
+        try requireCurrentMutation(mutationLease)
+    }
+
+    /// Drops the saved places of photos that left the library, after a trash or a restore. Only a confirmed library
+    /// prunes: a library that is shown before its listing is proven (or the saved library at launch) can lack photos that
+    /// still exist, and the next confirmed library prunes then.
+    private func retainSavedPlaces(of timeline: TimelineViewModel, sessionLease: PhotoLocationStore.SessionLease?) async
+    {
+        guard timeline.wholeLibraryInventoryAuthority == .authoritative else { return }
         await locationIndex.retainOnly(
             Set(timeline.wholeLibraryUIDs),
-            persistTo: locationStoreLease == nil ? nil : locationStore,
-            sessionLease: locationStoreLease
+            persistTo: sessionLease == nil ? nil : locationStore,
+            sessionLease: sessionLease
         )
-        try requireCurrentMutation(mutationLease)
     }
 
     private func replaceDuplicates(using finder: (any ExactDuplicateMerging)?) {
@@ -870,11 +879,7 @@ final class MobileLibraryModel {
         await timeline.commitRestore(items)
         try requireCurrentMutation(mutationLease)
         publishSmartSearchInventory(timeline.wholeLibraryTimeline.items)
-        await locationIndex.retainOnly(
-            Set(timeline.wholeLibraryUIDs),
-            persistTo: locationStoreLease == nil ? nil : locationStore,
-            sessionLease: locationStoreLease
-        )
+        await retainSavedPlaces(of: timeline, sessionLease: locationStoreLease)
         try requireCurrentMutation(mutationLease)
         if shouldRestartLocationCrawl {
             locationCrawl.prepareRestart()
