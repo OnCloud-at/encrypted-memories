@@ -5,8 +5,12 @@ import importlib.util
 import json
 import base64
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
+from urllib.parse import quote
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "verify-ml-release-pair.py"
@@ -449,7 +453,7 @@ BASE = "https://models.oncloud.at/models/"
 
 
 def artifact(model_id: str, revision: str, path: str, digest: str = "a" * 64, size: int = 7) -> dict:
-    return {"path": path, "url": f"{BASE}{model_id}/{revision}/{path}", "sha256": digest, "bytes": size}
+    return {"path": path, "url": f"{BASE}{model_id}/{revision}/{quote(path)}", "sha256": digest, "bytes": size}
 
 
 class ModularCatalogTests(unittest.TestCase):
@@ -459,9 +463,11 @@ class ModularCatalogTests(unittest.TestCase):
     write_pointer = VerifyMLReleasePairTests.write_pointer
     refresh_manifest_files = VerifyMLReleasePairTests.refresh_manifest_files
 
-    def make_modular_pair(self) -> tuple[tempfile.TemporaryDirectory[str], Path, dict]:
+    def make_modular_pair(
+        self, full_path: str = "Model.mlmodelc/weights.bin"
+    ) -> tuple[tempfile.TemporaryDirectory[str], Path, dict]:
         temporary, root, manifest = self.make_pair()
-        full = [artifact("model-one", "revision-1", "Model.mlmodelc/weights.bin")]
+        full = [artifact("model-one", "revision-1", full_path)]
         v2 = json.loads((root / "catalog-v2.json").read_text(encoding="utf-8"))
         v2["models"][0]["artifacts"] = full
         v2["models"][0]["capabilities"] = ["imageEmbedding", "textEmbedding"]
@@ -501,11 +507,144 @@ class ModularCatalogTests(unittest.TestCase):
     def modular(self, root: Path) -> dict:
         return json.loads((root / "catalog-v3.json").read_text(encoding="utf-8"))
 
-    def test_accepts_a_pair_with_its_modular_catalog(self) -> None:
+    @staticmethod
+    def signed_payload(*arguments, keys) -> str:
+        if arguments[0] == "--pointer-payload":
+            pointer = json.loads(arguments[1].read_text(encoding="utf-8"))
+            return json.dumps(pointer["payload"])
+        return "Catalog signature is valid"
+
+    def test_rejects_a_dummy_modular_catalog_signature(self) -> None:
         temporary, root, _ = self.make_modular_pair()
         self.addCleanup(temporary.cleanup)
 
-        self.assertEqual(MODULE.verify_pair(root)[1], 4)
+        with self.assertRaisesRegex(ValueError, "Catalog signature is invalid"):
+            MODULE.verify_pair(root)
+
+    def test_rejects_a_dummy_downloaded_modular_pointer_signature(self) -> None:
+        temporary, root, _ = self.make_modular_pair()
+        self.addCleanup(temporary.cleanup)
+
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--modular-pointer", str(root / "active-v3.json")],
+            capture_output=True, text=True,
+        )
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Active pointer signature is invalid", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(len(result.stderr.splitlines()), 1)
+
+    def test_cli_reports_validation_and_io_errors_without_tracebacks(self) -> None:
+        temporary, root, manifest = self.make_pair()
+        self.addCleanup(temporary.cleanup)
+        manifest_path = root / "release-pair.json"
+        self.write_pointer(root, hashlib.sha256(manifest_path.read_bytes()).hexdigest())
+        pointer_path = (root / "active-pair.json").rename(root / "bad-pointer.json")
+        pointer = json.loads(pointer_path.read_text(encoding="utf-8"))
+        pointer["algorithm"] = []
+        pointer_path.write_text(json.dumps(pointer), encoding="utf-8")
+        cases = {
+            "missing V3 files": ([str(root), "--require-modular"], 1, "modular catalog file set is incomplete"),
+            "missing pointer": (["--pointer", str(root / "missing.json")], 1, "No such file or directory"),
+            "pointer algorithm type": (["--pointer", str(pointer_path)], 1, "pointer signature algorithm is invalid"),
+            "missing mode": ([], 2, "directory is required"),
+        }
+        for name, (arguments, code, cause) in cases.items():
+            with self.subTest(name):
+                result = subprocess.run([sys.executable, "-B", str(SCRIPT), *arguments], capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn(cause, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                if code == 1:
+                    self.assertEqual(len(result.stderr.splitlines()), 1)
+
+        invalid_path = dict(manifest["files"][0], path=[])
+        invalid_files = [invalid_path, *manifest["files"][1:]]
+        for document, cause in (
+            ([], "release pair must be an object"),
+            (dict(manifest, files=invalid_files), "release pair file set is invalid"),
+            (dict(manifest, extra={"value": float("nan")}), "non-standard JSON constant: NaN"),
+            (dict(manifest, extra={"value": float("inf")}), "non-standard JSON constant: Infinity"),
+            (dict(manifest, extra={"value": float("-inf")}), "non-standard JSON constant: -Infinity"),
+        ):
+            with self.subTest(cause):
+                manifest_path.write_text(json.dumps(document), encoding="utf-8")
+                result = subprocess.run([sys.executable, "-B", str(SCRIPT), str(root)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stderr.splitlines(), [cause])
+
+    def test_accepts_percent_encoded_full_artifact_name(self) -> None:
+        temporary, root, _ = self.make_modular_pair("Model.mlmodelc/weights file.bin")
+        self.addCleanup(temporary.cleanup)
+
+        for explicit_base in (None, BASE):
+            with self.subTest(explicit_base=explicit_base):
+                with patch.object(MODULE, "verify_pinned_signature", side_effect=self.signed_payload):
+                    self.assertEqual(MODULE.verify_pair(root, artifact_base_url=explicit_base)[1], 4)
+
+    def test_modular_pointer_requires_unique_fields_and_the_signed_payload(self) -> None:
+        temporary, root, _ = self.make_modular_pair()
+        self.addCleanup(temporary.cleanup)
+        pointer = root / "active-v3.json"
+        source = pointer.read_text(encoding="utf-8")
+        duplicate = source.replace('"schemaVersion": 3', '"schemaVersion": 3, "schemaVersion": 3', 1)
+        payload = json.loads(source)["payload"]
+        other_payload = dict(payload, catalogSequence=5)
+
+        for mode, arguments in {"directory": [str(root)], "pointer": ["--modular-pointer", str(pointer)]}.items():
+            with self.subTest(mode=mode), patch.object(sys, "argv", [str(SCRIPT), *arguments]):
+                pointer.write_text(duplicate, encoding="utf-8")
+                with patch.object(MODULE, "verify_pinned_signature", side_effect=self.signed_payload) as verifier:
+                    with self.assertRaisesRegex(ValueError, "duplicate JSON key: schemaVersion"):
+                        MODULE.main()
+                    verifier.assert_not_called()
+
+                pointer.write_text(source, encoding="utf-8")
+                with patch.object(MODULE, "verify_pinned_signature", return_value=json.dumps(other_payload)):
+                    with self.assertRaisesRegex(ValueError, "payload differs from the signed payload"):
+                        MODULE.main()
+
+    def test_modular_artifact_urls_must_match_the_requested_base(self) -> None:
+        cases = {
+            "different scheme": (BASE.replace("https:", "http:"), "", BASE),
+            "different host": ("https://assets.example.test/models/", "", BASE),
+            "different port": ("https://models.oncloud.at:8443/models/", "", BASE),
+            "different prefix": ("https://models.oncloud.at/other/", "", BASE),
+            "encoded dot segment": (BASE + "%2e%2e/", "", BASE),
+            "encoded slash": (BASE + "nested%2Fname/", "", BASE),
+            "encoded backslash": (BASE + "nested%5Cname/", "", BASE),
+            "userinfo": ("https://user@models.oncloud.at/models/", "", BASE),
+            "empty userinfo": ("https://@models.oncloud.at/models/", "", BASE),
+            "empty query": (BASE, "?", BASE),
+            "empty fragment": (BASE, "#", BASE),
+            "encoded dot in base": (BASE + "%2e/", "", BASE + "%2e/"),
+            "encoded slash in base": (BASE + "%2f/", "", BASE + "%2f/"),
+            "encoded backslash in base": (BASE + "%5c/", "", BASE + "%5c/"),
+            "empty userinfo in base": (BASE, "", "https://@models.oncloud.at/models/"),
+            "empty query in base": (BASE, "", BASE + "?"),
+            "empty fragment in base": (BASE, "", BASE + "#"),
+        }
+        for name, (prefix, terminator, expected_base) in cases.items():
+            with self.subTest(name):
+                temporary, root, manifest = self.make_modular_pair()
+                self.addCleanup(temporary.cleanup)
+                for catalog_name in ("catalog-v1.json", "catalog-v2.json", "catalog-v3.json"):
+                    file = root / catalog_name
+                    document = file.read_text(encoding="utf-8").replace(BASE, prefix)
+                    suffix = '/model-one/revision-1/Model.mlmodelc/weights.bin'
+                    document = document.replace(suffix + '"', suffix + terminator + '"')
+                    file.write_text(document, encoding="utf-8")
+                self.refresh_manifest_files(root, manifest)
+                pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
+                self.write_modular(root, pair_id, self.modular(root))
+
+                arguments = [str(SCRIPT), str(root), "--artifact-base-url", expected_base]
+                message = "public HTTPS directory" if expected_base != BASE else "untrusted artifact URL"
+                with patch.object(sys, "argv", arguments):
+                    with patch.object(MODULE, "verify_pinned_signature", side_effect=self.signed_payload):
+                        with self.assertRaisesRegex(ValueError, message):
+                            MODULE.main()
 
     def test_rejects_a_modular_catalog_that_diverges_from_the_current_catalog(self) -> None:
         pair_id_of = lambda root: hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
@@ -670,7 +809,8 @@ class ModularCatalogTests(unittest.TestCase):
         pair_id = hashlib.sha256((root / "release-pair.json").read_bytes()).hexdigest()
         self.write_pointer(root, pair_id)
 
-        self.assertEqual(MODULE.verify_pair(root, pair_id), (pair_id, 4))
+        with patch.object(MODULE, "verify_pinned_signature", side_effect=self.signed_payload):
+            self.assertEqual(MODULE.verify_pair(root, pair_id), (pair_id, 4))
         names = {item["name"] for item in json.loads((root / "active-pair.json").read_text())["payload"]["objects"]}
         self.assertEqual(names, MODULE.POINTER_OBJECT_NAMES)
         self.assertFalse(names & MODULE.MODULAR_OBJECT_NAMES)

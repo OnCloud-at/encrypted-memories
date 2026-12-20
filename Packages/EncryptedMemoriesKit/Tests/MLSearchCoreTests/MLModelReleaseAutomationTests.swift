@@ -770,12 +770,33 @@ import Testing
             contentsOf: plain.output.appendingPathComponent("publish-r2.sh"), encoding: .utf8)
         #expect(!plainPublisher.contains("active-v3.json"))
 
-        // The checks of the release workflow accept the pair and its modular catalog, and refuse a changed copy.
+        // The pair verifier accepts the signed release and rejects changes to its catalog or pointer.
+        let keys = try trustedKeys(modular).path
         let verifier = Self.repositoryRoot.appendingPathComponent("scripts/verify-ml-release-pair.py")
         let accepted = try Self.run(
             executable: URL(fileURLWithPath: "/usr/bin/env"),
-            arguments: ["python3", verifier.path, modular.output.path])
+            arguments: ["python3", verifier.path, modular.output.path, "--require-modular", "--keys", keys])
         #expect(accepted.status == 0, Comment(rawValue: accepted.error))
+        let fetched = modular.root.appendingPathComponent("fetched", isDirectory: true)
+        try FileManager.default.createDirectory(at: fetched, withIntermediateDirectories: false)
+        for name in [
+            "release-pair.json", "active-pair.json", "catalog-v1.json", "catalog-v1.sig", "catalog-v2.json",
+            "catalog-v2.sig", "catalog-v3.json", "catalog-v3.sig", "active-v3.json",
+        ] {
+            try FileManager.default.copyItem(
+                at: modular.output.appendingPathComponent(name), to: fetched.appendingPathComponent(name))
+        }
+        let pointerFile = fetched.appendingPathComponent("active-v3.json")
+        var changedPointer = modularPointer
+        let signature = try #require((changedPointer["signature"] as? String).flatMap { Data(base64Encoded: $0) })
+        changedPointer["signature"] = Data(repeating: 0, count: signature.count).base64EncodedString()
+        try Self.writeJSON(changedPointer, to: pointerFile)
+        let rejectedPointer = try Self.run(
+            executable: URL(fileURLWithPath: "/usr/bin/env"),
+            arguments: ["python3", verifier.path, fetched.path, "--require-modular", "--keys", keys])
+        #expect(rejectedPointer.status != 0)
+        #expect(rejectedPointer.error.contains("Active pointer signature is invalid"))
+
         let tampered = modular.root.appendingPathComponent("tampered", isDirectory: true)
         try FileManager.default.copyItem(at: modular.output, to: tampered)
         var changed = try Self.loadJSON(tampered.appendingPathComponent("catalog-v3.json"))
@@ -784,11 +805,11 @@ import Testing
         changed["models"] = changedModels
         try Self.writeJSON(changed, to: tampered.appendingPathComponent("catalog-v3.json"))
         let rejected = try Self.run(
-            executable: URL(fileURLWithPath: "/usr/bin/env"), arguments: ["python3", verifier.path, tampered.path])
+            executable: URL(fileURLWithPath: "/usr/bin/env"),
+            arguments: ["python3", verifier.path, tampered.path, "--require-modular", "--keys", keys])
         #expect(rejected.status != 0)
 
         // The same signing key signs the modular catalog and its pointer.
-        let keys = try trustedKeys(modular).path
         let signatureVerifier = Self.repositoryRoot.appendingPathComponent("scripts/verify-ml-catalog-signature.swift")
         let pointerCheck = try Self.run(
             executable: URL(fileURLWithPath: "/usr/bin/xcrun"),
