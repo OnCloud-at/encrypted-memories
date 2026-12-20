@@ -471,6 +471,16 @@ public protocol UploadIdentityStore: Sendable {
     /// finds no such row and changes nothing. False when the write fails.
     @discardableResult
     func rebindRemoteLinks(_ moves: [UploadRemoteLinkMove], hashKeyEpoch: String) -> Bool
+    /// Before dispatching a trash, proves every current row on a source link and moves the rows in one transaction.
+    func rebindVerifiedRemoteLinks(
+        _ moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
+    ) -> Bool
+}
+
+extension UploadIdentityStore {
+    public func rebindVerifiedRemoteLinks(
+        _ moves: [UploadRemoteLinkMove], hashKeyEpoch: String, expectedOwners: [String: [UploadSourceIdentity]]
+    ) -> Bool { false }
 }
 
 /// One manifest move of the duplicate merge: rows that name `from` with this content name `to` afterwards.
@@ -904,6 +914,8 @@ public protocol UploadDuplicateChecking: Sendable {
     func externalIdentifier(ofMainLink linkID: String) async throws -> (identifier: String?, complete: Bool)
     /// Live complete compound metadata. Missing or unreadable evidence returns nil.
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound?
+    /// Raw category values for review. A missing link has unknown tags. Nil means the reader has no raw tag source.
+    func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]?
     /// Earlier links named by an active main's lineage. Uses the same completeness boundary as the head reads.
     func replacedLinkIDs(ofReplacingMain linkID: String) async throws -> (links: Set<String>, complete: Bool)
     /// Brings the persistent remote identity index current before a queue starts resolving items.
@@ -992,6 +1004,7 @@ public extension UploadDuplicateChecking {
     }
 
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? { nil }
+    func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? { nil }
     func activeMainLinkIDs(
         forExternalIdentifier identifier: String
     ) async throws -> (links: Set<String>, complete: Bool) {

@@ -302,6 +302,27 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         return try JSONDecoder().decode(DedupeXAttr.self, from: data)
     }
 
+    func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? {
+        let requested = Set(linkIDs)
+        guard !requested.isEmpty else { return [:] }
+        let context = try await resolveMaterial().context
+        let ids = requested.sorted()
+        let size = UploadDedupePipeline.protonDuplicateBatchSize
+        var tags: [String: Set<Int>] = [:]
+        for start in stride(from: 0, to: ids.count, by: size) {
+            let page = Set(ids[start..<min(start + size, ids.count)])
+            let rows = try await session.fetchAlbumPhotoMetadata(volumeID: context.volumeID, linkIDs: page.sorted())
+            var seen: Set<String> = []
+            for row in rows {
+                guard let link = row.link.linkID, page.contains(link), seen.insert(link).inserted else {
+                    throw UploadError.internalFailure(.linkVisibilityIncomplete)
+                }
+                if let categories = row.photo?.tags { tags[link] = Set(categories) }
+            }
+        }
+        return tags
+    }
+
     func compound(ofMainLink linkID: String) async throws -> UploadRemoteCompound? {
         let material = try await resolveMaterial()
         let metadata = try await session.fetchAlbumPhotoMetadata(

@@ -354,6 +354,14 @@ final class EditScenarioServer: PhotoUploading, UploadDuplicateChecking, EditRep
     }
 
     /// Adds tags to a link without clearing the tags it already carries, like a backend tag update.
+    func reviewTags(ofMainLinks linkIDs: [String]) async throws -> [String: Set<Int>]? {
+        lock.withLock {
+            Dictionary(
+                linkIDs.compactMap { id in table[id].map { (id, $0.tags) } },
+                uniquingKeysWith: { first, _ in first })
+        }
+    }
+
     func addTags(_ tags: Set<Int>, to uid: PhotoUID) {
         lock.withLock { table[uid.nodeID]?.tags.formUnion(tags) }
     }

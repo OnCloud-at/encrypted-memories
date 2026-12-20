@@ -26,13 +26,24 @@ public struct ExactDuplicateMergeIntent: Sendable, Equatable, Codable {
 
     /// One intent for each group: the kept photo and the content of the group.
     var key: String { kept + "|" + contentHash }
+
+    var relatedMovesByDestination: [String: [UploadRemoteLinkMove]] {
+        Dictionary(grouping: members.flatMap(\.moves).filter { $0.to != kept }, by: \.to)
+    }
+
+    var links: Set<String> {
+        var links = Set(members.map(\.link) + [kept])
+        for move in members.flatMap(\.moves) {
+            links.insert(move.from)
+            links.insert(move.to)
+        }
+        return links
+    }
 }
 
 /// Whether a merge can record its trash.
 public enum ExactDuplicateMergeJournalState: Sendable, Equatable {
     case ready
-    /// The journal file held no intents that decode. It moved aside under another name, and a new file starts.
-    case replacedUnreadable
     /// The journal could not be read or written, for example after an I/O error. It stays as it is, and a merge must
     /// not start its writes.
     case unavailable
@@ -44,7 +55,7 @@ public protocol ExactDuplicateMergeJournaling: Sendable {
     func prepareForWrites() -> ExactDuplicateMergeJournalState
     /// Nil when the journal cannot be read.
     func pendingMerges() -> [ExactDuplicateMergeIntent]?
-    /// Records `intents` in place of earlier intents of the same groups. False when the write failed.
+    /// Records `intents` when none of their links belongs to an open merge. False when the write failed.
     func record(_ intents: [ExactDuplicateMergeIntent]) -> Bool
     /// Removes exactly these intents. A newer intent of the same group, which a later merge recorded meanwhile, stays for
     /// its own check. False when the write failed.
@@ -52,15 +63,9 @@ public protocol ExactDuplicateMergeJournaling: Sendable {
 }
 
 extension ExactDuplicateMergeJournaling {
-    /// True only when the journal is readable and holds no merge. A file that does not decode protects nothing, so it is
-    /// moved aside as before a merge: this answer stays false, and the next one can be true. A file that cannot be read
-    /// stays, because it can hold merges.
+    /// True only when the journal is readable and holds no merge.
     func confirmsNoOpenMerge() -> Bool {
-        guard let pending = pendingMerges() else {
-            _ = prepareForWrites()
-            return false
-        }
-        return pending.isEmpty
+        pendingMerges()?.isEmpty == true
     }
 }
 
@@ -84,42 +89,39 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
         Self.lock.withLock { read().intents }
     }
 
-    /// True only when the journal cannot be read. No contents or names are returned.
+    /// True when the journal cannot be read or decoded.
     public func cannotBeRead() -> Bool {
-        Self.lock.withLock {
-            guard case .unavailable = read() else { return false }
-            return true
-        }
+        Self.lock.withLock { read().intents == nil }
     }
 
-    /// Moves a file that does not decode aside, so a damaged file never blocks every later merge. The moved file stays
-    /// in the account folder for diagnostics. A file that cannot be read stays, because it can hold intents.
     public func prepareForWrites() -> ExactDuplicateMergeJournalState {
         Self.lock.withLock {
-            var state = ExactDuplicateMergeJournalState.ready
-            switch read() {
-            case .absent, .decoded: break
-            case .unavailable: return .unavailable
-            case .damaged:
-                let aside = url.deletingLastPathComponent().appendingPathComponent(
-                    "exact-duplicate-merge-intents-v1.unreadable-\(UUID().uuidString).json")
-                guard (try? FileManager.default.moveItem(at: url, to: aside)) != nil else { return .unavailable }
-                state = .replacedUnreadable
-            }
-            guard FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path) else {
-                return .unavailable
-            }
-            return state
+            guard read().intents != nil,
+                FileManager.default.isWritableFile(atPath: url.deletingLastPathComponent().path)
+            else { return .unavailable }
+            return .ready
         }
     }
 
     public func record(_ intents: [ExactDuplicateMergeIntent]) -> Bool {
-        let keys = Set(intents.map(\.key))
-        return update { $0 = $0.filter { !keys.contains($0.key) } + intents }
+        update { pending in
+            var occupied: [String: Set<String>] = [:]
+            for intent in pending { occupied[intent.volumeID, default: []].formUnion(intent.links) }
+            for intent in intents {
+                let links = intent.links
+                guard occupied[intent.volumeID, default: []].isDisjoint(with: links) else { return false }
+                occupied[intent.volumeID, default: []].formUnion(links)
+            }
+            pending += intents
+            return true
+        }
     }
 
     public func clear(_ intents: [ExactDuplicateMergeIntent]) -> Bool {
-        update { $0.removeAll { intents.contains($0) } }
+        update { pending in
+            pending.removeAll { intents.contains($0) }
+            return true
+        }
     }
 
     private enum Read {
@@ -165,11 +167,11 @@ public final class ExactDuplicateMergeJournalFileStore: ExactDuplicateMergeJourn
     }
 
     /// Writes only after a read that found no file or decoded it, so a failed read never replaces pending intents.
-    private func update(_ change: (inout [ExactDuplicateMergeIntent]) -> Void) -> Bool {
+    private func update(_ change: (inout [ExactDuplicateMergeIntent]) -> Bool) -> Bool {
         Self.lock.withLock {
             guard var intents = read().intents else { return false }
             let before = intents
-            change(&intents)
+            guard change(&intents) else { return false }
             guard intents != before else { return true }
             guard !intents.isEmpty else {
                 do {

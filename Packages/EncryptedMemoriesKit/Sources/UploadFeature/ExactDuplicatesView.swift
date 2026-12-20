@@ -456,9 +456,9 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
 
     public var body: some View {
         // Read here, not in the lazy column, so a change of the groups redraws the list.
-        let groups = Array(model.reviewGroups(list).enumerated())
-        // The model offers the keep suggestion in the "Same Photo, Different Details" list only.
-        let suggestions = model.keepSuggestions(in: list, item: item)
+        let reviewGroups = model.reviewGroups(list)
+        let groups = Array(reviewGroups.enumerated())
+        let suggestions = model.keepSuggestions(in: list, groups: reviewGroups, item: item)
         let suggestionByGroup = Dictionary(uniqueKeysWithValues: suggestions.map { ($0.groupID, $0) })
         DuplicatesColumn(refreshing: nil) { margin in
             Text(list.message)

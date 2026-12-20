@@ -507,7 +507,7 @@ extension DriveSession {
                     hasExplicitState: stated,
                     trashTime: link.trashed,
                     hasExplicitPhotoState: (link.state == 1 || link.state == 2)
-                        && link.fileProperties?.activeRevision?.photo != nil,
+                        && link.fileProperties?.activeRevision?.photo?.hasMainPhotoLinkID == true,
                     isExplicitDraft: link.state == 0)
             }
         }
@@ -730,9 +730,17 @@ struct TrashLink: Decodable {
             struct Photo: Decodable {
                 let captureTime: Double?
                 let mainPhotoLinkID: String?
+                let hasMainPhotoLinkID: Bool
                 enum CodingKeys: String, CodingKey {
                     case captureTime = "CaptureTime"
                     case mainPhotoLinkID = "MainPhotoLinkID"
+                }
+
+                init(from decoder: any Decoder) throws {
+                    let fields = try decoder.container(keyedBy: CodingKeys.self)
+                    captureTime = try fields.decodeIfPresent(Double.self, forKey: .captureTime)
+                    mainPhotoLinkID = try fields.decodeIfPresent(String.self, forKey: .mainPhotoLinkID)
+                    hasMainPhotoLinkID = fields.contains(.mainPhotoLinkID)
                 }
             }
             enum CodingKeys: String, CodingKey { case photo = "Photo" }

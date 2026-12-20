@@ -613,6 +613,7 @@ extension DriveSessionStubSuite {
         @Test(arguments: [
             #"{"LinkID":"photo","State":1}"#,
             #"{"LinkID":"photo","State":1,"FileProperties":{}}"#,
+            #"{"LinkID":"photo","State":1,"FileProperties":{"ActiveRevision":{"Photo":{}}}}"#,
             #"{"LinkID":"photo","State":1,"FileProperties":{"ActiveRevision":{}}}"#,
             #"{"LinkID":"photo","FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}"#,
         ])
