@@ -19,6 +19,8 @@ import ci_failure_kind as kinds  # noqa: E402
 
 CAUSE = {
     **{kind: f"Infrastructure: {text}" for kind, text in kinds.DESCRIPTION.items()},
+    "unverified-job-timeout": "The job ran into its time limit. Its test and build results are unverified.",
+    "unverified-step-timeout": "A step ran into its time limit. Its test and build results are unverified.",
     kinds.FOLLOWS: "Reports the result of a failed job in this list",
     kinds.SELF_HOSTED: "Self-hosted runner: the Mac also runs other work; a nightly re-run uses hosted runners",
     "cancelled": "Cancelled, and no time limit was reached",
@@ -82,7 +84,7 @@ def queue_report(job, by_name, unsuccessful):
 
 
 def summary(jobs, attempt, annotations_of, environ):
-    failed = kinds.classify_failed_jobs(jobs, annotations_of)
+    failed = kinds.classify_failed_jobs(jobs, annotations_of, report_unverified_timeout=True)
     by_name = {job.get("name"): job for job in jobs}
     if (environ.get("RUN_EVENT") == "merge_group" and environ.get("WORKFLOW_NAME") == "Pull request verification"
             and len(by_name) == len(jobs)):

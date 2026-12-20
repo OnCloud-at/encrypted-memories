@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_with_timeout_retry import KILL_GRACE_SECONDS, POLL_SECONDS, end_group, group_gone  # noqa: E402  (the one way to end a process group)
 
-from package_test_retry import pair_xctest_event, xctest_event
+from nightly_ui_evidence import pair_xctest_event, xctest_event
 
 STOPPED_STATUS = 123
 MAX_NAMES = 30

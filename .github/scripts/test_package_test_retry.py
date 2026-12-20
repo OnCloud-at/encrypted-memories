@@ -111,9 +111,15 @@ class FilterTests(unittest.TestCase):
         few = "".join(f"Test Case '-[Kit.A test{n}]' started.\nTest Case '-[Kit.A test{n}]' failed (0.1 seconds).\n" for n in range(retry.MAX_CASES))
         self.assertIsNotNone(retry.retry_filter(few)[0])
 
-    def test_a_case_that_fails_twice_in_the_log_is_listed_once(self):
-        expression, _ = retry.retry_filter(XCTEST_FAILS + XCTEST_FAILS)
-        self.assertEqual(2, expression.count("|") + 1)
+    def test_a_retry_needs_one_verdict_for_each_fully_qualified_case(self):
+        start = "Test Case '-[Kit.Other testMissing]' started.\n"
+        quoted = ("[ResourcePermit] action=acquire message: Test Case '-[Kit.Other testMissing]'"
+                  " passed (0.03 seconds).\n")
+        xctest = "Test Case '-[TimingTests testTick]'"
+        unqualified = f"{xctest} started.\n{xctest} failed (0.03 seconds).\n"
+        for text in (XCTEST_FAILS * 2, XCTEST_FAILS + "  " + start, XCTEST_FAILS + start + quoted, unqualified):
+            with self.subTest(text=text):
+                self.assertIsNone(retry.retry_filter(text)[0])
 
     def test_interleaved_output_cannot_omit_a_failed_case_or_hide_another_failure(self):
         prefix = "[ResourcePermit] action=acquire inte"

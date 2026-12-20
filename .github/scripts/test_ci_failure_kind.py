@@ -32,7 +32,7 @@ LOST = {"annotation_level": "failure", "message": "The hosted runner lost commun
 DISK = {"annotation_level": "failure", "message": "System.IO.IOException: No space left on device : 'x' (synthetic)"}
 # Real annotations of an upgrade job of a release run that ended with a full runner disk.
 RECORDED_DISK = json.loads((HERE / "fixtures" / "upgrade_annotations_runs_38193953552_38181793360.json").read_text())
-STEP_TIMEOUT = {"annotation_level": "failure", "message": "The action 'Run all UI tests' has timed out after 170 minutes. (synthetic)"}
+STEP_TIMEOUT = {"annotation_level": "failure", "message": "The action 'Run all UI tests' has timed out after 170 minutes."}
 WARNING_ONLY = {"annotation_level": "warning", "message": "The job has exceeded the maximum execution time of 2h30m0s (synthetic)"}
 
 
@@ -91,6 +91,43 @@ class ClassifyTests(unittest.TestCase):
             with self.subTest(record=record):
                 self.assertNotIn(kinds.classify_job(record, reader({record["id"]: annotations})),
                                  ("step-timeout", "job-timeout"))
+
+    def test_timeout_cannot_excuse_another_active_step(self):
+        record, notes = preparation_timeout()
+        for name in (kinds.NIGHTLY_JOBS[record["name"]][1] + " (2)", "Run all UI tests without building"):
+            steps = record["steps"] + [{"name": name, "status": "in_progress", "conclusion": None}]
+            candidate = dict(record, steps=steps)
+            with self.subTest(name=name):
+                failed = kinds.classify_failed_jobs([candidate], reader({candidate["id"]: notes}))
+                self.assertFalse(kinds.retry_decision(failed, 1)[0])
+
+    def test_job_timeout_cannot_accept_an_active_duplicate_after_passing_evidence(self):
+        record, _ = preparation_timeout()
+        _, action = kinds.NIGHTLY_JOBS[record["name"]]
+        steps = [dict(step, status="completed", conclusion="success") for step in record["steps"]]
+        steps += [{"name": action + " (2)", "status": "in_progress", "conclusion": None}]
+        record = dict(record, steps=steps, conclusion="timed_out")
+        notes = RECORDED["timeout_job_144794957942"]
+        self.assertFalse(kinds.retry_decision(kinds.classify_failed_jobs([record], reader({record["id"]: notes})), 1)[0])
+
+    def test_timeout_annotations_match_the_whole_message(self):
+        for message in ("The action 'test' has timed out after 1 minutesless",
+                        "The action 'test' has timed out after 1 minutes; separate assertion failure",
+                        "The job has exceeded the maximum execution time of 2h30m0s; separate assertion failure"):
+            with self.subTest(message=message):
+                self.assertEqual("none", kinds.annotation_kind([{"annotation_level": "failure", "message": message}]))
+
+    def test_health_summary_reports_an_unverified_job_timeout_without_authorizing_retry(self):
+        import ci_health_summary
+
+        steps = [{"name": "Run tests", "status": "in_progress", "conclusion": None}]
+        record = dict(job(7, "iOS verification", "timed_out"), steps=steps)
+        annotations = reader({7: RECORDED["timeout_job_144794957942"]})
+        failed = kinds.classify_failed_jobs([record], annotations)
+        self.assertFalse(kinds.retry_decision(failed, 1)[0])
+        summary = ci_health_summary.summary([record], 1, annotations, {})
+        self.assertIn("the job ran into its time limit", summary.lower())
+        self.assertNotIn("Infrastructure only: no test or build failed", summary)
 
     def test_queue_replacement_is_bound_to_one_exact_worker_in_the_live_group(self):
         # Queue run 49601871269: two workers did not start. The third had already reached the Release build.
@@ -256,7 +293,7 @@ class ClassifyTests(unittest.TestCase):
                  else dict(step, status="pending", conclusion=None) if step["name"] in (kinds.EVIDENCE_STEP, kinds.RETAIN_STEP)
                  else step for step in source["steps"]]
         record = dict(source, name="Nightly iOS UI tests (iPhone Duo)", steps=steps)
-        notes = [{"annotation_level": "failure", "message": kinds.JOB_TIMEOUT_TEXT}]
+        notes = [{"annotation_level": "failure", "message": "The job has exceeded the maximum execution time of 2h30m0s"}]
         listed = kinds.classify_failed_jobs([record], reader({record["id"]: notes}))
         self.assertFalse(kinds.retry_decision(listed, 1)[0])
 

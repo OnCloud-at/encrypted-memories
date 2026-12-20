@@ -24,7 +24,6 @@ from pathlib import Path
 # Isolated invocation omits the script directory from Python's import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nightly_ui_evidence as evidence
-from package_test_retry import case_results, plain
 
 KILL_GRACE_SECONDS = 10
 POLL_SECONDS = 0.05
@@ -32,8 +31,9 @@ TIMEOUT_STATUS = 124
 HOSTED_RETRY_FLAGS = "-retry-tests-on-failure -test-iterations 2"
 SWIFT_RUN_START = "◇ Test run started."
 SWIFT_RUN_PASS = re.compile(r"[✔━] Test run with (\d+) tests?(?: in \d+ suites?)? passed after [\d.]+ seconds\.")
+SWIFT_ROW_START = re.compile(r"◇ Test case passing [1-9]\d* arguments? .+ to (.+\(.*\)) started\.")
 SWIFT_CASE_START = re.compile(r"◇ Test (.+\(.*\)) started\.")
-SWIFT_CASE_PASS = re.compile(r"[✔━] Test (.+\(.*\))(?: with \d+ test cases?)? passed after [\d.]+ seconds\.")
+SWIFT_CASE_PASS = re.compile(r"[✔━] Test (.+\(.*\))(?: with (\d+) test cases?)? passed after [\d.]+ seconds\.")
 
 
 def say(message):
@@ -53,9 +53,12 @@ def signal_group(process, signum):
     except PermissionError:
         # Darwin's killpg1 can return EPERM when the group still exists but has no live members.
         # Reap the leader first. Probe with signal 0 only. Require ESRCH before allowing another attempt.
-        if sys.platform == "darwin" and process.poll() is not None:
-            for delay in (0.001, 0.01, 0.1):
-                time.sleep(delay)
+        if sys.platform == "darwin":
+            for delay in (0, 0.001, 0.01, 0.1):
+                if delay:
+                    time.sleep(delay)
+                if process.poll() is None:
+                    continue
                 try:
                     os.killpg(process.pid, 0)
                 except ProcessLookupError:
@@ -74,9 +77,8 @@ def group_gone(process):
     except ProcessLookupError:
         return True
     except PermissionError:
-        # macOS refuses the probe for a group that has only exited members, and for a leader that is exiting right now.
-        # Once the leader is reaped nothing alive is left; before that the caller keeps polling.
-        return process.returncode is not None
+        # Reaping the leader does not prove that its descendants have ended.
+        pass
     return False
 
 
@@ -104,8 +106,14 @@ def copy_output(process, capture):
     if not chunk:
         return False
     capture.write(chunk)
-    sys.stdout.buffer.write(chunk)
-    sys.stdout.buffer.flush()
+    try:
+        sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+    except BrokenPipeError:
+        # Prevent a second broken pipe when Python flushes standard output at exit.
+        with open(os.devnull, "wb") as sink:
+            os.dup2(sink.fileno(), sys.stdout.fileno())
+        raise
     return True
 
 
@@ -129,6 +137,10 @@ def run_attempt(command, seconds, capture=None, *, env=None):
             if copying:
                 os.set_blocking(process.stdout.fileno(), False)
             while interrupted is None:
+                if capture is not None:
+                    status = process.poll()
+                    if status is not None:
+                        break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
@@ -150,7 +162,10 @@ def run_attempt(command, seconds, capture=None, *, env=None):
         finally:
             if process is not None:
                 try:
-                    if status is None or status < 0 or interrupted is not None:
+                    if capture is not None and status is None:
+                        # Reap a leader that exited on the deadline, even when a descendant kept the pipe open.
+                        status = process.poll()
+                    if capture is not None or status is None or status < 0 or interrupted is not None:
                         end_group(process)
                         process.wait()
                     if capture is not None and not capture_error:
@@ -181,8 +196,9 @@ def run_attempt(command, seconds, capture=None, *, env=None):
 def swift_pass_count(text):
     """Count paired Swift Testing functions in one run. Reject incomplete or repeated records."""
     started, reported = False, None
-    active, passed = set(), set()
+    active, passed = {}, set()
     for line in text.splitlines():
+        line = line.lstrip(" \t")
         if line.startswith("✘ "):
             raise ValueError("a Swift Testing failure was recorded")
         if not re.match(r"^[◇✔━] Test ", line):
@@ -195,10 +211,15 @@ def swift_pass_count(text):
             raise ValueError("a Swift Testing event preceded the run start")
         elif match := SWIFT_RUN_PASS.fullmatch(line):
             reported = int(match[1])
-        elif (match := SWIFT_CASE_START.fullmatch(line)) and match[1] not in active | passed:
-            active.add(match[1])
+        elif match := SWIFT_ROW_START.fullmatch(line):
+            if match[1] not in active:
+                raise ValueError("a Swift Testing argument row has no active function")
+            active[match[1]] += 1
+        elif (match := SWIFT_CASE_START.fullmatch(line)) and match[1] not in active and match[1] not in passed:
+            active[match[1]] = 0
         elif (match := SWIFT_CASE_PASS.fullmatch(line)) and match[1] in active:
-            active.remove(match[1])
+            if active.pop(match[1]) != int(match[2] or 0):
+                raise ValueError("the Swift Testing argument count does not match the function verdict")
             passed.add(match[1])
         else:
             raise ValueError("an ambiguous Swift Testing record")
@@ -213,13 +234,16 @@ def can_retry_bundle(bundle, log):
         return False
     try:
         summary = evidence.read_summary(Path(bundle), timeout=30)
-        total, passed, failed, skipped, expected = evidence.summary_counts(summary)
-        text = plain(Path(log).read_text(encoding="utf-8"))
-        cases = case_results(text, require_complete=True)
+        _, passed, failed, skipped, expected = evidence.summary_counts(summary)
+        text = evidence.plain(Path(log).read_text(encoding="utf-8"))
+        if any(evidence.CASE_ERROR.search(line) or evidence.ERROR_DIAGNOSTIC.search(line)
+               or evidence.FAILED_TEST_RUN.search(line) for line in map(str.strip, text.splitlines())):
+            return False
+        cases = evidence.case_results(text, require_complete=True)
         swift_passed = swift_pass_count(text)
     except (evidence.EvidenceError, OSError, ValueError):
         return False
-    if failed or expected or not total or summary.get("testFailures") != [] or summary.get("result") != "Passed":
+    if failed or expected or not passed or summary.get("testFailures") != [] or summary.get("result") != "Passed":
         return False
     if any(results not in (["passed"], ["skipped"]) for results in cases.values()):
         return False

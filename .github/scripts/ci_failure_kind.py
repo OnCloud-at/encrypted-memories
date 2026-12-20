@@ -37,8 +37,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nightly_ui_evidence as evidence  # noqa: E402  (the causes of a missing result bundle)
 import release_upgrade as upgrade  # noqa: E402  (the annotation texts and the annotation read of the release gate)
 
-JOB_TIMEOUT_TEXT = "The job has exceeded the maximum execution time"
-STEP_TIMEOUT_PATTERN = re.compile(r"The action '(.+)' has timed out after \d+ minutes?")
+JOB_TIMEOUT_PATTERN = re.compile(r"The job has exceeded the maximum execution time of (?:\d+h)?(?:\d+m)?\d+s\.?")
+STEP_TIMEOUT_PATTERN = re.compile(r"The action '(.+)' has timed out after \d+ minutes?\.?")
 FOLLOWS_PATTERN = re.compile(r"This job reports the failed job '(.+)'\.")
 CANCELED_TEXT = "The operation was canceled."
 EXIT_ONE_TEXT = "Process completed with exit code 1."
@@ -121,12 +121,12 @@ def annotation_kind(annotations):
     # GitHub reports the cancellation after a timeout and the exit code of a reporting job.
     # An additional test or build failure must still decide the run.
     timeouts = [message for message in failures if message != CANCELED_TEXT]
-    if len(timeouts) > 1 and any(STEP_TIMEOUT_PATTERN.match(message) for message in timeouts):
+    if len(timeouts) > 1 and any(STEP_TIMEOUT_PATTERN.fullmatch(message) for message in timeouts):
         timeouts = without_timeout_consequences(timeouts)
     if len(timeouts) == 1:
-        if timeouts[0].startswith(JOB_TIMEOUT_TEXT):
+        if JOB_TIMEOUT_PATTERN.fullmatch(timeouts[0]):
             return "job-timeout"
-        if STEP_TIMEOUT_PATTERN.match(timeouts[0]):
+        if STEP_TIMEOUT_PATTERN.fullmatch(timeouts[0]):
             return "step-timeout"
     reports = [message for message in failures if message != "Process completed with exit code 1."]
     if len(reports) == 1 and (found := FOLLOWS_PATTERN.fullmatch(reports[0])):
@@ -139,7 +139,7 @@ def ran_self_hosted(job):
     return isinstance(labels, list) and any(isinstance(label, str) and label.lower() == SELF_HOSTED_LABEL for label in labels)
 
 
-def classify_job(job, annotations_of):
+def classify_job(job, annotations_of, *, report_unverified_timeout=False):
     """`real`, `cancelled`, `unknown`, `self-hosted` or one of the infrastructure kinds above, for a job that did not succeed."""
     job_id = job.get("id")
     if type(job_id) is not int or not isinstance(job.get("name"), str) or not job["name"].strip():
@@ -161,7 +161,10 @@ def classify_job(job, annotations_of):
     if ran_self_hosted(job) and kind != "disk-full":
         return SELF_HOSTED
     if kind in ("job-timeout", "step-timeout"):
-        return classify_timeout(job, kind, notes)
+        authorization = classify_timeout(job, kind, notes)
+        if report_unverified_timeout and authorization == "unknown":
+            return f"unverified-{kind}"
+        return authorization
     if kind == "lost-runner":
         problem = upgrade.step_problem(job.get("steps"))
         if problem:
@@ -178,7 +181,7 @@ def classify_timeout(job, kind, notes):
     names = [step.get("name") for step in steps]
     failures = [note["message"] for note in notes if note["annotation_level"] == "failure"]
     consequences, messages = timeout_consequences(failures) if kind == "step-timeout" else (set(), [])
-    action = next((match[1] for message in failures if (match := STEP_TIMEOUT_PATTERN.match(message))), None)
+    action = next((match[1] for message in failures if (match := STEP_TIMEOUT_PATTERN.fullmatch(message))), None)
     ignored = consequences | ({action} if action is not None else set())
     remaining = [step for step in steps if step.get("name") not in ignored]
     if upgrade.step_problem(remaining) == "step-failed":
@@ -191,16 +194,16 @@ def classify_timeout(job, kind, notes):
     if not test_at < write_at < retain_at or upgrade.step_problem(remaining):
         return "real" if consequences else "unknown"
     test, written, retained = (step_state(steps[index]) for index in (test_at, write_at, retain_at))
+    running = [index for index, step in enumerate(steps) if step_state(step) == ("in_progress", None)]
     if kind == "job-timeout":
-        if test == PASSED_STEP and written == PASSED_STEP and retained in (
+        if (not running or running == [retain_at]) and test == PASSED_STEP and written == PASSED_STEP and retained in (
                 PASSED_STEP, ("pending", None), ("in_progress", None), ("completed", "cancelled")):
             return kind
-        running = [index for index, step in enumerate(steps) if step_state(step) == ("in_progress", None)]
         if (len(running) == 1 and running[0] < test_at and names[running[0]] in PRE_TEST_STEPS
                 and all(state in UNSTARTED_STEPS for state in (test, written, retained))):
             return kind
         return "real"
-    if names.count(action) != 1:
+    if running or names.count(action) != 1:
         return "unknown"
     timeout_at = names.index(action)
     timed_out = steps[timeout_at]
@@ -221,11 +224,12 @@ def classify_timeout(job, kind, notes):
     return "real"
 
 
-def classify_failed_jobs(jobs, annotations_of):
+def classify_failed_jobs(jobs, annotations_of, *, report_unverified_timeout=False):
     """(name, kind) of every finished job that did not succeed. A job that still runs is not a failure.
 
     A job that reports another job's result is `follows` when that job is in the list, and `real` otherwise."""
-    failed = [(job.get("name"), classify_job(job, annotations_of)) for job in jobs
+    failed = [(job.get("name"), classify_job(job, annotations_of, report_unverified_timeout=report_unverified_timeout))
+              for job in jobs
               if job.get("status") == "completed" and job.get("conclusion") in FAILED_CONCLUSIONS]
     names = {name for name, kind in failed if not kind.startswith(FOLLOWS + ":")}
     return [(name, (FOLLOWS if kind.split(":", 1)[1] in names else "real") if kind.startswith(FOLLOWS + ":") else kind)

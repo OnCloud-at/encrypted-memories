@@ -41,6 +41,88 @@ import re
 import subprocess
 import sys
 
+# XCTest can mix a ResourcePermit diagnostic with a complete case record on the same line.
+PERMIT_FIELDS = ("durationMs", "intent", "mode", "policyAdmitted", "reason", "waitMs", "workload", "yieldReason")
+PERMIT_FIELD = "(?:" + "|".join(PERMIT_FIELDS) + ")=[\\w.-]+"
+# Output can interleave at a field boundary or partway through the next field.
+PERMIT_PARTIAL_FIELD = "(?:" + "|".join(sorted({field[:end] for field in PERMIT_FIELDS
+                                              for end in range(1, len(field) + 1)}, key=lambda field: (-len(field), field))) + ")"
+RESOURCE_PERMIT = (r"\[ResourcePermit\] action=(?:acquire|release|resume)"
+                   rf"(?: {PERMIT_FIELD})*(?: {PERMIT_PARTIAL_FIELD})? ?")
+QUALIFIED_CLASS = r"[\w-]+(?:\.[\w-]+)*"
+CASE_ID = rf"Test Case '-\[(?P<klass>{QUALIFIED_CLASS}) (?P<method>[\w-]+)\]' "
+CASE_EVENT = re.compile(CASE_ID + r"(?:(?P<start>started)\.|(?P<result>passed|failed|skipped) \([0-9.]+ seconds\)\.)"
+                        + rf"(?:\s*{RESOURCE_PERMIT})?$")
+PARALLEL_EVENT = re.compile(rf"Test case '(?P<klass>{QUALIFIED_CLASS})\.(?P<method>[\w-]+)\(\)' "
+                            r"(?P<result>started|passed|failed|skipped) on '(?P<worker>[^']+)'"
+                            r"(?: \([0-9.]+ seconds\))?$")
+CASE_PREFIX = re.compile(rf"^(?:{RESOURCE_PERMIT})?(?=Test [Cc]ase\b)")
+PERMIT_QUOTED_CASE = re.compile(r"^\[ResourcePermit\].*\bTest [Cc]ase\b")
+# The failure of an XCTest case: <file>:<line>: error: -[Module.Class method] : <message>
+CASE_ERROR = re.compile(r": error: -\[(?P<name>[^\]]+)\] : ")
+# An error that ends a run in any other way: a tool error at the start of a line (`error: Exited with unexpected signal code
+# 11`), a compiler diagnostic (`<file>.<ext>:<line>:<column>: error: `) and a runtime trap (`Fatal error: `). The word
+# `error:` alone is no error: the source line that a compiler warning quotes (`func f(error: any Error)`), the messages of
+# CoreData and the names of tests with an `error` argument contain it, and the log holds them next to a passing run.
+ERROR_DIAGNOSTIC = re.compile(r"^error: |\.\w+:\d+(?::\d+)?: error: |[Ff]atal error: |error: Exited with unexpected signal")
+FAILED_TEST_RUN = re.compile(r"^\*\* TEST FAILED \*\*$|^Test Suite '.+' failed at |"
+                             r"^Executed \d+ tests?, with [1-9]\d* failures?\b|"
+                             r"^\*\*\* (?:Terminating app|Signal \d+|Program crashed)")
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def plain(line):
+    """The line without the colour codes of the compiler."""
+    return COLOUR.sub("", line)
+
+
+def xctest_event(line):
+    """Read one bounded case event. A diagnostic that quotes a verdict cannot provide one."""
+    line = plain(line).lstrip(" \t")
+    prefix = CASE_PREFIX.match(line)
+    if prefix is None:
+        if PERMIT_QUOTED_CASE.match(line):
+            raise ValueError("a diagnostic contains an unverified XCTest case record")
+        return None
+    record = line[prefix.end():]
+    if match := CASE_EVENT.fullmatch(record):
+        return (match["klass"], match["method"], None), match["result"] or "started"
+    if match := PARALLEL_EVENT.fullmatch(record):
+        return (match["klass"], match["method"], match["worker"]), match["result"]
+    raise ValueError("a malformed XCTest case record")
+
+
+def pair_xctest_event(case, result, opened):
+    if result == "started":
+        if case in opened:
+            raise ValueError("a second XCTest start has no preceding result")
+        opened.add(case)
+        return
+    if case not in opened:
+        raise ValueError("an XCTest result has no preceding start on the same worker")
+    opened.remove(case)
+
+
+def case_results(text, *, require_complete=False):
+    results, opened = {}, set()
+    for line in text.splitlines():
+        try:
+            event = xctest_event(line)
+            if event is None:
+                continue
+            case, result = event
+            if require_complete:
+                pair_xctest_event(case, result, opened)
+        except ValueError:
+            if require_complete:
+                raise
+            continue
+        if result != "started":
+            results.setdefault(case[:2], []).append(result)
+    if require_complete and opened:
+        raise ValueError("an XCTest start has no result")
+    return results
+
 JOBS = ("default-simulator", "iphone-duo")
 COUNTS = ("totalTestCount", "passedTests", "failedTests", "skippedTests", "expectedFailures")
 SHA = re.compile(r"[0-9a-f]{40}")

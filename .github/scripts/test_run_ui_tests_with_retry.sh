@@ -335,7 +335,7 @@ PY
 )"
 expect 'fail fast: a member that ignores TERM gets KILL after the grace' 'killed after the grace' "$survivor"
 
-# stop_command checks the group again after a refused signal, and group_gone reads a refused probe by the state of the leader.
+# A refused probe leaves the group unconfirmed, even after the leader ends.
 refused="$("$real_python" -I - "$here" <<'PY' 2>&1
 import subprocess, sys
 sys.path.insert(0, sys.argv[1])
@@ -371,7 +371,7 @@ print("probe", probe(PermissionError, None), probe(PermissionError, 0), probe(Pr
 PY
 )"
 expect 'fail fast: the second pass of the stop and the refused probe' 'second pass 2 1
-probe False True True False' "$refused"
+probe False False True False' "$refused"
 
 # A signal that arrives while the command starts, and a signal that arrives later, both end the command through the stop.
 early="$("$real_python" -I - "$here" <<'PY' 2>&1
@@ -437,11 +437,12 @@ fail_fast_case prefixed_pass 3 "" < <(
 )
 expect 'a pass with a diagnostic prefix resets the series' 65 "$status"
 fail_fast_case suffixed_pass 3 "" < <(
-  case_event testA failed; case_start testB
-  printf "Test Case '-[MobileLibraryUITests testB]' passed (0.001 seconds).[ResourcePermit] action=acquire inte\n"
+  case_event testA failed; case_event testBefore failed; case_start testB
+  printf "Test Case '-[EncryptedMemoriesMobileUITests.MobileLibraryUITests testB]' passed (0.001 seconds).[ResourcePermit] action=acquire inte\n"
   case_event testC failed; case_event testD failed
 )
 expect 'a pass with a diagnostic suffix resets the series' 65 "$status"
+lacks 'a pass with a diagnostic suffix matches its start' "$case_dir/stdout" 'Uncertain UI test evidence'
 fail_fast_case quoted_verdict 3 "" < <(
   case_event testA failed; case_event testC failed; case_start testB
   printf "Diagnostic: Test Case '-[MobileLibraryUITests testB]' failed (0.001 seconds).\n"
