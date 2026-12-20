@@ -630,7 +630,8 @@ final class UploadDraftContentLookupTests: XCTestCase {
         harness.server.setVisibility(.init(isActive: false, mainPhotoLinkID: nil), for: retired.nodeID)
         let active = harness.server.seedLink(digest: descriptor.precomputedSHA1Digest!)
         let visibility = RemoteLinkVisibility(
-            isActive: true, mainPhotoLinkID: nil, hasExplicitState: explicitPhotoState, hasExplicitPhotoState: explicitPhotoState)
+            isActive: true, mainPhotoLinkID: nil, hasExplicitState: explicitPhotoState,
+            hasExplicitPhotoState: explicitPhotoState)
         harness.server.setVisibilityAfterContentLookup(visibility, for: retired.nodeID)
         harness.server.setVisibilityAfterContentLookup(visibility, for: active.nodeID)
         let draft =

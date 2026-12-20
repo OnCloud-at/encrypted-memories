@@ -1079,9 +1079,12 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                     // The main photo of a replacing edit is the upload that just finished, so its list can be read.
                     relatedLinkIDs = try await relatedPhotos(of: mainLinkID, reads: &relatedReads)
                     if descriptor.backupRevision != nil {
-                        guard !remoteItems.contains(where: {
-                            $0.linkState == .trashed && $0.contentHash == contentHash && ($0.linkID?.isEmpty ?? true)
-                        }) else { throw UploadError.internalFailure(.remoteCopyNotFinal) }
+                        guard
+                            !remoteItems.contains(where: {
+                                $0.linkState == .trashed && $0.contentHash == contentHash
+                                    && ($0.linkID?.isEmpty ?? true)
+                            })
+                        else { throw UploadError.internalFailure(.remoteCopyNotFinal) }
                         let unlisted = trashedToProve.subtracting(relatedLinkIDs)
                         try await readInThisCheck(unlisted, reads: &relatedReads, backupProof: true)
                         let absent = unlisted.filter { relatedReads.visibility[$0] == nil }
@@ -1092,11 +1095,13 @@ public actor UploadDedupePipeline: UploadIdentityResolving {
                                 throw UploadError.internalFailure(.remoteCopyNotFinal)
                             }
                         }
-                        guard unlisted.subtracting(absent).allSatisfy({ linkID in
-                            guard let state = relatedReads.visibility[linkID] else { return false }
-                            return state.hasExplicitState && state.hasExplicitPhotoState && !state.isExplicitDraft
-                                && state.mainPhotoLinkID != mainLinkID
-                        }) else { throw UploadError.internalFailure(.remoteCopyNotFinal) }
+                        guard
+                            unlisted.subtracting(absent).allSatisfy({ linkID in
+                                guard let state = relatedReads.visibility[linkID] else { return false }
+                                return state.hasExplicitState && state.hasExplicitPhotoState && !state.isExplicitDraft
+                                    && state.mainPhotoLinkID != mainLinkID
+                            })
+                        else { throw UploadError.internalFailure(.remoteCopyNotFinal) }
                     }
                 } else {
                     // The main photo can be in the trash, and the server refuses its list then. The role of each copy

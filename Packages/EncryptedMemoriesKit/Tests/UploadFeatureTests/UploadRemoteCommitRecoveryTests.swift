@@ -2,6 +2,7 @@ import AlbumSyncCore
 import Foundation
 import PhotosCore
 import SQLite3
+import SQLiteTestSupport
 import XCTest
 
 @testable import PhotoLibraryBackupAdapter
@@ -1168,19 +1169,31 @@ final class UploadRemoteCommitRecoveryTests: XCTestCase {
             UploadIdentityManifestStore(url: tempDirectory.appendingPathComponent("purged-compound.sqlite")))
         defer { identities.close() }
         let checker = FakeChecker()
-        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
-        let uploader = MockUploader()
+        let snapshotRead = AsyncTestSignal()
+        checker.onBackupSnapshotLookup = { links in if links == ["gone-video"] { snapshotRead.fire() } }
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: false)
+        let uploader = MockUploader(workDuration: .zero)
         let executor = PhotoAlbumBackupExecutor(
             accountDataDirectory: tempDirectory, databasePolicy: .conservative,
             identityResolver: UploadDedupePipeline(store: identities, checker: checker), uploader: uploader,
             resourceResolver: RecoveryResourceResolver(.failure(UploadError.backend("Must not resolve old receipt"))),
             runtimeSignals: .wiFiWithMobileDataOff)
 
+        do {
+            _ = try await executor.ensureBackedUp(localIdentifiers: [], onProgress: { _ in })
+            XCTFail("An incomplete answer must leave the video receipt available for retry")
+        } catch {
+            XCTAssertEqual(error as? UploadError, .internalFailure(.remoteCopyNotFinal))
+        }
+        XCTAssertNil(identities.record(for: video))
+        checker.deletionMetadata = UploadLinkStateSnapshot(states: [:], complete: true)
         let report = try await executor.ensureBackedUp(localIdentifiers: [], onProgress: { _ in })
 
         XCTAssertEqual(report, AlbumSyncBackupReport())
+        XCTAssertTrue(snapshotRead.hasFired)
         XCTAssertNil(identities.record(for: main))
-        XCTAssertEqual(identities.record(for: video)?.outcome, UploadIdentityManifestStore.Outcome.duplicateTrashed.rawValue)
+        XCTAssertEqual(
+            identities.record(for: video)?.outcome, UploadIdentityManifestStore.Outcome.duplicateTrashed.rawValue)
         XCTAssertTrue(uploader.requests.isEmpty)
     }
 

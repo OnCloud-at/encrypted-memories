@@ -2094,8 +2094,10 @@ extension DriveSessionStubSuite {
         @Test func unknownAndDraftStatesWithATrashDateDoNotProveDeletion() async throws {
             StubURLProtocol.reset()
             let links: [[String: Any]] = [0, 2, 99].map { state in
-                ["LinkID": "state-\(state)", "Type": 2, "State": state, "Trashed": 1,
-                 "FileProperties": ["ActiveRevision": ["Photo": [:] as [String: Any]]]]
+                [
+                    "LinkID": "state-\(state)", "Type": 2, "State": state, "Trashed": 1,
+                    "FileProperties": ["ActiveRevision": ["Photo": [:] as [String: Any]]],
+                ]
             }
             try routeMetadata(links)
             let visibility = try await makeSession().fetchLinkVisibility(

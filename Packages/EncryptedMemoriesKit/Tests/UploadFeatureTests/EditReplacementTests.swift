@@ -666,7 +666,8 @@ final class EditReplacementTests: XCTestCase {
                 nameHash: "nh(IMG_1.JPG)", contentHash: contentHash("rotated"),
                 linkState: .active, linkID: "related")
         ]
-        checker.linkVisibilityByID["related"] = .init(isActive: true, mainPhotoLinkID: "some-main", hasExplicitState: true)
+        checker.linkVisibilityByID["related"] = .init(
+            isActive: true, mainPhotoLinkID: "some-main", hasExplicitState: true)
 
         let related = try await pipeline.resolve(d)
 

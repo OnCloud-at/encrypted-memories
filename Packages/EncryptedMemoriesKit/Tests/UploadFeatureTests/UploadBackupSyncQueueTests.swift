@@ -2246,14 +2246,17 @@ final class UploadBackupSyncQueueTests: XCTestCase {
         let engine = UploadBackupSyncEngine(
             preflight: UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false)),
             queue: queue, remoteProofResolver: RemoteProofResolver(proofs: [identity: proof]))
-        let candidates = ["first-render", "second-render"].map { candidate(id: $0, revision: 10, externalIdentity: identity) }
+        let candidates = ["first-render", "second-render"].map {
+            candidate(id: $0, revision: 10, externalIdentity: identity)
+        }
 
         let result = try await engine.enqueueBatch(candidates)
 
         XCTAssertEqual(result.alreadyBackedUp, 0)
         for candidate in candidates {
-            XCTAssertEqual(try queue.entry(for: candidate.snapshot.source, revision: candidate.snapshot.revision)?.state,
-                           .discovered)
+            XCTAssertEqual(
+                try queue.entry(for: candidate.snapshot.source, revision: candidate.snapshot.revision)?.state,
+                .discovered)
         }
     }
 

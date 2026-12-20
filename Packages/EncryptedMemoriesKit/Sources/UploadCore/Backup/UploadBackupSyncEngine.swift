@@ -292,14 +292,16 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 try Task.checkCancellation()
                 if !proofs.isEmpty {
                     // A current proof and resource count can still match two different local sources.
-                    let sourcesByIdentity = Dictionary(grouping: candidates.compactMap {
-                        candidate -> (UploadBackupExternalIdentity, UploadSourceIdentity)? in
-                        let snapshot = candidate.snapshot
-                        guard let identity = snapshot.externalIdentity,
-                            proofs[identity]?.resourceCount == snapshot.resourceCount
-                        else { return nil }
-                        return (identity, snapshot.source)
-                    }, by: \.0).mapValues { Set($0.map(\.1)) }
+                    let sourcesByIdentity = Dictionary(
+                        grouping: candidates.compactMap {
+                            candidate -> (UploadBackupExternalIdentity, UploadSourceIdentity)? in
+                            let snapshot = candidate.snapshot
+                            guard let identity = snapshot.externalIdentity,
+                                proofs[identity]?.resourceCount == snapshot.resourceCount
+                            else { return nil }
+                            return (identity, snapshot.source)
+                        }, by: \.0
+                    ).mapValues { Set($0.map(\.1)) }
                     var provenSnapshots: [UploadBackupAssetSnapshot] = []
                     var provable: [Int] = []
                     var found: [BackupFoundHandoff] = []

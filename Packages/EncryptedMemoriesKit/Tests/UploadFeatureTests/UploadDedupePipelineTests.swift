@@ -1657,18 +1657,29 @@ final class UploadDedupePipelineTests: XCTestCase {
         let primary = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "purged-main")
         let d = UploadResourceDescriptor(
             source: primary, fileURL: file.fileURL, filename: file.filename, fileSize: file.fileSize,
-            modificationDate: file.modificationDate).withBackupRevision(.init(date: file.modificationDate))
+            modificationDate: file.modificationDate
+        ).withBackupRevision(.init(date: file.modificationDate))
         let first = try await pipeline.resolve(d)
         try await pipeline.recordUploaded(d, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: "gone-main")
         checker.linkVisibilityByID["gone-main"] = .some(nil)
         checker.deletionMetadata = .init(states: [:], complete: true)
 
+        let stale = RemotePhotoDuplicate(
+            nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+            linkState: .active, linkID: "gone-main")
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [stale]
         let missing = try await pipeline.resolve(d)
         XCTAssertEqual(missing.decision, .skip(.deletedRemotely, remoteLinkID: "gone-main"))
-        checker.remoteItemsByNameHash[first.identity.nameHash] = [
-            .init(nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
-                  linkState: .active, linkID: "current-main")
-        ]
+
+        let live = RemotePhotoDuplicate(
+            nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+            linkState: .active, linkID: "current-main")
+        checker.remoteItemsByNameHash[first.identity.nameHash] = [stale, live]
+        checker.deletionMetadata = .init(states: [:], complete: false)
+        await assertWaitsForTheRemoteCopy(d)
+        checker.deletionMetadata = .init(states: ["gone-main": 2], complete: true)
+        await assertWaitsForTheRemoteCopy(d)
+        checker.deletionMetadata = .init(states: [:], complete: true)
         let found = try await pipeline.resolve(d)
         XCTAssertEqual(found.decision, .skip(.activeDuplicate, remoteLinkID: "current-main"))
     }
@@ -1686,10 +1697,12 @@ final class UploadDedupePipelineTests: XCTestCase {
         for resource in resources {
             let file = descriptor(path: "/photos/\(resource.rawValue).HEIC")
             let revision = UploadBackupRevision(date: file.modificationDate)
-            let source = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: resource.rawValue, resource: resource)
+            let source = UploadSourceIdentity(
+                kind: .photoLibraryAsset, identifier: resource.rawValue, resource: resource)
             let d = UploadResourceDescriptor(
                 source: source, fileURL: file.fileURL, filename: file.filename, fileSize: file.fileSize,
-                modificationDate: file.modificationDate).withBackupRevision(revision).relatedTo(mainRemoteLinkID: "retained-main")
+                modificationDate: file.modificationDate
+            ).withBackupRevision(revision).relatedTo(mainRemoteLinkID: "retained-main")
             let first = try await pipeline.resolve(d)
             let link = "gone-\(resource.rawValue)"
             try await pipeline.recordUploaded(d, identity: first.identity, remoteVolumeID: "vol", remoteLinkID: link)
@@ -1763,7 +1776,8 @@ final class UploadDedupePipelineTests: XCTestCase {
         }
         await started.wait()
         resolver.cancel()
-        let watchdog = ProcessInfo.processInfo.environment["EM_TEST_SAFETY_NET_SECONDS"].flatMap(Int.init)
+        let watchdog =
+            ProcessInfo.processInfo.environment["EM_TEST_SAFETY_NET_SECONDS"].flatMap(Int.init)
             .map { Duration.seconds($0) } ?? AsyncTestSignal.hangLimit
         let cancelledWhileHeld = await finished.wait(limit: watchdog)
         release.fire()
@@ -1797,8 +1811,9 @@ final class UploadDedupePipelineTests: XCTestCase {
         try journal.backUpAgain(revision: revision, for: primary)
         checker.deletionMetadata = .init(states: [:], complete: true)
         checker.remoteItemsByNameHash[first.identity.nameHash] = [
-            .init(nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
-                  linkState: .trashed, linkID: "unknown-role")
+            .init(
+                nameHash: first.identity.nameHash, contentHash: first.identity.contentHash,
+                linkState: .trashed, linkID: "unknown-role")
         ]
         checker.linkVisibilityByID["unknown-role"] = .init(
             isActive: false, mainPhotoLinkID: nil, hasExplicitState: true, trashTime: 1, hasExplicitPhotoState: false)
