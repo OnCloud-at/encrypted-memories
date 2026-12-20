@@ -402,15 +402,14 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
             let identifiers = Set(indices.map { candidates[$0].snapshot.source.identifier })
             rows += try queue.decisionRows(kind: kind, identifiers: identifiers)
         }
+        let settledRowsBySource = Dictionary(grouping: rows.filter { $0.state.isBackedUp }, by: \.source)
         var found: [BackupFoundHandoff] = []
         var priorRevisions: [PendingSourceKey: Set<UploadBackupRevision>] = [:]
         for index in withHandoff {
             let snapshot = candidates[index].snapshot
             guard let handoff = handoffs[snapshot.source] else { continue }
-            let settledRevisions = rows.filter {
-                $0.source == snapshot.source && $0.revision != snapshot.revision && $0.state.isBackedUp
-            }.map(\.revision)
-            guard !settledRevisions.isEmpty else { continue }
+            let settledRevisions = settledRowsBySource[snapshot.source, default: []].map(\.revision)
+            guard !settledRevisions.isEmpty, !settledRevisions.contains(snapshot.revision) else { continue }
             // A crash can leave the inherited handoff ahead of its queue row. Its UID must still match each
             // settled revision with a handoff before the next revision can inherit it.
             let chain = Set(settledRevisions).union([handoff.revision])

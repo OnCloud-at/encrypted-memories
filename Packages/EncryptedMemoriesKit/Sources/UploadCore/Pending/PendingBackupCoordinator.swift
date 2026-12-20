@@ -252,7 +252,9 @@ public actor PendingBackupCoordinator {
     private var uncheckedSources = Set<PendingSourceKey>()
     /// Sources that failed, were paused or were blocked before their check decided, kept current from the dirty keys.
     /// Nothing durable says that their tile showed before a relaunch, so they show again by the same limit.
+    private static let parkedAdmissionLimit = 500
     private var parkedSources = Set<PendingSourceKey>()
+    private var admittedParkedSources = Set<PendingSourceKey>()
     /// Sources that the grid admitted in this session: a tile shows for them once their metadata is known. They keep
     /// that place through a retry, a pause, or a new revision whose check has not finished, also when a large scan
     /// starts meanwhile.
@@ -856,10 +858,15 @@ public actor PendingBackupCoordinator {
     /// Settled sources retire after the checkmark lingered; deferred actions run for all of them.
     public func noteRemotePresence(_ listed: Set<PendingHandoffIdentity>) async {
         guard !listed.isEmpty, !closed else { return }
+        let accountVolumeID = await effects.photosVolumeID()
+        guard !closed else { return }
         let current = listed.filter { item in
             tilesByKey[item.key].flatMap(PendingHandoffIdentity.init) == item && retiring[item.key] != item
         }
-        if !current.isEmpty, let acknowledged = store.acknowledgeListedHandoffs(current), !acknowledged.isEmpty {
+        if !current.isEmpty,
+            let acknowledged = store.acknowledgeListedHandoffs(current, accountVolumeID: accountVolumeID),
+            !acknowledged.isEmpty
+        {
             for item in acknowledged { retiring[item.key] = item }
             recorder?.replacementLedger.drop(acknowledged.map { ($0.key, $0.revision) })
             let linger = configuration.doneLinger
@@ -1461,7 +1468,7 @@ public actor PendingBackupCoordinator {
     private func learnEarlierRevisions(of candidates: Set<PendingSourceKey>? = nil) {
         let pool = (candidates.map { Array($0) } ?? Array(rows.keys)).filter { !backedUpBefore.contains($0) }
         let unchecked = pool.filter { key in rows[key].map { Self.isUnchecked($0.state) } == true }
-        let parked = pool.filter(countsAsParked)
+        let parked = pool.filter { admittedParkedSources.contains($0) && countsAsParked($0) }
         // A source that is no longer unchecked or parked, or is known to be backed up before, needs no earlier read.
         // This only bounds the set: a stale key is never read, because the candidates are filtered first.
         // Mutation row M24 (#1004) survives by design: removing this line has no output or I/O effect.
@@ -1648,15 +1655,24 @@ public actor PendingBackupCoordinator {
         let count = needsCount ? uncheckedCountWithinLimit(adding: []) : uncheckedSources.count
         let admits = inventoryOwed.isEmpty && count.map { $0 <= limit } == true
         let admitsParkedNow = inventoryOwed.isEmpty
-        var admitted = admitsParkedNow ? newParked : []
+        var admitted = Set<PendingSourceKey>()
         if admits != admitsUnchecked {
             admitsUnchecked = admits
             if admits { admitted.formUnion(uncheckedSources) }
         }
-        if admitsParkedNow != admitsParked {
-            admitsParked = admitsParkedNow
-            if admitsParkedNow { admitted.formUnion(parkedSources) }
+        if admitsParkedNow, !admitsParked || !newParked.isEmpty {
+            let remaining = Self.parkedAdmissionLimit - admittedParkedSources.count
+            if remaining > 0 {
+                let eligible = parkedSources.subtracting(shownSources).subtracting(admittedParkedSources)
+                    .compactMap { key in rows[key].map { (key, $0.updatedAt) } }
+                    .sorted { ($0.1, $0.0) > ($1.1, $1.0) }
+                let selected = eligible.prefix(remaining).map(\.0)
+                admittedParkedSources.formUnion(selected)
+                admitted.formUnion(selected)
+            }
         }
+        if admitsParkedNow, !admitsParked { admitted.formUnion(admittedParkedSources) }
+        admitsParked = admitsParkedNow
         admitted.subtract(shownSources)
         guard !admitted.isEmpty else { return }
         // Above the limit the earlier revisions were not read, so an edit could otherwise show beside its photo.
@@ -1727,7 +1743,9 @@ public actor PendingBackupCoordinator {
                     recorder?.defersAdmission(key) != true
                 else { return false }
                 // A parked photo still needs a complete inventory and a readable history after a relaunch.
-                guard Self.isUnchecked(row.state) ? admitsUnchecked : admitsParked,
+                guard
+                    Self.isUnchecked(row.state)
+                        ? admitsUnchecked : (admitsParked && admittedParkedSources.contains(key)),
                     !earlierRevisionsUnknown.contains(key)
                 else { return false }
             }
@@ -1959,6 +1977,7 @@ public actor PendingBackupCoordinator {
     private func applyDirty() -> Bool {
         updateUncheckedAdmission()
         guard !dirty.isEmpty else { return false }
+        let startsEmpty = orderedTiles.isEmpty
         var changed = false
         for key in dirty {
             let old = tilesByKey[key]
@@ -1967,9 +1986,16 @@ public actor PendingBackupCoordinator {
             guard old != new else { continue }
             changed = true
             if let old, let index = position(of: old) { orderedTiles.remove(at: index) }
-            if let new { orderedTiles.insert(new, at: insertionIndex(for: new.item)) }
+            if let new {
+                if startsEmpty {
+                    orderedTiles.append(new)
+                } else {
+                    orderedTiles.insert(new, at: insertionIndex(for: new.item))
+                }
+            }
             tilesByKey[key] = new
         }
+        if startsEmpty { orderedTiles.sort { TimelineOrder.areInIncreasingOrder($0.item, $1.item) } }
         dirty.removeAll(keepingCapacity: true)
         return changed
     }

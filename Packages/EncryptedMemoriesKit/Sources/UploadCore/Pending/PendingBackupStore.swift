@@ -161,21 +161,18 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
         guard !handoffs.isEmpty else { return [] }
         return connection.withLock {
             let failed = [PendingRecordedHandoff?](repeating: nil, count: handoffs.count)
-            var preimages: [PendingHandoffRead] = []
             var refusedWrites = Set<Int>()
 
-            func attempt(retrying: Bool) -> [PendingRecordedHandoff?]? {
+            func attempt() -> [PendingRecordedHandoff?]? {
                 var recorded = failed
                 let committed = transaction {
-                    if !retrying {
-                        preimages = handoffs.map { handoffReadLocked($0.key, revision: $0.revision) }
-                    }
+                    let preimages = handoffs.map { handoffReadLocked($0.key, revision: $0.revision) }
                     let writable = handoffs.indices.filter { index in
                         let handoff = handoffs[index]
                         guard !refusedWrites.contains(index), case .readable = preimages[index],
                             case .readable(let state) = sourceStateLocked(handoff.key), state?.desired != .excluded
                         else { return false }
-                        return inheritanceMatches(handoff)
+                        return true
                     }
                     let written = Set(writable)
                     guard writable.allSatisfy({ insertHandoffLocked(handoffs[$0]) }) else { return false }
@@ -207,9 +204,9 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                 } ?? true
             }
 
-            if let recorded = attempt(retrying: false) { return recorded }
+            if let recorded = attempt() { return recorded }
             guard !refusedWrites.isEmpty else { return failed }
-            return attempt(retrying: true) ?? failed
+            return attempt() ?? failed
         }
     }
 
@@ -321,7 +318,9 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
         }
     }
 
-    public func acknowledgeListedHandoffs(_ handoffs: Set<PendingHandoffIdentity>) -> Set<PendingHandoffIdentity>? {
+    public func acknowledgeListedHandoffs(
+        _ handoffs: Set<PendingHandoffIdentity>, accountVolumeID: String? = nil
+    ) -> Set<PendingHandoffIdentity>? {
         connection.withLock {
             var acknowledged = Set<PendingHandoffIdentity>()
             let committed = transaction {
@@ -335,7 +334,10 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                             """
                             UPDATE handoff SET acknowledged=1
                             WHERE source_kind=?1 AND source_id=?2 AND kind IN (\(Self.sqlList(PendingHandoffKind.self)))
-                              AND remote_volume_id=?4 AND remote_link_id=?5 AND EXISTS (
+                              AND remote_link_id=?5
+                              AND (remote_volume_id=?4 OR (
+                                ?6<>'' AND remote_volume_id IN ('',?6) AND ?4 IN ('',?6)
+                              )) AND EXISTS (
                                 SELECT 1 FROM handoff listed WHERE listed.source_kind=?1 AND listed.source_id=?2
                                   AND listed.revision_us=?3 AND listed.remote_volume_id=?4 AND listed.remote_link_id=?5
                                   AND (handoff.created_at, handoff.revision_us) <= (listed.created_at, listed.revision_us)
@@ -346,6 +348,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
                                 sqlite3_bind_int64(stmt, 3, listed.revision.rawValue)
                                 try connection.bindText(stmt, 4, listed.remote.volumeID)
                                 try connection.bindText(stmt, 5, listed.remote.nodeID)
+                                try connection.bindText(stmt, 6, accountVolumeID ?? "")
                             })
                     else { return false }
                     acknowledged.insert(listed)
@@ -2054,7 +2057,9 @@ public protocol PendingBackupStore: UploadBackupExclusionFiltering, AnyObject, S
     func handoffsRead(forRemoteLinkIDs linkIDs: [String]) -> PendingHandoffsRead
     /// Marks these handoffs acknowledged. False when the write failed.
     @discardableResult
-    func acknowledgeListedHandoffs(_ handoffs: Set<PendingHandoffIdentity>) -> Set<PendingHandoffIdentity>?
+    func acknowledgeListedHandoffs(
+        _ handoffs: Set<PendingHandoffIdentity>, accountVolumeID: String?
+    ) -> Set<PendingHandoffIdentity>?
     /// Deletes acknowledged handoffs older than the cutoff. False when the write failed.
     @discardableResult
     func pruneAcknowledgedHandoffs(olderThan cutoff: Date) -> Bool

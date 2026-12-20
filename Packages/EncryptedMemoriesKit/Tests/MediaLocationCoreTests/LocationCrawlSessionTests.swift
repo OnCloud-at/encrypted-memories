@@ -254,6 +254,38 @@ import Testing
         #expect(session.finishedWithOutdatedInventory)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aHeatBlockedStarterCanBeJoinedAfterTeardown() async throws {
+        let fixture = Fixture()
+        defer { fixture.remove() }
+        let runtime = LibraryRuntimeState(initial: LibraryRuntimeSnapshot(thermalLevel: .critical))
+        let sleeps = Counter()
+        let (entered, enteredSink) = AsyncStream<Void>.makeStream()
+        let (resume, resumeSink) = AsyncStream<Void>.makeStream()
+        let session = fixture.session(
+            headStart: .zero, runtimeState: runtime,
+            sleep: { _ in
+                if sleeps.increment() == 1 {
+                    enteredSink.yield(())
+                    var iterator = resume.makeAsyncIterator()
+                    _ = await iterator.next()
+                } else {
+                    runtime.update { $0.thermalLevel = .nominal }
+                }
+            })
+        session.start(items: fixture.items, fixture.start())
+        var waits = entered.makeAsyncIterator()
+        _ = await waits.next()
+        let starter = try #require(session.startingTask)
+
+        session.resetForTeardown()
+        resumeSink.finish()
+        await starter.value
+
+        #expect(runtime.snapshot().thermalLevel == .critical)
+        #expect(sleeps.value() == 1)
+        #expect(session.crawlStartsForTesting == 0)
+    }
+
     @Test func aTeardownResetKeepsTheStartTaskForTheJoin() async throws {
         let fixture = Fixture()
         defer { fixture.remove() }

@@ -478,11 +478,12 @@ public final class LocationCrawlSession {
         return starter
     }
 
-    /// Forgets the inventory and the started state for a sign-out without cancelling the start task: the host's
-    /// account check rejects it, and the teardown joins `startingTask` before it cancels `crawl`.
+    /// Stops start and inventory preparation on sign-out. The host still joins `startingTask` before cancelling
+    /// the crawl.
     public func resetForTeardown() {
         discardPendingReconciliation()
         isStarted = false
+        startingTask?.cancel()
         inventoryAcceptance?.cancel()
         inventoryTask?.cancel()
         inventoryTask = nil

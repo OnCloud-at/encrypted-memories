@@ -2287,6 +2287,24 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         XCTAssertEqual(snapshot.counts.parkedSources, ids.count)
     }
 
+    func testStartupBoundsParkedPhotoMetadataReadsAndKeepsTheNewest() async {
+        let ids = (0..<501).map { "parked-\($0)" }
+        for (index, id) in ids.enumerated() {
+            enqueue(id, state: .paused, captureOffset: Double(index))
+            XCTAssertTrue(
+                queue.upsert(
+                    .init(
+                        source: source(id), revision: revision, originalFilename: "photo.heic", state: .paused,
+                        updatedAt: date.addingTimeInterval(Double(index)))))
+        }
+        await coordinator.start()
+        let snapshot = await coordinator.currentSnapshot()
+
+        XCTAssertEqual(snapshot.tiles.count, 500)
+        XCTAssertFalse(metadata.wasRequested(key(ids[0])))
+        XCTAssertTrue(metadata.wasRequested(key(ids[500])))
+    }
+
     /// A parked edit of a backed-up photo does not show beside its Proton photo after a restart: its earlier revision is
     /// read like the one of an unchecked edit.
     func testAParkedEditOfABackedUpPhotoStaysHiddenAfterARestart() async {
@@ -3156,6 +3174,87 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         await coordinator.start()
         let shown = await coordinator.currentSnapshot()
         XCTAssertFalse(tileIDs(shown).contains("trashed"), "no tile beside the edited Proton photo")
+    }
+
+    func testPresenceMatchesTheAccountVolumeAliasWithoutAcknowledgingAnotherVolume() async throws {
+        let source = source("alias")
+        let key = PendingSourceKey(source)
+        let current = revision
+        let older = UploadBackupRevision(rawValue: revision.rawValue - 1)
+        let foreign = UploadBackupRevision(rawValue: revision.rawValue - 2)
+        enqueue("alias", state: .completed)
+        for (revision, volume) in [(foreign, "foreign-volume"), (older, "photos-volume"), (current, "")] {
+            XCTAssertEqual(
+                store.recordHandoff(
+                    .init(
+                        key: key, revision: revision, remote: .init(volumeID: volume, nodeID: "shared-link"),
+                        kind: .uploaded,
+                        createdAt: date)), .recorded)
+        }
+        await coordinator.start()
+        let snapshot = await coordinator.currentSnapshot()
+        let tile = try XCTUnwrap(snapshot.tiles.first { $0.key == key })
+        let listed = try XCTUnwrap(PendingHandoffIdentity(tile))
+
+        await coordinator.noteRemotePresence([listed])
+
+        XCTAssertEqual(store.unacknowledgedHandoffs().map(\.revision), [foreign])
+    }
+
+    func testRescanDoesNotInheritAnOlderLinkAfterTheSettledEditWasListed() async throws {
+        let source = source("edited")
+        let revisions = (0...2).map { UploadBackupRevision(rawValue: revision.rawValue + Int64($0)) }
+        let destination = revisions[2]
+        for (index, revision) in revisions.enumerated() {
+            XCTAssertTrue(
+                queue.upsert(
+                    .init(
+                        source: source, revision: revision, originalFilename: "edit.heic", state: .completed,
+                        updatedAt: date)))
+            if index < 2 {
+                XCTAssertEqual(
+                    store.recordHandoff(
+                        .init(
+                            key: PendingSourceKey(source), revision: revision,
+                            remote: .init(volumeID: "vol", nodeID: "old"),
+                            kind: .uploaded, createdAt: date)), .recorded)
+            }
+        }
+        let snapshot = UploadBackupAssetSnapshot(
+            source: source, revision: destination, editRevision: .revision(destination), resourceCount: 1,
+            externalIdentity: nil)
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        try await preflight.markBackedUpBatch([snapshot])
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: queue, events: recorder)
+
+        _ = try await engine.enqueue(.init(snapshot: snapshot, originalFilename: "edit.heic"))
+
+        XCTAssertNil(store.handoffRead(for: PendingSourceKey(source), revision: destination).handoff)
+    }
+
+    func testUnreadableHandoffForASettledPhotoDoesNotBlockAnotherPhoto() async throws {
+        let settled = UploadBackupAssetSnapshot(
+            source: source("settled"), revision: revision, editRevision: .revision(revision), resourceCount: 1,
+            externalIdentity: nil)
+        let fresh = UploadBackupAssetSnapshot(
+            source: source("fresh"), revision: revision, editRevision: .revision(revision), resourceCount: 1,
+            externalIdentity: nil)
+        let preflight = UploadBackupPreflightIndex(store: MemoryBackupStateStore(removesRecords: false))
+        try await preflight.markBackedUpBatch([settled])
+        let connection = try storeConnection(try XCTUnwrap(store))
+        connection.withLock {
+            XCTAssertEqual(
+                sqlite3_exec(
+                    connection.database,
+                    "INSERT INTO handoff VALUES('photoLibraryAsset','settled',1,'vol','link','futureKind',0,0);",
+                    nil, nil, nil), SQLITE_OK)
+        }
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: queue, events: recorder)
+
+        _ = try await engine.enqueueBatch([settled, fresh].map { .init(snapshot: $0, originalFilename: "photo.heic") })
+
+        XCTAssertEqual(try queue.entry(for: fresh.source, revision: revision)?.state, .discovered)
+        XCTAssertNil(store.handoffRead(for: PendingSourceKey(settled.source), revision: revision).handoff)
     }
 
     func testHandoffInheritanceRejectsADifferentOrAcknowledgedPredecessor() throws {

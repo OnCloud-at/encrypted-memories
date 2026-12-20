@@ -1049,7 +1049,8 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
             let refresh = try values.decode(Int.self, forKey: .refresh)
             let events = try values.decode([VolumeEventPage.Item].self, forKey: .events)
             guard !eventID.isEmpty, (0...1).contains(more), (0...1).contains(refresh),
-                events.allSatisfy({ $0.contextShareID?.isEmpty != true })
+                events.allSatisfy({ $0.contextShareID?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true }
+                )
             else {
                 throw ProtonAuthError.invalidResponse
             }

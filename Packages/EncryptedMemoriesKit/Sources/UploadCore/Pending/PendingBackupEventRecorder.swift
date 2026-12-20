@@ -335,9 +335,7 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
         let latest = store.latestHandoffsRead(for: sources.map(PendingSourceKey.init))
         var handoffs: [UploadSourceIdentity: PendingHandoff] = [:]
         for source in sources {
-            guard case .readable(let handoff)? = latest[PendingSourceKey(source)] else {
-                throw UploadError.internalFailure(.pendingHandoffNotSaved)
-            }
+            guard case .readable(let handoff)? = latest[PendingSourceKey(source)] else { continue }
             if let handoff, !handoff.acknowledged { handoffs[source] = handoff }
         }
         return handoffs
