@@ -120,9 +120,13 @@ extension ExactDuplicateGroup {
     /// has the same details. A member whose fingerprint matches only itself, such as a node without photo details, is
     /// left out.
     public func differing(by fingerprints: [PhotoUID: ExactDuplicateFingerprint]) -> ExactDuplicateReviewGroup? {
+        differing { fingerprints[$0] }
+    }
+
+    func differing(fingerprintOf: (PhotoUID) -> ExactDuplicateFingerprint?) -> ExactDuplicateReviewGroup? {
         var known: [(member: PhotoUID, fingerprint: ExactDuplicateFingerprint)] = []
         for member in members {
-            guard let fingerprint = fingerprints[member] else { return nil }
+            guard let fingerprint = fingerprintOf(member) else { return nil }
             if !fingerprint.matchesOnlyItsNode { known.append((member, fingerprint)) }
         }
         guard known.count > 1, let first = known.first?.fingerprint else { return nil }

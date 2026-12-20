@@ -3881,7 +3881,7 @@ extension DriveSDKBridge: PhotoTagAdding {
             // Backup may know only the main photo's link id; see `PhotoUploadRequest.mainPhotoUID`.
             let volumeID = uid.volumeID.isEmpty ? try await bridge.resolvePhotosRoot().volumeID : uid.volumeID
             try await SDKPhotoTagAdder(client: bridge.photosClient).addTags(
-                tags.compactMap(ProtonDriveSDK.PhotoTag.init(rawValue:)),
+                tags,
                 to: SDKNodeUid(volumeID: volumeID, nodeID: uid.nodeID)
             )
         }

@@ -474,7 +474,7 @@ public final class ExactDuplicatesModel {
             copies: suggestion.members.map { member in
                 let found = item(member)
                 return CopyState(
-                    fingerprint: reviewFingerprints[member], isLivePhoto: found?.isLivePhoto,
+                    fingerprint: reviewFingerprint(of: member), isLivePhoto: found?.isLivePhoto,
                     relatedVideoID: found?.relatedVideoID, burstMemberIDs: found?.burstMemberIDs, tags: found?.tags)
             })
     }
@@ -905,16 +905,8 @@ public final class ExactDuplicatesModel {
     // MARK: - The keep suggestion of a review list
 
     /// The metadata of the review-list copies: what an earlier launch saved, and what this session read.
-    private var reviewFingerprints: [PhotoUID: ExactDuplicateFingerprint] {
-        storedFingerprints.merging(knownFingerprints) { _, read in read }
-    }
-
-    /// The stored fields of the copies of `group`, once this session's ranking read every copy of it. Before that the
-    /// list has none and rests on the other details; the merge reads them again before it moves a copy.
-    private func reviewStoredDetails(of group: ExactDuplicateReviewGroup) -> [PhotoUID: Set<StoredDetail>] {
-        let known = group.members.compactMap { member in knownStoredDetails[member].map { (member, $0) } }
-        guard known.count == group.members.count else { return [:] }
-        return Dictionary(known) { first, _ in first }
+    private func reviewFingerprint(of member: PhotoUID) -> ExactDuplicateFingerprint? {
+        knownFingerprints[member] ?? storedFingerprints[member]
     }
 
     /// The only list that offers a keep suggestion: copies with the same bytes whose details differ. Possibly
@@ -942,8 +934,11 @@ public final class ExactDuplicatesModel {
         {
             return .noSuggestion(.detailsUnknown)
         }
-        return group.keepDecision(
-            by: reviewFingerprints, storedDetails: reviewStoredDetails(of: group), item: item)
+        let fingerprints = Dictionary(
+            group.members.compactMap { member in
+                reviewFingerprint(of: member).map { (member, $0) }
+            }, uniquingKeysWith: { first, _ in first })
+        return group.keepDecision(by: fingerprints, storedDetails: knownStoredDetails, item: item)
     }
 
     /// Every group of `list` with its suggested copy to keep, in the order of the list. Groups without a
@@ -972,7 +967,7 @@ public final class ExactDuplicatesModel {
         guard list == Self.keepSuggestionList, let current = reviewGroup(list, id: suggestion.groupID),
             current.members == suggestion.members, keepSuggestion(of: current, in: list, item: item) == suggestion.keep,
             let scanned = scannedGroups.first(where: { $0.contentHash == current.id }),
-            let shownKept = reviewFingerprints[suggestion.keep]
+            let shownKept = reviewFingerprint(of: suggestion.keep)
         else { return nil }
         // The merge reads every copy again. It writes nothing when the kept copy left the library or its metadata
         // differ from what the list showed, and it moves the group only as a whole.
@@ -1127,8 +1122,9 @@ public final class ExactDuplicatesModel {
 
     private func takeFreshFingerprints(_ page: ExactDuplicateRankingPage) {
         guard !isRetired else { return }
-        for fingerprints in page.fingerprints.values { knownFingerprints.merge(fingerprints) { _, fresh in fresh } }
-        for stored in page.storedDetails.values { knownStoredDetails.merge(stored) { _, fresh in fresh } }
+        for (id, fingerprints) in page.fingerprints {
+            remember(fingerprints, storedDetails: page.storedDetails[id] ?? [:])
+        }
         showDifferingGroups()
     }
 
@@ -1695,8 +1691,7 @@ public final class ExactDuplicatesModel {
             // Without the metadata of its copies, the group stays whole and unranked, so no merge takes it.
             guard let index = positions[id], let fingerprints = page.fingerprints[id] else { continue }
             let shownKept = updated[index].kept
-            knownFingerprints.merge(fingerprints) { _, new in new }
-            knownStoredDetails.merge(page.storedDetails[id] ?? [:]) { _, new in new }
+            remember(fingerprints, storedDetails: page.storedDetails[id] ?? [:])
             var parts = updated[index].parts(by: fingerprints, avoiding: usedIDs)
             usedIDs.formUnion(parts.map(\.id))
             for position in parts.indices {
@@ -1714,10 +1709,18 @@ public final class ExactDuplicatesModel {
         if !replacements.isEmpty { showDifferingGroups() }
     }
 
-    /// Builds the differing copies from the groups of the last scan and every known fingerprint, read in this session
-    /// or saved by an earlier launch. A group is listed once the metadata of each of its copies are known.
+    private func remember(
+        _ fingerprints: [PhotoUID: ExactDuplicateFingerprint], storedDetails: [PhotoUID: Set<StoredDetail>]
+    ) {
+        knownFingerprints.merge(fingerprints) { _, fresh in fresh }
+        for member in fingerprints.keys { knownStoredDetails[member] = storedDetails[member] }
+    }
+
+    /// A group is listed once the metadata of each copy are known. Only listed copies need their raw stored fields.
     private func showDifferingGroups() {
-        let differing = scannedGroups.compactMap { $0.differing(by: reviewFingerprints) }
+        let differing = scannedGroups.compactMap { $0.differing(fingerprintOf: reviewFingerprint(of:)) }
+        let shownMembers = Set(differing.flatMap(\.members))
+        knownStoredDetails = knownStoredDetails.filter { shownMembers.contains($0.key) }
         if differing != differingGroups { differingGroups = differing }
         // A result whose list has no group left has no screen to show it.
         if differing.isEmpty, keepResultOfList?.list == .differing { keepResultOfList = nil }
@@ -2163,8 +2166,8 @@ public final class ExactDuplicatesModel {
 
     /// The one runner of merges, for Merge All and for the keep suggestions of a review list. It sends `requests` in
     /// batches of `mergeBatchSize` and hands each batch's results to `handle`. With `all`, it waits while the app is
-    /// in the background, stops on Stop, shows its progress, tries the failed requests of a batch that overlapped a
-    /// pause once more, and ends after a batch in which nothing merged. `run` shares its listings across the batches
+    /// in the background, stops on Stop, shows its progress, retries a failure that preceded all writes in a batch that overlapped a
+    /// pause, and ends after a batch in which nothing merged. `run` shares its listings across the batches
     /// and owns the related-file copies.
     private func runMergeBatches(
         _ requests: [ExactDuplicateMergeRequest], all: Bool, in run: ExactDuplicateMergeRun,
@@ -2241,6 +2244,7 @@ public final class ExactDuplicatesModel {
     private func mergeBatch(
         _ batch: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
     ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
+        run.beginBatch()
         isMergeBatchRunning = true
         let results = await finder.merge(batch, in: run)
         isMergeBatchRunning = false
@@ -2250,18 +2254,15 @@ public final class ExactDuplicatesModel {
         return results
     }
 
-    /// The app went to the background while `batch` ran. A request that was still open when the system suspended the
-    /// app fails when the app returns, although the connection works. Its error does not always tell: a read through
-    /// the SDK fails with an SDK error. So after the pause, every failed group of the batch merges once more, through
-    /// the same finder merge: it checks the open merges of the journal first and reads the server state of each group
-    /// again, so a group that the first try merged after all skips, and no trash repeats blindly. A second failure
-    /// counts. A cancelled group, a stop, or the end of the account tries nothing again.
+    /// Retry after a pause only when the finder knows that the request failed before it wrote anything.
     private func retryInterruptedGroups(
         of batch: [ExactDuplicateMergeRequest], results: [Result<ExactDuplicateMergeOutcome, any Error>],
         in run: ExactDuplicateMergeRun
     ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
         let interrupted = zip(batch.indices, results).compactMap { index, result -> Int? in
-            guard case .failure(let error) = result, !(error is CancellationError) else { return nil }
+            guard case .failure(let error) = result, !UploadError.isCancellation(error),
+                run.failedBeforeWriting(batch[index].group.id)
+            else { return nil }
             return index
         }
         guard !interrupted.isEmpty else { return results }

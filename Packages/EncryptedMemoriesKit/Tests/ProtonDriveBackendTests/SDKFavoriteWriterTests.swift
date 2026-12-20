@@ -7,6 +7,18 @@ import Testing
 
 @Suite("SDK favorite writer")
 struct SDKFavoriteWriterTests {
+    @Test func unsupportedTagPreventsTheWholeUpdate() async throws {
+        let client = FakeSDKPhotoTagsClient()
+        let uid = SDKNodeUid(volumeID: "volume", nodeID: "one")
+        await client.setResults([NodeResult(nodeUid: uid, error: nil)])
+
+        await #expect(throws: SDKPhotoTagAdder.Failure.unsupportedTag) {
+            try await SDKPhotoTagAdder(client: client).addTags(
+                [ProtonDriveSDK.PhotoTag.favorites.rawValue, 999], to: uid)
+        }
+        #expect(await client.updates.isEmpty)
+    }
+
     @Test func favoriteBatchAddsSDKFavoriteTagOncePerUniquePhoto() async throws {
         let client = FakeSDKPhotoTagsClient()
         let one = PhotoUID(volumeID: "volume", nodeID: "one")

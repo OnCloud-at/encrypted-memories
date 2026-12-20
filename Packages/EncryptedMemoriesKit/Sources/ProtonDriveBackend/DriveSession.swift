@@ -506,7 +506,8 @@ extension DriveSession {
                     mainPhotoLinkID: link.fileProperties?.activeRevision?.photo?.mainPhotoLinkID,
                     hasExplicitState: stated,
                     trashTime: link.trashed,
-                    hasExplicitPhotoState: stated && link.fileProperties?.activeRevision?.photo != nil,
+                    hasExplicitPhotoState: (link.state == 1 || link.state == 2)
+                        && link.fileProperties?.activeRevision?.photo != nil,
                     isExplicitDraft: link.state == 0)
             }
         }

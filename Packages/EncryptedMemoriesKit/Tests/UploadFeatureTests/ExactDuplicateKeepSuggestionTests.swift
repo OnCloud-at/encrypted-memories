@@ -14,7 +14,9 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
     private func suggest(
         _ members: [PhotoUID], _ sets: [PhotoUID: Set<CopyDetail>]
     ) -> PhotoUID? {
-        if case .keep(let member) = ExactDuplicateKeepSuggestion.decide(in: members, detailsOf: { sets[$0] }) {
+        if case .keep(let member) = ExactDuplicateKeepSuggestion.decide(
+            in: members, detailsOf: { sets[$0] }, storedDetailsOf: { _ in [] })
+        {
             return member
         }
         return nil
@@ -43,7 +45,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         ]
         XCTAssertNil(suggest([a, b], sets), "each copy lacks a detail that the other has")
         XCTAssertEqual(
-            ExactDuplicateKeepSuggestion.decide(in: [a, b]) { sets[$0] }, .noSuggestion(.noCopyHasEveryDetail))
+            ExactDuplicateKeepSuggestion.decide(in: [a, b], detailsOf: { sets[$0] }, storedDetailsOf: { _ in [] }),
+            .noSuggestion(.noCopyHasEveryDetail))
         // Different values of one field count as details that the other copy lacks.
         let differentPlaces: [PhotoUID: Set<CopyDetail>] = [
             a: [.place(latitude: 47, longitude: 15)],
@@ -57,7 +60,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         let sets: [PhotoUID: Set<CopyDetail>] = [a: full, b: full, c: [.date(date)]]
         XCTAssertNil(suggest([a, b, c], sets), "two copies tie with every detail")
         XCTAssertEqual(
-            ExactDuplicateKeepSuggestion.decide(in: [a, b, c]) { sets[$0] }, .noSuggestion(.copiesHaveTheSameDetails))
+            ExactDuplicateKeepSuggestion.decide(in: [a, b, c], detailsOf: { sets[$0] }, storedDetailsOf: { _ in [] }),
+            .noSuggestion(.copiesHaveTheSameDetails))
     }
 
     func testThreeOrMoreCopiesNeedOneUniqueSuperset() {
@@ -79,9 +83,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
     func testNoSuggestionWithoutDetailsForOneCopyOrWithACopyWhoseDetailsAreUnknown() {
         XCTAssertNil(suggest([a, b], [a: [], b: []]), "copies without details tie")
         XCTAssertNil(suggest([a], [a: [.date(date)]]), "one copy has nothing to move")
-        let result = ExactDuplicateKeepSuggestion.decide(in: [a, b]) { member in
-            member == b ? nil : [.camera("Camera"), .date(date)]
-        }
+        let result = ExactDuplicateKeepSuggestion.decide(
+            in: [a, b], detailsOf: { $0 == b ? nil : [.camera("Camera"), .date(date)] }, storedDetailsOf: { _ in [] })
         XCTAssertEqual(result, .noSuggestion(.detailsUnknown), "unknown details fail closed")
         let known = ExactDuplicateFingerprint(captureTime: date)
         XCTAssertNil(ExactDuplicateKeepSuggestion.details(of: known, isLivePhoto: nil, tags: []), "Live state unknown")
@@ -94,7 +97,9 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             ExactDuplicateKeepSuggestion.details(of: known, isLivePhoto: true, tags: [PhotoTag.favorites.rawValue]),
             [.date(date), .livePhoto], "the favorite tag is no detail")
         XCTAssertEqual(
-            ExactDuplicateKeepSuggestion.decide(in: [a, b]) { $0 == b ? nil : [] }, .noSuggestion(.detailsUnknown))
+            ExactDuplicateKeepSuggestion.decide(
+                in: [a, b], detailsOf: { $0 == b ? nil : [] }, storedDetailsOf: { _ in [] }),
+            .noSuggestion(.detailsUnknown))
     }
 
     // MARK: - The fingerprint mapping
@@ -134,7 +139,10 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         let full = ExactDuplicateFingerprint(captureTime: date, device: "Camera")
         let fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [a: full, b: full]
         let group = ExactDuplicateReviewGroup(id: "g", members: [a, b], differences: [.livePhoto])
-        let decide = { (items: [PhotoUID: PhotoItem]) in group.keepDecision(by: fingerprints, item: { items[$0] }) }
+        let stored: [PhotoUID: Set<StoredDetail>] = [a: [], b: []]
+        let decide = { (items: [PhotoUID: PhotoItem]) in
+            group.keepDecision(by: fingerprints, storedDetails: stored, item: { items[$0] })
+        }
         XCTAssertEqual(decide([a: item(a), b: item(b)]), .noSuggestion(.copiesHaveTheSameDetails))
         XCTAssertEqual(decide([a: item(a, live: true), b: item(b)]), .keep(a), "the Live Photo is a detail")
         XCTAssertEqual(
@@ -165,7 +173,7 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
             group.keepDecision(by: fingerprints, storedDetails: stored, item: { items[$0] })
         }
 
-        XCTAssertEqual(decide([:]), .keep(a), "before the fields are read, the other details decide")
+        XCTAssertEqual(decide([:]), .noSuggestion(.detailsUnknown))
         XCTAssertEqual(
             decide([a: [orientation, iCloud], b: [orientation]]), .keep(a), "the kept copy holds each field")
         XCTAssertEqual(
@@ -200,7 +208,8 @@ final class ExactDuplicateKeepSuggestionTests: XCTestCase {
         ]
         let group = ExactDuplicateReviewGroup(id: "g", members: [a, b], differences: [.camera])
         XCTAssertEqual(
-            group.keepDecision(by: fingerprints, item: { self.item($0) }), .noSuggestion(.detailsUnknown),
+            group.keepDecision(by: fingerprints, storedDetails: [a: [], b: [], c: []], item: { self.item($0) }),
+            .noSuggestion(.detailsUnknown),
             "a copy without comparable details gives no suggestion")
     }
 }

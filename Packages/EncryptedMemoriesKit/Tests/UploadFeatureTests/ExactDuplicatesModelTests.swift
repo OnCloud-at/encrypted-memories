@@ -1575,6 +1575,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let (model, finder) = await mergeAllAcrossAPause { model, finder in
                 failed = model.groups[3].id
                 finder.nextMergeErrors[failed] = error
+                finder.failedBeforeWriting.insert(failed)
             }
             XCTAssertEqual(finder.batches.count, 4, "\(error)")
             XCTAssertEqual(finder.batches.dropFirst().first, [failed], "only the failed group merges again, \(error)")
@@ -1583,9 +1584,24 @@ final class ExactDuplicatesModelTests: XCTestCase {
         }
     }
 
+    func testAnAmbiguousWriteDoesNotMergeAgainOnResume() async {
+        var failed = ""
+        let (model, finder) = await mergeAllAcrossAPause(groups: 4) { model, finder in
+            failed = model.groups[0].id
+            finder.nextMergeErrors[failed] = UploadError.backend("Trash response was lost")
+        }
+
+        XCTAssertEqual(finder.batches.filter { $0.contains(failed) }.count, 1)
+        XCTAssertEqual(model.groups.map(\.id), [failed])
+        XCTAssertNotNil(model.notice)
+    }
+
     func testABatchThatTheSuspensionEndedCompletelyContinuesMergeAll() async {
         let (model, finder) = await mergeAllAcrossAPause { model, finder in
-            for group in model.groups.prefix(25) { finder.nextMergeErrors[group.id] = URLError(.timedOut) }
+            for group in model.groups.prefix(25) {
+                finder.nextMergeErrors[group.id] = URLError(.timedOut)
+                finder.failedBeforeWriting.insert(group.id)
+            }
         }
         XCTAssertEqual(finder.batches.count, 4, "the run does not stop after the interrupted batch")
         XCTAssertEqual(model.groups.count, 0)
@@ -1595,6 +1611,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
     func testAnInterruptedGroupThatFailsAgainStillReportsTheFailedMerge() async {
         let (model, finder) = await mergeAllAcrossAPause { model, finder in
             finder.mergeErrors[model.groups[3].id] = URLError(.timedOut)
+            finder.failedBeforeWriting.insert(model.groups[3].id)
         }
         XCTAssertEqual(finder.batches.count, 4, "one more try only")
         XCTAssertEqual(model.groups.count, 1)
@@ -2584,9 +2601,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             L10n.string("duplicates.keep_none_missing_details"))
     }
 
-    /// While the ranking has read the stored fields of only some copies of a group, the list rests on the other
-    /// details, as before the read.
-    func testAGroupWithStoredFieldsOfOnlySomeCopiesRestsOnTheOtherDetails() async throws {
+    func testAGroupWithStoredFieldsOfOnlySomeCopiesHasNoSuggestion() async throws {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         let model = makeSuggestionModel(finder)
         let orientation = StoredDetail(section: "Camera", field: "Orientation", value: Data("[6]".utf8))
@@ -2595,7 +2610,20 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         let suggestions = model.keepSuggestions(in: .differing, item: libraryItem(live: [a2]))
 
-        XCTAssertEqual(suggestions.map(\.keep), [a2])
+        XCTAssertTrue(suggestions.isEmpty)
+    }
+
+    func testCachedDifferingCopiesCannotSuggestAKeeperWithoutStoredFields() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        let model = makeSuggestionModel(finder)
+        finder.stored = [
+            a1: ExactDuplicateFingerprint(), a2: described, a3: ExactDuplicateFingerprint(mimeType: "image/heic"),
+        ]
+        await model.load(checkAllGroups: true)
+        let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
+
+        XCTAssertEqual(model.keepAbsence(of: group, in: .differing, item: libraryItem()), .detailsUnknown)
+        XCTAssertTrue(model.keepSuggestions(in: .differing, item: libraryItem()).isEmpty)
     }
 
     /// The merge refused a suggestion because the group changed. The read that follows replaces the stored fields of
@@ -2607,7 +2635,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.storedDetails = [a1: [], a2: [], a3: []]
         await model.load(checkAllGroups: true)
         let suggestion = try XCTUnwrap(model.keepSuggestions(in: .differing, item: libraryItem(live: [a2])).first)
-        finder.storedDetails[a1] = [orientation]
+        finder.storedDetails?[a1] = [orientation]
         finder.outcomes["A"] = .skipped(.groupChanged)
 
         _ = await model.confirm([suggestion], in: .differing, item: libraryItem(live: [a2]))
@@ -2618,7 +2646,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
     }
 
     /// Merge All finds other metadata in a group and forgets what it knew of the group, the stored fields included.
-    /// When the next read gives the fields of one copy only, the group rests on the other details again.
+    /// A later partial read leaves the stored details unknown.
     func testForgettingAGroupAfterMergeAllAlsoForgetsItsStoredFields() async throws {
         let finder = FakeDuplicateFinder(scans: [
             .init(groups: [groupA], coverage: .complete), .init(groups: [groupA], coverage: .complete),
@@ -2634,8 +2662,11 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.merge(groupID: "A")
 
         XCTAssertEqual(
-            model.keepSuggestions(in: .differing, item: libraryItem(live: [a2])).map(\.keep), [a2],
-            "the stored fields of the other copies are forgotten, so the one read field vetoes nothing")
+            model.keepSuggestions(in: .differing, item: libraryItem(live: [a2])), [])
+        let group = try XCTUnwrap(model.differingGroups.first)
+        XCTAssertEqual(
+            model.keepAbsenceLine(of: group, in: .differing, item: libraryItem(live: [a2])),
+            L10n.string("duplicates.keep_none_unknown_details"))
     }
 
     func testAGroupWithACopyThatTheLibraryDoesNotShowHasNoSuggestionAndMovesNothing() async throws {
@@ -3102,7 +3133,8 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
     /// The metadata of members that the ranking reports. Every other member has a fingerprint without values.
     var fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [:]
     /// The stored fields of the members that the ranking reports. A member without an entry reports none.
-    var storedDetails: [PhotoUID: Set<StoredDetail>] = [:]
+    var storedDetails: [PhotoUID: Set<StoredDetail>]?
+    var failedBeforeWriting: Set<String> = []
     /// Groups whose page carries an order but no metadata.
     var withoutFingerprints: Set<String> = []
     /// The capture dates that the device knows.
@@ -3266,7 +3298,7 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
                         group.id,
                         Dictionary(
                             uniqueKeysWithValues: group.members.compactMap { member in
-                                storedDetails[member].map { (member, $0) }
+                                (storedDetails == nil ? [] : storedDetails?[member]).map { (member, $0) }
                             })
                     )
                 })
@@ -3288,6 +3320,18 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
             return outcomes[group.id]
                 ?? .merged(kept: kept, trashed: group.members.filter { $0 != kept }, keptDuplicates: [:])
         }
+    }
+
+    func merge(
+        _ requests: [ExactDuplicateMergeRequest], in run: ExactDuplicateMergeRun
+    ) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {
+        let results = await merge(requests)
+        for (request, result) in zip(requests, results) {
+            if case .failure = result, lock.withLock({ failedBeforeWriting.contains(request.group.id) }) {
+                run.noteUnchangedFailures([request.group.id])
+            }
+        }
+        return results
     }
 
     func merge(_ requests: [ExactDuplicateMergeRequest]) async -> [Result<ExactDuplicateMergeOutcome, any Error>] {

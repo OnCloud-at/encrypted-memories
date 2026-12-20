@@ -511,6 +511,38 @@ extension DriveSessionStubSuite {
             #expect(links["deleted"] == nil, "a link that the server no longer knows is absent")
         }
 
+        @Test(arguments: ["{}", #"{"LinkID":"unknown"}"#, #"{"LinkID":"photo"},{"LinkID":"photo"}"#])
+        func strictLinkVisibilityRejectsRowsWithoutUniqueRequestedIDs(_ rows: String) async {
+            StubURLProtocol.reset()
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata",
+                json: """
+                    {"Code":1000,"Links":[\(rows)]}
+                    """)
+
+            await #expect(throws: UploadError.internalFailure(.linkVisibilityIncomplete)) {
+                try await makeSession().fetchLinkVisibility(
+                    shareID: "share1", linkIDs: ["photo"], requiresCompleteResponse: true)
+            }
+        }
+
+        @Test func linkVisibilityDoesNotProveAPhotoStateWithAnUnknownValue() async throws {
+            StubURLProtocol.reset()
+            StubURLProtocol.route(
+                "POST /drive/shares/share1/links/fetch_metadata",
+                json: #"""
+                    {"Code":1000,"Links":[
+                        {"LinkID":"photo","Type":2,"State":99,
+                         "FileProperties":{"ActiveRevision":{"Photo":{"MainPhotoLinkID":null}}}}
+                    ]}
+                    """#)
+
+            let links = try await makeSession().fetchLinkVisibility(
+                shareID: "share1", linkIDs: ["photo"], requiresCompleteResponse: true)
+
+            #expect(links["photo"]?.hasExplicitPhotoState == false)
+        }
+
         @Test func linkVisibilityWithoutAStateKeepsTheMainPhotoButNoExplicitState() async throws {
             StubURLProtocol.reset()
             StubURLProtocol.route(
