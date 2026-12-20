@@ -2402,7 +2402,7 @@ public actor BackupSyncRunner {
             default:
                 message
             }
-        let backedUp = terminal == .completed || terminal == .alreadyBackedUp
+        let backedUp = terminal.isBackedUp
         if backedUp, entry.source.kind == .photoLibraryAsset, entry.source.resource == .primary,
             let journal = editReplacement?.journal
         {
