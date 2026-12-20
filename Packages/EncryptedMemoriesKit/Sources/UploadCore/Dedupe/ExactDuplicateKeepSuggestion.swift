@@ -132,12 +132,19 @@ extension ExactDuplicateReviewGroup {
         by fingerprints: [PhotoUID: ExactDuplicateFingerprint], storedDetails: [PhotoUID: Set<StoredDetail>],
         item: (PhotoUID) -> PhotoItem?
     ) -> KeepSuggestionDecision? {
+        keepDecision(fingerprintOf: { fingerprints[$0] }, storedDetails: storedDetails, item: item)
+    }
+
+    func keepDecision(
+        fingerprintOf: (PhotoUID) -> ExactDuplicateFingerprint?, storedDetails: [PhotoUID: Set<StoredDetail>],
+        item: (PhotoUID) -> PhotoItem?
+    ) -> KeepSuggestionDecision? {
         ExactDuplicateKeepSuggestion.decide(
             in: members,
             detailsOf: { member in
                 let found = item(member)
                 return ExactDuplicateKeepSuggestion.details(
-                    of: fingerprints[member], isLivePhoto: found?.isLivePhoto,
+                    of: fingerprintOf(member), isLivePhoto: found?.isLivePhoto,
                     tags: found.map { Set($0.tags.map(\.rawValue)) })
             },
             storedDetailsOf: { storedDetails[$0] })

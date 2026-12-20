@@ -61,7 +61,9 @@ public struct ExactDuplicatesView<Cover: View>: View {
             }
             .alert(
                 model.notice?.title ?? "",
-                isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.dismissNotice() } })
+                isPresented: Binding(
+                    get: { !isCoveredByReview && model.notice != nil },
+                    set: { if !$0, !isCoveredByReview { model.dismissNotice() } })
             ) {
                 if model.canRetryFailedMerges {
                     Button(L10n.string("duplicates.retry_merge")) {
@@ -519,8 +521,7 @@ public struct ExactDuplicatesReviewView<Cover: View>: View {
         } message: {
             if let summary = confirmingAll?.summary { Text(summary) }
         }
-        // The model keeps the result until this list shows it, also after the person left the list while the
-        // confirmation ran. No other screen shows it.
+        // A failure is available on either screen until the person dismisses it.
         .alert(
             model.keepResult(for: list)?.title ?? "",
             isPresented: Binding(

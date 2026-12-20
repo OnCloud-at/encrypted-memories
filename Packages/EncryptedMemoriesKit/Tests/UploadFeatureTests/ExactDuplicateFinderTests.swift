@@ -2771,6 +2771,26 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(mergeJournal.pendingMerges(), [])
     }
 
+    func testFailedMergeVisibilityRequiresCompleteResponsesForTheOwnVolume() async {
+        let active = server.seedLink(digest: digest("a"))
+        let trashed = server.seedLink(digest: digest("a"))
+        server.personTrash(trashed)
+        let members = [active, trashed]
+        let observed = await finder.activeCopiesAfterFailedMerge(members)
+        XCTAssertEqual(observed, [active])
+
+        let checker = CopyBoundaryChecker(
+            base: server, visibilityRewrite: { _, _ in [:] }, answersIncompletely: true)
+        var uncertain = finder(checker: checker)
+        uncertain.keptReadRetryDelay = .zero
+        let incomplete = await uncertain.activeCopiesAfterFailedMerge(members)
+        XCTAssertNil(incomplete)
+
+        let sameIDInAnotherVolume = PhotoUID(volumeID: "shared", nodeID: active.nodeID)
+        let foreign = await finder.activeCopiesAfterFailedMerge([sameIDInAnotherVolume])
+        XCTAssertNil(foreign)
+    }
+
     func testKeeperWithoutExplicitMainPhotoStateCannotCompleteRecovery() async throws {
         let kept = server.seedLink(digest: digest("a"))
         let duplicate = server.seedLink(digest: digest("a"))

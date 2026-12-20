@@ -1895,6 +1895,14 @@ public struct ExactDuplicateFinder: Sendable {
         }
     }
 
+    public func activeCopiesAfterFailedMerge(_ members: [PhotoUID]) async -> Set<PhotoUID>? {
+        guard let volumeID = try? await remote.ownPhotosVolumeID(),
+            members.allSatisfy({ $0.volumeID == volumeID }),
+            let visibility = try? await readAfterTrash(Array(Set(members.map(\.nodeID))).sorted())
+        else { return nil }
+        return Set(members.filter { visibility[$0.nodeID]?.isActiveMain == true })
+    }
+
     /// Reads `links` after the trash, up to `keptReadAttempts` times. Throws the last error when every read fails.
     private func readAfterTrash(_ links: [String]) async throws -> [String: RemoteLinkVisibility] {
         var attempt = 1
