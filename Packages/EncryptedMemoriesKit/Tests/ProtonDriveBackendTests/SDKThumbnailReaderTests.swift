@@ -325,7 +325,61 @@ import Testing
                 }
             }
             #expect(answers.all == [second: .data(Data([2]))])
+            #expect(await client.downloads.count == 1)
         }
+    }
+
+    @Test func permanentRevisionErrorsRemainItemRefusalsInAMixedBatch() async {
+        let missingKey = ProtonDriveSDKError(
+            protoError: .with {
+                $0.type = "fixture-key"
+                $0.message = "missing key"
+                $0.domain = .cryptography
+            })
+        let permanent =
+            [403, 404, 409].map { ProtonFailureTestFixture.api(httpCode: $0, wrapped: true) } + [missingKey]
+        let temporary = ProtonFailureTestFixture.api(httpCode: 503, wrapped: true)
+        let third = PhotoUID(volumeID: "volume", nodeID: "third")
+        for error in permanent {
+            let client = FakeSDKThumbnailClient(
+                nodes: [
+                    first: node(first, revision: "r1"), second: node(second, revision: "r2"),
+                    third: node(third, revision: "r3"),
+                ],
+                thumbnails: [
+                    "volume~first~r1": .sdkFailure(error), "volume~second~r2": .sdkFailure(temporary),
+                    "volume~third~r3": .success(Data([3])),
+                ])
+            let answers = ThumbnailAnswerBox()
+            await #expect(throws: ProtonDriveSDKError.self) {
+                try await SDKThumbnailReader.read([first, second, third], type: .thumbnail, client: client) {
+                    answers.set($0, $1)
+                }
+            }
+            #expect(answers.all == [first: .unavailable(error.localizedDescription), third: .data(Data([3]))])
+            #expect(await client.downloads.count == 1)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func cancellationAtTheDownloadBoundaryThrows(afterDownload: Bool) async throws {
+        let client = FakeSDKThumbnailClient(
+            nodes: [first: node(first, revision: "r1")], thumbnails: thumbnails((first, "r1", Data([1]))))
+        let task = Task {
+            try await SDKThumbnailReader.read(
+                afterDownload ? [first] : [first, second], type: .thumbnail, client: client
+            ) {
+                _, answer in
+                switch answer {
+                case .data where afterDownload, .notFound where !afterDownload:
+                    withUnsafeCurrentTask { $0?.cancel() }
+                default:
+                    break
+                }
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await client.downloads.count == (afterDownload ? 1 : 0))
     }
 
     @Test func cancelingTheReadCancelsTheDownloadWithItsOwnToken() async throws {

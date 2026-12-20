@@ -2605,38 +2605,35 @@ public actor ThumbnailFeedCore {
                     "thumbnail batch timed out after \(configuration.downloadTimeoutSeconds)s (\(completed)/\(chunk.count) delivered)"
                 )
             case .finished(let result):
-                if let batchError = result.batchError {
-                    prefetchFailedBatchError += reportedUndelivered.count
+                let refused = undelivered.filter { result.itemErrors[$0] != nil }
+                prefetchFailedItemError += refused.filter(isReportedForPrefetch).count
+                scheduleRefusalLapseWake(unfetchable.formUnion(refused))
+                if let first = refused.first, let reason = result.itemErrors[first] {
+                    recordError("thumbnail refused for \(refused.count) item(s), e.g. \(first.cacheKey): \(reason)")
+                }
+                // The crawl retries withheld photos with fresh authorization, a bounded number of times.
+                let withheld = undelivered.filter {
+                    result.itemErrors[$0] == nil && result.withheldUIDs.contains($0)
+                }
+                prefetchFailedWithheld += withheld.filter(isReportedForPrefetch).count
+                if let first = withheld.first {
+                    recordError(
+                        "thumbnail withheld for \(withheld.count) item(s) after an authorization change, e.g. \(first.cacheKey)"
+                    )
+                }
+                requeueWithheld(withheld)
+                let remaining = undelivered.filter {
+                    result.itemErrors[$0] == nil && !result.withheldUIDs.contains($0)
+                }
+                if !remaining.isEmpty {
+                    let reportedRemaining = remaining.filter(isReportedForPrefetch).count
                     networkSuspect = true
-                    recordError("thumbnail batch failed (\(completed)/\(chunk.count) delivered): \(batchError)")
-                } else if !undelivered.isEmpty {
-                    let refused = undelivered.filter { result.itemErrors[$0] != nil }
-                    prefetchFailedItemError += refused.filter(isReportedForPrefetch).count
-                    scheduleRefusalLapseWake(unfetchable.formUnion(refused))
-                    if let first = refused.first, let reason = result.itemErrors[first] {
-                        recordError(
-                            "thumbnail refused for \(refused.count) item(s), e.g. \(first.cacheKey): \(reason)")
-                    }
-                    // Withheld after an authorization change: not the photo's fault. The crawl requests it again with
-                    // a fresh authorization, a bounded number of times; a visible request always does.
-                    let withheld = undelivered.filter {
-                        result.itemErrors[$0] == nil && result.withheldUIDs.contains($0)
-                    }
-                    prefetchFailedWithheld += withheld.filter(isReportedForPrefetch).count
-                    if let first = withheld.first {
-                        recordError(
-                            "thumbnail withheld for \(withheld.count) item(s) after an authorization change, e.g. \(first.cacheKey)"
-                        )
-                    }
-                    requeueWithheld(withheld)
-                    let unreported = undelivered.count - refused.count - withheld.count
-                    let reportedUnreported = reportedUndelivered.filter {
-                        result.itemErrors[$0] == nil && !result.withheldUIDs.contains($0)
-                    }.count
-                    prefetchFailedUnreported += reportedUnreported
-                    if unreported > 0 {
-                        networkSuspect = true
-                        recordError("thumbnail batch missing \(unreported)/\(chunk.count) with no reported reason")
+                    if let batchError = result.batchError {
+                        prefetchFailedBatchError += reportedRemaining
+                        recordError("thumbnail batch failed (\(completed)/\(chunk.count) delivered): \(batchError)")
+                    } else {
+                        prefetchFailedUnreported += reportedRemaining
+                        recordError("thumbnail batch missing \(remaining.count)/\(chunk.count) with no reported reason")
                     }
                 }
             }

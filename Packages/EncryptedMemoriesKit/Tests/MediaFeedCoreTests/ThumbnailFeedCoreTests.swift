@@ -230,6 +230,7 @@ actor RecordingLoader: ThumbnailBatchLoader {
     private let payloads: [PhotoUID: Data]
     private let itemErrors: [PhotoUID: String]
     private let batchError: String?
+    private let batchErrorAlongsideAnswersFor: PhotoUID?
     private let failAll: Bool
     private let delayMilliseconds: Int
     /// Withheld on the first request, as after an authorization change during the download; delivered afterwards.
@@ -254,11 +255,13 @@ actor RecordingLoader: ThumbnailBatchLoader {
         refusedOnce: [PhotoUID: String] = [:],
         unreportedOnce: Set<PhotoUID> = [],
         unreportedAlways: Set<PhotoUID> = [],
-        withheldAlways: Set<PhotoUID> = []
+        withheldAlways: Set<PhotoUID> = [],
+        batchErrorAlongsideAnswersFor: PhotoUID? = nil
     ) {
         self.payloads = payloads
         self.itemErrors = itemErrors
         self.batchError = batchError
+        self.batchErrorAlongsideAnswersFor = batchErrorAlongsideAnswersFor
         self.failAll = failAll
         self.delayMilliseconds = delayMilliseconds
         self.withheldOnce = withheldOnce
@@ -276,7 +279,9 @@ actor RecordingLoader: ThumbnailBatchLoader {
             try? await Task.sleep(for: .milliseconds(delayMilliseconds))
         }
         defer { finishedBatchCount += 1 }
-        if let batchError { return ThumbnailBatchLoadResult(batchError: batchError) }
+        if let batchError, batchErrorAlongsideAnswersFor == nil {
+            return ThumbnailBatchLoadResult(batchError: batchError)
+        }
         guard !failAll else { return .delivered }  // models a loader that delivers nothing and reports nothing
         var errors: [PhotoUID: String] = [:]
         var withheld = Set<PhotoUID>()
@@ -295,7 +300,8 @@ actor RecordingLoader: ThumbnailBatchLoader {
                 errors[uid] = reason
             }
         }
-        return ThumbnailBatchLoadResult(itemErrors: errors, withheldUIDs: withheld)
+        let reportedBatchError = batchErrorAlongsideAnswersFor.flatMap { uids.contains($0) ? batchError : nil }
+        return ThumbnailBatchLoadResult(batchError: reportedBatchError, itemErrors: errors, withheldUIDs: withheld)
     }
 
     func fetched(_ uid: PhotoUID) -> Bool { order.contains(uid) }
@@ -5480,6 +5486,46 @@ struct ThumbnailFeedCoreTests {
         #expect(await loader.requestCount() == 2)
         feed.setUserInteractionActive(false, owner: grid)
     }
+
+    #if DEBUG
+        @Test func aBatchFailureKeepsThePermanentRefusalAndSuccessfulThumbnail() async throws {
+            let refused = Self.uid("mixed-refused")
+            let retryable = Self.uid("mixed-retryable")
+            let delivered = Self.uid("mixed-delivered")
+            let withheld = Self.uid("mixed-withheld")
+            let bytes = Self.pngData(width: 8, height: 8)
+            let loader = RecordingLoader(
+                payloads: [delivered: bytes, withheld: bytes],
+                itemErrors: [refused: "404"], batchError: "503", withheldOnce: [withheld],
+                batchErrorAlongsideAnswersFor: retryable)
+            let feed = ThumbnailFeedCore(
+                cache: Self.cache("mixed-batch"), loader: loader,
+                configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 4, crawlBackoffSeconds: 0))
+            let stopped = AsyncStream<Void>.makeStream()
+            feed.setWorkersStoppedHookForTesting { stopped.continuation.yield() }
+            var stops = stopped.stream.makeAsyncIterator()
+            let graph = LibrarySourceGraph()
+            _ = Self.visibleScope(in: graph, uids: [delivered])
+            let scope = try #require(
+                graph.setIdentitiesOutsideInventory([refused, retryable, withheld], isComplete: true))
+            #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
+            _ = await feed.reconcile(
+                selected: scope.selectedScope, analysis: scope.analysisScope, retention: scope.thumbnailRetentionScope)
+            _ = await stops.next()
+
+            #expect(feed.isKnownUnfetchable(refused))
+            #expect(!feed.isKnownUnfetchable(retryable))
+            #expect(await feed.decoded(for: delivered) != nil)
+            #expect(await loader.requestCount(for: withheld) == 2)
+            let refusals = await loader.requestCount(for: refused)
+            #expect(await feed.decoded(for: refused) == nil)
+            #expect(await loader.requestCount(for: refused) == refusals)
+            let retries = await loader.requestCount(for: retryable)
+            #expect(await feed.decoded(for: retryable) == nil)
+            #expect(await loader.requestCount(for: retryable) == retries + 1)
+            await feed.stopPrefetchAndWait()
+        }
+    #endif
 
     @Test func refusedItemsAreQuarantinedUntilNextCrawlStart() async throws {
         let uid = Self.uid("refused")
