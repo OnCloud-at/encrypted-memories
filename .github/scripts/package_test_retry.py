@@ -18,9 +18,16 @@ import sys
 
 MAX_CASES = 20
 
-# A concurrent diagnostic from the app can prefix a terminal record, even without a space.
-CASE_ID = r"Test Case '-\[(?P<klass>[^\s.\]]+(?:\.[^\s.\]]+)+) (?P<method>[^\]\s]+)\]' "
-CASE_EVENT = re.compile(CASE_ID + r"(?:(?P<start>started)\.|(?P<result>passed|failed|skipped) \([0-9.]+ seconds\))")
+# XCTest can mix a ResourcePermit diagnostic with a complete case record on the same line.
+RESOURCE_PERMIT = r"\[ResourcePermit\] action=(?:acquire|release) [^'\r\n]*?"
+QUALIFIED_CLASS = r"[\w-]+(?:\.[\w-]+)*"
+CASE_ID = rf"Test Case '-\[(?P<klass>{QUALIFIED_CLASS}) (?P<method>[\w-]+)\]' "
+CASE_EVENT = re.compile(CASE_ID + r"(?:(?P<start>started)\.|(?P<result>passed|failed|skipped) \([0-9.]+ seconds\)\.)"
+                        + rf"(?:\s*{RESOURCE_PERMIT})?$")
+PARALLEL_EVENT = re.compile(rf"Test case '(?P<klass>{QUALIFIED_CLASS})\.(?P<method>[\w-]+)\(\)' "
+                            r"(?P<result>started|passed|failed|skipped) on '(?P<worker>[^']+)'"
+                            r"(?: \([0-9.]+ seconds\))?$")
+CASE_PREFIX = re.compile(rf"^(?:{RESOURCE_PERMIT})?(?=Test [Cc]ase\b)")
 # The failure of an XCTest case: <file>:<line>: error: -[Module.Class method] : <message>
 CASE_ERROR = re.compile(r": error: -\[(?P<name>[^\]]+)\] : ")
 # An error that ends a run in any other way: a tool error at the start of a line (`error: Exited with unexpected signal code
@@ -43,19 +50,53 @@ def plain(line):
     return COLOUR.sub("", line)
 
 
+def xctest_event(line):
+    """Read one bounded case event. A diagnostic that quotes a verdict cannot provide one."""
+    line = plain(line)
+    prefix = CASE_PREFIX.match(line)
+    if prefix is None:
+        return None
+    record = line[prefix.end():]
+    if match := CASE_EVENT.fullmatch(record):
+        return (match["klass"], match["method"], None), match["result"] or "started"
+    if match := PARALLEL_EVENT.fullmatch(record):
+        return (match["klass"], match["method"], match["worker"]), match["result"]
+    raise ValueError("a malformed XCTest case record")
+
+
+def pair_xctest_event(case, result, opened):
+    if result == "started":
+        if case in opened:
+            raise ValueError("a second XCTest start has no preceding result")
+        opened.add(case)
+        return
+    if case not in opened:
+        # Parallel XCTest may print a serial start, followed by its per-device verdict. The serial start has no
+        # device identity, so it can be paired only when the class and method identify a single active case.
+        compatible = [start for start in opened if start[:2] == case[:2] and start[2] is None]
+        if case[2] is None or len(compatible) != 1:
+            raise ValueError("an XCTest result has no preceding start")
+        opened.remove(compatible[0])
+    else:
+        opened.remove(case)
+
+
 def case_results(text, *, require_complete=False):
     results, opened = {}, set()
-    for match in CASE_EVENT.finditer(plain(text)):
-        case = match["klass"], match["method"]
-        if match["start"]:
-            if require_complete and case in opened:
-                raise ValueError("a second XCTest start has no preceding result")
-            opened.add(case)
-        else:
-            if require_complete and case not in opened:
-                raise ValueError("an XCTest result has no preceding start")
-            opened.discard(case)
-            results.setdefault(case, []).append(match["result"])
+    for line in text.splitlines():
+        try:
+            event = xctest_event(line)
+            if event is None:
+                continue
+            case, result = event
+            if require_complete:
+                pair_xctest_event(case, result, opened)
+        except ValueError:
+            if require_complete:
+                raise
+            continue
+        if result != "started":
+            results.setdefault(case[:2], []).append(result)
     if require_complete and opened:
         raise ValueError("an XCTest start has no result")
     return results

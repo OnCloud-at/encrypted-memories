@@ -36,16 +36,49 @@ import Testing
     private struct CrawlProgress: Equatable {
         let probes: Int
         let requests: Int
-        let missing: Int
+        let missing: Set<PhotoUID>
         let feedIsBusy: Bool
         let pendingUpdates: Int
     }
 
-    @Test func diskWritesAndBusyStateChangesCountAsCrawlProgress() {
-        let idle = CrawlProgress(probes: 3, requests: 2, missing: 2, feedIsBusy: false, pendingUpdates: 0)
-        #expect(idle != CrawlProgress(probes: 3, requests: 2, missing: 1, feedIsBusy: false, pendingUpdates: 0))
-        #expect(idle != CrawlProgress(probes: 3, requests: 2, missing: 2, feedIsBusy: true, pendingUpdates: 0))
-        #expect(idle != CrawlProgress(probes: 3, requests: 2, missing: 2, feedIsBusy: false, pendingUpdates: 1))
+    private struct CrawlStall {
+        enum Status { case ready, waiting, stalled }
+
+        let limit: Int
+        private(set) var previous: CrawlProgress?
+        private(set) var unchanged = 0
+
+        mutating func record(_ sample: CrawlProgress) -> Status {
+            unchanged = previous == sample ? unchanged + 1 : 0
+            previous = sample
+            if !sample.feedIsBusy, sample.pendingUpdates == 0 {
+                return sample.missing.isEmpty ? .ready : .stalled
+            }
+            return unchanged >= limit ? .stalled : .waiting
+        }
+    }
+
+    @Test func crawlStallCountsOnlyUnchangedProgress() {
+        func sample(_ missing: Set<PhotoUID>, busy: Bool = true, pending: Int = 0) -> CrawlProgress {
+            CrawlProgress(probes: 3, requests: 2, missing: missing, feedIsBusy: busy, pendingUpdates: pending)
+        }
+        var stall = CrawlStall(limit: 2)
+        #expect(stall.record(sample([], busy: false)) == .ready)
+        let first = crawlItem("evicted").uid
+        let second = crawlItem("rewritten").uid
+        #expect(stall.record(sample([second])) == .waiting)
+        #expect(stall.record(sample([second])) == .waiting)
+        #expect(stall.record(sample([first])) == .waiting)
+        #expect(stall.unchanged == 0)
+        #expect(stall.record(sample([first])) == .waiting)
+        #expect(stall.record(sample([first], pending: 1)) == .waiting)
+        #expect(stall.unchanged == 0)
+        #expect(stall.record(sample([first], pending: 1)) == .waiting)
+        #expect(stall.record(sample([first], busy: false, pending: 1)) == .waiting)
+        #expect(stall.unchanged == 0)
+        #expect(stall.record(sample([first], busy: false, pending: 1)) == .waiting)
+        #expect(stall.record(sample([first], busy: false, pending: 1)) == .stalled)
+        #expect(stall.record(sample([], busy: false)) == .ready)
     }
 
     /// One shared timeline model with a real feed and an encrypted cache. `refresh()` does what the Mac host does
@@ -63,6 +96,7 @@ import Testing
         let refused: Set<PhotoUID>
         let sources: CrawlSources?
         let updates = LibraryThumbnailUpdateCoordinator(policy: .init(pollInterval: .milliseconds(10)))
+        private let changes = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
         static func loaded(
             photoCount: Int, extra: [PhotoItem] = [], trash: [PhotoItem] = [], refusing: Set<PhotoUID> = [],
@@ -105,6 +139,7 @@ import Testing
             await publishSources()
             updates.reconcile(
                 currentUIDs: timeline.wholeLibraryUIDs, addedUIDs: result.addedUIDs,
+                onStateChange: { [continuation = changes.continuation] _ in continuation.yield() },
                 resolver: { [feed] uids, enqueueMissing in
                     await feed.libraryUpdateResolution(for: uids, enqueueMissing: enqueueMissing)
                 })
@@ -129,38 +164,36 @@ import Testing
         /// Every photo of the whole library whose thumbnail Proton does not refuse.
         var expectedOnDisk: [PhotoUID] { timeline.wholeLibraryUIDs.filter { !refused.contains($0) } }
 
-        /// Waits until the expected thumbnails are on disk and the feed, the coordinator and the counters have been
-        /// quiet for a quarter second. A crawl start runs after a detached sort, so an empty queue alone proves nothing.
-        /// A slow machine only makes the crawl take longer, so the wait ends early only when the crawl makes no
-        /// progress for `stalledCheckLimit` checks; the time limit of the test bounds everything else.
+        /// Join the delayed timeline start and sample after feed or update progress. A drained queue can still
+        /// have workers writing their last batch. Recheck every expected UID so eviction wakes the stall counter too.
         func waitUntilIdle(
             expecting expected: [PhotoUID] = [], sourceLocation: SourceLocation = #_sourceLocation
         ) async throws {
-            let stalledCheckLimit = 400
-            var quietChecks = 0
-            var stalledChecks = 0
-            var last: CrawlProgress?
-            var missing = expected
-            while quietChecks < 5, stalledChecks < stalledCheckLimit {
-                missing.removeAll { cache.hasUsableDiskData($0) }
-                let now = CrawlProgress(
-                    probes: probes.value, requests: await loader.totalRequests, missing: missing.count,
-                    feedIsBusy: await feed.hasPendingThumbnailWork(), pendingUpdates: updates.state.pendingCount)
-                quietChecks =
-                    missing.isEmpty && !now.feedIsBusy && now.pendingUpdates == 0 && now == last
-                    ? quietChecks + 1 : 0
-                stalledChecks = now == last ? stalledChecks + 1 : 0
-                last = now
-                try await Task.sleep(for: .milliseconds(50))
+            let continuation = changes.continuation
+            feed.setWorkerBatchCompletionHookForTesting { continuation.yield() }
+            defer { feed.setWorkerBatchCompletionHookForTesting(nil) }
+            await timeline.waitForWholeLibraryCrawlStart()
+            var stall = CrawlStall(limit: 400)
+            var notifications = changes.stream.makeAsyncIterator()
+            while true {
+                let feedIsBusy = await feed.hasRunningCrawlForTesting()
+                let missing = Set(expected.filter { !cache.hasUsableDiskData($0) })
+                let sample = CrawlProgress(
+                    probes: probes.value, requests: await loader.totalRequests, missing: missing,
+                    feedIsBusy: feedIsBusy,
+                    pendingUpdates: updates.state.pendingCount)
+                switch stall.record(sample) {
+                case .ready:
+                    return
+                case .waiting:
+                    if await notifications.next() == nil { throw CancellationError() }
+                case .stalled:
+                    try #require(
+                        Bool(false),
+                        Comment(rawValue: "The crawl stalled with \(missing.count) missing thumbnails: \(sample)."),
+                        sourceLocation: sourceLocation)
+                }
             }
-            let missingAtEnd = expected.filter { !cache.hasUsableDiskData($0) }.count
-            let state =
-                "missing on disk \(missingAtEnd) of \(expected.count), last sample \(String(describing: last)), "
-                + "quiet checks \(quietChecks)"
-            try #require(
-                quietChecks >= 5 && missingAtEnd == 0, Comment(rawValue: "The crawl stopped making progress: \(state)"),
-                sourceLocation: sourceLocation)
-            try await feed.waitForPrefetchToFinish()
         }
 
         func counts() async -> CrawlCounts {
@@ -171,6 +204,7 @@ import Testing
         }
 
         func close() async {
+            changes.continuation.finish()
             await feed.stopPrefetchAndWait()
             updates.cancel()
             try? FileManager.default.removeItem(at: directory)

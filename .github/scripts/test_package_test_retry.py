@@ -40,6 +40,13 @@ SWIFT_TESTING_FAILS = """◇ Test alwaysRed() started.
 
 
 class FilterTests(unittest.TestCase):
+    def test_a_partial_start_or_quoted_verdict_cannot_hide_an_unfinished_case(self):
+        start = "Test Case '-[Kit.Tests testUnfinished]' started"
+        for tail in (start, start.replace("Kit.", ""),
+                     start + ".\nDiagnostic: Test Case '-[Kit.Tests testUnfinished]' passed (0.01 seconds)."):
+            with self.subTest(tail=tail):
+                self.assertIsNone(retry.retry_filter(XCTEST_FAILS + tail)[0])
+
     def test_failed_xctest_cases_become_one_anchored_filter_with_their_full_type_names(self):
         expression, reason = retry.retry_filter(XCTEST_FAILS)
         self.assertEqual("", reason)

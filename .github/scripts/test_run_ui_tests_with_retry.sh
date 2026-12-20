@@ -436,6 +436,19 @@ fail_fast_case prefixed_pass 3 "" < <(
   case_event testC failed; case_event testD failed
 )
 expect 'a pass with a diagnostic prefix resets the series' 65 "$status"
+fail_fast_case suffixed_pass 3 "" < <(
+  case_event testA failed; case_start testB
+  printf "Test Case '-[MobileLibraryUITests testB]' passed (0.001 seconds).[ResourcePermit] action=acquire inte\n"
+  case_event testC failed; case_event testD failed
+)
+expect 'a pass with a diagnostic suffix resets the series' 65 "$status"
+fail_fast_case quoted_verdict 3 "" < <(
+  case_event testA failed; case_event testC failed; case_start testB
+  printf "Diagnostic: Test Case '-[MobileLibraryUITests testB]' failed (0.001 seconds).\n"
+  printf "Test case 'MobileLibraryUITests.testD()' failed on 'Phone'\n"
+  case_line testB passed
+)
+expect 'a quoted or unmatched verdict does not stop the command' 65 "$status"
 fail_fast_case diagnostic 3 "" < <(
   case_event testA failed; case_event testB failed
   printf "Test Case 'diagnostic text' failed (0.001 seconds).\n"

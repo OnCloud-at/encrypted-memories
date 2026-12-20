@@ -220,10 +220,10 @@ for `xcodebuild`). The local gates keep the retry off, so a flaky test fails on 
 and a build error still fail the job. The job summary and a warning of the run name every test that passed only on a retry;
 fix such a test and do not leave it.
 
-The hosted iOS test run has a second retry next to the repeat of a failed test case. An attempt that runs longer than
-60 minutes is ended with its process group (`.github/scripts/run_with_timeout_retry.py`). The wrapper retries only if the
-result bundle confirms that no case failed. A logged case that failed all its iterations, an incomplete result bundle,
-or a command that ends by itself blocks the retry.
+An attempt of the hosted iOS test run that takes longer than 60 minutes ends with its process group
+(`.github/scripts/run_with_timeout_retry.py`). The wrapper runs one new iteration per case only when the
+complete log and the result bundle agree that every case finished its first iteration without a failure.
+Recorded failure, incomplete evidence, or an exit from the command itself prevents the replacement run.
 The step limit of 125 minutes holds both attempts. The job summary and a warning name the retry. Before the retry,
 the wrapper renames the first result bundle to `-attempt1.xcresult`. The job does not upload that bundle.
 A test that passes only on a retry passes the queue and shows in the warnings. A race that fails in a fraction of the runs can

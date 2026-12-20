@@ -83,12 +83,14 @@ UI_WAIT = RECEIVER + r"(?P<method>waitFor(?:(?:Hosted|Non)?Existence|HostedDisap
 UI_ASSERTION = re.compile(ASSERTION + UI_WAIT + r"\s*(?=[,)])")
 UI_COMPARISON = re.compile(r"\bXCTAssert(?P<not_equal>Not)?Equal\s*\(\s*" + UI_WAIT
                            + r"\s*,\s*(?P<expected>true|false)\s*(?=[,)])")
+UI_REVERSED_COMPARISON = re.compile(r"\bXCTAssert(?P<not_equal>Not)?Equal\s*\(\s*(?P<expected>true|false)\s*,\s*"
+                                    + UI_WAIT + r"\s*(?=[,)])")
 UI_BINDING = re.compile(r"\blet\s+(?P<name>\w+)\s*=\s*" + UI_WAIT + r"\s+(?:try\s+)?"
                         + ASSERTION + r"(?P=name)\s*(?=[,)])")
 UI_GUARD = re.compile(r"\bguard\s+" + UI_WAIT + r"\s*else\s*\{\s*XCTFail\s*\(")
 UI_TIMEOUT = re.compile(r"\bXCTAssertEqual\s*\(\s*" + RECEIVER + r"(?P<method>waitUntilGone)" + ARGUMENT
                         + r"\s*,\s*\.timedOut\s*(?=[,)])")
-UI_PATTERNS = (UI_ASSERTION, UI_COMPARISON, UI_BINDING, UI_GUARD, UI_TIMEOUT)
+UI_PATTERNS = (UI_ASSERTION, UI_COMPARISON, UI_REVERSED_COMPARISON, UI_BINDING, UI_GUARD, UI_TIMEOUT)
 
 # Only a literal override on a required result is a violation. Negative checks often use a brief observation window.
 APP_LIMIT = re.compile(r"@(?:Test|Suite)\s*\([^)]*?(?P<trait>\.timeLimit)\s*\(")
@@ -107,7 +109,7 @@ def ui_wait_rule(match):
     negative = match.re is UI_TIMEOUT
     if match.re in (UI_ASSERTION, UI_BINDING):
         negative = (match["check"] == "XCTAssertFalse") != bool(match["negated"])
-    elif match.re is UI_COMPARISON:
+    elif match.re in (UI_COMPARISON, UI_REVERSED_COMPARISON):
         negative = (match["expected"] == "false") != bool(match["not_equal"])
     limit = match["limit"]
     if negative:
@@ -204,7 +206,7 @@ LITERAL_STRIDE = re.compile(r"\bstride\s*\(\s*from:\s*" + INTEGER + r"\s*,\s*(to
                             + INTEGER + r"\s*,\s*by:\s*" + INTEGER + r"\s*\)")
 REPEAT_COUNT = re.compile(r"(?:\bArray|\[[^\]]*\])\s*\(\s*repeating:[^)]*\bcount:\s*([0-9][0-9_]*)\b")
 LOOP_CONTEXT = re.compile(r"\b(for|map|forEach|compactMap|flatMap|reduce|filter|allSatisfy|contains|stride|Array|Set)\b")
-STRING_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"')
+STRING_OPEN = re.compile(r'(?P<hashes>#+)?(?P<quotes>"""|")')
 TEST_ATTRIBUTE = re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*?@Test\b")
 FUNCTION = re.compile(r"\bfunc\s+(`[^`]+`|\w+)\s*[(<]")
 XCTEST_FUNCTION = re.compile(
@@ -235,23 +237,25 @@ def code_lines(lines, comments=None):
     """
     result = {}
     depth = 0
-    multiline_end = None
+    string_end = string_escape = None
     previous = None
     for number in sorted(lines):
         if previous is not None and number != previous + 1:
             depth = 0
-            multiline_end = None
+            string_end = string_escape = None
         previous = number
         text = lines[number]
         code = []
         index = 0
         while index < len(text):
-            if multiline_end:
-                end = text.find(multiline_end, index)
-                if end < 0:
-                    break
-                index = end + len(multiline_end)
-                multiline_end = None
+            if string_end:
+                if text.startswith(string_escape, index):
+                    index += len(string_escape) + 1
+                elif text.startswith(string_end, index):
+                    index += len(string_end)
+                    string_end = string_escape = None
+                else:
+                    index += 1
             elif text.startswith("/*", index):
                 depth += 1
                 index += 2
@@ -265,12 +269,10 @@ def code_lines(lines, comments=None):
                 if comments is not None:
                     comments[number] = text[index:]
                 break
-            elif text.startswith('"""', index):
-                hashes = len(text[:index]) - len(text[:index].rstrip("#"))
-                multiline_end = '"""' + '#' * hashes
-                code.append('""')
-                index += 3
-            elif text[index] == '"' and (literal := STRING_LITERAL.match(text, index)):
+            elif literal := STRING_OPEN.match(text, index):
+                hashes = literal["hashes"] or ""
+                string_end = literal["quotes"] + hashes
+                string_escape = "\\" + hashes
                 code.append('""')
                 index = literal.end()
             else:

@@ -23,7 +23,9 @@ def preparation_timeout():
     source, notes = STEP_TIMEOUT_RUN["job"], STEP_TIMEOUT_RUN["annotations"]
     action = "Run all UI tests without building on the iPhone Duo"
     build = "Build the app and both simulator test bundles once"
-    steps = [dict(step, name=build) if step["name"] == action else step for step in source["steps"]]
+    steps = list(source["steps"])
+    index = next(index for index, step in enumerate(steps) if step["name"] == action)
+    steps[index:index + 1] = [dict(steps[index], name=build), dict(steps[index], conclusion="skipped")]
     return (dict(source, name="Nightly iOS UI tests (iPhone Duo)", steps=steps),
             [dict(note, message=note["message"].replace(action, build)) for note in notes])
 LOST = {"annotation_level": "failure", "message": "The hosted runner lost communication with the server. (synthetic)"}
@@ -69,6 +71,27 @@ class AnnotationKindTests(unittest.TestCase):
 
 
 class ClassifyTests(unittest.TestCase):
+    def test_nightly_timeout_requires_a_known_job_and_consistent_test_and_evidence_steps(self):
+        source, notes = STEP_TIMEOUT_RUN["job"], STEP_TIMEOUT_RUN["annotations"]
+        source = dict(source, name="Nightly iOS UI tests (iPhone Duo)")
+        running = {"name": kinds.NIGHTLY_JOBS[source["name"]][1], "status": "in_progress", "conclusion": None}
+        written = {"name": kinds.EVIDENCE_STEP, "status": "completed", "conclusion": "success"}
+        retained = {"name": kinds.RETAIN_STEP, "status": "pending", "conclusion": None}
+        action = running["name"]
+        build, build_notes = preparation_timeout()
+        for record, annotations in (
+            (dict(source, name="", steps=[dict(running, status="completed", conclusion="failure"),
+                                          dict(written, status="pending", conclusion=None), retained]), [note for note in notes if "has timed out" in note["message"]]),
+            (dict(source, steps=[written, running]), RECORDED["timeout_job_144794957942"]),
+            (dict(source, steps=[dict(step, name=action + " ") if step["name"] == action else step
+                                 for step in source["steps"]]),
+             [dict(note, message=note["message"].replace(action, action + " ")) for note in notes]),
+            (dict(build, steps=[build["steps"][0], running, *build["steps"][1:]]), build_notes),
+        ):
+            with self.subTest(record=record):
+                self.assertNotIn(kinds.classify_job(record, reader({record["id"]: annotations})),
+                                 ("step-timeout", "job-timeout"))
+
     def test_queue_replacement_is_bound_to_one_exact_worker_in_the_live_group(self):
         # Queue run 49601871269: two workers did not start. The third had already reached the Release build.
         note = {"annotation_level": "failure", "message": "The job was not acquired by Runner of type hosted even after multiple attempts"}
@@ -118,7 +141,13 @@ class ClassifyTests(unittest.TestCase):
         return kinds.classify_job(job(1, "Nightly", conclusion), reader({1: notes}))
 
     def test_a_job_that_hit_its_time_limit_is_infrastructure_although_it_was_cancelled(self):
-        self.assertEqual("job-timeout", self.classify("cancelled", RECORDED["timeout_job_144794957942"]))
+        record, _ = preparation_timeout()
+        states = {next(iter(kinds.PRE_TEST_STEPS & {step["name"] for step in record["steps"]})): ("in_progress", None),
+                  kinds.EVIDENCE_STEP: ("pending", None), kinds.RETAIN_STEP: ("pending", None)}
+        record = dict(record, conclusion="cancelled", steps=[dict(step, status=states[step["name"]][0],
+                                                                  conclusion=states[step["name"]][1])
+                      if step["name"] in states else step for step in record["steps"]])
+        self.assertEqual("job-timeout", kinds.classify_job(record, reader({record["id"]: RECORDED["timeout_job_144794957942"]})))
 
     def test_failed_tests_are_a_real_failure(self):
         failures = RECORDED["real_failure_job_142938714006"]
@@ -136,9 +165,11 @@ class ClassifyTests(unittest.TestCase):
     def test_only_the_named_step_can_fail_during_a_step_timeout(self):
         timeout = {"name": "Run all UI tests", "status": "completed", "conclusion": "failure"}
         other = dict(timeout, name="Build the app")
+        record, notes = preparation_timeout()
         for result in ("cancelled", "failure", "timed_out"):
-            record = dict(job(1, "Nightly"), steps=[dict(other, conclusion="success"), dict(timeout, conclusion=result)])
-            self.assertEqual("step-timeout", kinds.classify_job(record, reader({1: [STEP_TIMEOUT]})))
+            steps = [dict(step, conclusion=result) if step["name"] in kinds.PRE_TEST_STEPS else step
+                     for step in record["steps"]]
+            self.assertEqual("step-timeout", kinds.classify_job(dict(record, steps=steps), reader({record["id"]: notes})))
         for steps in ([other], [timeout, other], [timeout, timeout], [dict(timeout, conclusion="success")],
                       [timeout, {}], [dict(timeout, status="pending")], None, []):
             record = dict(job(1, "Nightly"), steps=steps)
@@ -260,7 +291,7 @@ class ClassifyTests(unittest.TestCase):
         jobs = [job(1, "ok", "success"), job(2, "skipped", "skipped"), job(3, "running", None, "in_progress"),
                 job(4, "red", "failure"), job(5, "timed out", "cancelled")]
         listed = kinds.classify_failed_jobs(jobs, reader({4: RECORDED["real_failure_job_142938714006"], 5: RECORDED["timeout_job_144794957942"]}))
-        self.assertEqual([("red", "real"), ("timed out", "job-timeout")], listed)
+        self.assertEqual([("red", "real"), ("timed out", "unknown")], listed)
 
 
     def test_a_job_that_reports_a_failed_job_follows_it_and_is_real_without_it(self):
@@ -379,11 +410,13 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual("retry=false", result([missed, sibling], 2))
 
     def test_a_timeout_in_attempt_one_writes_retry_true_and_names_the_job(self):
-        pages = [{"jobs": [job(1, "Nightly (iPhone Duo)", "cancelled")]}]
-        done, output = self.run_script(pages, 1, RECORDED["timeout_job_144794957942"])
+        record, _ = preparation_timeout()
+        steps = [dict(step, conclusion="success") for step in record["steps"]]
+        done, output = self.run_script([{"jobs": [dict(record, steps=steps, conclusion="cancelled")]}], 1,
+                                       RECORDED["timeout_job_144794957942"])
         self.assertEqual(0, done.returncode, done.stderr)
         self.assertIn("retry=true", output)
-        self.assertIn("Infrastructure: Nightly (iPhone Duo): the job ran into its time limit.", done.stdout)
+        self.assertIn(f"Infrastructure: {record['name']}: the job ran into its time limit.", done.stdout)
 
     def test_a_real_failure_writes_retry_false_and_says_real_failure(self):
         pages = [{"jobs": [job(1, "Nightly (default)", "failure")]}]

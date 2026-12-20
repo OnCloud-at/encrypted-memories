@@ -1188,22 +1188,74 @@ class PullRequestWorkflowTests < Minitest::Test
     scripts/tests/** scripts/verify-ml-release-pair.py scripts/verify-apple-vision-sdk-surface.py
   ].freeze
 
-  # The text without its comment lines: a name in a comment runs nothing.
-  def without_comment_lines(text)
-    text.lines.reject { |line| line.lstrip.start_with?("#") }.join
-  end
-
-  # True when `text` holds the whole file name: no letter, digit, underscore, dot or hyphen touches either end.
-  def names_file?(text, name)
-    text.match?(/(?<![\w.-])#{Regexp.escape(name)}(?![\w.-])/)
-  end
-
-  # These commands are direct shell invocations. Shellwords preserves the discovery glob as one argument.
+  # Inventory the workflow configuration. Protected commands below also run with fake executables.
   def shell_commands(text)
-    without_comment_lines(text).lines.filter_map do |line|
+    text.lines.filter_map do |line|
       next unless line.match?(/\A\s*(?:bash|ruby|python3|run_phase)\s/)
 
-      Shellwords.split(line).take_while { |word| !word.start_with?("#") }
+      # Split at a shell comment only when it is outside a quoted argument.
+      code = line[/\A(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^'"\\#]|#(?!\s))*?(?=\s+#|\z)/m]
+      Shellwords.split(code || line)
+    end
+  end
+
+  def setup_commands(step, context, failed_command: nil)
+    return [[], nil] unless evaluate(step.fetch("if", true), context)
+
+    Dir.mktmpdir do |directory|
+      log = File.join(directory, "commands")
+      fake = File.join(directory, "interpreter")
+      File.write(fake, <<~'PYTHON')
+        #!/usr/bin/env python3
+        import json, os, sys
+        argv = [os.path.basename(sys.argv[0]), *sys.argv[1:]]
+        keys = ("IOS_TEST_ACTION", "IOS_TEST_EXTRA_XCODEBUILD_ARGS")
+        with open(os.environ["COMMAND_LOG"], "a") as log:
+            print(json.dumps([argv, {key: os.environ.get(key) for key in keys}]), file=log)
+        sys.exit(71 if argv == json.loads(os.environ["FAILED_COMMAND"]) else 0)
+      PYTHON
+      # The fake Python command must start with the real interpreter.
+      python, status = Open3.capture2("python3", "-c", "import sys; print(sys.executable)")
+      assert status.success?
+      File.write(fake, File.read(fake).sub("#!/usr/bin/env python3", "#!#{python.strip}"))
+      File.chmod(0o755, fake)
+      %w[python3 ruby bash].each { |name| File.link(fake, File.join(directory, name)) }
+      env = step.fetch("env", {}).transform_values(&:to_s).merge(
+        "PATH" => "#{directory}:/usr/bin:/bin", "COMMAND_LOG" => log, "FAILED_COMMAND" => JSON.generate(failed_command)
+      )
+      body = step.fetch("run").gsub(/\$\{\{[^}]+\}\}/, "fixture")
+      output, status = Open3.capture2e(env, "/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", body,
+                                       chdir: directory, unsetenv_others: true)
+      assert status.success?, output unless failed_command
+      commands = File.exist?(log) ? File.readlines(log).map { |line| JSON.parse(line) } : []
+      yield directory if block_given?
+      [commands, status.exitstatus]
+    end
+  end
+
+  def assert_setup_command(step, command, context = {}, expected_env = nil)
+    refute step.fetch("continue-on-error", false), "#{step['name']} must propagate a failure."
+    commands, status = setup_commands(step, context, failed_command: command)
+    record = commands.find { |argv, _env| argv == command }
+    refute_nil record, "#{step['name']} no longer runs: #{command.find { |arg| arg.include?('/test_') }&.split('/')&.last || command.join(' ')}"
+    assert_equal expected_env, record.last if expected_env
+    assert_equal 71, status, "#{step['name']} hides a failure of #{command.join(' ')}."
+  end
+
+  def release_test_paths(root, apple)
+    contract = ".github/scripts/test_release_contract.rb"
+    assert_setup_command(apple, ["ruby", contract])
+    # Load the same Minitest suite, run its script entry point with a fake interpreter, and record its loaded suites.
+    loader = 'require ARGV.shift; puts JSON.generate($LOADED_FEATURES.grep(%r{/test_[^/]+\.rb$}))'
+    command = [RbConfig.ruby, "-rjson", "-e", loader, File.join(root, contract), "-n", "test_upgrade_script_behavior"]
+    body = Shellwords.join(command) + ' > release-tests'
+    commands, = setup_commands({"run" => body}, {}) do |directory|
+      output = File.readlines(File.join(directory, "release-tests"))
+      assert output.any? { |line| line.match?(/\b1 runs?, \d+ assertions?, 0 failures/) }, output.join
+      @release_test_suites = JSON.parse(output.first).map { |path| path.delete_prefix("#{root}/") }
+    end
+    @release_test_suites + commands.filter_map do |argv, _env|
+      argv.last.delete_prefix("#{root}/") if argv.length == 2 && argv.first == "python3"
     end
   end
 
@@ -1233,25 +1285,30 @@ class PullRequestWorkflowTests < Minitest::Test
     root = File.expand_path("../..", __dir__)
     missing = SETUP_FILES.reject { |path| File.file?(File.join(root, path)) }
     assert_empty missing, "These files keep the hosted runs fast and stable; restore or replace them: #{missing.join(", ")}. #{SETUP_UPDATE_NOTE}"
-    hygiene = @workflow.fetch("jobs").fetch("repository-hygiene").fetch("steps")
-    hygiene_paths = invoked_test_paths(hygiene.flat_map { |step| shell_commands(step["run"].to_s) })
-    absent = SETUP_TESTS_IN_HYGIENE.reject { |name| hygiene_paths.include?(".github/scripts/#{name}") }
-    assert_empty absent, "The hygiene job no longer runs: #{absent.join(", ")}. #{SETUP_UPDATE_NOTE}"
     guard = %w[ruby .github/scripts/test_pull_request_workflow.rb]
-    assert_includes shell_commands(hygiene_step("Test Apple release automation").fetch("run")), guard
-    assert_includes shell_commands(hygiene_step("Test GitHub automation").fetch("run")),
-                    guard + %w[-n /pieces_of_the_working_ci_setup/]
+    apple = hygiene_step("Test Apple release automation")
+    github = hygiene_step("Test GitHub automation")
+    assert_setup_command(apple, guard)
+    assert_setup_command(github, guard + %w[-n /pieces_of_the_working_ci_setup/])
+    commands, = setup_commands(github, {})
+    (SETUP_TESTS_IN_HYGIENE - [File.basename(guard.last)]).each do |name|
+      path = ".github/scripts/#{name}"
+      interpreter = name.end_with?(".sh") ? "bash" : "python3"
+      direct = [[interpreter, path]]
+      direct << [interpreter, "-B", path] if interpreter == "python3"
+      selected = commands.map(&:first).find { |argv| direct.include?(argv) }
+      refute_nil selected, "The hygiene job no longer runs: #{name}"
+      assert_setup_command(github, selected)
+    end
 
     { "nightly-ui-tests.yml" => "iphone-duo", "duo-ui-tests.yml" => "duo-ui" }.each do |name, job|
       steps = YAML.load_file(File.join(WORKFLOWS, name), aliases: true).fetch("jobs").fetch(job).fetch("steps")
       ui_steps = steps.select { |step| step["id"] == "ui" }
       assert_equal 1, ui_steps.length, "The job #{job} of #{name} must have one UI test step."
-      ui = ui_steps.first
-      assert_includes shell_commands(ui.fetch("run")),
-                      %w[bash .github/scripts/run_ui_tests_with_retry.sh bash ./scripts/verify-ios-app-tests.sh ui]
-      assert_equal "test-without-building", ui.dig("env", "IOS_TEST_ACTION")
-      assert_equal HOSTED_RETRY_FLAGS, ui.dig("env", "IOS_TEST_EXTRA_XCODEBUILD_ARGS"),
-                   "The UI step of #{job} in #{name} must repeat a failed case once. #{SETUP_UPDATE_NOTE}"
+      assert_setup_command(ui_steps.first,
+                           %w[bash .github/scripts/run_ui_tests_with_retry.sh bash ./scripts/verify-ios-app-tests.sh ui],
+                           {"steps.test-build.outcome" => "success"},
+                           {"IOS_TEST_ACTION" => "test-without-building", "IOS_TEST_EXTRA_XCODEBUILD_ARGS" => HOSTED_RETRY_FLAGS})
     end
 
     files = Dir[File.join(root, ".github/scripts/test_*"), File.join(root, "scripts/tests/test_*")].sort
@@ -1261,23 +1318,16 @@ class PullRequestWorkflowTests < Minitest::Test
       end]
     end
     commands = workflows.values.flatten(1)
-    elsewhere_commands = workflows.reject { |name, _| name == ML_WORKFLOW }.values.flatten(1) +
-                         shell_commands(File.read(File.join(root, "scripts/verify-tests.sh")))
-    running_paths = invoked_test_paths(commands + elsewhere_commands)
+    elsewhere_commands = workflows.reject { |name, _| name == ML_WORKFLOW }.values.flatten(1)
+    # test_verify_tests_script.py exercises this package gate with fake executables.
+    package_gate = "scripts/tests/test_upgrade_fixture_corpus.py"
+    indirect_paths = release_test_paths(root, apple) + [package_gate]
+    running_paths = invoked_test_paths(commands) + indirect_paths
     runs = files.select { |path| running_paths.include?(path.delete_prefix("#{root}/")) }
     discovery_patterns(commands).each do |pattern|
       runs += files.select { |path| path.include?("/scripts/tests/") && File.fnmatch(pattern, File.basename(path)) }
     end
-    loop do
-      names = runs.map { |path| without_comment_lines(File.read(path)) }.join("\n")
-      more = (files - runs).select do |path|
-        names_file?(names, File.basename(path)) || names.match?(/\brequire(?:_relative)?\s+["']#{Regexp.escape(File.basename(path, ".rb"))}["']/)
-      end
-      break if more.empty?
-
-      runs += more
-    end
-    elsewhere_paths = invoked_test_paths(elsewhere_commands)
+    elsewhere_paths = invoked_test_paths(elsewhere_commands) + indirect_paths
     elsewhere = files.select { |path| elsewhere_paths.include?(path.delete_prefix("#{root}/")) }
     only_ml = (files - elsewhere).select { |path| path.include?("/scripts/tests/") }.map { |path| File.basename(path) }
     assert_equal ML_WORKFLOW_ONLY_TESTS.sort, only_ml.sort,
@@ -1295,6 +1345,20 @@ class PullRequestWorkflowTests < Minitest::Test
                                        ": # python3 .github/scripts/test_list_retried_tests.py")
     error = assert_raises(Minitest::Assertion) { test_the_pieces_of_the_working_ci_setup_stay_in_place_and_every_test_file_runs }
     assert_includes error.message, "no longer runs: test_list_retried_tests.py"
+  end
+
+  def test_setup_guard_requires_the_selected_command_to_run_all_tests_and_propagate_failure
+    step = hygiene_step("Test GitHub automation")
+    command = "python3 .github/scripts/test_list_retried_tests.py"
+    original = step.fetch("run")
+    ["#{command} -k NoMatchingTest", "if false; then\n  #{command}\nfi", "#{command} || true"].each do |replacement|
+      step["run"] = original.sub(command, replacement)
+      assert_raises(Minitest::Assertion) { test_the_pieces_of_the_working_ci_setup_stay_in_place_and_every_test_file_runs }
+    end
+    step["run"] = original.sub(command, "#{command} # isn't disabled")
+    test_the_pieces_of_the_working_ci_setup_stay_in_place_and_every_test_file_runs
+    step["if"] = "${{ false }}"
+    assert_raises(Minitest::Assertion) { test_the_pieces_of_the_working_ci_setup_stay_in_place_and_every_test_file_runs }
   end
 
   def test_workflow_guard_checks_both_invocations
@@ -1413,8 +1477,12 @@ class PullRequestWorkflowTests < Minitest::Test
       assert_includes report.fetch("run"), "report_test_durations.py \"$RUNNER_TEMP/#{log}\" --label #{label}"
       assert_includes report.fetch("run"), "--baseline .github/test-duration-baseline.json --check"
       tests = steps.find { |step| step["id"] == "tests" }
-      capture_path = log == "ios-hosted-tests.log" ? "$IOS_TEST_ATTEMPT_LOG" : "$RUNNER_TEMP/#{log}"
-      assert_includes tests.fetch("run"), "capture_test_log.sh \"#{capture_path}\""
+      if label == "ios"
+        assert_includes tests.fetch("run"), "run_with_timeout_retry.py"
+        assert_equal "${{ runner.temp }}/#{log}", tests.dig("env", "IOS_TEST_ATTEMPT_LOG")
+      else
+        assert_includes tests.fetch("run"), "capture_test_log.sh \"$RUNNER_TEMP/#{log}\""
+      end
       assert_operator steps.index(tests), :<, steps.index(report), name
       refute report.key?("id"), "no later step reads the outcome of #{name}"
     end
@@ -1746,7 +1814,7 @@ class PullRequestWorkflowTests < Minitest::Test
     # The hosted tests also copy their output to a log for the duration report; the sampler stays the inner command.
     # The step limit bounds both attempts of the timeout wrapper (60 minutes each): a hang is run once more, a failed test is not.
     assert_equal "${{ runner.temp }}/ios-hosted-tests.log", tests.dig("env", "IOS_TEST_ATTEMPT_LOG")
-    assert_equal "bash .github/scripts/capture_test_log.sh \"$IOS_TEST_ATTEMPT_LOG\" python3 -I .github/scripts/run_with_timeout_retry.py 60 #{sampler} bash ./scripts/verify-ios-app-tests.sh",
+    assert_equal "python3 -I .github/scripts/run_with_timeout_retry.py 60 #{sampler} bash ./scripts/verify-ios-app-tests.sh",
                  tests.fetch("run")
     # The tests took up to 43 minutes in green runs: an attempt keeps 40 % above that, and the step holds both attempts.
     assert_equal 125, tests.fetch("timeout-minutes")

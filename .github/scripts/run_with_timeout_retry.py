@@ -5,13 +5,16 @@ Usage: run_with_timeout_retry.py <minutes> <command> [argument...]
 
 An attempt that reached the limit ends with its whole process group: TERM, up to 10 seconds for every member to end (xcodebuild
 closes its result bundle then), and KILL for a member that is still alive. Only that case is
-retried once if the configured result bundle confirms that no case failed. An unreadable bundle blocks a retry.
+retried once if the log and result bundle agree that every case finished its first iteration without a failure.
+The replacement runs one iteration per case. Evidence that is incomplete or unreadable blocks a retry.
 A command that ends by itself keeps its exit status.
 A second attempt that reaches the limit ends the script with exit status 124. The result bundle that
 IOS_TEST_RESULT_BUNDLE_PATH names is moved aside before the retry, because xcodebuild refuses to write over a bundle.
 A lost runner cannot be retried from inside the job; this script covers a hang of the command only.
 """
 import os
+import re
+import select
 import signal
 import subprocess
 import sys
@@ -21,11 +24,16 @@ from pathlib import Path
 # Isolated invocation omits the script directory from Python's import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import nightly_ui_evidence as evidence
-from package_test_retry import SWIFT_TESTING_FAILED, case_results, plain
+from package_test_retry import case_results, plain
 
 KILL_GRACE_SECONDS = 10
 POLL_SECONDS = 0.05
 TIMEOUT_STATUS = 124
+HOSTED_RETRY_FLAGS = "-retry-tests-on-failure -test-iterations 2"
+SWIFT_RUN_START = "◇ Test run started."
+SWIFT_RUN_PASS = re.compile(r"[✔━] Test run with (\d+) tests?(?: in \d+ suites?)? passed after [\d.]+ seconds\.")
+SWIFT_CASE_START = re.compile(r"◇ Test (.+\(.*\)) started\.")
+SWIFT_CASE_PASS = re.compile(r"[✔━] Test (.+\(.*\))(?: with \d+ test cases?)? passed after [\d.]+ seconds\.")
 
 
 def say(message):
@@ -91,57 +99,132 @@ def end_group(process):
             time.sleep(POLL_SECONDS)
 
 
-class CommandInterrupted(BaseException):
-    pass
+def copy_output(process, capture):
+    chunk = os.read(process.stdout.fileno(), 65536)
+    if not chunk:
+        return False
+    capture.write(chunk)
+    sys.stdout.buffer.write(chunk)
+    sys.stdout.buffer.flush()
+    return True
 
 
-def run_attempt(command, seconds):
-    """The exit status of the command, or None when it reached the limit and its process group was ended."""
-    process = None
-    interrupted = None
+def run_attempt(command, seconds, capture=None, *, env=None):
+    """Return None only after a timeout with confirmed cleanup and a complete capture."""
+    process, interrupted, status = None, None, None
+    capture_error = False
 
     def cancel(signum, _frame):
         nonlocal interrupted
         if interrupted is None:
             interrupted = signum
-            if process is not None:
-                raise CommandInterrupted
 
     handlers = {signum: signal.signal(signum, cancel) for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     try:
-        process = subprocess.Popen(command, start_new_session=True)
         try:
-            if interrupted is not None:
-                raise CommandInterrupted
-            status = process.wait(timeout=seconds)
-            if status < 0:
-                end_group(process)
-                return 128 - status
-            return status
-        except (CommandInterrupted, subprocess.TimeoutExpired):
-            retiring, process = process, None
-            end_group(retiring)
-            retiring.wait()
-            return 128 + interrupted if interrupted is not None else None
+            options = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT} if capture is not None else {}
+            process = subprocess.Popen(command, start_new_session=True, env=env, **options)
+            deadline = time.monotonic() + seconds
+            copying = capture is not None
+            if copying:
+                os.set_blocking(process.stdout.fileno(), False)
+            while interrupted is None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                interval = min(remaining, POLL_SECONDS)
+                if copying:
+                    if select.select([process.stdout], [], [], interval)[0]:
+                        copying = copy_output(process, capture)
+                    continue
+                try:
+                    status = process.wait(timeout=interval)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except OSError as error:
+            if process is None or capture is None:
+                raise
+            capture_error = True
+            print(f"Cannot capture test output: {error}", file=sys.stderr)
+        finally:
+            if process is not None:
+                try:
+                    if status is None or status < 0 or interrupted is not None:
+                        end_group(process)
+                        process.wait()
+                    if capture is not None and not capture_error:
+                        try:
+                            while copy_output(process, capture):
+                                pass
+                            capture.flush()
+                        except OSError as error:
+                            capture_error = True
+                            print(f"Cannot finish capturing test output: {error}", file=sys.stderr)
+                except (OSError, RuntimeError) as error:
+                    if interrupted is None:
+                        raise
+                    print(f"Test process cleanup could not be confirmed: {error}", file=sys.stderr)
+                finally:
+                    if capture is not None:
+                        process.stdout.close()
+        if interrupted is not None:
+            return 128 + interrupted
+        if capture_error:
+            return 74
+        return 128 - status if status is not None and status < 0 else status
     finally:
         for signum, handler in handlers.items():
             signal.signal(signum, handler)
 
 
+def swift_pass_count(text):
+    """Count paired Swift Testing functions in one run. Reject incomplete or repeated records."""
+    started, reported = False, None
+    active, passed = set(), set()
+    for line in text.splitlines():
+        if line.startswith("✘ "):
+            raise ValueError("a Swift Testing failure was recorded")
+        if not re.match(r"^[◇✔━] Test ", line):
+            continue
+        if reported is not None:
+            raise ValueError("a Swift Testing event followed the run verdict")
+        if line == SWIFT_RUN_START and not started:
+            started = True
+        elif not started:
+            raise ValueError("a Swift Testing event preceded the run start")
+        elif match := SWIFT_RUN_PASS.fullmatch(line):
+            reported = int(match[1])
+        elif (match := SWIFT_CASE_START.fullmatch(line)) and match[1] not in active | passed:
+            active.add(match[1])
+        elif (match := SWIFT_CASE_PASS.fullmatch(line)) and match[1] in active:
+            active.remove(match[1])
+            passed.add(match[1])
+        else:
+            raise ValueError("an ambiguous Swift Testing record")
+    if active or (started and reported != len(passed)):
+        raise ValueError("the Swift Testing case count does not match the run verdict")
+    return len(passed)
+
+
 def can_retry_bundle(bundle, log):
-    """An interrupted test run needs affirmative evidence that it left no failed cases."""
+    """Require a passing bundle and a complete, matching record of every attempted case."""
+    if not bundle or not log:
+        return False
     try:
         summary = evidence.read_summary(Path(bundle), timeout=30)
-        total, _, failed, _, _ = evidence.summary_counts(summary)
-        if log:
-            text = Path(log).read_text(encoding="utf-8", errors="replace")
-            if SWIFT_TESTING_FAILED.search(plain(text)) or any(
-                results[-2:] == ["failed", "failed"] for results in case_results(text).values()
-            ):
-                return False
-    except (evidence.EvidenceError, OSError):
+        total, passed, failed, skipped, expected = evidence.summary_counts(summary)
+        text = plain(Path(log).read_text(encoding="utf-8"))
+        cases = case_results(text, require_complete=True)
+        swift_passed = swift_pass_count(text)
+    except (evidence.EvidenceError, OSError, ValueError):
         return False
-    return failed == 0 and summary.get("testFailures") == [] and (total == 0 or summary.get("result") == "Passed")
+    if failed or expected or not total or summary.get("testFailures") != [] or summary.get("result") != "Passed":
+        return False
+    if any(results not in (["passed"], ["skipped"]) for results in cases.values()):
+        return False
+    return (sum(results == ["passed"] for results in cases.values()) + swift_passed == passed
+            and sum(results == ["skipped"] for results in cases.values()) == skipped)
 
 
 def move_bundle_aside():
@@ -161,15 +244,26 @@ def main(argv):
     if minutes <= 0:
         print("The time limit must be a positive number of minutes.", file=sys.stderr)
         return 64
+    log = os.environ.get("IOS_TEST_ATTEMPT_LOG")
+    flags = os.environ.get("IOS_TEST_EXTRA_XCODEBUILD_ARGS", "")
     for attempt in (1, 2):
-        status = run_attempt(argv[2:], minutes * 60)
+        options = {} if attempt == 1 else {"env": dict(os.environ, IOS_TEST_EXTRA_XCODEBUILD_ARGS="")}
+        try:
+            if log:
+                with open(log, "wb" if attempt == 1 else "ab") as capture:
+                    status = run_attempt(argv[2:], minutes * 60, capture, **options)
+            else:
+                status = run_attempt(argv[2:], minutes * 60, **options)
+        except OSError as error:
+            print(f"Cannot run or capture the test command: {error}", file=sys.stderr)
+            return 74
         if status is not None:
             if attempt == 2:
                 say(f"Attempt 2 ended with exit status {status}.")
             return status
         if attempt == 1:
             bundle = os.environ.get("IOS_TEST_RESULT_BUNDLE_PATH")
-            if bundle and not can_retry_bundle(bundle, os.environ.get("IOS_TEST_ATTEMPT_LOG")):
+            if flags not in ("", HOSTED_RETRY_FLAGS) or not can_retry_bundle(bundle, log):
                 say("Attempt 1 reached its time limit. Its test results failed or could not be verified. No retry starts.")
                 return TIMEOUT_STATUS
             say(f"Attempt 1 reached its time limit of {minutes:g} minutes and was ended. The command runs once more.")

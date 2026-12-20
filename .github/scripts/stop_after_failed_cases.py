@@ -12,7 +12,7 @@ cases. A limit of 0 never stops the command. The script never repeats a command 
 Every other exit status is the status of the command; a command that a signal ended gives 128 plus the signal.
 """
 import os
-import re
+import select
 import signal
 import subprocess
 import sys
@@ -20,34 +20,26 @@ from pathlib import Path
 
 # python3 -I does not put the script directory on the path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from run_with_timeout_retry import KILL_GRACE_SECONDS, end_group, group_gone  # noqa: E402  (the one way to end a process group)
+from run_with_timeout_retry import KILL_GRACE_SECONDS, POLL_SECONDS, end_group, group_gone  # noqa: E402  (the one way to end a process group)
+
+from package_test_retry import pair_xctest_event, xctest_event
 
 STOPPED_STATUS = 123
 MAX_NAMES = 30
-CASE_NAME = re.compile(r"-\[(?:[\w-]+\.)*([\w-]+) ([\w-]+)\]")
-SERIAL_EVENT = re.compile(rf"Test Case '(?P<case>{CASE_NAME.pattern})' "
-                          r"(?:(?P<start>started)\.|(?P<result>passed|failed|skipped) \([0-9.]+ seconds\)\.)$")
-PARALLEL_RESULT = re.compile(r"^Test case '(?P<case>(?:[\w-]+\.)+[\w-]+\(\))' "
-                             r"(?P<result>passed|failed|skipped) on '[^']+'(?: \([0-9.]+ seconds\))?$")
 
 
 def case_result(line, active):
-    """XCTest can attach a diagnostic prefix to a serial event. Pair its verdict with a real case start."""
-    if event := SERIAL_EVENT.search(line):
-        case = event["case"]
-        if event["start"]:
-            active.add(case)
-        elif case in active:
-            active.remove(case)
-            return case, event["result"]
-    elif event := PARALLEL_RESULT.fullmatch(line):
-        return event["case"], event["result"]
+    event = xctest_event(line)
+    if event is not None:
+        pair_xctest_event(*event, active)
+        if event[1] != "started":
+            return event[0][:2], event[1]
     return None
 
 
 def short_name(case):
-    found = CASE_NAME.fullmatch(case)
-    return f"{found[1]}/{found[2]}" if found else case
+    klass, method = case
+    return f"{klass.rsplit('.', 1)[-1]}/{method}"
 
 
 def summarize(message):
@@ -73,6 +65,25 @@ def stop_command(process):
             raise error from None
         if not group_gone(process):
             end_group(process)
+
+
+def output_lines(process):
+    pending = b""
+    while True:
+        if not select.select([process.stdout], [], [], POLL_SECONDS)[0]:
+            status = process.poll()
+            if status is not None and status < 0:
+                break
+            continue
+        chunk = os.read(process.stdout.fileno(), 65536)
+        if not chunk:
+            break
+        lines = (pending + chunk).split(b"\n")
+        pending = lines.pop()
+        for line in lines:
+            yield line + b"\n"
+    if pending:
+        yield pending
 
 
 def main(argv):
@@ -107,10 +118,21 @@ def main(argv):
     iterations = 2 if "-retry-tests-on-failure" in os.environ.get("IOS_TEST_EXTRA_XCODEBUILD_ARGS", "").split() else 1
     stopped = False
     try:
-        for raw in process.stdout:
+        for raw in output_lines(process):
             sys.stdout.buffer.write(raw)
             sys.stdout.buffer.flush()
-            if stopped or not (event := case_result(raw.decode("utf-8", "replace").rstrip("\r\n"), active)):
+            if stopped:
+                continue
+            try:
+                event = case_result(raw.decode("utf-8", "replace").rstrip("\r\n"), active)
+            except ValueError:
+                # Ambiguous output cannot prove a consecutive series or confirm a failed repetition.
+                failed.clear()
+                failed_iterations.clear()
+                if annotate:
+                    print("::error title=Uncertain UI test evidence::An XCTest case record is incomplete or unmatched.", flush=True)
+                continue
+            if event is None:
                 continue
             case, result = event
             if result == "passed":
@@ -147,7 +169,13 @@ def main(argv):
     status = process.returncode
     if stopped:
         return STOPPED_STATUS
-    return status if status >= 0 else 128 - status
+    if status < 0:
+        try:
+            stop_command(process)
+        except (OSError, RuntimeError) as error:
+            print(f"Test process cleanup could not be confirmed: {error}", file=sys.stderr)
+        return 128 - status
+    return status
 
 
 if __name__ == "__main__":

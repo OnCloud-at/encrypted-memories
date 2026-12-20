@@ -47,6 +47,17 @@ def rule_ids(path, added, removed=()):
 
 
 class RuleTests(unittest.TestCase):
+    def test_raw_swift_strings_cannot_hide_active_test_additions_or_removals(self):
+        lines = ['let value = #"example "/*"#'] + [f"func testActive{i}() {{}}" for i in range(26)]
+        for plus, minus, count in ((lines, [], (26, 0)), ([], lines, (0, 26))):
+            with self.subTest(count=count):
+                files = rules.parse_diff(diff_of(TEST_FILE, plus, minus))
+                self.assertEqual(count, rules.count_tests(files, {}, {}))
+
+    def test_disappearance_comparison_requires_the_helper_in_either_operand_order(self):
+        for arguments in ("true, row.waitForNonExistence(timeout: 3)", "row.waitForNonExistence(timeout: 3), true"):
+            self.assertEqual(["hosted-state-wait"], rule_ids(UI_TEST_FILE, [f"XCTAssertEqual({arguments})"]))
+
     def test_a_sleep_on_a_real_clock_is_flagged(self):
         for line in ("try await Task.sleep(for: .milliseconds(5))", "Thread.sleep(forTimeInterval: 0.03)",
                      "usleep(1000)", "sleep(1)", "try? await Task.sleep(nanoseconds: 5)"):

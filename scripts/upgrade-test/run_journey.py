@@ -859,7 +859,7 @@ def main():
             passed = False
             with FixtureServer(case, point) as server:
                 app = InstalledApp(args.platform, case, signer)
-                preparing = None
+                preparing, prepare_log = None, None
                 try:
                     app.install(predecessors[tag].app)
                     app.verify_metadata(predecessors[tag].metadata, 'old', predecessors[tag].commit)
@@ -882,6 +882,7 @@ def main():
                         (case / 'backup-consent.json').write_text(json.dumps(consent_evidence) + '\n')
                     app.kill_app()
                     stop_group(preparing)
+                    preparing = None
                     prepare_log.close()
                     server.begin_upgrade()
                     app.install(current.app)
@@ -905,9 +906,13 @@ def main():
                     summary(f'PASS {args.platform}: {tag} → {args.target}, {point}')
                     passed = True
                 finally:
-                    if preparing:
-                        stop_group(preparing)
-                    app.close()
+                    try:
+                        if preparing:
+                            stop_group(preparing)
+                    finally:
+                        if prepare_log is not None:
+                            prepare_log.close()
+                        app.close()
                     timing['case_s'] = round(time.monotonic() - case_started)
                     timing['free_gib'] = round(free_gib(), 1)
                     print(f'{tag} / {point}: case took {timing["case_s"]} s, free disk {timing["free_gib"]} GiB', flush=True)
@@ -922,12 +927,12 @@ def main():
 
 
 # CI cancellation must unwind the owned UI/app groups and temporary signing material.
-def terminate(*_):
+def terminate(signum, _frame):
     # Keep caught handlers during unwind; exec resets them for cleanup subprocesses.
     # SIG_IGN would also disable termination in those subprocesses.
     signal.signal(signal.SIGTERM, lambda *_: None)
     signal.signal(signal.SIGINT, lambda *_: None)
-    raise KeyboardInterrupt('Upgrade journey cancelled')
+    raise SystemExit(128 + signum)
 
 
 if __name__ == '__main__':

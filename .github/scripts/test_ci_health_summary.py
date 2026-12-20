@@ -72,11 +72,14 @@ class SummaryTests(unittest.TestCase):
         self.assertIn("| Package verification | Real failure: the infrastructure alone does not explain the failure | Run all package tests |", text)
 
     def test_one_real_failure_next_to_a_time_limit_is_a_real_failure(self):
-        jobs = [job(1, "Nightly (iPhone Duo)", "cancelled"), job(2, "Nightly (default)")]
+        name = "Nightly iOS UI tests (iPhone Duo)"
+        steps = [step("Run all UI tests without building on the iPhone Duo", "success"),
+                 step("Write the UI test evidence", "success"), step("Retain the UI test evidence", "success")]
+        jobs = [job(1, name, "cancelled", steps), job(2, "Nightly (default)")]
         notes = {1: RECORDED["timeout_job_144794957942"], 2: RECORDED["real_failure_job_142938714006"]}
         text = health.summary(jobs, 1, reader(notes), RUN)
         self.assertIn("Real failure in 1 of 2 failed jobs", text)
-        self.assertIn("| Nightly (iPhone Duo) | Infrastructure: the job ran into its time limit | - |", text)
+        self.assertIn(f"| {name} | Infrastructure: the job ran into its time limit | - |", text)
 
     def test_a_cancelled_job_and_unreadable_annotations_are_no_real_failure(self):
         jobs = [job(1, "cancelled by a person", "cancelled"), job(2, "unreadable")]
