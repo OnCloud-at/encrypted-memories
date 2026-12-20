@@ -2243,6 +2243,37 @@ import TimelineCore
             representativeUIDs: row.representativeUIDs)
     }
 
+    @Test func indexingProgressDoesNotRestartASelectedRow() async throws {
+        let runtime = LibraryRuntimeState()
+        let hold = runtime.beginActivity(.search)
+        defer { hold.end() }
+        let scheduler = SmartSearchDiscoveryScheduler(runtimeState: runtime, debounce: .zero) { _, _ in nil }
+        defer { scheduler.reset() }
+        let sections = tripSections("progress", busyDayCount: 25)
+        let saved = try await savedTrip(in: sections)
+        let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: [])
+        func apply(_ snapshot: MLSmartSearchSnapshot, placeRevision: Int) {
+            scheduler.update(
+                sections: sections, timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: snapshot,
+                indexedAssetCount: { 10 }, searchEvidence: nil, firstPaintIsSettled: true, placeRevision: placeRevision)
+        }
+        let before = visualSnapshot(settled: 12, ready: false)
+        apply(before, placeRevision: 1)
+        let choice = scheduler.beginSavedSelection(saved)
+        let waiting = try #require(
+            scheduler.savedSelectionRequest(choice, text: saved.query, content: content, snapshot: before, scope: .all))
+        let after = visualSnapshot(settled: 23, ready: false)
+        apply(after, placeRevision: 2)
+        #expect(
+            scheduler.savedSelectionRequest(choice, text: saved.query, content: content, snapshot: after, scope: .all)
+                == waiting)
+        guard case .resolved(let current) = await scheduler.resolveSavedSelection(waiting) else {
+            Issue.record("indexing progress retired the pending trip")
+            return
+        }
+        #expect(current.id == saved.id)
+    }
+
     @Test(arguments: [25, 26]) func aSavedTripWaitsForProofOfItsMembership(busyDayCount: Int) async throws {
         let runtime = LibraryRuntimeState()
         let hold = runtime.beginActivity(.search)
@@ -2279,14 +2310,45 @@ import TimelineCore
         apply(partial, revision: 1, authority: .cached)
         let choice = scheduler.beginSavedSelection(saved)
         let incomplete = try request(choice, revision: 1)
-        #expect(await scheduler.resolveSavedSelection(incomplete) == .waiting)
+        func checkCachedPartial(_ result: SmartSearchSavedSelection) {
+            if busyDayCount == 25 {
+                #expect(result == .waiting)
+            } else if case .resolved(let row) = result {
+                #expect(row.id == saved.id)
+                #expect(row.matchingUIDs == Set(items.prefix(busyDayCount).map(\.uid)).subtracting([removed.uid]))
+            } else {
+                Issue.record("a qualifying cached trip should use the current membership")
+            }
+        }
+        checkCachedPartial(await scheduler.resolveSavedSelection(incomplete))
         await scheduler.discovery.refresh(
             sections: partial, timelineRevision: 1, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
             indexedAssetCount: { 0 }, search: nil, includeVisualConcepts: false, metadataOnly: true)
-        #expect(await scheduler.resolveSavedSelection(try request(choice, revision: 1)) == .waiting)
+        checkCachedPartial(await scheduler.resolveSavedSelection(try request(choice, revision: 1)))
+        if busyDayCount == 25 {
+            #expect(
+                scheduler.discovery.rebind(
+                    saved, content: SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: []),
+                    snapshot: .disabled, inventoryIsAuthoritative: false) == .pending)
+            apply(partial, revision: 1, authority: .authoritative)
+            #expect(await scheduler.resolveSavedSelection(try request(choice, revision: 1)) == .ended)
+        }
         apply(sections, revision: 2, authority: .cached)
         let restored = try request(choice, revision: 2)
-        #expect(await scheduler.resolveSavedSelection(restored) == .waiting)
+        func checkComplete(_ result: SmartSearchSavedSelection) {
+            guard case .resolved(let row) = result else {
+                Issue.record("the selected trip has its complete membership")
+                return
+            }
+            #expect(row.id == saved.id)
+            #expect(row.matchingUIDs == Set(items.prefix(busyDayCount).map(\.uid)))
+        }
+        checkComplete(await scheduler.resolveSavedSelection(restored))
+        await scheduler.discovery.refresh(
+            sections: sections, timelineRevision: 2, favoriteUIDs: [], coordinates: [], snapshot: .disabled,
+            indexedAssetCount: { 0 }, search: nil, includeVisualConcepts: false, metadataOnly: true)
+        let published = try request(choice, revision: 2)
+        checkComplete(await scheduler.resolveSavedSelection(published))
         apply(sections, revision: 2, authority: .authoritative)
         let proven = try request(choice, revision: 2)
         #expect(proven != restored)
@@ -2397,19 +2459,29 @@ import TimelineCore
             await scheduler.settleForTesting()
             let chip = try #require(scheduler.discovery.chips.first { $0.isFavoritesChip })
             let removed = try #require(favorites.first)
-            let current = favorites.subtracting([removed])
+            let visible = favorites.subtracting([removed])
+            let current = visible.union([PhotoUID(volumeID: "test", nodeID: "outside-library")])
             let hold = runtime.beginActivity(.search)
             defer { hold.end() }
             update(current)
             let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: current)
             guard
                 case .keep(let fresh) = scheduler.discovery.rebind(
-                    chip, content: content, snapshot: nil, activeFavoriteUIDs: current)
+                    chip, content: content, snapshot: nil, activeFavorites: (sections, current))
             else {
                 Issue.record("the favorites chip must update while search holds the landing refresh")
                 return
             }
-            #expect(fresh.matchingUIDs == current)
+            #expect(fresh.matchingUIDs == visible)
+            #expect(fresh.subtitle == TimelineSearchDiscovery.countText(visible.count))
+
+            for ineligible in [Set(visible.prefix(1)), Set(sections.flatMap(\.items).map(\.uid))] {
+                update(ineligible)
+                let content = SmartSearchContentIdentity(timelineRevision: 1, favoriteUIDs: ineligible)
+                #expect(
+                    scheduler.discovery.rebind(
+                        chip, content: content, snapshot: nil, activeFavorites: (sections, ineligible)) == .drop)
+            }
         }
     #endif
 

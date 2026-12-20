@@ -1167,10 +1167,6 @@
         }
 
         enum ScopePickerClearance {
-            static func isScopePicker(in searchBar: UISearchBar?, owningSearchBar: UISearchBar) -> Bool {
-                searchBar === owningSearchBar
-            }
-
             static func clearance(for frames: [CGRect], safeAreaTop: CGFloat, gap: CGFloat) -> CGFloat? {
                 var bottom: CGFloat?
                 for frame in frames {
@@ -1181,38 +1177,45 @@
                 }
                 return bottom.map { $0 + gap - safeAreaTop }
             }
+
+            /// The picker belongs to the controller whose presented view contains the grid.
+            static func scopePickers(
+                in root: UINavigationBar, grid: UIView, presentedController: UIViewController?
+            ) -> [UISegmentedControl] {
+                guard let presentedView = presentedController?.viewIfLoaded, grid.isDescendant(of: presentedView),
+                    let owningSearchBar = presentedController?.navigationItem.searchController?.searchBar
+                else { return [] }
+
+                var controls: [UISegmentedControl] = []
+                var views: [(UIView, Int, UISearchBar?)] = [(root, 0, nil)]
+                var index = 0
+                while index < views.count && index < 400 {
+                    let (view, depth, searchBar) = views[index]
+                    index += 1
+                    guard depth <= 40, !view.isHidden, view.alpha > 0 else { continue }
+                    // A collapsed search bar can still contain a full-size, completely clipped picker.
+                    if view.clipsToBounds && view.bounds.isEmpty { continue }
+                    if let control = view as? UISegmentedControl, searchBar === owningSearchBar {
+                        controls.append(control)
+                    }
+                    guard depth < 40, views.count < 400 else { continue }
+                    let ancestor = (view as? UISearchBar) ?? searchBar
+                    for child in view.subviews {
+                        views.append((child, depth + 1, ancestor))
+                    }
+                }
+                return controls
+            }
         }
 
         /// Collects the scope picker frames from the navigation bar that presents this grid's search controller.
         private func scopeBarControls() -> [CGRect] {
             var responder = next
             while let current = responder, !(current is UINavigationController) { responder = current.next }
-            guard let navigation = responder as? UINavigationController,
-                let presentedView = navigation.topViewController?.viewIfLoaded, isDescendant(of: presentedView),
-                let owningSearchBar = navigation.navigationBar.topItem?.searchController?.searchBar
-            else { return [] }
-
-            var frames: [CGRect] = []
-            var views: [(UIView, Int, UISearchBar?)] = [(navigation.navigationBar, 0, nil)]
-            var index = 0
-            while index < views.count && index < 400 {
-                let (view, depth, searchBar) = views[index]
-                index += 1
-                guard depth <= 40, !view.isHidden, view.alpha > 0 else { continue }
-                // A collapsed search bar can still contain a full-size, completely clipped picker.
-                if view.clipsToBounds && view.bounds.isEmpty { continue }
-                if let control = view as? UISegmentedControl,
-                    ScopePickerClearance.isScopePicker(in: searchBar, owningSearchBar: owningSearchBar)
-                {
-                    frames.append(control.convert(control.bounds, to: self))
-                }
-                guard depth < 40, views.count < 400 else { continue }
-                let ancestor = (view as? UISearchBar) ?? searchBar
-                for child in view.subviews {
-                    views.append((child, depth + 1, ancestor))
-                }
-            }
-            return frames
+            guard let navigation = responder as? UINavigationController else { return [] }
+            return ScopePickerClearance.scopePickers(
+                in: navigation.navigationBar, grid: self, presentedController: navigation.topViewController
+            ).map { $0.convert($0.bounds, to: self) }
         }
 
         /// Stop the render loop and drop all in-flight warm work - used both when the view leaves its window and

@@ -672,6 +672,7 @@ private struct MobileSearchTabScreen: View {
         }
         .onChange(of: discovery.hasComputed) { _, _ in rebindActiveSuggestion() }
         .onChange(of: discoveryContent) { _, _ in rebindActiveSuggestion() }
+        .onChange(of: libraryModel.primaryInventoryAuthority) { _, _ in rebindActiveSuggestion() }
         .onChange(of: libraryModel.smartSearch?.snapshot) { _, _ in rebindActiveSuggestion() }
         .onChange(of: discovery.settledGeneration) { _, _ in rebindActiveSuggestion() }
         .onChange(of: ObjectIdentifier(discovery)) { _, _ in rebindActiveSuggestion() }
@@ -743,7 +744,8 @@ private struct MobileSearchTabScreen: View {
         guard let activeSuggestion else { return }
         switch discovery.rebind(
             activeSuggestion, content: discoveryContent, snapshot: libraryModel.smartSearch?.snapshot,
-            activeFavoriteUIDs: libraryModel.favoriteUIDs)
+            activeFavorites: (libraryModel.sections, libraryModel.favoriteUIDs),
+            inventoryIsAuthoritative: libraryModel.primaryInventoryAuthority == .authoritative)
         {
         case .keep(let current):
             if current != activeSuggestion {

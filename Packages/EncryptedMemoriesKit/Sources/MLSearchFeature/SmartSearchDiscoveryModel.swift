@@ -617,13 +617,14 @@ public final class SmartSearchDiscoveryModel {
         guard Self.usesSuggestionResults(in: scope), saved.owns(searchText: text),
             saved.kind != .concept || Self.visualConceptsAvailable(snapshot)
         else { return .ended }
-        guard inventoryIsAuthoritative, computedContent == content else { return .waiting }
+        guard computedContent == content else { return .waiting }
         if let current = resolvableSuggestions(content: content, snapshot: snapshot).first(where: {
             $0.id == saved.id
         }) {
             return .resolved(current)
         }
-        return !restoredProvisionalRows && isDecisive(for: saved.kind, content: content) ? .ended : .waiting
+        return inventoryIsAuthoritative && !restoredProvisionalRows && isDecisive(for: saved.kind, content: content)
+            ? .ended : .waiting
     }
 
     /// `rebind` for the published state of this model.
@@ -631,25 +632,38 @@ public final class SmartSearchDiscoveryModel {
         _ active: TimelineSearchSuggestion,
         content: SmartSearchContentIdentity,
         snapshot: MLSmartSearchSnapshot?,
-        activeFavoriteUIDs: Set<PhotoUID>? = nil
+        activeFavorites: (sections: [TimelineSection], uids: Set<PhotoUID>)? = nil,
+        inventoryIsAuthoritative: Bool = true
     ) -> SmartSearchSuggestionRebindResult {
+        // A settle that skipped the visual stages does not prove that a visual concept is gone.
+        let canProveAbsence =
+            inventoryIsAuthoritative && !restoredProvisionalRows
+            && (active.kind == .concept ? isDecisive(for: .concept, content: content) : isSettled(content: content))
         let result = Self.rebind(
             active,
             displayable: resolvableSuggestions(content: content, snapshot: snapshot),
-            // A settle that skipped the visual stages does not prove that a visual concept is gone.
-            isCurrent: active.kind == .concept
-                ? isDecisive(for: .concept, content: content) : isSettled(content: content),
+            isCurrent: canProveAbsence,
             visualAvailable: Self.visualConceptsAvailable(snapshot)
         )
         // A selected chip still filters the current grid while the landing waits for a new curation pass.
-        guard active.isFavoritesChip, let activeFavoriteUIDs,
-            result == .pending || computedContent != content
+        guard active.isFavoritesChip, let activeFavorites, result == .pending || computedContent != content
         else { return result }
+        guard
+            let members = TimelineSearchDiscovery.favoritesChipUIDs(
+                sections: activeFavorites.sections, favorites: activeFavorites.uids)
+        else {
+            let favoritesChanged =
+                computedContent.map {
+                    $0.favoriteCount != content.favoriteCount || $0.favoritesHash != content.favoritesHash
+                } ?? false
+            return inventoryIsAuthoritative || favoritesChanged ? .drop : .pending
+        }
         return .keep(
             TimelineSearchSuggestion(
-                id: active.id, query: active.query, title: active.title, subtitle: active.subtitle,
-                systemImage: active.systemImage, kind: active.kind, matchingUIDs: activeFavoriteUIDs,
-                representativeUIDs: active.representativeUIDs.filter(activeFavoriteUIDs.contains)))
+                id: active.id, query: active.query, title: active.title,
+                subtitle: TimelineSearchDiscovery.countText(members.count),
+                systemImage: active.systemImage, kind: active.kind, matchingUIDs: members,
+                representativeUIDs: active.representativeUIDs.filter(members.contains)))
     }
 
     /// Coarse indexing progress: evidence is recomputed at most once per 10 % of coverage gained.

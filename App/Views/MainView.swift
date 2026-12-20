@@ -861,8 +861,14 @@ struct MainView: View {
         .environment(\.gridLeadingEventInset, leadingObstructionInset)
         .environment(\.gridTopBarInset, topBarInset)
         .onChange(of: searchText) { _, value in
-            if committedSuggestion?.owns(searchText: value) != true || committedSearchText != value {
+            if searchDebounce.shouldCommitFieldEdit(
+                value, committedText: committedSearchText,
+                selectedSuggestionOwnsText: committedSuggestion?.owns(searchText: value) == true)
+            {
                 scheduleSearchCommit(value)
+            } else {
+                clearPendingSuggestionText()
+                semanticQuery?.clear()
             }
         }
     }
@@ -2300,6 +2306,7 @@ struct MainView: View {
     private func searchDiscoveryLifecycle<Content: View>(_ view: Content) -> some View {
         view
             .onChange(of: searchDiscoveryContent) { _, _ in rebindCommittedSuggestion() }
+            .onChange(of: timelineModel.wholeLibraryInventoryAuthority) { _, _ in rebindCommittedSuggestion() }
             .onChange(of: model.smartSearch?.snapshot) { _, _ in rebindCommittedSuggestion() }
             .onChange(of: searchDiscovery.settledGeneration) { _, _ in
                 rebindCommittedSuggestion()
@@ -2429,7 +2436,8 @@ struct MainView: View {
         guard let active = activeCommittedSuggestion else { return nil }
         switch searchDiscovery.rebind(
             active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot,
-            activeFavoriteUIDs: favorites)
+            activeFavorites: (currentTimelineSections, favorites),
+            inventoryIsAuthoritative: timelineModel.wholeLibraryInventoryAuthority == .authoritative)
         {
         case .keep(let current): return current.matchingUIDs
         case .pending: return active.matchingUIDs
@@ -2447,7 +2455,8 @@ struct MainView: View {
         guard let active = activeCommittedSuggestion, active.owns(searchText: searchText) else { return }
         switch searchDiscovery.rebind(
             active, content: searchDiscoveryContent, snapshot: model.smartSearch?.snapshot,
-            activeFavoriteUIDs: favorites)
+            activeFavorites: (currentTimelineSections, favorites),
+            inventoryIsAuthoritative: timelineModel.wholeLibraryInventoryAuthority == .authoritative)
         {
         case .keep(let current):
             guard current != active else { break }
