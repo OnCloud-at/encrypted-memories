@@ -5,6 +5,16 @@ enum ConfirmationDialogTestError: Error, Equatable {
     case notAcknowledged(String)
 }
 
+func requireDialogAcknowledgement(
+    _ identifier: String, isGone: () -> Bool, tapAndCheckForDisappearance: () throws -> Bool
+) throws {
+    for attempt in 0..<2 {
+        if attempt > 0, isGone() { return }
+        if try tapAndCheckForDisappearance(), isGone() { return }
+    }
+    throw ConfirmationDialogTestError.notAcknowledged(identifier)
+}
+
 extension XCUIApplication {
     /// Hosted snapshot stalls reached 19.3 s; allow several cycles for each dialog wait.
     static let dialogWaitTimeout: TimeInterval = 45
@@ -53,11 +63,9 @@ extension XCUIApplication {
         _ identifier: String, tap: (XCUIElement) -> TimeInterval = XCUIApplication.sendDialogTap
     ) throws {
         let isGone = { Self.isConfirmedGone(exists: { self.buttons[identifier].firstMatch.exists }) }
-        for attempt in 0..<2 {
-            if attempt > 0, isGone() { return }
+        try requireDialogAcknowledgement(identifier, isGone: isGone) {
             let timeout = tap(try hittableDialogButton(identifier))
-            if buttons[identifier].firstMatch.waitForNonExistence(timeout: timeout), isGone() { return }
+            return buttons[identifier].firstMatch.waitForNonExistence(timeout: timeout)
         }
-        throw ConfirmationDialogTestError.notAcknowledged(identifier)
     }
 }

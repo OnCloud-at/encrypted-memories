@@ -663,7 +663,8 @@ def all_jobs_present(pages, jobs, run_id, attempt):
 def complete_snapshot(pages, jobs, run_id, attempt):
     """Authorize a workflow re-run only after every job has a final result."""
     return all_jobs_present(pages, jobs, run_id, attempt) and all(
-        job.get("status") == "completed" and job.get("conclusion") in ("success", "skipped", "failure", "cancelled", "timed_out")
+        isinstance(job.get("name"), str) and bool(job["name"].strip())
+        and job.get("status") == "completed" and job.get("conclusion") in ("success", "skipped", "failure", "cancelled", "timed_out")
         for job in jobs)
 
 

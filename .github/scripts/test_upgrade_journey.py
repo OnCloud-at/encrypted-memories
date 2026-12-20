@@ -41,6 +41,13 @@ def _temporary_directory():
 
 
 class UpgradeJourneyTests(unittest.TestCase):
+    def test_upgrade_cancellation_keeps_the_shell_signal_status(self):
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signum=signum), patch.object(run_journey.signal, 'signal'):
+                with self.assertRaises(SystemExit) as stopped:
+                    run_journey.terminate(signum, None)
+                self.assertEqual(128 + signum, stopped.exception.code)
+
     @staticmethod
     def verification_result(*cases):
         # Xcode includes the standalone helper tests in the same suite as the installed app journey.
@@ -561,6 +568,30 @@ with SigningIdentity(root) as signer:
             with self.assertRaises(PermissionError):
                 run_journey.stop_group(Fake())  # a real signal error still fails
 
+    def test_stop_group_signals_children_after_the_leader_exits(self):
+        states = {"child_alive": True, "leader_reaped": False}
+
+        class Leader:
+            pid = 123
+
+            def poll(self):
+                return 0
+
+            def wait(self):
+                states["leader_reaped"] = True
+                return 0
+
+        def send(pid, signum):
+            self.assertEqual(Leader.pid, pid)
+            if not states["child_alive"]:
+                raise ProcessLookupError
+            if signum == signal.SIGTERM:
+                states["child_alive"] = False
+
+        with patch.object(run_journey.os, 'killpg', side_effect=send):
+            run_journey.stop_group(Leader())
+        self.assertEqual({"child_alive": False, "leader_reaped": True}, states)
+
     def test_simulator_cleanup_treats_a_gone_or_shutdown_device_as_normal(self):
         failure = subprocess.CalledProcessError(1, ['xcrun', 'simctl'])
         with patch.object(run_journey, 'command', side_effect=failure):
@@ -694,7 +725,7 @@ with SigningIdentity(root) as signer:
                 outcome = (self.assertRaisesRegex(JourneyError, rf'UI verification failed \({expected_exit}\)')
                            if expected_exit else nullcontext())
                 results = [tree, self.verification_result(('testInstalledAppJourney', 'Passed'))]
-                with patch.object(run_journey, 'ui_run', side_effect=run_test), \
+                with patch.object(run_journey, 'ui_run', side_effect=run_test), patch.object(run_journey, 'stop_group'), \
                         patch.object(run_journey.subprocess, 'check_output', side_effect=results), outcome:
                     run_journey.verify_ui('runner', app, platform, 'thumbnail.beforeLoad', case, 'case')
                 first = case / 'verify-attempt-1'
@@ -1146,7 +1177,8 @@ def cancelled_main():
 try:
     with patch.object(run_journey, 'main', cancelled_main):
         UpgradeJourneyTests().test_native_pending_query_cannot_pass_with_the_retained_library()
-except KeyboardInterrupt:
+except SystemExit as error:
+    assert error.code == 128 + signal.SIGTERM
     assert not marker.exists()
     assert all(signal.getsignal(value) == handler for value, handler in original.items())
 else:
@@ -1901,6 +1933,10 @@ else:
             def close(self):
                 pass
 
+        def retire(run):
+            self.assertFalse(getattr(run, 'retired', False), 'a retired test group was stopped a second time')
+            run.retired = run.stopped = True
+
         def ui(runner, destination, point, phase, case, *_):
             runs.append(Run(case / (phase + '-ui.log'), prepare_startup if phase == 'prepare' else verify_startup,
                             reach_at if phase == 'prepare' else None, verify_code if phase == 'verify' else 0,
@@ -1926,7 +1962,7 @@ else:
                     patch.object(run_journey, 'verify_bundle_metadata', return_value={}), \
                     patch.object(run_journey.subprocess, 'check_output', side_effect=[verification_result]), \
                     patch.object(run_journey, 'InstalledApp', App), patch.object(run_journey, 'FixtureServer', Server), \
-                    patch.object(run_journey, 'ui_run', side_effect=ui), patch.object(run_journey, 'stop_group', lambda run: setattr(run, 'stopped', True)), \
+                    patch.object(run_journey, 'ui_run', side_effect=ui), patch.object(run_journey, 'stop_group', retire), \
                     patch.object(run_journey, 'sample_runner'), patch.object(run_journey, 'time', Clock), \
                     patch('keychain_entitlements.snapshot', return_value={}):
                 try:

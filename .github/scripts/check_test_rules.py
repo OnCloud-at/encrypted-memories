@@ -10,7 +10,7 @@ A deliberate exception is a comment on the same line or alone on the line above:
     // test-rule-exception: <reason of at least 20 characters>
 The check prints each exception that it honors.
 
-Usage: check_test_rules.py [--base SHA] [--head SHA] [--labels a,b,c --enforce-budget]
+Usage: check_test_rules.py [--base SHA] [--head SHA] [--labels '["a","b","c"]' --enforce-budget]
 BASE_SHA and HEAD_SHA from the environment are the defaults of --base and --head.
 Use --worktree at the root before a commit to check changes since HEAD, including new test files.
 """
@@ -83,12 +83,14 @@ UI_WAIT = RECEIVER + r"(?P<method>waitFor(?:(?:Hosted|Non)?Existence|HostedDisap
 UI_ASSERTION = re.compile(ASSERTION + UI_WAIT + r"\s*(?=[,)])")
 UI_COMPARISON = re.compile(r"\bXCTAssert(?P<not_equal>Not)?Equal\s*\(\s*" + UI_WAIT
                            + r"\s*,\s*(?P<expected>true|false)\s*(?=[,)])")
+UI_REVERSED_COMPARISON = re.compile(r"\bXCTAssert(?P<not_equal>Not)?Equal\s*\(\s*(?P<expected>true|false)\s*,\s*"
+                                    + UI_WAIT + r"\s*(?=[,)])")
 UI_BINDING = re.compile(r"\blet\s+(?P<name>\w+)\s*=\s*" + UI_WAIT + r"\s+(?:try\s+)?"
                         + ASSERTION + r"(?P=name)\s*(?=[,)])")
 UI_GUARD = re.compile(r"\bguard\s+" + UI_WAIT + r"\s*else\s*\{\s*XCTFail\s*\(")
 UI_TIMEOUT = re.compile(r"\bXCTAssertEqual\s*\(\s*" + RECEIVER + r"(?P<method>waitUntilGone)" + ARGUMENT
                         + r"\s*,\s*\.timedOut\s*(?=[,)])")
-UI_PATTERNS = (UI_ASSERTION, UI_COMPARISON, UI_BINDING, UI_GUARD, UI_TIMEOUT)
+UI_PATTERNS = (UI_ASSERTION, UI_COMPARISON, UI_REVERSED_COMPARISON, UI_BINDING, UI_GUARD, UI_TIMEOUT)
 
 # Only a literal override on a required result is a violation. Negative checks often use a brief observation window.
 APP_LIMIT = re.compile(r"@(?:Test|Suite)\s*\([^)]*?(?P<trait>\.timeLimit)\s*\(")
@@ -107,7 +109,7 @@ def ui_wait_rule(match):
     negative = match.re is UI_TIMEOUT
     if match.re in (UI_ASSERTION, UI_BINDING):
         negative = (match["check"] == "XCTAssertFalse") != bool(match["negated"])
-    elif match.re is UI_COMPARISON:
+    elif match.re in (UI_COMPARISON, UI_REVERSED_COMPARISON):
         negative = (match["expected"] == "false") != bool(match["not_equal"])
     limit = match["limit"]
     if negative:
@@ -115,6 +117,8 @@ def ui_wait_rule(match):
         if (limit in (None, "hostedUIWaitLimit")
                 or (re.fullmatch(r"\d[\d_]*(?:\.\d+)?", limit) and float(limit.replace("_", "")) >= 60)):
             return "long-absence-wait", "Check the outcome after an event, or use a short explicit absence window."
+    elif match["method"] == "waitForNonExistence":
+        return "hosted-state-wait", "Use waitForHostedDisappearance() after dismissing a required UI element."
     elif (match["method"] == "waitForExistence" or
           (match["method"] == "waitForHostedExistence" and
            limit not in (None, "hostedUIWaitLimit", "XCUIApplication.dialogWaitTimeout"))):
@@ -202,7 +206,7 @@ LITERAL_STRIDE = re.compile(r"\bstride\s*\(\s*from:\s*" + INTEGER + r"\s*,\s*(to
                             + INTEGER + r"\s*,\s*by:\s*" + INTEGER + r"\s*\)")
 REPEAT_COUNT = re.compile(r"(?:\bArray|\[[^\]]*\])\s*\(\s*repeating:[^)]*\bcount:\s*([0-9][0-9_]*)\b")
 LOOP_CONTEXT = re.compile(r"\b(for|map|forEach|compactMap|flatMap|reduce|filter|allSatisfy|contains|stride|Array|Set)\b")
-STRING_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"')
+STRING_OPEN = re.compile(r'(?P<hashes>#+)?(?P<quotes>"""|")')
 TEST_ATTRIBUTE = re.compile(r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*?@Test\b")
 FUNCTION = re.compile(r"\bfunc\s+(`[^`]+`|\w+)\s*[(<]")
 XCTEST_FUNCTION = re.compile(
@@ -226,13 +230,6 @@ def is_ui_test_file(path):
     return any(part.endswith("UITests") for part in path.split("/")[:-1])
 
 
-def code_of(line):
-    """The line without string literals and without a trailing // comment."""
-    text = STRING_LITERAL.sub('""', line)
-    comment = text.find("//")
-    return text if comment < 0 else text[:comment]
-
-
 def code_lines(lines, comments=None):
     """Return {line number: code} for added lines, without comments of both kinds and without string literals.
 
@@ -240,23 +237,25 @@ def code_lines(lines, comments=None):
     """
     result = {}
     depth = 0
-    multiline_end = None
+    string_end = string_escape = None
     previous = None
     for number in sorted(lines):
         if previous is not None and number != previous + 1:
             depth = 0
-            multiline_end = None
+            string_end = string_escape = None
         previous = number
         text = lines[number]
         code = []
         index = 0
         while index < len(text):
-            if multiline_end:
-                end = text.find(multiline_end, index)
-                if end < 0:
-                    break
-                index = end + len(multiline_end)
-                multiline_end = None
+            if string_end:
+                if text.startswith(string_escape, index):
+                    index += len(string_escape) + 1
+                elif text.startswith(string_end, index):
+                    index += len(string_end)
+                    string_end = string_escape = None
+                else:
+                    index += 1
             elif text.startswith("/*", index):
                 depth += 1
                 index += 2
@@ -270,12 +269,10 @@ def code_lines(lines, comments=None):
                 if comments is not None:
                     comments[number] = text[index:]
                 break
-            elif text.startswith('"""', index):
-                hashes = len(text[:index]) - len(text[:index].rstrip("#"))
-                multiline_end = '"""' + '#' * hashes
-                code.append('""')
-                index += 3
-            elif text[index] == '"' and (literal := STRING_LITERAL.match(text, index)):
+            elif literal := STRING_OPEN.match(text, index):
+                hashes = literal["hashes"] or ""
+                string_end = literal["quotes"] + hashes
+                string_escape = "\\" + hashes
                 code.append('""')
                 index = literal.end()
             else:
@@ -285,7 +282,7 @@ def code_lines(lines, comments=None):
     return result
 
 
-def parse_diff(text, context=None):
+def parse_diff(text, context=None, old_context=None):
     """Keep context separate. It can identify a wrapped call, but can never count as a new violation or test."""
     files = {}
     old_path = new_path = None
@@ -303,6 +300,8 @@ def parse_diff(text, context=None):
             elif raw.startswith(" "):
                 if context is not None:
                     context.setdefault(new_path, {})[new_no] = raw[1:]
+                if old_context is not None:
+                    old_context.setdefault(old_path, {})[old_no] = raw[1:]
                 old_no += 1
                 new_no += 1
                 old_left -= 1
@@ -324,7 +323,7 @@ def parse_diff(text, context=None):
     return files
 
 
-def test_declarations(lines):
+def test_declarations(lines, context=None):
     """Return [(line number, name, display name)] for the test functions that these lines declare.
 
     A Swift Testing test is an @Test attribute and the function that follows it. An XCTest test is a function whose
@@ -333,15 +332,16 @@ def test_declarations(lines):
     """
     found = []
     attributed = set()
+    codes = code_lines({**(context or {}), **lines})
     for number in sorted(lines):
-        if not TEST_ATTRIBUTE.match(code_of(lines[number])):
+        if not TEST_ATTRIBUTE.match(codes[number]):
             continue
         name = None
         for ahead in range(0, LOOKAHEAD + 1):
             line = lines.get(number + ahead)
             if line is None:
                 break
-            function = FUNCTION.search(code_of(line))
+            function = FUNCTION.search(codes[number + ahead])
             if function:
                 name = function.group(1).strip("`")
                 attributed.add(number + ahead)
@@ -352,7 +352,7 @@ def test_declarations(lines):
     for number in sorted(lines):
         if number in attributed:
             continue
-        function = XCTEST_FUNCTION.match(code_of(lines[number]))
+        function = XCTEST_FUNCTION.match(codes[number])
         if function:
             found.append((number, function.group(1), None))
     return sorted(found)
@@ -416,7 +416,7 @@ def moved_lines(added, pool):
 def check_added_lines(path, lines, pool=None, context=None):
     """Return (violations, exceptions) of one test file. Each is a list of tuples that start with path and line."""
     violations, exceptions = [], []
-    declared = {number: (name, display) for number, name, display in test_declarations(lines)}
+    declared = {number: (name, display) for number, name, display in test_declarations(lines, context)}
     moved = moved_lines(lines, pool if pool is not None else Counter())
     comments = {}
     context = context or {}
@@ -456,7 +456,8 @@ def check_added_lines(path, lines, pool=None, context=None):
 
 
 def git_diff(base, head, *, worktree=False):
-    command = ["git", "--no-optional-locks", "-c", "core.quotePath=false", "diff", "--unified=3", "--no-color", "--no-ext-diff", "-M"]
+    # A block comment can start before a small diff hunk and enclose newly added declarations.
+    command = ["git", "--no-optional-locks", "-c", "core.quotePath=false", "diff", "--unified=1000000", "--no-color", "--no-ext-diff", "-M"]
     if worktree:
         command += ["HEAD", "--", "*.swift"]
     elif base and subprocess.run(["git", "cat-file", "-e", base + "^{commit}"], capture_output=True).returncode == 0:
@@ -464,7 +465,7 @@ def git_diff(base, head, *, worktree=False):
     else:
         # No usable base (first push, a manual run): the last commit alone, like the whitespace check.
         command = ["git", "-c", "core.quotePath=false", "diff-tree", "-p", "--root", "-m", "--first-parent",
-                   "--unified=3", "--no-color", "--no-ext-diff", "-M", head, "--", "*.swift"]
+                   "--unified=1000000", "--no-color", "--no-ext-diff", "-M", head, "--", "*.swift"]
     result = subprocess.run(command, capture_output=True, text=True, errors="replace")
     if result.returncode != 0:
         raise SystemExit("git diff failed: " + result.stderr.strip())
@@ -484,14 +485,14 @@ def add_untracked_tests(files):
         files[path] = (dict(enumerate(file.read_text(encoding="utf-8").splitlines(), 1)), removed)
 
 
-def count_tests(files):
+def count_tests(files, context, old_context):
     """Return (added, removed): test functions by name, with a name that appears on both sides cancelled out."""
     added, removed = Counter(), Counter()
     for path, (plus, minus) in files.items():
         if not is_swift_test_file(path):
             continue
-        added.update(name for _, name, _ in test_declarations(plus))
-        removed.update(name for _, name, _ in test_declarations(minus))
+        added.update(name for _, name, _ in test_declarations(plus, context.get(path)))
+        removed.update(name for _, name, _ in test_declarations(minus, old_context.get(path)))
     return sum((added - removed).values()), sum((removed - added).values())
 
 
@@ -525,13 +526,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--base", default=os.environ.get("BASE_SHA", ""))
     parser.add_argument("--head", default=os.environ.get("HEAD_SHA", "HEAD") or "HEAD")
-    parser.add_argument("--labels", default="", help="Comma separated labels of the pull request.")
+    parser.add_argument("--labels", default="[]", help="A JSON array of pull request label names.")
     parser.add_argument("--enforce-budget", action="store_true",
                         help="Fail when more than %d tests are added without the label %s." % (BUDGET_LIMIT, BUDGET_LABEL))
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--diff-file", help="Read this unified diff instead of running git (for tests).")
     source.add_argument("--worktree", action="store_true", help="Check all local changes since HEAD from the repository root.")
     args = parser.parse_args(argv)
+
+    try:
+        labels = json.loads(args.labels)
+        if not isinstance(labels, list) or not all(isinstance(label, str) for label in labels):
+            raise ValueError
+    except ValueError:
+        parser.error("--labels must be a JSON array of strings.")
 
     if args.diff_file:
         with open(args.diff_file, encoding="utf-8", errors="replace") as handle:
@@ -540,8 +548,8 @@ def main(argv=None):
         if args.worktree and subprocess.check_output(["git", "rev-parse", "--show-prefix"]).strip():
             parser.error("Run --worktree from the repository root.")
         text = git_diff(args.base, args.head, worktree=args.worktree)
-    context = {}
-    files = parse_diff(text, context)
+    context, old_context = {}, {}
+    files = parse_diff(text, context, old_context)
     if args.worktree:
         add_untracked_tests(files)
 
@@ -552,8 +560,7 @@ def main(argv=None):
             found, excused = check_added_lines(path, files[path][0], pool, context.get(path))
             violations += found
             exceptions += excused
-    added, removed = count_tests(files)
-    labels = {label.strip() for label in args.labels.split(",") if label.strip()}
+    added, removed = count_tests(files, context, old_context)
     problem = budget_problem(added, labels, args.enforce_budget)
 
     for path, number, rule, message, code in violations:

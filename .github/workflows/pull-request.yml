@@ -147,6 +147,7 @@ jobs:
       - name: Test GitHub automation
         run: |
           set -euo pipefail
+          ruby .github/scripts/test_pull_request_workflow.rb -n /pieces_of_the_working_ci_setup/
           python3 .github/scripts/test_require_merge_queue.py
           python3 .github/scripts/test_queue_path_policy.py
           python3 .github/scripts/test_cancel_superseded_queue_run.py
@@ -189,7 +190,7 @@ jobs:
           set -euo pipefail
           budget=()
           if [[ "$EVENT_NAME" == "pull_request" ]]; then
-            labels="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name] | join(",")')"
+            labels="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '[.labels[].name]')"
             budget=(--enforce-budget --labels "$labels")
           fi
           python3 .github/scripts/check_test_rules.py ${budget[@]+"${budget[@]}"}
@@ -409,9 +410,8 @@ jobs:
           IOS_TEST_BOOT_RECORD: ${{ runner.temp }}/simulator-udid
         run: bash ./scripts/verify-ios-app-tests.sh
       # The tests took 10 to 43 minutes in 40 green queue runs (2026-12). An attempt that runs longer than 60 minutes (40 %
-      # above that maximum) is ended and runs once more (run_with_timeout_retry.py); a test that fails ends the step as
-      # before and is never run again by it. The step limit holds both attempts. A lost runner cannot be retried from
-      # inside the job.
+      # above that maximum) is ended. The log and result bundle must agree that each case finished its first iteration
+      # without a failure. The replacement runs one iteration per case. The step limit holds both attempts.
       - name: Run all hosted tests without building
         id: tests
         if: ${{ !cancelled() && steps.test-build.outcome == 'success' }}
@@ -421,11 +421,12 @@ jobs:
           IOS_TEST_SCHEME: EncryptedMemoriesMobileCI
           IOS_TEST_PREPARED: "1"
           IOS_TEST_RESULT_BUNDLE_PATH: ${{ runner.temp }}/ios-hosted.xcresult
+          IOS_TEST_ATTEMPT_LOG: ${{ runner.temp }}/ios-hosted-tests.log
           IOS_TEST_BOOT_RECORD: ${{ runner.temp }}/simulator-udid
           # xcodebuild repeats only a test case that failed (XCTest and Swift Testing alike), up to two iterations. A test
           # that fails in both iterations still fails the job.
           IOS_TEST_EXTRA_XCODEBUILD_ARGS: -retry-tests-on-failure -test-iterations 2
-        run: bash .github/scripts/capture_test_log.sh "$RUNNER_TEMP/ios-hosted-tests.log" python3 -I .github/scripts/run_with_timeout_retry.py 60 bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
+        run: python3 -I .github/scripts/run_with_timeout_retry.py 60 bash .github/scripts/run_with_runner_samples.sh bash ./scripts/verify-ios-app-tests.sh
       # A test that failed once and then passed on its retry is a passed test case with a failed repetition below it in
       # the result tree. The summary and a warning of the run name it, so that a test that needs its retry stays visible.
       - name: Report the hosted tests that passed on a retry

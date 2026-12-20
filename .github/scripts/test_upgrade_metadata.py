@@ -196,7 +196,8 @@ class UpgradeMetadataTests(unittest.TestCase):
                         patch.object(run_journey, 'build_app', side_effect=builds), patch.object(run_journey, 'command'), \
                         patch.object(run_journey, 'output', return_value='arm64'), patch.object(run_journey, 'SigningIdentity'), \
                         patch.object(run_journey, 'InstalledApp', InstalledFixture), patch.object(run_journey, 'FixtureServer', ServerFixture), \
-                        patch.object(run_journey, 'ui_run', side_effect=ui), patch('keychain_entitlements.snapshot', return_value={}):
+                        patch.object(run_journey, 'ui_run', side_effect=ui), patch.object(run_journey, 'stop_group'), \
+                        patch('keychain_entitlements.snapshot', return_value={}):
                     with self.assertRaisesRegex(JourneyError, 'installed ' + wrong_phase + ' CFBundleVersion'):
                         run_journey.main()
                 self.assertEqual(steps, [] if wrong_phase == 'old' else ['launch-old', 'ui-prepare', 'kill-old'])

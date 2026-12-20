@@ -15,20 +15,15 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
+
+# Isolated invocation omits the script directory from Python's import path.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from nightly_ui_evidence import (CASE_ERROR, CRASH_DIAGNOSTIC, ERROR_DIAGNOSTIC, FAILED_TEST_RUN,
+                                 RUNNER_ERROR, case_results, plain, record_text)
 
 MAX_CASES = 20
 
-# A concurrent diagnostic from the app can prefix a terminal record, even without a space.
-CASE_RESULT = re.compile(r"Test Case '-\[(?P<klass>[^\s.\]]+(?:\.[^\s.\]]+)+) (?P<method>[^\]\s]+)\]' "
-                         r"(?P<result>passed|failed|skipped) \([0-9.]+ seconds\)")
-# The failure of an XCTest case: <file>:<line>: error: -[Module.Class method] : <message>
-CASE_ERROR = re.compile(r": error: -\[(?P<name>[^\]]+)\] : ")
-# An error that ends a run in any other way: a tool error at the start of a line (`error: Exited with unexpected signal code
-# 11`), a compiler diagnostic (`<file>.<ext>:<line>:<column>: error: `) and a runtime trap (`Fatal error: `). The word
-# `error:` alone is no error: the source line that a compiler warning quotes (`func f(error: any Error)`), the messages of
-# CoreData and the names of tests with an `error` argument contain it, and the log holds them next to a passing run.
-ERROR_DIAGNOSTIC = re.compile(r"^error: |\.\w+:\d+(?::\d+)?: error: |Fatal error: |error: Exited with unexpected signal")
-COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 # A Swift Testing test, suite or run that failed in its last repetition. "recorded an issue" lines also belong to
 # repetitions that passed later, so only the final verdict lines count.
 SWIFT_TESTING_FAILED = re.compile(r"✘ (Test|Suite) .* failed after |✘ Test run .* failed ")
@@ -36,19 +31,6 @@ SWIFT_TESTING_PASSED_RUN = re.compile(r"[✔━] Test run with (\d+) tests?\b.*?
 FAILED_TARGET = re.compile(r"^  - (\S+) \((Swift Testing|XCTest)\)$", re.MULTILINE)
 REPETITION = re.compile(r"^◇ Test (?:case passing .+ to )?(?P<name>.+) started \(repetition 2\)\.?$")
 SWIFT_TESTING_PASSED = re.compile(r"^[✔━] Test (?P<name>.+?)(?: with \d+ test cases?)? passed after ")
-
-
-def plain(line):
-    """The line without the colour codes of the compiler."""
-    return COLOUR.sub("", line)
-
-
-def case_results(text):
-    results = {}
-    for match in CASE_RESULT.finditer(plain(text)):
-        case = match.group("klass"), match.group("method")
-        results.setdefault(case, []).append(match.group("result"))
-    return results
 
 
 def failed_cases(text):
@@ -140,12 +122,12 @@ def blocking_error(text, cases, swift=()):
     if log.count("◇ Test run started") != len(SWIFT_TESTING_PASSED_RUN.findall(log)) + failed_runs:
         return "incomplete Swift Testing run"
     names = {f"{klass} {method}" for klass, method in cases}
-    for line in log.splitlines():
-        if "error:" not in line:
-            continue
+    for raw in log.splitlines():
+        line = record_text(raw)
         # Concurrent output can put two diagnostics on one line. Ignore only the known case headers.
         if (any(error["name"] not in names for error in CASE_ERROR.finditer(line))
-                or ERROR_DIAGNOSTIC.search(CASE_ERROR.sub("", line))):
+                or ERROR_DIAGNOSTIC.search(CASE_ERROR.sub("", line))
+                or CRASH_DIAGNOSTIC.search(line) or RUNNER_ERROR.fullmatch(line)):
             return f"an error that no failed XCTest case explains: {line.strip()[:200]}"
     return ""
 
@@ -162,6 +144,12 @@ def retry_filter(text, swift=None):
     reason = blocking_error(text, cases, swift)
     if reason:
         return None, reason
+    try:
+        results = case_results(text, require_complete=True)
+    except ValueError as error:
+        return None, str(error)
+    if any("." not in klass or len(verdicts) != 1 for (klass, _), verdicts in results.items()):
+        return None, "an XCTest case needs a module-qualified identity and one initial result"
     names = [f"{klass}/{method}" for klass, method in cases] + list(swift)
     return "|".join("^" + re.escape(name) + "$" for name in names), ""
 
@@ -214,8 +202,14 @@ def command(argv):
         failed, actual = swift_results(argv[3], retry=True)
         retry = read(argv[3])
         reported = sum(map(int, SWIFT_TESTING_PASSED_RUN.findall(plain(retry))))
+        try:
+            actual_xctest = case_results(retry, require_complete=True)
+        except ValueError as error:
+            print(f"[tests] invalid XCTest retry: {error}", file=sys.stderr)
+            return 1
         if (not retry_filter(first, selected)[0] or failed or actual != selected
-                or reported != len(selected) or case_results(retry) != expected or blocking_error(retry, ())):
+                or reported != len(selected) or actual_xctest != expected or blocking_error(retry, ())
+                or any(FAILED_TEST_RUN.search(record_text(line)) for line in retry.splitlines())):
             print("[tests] the retry must pass each selected test exactly once with the same arguments", file=sys.stderr)
             return 1
         return 0

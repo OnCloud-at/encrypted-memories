@@ -2206,6 +2206,9 @@ public actor ThumbnailFeedCore {
 
     private func workersStopped(generation: UInt64) {
         guard generation == prefetchGeneration else { return }
+        #if DEBUG
+            defer { testingHooks.afterWorkersStopped() }
+        #endif
         workerTasks.removeAll(keepingCapacity: false)
         workerTask = nil
         workersRunning = false
@@ -3803,6 +3806,7 @@ public actor ThumbnailFeedCore {
         private let lock = NSLock()
         private var diskProbeHook: (@Sendable () -> Void)?
         private var workersStoppedHook: (@Sendable () -> Void)?
+        private var workerBatchCompletionHook: (@Sendable () -> Void)?
         private var permitWaitHook: (@Sendable () -> Void)?
         private var coverageStepHook: (@Sendable () -> Void)?
         private var sourceCacheReconciliationHook: (@Sendable (UInt64, MediaCacheReconciliationResult) -> Void)?
@@ -3846,6 +3850,15 @@ public actor ThumbnailFeedCore {
 
         func beforeWorkersStopped() {
             let hook = lock.withLock { workersStoppedHook }
+            hook?()
+        }
+
+        func setAfterWorkersStopped(_ hook: (@Sendable () -> Void)?) {
+            lock.withLock { workerBatchCompletionHook = hook }
+        }
+
+        func afterWorkersStopped() {
+            let hook = lock.withLock { workerBatchCompletionHook }
             hook?()
         }
 
@@ -3908,6 +3921,15 @@ public actor ThumbnailFeedCore {
         /// Debug-only seam for a synchronous gate after the last worker returned and before the feed records the stop.
         nonisolated func setWorkersStoppedHookForTesting(_ hook: (@Sendable () -> Void)?) {
             testingHooks.setBeforeWorkersStopped(hook)
+        }
+
+        /// Notify a waiter after the feed has recorded a worker batch's completion and any restart.
+        nonisolated func setWorkerBatchCompletionHookForTesting(_ hook: (@Sendable () -> Void)?) {
+            testingHooks.setAfterWorkersStopped(hook)
+        }
+
+        func hasRunningCrawlForTesting() -> Bool {
+            workersRunning || hasPendingThumbnailWork() || crawlWakeTask != nil
         }
 
         /// Debug-only seam that reports whether a held crawl still waits for its wake.
