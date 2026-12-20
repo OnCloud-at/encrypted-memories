@@ -39,6 +39,17 @@ public final class AsyncTestSignal: @unchecked Sendable {
         }
     }
 
+    /// Returns false when the producer ends before this event fires.
+    public func wait(until producerFinished: AsyncTestSignal) async -> Bool {
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await self.wait() }
+            group.addTask { await producerFinished.wait() }
+            _ = await group.next()
+            group.cancelAll()
+        }
+        return hasFired
+    }
+
     /// Returns false only when the watchdog ends a hung wait. Use a limit that only a hung test can reach.
     public func wait(limit: Duration) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in

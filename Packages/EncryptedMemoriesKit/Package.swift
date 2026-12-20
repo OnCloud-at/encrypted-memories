@@ -165,6 +165,7 @@ let package = Package(
                 // Crypto round-trip tests require the implementation injected by the app.
                 .product(name: "ProtonCoreCryptoPatchedGoImplementation", package: "protoncore_ios"),
             ],
+            resources: [.copy("Fixtures/MainStorage")],
             swiftSettings: sdkBackendSwiftSettings
         ),
         .target(

@@ -9,6 +9,12 @@ import Testing
 
     static let listed = Date(timeIntervalSince1970: 1_000_000)
 
+    @Test func oneBatchOfEventsOnlySavesRequestsForALibraryWithAtLeast1501Photos() {
+        #expect(!Cadence.savesRequests(librarySize: 1500, events: 150))
+        #expect(Cadence.savesRequests(librarySize: 1501, events: 150))
+        #expect(!Cadence.savesRequests(librarySize: 1501, events: 151))
+    }
+
     @Test func aLibraryThatWasJustListedMayBeUpdated() {
         let stored = Cadence(listedAt: Self.listed).stored
         #expect(Cadence.allowsUpdate(stored: stored, now: Self.listed.addingTimeInterval(60)))
@@ -54,16 +60,16 @@ import Testing
 
     @Test func twentyUpdatesInARowAreTheMost() {
         var cadence = Cadence(listedAt: Self.listed)
-        for _ in 0..<(Cadence.maximumUpdates - 1) { cadence = cadence.afterUpdate(now: Self.listed) }
+        for _ in 0..<19 { cadence = cadence.afterUpdate(now: Self.listed) }
         // The twentieth update is still allowed; the load after it lists.
         #expect(!cadence.isListingDue(now: Self.listed))
         cadence = cadence.afterUpdate(now: Self.listed)
-        #expect(cadence.updates == Cadence.maximumUpdates && cadence.isListingDue(now: Self.listed))
+        #expect(cadence.updates == 20 && cadence.isListingDue(now: Self.listed))
     }
 
     @Test func aListingMoreThanSevenDaysAgoIsDue() {
         let cadence = Cadence(listedAt: Self.listed)
-        let almost = Self.listed.addingTimeInterval(Cadence.maximumAge - 1)
+        let almost = Self.listed.addingTimeInterval(7 * 24 * 3600 - 1)
         #expect(!cadence.isListingDue(now: almost))
         #expect(cadence.isListingDue(now: almost.addingTimeInterval(1)))
     }

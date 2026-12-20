@@ -21,6 +21,11 @@ final class HeldRequestGate: URLProtocol {
         return await signal.wait(limit: limit)
     }
 
+    static func waitForHoldSignal(until producerFinished: AsyncTestSignal) async -> Bool {
+        let signal = lock.withLock { holdSignal }
+        return await signal.wait(until: producerFinished)
+    }
+
     /// Releases nothing; a held request ends when its task is cancelled.
     static func reset() {
         lock.withLock {

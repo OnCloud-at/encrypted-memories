@@ -32,7 +32,7 @@ enum TimelineLocalRebuild {
         let hasPendingLocalUploads: Bool
         let hasUnmaterializedLocalEvidence: Bool
         let hasPhotosAwaitingLibrary: Bool
-        /// A photo restored here waits to be listed by the library twice.
+        /// A photo restored here keeps its thumbnail until authoritative admission.
         let hasRestoredPhotos: Bool
         let continuityRecoveryRequired: Bool
     }
@@ -99,27 +99,35 @@ enum TimelineLocalRebuild {
         return TimelineLoadBasis(eventToken: eventToken, revisions: revisions)
     }
 
+    #if DEBUG
+        @TaskLocal static var didSort: (@Sendable () -> Void)?
+    #endif
+
     /// The stored items with the media-type evidence applied, grouped like a listing: one section, canonical order,
     /// no duration (a listing enumerates none, and a save keeps the durations learned later).
     static func sections(from stored: [PhotoItem], mediaTypeEvidence: [String: String]) -> [TimelineSection] {
-        let items =
-            stored
-            .map { item -> PhotoItem in
-                let mediaType = mediaTypeEvidence[item.uid.nodeID] ?? item.mediaType
-                var tags = item.tags
-                tags.remove(.videos)
-                if mediaType.hasPrefix("video/") { tags.insert(.videos) }
-                return PhotoItem(
-                    uid: item.uid,
-                    captureTime: item.captureTime,
-                    mediaType: mediaType,
-                    isLivePhoto: item.isLivePhoto,
-                    isLoopingLivePhoto: item.isLoopingLivePhoto,
-                    relatedVideoID: item.relatedVideoID,
-                    tags: tags,
-                    burstMemberIDs: item.burstMemberIDs)
-            }
+        #if DEBUG
+            didSort?()
+        #endif
+        let items = stored.map { normalizedItem($0, mediaTypeEvidence: mediaTypeEvidence) }
             .sorted(by: TimelineOrder.areInIncreasingOrder)
         return [TimelineSection(id: "all", date: items.first?.captureTime ?? .distantPast, title: "", items: items)]
+    }
+
+    /// The fields of a photo that a listing and the saved inventory can both prove.
+    static func normalizedItem(_ item: PhotoItem, mediaTypeEvidence: [String: String]) -> PhotoItem {
+        let mediaType = mediaTypeEvidence[item.uid.nodeID] ?? item.mediaType
+        var tags = item.tags
+        tags.remove(.videos)
+        if mediaType.hasPrefix("video/") { tags.insert(.videos) }
+        return PhotoItem(
+            uid: item.uid,
+            captureTime: item.captureTime,
+            mediaType: mediaType,
+            isLivePhoto: item.isLivePhoto,
+            isLoopingLivePhoto: item.isLoopingLivePhoto,
+            relatedVideoID: item.relatedVideoID,
+            tags: tags,
+            burstMemberIDs: item.burstMemberIDs)
     }
 }

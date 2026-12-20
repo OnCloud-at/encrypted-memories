@@ -92,8 +92,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// enumerate the same 20k-item library concurrently.
     private var timelineLoadTask: (generation: UInt64, task: Task<TimelineLoadSnapshot, any Error>)?
     private let timelineLoadWaiters = SharedInFlightOperations<UInt64, TimelineLoadSnapshot>()
-    private var timelineProvisionalObservers:
-        [UUID: (generation: UInt64, continuation: AsyncStream<ProvisionalTimelineSnapshot>.Continuation)] = [:]
+    private struct TimelineProvisionalObserver {
+        let generation: UInt64
+        let demand: ProvisionalTimelineDemand
+        let continuation: AsyncStream<ProvisionalTimelineSnapshot>.Continuation
+    }
+
+    private var timelineProvisionalObservers: [UUID: TimelineProvisionalObserver] = [:]
     private var timelineProvisionalSnapshot: (generation: UInt64, value: ProvisionalTimelineSnapshot)?
     /// The accumulated entries of the in-flight authoritative listing of one generation, with the inputs
     /// of its provisional projection. A reference type, so every page appends in place instead of copying the
@@ -111,6 +116,15 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// differ is rebuilt from the local store instead of a listing (`TimelineLocalRebuild`).
     private var timelineLoadBasis: TimelineLoadBasis?
     private var timelineLoadGeneration: UInt64 = 0
+    private var timelineLocalMutationGeneration: UInt64 = 0
+    private var mediaTypeCheckpointGeneration: UInt64 = 0
+    private var continuityRequiredInMemory = false
+    private let probeMarkerURL: URL
+    private var databaseProbePending: Bool
+    private let recoveryFallbackURL: URL
+    private let qualificationReservationURL: URL
+    private var interruptedContinuityProbe: Bool
+    private var activeContinuityProbes = 0
     /// Three-pass quiet-window proof for a full Photos listing after event history becomes unusable. This state
     /// is intentionally memory-only; a relaunch restarts proof instead of trusting a partially observed window.
     private var continuityRecovery = TimelineContinuityRecoveryCoordinator()
@@ -124,6 +138,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     private var now: @Sendable () -> Date = { Date() }
     #if DEBUG
         private var beforeTimelineLoadFinishForTesting: (@Sendable (UInt64) async -> Void)?
+        private var afterSDKEventEnumerationForTesting: (@Sendable () async -> Void)?
+        private var sdkTimelineItemsForTesting: [PhotoTimelineItem]?
         private var beforeTimelineTaskCancellationForTesting: (@Sendable () -> Void)?
     #endif
     private nonisolated let shutdownGate = JoinedShutdownGate()
@@ -135,7 +151,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// The sealed file names of the library, which search matches.
     private nonisolated let photoNames: PhotoNameStore?
     private nonisolated let photoNameBackfill = PhotoNameBackfillQueue()
-    /// Names whose removal failed; the next library load removes them again.
+    /// Event names to forget when a validated inventory can be saved.
     private var pendingNameForgets = Set<PhotoUID>()
     private var librarySupport = LibrarySyncSupportSnapshot()
     private var recentlyDeleted: RecentlyDeletedIdentities
@@ -149,7 +165,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// The state of the check that could not be written, for the next load to write again.
     private var eventDeltaStatePending: String?
     /// Replaces the write of the state of the check in a test.
-    private var eventDeltaQualificationWrite: (@Sendable (String) -> Bool)?
+    private var eventDeltaQualificationWrite: ((String) -> Bool)?
     #if DEBUG
         /// The request priorities that the check read details with, for a test.
         nonisolated let eventDeltaCheckObservation = EventDeltaCheckObservation()
@@ -207,6 +223,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         let requestGovernor: ProtonRequestGovernor
         let expensiveUploadAccess: ExpensiveUploadAccess
         let timelineStore: TimelineMetadataStore?
+        let timelineStoreURL: URL
         let timelineOrderStore: TimelineOrderMetadataStore?
         let firstIndexBuildGate: TimelineMetadataStartGate
         let metadataReconciliation: TimelineMetadataReconciliation
@@ -292,6 +309,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         self.workMeasurements = prepared.requestGovernor.workMeasurements
         self.expensiveUploadAccess = prepared.expensiveUploadAccess
         self.timelineStore = prepared.timelineStore
+        let probeMarker = prepared.timelineStoreURL.appendingPathExtension("continuity-probe")
+        probeMarkerURL = probeMarker
+        recoveryFallbackURL = prepared.timelineStoreURL.appendingPathExtension("continuity-pending")
+        qualificationReservationURL = prepared.timelineStoreURL.appendingPathExtension("qualification-pending")
+        let storedProbePending = (prepared.timelineStore?.continuityProbeState() ?? .absent) != .absent
+        databaseProbePending = storedProbePending
+        interruptedContinuityProbe =
+            storedProbePending || TimelineMetadataStore.recoveryMarker(at: probeMarker) != .absent
         self.timelineOrderStore = prepared.timelineOrderStore
         self.firstIndexBuildGate = prepared.firstIndexBuildGate
         self.metadataReconciliation = prepared.metadataReconciliation
@@ -359,10 +384,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             uid: session.uid,
             in: policy.libraryDatabaseBaseDirectory
         )
-        let timelineStore = TimelineMetadataStore(
-            url: libraryDirectory.appendingPathComponent(LibraryDatabaseLocation.databaseFileName),
-            policy: policy.libraryDatabasePolicy
-        )
+        let timelineStoreURL = libraryDirectory.appendingPathComponent(LibraryDatabaseLocation.databaseFileName)
+        let timelineStore = TimelineMetadataStore(url: timelineStoreURL, policy: policy.libraryDatabasePolicy)
         let firstIndexBuildGate = TimelineMetadataStartGate()
         let metadataReconciliation = TimelineMetadataReconciliation(startGate: firstIndexBuildGate)
         let timelineOrderStore = TimelineOrderMetadataStore(
@@ -431,6 +454,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 requestGovernor: requestGovernor,
                 expensiveUploadAccess: expensiveUploadAccess,
                 timelineStore: timelineStore,
+                timelineStoreURL: timelineStoreURL,
                 timelineOrderStore: timelineOrderStore,
                 firstIndexBuildGate: firstIndexBuildGate,
                 metadataReconciliation: metadataReconciliation,
@@ -484,6 +508,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         ) {
             beforeTimelineLoadFinishForTesting = beforeFinish
             beforeTimelineTaskCancellationForTesting = beforeCancellation
+        }
+
+        func afterSDKEventEnumeration(_ hook: @escaping @Sendable () async -> Void) {
+            afterSDKEventEnumerationForTesting = hook
+        }
+
+        func setSDKTimelineItemsForTesting(_ items: [PhotoTimelineItem]) {
+            sdkTimelineItemsForTesting = items
         }
 
         func setClockForTesting(_ clock: @escaping @Sendable () -> Date) {
@@ -572,20 +604,30 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     func loadTimelineSnapshot(
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
     ) async throws -> TimelineLoadSnapshot {
+        try await loadTimelineSnapshot(demand: ProvisionalTimelineDemand(), onProvisional: onProvisional)
+    }
+
+    func loadTimelineSnapshot(
+        demand: ProvisionalTimelineDemand,
+        onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
+    ) async throws -> TimelineLoadSnapshot {
         try await withOpenSession(cause: .timelineFull) { bridge in
-            try await bridge.loadTimelineSnapshotImpl(onProvisional: onProvisional)
+            try await bridge.loadTimelineSnapshotImpl(demand: demand, onProvisional: onProvisional)
         }
     }
 
     private func loadTimelineSnapshotImpl(
+        demand: ProvisionalTimelineDemand,
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
     ) async throws -> TimelineLoadSnapshot {
         try Task.checkCancellation()
+        guard demand.isActive else { return try await loadTimelineSnapshotImpl() }
         let generation = timelineLoadTask?.generation ?? (timelineLoadGeneration &+ 1)
         let id = UUID()
         let (stream, continuation) = AsyncStream<ProvisionalTimelineSnapshot>.makeStream(
             bufferingPolicy: .bufferingNewest(1))
-        timelineProvisionalObservers[id] = (generation, continuation)
+        timelineProvisionalObservers[id] = TimelineProvisionalObserver(
+            generation: generation, demand: demand, continuation: continuation)
         if let current = timelineProvisionalSnapshot, current.generation == generation {
             continuation.yield(current.value)
         } else if let inventory = timelineProvisionalInventory, inventory.generation == generation,
@@ -600,7 +642,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
         let delivery = Task {
             for await snapshot in stream {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, demand.isActive else { return }
                 await onProvisional(snapshot)
             }
         }
@@ -639,9 +681,20 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         timelineProvisionalInventory = nil
         let task = Task {
             do {
-                let snapshot = try await self.performTimelineLoad(generation: generation)
-                await self.finishTimelineLoad(generation: generation)
-                return snapshot
+                var retries = 0
+                while true {
+                    do {
+                        let snapshot = try await self.performTimelineLoad(
+                            generation: generation, forceFullListing: retries == 2)
+                        await self.finishTimelineLoad(generation: generation)
+                        return snapshot
+                    } catch is TimelineLocalInventoryChanged where retries < 2 {
+                        try self.checkTimelineLoad(generation: generation)
+                        self.timelineProvisionalSnapshot = nil
+                        self.timelineProvisionalInventory = nil
+                        retries += 1
+                    }
+                }
             } catch {
                 await self.finishTimelineLoad(generation: generation)
                 throw error
@@ -666,7 +719,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     private func publishProvisionalTimeline(generation: UInt64) throws {
         try checkTimelineLoad(generation: generation)
         guard let inventory = timelineProvisionalInventory, inventory.generation == generation else { return }
-        guard timelineProvisionalObservers.values.contains(where: { $0.generation == generation }) else {
+        let observers = timelineProvisionalObservers.values.filter { $0.generation == generation && $0.demand.isActive }
+        guard !observers.isEmpty else {
             // The inventory advanced without an observer. Do not let its older snapshot hide the accumulated
             // entries when a later observer joins; the join branch rebuilds once from the inventory instead.
             if timelineProvisionalSnapshot?.generation == generation {
@@ -678,7 +732,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         // display, the replay for late observers and the preview rights then retract together.
         let provisional = makeProvisionalProjection(from: inventory)
         timelineProvisionalSnapshot = (generation, provisional)
-        for observer in timelineProvisionalObservers.values where observer.generation == generation {
+        for observer in observers {
             observer.continuation.yield(provisional)
         }
     }
@@ -710,7 +764,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 mediaTypeOverrides: inventory.mediaTypeEvidence, sectionID: "all"))
     }
 
-    private func performTimelineLoad(generation: UInt64) async throws -> TimelineLoadSnapshot {
+    private func performTimelineLoad(
+        generation: UInt64, forceFullListing: Bool = false
+    ) async throws -> TimelineLoadSnapshot {
         let measurement = workMeasurements.begin(.timelineLoad)
         var measurementOutcome = SupportMeasurementOutcome.failure
         defer {
@@ -725,7 +781,12 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             // Keep the previous rows + token intact while network work is in flight. The final SQLite save
             // atomically replaces both only after the enumeration is complete and stable; cancellation, process
             // death or a transient endpoint failure therefore cannot poison the next warm launch.
-            let cachedValidationToken = timelineStore?.validationToken()
+            let cachedValidationToken: String?
+            switch timelineStore?.validationTokenState() ?? .absent {
+            case .stored(let token): cachedValidationToken = token
+            case .absent: cachedValidationToken = nil
+            case .unreadable: throw TimelineMetadataReadError.readFailed
+            }
             let cachedEventToken = TimelineInventoryValidationTokenPolicy.remoteEventToken(
                 from: cachedValidationToken
             )
@@ -735,10 +796,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 priority: .userInitiated
             )
             if historyEventProbe.scopeAccessLost { throw DriveEventScopeAccessLostError() }
-            var continuityRecoveryRequired = historyEventProbe.requiresAuthoritativeRefresh
+            var continuityRecoveryRequired = historyEventProbe.requiresAuthoritativeRefresh || needsContinuityProof
             if continuityRecoveryRequired { supportSource = .continuity }
             let startEventProbe: SDKEventCursorResult
             if continuityRecoveryRequired {
+                try requireContinuityRecovery()
                 // A continuity event is not a committable cursor. Seed a fresh current cursor, then prove a
                 // complete server listing against it over the bounded quiet window below.
                 startEventProbe = try await volumeEventProbe(
@@ -757,7 +819,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             try checkTimelineLoad(generation: generation)
             DebugLog.log("timeline: photos root \(root.volumeID.prefix(8))…/\(root.nodeID.prefix(8))… - enumerating")
             // Read before the evidence below, so a token built from them never claims newer evidence than the sections.
-            let revisionsAtStart = localRevisions()
+            let revisionsAtStart = try localRevisions()
+            let mutationGeneration = timelineLocalMutationGeneration
+            let mediaGeneration = mediaTypeCheckpointGeneration
             let mediaTypeRead =
                 timelineStore?.mediaTypeEvidenceForDisplay(volumeID: root.volumeID)
                 ?? (types: [:], canRefine: true)
@@ -797,7 +861,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 },
                 mediaTypeEvidence: { mediaTypeEvidence })
             var source =
-                continuityRecoveryRequired
+                continuityRecoveryRequired || forceFullListing
                 ? TimelineInventorySource.authoritativePhotosList
                 : TimelineInventorySourcePolicy.decide(
                     cachedEventToken: cachedValidationToken,
@@ -824,13 +888,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
             if source == .authoritativePhotosList {
                 supportSource = continuityRecoveryRequired ? .continuity : .authoritative
-                if !continuityRecoveryRequired {
+                if !historyEventProbe.requiresAuthoritativeRefresh {
                     remoteChanges = try await remoteEventChanges(
                         since: cachedEventToken,
                         currentEventToken: startEventToken,
                         volumeID: root.volumeID
                     )
                     if remoteChanges == nil {
+                        try requireContinuityRecovery()
                         continuityRecoveryRequired = true
                         supportSource = .continuity
                     }
@@ -845,7 +910,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         recentlyDeleted.eventsLost()
                     }
                 if removalsChanged { recentlyDeletedStore.save(recentlyDeleted.persisted) }
-                // A changed file may carry a new name; without a stored name the next name read fetches it again.
                 if let remoteChanges, let photoNames {
                     let changed = pendingNameForgets.union(
                         remoteChanges.active.union(remoteChanges.removed).map {
@@ -853,12 +917,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         })
                     pendingNameForgets = photoNames.forget(changed) ? [] : changed
                     if !pendingNameForgets.isEmpty {
-                        let count = pendingNameForgets.count
-                        DebugLog.log("timeline: file names not removed count=\(count); next load retries")
+                        DebugLog.log("timeline: file names pending invalidation count=\(pendingNameForgets.count)")
                     }
                 }
                 // The listing of the whole library is the fallback of the update from these events, in every doubt.
-                if let remoteChanges, let cachedEventToken {
+                if !forceFullListing, let remoteChanges, let cachedEventToken {
                     eventDeltaUpdate = try await updatedLibraryFromEvents(
                         changes: remoteChanges, cachedEventToken: cachedEventToken, startEventToken: startEventToken,
                         root: root, conditions: deltaConditions, mediaTypeEvidence: mediaTypeEvidence,
@@ -941,10 +1004,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     unlistedUploads.isEmpty ? [] : try await filesTheListingMustShow(unlistedUploads)
                 burstMemberIDs = Self.burstMemberLookup(from: entries)
                 burstEntries = entries
-                relatedLinkIDsByMain = Dictionary(
-                    entries.map { ($0.linkID, $0.relatedLinkIDs) }, uniquingKeysWith: { first, _ in first })
-                // A new authoritative listing follows remote changes, so an earlier answer can be stale.
-                editedOriginals = [:]
                 let motions = try await livePhotoMotions(
                     of: Self.livePhotos(in: entries), volumeID: root.volumeID, evidence: mediaTypeEvidence,
                     allowMetadataRequests: mediaTypeRead.canRefine)
@@ -984,8 +1043,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 burstMemberIDs = [:]
                 burstEntries = nil
                 authoritativeInventoryFingerprint = nil
-                relatedLinkIDsByMain = nil
-                editedOriginals = [:]
                 DebugLog.log(
                     "timeline: updated the saved library from the volume events; \(reconciliationItems.count) items; "
                         + "no listing ✓")
@@ -993,19 +1050,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             case .sdkCache:
                 supportSource = .sdkCache
                 measurement?.setTimelineSource(.sdkCache)
-                let collector = SDKEnumerationCollector<PhotoTimelineItem>()
-                let items = try await WorkMeasurementOperation.phase(.enumeration, pass: measurement) {
-                    [photosClient] in
-                    try await SDKCancellableOperation.run { [photosClient] cancellationToken in
-                        try await photosClient.enumerateTimeline(
-                            in: root,
-                            cancellationToken: cancellationToken,
-                            onPhotoEnumerated: { result in collector.receive(result) }
-                        )
-                        return try collector.collected()
-                    } cancel: { [photosClient] cancellationToken in
-                        try? await photosClient.cancelEnumerateTimeline(cancellationToken: cancellationToken)
-                    }
+                let items = try await WorkMeasurementOperation.phase(.enumeration, pass: measurement) { [self] in
+                    try await sdkTimelineItems(in: root)
                 }
                 try checkTimelineLoad(generation: generation)
                 librarySupport.listedPhotoCount = items.count
@@ -1074,8 +1120,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             guard pendingUploadedNodeIDs.isEmpty else {
                 throw TimelineInventoryVisibilityError.pendingUploadsNotVisible(pendingUploadedNodeIDs.count)
             }
-            if let listingRead {
-                let lagging = recentlyDeleted.lagging(in: listingRead, now: now())
+            var restoreStateUnresolved = false
+            if var read = listingRead {
+                let restores = try await checkLocalRestores(in: read, volumeID: root.volumeID)
+                read.confirmedLocalRestores = restores.confirmed
+                restoreStateUnresolved = restores.unresolved
+                listingRead = read
+                let lagging = recentlyDeleted.lagging(in: read, now: now())
                 if !lagging.isEmpty {
                     DebugLog.log("timeline: left out \(lagging.count) photos that the listing returns after a trash")
                     let kept = Self.removing(lagging, from: sections, burstEntries: burstEntries)
@@ -1088,7 +1139,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     }
                 }
             }
-            sections = orderedSections(sections)
+            if let timelineOrderStore {
+                sections = try Self.orderSections(sections, enrich: timelineOrderStore.enrichWithVerifiedRevision)
+            }
             var continuityRecoveryQualified = false
             let endEventToken: String
             if continuityRecoveryRequired {
@@ -1127,12 +1180,24 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 // A new continuity loss during enumeration starts a fresh proof window on the next load. Do not
                 // return a successful memory-only snapshot because the monitor would consume its probed token.
                 guard !endEventProbe.requiresAuthoritativeRefresh else {
+                    try requireContinuityRecovery()
                     continuityRecovery.reset()
                     throw TimelineContinuityRecoveryPendingError()
                 }
                 continuityRecovery.reset()
             }
             try checkTimelineLoad(generation: generation)
+            guard pendingUploadedNodeIDs.isEmpty else {
+                throw TimelineInventoryVisibilityError.pendingUploadsNotVisible(pendingUploadedNodeIDs.count)
+            }
+            let revisionsAtCommit = try localRevisions()
+            let projectionChanged =
+                mediaGeneration != mediaTypeCheckpointGeneration
+                || revisionsAtStart != revisionsAtCommit
+            guard mutationGeneration == timelineLocalMutationGeneration,
+                !projectionChanged || forceFullListing,
+                continuityRecoveryRequired || !needsContinuityProof
+            else { throw TimelineLocalInventoryChanged() }
             // Only a listing with a bounded event range has events to check; a continuity recovery has none. The check of
             // the event delta reads the saved library here, before this load replaces it; its requests run after the load
             // ended, so they never hold the load back, and its own probe discards it when the cursor moved.
@@ -1149,22 +1214,23 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     conditions: deltaConditions, mediaTypeEvidence: mediaTypeEvidence,
                     mayReadMotions: mediaTypeRead.canRefine,
                     qualification: TimelineEventDeltaQualification(
-                        read: timelineStore.eventDeltaQualification(), appVersion: Self.eventDeltaAppVersion),
+                        read: eventDeltaQualificationRead(), appVersion: Self.eventDeltaAppVersion),
                     storedValidationToken: { timelineStore.validationToken() },
                     motionRuleIsCurrent: { timelineStore.relatedVideosChosen(by: LivePhotoMotionLinks.rule) },
                     savedItems: { try? timelineStore.cachedTimelineSnapshot()?.sections.flatMap(\.items) })
                 // The update read these links already: the check compares what it planned, and reads nothing again.
                 eventDeltaCheck?.planned = eventDeltaUpdate.planned
             }
-            // The listing after a lost event history that the quiet window has not proven yet: shown, never saved.
+            // A forced listing may finish while media types or order change. Show it as provisional.
             let continuityUnproven = continuityRecoveryRequired && !continuityRecoveryQualified
+            let inventoryUnproven = continuityUnproven || restoreStateUnresolved || projectionChanged
             let commit = TimelineLoadCommitPolicy.decide(
                 startEventToken: startEventToken,
                 endEventToken: endEventToken,
                 enrichmentComplete: enrichmentComplete,
-                continuityProofPending: continuityUnproven
+                continuityProofPending: inventoryUnproven
             )
-            if continuityRecoveryQualified, commit.persistedValidationToken == nil {
+            if continuityRecoveryQualified, commit.persistedValidationToken == nil, !projectionChanged {
                 throw TimelineContinuityRecoveryPendingError()
             }
             var loadPersisted = false
@@ -1177,11 +1243,19 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         sections,
                         validationToken: TimelineInventoryValidationTokenPolicy.persistedToken(
                             remoteEventToken: persistedToken
-                        )
+                        ),
+                        completesContinuityRecovery: continuityRecoveryQualified
                     )
                 }
                 loadPersisted = cacheSaved
-                if cacheSaved { recordEventDeltaCadence(after: source) }
+                if cacheSaved {
+                    if continuityRecoveryQualified {
+                        continuityRequiredInMemory = false
+                        interruptedContinuityProbe = false
+                        clearContinuityProbeMarkerIfIdle()
+                    }
+                    recordEventDeltaCadence(after: source)
+                }
                 if source == .authoritativePhotosList, cacheSaved, unmaterializedEvidenceNodeIDs != nil,
                     timelineStore?.pruneUnmaterializedMediaTypeEvidence(volumeID: root.volumeID) == false
                 {
@@ -1194,22 +1268,33 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         : "timeline: usable inventory kept in memory; incomplete enrichment will retry")
             }
             // A listing that the quiet window did not prove must not end a wait for a trashed photo.
-            if !continuityUnproven, let listingRead, recentlyDeleted.libraryAccepted(listingRead, now: now()) {
+            if !inventoryUnproven, let listingRead, recentlyDeleted.libraryAccepted(listingRead, now: now()) {
                 recentlyDeletedStore.save(recentlyDeleted.persisted)
             }
-            if let burstEntries {
-                burstCatalogEntries = burstEntries
-                burstCatalogLookup = burstMemberIDs
-            }
-            if mediaTypeRead.canRefine {
-                scheduleMediaTypeReconciliation(
-                    items: reconciliationItems,
-                    alreadyClassifiedNodeIDs: Set(mediaTypeEvidence.keys)
-                )
+            if commit.persistedValidationToken != nil {
+                if let burstEntries {
+                    burstCatalogEntries = burstEntries
+                    burstCatalogLookup = burstMemberIDs
+                    if source == .authoritativePhotosList {
+                        relatedLinkIDsByMain = Dictionary(
+                            burstEntries.map { ($0.linkID, $0.relatedLinkIDs) }, uniquingKeysWith: { first, _ in first }
+                        )
+                        editedOriginals = [:]
+                    }
+                } else if source == .eventDelta {
+                    relatedLinkIDsByMain = nil
+                    editedOriginals = [:]
+                }
+                if mediaTypeRead.canRefine {
+                    scheduleMediaTypeReconciliation(
+                        items: reconciliationItems,
+                        alreadyClassifiedNodeIDs: Set(mediaTypeEvidence.keys)
+                    )
+                }
             }
             // Read before the awaits below: the media-type reconciliation may publish a newer revision meanwhile,
             // and the token must describe the evidence these sections were grouped with.
-            let tokenRevisions = source == .localStore ? revisionsAtStart : localRevisions()
+            let tokenRevisions = revisionsAtStart
             let validationToken = monitorToken(remoteToken: commit.monitorBaseline, revisions: tokenRevisions)
             timelineLoadBasis = TimelineLocalRebuild.basis(
                 persistedValidationToken: commit.persistedValidationToken, eventToken: commit.monitorBaseline,
@@ -1230,15 +1315,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             } else {
                 scheduleTrashListing()
             }
-            if recentlyDeleted.hasRestoredPhotos {
-                let libraryUIDs = Set(sections.lazy.flatMap(\.items).map(\.uid))
-                if recentlyDeleted.libraryRefreshed(lists: libraryUIDs.contains) { await reportRecentlyDeleted() }
-            }
-            if continuityUnproven {
-                // Shown, not saved: a reader of the report must tell this from a load that saved its library.
-                librarySupport.lastFailedLoad = .init(
-                    timestamp: Date(), sourcePath: supportSource, errorKind: .continuityPending)
-                recordSupportEvent(.libraryLoadFailed, sourcePath: supportSource, errorKind: .continuityPending)
+            if inventoryUnproven {
+                let error: LibrarySyncSupportSnapshot.ErrorKind =
+                    continuityUnproven ? .continuityPending : .inventoryVisibility
+                librarySupport.lastFailedLoad = .init(timestamp: Date(), sourcePath: supportSource, errorKind: error)
+                recordSupportEvent(.libraryLoadFailed, sourcePath: supportSource, errorKind: error)
             } else {
                 librarySupport.lastSuccessfulLoad = .init(timestamp: Date(), sourcePath: supportSource)
                 // A rebuild lists nothing, so its event carries no count of listed photos.
@@ -1246,13 +1327,16 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     .libraryLoadSucceeded, sourcePath: supportSource,
                     count: source == .localStore || source == .eventDelta ? nil : librarySupport.listedPhotoCount)
             }
-            measurementOutcome = enrichmentComplete && !continuityUnproven ? .success : .partial
-            if let eventDeltaCheck { startEventDeltaCheck(eventDeltaCheck) }
+            measurementOutcome = enrichmentComplete && !inventoryUnproven ? .success : .partial
+            if !inventoryUnproven, let eventDeltaCheck { startEventDeltaCheck(eventDeltaCheck) }
             // An unproven listing proves no absence, so it names no start of a complete listing, and the library admits
             // it like the saved library: it can still lag the server, so nothing may be deleted on its evidence.
             return TimelineLoadSnapshot(
                 sections: sections, validationToken: validationToken,
-                listingStartedAt: continuityUnproven ? nil : listingStartedAt, isProven: !continuityUnproven)
+                listingStartedAt: inventoryUnproven ? nil : listingStartedAt, isProven: !inventoryUnproven)
+        } catch is TimelineLocalInventoryChanged {
+            continuityRecovery.reset()
+            throw TimelineLocalInventoryChanged()
         } catch is TimelineContinuityRecoveryPendingError {
             librarySupport.lastFailedLoad = .init(
                 timestamp: Date(), sourcePath: supportSource, errorKind: .continuityPending)
@@ -1270,6 +1354,51 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             continuityRecovery.reset()
             DebugLog.log("timeline: FAILED - \(error)")
             throw error
+        }
+    }
+
+    private var needsContinuityProof: Bool {
+        if continuityRequiredInMemory || interruptedContinuityProbe { return true }
+        let state = timelineStore?.continuityRecoveryState() ?? .unreadable
+        let fallback = TimelineMetadataStore.recoveryMarker(at: recoveryFallbackURL)
+        return state != .absent || fallback != .absent
+    }
+
+    private func requireContinuityRecovery() throws {
+        continuityRequiredInMemory = true
+        if let timelineStore, timelineStore.continuityRecoveryState() != .stored("1"),
+            !timelineStore.markContinuityRecoveryPending()
+        {
+            throw TimelineContinuityRecoveryPendingError()
+        }
+    }
+
+    /// Reserve durable evidence before streaming callbacks. A process exit during the probe requires proof on reopen.
+    private func beginContinuityProbe() throws {
+        if activeContinuityProbes == 0 {
+            do {
+                try Data().write(to: probeMarkerURL, options: .atomic)
+            } catch {
+                guard timelineStore?.setContinuityProbePending(true) == true else {
+                    throw TimelineContinuityRecoveryPendingError()
+                }
+                databaseProbePending = true
+            }
+        }
+        activeContinuityProbes += 1
+    }
+
+    private func finishContinuityProbe() {
+        activeContinuityProbes -= 1
+        clearContinuityProbeMarkerIfIdle()
+    }
+
+    private func clearContinuityProbeMarkerIfIdle() {
+        guard activeContinuityProbes == 0, !needsContinuityProof else { return }
+        TimelineMetadataStore.removeRecoveryMarker(at: probeMarkerURL)
+        if databaseProbePending {
+            databaseProbePending = timelineStore?.setContinuityProbePending(false) != true
+            interruptedContinuityProbe = databaseProbePending
         }
     }
 
@@ -1300,8 +1429,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             DebugLog.log(
                 "timeline: MIME evidence unavailable; cached photos remain visible without a new metadata pass")
         }
-        let items = timelineOrderStore?.enrich(rawItems) ?? rawItems
-        let validationToken = cached.validationToken
+        let items = timelineOrderStore?.enrich(rawItems, rebuildOnReadFailure: !needsContinuityProof) ?? rawItems
+        let validationToken = needsContinuityProof ? nil : cached.validationToken
         librarySupport.lastSuccessfulLoad = .init(timestamp: Date(), sourcePath: .cache)
         recordSupportEvent(.libraryLoadSucceeded, sourcePath: .cache, count: items.count)
         DebugLog.log("timeline: served \(items.count) items from SQLite cache ✓")
@@ -1328,6 +1457,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             if probe.scopeAccessLost { throw DriveEventScopeAccessLostError() }
             let remote: String
             if probe.requiresAuthoritativeRefresh {
+                try bridge.requireContinuityRecovery()
                 let seed = try await bridge.volumeEventProbe(
                     volumeID: root.volumeID,
                     cursor: nil,
@@ -1340,7 +1470,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             } else {
                 remote = try bridge.eventCursor(from: probe)
             }
-            return bridge.monitorToken(remoteToken: remote)
+            let token = bridge.monitorToken(remoteToken: remote, revisions: try bridge.localRevisions())
+            return bridge.needsContinuityProof ? token + "#continuity=pending" : token
         }
     }
 
@@ -1358,12 +1489,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             }
             return LibraryChangeMonitorSeedPolicy.baseline(
                 validatedRemoteRevision: remoteRevision,
-                observedMonitorToken: bridge.monitorToken(remoteToken: remoteRevision))
+                observedMonitorToken: bridge.monitorToken(
+                    remoteToken: remoteRevision, revisions: try bridge.localRevisions()))
         }
     }
 
     func launchValidationToken(for snapshot: CachedTimelineSnapshot) async throws -> String {
         try await withOpenSession(cause: .timelineValidation) { bridge in
+            guard !bridge.needsContinuityProof else { throw TimelineContinuityRecoveryPendingError() }
             if let volumeID = snapshot.sections.lazy.flatMap(\.items).first?.uid.volumeID {
                 let cursor = TimelineInventoryValidationTokenPolicy.remoteEventToken(
                     from: snapshot.validationToken
@@ -1374,9 +1507,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     priority: .userInitiated
                 )
                 if probe.scopeAccessLost { throw DriveEventScopeAccessLostError() }
-                guard !probe.requiresAuthoritativeRefresh else {
-                    throw TimelineContinuityRecoveryPendingError()
-                }
+                if probe.requiresAuthoritativeRefresh { try bridge.requireContinuityRecovery() }
+                guard !bridge.needsContinuityProof else { throw TimelineContinuityRecoveryPendingError() }
                 let remoteToken = try bridge.eventCursor(from: probe)
                 return TimelineInventoryValidationTokenPolicy.persistedToken(remoteEventToken: remoteToken)
             }
@@ -1395,11 +1527,27 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             priority: .userInitiated
         )
         if probe.scopeAccessLost { throw DriveEventScopeAccessLostError() }
-        guard !probe.requiresAuthoritativeRefresh else {
-            throw TimelineContinuityRecoveryPendingError()
-        }
+        if probe.requiresAuthoritativeRefresh { try requireContinuityRecovery() }
+        guard !needsContinuityProof else { throw TimelineContinuityRecoveryPendingError() }
         let remoteToken = try eventCursor(from: probe)
         return TimelineInventoryValidationTokenPolicy.persistedToken(remoteEventToken: remoteToken)
+    }
+
+    private func sdkTimelineItems(in root: SDKNodeUid) async throws -> [PhotoTimelineItem] {
+        #if DEBUG
+            if let sdkTimelineItemsForTesting { return sdkTimelineItemsForTesting }
+        #endif
+        let collector = SDKEnumerationCollector<PhotoTimelineItem>()
+        return try await SDKCancellableOperation.run { [photosClient] cancellationToken in
+            try await photosClient.enumerateTimeline(
+                in: root,
+                cancellationToken: cancellationToken,
+                onPhotoEnumerated: { result in collector.receive(result) }
+            )
+            return try collector.collected()
+        } cancel: { [photosClient] cancellationToken in
+            try? await photosClient.cancelEnumerateTimeline(cancellationToken: cancellationToken)
+        }
     }
 
     private func volumeEventProbe(
@@ -1407,7 +1555,15 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         cursor: String?,
         priority: ProtonRequestPriority
     ) async throws -> SDKEventCursorResult {
+        try beginContinuityProbe()
         let accumulator = SDKEventCursorAccumulator(cursor: cursor)
+        defer {
+            if accumulator.observedContinuityLoss { try? requireContinuityRecovery() }
+            finishContinuityProbe()
+        }
+        #if DEBUG
+            let afterEnumeration = afterSDKEventEnumerationForTesting
+        #endif
         return try await ProtonRequestContext.$priority.withValue(priority) {
             try await SDKCancellableOperation.run { [photosClient] cancellationToken in
                 try await photosClient.enumerateEvents(
@@ -1416,6 +1572,9 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                     cancellationToken: cancellationToken,
                     onDriveEventEnumerated: { result in accumulator.receive(result) }
                 )
+                #if DEBUG
+                    await afterEnumeration?()
+                #endif
                 return try accumulator.result()
             } cancel: { [photosClient] cancellationToken in
                 try? await photosClient.cancelEnumerateEvents(cancellationToken: cancellationToken)
@@ -1429,21 +1588,50 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         return cursor
     }
 
-    private func localRevisions() -> TimelineLocalRevisions {
-        TimelineLocalRevisions(
-            mediaType: timelineStore?.mediaTypeEvidenceRevision() ?? 0, order: timelineOrderStore?.revision ?? 0)
+    /// An older active event cannot settle a local trash. Read the current link state when both routes return it.
+    private func checkLocalRestores(
+        in read: LibraryListingRead, volumeID: String
+    ) async throws -> (confirmed: Set<PhotoUID>, unresolved: Bool) {
+        let candidates = read.listed.intersection(read.restoredElsewhere)
+            .intersection(recentlyDeleted.photosTrashedHereAwaitingLibrary)
+        var confirmed = Set<PhotoUID>()
+        var definitive = Set<PhotoUID>()
+        for batch in Self.metadataBatches(candidates.map(\.nodeID).sorted()) {
+            do {
+                let details = try await driveSession.fetchAlbumPhotoMetadata(volumeID: volumeID, linkIDs: batch)
+                let byID = Dictionary(grouping: details, by: \.link.linkID)
+                for nodeID in batch {
+                    guard let matches = byID[nodeID], matches.count == 1, let link = matches.first?.link,
+                        link.type == 2, let state = link.state, state == 1 || state == 2
+                    else { continue }
+                    let uid = PhotoUID(volumeID: volumeID, nodeID: nodeID)
+                    definitive.insert(uid)
+                    if state == 1 { confirmed.insert(uid) }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                DebugLog.log("timeline: restore state could not be verified")
+            }
+        }
+        return (confirmed, definitive != candidates)
     }
 
-    private func monitorToken(remoteToken: String, revisions: TimelineLocalRevisions? = nil) -> String {
-        let revisions = revisions ?? localRevisions()
+    private func localRevisions() throws -> TimelineLocalRevisions {
+        try TimelineLocalRevisions(
+            mediaType: timelineStore?.readMediaTypeEvidenceRevision() ?? 0,
+            order: timelineOrderStore?.readRevision() ?? 0)
+    }
+
+    private func monitorToken(remoteToken: String, revisions: TimelineLocalRevisions) -> String {
         return "\(remoteToken)#media=\(revisions.mediaType)#order=\(revisions.order)"
     }
 
     /// Returns the files that the events after the cached inventory token made active or removed. The Photos
     /// listing can lag the volume event feed: callers must not commit the new token until the active IDs are
     /// visible, and they drop the removed IDs from the listing. A server-requested full event refresh returns nil
-    /// because no bounded event evidence remains to validate.
-    private func remoteEventChanges(
+    /// because no usable event evidence remains to validate.
+    func remoteEventChanges(
         since cachedEventToken: String?,
         currentEventToken: String,
         volumeID: String
@@ -1455,17 +1643,32 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         else { return TimelineRemoteEventChanges() }
 
         var eventID = cachedEventToken
+        var visited = Set([cachedEventToken])
+        var retainedEventCount = 0
+        var canCompare = true
         var changes = TimelineRemoteEventChanges()
+        // Visibility can depend on events after the comparison buffer fills.
         while true {
             try Task.checkCancellation()
             let page = try await driveSession.fetchVolumeEvents(volumeID: volumeID, since: eventID)
-            if page.requiresRefresh { return nil }
+            guard page.isComplete, !page.requiresRefresh else { return nil }
+            guard visited.insert(page.eventID).inserted else { return nil }
             TimelineRemoteEventVisibilityPolicy.apply(
                 page.events,
                 photosShareID: photosShareID,
                 to: &changes
             )
-            changes.pages.append(page)
+            if canCompare {
+                retainedEventCount += page.events.count
+                if changes.pages.count < TimelineEventDelta.maximumPages,
+                    retainedEventCount <= TimelineEventDelta.maximumEvents
+                {
+                    changes.pages.append(page)
+                } else {
+                    changes.pages.removeAll()
+                    canCompare = false
+                }
+            }
             eventID = page.eventID
             if !page.hasMore { return changes }
         }
@@ -1517,7 +1720,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             return .notRead
         }
         let qualification = TimelineEventDeltaQualification(
-            read: timelineStore.eventDeltaQualification(), appVersion: Self.eventDeltaAppVersion)
+            read: eventDeltaQualificationRead(), appVersion: Self.eventDeltaAppVersion)
         guard let qualification, qualification.allows([]) else {
             librarySupport.eventDeltaLastFallback = "notQualified"
             return .notRead
@@ -1576,7 +1779,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 librarySupport.eventDeltaLastFallback = "kindNotChecked"
                 return .planned(items)
             }
-            // The count is written before the update is used: a failed write lists the library.
+            // Both the qualification and the cadence must be writable before the update can replace a listing.
+            guard saveEventDeltaState(qualification.stored, retryOnFailure: false) else {
+                librarySupport.eventDeltaLastFallback = "qualificationNotSaved"
+                return .planned(items)
+            }
             let write = eventDeltaCadenceWrite ?? { timelineStore.setEventDeltaCadence($0) }
             guard
                 TimelineEventDeltaCadence.claimUpdate(
@@ -1672,11 +1879,11 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// write cannot keep it on, and it is written even while the bridge shuts down: the store closes after this task.
     private func runEventDeltaCheck(_ input: TimelineEventDeltaCheckInput) async {
         defer { eventDeltaCheckTask = nil }
-        guard let timelineStore else { return }
+        guard timelineStore != nil else { return }
         var qualification = input.qualification
-        qualification.recordAttempt()
-        // Counted before the first request: a check that the end of the app interrupts is an attempt, too.
-        saveEventDeltaState(qualification.stored)
+        qualification.beginAttempt()
+        // The last result can be lost when a check is interrupted. Block updates before reading any details.
+        guard saveEventDeltaState(qualification.stored, retryOnFailure: false) else { return }
         let outcome: TimelineEventDeltaCheckOutcome?
         do {
             let readers = eventDeltaReaders(input)
@@ -1688,6 +1895,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                             probeCursor: {
                                 let probe = try await self.volumeEventProbe(
                                     volumeID: input.plan.volumeID, cursor: input.plan.cursor, priority: .background)
+                                if probe.requiresAuthoritativeRefresh { try await self.requireContinuityRecovery() }
                                 return TimelineEventDeltaCursorProbe(
                                     cursor: probe.cursor, scopeAccessLost: probe.scopeAccessLost,
                                     requiresAuthoritativeRefresh: probe.requiresAuthoritativeRefresh)
@@ -1701,12 +1909,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                 work.cancel()
             }
         } catch is CancellationError {
-            return
+            outcome = nil
         } catch {
             DebugLog.log("timeline: event delta check skipped - \(error)")
             librarySupport.eventDeltaLastFallback = "readFailed"
             outcome = nil
         }
+        qualification.finishAttempt()
         switch outcome {
         case nil, .cursorMoved:
             break
@@ -1726,17 +1935,36 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         saveEventDeltaState(qualification.stored)
     }
 
+    private func eventDeltaQualificationRead() -> StoredMetaValue {
+        let stored = timelineStore?.eventDeltaQualification() ?? .absent
+        switch TimelineMetadataStore.recoveryMarker(at: qualificationReservationURL) {
+        case .stored:
+            guard let state = TimelineEventDeltaQualification(read: stored, appVersion: Self.eventDeltaAppVersion),
+                !state.isOff, !state.roleFieldMissing, !state.attemptInProgress
+            else { return stored }
+            return state.withoutCompletedMatches.stored.map(StoredMetaValue.stored) ?? .unreadable
+        case .absent: return stored
+        case .unreadable: return .unreadable
+        }
+    }
+
     /// Writes the state of the check. A write that fails is kept and tried again by the next load, so a disagreement
     /// that could not be written is not lost while this process runs.
-    private func saveEventDeltaState(_ text: String?) {
-        guard let timelineStore, let text else { return }
+    @discardableResult
+    private func saveEventDeltaState(_ text: String?, retryOnFailure: Bool = true) -> Bool {
+        guard let timelineStore, let text else { return false }
+        // The marker keeps a failed database reservation from reopening an old qualification.
+        if !retryOnFailure { try? Data().write(to: qualificationReservationURL, options: .atomic) }
         let write = eventDeltaQualificationWrite ?? { timelineStore.setEventDeltaQualification($0) }
         if write(text) {
+            TimelineMetadataStore.removeRecoveryMarker(at: qualificationReservationURL)
             eventDeltaStatePending = nil
-        } else {
-            eventDeltaStatePending = text
-            DebugLog.log("timeline: event delta check state not saved; trying again with the next load")
+            return true
         }
+        eventDeltaOff = true
+        if retryOnFailure { eventDeltaStatePending = text }
+        DebugLog.log("timeline: event delta check state not saved")
+        return false
     }
 
     private func retryPendingEventDeltaState() {
@@ -1756,8 +1984,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         }
 
         /// Makes a check count as running until the bridge shuts down, without any request.
-        func holdEventDeltaCheckForTesting() {
-            eventDeltaCheckTask = Task { try? await Task.sleep(for: .seconds(3600)) }
+        func holdEventDeltaCheckForTesting(until released: @escaping @Sendable () async -> Void) {
+            eventDeltaCheckTask = Task { await released() }
         }
 
         /// Lets a test fail the write of the state of the check.
@@ -1765,7 +1993,17 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             eventDeltaQualificationWrite = { _ in false }
         }
 
-        /// Ends `failEventDeltaQualificationWrites()`.
+        /// Saves the attempt but fails any write of its outcome.
+        func failEventDeltaQualificationResultWrites() {
+            eventDeltaQualificationWrite = { [timelineStore] text in
+                guard
+                    TimelineEventDeltaQualification(read: .stored(text), appVersion: Self.eventDeltaAppVersion)?
+                        .attemptInProgress == true
+                else { return false }
+                return timelineStore?.setEventDeltaQualification(text) == true
+            }
+        }
+
         func restoreEventDeltaQualificationWrites() {
             eventDeltaQualificationWrite = nil
         }
@@ -1773,14 +2011,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         /// Lets a test move the clock of the quiet window of the continuity recovery.
         func setContinuityClockForTesting(_ now: @escaping @Sendable () -> ContinuousClock.Instant) {
             continuityNow = now
-        }
-
-        /// Hands every state that the check writes to `record` instead of the store.
-        func recordEventDeltaQualificationWrites(_ record: @escaping @Sendable (String) -> Void) {
-            eventDeltaQualificationWrite = { text in
-                record(text)
-                return true
-            }
         }
 
         var eventDeltaIsOffInMemory: Bool { eventDeltaOff }
@@ -1890,7 +2120,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
                         domain: "EncryptedMemories.MediaTypeReconciliation", code: 1,
                         userInfo: [NSLocalizedDescriptionKey: "media type checkpoint could not be saved"])
                 }
-                changed = changed || (result?.changedRows ?? 0) > 0
+                if (result?.changedRows ?? 0) > 0 {
+                    mediaTypeCheckpointGeneration &+= 1
+                    changed = true
+                }
                 if let photoNames, let nameKey = try await passRootKey(context) {
                     let names = crypto.withParentRing(nameKey) { ring in
                         PhotoNameFill.names(
@@ -1956,10 +2189,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
 
     private func orderedSections(_ sections: [TimelineSection]) -> [TimelineSection] {
         guard let timelineOrderStore else { return sections }
-        return sections.map { section in
-            TimelineSection(
-                id: section.id, date: section.date, title: section.title,
-                items: timelineOrderStore.enrich(section.items))
+        return Self.orderSections(sections) { timelineOrderStore.enrich($0) }
+    }
+
+    private static func orderSections(
+        _ sections: [TimelineSection], enrich: ([PhotoItem]) throws -> [PhotoItem]
+    ) rethrows -> [TimelineSection] {
+        try sections.map { section in
+            TimelineSection(id: section.id, date: section.date, title: section.title, items: try enrich(section.items))
         }
     }
 
@@ -2091,9 +2328,13 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     }
 
     @discardableResult
-    private func writeTimelineCache(_ sections: [TimelineSection], validationToken: String?) -> Bool {
+    private func writeTimelineCache(
+        _ sections: [TimelineSection], validationToken: String?, completesContinuityRecovery: Bool
+    ) -> Bool {
         guard let store = timelineStore else { return false }
-        let result = store.save(sections.flatMap(\.items), validationToken: validationToken)
+        let result = store.save(
+            sections.flatMap(\.items), validationToken: validationToken,
+            completesContinuityRecovery: completesContinuityRecovery)
         // Every load that saves chose its Live Photo motions with this rule; the next load trusts them.
         if result.succeeded, !store.markRelatedVideosChosen(by: LivePhotoMotionLinks.rule) {
             DebugLog.log("timeline: Live Photo motion mark not saved; the next load reads the types again")
@@ -2634,9 +2875,10 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             RecentlyDeletedItem.make(
                 volumeID: $0.uid.volumeID, nodeID: $0.uid.nodeID, captureTime: $0.captureTime, isVideo: $0.isVideo)
         }
-        recentlyDeleted.trashed(uids, items: known)
+        recentlyDeleted.trashed(uids, items: known, at: now())
         recentlyDeletedStore.save(recentlyDeleted.persisted)
         // The launch shows the stored timeline before the next listing; it must not show these photos.
+        timelineLocalMutationGeneration &+= 1
         timelineStore?.remove(uids)
         await reportRecentlyDeleted()
         // Debug-gated end-to-end verification: the moved links must actually surface in the volume trash
@@ -2758,6 +3000,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             await startTrashedSeriesRestoreReplay()
             throw error
         }
+        timelineLocalMutationGeneration &+= 1
         recentlyDeleted.restored(uids)
         recentlyDeletedStore.save(recentlyDeleted.persisted)
         await reportRecentlyDeleted()
@@ -2864,6 +3107,14 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         await reportRecentlyDeleted()
         // Includes photos trashed here that the server does not list yet.
         return recentlyDeleted.listing ?? photos
+    }
+
+    func authoritativeLibraryAdmitted(_ items: [LibrarySourceItem]) async {
+        guard !isShutDown, recentlyDeleted.hasRestoredPhotos else { return }
+        let uids = Set(items.lazy.map(\.uid))
+        if recentlyDeleted.libraryAdmitted(lists: uids.contains) {
+            await reportRecentlyDeleted()
+        }
     }
 
     private func reportRecentlyDeleted() async {
@@ -3577,10 +3828,8 @@ extension DriveSDKBridge: PhotoUploading {
             if mainPhotoUid == nil {
                 pendingUploadedNodeIDs.insert(uid.nodeID)
             }
-            _ = timelineStore?.recordMediaTypeEvidence(
-                [uid: request.mediaType],
-                publishRevision: false
-            )
+            let evidence = timelineStore?.recordMediaTypeEvidence([uid: request.mediaType], publishRevision: false)
+            if (evidence?.changedRows ?? 0) > 0 { timelineLocalMutationGeneration &+= 1 }
             return uid
         } catch {
             logging.failed(filename: request.name, error: error)

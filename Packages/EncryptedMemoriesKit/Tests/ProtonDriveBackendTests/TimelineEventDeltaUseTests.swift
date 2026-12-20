@@ -1,5 +1,7 @@
 import Foundation
 import PhotosCore
+import ProtonDriveSDK
+import SQLiteTestSupport
 import Testing
 
 @testable import ProtonDriveBackend
@@ -34,6 +36,287 @@ import Testing
                     #expect(
                         support?.listedPhotoCount == nil, "the count of the last listing does not describe this load")
                     #expect(try store.load().count == 6)
+                }
+            }
+
+            @Test(arguments: [false, true])
+            func aLocalTrashDuringTheFinalProbeCannotReturnToTheSavedLibrary(hasEarlierUpdate: Bool) async throws {
+                try await Self.run(protocols: [HeldRequestGate.self, StubURLProtocol.self]) { bridge, store, _ in
+                    let uid = PhotoUID(volumeID: "vol1", nodeID: "p1")
+                    StubURLProtocol.route(
+                        "POST /drive/v2/volumes/vol1/trash_multiple",
+                        json: #"{"Code":1001,"Responses":[{"LinkID":"p1","Response":{"Code":1000}}]}"#)
+                    let changed =
+                        #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p1","Type":2,"State":1}}"#
+                    let added = #"{"EventType":1,"ContextShareID":"share1","Link":{"LinkID":"p5","Type":2,"State":1}}"#
+                    let ended = try await Self.loadHoldingFinalProbe(
+                        bridge, events: hasEarlierUpdate ? [changed, added] : nil
+                    ) {
+                        try await bridge.trash([uid])
+                        #expect(store.items(for: [uid]).isEmpty)
+                    }
+                    #expect(Set(ended.map(\.uid.nodeID)) == ["p0", "p2", "p3", "p4", "p5"])
+                    #expect(store.items(for: [uid]).isEmpty)
+                    let repository: any PhotosRepository = bridge
+                    let cached = try #require(await repository.cachedTimelineSnapshot())
+                    #expect(!cached.sections.flatMap(\.items).contains { $0.uid == uid })
+                }
+            }
+
+            @Test func repeatedLocalTrashDuringFinalProbesCompletesWithAFullListing() async throws {
+                try await Self.run(protocols: [HeldRequestGate.self, StubURLProtocol.self]) { bridge, store, governor in
+                    let listings = await Self.listings(governor)
+                    let finished = AsyncTestSignal()
+                    HeldRequestGate.reset()
+                    HeldRequestGate.hold { $0.url?.path == "/drive/v2/volumes/vol1/events/event-2" }
+                    let load = Task {
+                        defer { finished.fire() }
+                        return try await Fixture.loadWithNewPhotos(bridge)
+                    }
+                    defer {
+                        load.cancel()
+                        HeldRequestGate.reset()
+                    }
+                    for node in ["p1", "p2"] {
+                        try #require(await HeldRequestGate.waitForHoldSignal(until: finished))
+                        StubURLProtocol.route(
+                            "POST /drive/v2/volumes/vol1/trash_multiple",
+                            json: #"{"Code":1001,"Responses":[{"LinkID":"\#(node)","Response":{"Code":1000}}]}"#)
+                        try await bridge.trash([PhotoUID(volumeID: "vol1", nodeID: node)])
+                        if node == "p2" { HeldRequestGate.hold { _ in false } }
+                        HeldRequestGate.release(
+                            body: #"{"Code":1000,"EventID":"event-2","More":false,"Refresh":false,"Events":[]}"#)
+                    }
+                    let items = try await load.value
+                    #expect(Set(items.map(\.uid.nodeID)) == ["p0", "p3", "p4", "p5"])
+                    #expect(store.validationToken()?.hasSuffix("event-2") == true)
+                    #expect(await Self.listings(governor) >= listings + 2)
+                }
+            }
+
+            @Test func anIncompleteEventPageDoesNotValidateTheSavedInventory() async throws {
+                try await Self.run { bridge, store, _ in
+                    StubbedLibrary.routeEvents(from: 1)
+                    let envelope = #"{"Code":1000,"EventID":"event-2"}"#
+                    StubURLProtocol.route("GET /drive/volumes/vol1/events/event-1", json: envelope)
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/vol1/photos",
+                        json: StubbedLibrary.listingBody(["p0", "p1", "p2", "p3", "p4", "p5"]))
+                    let loaded = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(loaded.sections.flatMap(\.items).contains { $0.uid.nodeID == "p5" })
+                    #expect(store.validationToken()?.hasSuffix("event-2") != true)
+                    let page = try JSONDecoder().decode(VolumeEventPage.self, from: Data(envelope.utf8))
+                    #expect(
+                        !RemotePhotoRelationshipGroups.replaysFirstPass(
+                            resumedBuild: false, since: "event-2", page: page))
+                }
+            }
+
+            @Test func aCycleInTheEventPagesCannotValidateTheSavedInventory() async throws {
+                try await Self.run { bridge, store, _ in
+                    StubbedLibrary.routeEvents(from: 1)
+                    StubURLProtocol.route(
+                        "GET /drive/volumes/vol1/events/event-1",
+                        json: #"{"Code":1000,"EventID":"other","More":1,"Refresh":0,"Events":[]}"#)
+                    // The last answer lets a caller that repeats a cursor finish without hanging the run.
+                    StubURLProtocol.routeSequence(
+                        "GET /drive/volumes/vol1/events/other",
+                        responses: [
+                            (200, #"{"Code":1000,"EventID":"event-1","More":1,"Refresh":0,"Events":[]}"#),
+                            (200, #"{"Code":1000,"EventID":"event-2","More":0,"Refresh":0,"Events":[]}"#),
+                        ])
+                    let loaded = try await bridge.loadTimelineSnapshot { _ in }
+                    #expect(!loaded.isProven)
+                    #expect(store.validationToken()?.hasSuffix("event-1") == true)
+                }
+            }
+
+            @Test func aTerminalPageCannotReturnToAnEarlierCursor() async throws {
+                try await Self.run { bridge, _, _ in
+                    for (from, to, more) in [
+                        ("event-1", "event-2", 1), ("event-2", "event-3", 1), ("event-3", "event-2", 0),
+                    ] {
+                        StubURLProtocol.route(
+                            "GET /drive/volumes/vol1/events/\(from)",
+                            json: #"{"Code":1000,"EventID":"\#(to)","More":\#(more),"Refresh":0,"Events":[]}"#)
+                    }
+                    let changes = try await bridge.remoteEventChanges(
+                        since: "event-1", currentEventToken: "event-2", volumeID: "vol1")
+                    #expect(changes == nil)
+                }
+            }
+
+            @Test func aLongEventRangeKeepsARemovalOutOfTheSavedLibrary() async throws {
+                try await Self.run { bridge, store, _ in
+                    StubbedLibrary.routeEvents(from: 101)
+                    StubURLProtocol.route(
+                        "GET /drive/v2/volumes/vol1/events/event-1",
+                        json: #"{"Code":1000,"EventID":"event-102","More":false,"Refresh":false,"Events":[]}"#)
+                    for index in 1...101 {
+                        let more = index == 101 ? 0 : 1
+                        let events =
+                            index == 100
+                            ? #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p1","Type":2,"State":2}}"#
+                            : ""
+                        StubURLProtocol.route(
+                            "GET /drive/volumes/vol1/events/event-\(index)",
+                            json:
+                                #"{"Code":1000,"EventID":"event-\#(index + 1)","More":\#(more),"Refresh":0,"Events":[\#(events)]}"#
+                        )
+                    }
+                    let clock = TimelineContinuityShowTests.QuietClock()
+                    await bridge.setContinuityClockForTesting { clock.now }
+                    for seconds in [0, 12, 30] {
+                        clock.advance(to: seconds)
+                        let snapshot = try await bridge.loadTimelineSnapshot { _ in }
+                        if snapshot.isProven { break }
+                    }
+                    let savedIDs = Set(try store.load().map(\.uid.nodeID))
+                    #expect(store.validationToken()?.hasSuffix("event-102") == true)
+                    #expect(savedIDs == ["p0", "p2", "p3", "p4"])
+                }
+            }
+
+            @Test(arguments: [true, false])
+            func anActiveEventEndsTheLocalTrashWaitOnlyWithCurrentLinkEvidence(verified: Bool) async throws {
+                try await Self.run(librarySize: 1_501) { bridge, store, governor in
+                    let uid = PhotoUID(volumeID: "vol1", nodeID: "p1")
+                    let saved = store.validationToken()
+                    let before = await Self.listings(governor)
+                    StubURLProtocol.route(
+                        "POST /drive/v2/volumes/vol1/trash_multiple",
+                        json: #"{"Code":1001,"Responses":[{"LinkID":"p1","Response":{"Code":1000}}]}"#)
+                    try await bridge.trash([uid])
+                    StubURLProtocol.route(
+                        "POST /drive/photos/volumes/vol1/links",
+                        json: verified ? Fixture.details(ids: ["p1"]) : #"{"Code":1000,"Links":[]}"#)
+                    let events = [
+                        #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p1","Type":2,"State":2}}"#,
+                        #"{"EventType":2,"ContextShareID":"share1","Link":{"LinkID":"p1","Type":2,"State":1}}"#,
+                    ]
+                    let shown = try await Fixture.loadWithNewPhotos(bridge, events: events)
+                    #expect(await Self.listings(governor) == before + 1)
+                    #expect(shown.contains { $0.uid == uid } == verified)
+                    #expect(!store.items(for: [uid]).isEmpty == verified)
+                    #expect((store.validationToken() != saved) == verified)
+                }
+            }
+
+            @Test func aQualifiedAccountMustBeAbleToWriteItsStateBeforeUsingAnUpdate() async throws {
+                try await Self.run { bridge, _, governor in
+                    let before = await Self.listings(governor)
+                    await bridge.failEventDeltaQualificationWrites()
+                    _ = try await Fixture.loadWithNewPhotos(bridge)
+                    await bridge.waitForEventDeltaCheck()
+                    #expect(await Self.listings(governor) == before + 1)
+                    #expect(await bridge.eventDeltaIsOffInMemory)
+                }
+            }
+
+            @Test(arguments: [(20, 500, 20), (21, 21, 0), (1, 501, 0)])
+            func aLargeFeedKeepsVisibilityWithoutRetainingPages(
+                pageCount: Int, eventCount: Int, retained: Int
+            ) async throws {
+                try await Self.run { bridge, _, _ in
+                    for index in 0..<pageCount {
+                        let since = index == 0 ? "event-1" : "page-\(index)"
+                        let last = index == pageCount - 1
+                        let next = last ? "event-2" : "page-\(index + 1)"
+                        let more = last ? 0 : 1
+                        let events =
+                            last
+                            ? Array(repeating: #"{"EventType":0,"Link":{"LinkID":"p1"}}"#, count: eventCount).joined(
+                                separator: ",")
+                            : ""
+                        StubURLProtocol.route(
+                            "GET /drive/volumes/vol1/events/\(since)",
+                            json:
+                                #"{"Code":1000,"EventID":"\#(next)","More":\#(more),"Refresh":0,"Events":[\#(events)]}"#
+                        )
+                    }
+                    let result = try #require(
+                        await bridge.remoteEventChanges(
+                            since: "event-1", currentEventToken: "event-2", volumeID: "vol1"))
+                    #expect(result.removed == ["p1"])
+                    #expect(result.pages.count == retained)
+                }
+            }
+
+            @Test func aMalformedMainPhotoFieldCannotMakeARelatedFileAppearInTheLibrary() async throws {
+                let details = Fixture.details(captureTime: 15)
+                    .replacingOccurrences(of: #""MainPhotoLinkID":null"#, with: #""MainPhotoLinkID":1"#)
+                try await Self.run(details: .body(details)) { bridge, store, _ in
+                    StubURLProtocol.route(
+                        "POST /drive/shares/share1/links/fetch_metadata", json: #"{"Code":1000,"Links":[]}"#)
+                    let loaded = try await Fixture.loadWithNewPhotos(bridge, listing: ["p0", "p1", "p2", "p3", "p4"])
+                    #expect(!loaded.contains { $0.uid.nodeID == "p5" })
+                    #expect(store.items(for: [.init(volumeID: "vol1", nodeID: "p5")]).isEmpty)
+                }
+            }
+
+            @Test func newerMediaTypeEvidenceSurvivesAConcurrentUpdate() async throws {
+                try await Self.run(protocols: [HeldRequestGate.self, StubURLProtocol.self]) { bridge, store, _ in
+                    let uid = PhotoUID(volumeID: "vol1", nodeID: "p1")
+                    let ended = try await Self.loadHoldingFinalProbe(bridge) {
+                        let evidence = store.recordMediaTypeEvidence([uid: "video/quicktime"])
+                        #expect(evidence.succeeded)
+                        #expect(store.items(for: [uid]).first?.isVideo == true)
+                    }
+                    #expect(ended.first { $0.uid == uid }?.isVideo == true)
+                    #expect(store.items(for: [uid]).first?.isVideo == true)
+                }
+            }
+
+            @Test(arguments: [false, true])
+            func aChangedProjectionLeavesTheForcedListingUnproven(publishesOrder: Bool) async throws {
+                try await StubbedLibrary.withStore { directory, _ in
+                    let order = try #require(
+                        TimelineOrderMetadataStore(url: directory.appendingPathComponent("order.sqlite")))
+                    defer { order.close() }
+                    try await Fixture.run(
+                        details: Fixture.details(captureTime: 15),
+                        protocols: [HeldRequestGate.self, StubURLProtocol.self], orderStore: order
+                    ) { bridge, store, _ in
+                        let savedToken = try #require(store.validationToken())
+                        let saved = try store.load()
+                        let uid = try #require(saved.first?.uid)
+                        try #require(order.synchronize(saved, classifiedUIDs: Set(saved.map(\.uid))))
+                        try #require(order.record([uid: .init()]))
+                        StubbedLibrary.routeEvents(from: 1)
+                        StubURLProtocol.route(
+                            "GET /drive/volumes/vol1/photos",
+                            json: StubbedLibrary.listingBody((0..<6).map { "p\($0)" }))
+                        let finished = AsyncTestSignal()
+                        HeldRequestGate.reset()
+                        HeldRequestGate.hold { $0.url?.path == "/drive/v2/volumes/vol1/events/event-2" }
+                        let load = Task {
+                            defer { finished.fire() }
+                            return try await bridge.loadTimelineSnapshot { _ in }
+                        }
+                        defer {
+                            load.cancel()
+                            HeldRequestGate.reset()
+                        }
+                        for node in ["p1", "p2", "p3"] {
+                            try #require(await HeldRequestGate.waitForHoldSignal(until: finished))
+                            if node == "p3", publishesOrder {
+                                try #require(try order.publishCompletedSeconds())
+                            } else {
+                                let changed = PhotoUID(volumeID: "vol1", nodeID: node)
+                                try #require(store.recordMediaTypeEvidence([changed: "video/quicktime"]).succeeded)
+                            }
+                            if node == "p3" { HeldRequestGate.hold { _ in false } }
+                            HeldRequestGate.release(
+                                body: #"{"Code":1000,"EventID":"event-2","More":false,"Refresh":false,"Events":[]}"#)
+                        }
+                        let snapshot = try await load.value
+                        #expect(snapshot.sections.flatMap(\.items).contains { $0.uid.nodeID == "p5" })
+                        #expect(!snapshot.isProven)
+                        #expect(snapshot.listingStartedAt == nil)
+                        #expect(store.validationToken() == savedToken)
+                        let classified = PhotoUID(volumeID: "vol1", nodeID: publishesOrder ? "p2" : "p3")
+                        #expect(store.items(for: [classified]).first?.isVideo == true)
+                    }
                 }
             }
 
@@ -154,7 +437,7 @@ import Testing
                 try await Self.run { bridge, _, governor in
                     let before = await Self.listings(governor)
                     let mark = StubURLProtocol.requests().count
-                    _ = try await Fixture.loadWithNewPhotos(bridge, count: Cadence.maximumEvents + 1)
+                    _ = try await Fixture.loadWithNewPhotos(bridge, count: 151)
                     #expect(await Self.listings(governor) == before + 1)
                     #expect(!Self.readsDetailsBeforeListing(since: mark), "the update was not even tried")
                 }
@@ -162,12 +445,12 @@ import Testing
 
             @Test func theLimitOfEventsIsStillUpdated() async throws {
                 // 150 events name 150 links: one request of details holds them all.
-                let ids = (5..<(5 + Cadence.maximumEvents)).map { "p\($0)" }
+                let ids = (5..<155).map { "p\($0)" }
                 try await Self.run(details: .body(Fixture.details(ids: ids))) { bridge, _, governor in
                     let before = await Self.listings(governor)
                     let mark = StubURLProtocol.requests().count
-                    let loaded = try await Fixture.loadWithNewPhotos(bridge, count: Cadence.maximumEvents)
-                    #expect(loaded.count == 5 + Cadence.maximumEvents)
+                    let loaded = try await Fixture.loadWithNewPhotos(bridge, count: 150)
+                    #expect(loaded.count == 155)
                     #expect(Self.readsDetailsBeforeListing(since: mark))
                     #expect(await Self.listings(governor) == before, "no listing was sent")
                     #expect(await Fixture.detailsRequests(governor) == 1)
@@ -177,7 +460,9 @@ import Testing
             @Test func aCheckThatStillRunsLetsTheLoadList() async throws {
                 try await Self.run { bridge, _, governor in
                     // The check of the load before is still reading.
-                    await bridge.holdEventDeltaCheckForTesting()
+                    let release = AsyncTestSignal()
+                    defer { release.fire() }
+                    await bridge.holdEventDeltaCheckForTesting { await release.wait() }
                     let before = await Self.listings(governor)
                     let mark = StubURLProtocol.requests().count
                     _ = try await Fixture.loadWithNewPhotos(bridge)
@@ -257,7 +542,7 @@ import Testing
             }
 
             @Test func theTwentyFirstLoadInARowLists() async throws {
-                try await Self.run(updates: Cadence.maximumUpdates) { bridge, store, governor in
+                try await Self.run(updates: 20) { bridge, store, governor in
                     let before = await Self.listings(governor)
                     let mark = StubURLProtocol.requests().count
                     _ = try await Fixture.loadWithNewPhotos(bridge)
@@ -272,7 +557,7 @@ import Testing
             }
 
             @Test func aLibraryListedMoreThanSevenDaysAgoLists() async throws {
-                let old = Self.origin.addingTimeInterval(-Cadence.maximumAge - 60)
+                let old = Self.origin.addingTimeInterval(-7 * 24 * 3600 - 60)
                 try await Self.run(listedAt: old) { bridge, _, governor in
                     let before = await Self.listings(governor)
                     let mark = StubURLProtocol.requests().count
@@ -358,6 +643,36 @@ import Testing
                 }
             }
 
+            @Test func anSDKCacheLoadKeepsTheRelatedFilesFromTheFullListing() async throws {
+                let initial =
+                    #"{"Code":1000,"Photos":[{"LinkID":"p1","CaptureTime":11,"Tags":[],"RelatedPhotos":[{"LinkID":"r1"}]}]}"#
+                try await Self.run(initialListing: initial) { bridge, _, _ in
+                    let photo = PhotoItem(
+                        uid: PhotoUID(volumeID: "vol1", nodeID: "p1"), captureTime: Date(timeIntervalSince1970: 11),
+                        mediaType: "image/jpeg")
+                    func metadataReads() -> Int {
+                        StubURLProtocol.requests().filter {
+                            $0.method == "POST" && $0.path == "/drive/shares/share1/links/fetch_metadata"
+                        }.count
+                    }
+                    let before = metadataReads()
+                    _ = try? await bridge.editedOriginal(of: photo)
+                    let afterFullListing = metadataReads()
+                    try #require(afterFullListing == before + 1)
+                    await bridge.setSDKTimelineItemsForTesting([
+                        PhotoTimelineItem(
+                            nodeUid: SDKNodeUid(volumeID: "vol1", nodeID: "p1"), captureTime: 11,
+                            activeRevisionUid: SDKRevisionUid(volumeID: "vol1", nodeID: "p1", revisionID: "revision"))
+                    ])
+                    StubURLProtocol.route("GET /drive/volumes/vol1/photos", json: StubbedLibrary.listingBody([]))
+                    _ = try await bridge.loadTimelineSnapshot { _ in }
+                    let support = await bridge.librarySyncSupportSnapshot(now: Self.origin)
+                    try #require(support?.lastSuccessfulLoad?.sourcePath == .sdkCache)
+                    _ = try? await bridge.editedOriginal(of: photo)
+                    #expect(metadataReads() == afterFullListing + 1)
+                }
+            }
+
             @Test func anUpdateForgetsWhatTheLastListingSaidAboutRelatedFiles() async throws {
                 let details =
                     #"{"Code":1000,"Links":["#
@@ -392,6 +707,29 @@ import Testing
 
             /// The time of the tests: a fixed value that no real clock has reached.
             static let origin = Date(timeIntervalSince1970: 2_000_000_000)
+
+            private static func loadHoldingFinalProbe(
+                _ bridge: DriveSDKBridge, events: [String]? = nil,
+                whileHeld: () async throws -> Void
+            ) async throws -> [PhotoItem] {
+                HeldRequestGate.reset()
+                HeldRequestGate.hold { $0.url?.path == "/drive/v2/volumes/vol1/events/event-2" }
+                let finished = AsyncTestSignal()
+                let load = Task {
+                    defer { finished.fire() }
+                    return try await Fixture.loadWithNewPhotos(bridge, events: events)
+                }
+                defer {
+                    load.cancel()
+                    HeldRequestGate.reset()
+                }
+                try #require(await HeldRequestGate.waitForHoldSignal(until: finished))
+                try await whileHeld()
+                HeldRequestGate.release(
+                    body: #"{"Code":1000,"EventID":"event-2","More":false,"Refresh":false,"Events":[]}"#)
+                HeldRequestGate.reset()
+                return try await load.value
+            }
 
             /// A library at `p0` to `p4` that was listed in full once, with the state of the checks and of the count of
             /// updates set as given. The default is an account whose checks agreed for every kind of change.

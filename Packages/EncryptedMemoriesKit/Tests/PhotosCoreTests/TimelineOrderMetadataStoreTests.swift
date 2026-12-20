@@ -18,6 +18,28 @@ final class TimelineOrderMetadataStoreTests: XCTestCase {
             captureTime: Date(timeIntervalSince1970: time), mediaType: "image/jpeg")
     }
 
+    func testAPublicationRepairsAMissingOrMalformedRevision() throws {
+        for value in [nil, "'bad'", "-1"] {
+            let url = try directory().appendingPathComponent("order.sqlite")
+            let store = try XCTUnwrap(TimelineOrderMetadataStore(url: url))
+            defer { store.close() }
+            var handle: OpaquePointer?
+            XCTAssertEqual(sqlite3_open(url.path, &handle), SQLITE_OK)
+            defer { sqlite3_close(handle) }
+            XCTAssertEqual(sqlite3_exec(handle, "DELETE FROM order_revision;", nil, nil, nil), SQLITE_OK)
+            if let value {
+                XCTAssertEqual(
+                    sqlite3_exec(handle, "INSERT INTO order_revision VALUES (\(value));", nil, nil, nil), SQLITE_OK)
+            }
+            XCTAssertEqual(try store.readRevision(), 0)
+            let item = photo("a")
+            XCTAssertTrue(store.synchronize([item], classifiedUIDs: [item.uid]))
+            XCTAssertTrue(store.record([item.uid: .init()]))
+            XCTAssertTrue(try store.publishCompletedSeconds())
+            XCTAssertEqual(try store.readRevision(), 1)
+        }
+    }
+
     func testUnchangedInventorySkipsTheWritePassEvenWhenInputOrderChanges() throws {
         let url = try directory().appendingPathComponent("order.sqlite")
         let policy = LibraryDatabasePolicy(mmapBytes: 0, cacheSizeKiB: 2_048, busyTimeoutMs: 0)

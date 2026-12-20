@@ -106,10 +106,10 @@ struct RecentlyDeletedListingTests {
         #expect(identities.lagging(in: next, now: next.readAt) == [photo])
     }
 
-    @Test func aPhotoRestoredElsewhereShowsAtOnce() {
+    @Test func anActiveEventSupersedesAnEarlierRemovalFromTheFeed() {
         let photo = Self.item("photo", at: 1).uid
         var identities = RecentlyDeletedIdentities(listing: nil)
-        identities.trashed([photo], items: [], at: Self.trashTime)
+        _ = identities.eventsRead(.init(removed: [photo.nodeID]), volumeID: photo.volumeID, at: Self.trashTime)
 
         let restored = Self.read([photo], restoredElsewhere: [photo], after: 60)
         #expect(identities.lagging(in: restored, now: restored.readAt).isEmpty)
@@ -817,7 +817,7 @@ struct RecentlyDeletedListingTests {
         #expect(afterRelaunch.ordered.isEmpty)
     }
 
-    @Test func restoredPhotosStayRegisteredUntilOneRefreshAfterTheLibraryListsThemAgain() {
+    @Test func restoredPhotosStayRegisteredUntilTheAuthoritativeLibraryAdmitsThem() {
         let restored = Self.item("restored", at: 1)
         var identities = RecentlyDeletedIdentities(listing: [restored])
 
@@ -826,15 +826,11 @@ struct RecentlyDeletedListingTests {
         receive([], into: &identities)
         #expect(identities.ordered == [restored.uid])
 
-        // A refresh that does not list it yet keeps it; the refresh that lists it only marks it, because the
-        // caller publishes that library afterwards; the next refresh releases it.
-        let notListedYet = identities.libraryRefreshed(lists: { _ in false })
-        #expect(!notListedYet)
-        let listedNow = identities.libraryRefreshed(lists: { $0 == restored.uid })
-        #expect(!listedNow)
+        let admittedWithoutPhoto = identities.libraryAdmitted(lists: { _ in false })
+        #expect(!admittedWithoutPhoto)
         #expect(identities.ordered == [restored.uid])
-        let listedBefore = identities.libraryRefreshed(lists: { $0 == restored.uid })
-        #expect(listedBefore)
+        let admittedWithPhoto = identities.libraryAdmitted(lists: { $0 == restored.uid })
+        #expect(admittedWithPhoto)
         #expect(identities.ordered.isEmpty)
         #expect(!identities.hasRestoredPhotos)
     }

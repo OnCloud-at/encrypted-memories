@@ -267,6 +267,21 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
         XCTAssertEqual(store.validationTokenStoredAt(), storedAt)
     }
 
+    func testFailedRecoveryMarkerRemovalRollsBackTheInventoryAndCursor() throws {
+        XCTAssertTrue(store.save([photo(shortUID)], validationToken: "first").succeeded)
+        XCTAssertTrue(store.markContinuityRecoveryPending())
+        let fault = try XCTUnwrap(
+            SQLiteStatementFaults(onStore: store!, failures: 1) {
+                $0.contains("DELETE FROM store_meta WHERE key = 'timeline.continuityPending'")
+            })
+        defer { fault.stop() }
+        XCTAssertFalse(store.save([], validationToken: "second", completesContinuityRecovery: true).succeeded)
+        XCTAssertEqual(fault.firedCount, 1)
+        XCTAssertEqual(store.validationToken(), "first")
+        XCTAssertEqual(store.continuityRecoveryState(), .stored("1"))
+        XCTAssertEqual(try store.load().map(\.uid), [shortUID])
+    }
+
     /// A mark for generation 0 could match a mark that an earlier failed read wrote, so a generation that cannot be
     /// read writes no mark.
     func testRelatedVideoMarkWithAGenerationThatCannotBeReadIsNotWritten() throws {

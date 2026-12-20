@@ -1,6 +1,7 @@
 import Foundation
 import PhotosCore
 import ProtonAuth
+import SQLiteTestSupport
 import Testing
 
 @testable import ProtonDriveBackend
@@ -46,11 +47,16 @@ import Testing
 
             @Test func aMismatchThatCannotBeWrittenStillTurnsTheDeltaOffForTheSession() async throws {
                 try await Self.run(details: Self.details(captureTime: 99)) { bridge, store, governor in
-                    await bridge.failEventDeltaQualificationWrites()
+                    var qualified = Qualification(appVersion: DriveSDKBridge.eventDeltaAppVersion)
+                    for _ in 0..<3 { qualified.recordMatch(kinds: [.added], hadEvents: true) }
+                    #expect(store.setEventDeltaQualification(try #require(qualified.stored)))
+                    await bridge.failEventDeltaQualificationResultWrites()
                     _ = try await Self.loadWithNewPhotos(bridge)
                     await bridge.waitForEventDeltaCheck()
                     #expect(await bridge.eventDeltaIsOffInMemory)
-                    #expect(try #require(Self.qualification(store)).mismatches == 0, "the write failed")
+                    let persisted = try #require(Self.qualification(store))
+                    #expect(persisted.mismatches == 0, "the result write failed")
+                    #expect(!persisted.allows([.added]), "a fresh read cannot enable the update")
                     _ = try await Self.loadWithNewPhotos(bridge, from: 2)
                     await bridge.waitForEventDeltaCheck()
                     #expect(await Self.detailsRequests(governor) == 1, "no further check")
@@ -59,7 +65,7 @@ import Testing
 
             @Test func aMismatchThatCouldNotBeWrittenIsWrittenAgainByTheNextLoad() async throws {
                 try await Self.run(details: Self.details(captureTime: 99)) { bridge, store, _ in
-                    await bridge.failEventDeltaQualificationWrites()
+                    await bridge.failEventDeltaQualificationResultWrites()
                     _ = try await Self.loadWithNewPhotos(bridge)
                     await bridge.waitForEventDeltaCheck()
                     #expect(try #require(Self.qualification(store)).mismatches == 0, "the write failed")
@@ -70,24 +76,154 @@ import Testing
                 }
             }
 
-            @Test func aCheckThatTheShutdownEndsIsStillCountedAsAnAttempt() async throws {
-                try await Self.run(details: Self.details(captureTime: 15)) { bridge, _, _ in
-                    let writes = Writes()
-                    await bridge.recordEventDeltaQualificationWrites { writes.note($0) }
-                    let input = try Self.checkInput()
-                    // The details route never answers: the shutdown ends the check before its first answer.
-                    StubURLProtocol.hang("POST /drive/photos/volumes/vol1/links")
-                    #expect(await bridge.startEventDeltaCheckForTesting(input))
-                    await bridge.shutdown()
-                    // The shutdown ends the read with a reason to list, which counts a check as well. Only the write of
-                    // the attempt alone leaves the checks of the input (one) unchanged.
-                    let states = writes.texts.compactMap {
-                        Qualification(read: .stored($0), appVersion: DriveSDKBridge.eventDeltaAppVersion)
-                    }
-                    #expect(
-                        states.contains { $0.attempts == 1 && $0.checks == 1 },
-                        "the attempt was written before the first request")
+            @Test func aCheckCannotStartWithoutSavingItsAttempt() async throws {
+                try await Self.run(details: Self.details(captureTime: 99)) { bridge, store, governor in
+                    var qualified = Qualification(appVersion: DriveSDKBridge.eventDeltaAppVersion)
+                    for _ in 0..<3 { qualified.recordMatch(kinds: [.added], hadEvents: true) }
+                    #expect(store.setEventDeltaQualification(try #require(qualified.stored)))
+                    await bridge.failEventDeltaQualificationWrites()
+                    _ = try await Self.loadWithNewPhotos(bridge)
+                    await bridge.waitForEventDeltaCheck()
+                    #expect(await Self.detailsRequests(governor) == 0)
+                    #expect(await bridge.eventDeltaIsOffInMemory)
+
+                    await bridge.restoreEventDeltaQualificationWrites()
+                    await bridge.setEventDeltaLibrarySizeFloorForTesting(1_501)
+                    StubURLProtocol.route("POST /drive/photos/volumes/vol1/links", json: Self.details(ids: ["p6"]))
+                    _ = try await Self.loadWithNewPhotos(
+                        bridge, from: 2,
+                        events: [
+                            #"{"EventType":1,"ContextShareID":"share1","Link":{"LinkID":"p6","Type":2,"State":1}}"#
+                        ],
+                        listing: (0..<7).map { "p\($0)" })
+                    #expect(await Self.detailsRequests(governor) == 0)
+                    let support = await bridge.librarySyncSupportSnapshot(now: Self.supportTime)
+                    #expect(support?.lastSuccessfulLoad?.sourcePath == .authoritative)
                 }
+            }
+
+            @Test(arguments: [false, true])
+            func aFailedQualificationReservationRequiresFreshChecksAfterReopening(sidecarFails: Bool) async throws {
+                try await Self.run(
+                    details: Self.details(captureTime: 90),
+                    afterShutdown: { directory in
+                        let store = try #require(
+                            TimelineMetadataStore(url: directory.appendingPathComponent("library.sqlite")))
+                        let (bridge, _) = try await StubbedLibrary.makeBridge(
+                            directory: directory, store: store, uid: "delta-check", protocols: [StubURLProtocol.self])
+                        await bridge.setEventDeltaLibrarySizeFloorForTesting(1_501)
+                        StubURLProtocol.route("POST /drive/photos/volumes/vol1/links", json: Self.details(ids: ["p6"]))
+                        do {
+                            _ = try await Self.loadWithNewPhotos(
+                                bridge, from: 2,
+                                events: [
+                                    #"{"EventType":1,"ContextShareID":"share1","Link":{"LinkID":"p6","Type":2,"State":1}}"#
+                                ],
+                                listing: (0..<7).map { "p\($0)" })
+                            let support = await bridge.librarySyncSupportSnapshot(now: Self.supportTime)
+                            #expect(support?.lastSuccessfulLoad?.sourcePath == .authoritative)
+                            await bridge.waitForEventDeltaCheck()
+                            #expect(Self.qualification(store)?.allows([]) == false)
+                        } catch {
+                            await bridge.shutdown()
+                            throw error
+                        }
+                        await bridge.shutdown()
+                    },
+                    { bridge, store, _ in
+                        var qualified = Qualification(appVersion: DriveSDKBridge.eventDeltaAppVersion)
+                        for _ in 0..<3 { qualified.recordMatch(kinds: [.added], hadEvents: true) }
+                        #expect(store.setEventDeltaQualification(try #require(qualified.stored)))
+                        let marker = try #require(
+                            Mirror(reflecting: bridge).children.first { $0.label == "qualificationReservationURL" }?
+                                .value as? URL)
+                        if sidecarFails {
+                            try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+                        } else {
+                            await bridge.failEventDeltaQualificationWrites()
+                        }
+                        _ = try await Self.loadWithNewPhotos(bridge)
+                        await bridge.waitForEventDeltaCheck()
+                        if sidecarFails, FileManager.default.fileExists(atPath: marker.path) {
+                            try FileManager.default.removeItem(at: marker)
+                        }
+                    })
+            }
+
+            @Test(arguments: [false, true])
+            func anUnusableReservationPathPreservesTheAttemptBudget(directory: Bool) async throws {
+                try await Self.run(details: Self.details(captureTime: 15)) { bridge, store, governor in
+                    var state = Qualification(appVersion: DriveSDKBridge.eventDeltaAppVersion)
+                    for _ in 0..<60 { state.recordAttempt() }
+                    #expect(store.setEventDeltaQualification(try #require(state.stored)))
+                    let marker = try #require(
+                        Mirror(reflecting: bridge).children.first { $0.label == "qualificationReservationURL" }?
+                            .value as? URL)
+                    if directory {
+                        try FileManager.default.createDirectory(at: marker, withIntermediateDirectories: false)
+                    } else {
+                        try Data().write(to: marker)
+                    }
+                    _ = try await Self.loadWithNewPhotos(bridge)
+                    await bridge.waitForEventDeltaCheck()
+                    #expect(Self.qualification(store)?.attempts == 60)
+                    #expect(await Self.detailsRequests(governor) == 0)
+                }
+            }
+
+            @Test func aHistoryResetDuringTheCheckPersistsTheNeedForProof() async throws {
+                try await Self.run(details: Self.details(captureTime: 15)) { bridge, store, _ in
+                    _ = try await Self.loadWithNewPhotos(bridge, historyResetsAfterTheLoad: true)
+                    await bridge.waitForEventDeltaCheck()
+                    #expect(store.continuityRecoveryState() == .stored("1"))
+                    StubURLProtocol.route(
+                        "GET /drive/v2/volumes/vol1/events/event-2",
+                        json: #"{"Code":1000,"EventID":"event-2","More":false,"Refresh":false,"Events":[]}"#)
+                    let baseline = try await bridge.monitorBaseline(
+                        for: TimelineInventoryValidationTokenPolicy.persistedToken(remoteEventToken: "event-2"))
+                    #expect(try await bridge.libraryChangeToken() != baseline)
+                }
+            }
+
+            @Test func cancellingACheckFinishesThePersistedAttemptWithoutAMismatch() async throws {
+                try await Self.run(
+                    details: Self.details(captureTime: 15),
+                    afterShutdown: { directory in
+                        let store = try #require(
+                            TimelineMetadataStore(url: directory.appendingPathComponent("library.sqlite")))
+                        let state = try #require(Self.qualification(store))
+                        #expect(state.attempts == 1)
+                        #expect(state.checks == 1)
+                        #expect(!state.attemptInProgress)
+                        #expect(!state.isOff)
+                    },
+                    { bridge, store, _ in
+                        var input = try Self.checkInput()
+                        input.planned = input.listed
+                        StubbedLibrary.routeEvents(from: 8)
+                        let reached = AsyncTestSignal()
+                        let release = AsyncTestSignal()
+                        let finished = AsyncTestSignal()
+                        defer { release.fire() }
+                        await bridge.afterSDKEventEnumeration {
+                            await withTaskCancellationHandler {
+                                reached.fire()
+                                await release.wait()
+                            } onCancel: {
+                                release.fire()
+                            }
+                        }
+                        try #require(await bridge.startEventDeltaCheckForTesting(input))
+                        let wait = Task {
+                            await bridge.waitForEventDeltaCheck()
+                            finished.fire()
+                        }
+                        try #require(await reached.wait(until: finished))
+                        let pending = try #require(Self.qualification(store))
+                        #expect(pending.attemptInProgress)
+                        await bridge.shutdown()
+                        await wait.value
+                    })
             }
 
             @Test func aStateThatTheStoreCannotSayStartsNoCheck() async throws {
@@ -198,13 +334,6 @@ import Testing
                 }
             }
 
-            final class Writes: @unchecked Sendable {
-                private let lock = NSLock()
-                private var seen: [String] = []
-                func note(_ text: String) { lock.withLock { seen.append(text) } }
-                var texts: [String] { lock.withLock { seen } }
-            }
-
             // MARK: Fixture
 
             static func details(captureTime: Int) -> String {
@@ -231,7 +360,8 @@ import Testing
             /// `cursorMovesDuringTheLoad`, the end of the load sees it.
             static func loadWithNewPhotos(
                 _ bridge: DriveSDKBridge, from: Int = 1, count: Int = 1, cursorMovesAfterTheLoad: Bool = false,
-                cursorMovesDuringTheLoad: Bool = false, events: [String]? = nil, listing: [String]? = nil
+                cursorMovesDuringTheLoad: Bool = false, historyResetsAfterTheLoad: Bool = false,
+                events: [String]? = nil, listing: [String]? = nil
             ) async throws -> [PhotoItem] {
                 let to = from + 1
                 let created =
@@ -247,12 +377,15 @@ import Testing
                     json: #"{"Code":1000,"EventID":"event-\#(to)","More":false,"Refresh":false,"Events":[]}"#)
                 // The first answer ends the load; a further one answers the probe of the check.
                 let ending = cursorMovesDuringTheLoad ? to + 1 : to
-                let after = cursorMovesAfterTheLoad ? to + 1 : to
+                let after = cursorMovesAfterTheLoad || historyResetsAfterTheLoad ? to + 1 : to
                 StubURLProtocol.routeSequence(
                     "GET /drive/v2/volumes/vol1/events/event-\(to)",
                     responses: [
                         (200, #"{"Code":1000,"EventID":"event-\#(ending)","More":false,"Refresh":false,"Events":[]}"#),
-                        (200, #"{"Code":1000,"EventID":"event-\#(after)","More":false,"Refresh":false,"Events":[]}"#),
+                        (
+                            200,
+                            #"{"Code":1000,"EventID":"event-\#(after)","More":false,"Refresh":\#(historyResetsAfterTheLoad),"Events":[]}"#
+                        ),
                     ])
                 StubURLProtocol.route(
                     "GET /drive/volumes/vol1/events/event-\(to)",
@@ -282,10 +415,13 @@ import Testing
                         storedValidationToken: { token }, motionRuleIsCurrent: { true }, savedItems: { saved }))
             }
 
+            private static let supportTime = Date(timeIntervalSince1970: 2_000_000_000)
+
             /// `details` answers the Photos link details; nil refuses them.
             static func run(
                 details: String?, initialListing: String? = nil, metadataLinks: String = "",
-                protocols: [AnyClass] = [StubURLProtocol.self],
+                protocols: [AnyClass] = [StubURLProtocol.self], orderStore: TimelineOrderMetadataStore? = nil,
+                afterShutdown: ((URL) async throws -> Void)? = nil,
                 _ body: (DriveSDKBridge, TimelineMetadataStore, ProtonRequestGovernor) async throws -> Void
             ) async throws {
                 StubURLProtocol.reset()
@@ -303,7 +439,8 @@ import Testing
                         "GET /drive/volumes/vol1/photos",
                         json: initialListing ?? StubbedLibrary.listingBody((0..<5).map { "p\($0)" }))
                     let (bridge, governor) = try await StubbedLibrary.makeBridge(
-                        directory: directory, store: store, uid: "delta-check", protocols: protocols)
+                        directory: directory, store: store, uid: "delta-check", protocols: protocols,
+                        orderStore: orderStore)
                     do {
                         _ = try await bridge.loadTimelineSnapshot { _ in }
                         try await body(bridge, store, governor)
@@ -312,6 +449,7 @@ import Testing
                         throw error
                     }
                     await bridge.shutdown()
+                    try await afterShutdown?(directory)
                 }
             }
 

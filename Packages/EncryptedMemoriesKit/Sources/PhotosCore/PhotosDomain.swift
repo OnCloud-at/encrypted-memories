@@ -207,6 +207,18 @@ public struct RemoteLinkVisibility: Equatable, Sendable {
     }
 }
 
+/// A caller can stop receiving previews while its inventory load continues.
+public final class ProvisionalTimelineDemand: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = true
+
+    public init() {}
+
+    public var isActive: Bool { lock.withLock { active } }
+
+    public func end() { lock.withLock { active = false } }
+}
+
 /// Source of timeline metadata.
 public protocol PhotosRepository: Sendable {
     func loadTimeline() async throws -> [TimelineSection]
@@ -215,6 +227,10 @@ public protocol PhotosRepository: Sendable {
     func loadTimelineSnapshot() async throws -> TimelineLoadSnapshot
     /// Reports known photos while loading, without granting the authority of a completed snapshot.
     func loadTimelineSnapshot(
+        onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
+    ) async throws -> TimelineLoadSnapshot
+    func loadTimelineSnapshot(
+        demand: ProvisionalTimelineDemand,
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
     ) async throws -> TimelineLoadSnapshot
     /// Last-known timeline persisted to disk, for instant startup (nil if none). `loadTimeline()`
@@ -231,6 +247,15 @@ public extension PhotosRepository {
         onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
     ) async throws -> TimelineLoadSnapshot {
         try await loadTimelineSnapshot()
+    }
+
+    func loadTimelineSnapshot(
+        demand: ProvisionalTimelineDemand,
+        onProvisional: @escaping @Sendable (ProvisionalTimelineSnapshot) async -> Void
+    ) async throws -> TimelineLoadSnapshot {
+        try await loadTimelineSnapshot { snapshot in
+            if demand.isActive { await onProvisional(snapshot) }
+        }
     }
 
     func loadTimelineSnapshot() async throws -> TimelineLoadSnapshot {

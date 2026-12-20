@@ -28,6 +28,7 @@ struct RemotePhotoRelationshipGroups: Sendable {
     /// - The event page must be empty, complete and still at `eventID`, the event of the first pass. An event after it
     ///   can be a changed relationship. A page that asks for a refresh or has more events is not complete.
     static func replaysFirstPass(resumedBuild: Bool, since eventID: String, page: VolumeEventPage) -> Bool {
-        !resumedBuild && page.events.isEmpty && !page.hasMore && !page.requiresRefresh && page.eventID == eventID
+        !resumedBuild && page.isComplete && page.events.isEmpty && !page.hasMore && !page.requiresRefresh
+            && page.eventID == eventID
     }
 }

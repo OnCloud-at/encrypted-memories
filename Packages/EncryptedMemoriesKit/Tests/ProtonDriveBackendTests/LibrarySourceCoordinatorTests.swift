@@ -8,6 +8,37 @@ import Testing
 
 @Suite("Library source coordinator")
 struct LibrarySourceCoordinatorTests {
+    @Test func cachedAdmissionKeepsRelationshipsFromAReopenedTimeline() async throws {
+        try await StubbedLibrary.withStore { directory, store in
+            let uid = PhotoUID(volumeID: "primary-volume", nodeID: "photo")
+            let motion = PhotoUID(volumeID: uid.volumeID, nodeID: "motion")
+            let frame = PhotoUID(volumeID: uid.volumeID, nodeID: "frame")
+            let captureTime = Date(timeIntervalSince1970: 10)
+            let known = PhotoItem(
+                uid: uid, captureTime: captureTime, mediaType: "image/jpeg", isLivePhoto: true,
+                relatedVideoID: motion.nodeID,
+                burstMemberIDs: [frame.nodeID])
+            try #require(store.save([known], validationToken: "saved").succeeded)
+            store.close()
+            let reopened = try #require(TimelineMetadataStore(url: directory.appendingPathComponent("library.sqlite")))
+            let backend = ControlledLibrarySourceBackend()
+            let coordinator = LibrarySourceCoordinator(remote: backend, thumbnailLoader: backend, inventoryStore: nil)
+            await coordinator.prepare()
+            #expect(await coordinator.replacePrimaryInventory(try reopened.load(), authority: .cached) == .accepted)
+            let previous = await coordinator.snapshot()
+            #expect(previous.thumbnailRetentionScope.uids.contains(frame))
+            #expect(previous.videoRetentionScope.uids.contains(motion))
+            let incomplete = PhotoItem(uid: uid, captureTime: captureTime, mediaType: "image/jpeg")
+            #expect(await coordinator.replacePrimaryInventory([incomplete], authority: .cached) == .accepted)
+            let current = await coordinator.snapshot()
+            #expect(current.thumbnailRetentionScope.uids.contains(frame))
+            #expect(current.videoRetentionScope.uids.contains(motion))
+            let restored = await coordinator.loadThumbnails(for: [frame], priority: .visibleNow) { _, _ in }
+            #expect(restored.itemErrors[frame] == nil)
+            await coordinator.shutdown()
+        }
+    }
+
     @Test func provisionalThumbnailsNeverBecomeInventoryAndDoNotReplaceTheTrashRegistration() async throws {
         let uid = PhotoUID(volumeID: "primary-volume", nodeID: "provisional")
         let trashUID = PhotoUID(volumeID: "primary-volume", nodeID: "in-trash")
@@ -702,7 +733,7 @@ struct LibrarySourceCoordinatorTests {
     }
 }
 
-private actor ControlledLibrarySourceBackend: LibrarySourceRemoteBackend, PriorityThumbnailBatchLoader {
+actor ControlledLibrarySourceBackend: LibrarySourceRemoteBackend, PriorityThumbnailBatchLoader {
     private var sources: [AlbumNodeIdentifier: [LibrarySourceItem]] = [:]
     private var discoveryFails = false
     private var itemEnumerationFails = false
