@@ -1179,6 +1179,7 @@
             }
 
             /// The picker belongs to the controller whose presented view contains the grid.
+            @MainActor
             static func scopePickers(
                 in root: UINavigationBar, grid: UIView, presentedController: UIViewController?
             ) -> [UISegmentedControl] {

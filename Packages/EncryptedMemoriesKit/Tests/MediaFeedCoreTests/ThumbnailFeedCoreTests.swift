@@ -4474,18 +4474,18 @@ struct ThumbnailFeedCoreTests {
 
     @Test(arguments: [false, true]) func decodedCacheReleasesImages(purge: Bool) throws {
         var cache: DecodedThumbnailCache? = DecodedThumbnailCache(costLimit: 1024)
-        func insert(_ uid: PhotoUID) throws -> CGImage {
+        func insert(_ uid: PhotoUID) throws -> () -> CGImage? {
             let image = try #require(
                 ThumbnailImageDecoder.downsample(Self.pngData(width: 8, height: 8), maxPixelSize: 8))
             cache?.set(image, for: uid, decodePixelCap: 8)
-            return image.image
+            return { [weak image = image.image] in image }
         }
-        weak var first = try insert(Self.uid("released-first"))
-        weak var second = try insert(Self.uid("released-second"))
-        try #require(first != nil && second != nil)
+        let first = try insert(Self.uid("released-first"))
+        let second = try insert(Self.uid("released-second"))
+        try #require(first() != nil && second() != nil)
         if purge { cache?.removeAll() } else { cache = nil }
-        #expect(first == nil)
-        #expect(second == nil)
+        #expect(first() == nil)
+        #expect(second() == nil)
     }
 
     @Test func analysisOnlyInventoryIsIndexedAndRetainedWithoutEnteringVisibleCoverage() async throws {
