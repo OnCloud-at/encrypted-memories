@@ -230,6 +230,8 @@ actor RecordingLoader: ThumbnailBatchLoader {
     private let payloads: [PhotoUID: Data]
     private let itemErrors: [PhotoUID: String]
     private let batchError: String?
+    private let batchErrorAlongsideAnswersFor: PhotoUID?
+    private let beforeFirstResponse: (@Sendable () async -> Void)?
     private let failAll: Bool
     private let delayMilliseconds: Int
     /// Withheld on the first request, as after an authorization change during the download; delivered afterwards.
@@ -254,11 +256,15 @@ actor RecordingLoader: ThumbnailBatchLoader {
         refusedOnce: [PhotoUID: String] = [:],
         unreportedOnce: Set<PhotoUID> = [],
         unreportedAlways: Set<PhotoUID> = [],
-        withheldAlways: Set<PhotoUID> = []
+        withheldAlways: Set<PhotoUID> = [],
+        batchErrorAlongsideAnswersFor: PhotoUID? = nil,
+        beforeFirstResponse: (@Sendable () async -> Void)? = nil
     ) {
         self.payloads = payloads
         self.itemErrors = itemErrors
         self.batchError = batchError
+        self.batchErrorAlongsideAnswersFor = batchErrorAlongsideAnswersFor
+        self.beforeFirstResponse = beforeFirstResponse
         self.failAll = failAll
         self.delayMilliseconds = delayMilliseconds
         self.withheldOnce = withheldOnce
@@ -271,12 +277,16 @@ actor RecordingLoader: ThumbnailBatchLoader {
     func loadThumbnails(
         for uids: [PhotoUID], onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
     ) async -> ThumbnailBatchLoadResult {
+        let isFirstRequest = order.isEmpty
         order.append(contentsOf: uids)
+        if isFirstRequest { await beforeFirstResponse?() }
         if delayMilliseconds > 0 {
             try? await Task.sleep(for: .milliseconds(delayMilliseconds))
         }
         defer { finishedBatchCount += 1 }
-        if let batchError { return ThumbnailBatchLoadResult(batchError: batchError) }
+        if let batchError, batchErrorAlongsideAnswersFor == nil {
+            return ThumbnailBatchLoadResult(batchError: batchError)
+        }
         guard !failAll else { return .delivered }  // models a loader that delivers nothing and reports nothing
         var errors: [PhotoUID: String] = [:]
         var withheld = Set<PhotoUID>()
@@ -295,7 +305,8 @@ actor RecordingLoader: ThumbnailBatchLoader {
                 errors[uid] = reason
             }
         }
-        return ThumbnailBatchLoadResult(itemErrors: errors, withheldUIDs: withheld)
+        let reportedBatchError = batchErrorAlongsideAnswersFor.flatMap { uids.contains($0) ? batchError : nil }
+        return ThumbnailBatchLoadResult(batchError: reportedBatchError, itemErrors: errors, withheldUIDs: withheld)
     }
 
     func fetched(_ uid: PhotoUID) -> Bool { order.contains(uid) }
@@ -5480,6 +5491,123 @@ struct ThumbnailFeedCoreTests {
         #expect(await loader.requestCount() == 2)
         feed.setUserInteractionActive(false, owner: grid)
     }
+
+    #if DEBUG
+        @Test func aBatchFailureKeepsThePermanentRefusalAndSuccessfulThumbnail() async throws {
+            let refused = Self.uid("mixed-refused")
+            let retryable = Self.uid("mixed-retryable")
+            let delivered = Self.uid("mixed-delivered")
+            let withheld = Self.uid("mixed-withheld")
+            let bytes = Self.pngData(width: 8, height: 8)
+            let loader = RecordingLoader(
+                payloads: [delivered: bytes, withheld: bytes],
+                itemErrors: [refused: "404"], batchError: "503", withheldOnce: [withheld],
+                batchErrorAlongsideAnswersFor: retryable)
+            let feed = ThumbnailFeedCore(
+                cache: Self.cache("mixed-batch"), loader: loader,
+                configuration: Self.configuration(downloadConcurrencyLimit: 1, batchSize: 4, crawlBackoffSeconds: 0))
+            await Self.holdBatchDeadline(for: feed)
+            let stopped = AsyncStream<Void>.makeStream()
+            feed.setWorkersStoppedHookForTesting { stopped.continuation.yield() }
+            var stops = stopped.stream.makeAsyncIterator()
+            let graph = LibrarySourceGraph()
+            _ = Self.visibleScope(in: graph, uids: [delivered])
+            let scope = try #require(
+                graph.setIdentitiesOutsideInventory([refused, retryable, withheld], isComplete: true))
+            #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
+            _ = await feed.reconcile(
+                selected: scope.selectedScope, analysis: scope.analysisScope, retention: scope.thumbnailRetentionScope)
+            _ = await stops.next()
+
+            #expect(feed.isKnownUnfetchable(refused))
+            #expect(!feed.isKnownUnfetchable(retryable))
+            #expect(await feed.decoded(for: delivered) != nil)
+            #expect(await loader.requestCount(for: withheld) == 2)
+            let refusals = await loader.requestCount(for: refused)
+            #expect(await feed.decoded(for: refused) == nil)
+            #expect(await loader.requestCount(for: refused) == refusals)
+            let retries = await loader.requestCount(for: retryable)
+            #expect(await feed.decoded(for: retryable) == nil)
+            #expect(await loader.requestCount(for: retryable) == retries + 1)
+            await feed.stopPrefetchAndWait()
+        }
+
+        @Test func aPriorityWorkerSkipsAnItemRefusedWhileWaitingForItsSlot() async throws {
+            let refused = Self.uid("slot-refused")
+            let retryable = Self.uid("slot-retryable")
+            let delivered = Self.uid("slot-delivered")
+            let started = AsyncStream<Void>.makeStream()
+            let release = AsyncStream<Void>.makeStream()
+            let waiting = AsyncStream<Void>.makeStream()
+            let stopped = AsyncStream<Void>.makeStream()
+            let directStarted = AsyncStream<Void>.makeStream()
+            let releaseDirect = AsyncStream<Void>.makeStream()
+            let loader = RecordingLoader(
+                payloads: [delivered: Self.pngData(width: 8, height: 8)],
+                itemErrors: [refused: "404"], batchError: "503", batchErrorAlongsideAnswersFor: retryable,
+                beforeFirstResponse: {
+                    started.continuation.yield()
+                    _ = await release.stream.first { _ in true }
+                })
+            let feed = ThumbnailFeedCore(
+                cache: Self.cache("slot-refusal"), loader: loader,
+                configuration: Self.configuration(downloadConcurrencyLimit: 2, batchSize: 3, crawlBackoffSeconds: 0))
+            await Self.holdBatchDeadline(for: feed)
+            await feed.setDownloadSlotWaitHookForTesting { waiting.continuation.yield() }
+            feed.setWorkersStoppedHookForTesting {
+                started.continuation.finish()
+                waiting.continuation.finish()
+                stopped.continuation.yield()
+            }
+            defer {
+                release.continuation.finish()
+                releaseDirect.continuation.finish()
+            }
+
+            let graph = LibrarySourceGraph()
+            _ = Self.visibleScope(in: graph, uids: [delivered])
+            let scope = try #require(graph.setIdentitiesOutsideInventory([refused, retryable], isComplete: true))
+            #expect(await feed.bindDerivedDataEpoch(graph.runtimeEpoch))
+            _ = await feed.reconcile(
+                selected: scope.selectedScope, analysis: scope.analysisScope, retention: scope.thumbnailRetentionScope)
+            try #require(await started.stream.first { _ in true } != nil)
+            #expect(await feed.requestPriority(refused, priority: .idleLibraryCrawl))
+            try #require(await waiting.stream.first { _ in true } != nil)
+            let direct = Task {
+                defer { directStarted.continuation.finish() }
+                return await ThumbnailFeedCore.$beforeDirectDownloadForTesting.withValue({
+                    directStarted.continuation.yield()
+                    _ = await releaseDirect.stream.first { _ in true }
+                }) {
+                    await feed.decoded(for: refused)
+                }
+            }
+            try #require(await directStarted.stream.first { _ in true } != nil)
+            release.continuation.finish()
+            _ = await stopped.stream.first { _ in true }
+
+            #expect(feed.isKnownUnfetchable(refused))
+            let countAfterCrawl = await loader.requestCount(for: refused)
+            #expect(countAfterCrawl == 1)
+            #expect(await loader.finishedBatches() == 1, "the drained priority batch must not dispatch")
+            releaseDirect.continuation.finish()
+            #expect(await direct.value == nil)
+            #expect(await loader.requestCount(for: refused) == countAfterCrawl)
+            #expect(await feed.decoded(for: delivered) != nil)
+            await feed.stopPrefetchAndWait()
+            let counters = await feed.downloadCountersForTesting()
+            #expect(counters.activeDownloaders == 0)
+            #expect(counters.downloadInFlight == 0)
+        }
+
+        private static func holdBatchDeadline(for feed: ThumbnailFeedCore) async {
+            await feed.setBatchDeadlineForTesting { _ in
+                let deadline = AsyncStream<Void>.makeStream()
+                _ = await deadline.stream.first { _ in true }
+                deadline.continuation.finish()
+            }
+        }
+    #endif
 
     @Test func refusedItemsAreQuarantinedUntilNextCrawlStart() async throws {
         let uid = Self.uid("refused")

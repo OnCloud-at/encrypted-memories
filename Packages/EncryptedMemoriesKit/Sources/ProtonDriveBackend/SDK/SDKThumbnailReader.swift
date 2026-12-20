@@ -16,7 +16,6 @@ protocol SDKThumbnailClient: Sendable {
         cancellationToken: UUID,
         onThumbnailDownloaded: @escaping ThumbnailCallback
     ) async throws
-    func cancelPhotoThumbnailsDownload(cancellationToken: UUID) async throws
 }
 
 extension EncryptedMemoriesClient: SDKThumbnailClient {}
@@ -55,8 +54,8 @@ private final class SDKThumbnailAnswerBox: @unchecked Sendable {
 ///   request or the session (the connection, a temporary answer, refused credentials). The reader skips the single
 ///   reads when the read of the batch fails that way. Cancellation ends the read at once.
 /// - A node or an answer for a revision that the reader did not ask for is dropped.
-/// - A failure that the SDK reports for the whole download stream ends the read with that error, after the answers
-///   that arrived before it.
+/// - A request or session error inside a revision result is reported as a batch failure, while successful revisions
+///   still deliver their data. A failure of the whole download stream also ends the read with that error.
 enum SDKThumbnailReader {
     /// The most node reads that run at once when the reader reads the photos of a failed batch one by one.
     private static let isolatedReadLimit = 4
@@ -100,29 +99,29 @@ enum SDKThumbnailReader {
         let photoByRevision = Dictionary(
             nodes.revisions.map { ($0.value.sdkCompatibleIdentifier, $0.key) }, uniquingKeysWith: { first, _ in first })
         let streamFailure = SDKEnumerationCollector<Void>()
-        try await SDKCancellableOperation.run { token in
-            try await client.downloadThumbnails(
-                revisionUids: revisionUids,
-                type: type,
-                cancellationToken: token,
-                onThumbnailDownloaded: { result in
-                    switch result {
-                    case .success(let item?):
-                        guard let uid = photoByRevision[item.revisionUid.sdkCompatibleIdentifier] else { return }
-                        switch item.result {
-                        case .success(let data): onAnswer(uid, .data(data))
-                        case .failure(let error): onAnswer(uid, .unavailable(error.localizedDescription))
-                        }
-                    case .success(nil):
-                        break
-                    case .failure(let error):
-                        streamFailure.receive(.failure(error))
+        // The SDK joins native cancellation before the download returns.
+        try Task.checkCancellation()
+        try await client.downloadThumbnails(
+            revisionUids: revisionUids,
+            type: type,
+            cancellationToken: UUID(),
+            onThumbnailDownloaded: { result in
+                switch result {
+                case .success(let item?):
+                    guard let uid = photoByRevision[item.revisionUid.sdkCompatibleIdentifier] else { return }
+                    switch item.result {
+                    case .success(let data): onAnswer(uid, .data(data))
+                    case .failure(let error) where endsTheRead(error): streamFailure.receive(.failure(error))
+                    case .failure(let error): onAnswer(uid, .unavailable(error.localizedDescription))
                     }
+                case .success(nil):
+                    break
+                case .failure(let error):
+                    streamFailure.receive(.failure(error))
                 }
-            )
-        } cancel: { token in
-            try? await client.cancelPhotoThumbnailsDownload(cancellationToken: token)
-        }
+            }
+        )
+        try Task.checkCancellation()
         _ = try streamFailure.collected()
     }
 

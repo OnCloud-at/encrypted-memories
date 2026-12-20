@@ -532,6 +532,9 @@ public actor ThumbnailFeedCore {
     /// `warmDecoded` it is meant to unblock (the cold-start bug).
     private nonisolated let lastDemand = LastDemandBox()
     private var crawlBackoffUntil: Date?
+    private var waitForBatchDeadline: @Sendable (Double) async -> Void = { seconds in
+        try? await Task.sleep(for: .seconds(seconds))
+    }
 
     /// Fired (on the feed actor) after a thumbnail becomes usable while a viewport is live - the "images
     /// available" signal grid hosts subscribe to so they redraw without needing a scroll nudge. Background
@@ -1491,8 +1494,15 @@ public actor ThumbnailFeedCore {
         return decoded.image(for: uid)
     }
 
+    #if DEBUG
+        @TaskLocal static var beforeDirectDownloadForTesting: (@Sendable () async -> Void)?
+    #endif
+
     private func loadDirectDecoded(for uid: PhotoUID, access: VisibleThumbnailAccess?) async -> DecodedThumbnail? {
-        guard readAllowed(uid, access: access) else { return nil }
+        #if DEBUG
+            await Self.beforeDirectDownloadForTesting?()
+        #endif
+        guard readAllowed(uid, access: access), !unfetchable.contains(uid) else { return nil }
         let box = ByteBox()
         let cache = self.cache
         let writerGeneration = access?.cacheGeneration ?? cache.captureWriterGeneration()
@@ -2459,8 +2469,8 @@ public actor ThumbnailFeedCore {
                 releasePriorityReservations(for: localChunk, generation: generation)
                 if localChunk.count == work.uids.count { continue }
             }
-            let chunk = localChunk.isEmpty ? work.uids : work.uids.filter { !$0.isLocalPending }
-            if chunk.isEmpty {
+            let networkChunk = localChunk.isEmpty ? work.uids : work.uids.filter { !$0.isLocalPending }
+            if networkChunk.isEmpty {
                 if priority.isEmpty && sequentialIndex >= sequential.count
                     && (withheldRetry.isEmpty || !prefetchEnabled)
                 {
@@ -2534,24 +2544,20 @@ public actor ThumbnailFeedCore {
                 try? await Task.sleep(for: .milliseconds(150))
                 continue
             }
-            if countedSlot {
-                // The slot was counted before the batch; a cancellation or a new generation meanwhile starts no
-                // loader, and the deferred release gives the slot back.
-                guard !Task.isCancelled, generation == prefetchGeneration, ownerLeaseIsCurrent() else { return }
-                countedSlot = false
-            } else {
+            if !countedSlot {
                 while activeDownloaders + timedOutLoaders >= targetConcurrency, !Task.isCancelled {
                     #if DEBUG
                         downloadSlotWaitHookForTesting?()
                     #endif
                     try? await Task.sleep(for: .milliseconds(60))
                 }
-                if Task.isCancelled { return }
-                // Nothing is counted before the lease check: a worker that stops here has no other way to give the
-                // download slot and the in-flight items back.
-                guard ownerLeaseIsCurrent() else { return }
-                activeDownloaders += 1
             }
+            guard !Task.isCancelled, generation == prefetchGeneration, ownerLeaseIsCurrent() else { return }
+            // Another worker can record a refusal during the disk probe or slot wait. Recheck before dispatch.
+            let chunk = networkChunk.filter { !unfetchable.contains($0) }
+            guard !chunk.isEmpty else { continue }
+            if !countedSlot { activeDownloaders += 1 }
+            countedSlot = false
             downloadInFlight += chunk.count
             let batchID = UUID()
             batchesInFlight[batchID] = Set(chunk)
@@ -2568,6 +2574,7 @@ public actor ThumbnailFeedCore {
                 writePermits: decodePermits,
                 priority: work.priority,
                 seconds: configuration.downloadTimeoutSeconds,
+                waitForDeadline: waitForBatchDeadline,
                 decodePixelSize: configuration.targetPixels,
                 publishMemoryOnly: { [weak self] uid, image in
                     await self?.publishMemoryOnlyArrival(image, for: uid, writerGeneration: writerGeneration) ?? false
@@ -2605,38 +2612,35 @@ public actor ThumbnailFeedCore {
                     "thumbnail batch timed out after \(configuration.downloadTimeoutSeconds)s (\(completed)/\(chunk.count) delivered)"
                 )
             case .finished(let result):
-                if let batchError = result.batchError {
-                    prefetchFailedBatchError += reportedUndelivered.count
+                let refused = undelivered.filter { result.itemErrors[$0] != nil }
+                prefetchFailedItemError += refused.filter(isReportedForPrefetch).count
+                scheduleRefusalLapseWake(unfetchable.formUnion(refused))
+                if let first = refused.first, let reason = result.itemErrors[first] {
+                    recordError("thumbnail refused for \(refused.count) item(s), e.g. \(first.cacheKey): \(reason)")
+                }
+                // The crawl retries withheld photos with fresh authorization, a bounded number of times.
+                let withheld = undelivered.filter {
+                    result.itemErrors[$0] == nil && result.withheldUIDs.contains($0)
+                }
+                prefetchFailedWithheld += withheld.filter(isReportedForPrefetch).count
+                if let first = withheld.first {
+                    recordError(
+                        "thumbnail withheld for \(withheld.count) item(s) after an authorization change, e.g. \(first.cacheKey)"
+                    )
+                }
+                requeueWithheld(withheld)
+                let remaining = undelivered.filter {
+                    result.itemErrors[$0] == nil && !result.withheldUIDs.contains($0)
+                }
+                if !remaining.isEmpty {
+                    let reportedRemaining = remaining.filter(isReportedForPrefetch).count
                     networkSuspect = true
-                    recordError("thumbnail batch failed (\(completed)/\(chunk.count) delivered): \(batchError)")
-                } else if !undelivered.isEmpty {
-                    let refused = undelivered.filter { result.itemErrors[$0] != nil }
-                    prefetchFailedItemError += refused.filter(isReportedForPrefetch).count
-                    scheduleRefusalLapseWake(unfetchable.formUnion(refused))
-                    if let first = refused.first, let reason = result.itemErrors[first] {
-                        recordError(
-                            "thumbnail refused for \(refused.count) item(s), e.g. \(first.cacheKey): \(reason)")
-                    }
-                    // Withheld after an authorization change: not the photo's fault. The crawl requests it again with
-                    // a fresh authorization, a bounded number of times; a visible request always does.
-                    let withheld = undelivered.filter {
-                        result.itemErrors[$0] == nil && result.withheldUIDs.contains($0)
-                    }
-                    prefetchFailedWithheld += withheld.filter(isReportedForPrefetch).count
-                    if let first = withheld.first {
-                        recordError(
-                            "thumbnail withheld for \(withheld.count) item(s) after an authorization change, e.g. \(first.cacheKey)"
-                        )
-                    }
-                    requeueWithheld(withheld)
-                    let unreported = undelivered.count - refused.count - withheld.count
-                    let reportedUnreported = reportedUndelivered.filter {
-                        result.itemErrors[$0] == nil && !result.withheldUIDs.contains($0)
-                    }.count
-                    prefetchFailedUnreported += reportedUnreported
-                    if unreported > 0 {
-                        networkSuspect = true
-                        recordError("thumbnail batch missing \(unreported)/\(chunk.count) with no reported reason")
+                    if let batchError = result.batchError {
+                        prefetchFailedBatchError += reportedRemaining
+                        recordError("thumbnail batch failed (\(completed)/\(chunk.count) delivered): \(batchError)")
+                    } else {
+                        prefetchFailedUnreported += reportedRemaining
+                        recordError("thumbnail batch missing \(remaining.count)/\(chunk.count) with no reported reason")
                     }
                 }
             }
@@ -2711,6 +2715,7 @@ public actor ThumbnailFeedCore {
         writePermits: DecodePermitPool,
         priority: ThumbnailPriority,
         seconds: Double,
+        waitForDeadline: @escaping @Sendable (Double) async -> Void,
         decodePixelSize: CGFloat,
         publishMemoryOnly: @escaping @Sendable (PhotoUID, DecodedThumbnail) async -> Bool
     ) async -> BatchSnapshot {
@@ -2760,7 +2765,7 @@ public actor ThumbnailFeedCore {
             await withCheckedContinuation { continuation in
                 guard resolutionGate.install(continuation) else { return }
                 let timeoutTask = Task {
-                    try? await Task.sleep(for: .seconds(seconds))
+                    await waitForDeadline(seconds)
                     guard !Task.isCancelled else { return }
                     if resolutionGate.resolve(.timedOut) {
                         loaderTask.cancel()
@@ -3926,6 +3931,10 @@ public actor ThumbnailFeedCore {
         func waitForRetiredWorkersForTesting() async {
             let tasks = retiredWorkerTasks
             for task in tasks { await task.value }
+        }
+
+        func setBatchDeadlineForTesting(_ wait: @escaping @Sendable (Double) async -> Void) {
+            waitForBatchDeadline = wait
         }
 
         func setDownloadSlotWaitHookForTesting(_ hook: (@Sendable () -> Void)?) {
