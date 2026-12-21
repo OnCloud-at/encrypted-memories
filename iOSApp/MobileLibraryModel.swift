@@ -848,15 +848,11 @@ final class MobileLibraryModel {
         await reloadFavorites(trashed: uids)
     }
 
-    /// Reads the favorites again. A failed read only drops the trashed photos from them.
     private func reloadFavorites(trashed: Set<PhotoUID>) async {
-        guard let backend, let activeSession = session else { return }
-        let loadGeneration = loadToken
-        let read = favoriteState.beginLoad()
-        let loaded = try? await backend.favoriteUIDs()
-        guard loadGeneration == loadToken, session == activeSession else { return }
-        favoriteState.finishLoad(loaded, for: read)
-        if loaded == nil { favoriteState.removeTrashed(trashed) }
+        guard let backend, let lease = currentMutationLease() else { return }
+        await FavoriteState.reload(
+            trashed: trashed, read: { try? await backend.favoriteUIDs() }, isCurrent: { isCurrentMutation(lease) },
+            state: { $0(&favoriteState) })
     }
 
     func restoreItems(_ items: [PhotoItem]) async throws {
@@ -891,29 +887,15 @@ final class MobileLibraryModel {
         }
     }
 
-    /// Optimistically toggles selected favorites through the shared Core projection, then rolls back only identities
-    /// that the backend reports as failed. The return value lets the native host present a concise error.
+    /// Gives the selection one favorite direction through the shared order. False lets the host show an error.
     @discardableResult
     func toggleFavorite(_ selection: Set<PhotoUID>) async -> Bool {
-        guard let backend, let activeSession = session else { return false }
-        let split = LocalPendingSplit(selection)
-        // One direction for the whole selection, pending photos included; the backup applies their part later.
-        guard let target = FavoriteMutationPolicy.target(for: selection, current: displayedFavoriteUIDs) else {
-            return true
-        }
-        var localSucceeded = true
-        if !split.local.isEmpty {
-            localSucceeded = await pendingGrid?.setFavorite(split.local, favorite: target) ?? false
-        }
-        let mutationGeneration = loadToken
-        guard let request = favoriteState.beginWrite(selection: Set(split.remote), target: target) else {
-            return localSucceeded
-        }
-        let failed = await FavoriteState.perform(request) { try await backend.setFavorites($0, $1) }
-        // A write of an earlier session must not touch the state of the current one.
-        guard mutationGeneration == loadToken, session == activeSession else { return true }
-        favoriteState.finishWrite(request, failed: failed)
-        return localSucceeded && failed.isDisjoint(with: request.requested)
+        guard let backend, let lease = currentMutationLease() else { return false }
+        return await FavoriteState.setFavorite(
+            selection, shown: displayedFavoriteUIDs,
+            pending: pendingGrid.map { grid in { await grid.setFavorite($0, favorite: $1) } },
+            remote: { try await backend.setFavorites($0, $1) }, isCurrent: { isCurrentMutation(lease) },
+            state: { $0(&favoriteState) })
     }
 
     @discardableResult
@@ -926,10 +908,12 @@ final class MobileLibraryModel {
         return MobileLibraryMutationLease(loadToken: loadToken, sessionUID: session.uid)
     }
 
+    private func isCurrentMutation(_ lease: MobileLibraryMutationLease) -> Bool {
+        lease.isCurrent(loadToken: loadToken, sessionUID: session?.uid)
+    }
+
     private func requireCurrentMutation(_ lease: MobileLibraryMutationLease) throws {
-        guard lease.isCurrent(loadToken: loadToken, sessionUID: session?.uid) else {
-            throw CancellationError()
-        }
+        guard isCurrentMutation(lease) else { throw CancellationError() }
     }
 
     /// Empties the Proton trash. Photos deleted before upload only leave the list: they stay excluded from the
