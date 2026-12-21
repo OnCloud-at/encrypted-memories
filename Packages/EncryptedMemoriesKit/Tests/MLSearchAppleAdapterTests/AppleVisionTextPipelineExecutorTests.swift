@@ -319,7 +319,12 @@ import Vision
             accountIdentifier: "qualification",
             capabilitySnapshot: capabilitySnapshot
         )
-        let store = InMemoryMLDerivedPipelineStore()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let keys = MLSearchKeyDerivation.localDerivedDataKeys(accountUID: "qualification", keyPassword: "fixture")
+        let store = try #require(
+            SQLiteMLDerivedPipelineStore(
+                url: root.appendingPathComponent("derived.sqlite"), cipher: CryptoKitMLDerivedDataCipher(keys: keys)))
         let assets = try (0..<6).map {
             try MLPipelineAssetRevision(
                 uid: PhotoUID(volumeID: "volume", nodeID: "concurrent-\($0)"),
