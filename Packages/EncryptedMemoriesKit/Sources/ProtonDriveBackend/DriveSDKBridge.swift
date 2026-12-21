@@ -1226,7 +1226,6 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             let inventoryUnproven = continuityUnproven || restoreStateUnresolved || projectionChanged
             let commit = TimelineLoadCommitPolicy.decide(
                 startEventToken: startEventToken,
-                endEventToken: endEventToken,
                 enrichmentComplete: enrichmentComplete,
                 continuityProofPending: inventoryUnproven
             )

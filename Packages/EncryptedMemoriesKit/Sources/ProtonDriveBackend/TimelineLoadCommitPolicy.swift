@@ -3,7 +3,8 @@ import Foundation
 import PhotosCore
 
 /// Decides how a completed timeline enumeration is published and cached.
-/// A changed event token keeps the usable inventory but forces a later validation pass.
+/// The token read before the listing is the one that is stored, so an event that arrives during the load forces a
+/// later validation pass.
 struct TimelineLoadCommitDecision: Equatable {
     /// Token stored beside the inventory. Nil keeps a partially enriched result memory-only.
     let persistedValidationToken: String?
@@ -16,7 +17,6 @@ enum TimelineLoadCommitPolicy {
     /// yet. Its library can be shown, but it is not saved and its cursor is not kept.
     static func decide(
         startEventToken: String,
-        endEventToken: String,
         enrichmentComplete: Bool,
         continuityProofPending: Bool = false
     ) -> TimelineLoadCommitDecision {
@@ -26,15 +26,9 @@ enum TimelineLoadCommitPolicy {
                 monitorBaseline: ""
             )
         }
-        guard startEventToken == endEventToken else {
-            return TimelineLoadCommitDecision(
-                persistedValidationToken: startEventToken,
-                monitorBaseline: startEventToken
-            )
-        }
         return TimelineLoadCommitDecision(
-            persistedValidationToken: endEventToken,
-            monitorBaseline: endEventToken
+            persistedValidationToken: startEventToken,
+            monitorBaseline: startEventToken
         )
     }
 }
