@@ -26,12 +26,10 @@ import XCTest
 /// fixture verifies the width adaptation, not the OS presentation transition; that initial-inset miss is recorded
 /// as an open iPadOS 27 finding (Onyx: viewer-inspector-compact-viewport-regression).
 final class MobileViewerInspectorTests: XCTestCase {
-    @MainActor func testVideoSurfaceStaysInsideHorizontalSafeArea() async throws {
-        let clip = try await makeVideoClip()
-        defer { try? FileManager.default.removeItem(at: clip) }
-        let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
-        let fixture = try await MobileSignedInFixture(itemsPerSection: 2, includesVideo: true)
-        defer { fixture.removeCache() }
+    /// A library model over `fixture` whose video streams the local clip.
+    @MainActor private func installedModel(
+        streaming clip: URL, from fixture: MobileSignedInFixture
+    ) -> MobileLibraryModel {
         var backend = fixture.backend
         backend.streamingAssetLoader = { _ in
             let asset = AVURLAsset(url: clip)
@@ -41,6 +39,28 @@ final class MobileViewerInspectorTests: XCTestCase {
         fixture.install(
             into: model, backend: backend, sections: fixture.sections, thumbnailFeed: fixture.feed,
             thumbnailCache: fixture.cache)
+        return model
+    }
+
+    /// Presents the fixture's video through the router without animation.
+    @MainActor private func presentVideo(of fixture: MobileSignedInFixture, in router: MobileViewerRouter) throws {
+        let videoIndex = try XCTUnwrap(fixture.items.firstIndex(where: \.isVideo))
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            router.presentation = MobileViewerPresentation(
+                index: videoIndex, items: fixture.items, context: ViewerCollectionContext(filter: .all),
+                showsInfoInitially: false)
+        }
+    }
+
+    @MainActor func testVideoSurfaceStaysInsideHorizontalSafeArea() async throws {
+        let clip = try await makeVideoClip()
+        defer { try? FileManager.default.removeItem(at: clip) }
+        let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
+        let fixture = try await MobileSignedInFixture(itemsPerSection: 2, includesVideo: true)
+        defer { fixture.removeCache() }
+        let model = installedModel(streaming: clip, from: fixture)
         let router = MobileViewerRouter()
         let hosted = HostedTestWindow(scene: scene)
         let window = hosted.window
@@ -51,14 +71,7 @@ final class MobileViewerInspectorTests: XCTestCase {
             root.presentedViewController?.dismiss(animated: false)
             hosted.close()
         }
-        let videoIndex = try XCTUnwrap(fixture.items.firstIndex(where: \.isVideo))
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            router.presentation = MobileViewerPresentation(
-                index: videoIndex, items: fixture.items, context: ViewerCollectionContext(filter: .all),
-                showsInfoInitially: false)
-        }
+        try presentVideo(of: fixture, in: router)
         try await Task.sleep(for: .seconds(2))
         _ = try await pollUntil { root.presentedViewController != nil }
         let viewer = try XCTUnwrap(root.presentedViewController, "SETUP: viewer presented")
@@ -88,15 +101,7 @@ final class MobileViewerInspectorTests: XCTestCase {
         let scene = try XCTUnwrap(UIApplication.shared.foregroundWindowScene)
         let fixture = try await MobileSignedInFixture(itemsPerSection: 2, includesVideo: true)
         defer { fixture.removeCache() }
-        var backend = fixture.backend
-        backend.streamingAssetLoader = { _ in
-            let asset = AVURLAsset(url: clip)
-            return StreamingVideoAsset(asset: asset, retaining: asset)
-        }
-        let model = MobileLibraryModel()
-        fixture.install(
-            into: model, backend: backend, sections: fixture.sections, thumbnailFeed: fixture.feed,
-            thumbnailCache: fixture.cache)
+        let model = installedModel(streaming: clip, from: fixture)
         let router = MobileViewerRouter()
         let cover = ViewerCoverState()
         let hosted = HostedTestWindow(scene: scene)
@@ -108,14 +113,7 @@ final class MobileViewerInspectorTests: XCTestCase {
             root.presentedViewController?.dismiss(animated: false)
             hosted.close()
         }
-        let videoIndex = try XCTUnwrap(fixture.items.firstIndex(where: \.isVideo))
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            router.presentation = MobileViewerPresentation(
-                index: videoIndex, items: fixture.items, context: ViewerCollectionContext(filter: .all),
-                showsInfoInitially: false)
-        }
+        try presentVideo(of: fixture, in: router)
         var surface: AVPlayerViewController?
         let mounted = try await pollUntil(every: .milliseconds(50)) {
             surface = firstViewController(AVPlayerViewController.self, in: root.presentedViewController)

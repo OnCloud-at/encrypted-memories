@@ -168,18 +168,20 @@ final class MobileViewerShareWiringTests: XCTestCase {
         XCTAssertTrue(fixture.probe.events.filter(\.isShared).isEmpty)
     }
 
-    func testShareAfterAFailedReadReadsTheBurstAgainAndSharesTheWholeSeries() async throws {
+    /// The first burst read fails; the Share tap after it starts a second read that waits at the gate. Runs `body`
+    /// once that second read arrived, and closes the fixture afterwards.
+    private func afterTheShareTapStartedTheSecondRead(
+        _ body: (Fixture, AsyncGate, ReadCounter) async throws -> Void
+    ) async throws {
         struct ReadFailure: Error {}
-        let whole = [ViewerShareSample.lead, ViewerShareSample.second, ViewerShareSample.third]
         let gate = AsyncGate()
         let reads = ReadCounter()
-        // The first read fails; the read that the Share tap starts succeeds once the gate opens.
         let fixture = try await Fixture(
             items: [ViewerShareSample.lead, ViewerShareSample.second],
             burstLoader: { _ in
                 if reads.next() == 1 { throw ReadFailure() }
                 await gate.arriveAndWait()
-                return whole
+                return [ViewerShareSample.lead, ViewerShareSample.second, ViewerShareSample.third]
             },
             releaseOnClose: { gate.open() })
         defer { fixture.close() }
@@ -188,20 +190,26 @@ final class MobileViewerShareWiringTests: XCTestCase {
         let enabledAfterFailure = try await fixture.waitForShareEnabledState(true)
         XCTAssertTrue(enabledAfterFailure, "Share is available after the failed read")
         XCTAssertTrue(fixture.tryActivatingShare())
-
-        // The tap reads the burst again, and Share is dimmed while that read runs.
         try await waitUntil { gate.arrivals >= 1 }
-        XCTAssertEqual(reads.count, 2, "a Share tap after a failed read must read the burst again")
-        let dimmedWhileReading = try await fixture.waitForShareEnabledState(false)
-        XCTAssertTrue(dimmedWhileReading, "Share must be dimmed while the burst is read again")
-        XCTAssertEqual(fixture.probe.events, [], "nothing is shared or refused while the read runs")
+        try await body(fixture, gate, reads)
+    }
 
-        gate.open()
-        let wholeShare = MobileViewerShareDecisionProbe.Event.shared(
-            nodeIDs: whole.map(\.uid.nodeID), failureMessage: String(localized: "viewer.share_failed_photos"))
-        try await waitUntil { !fixture.probe.events.isEmpty }
-        XCTAssertEqual(fixture.probe.events, [wholeShare], "the tap shares the whole series once it is read")
-        XCTAssertTrue(fixture.alertControllers().isEmpty, "a successful read shows no failure")
+    func testShareAfterAFailedReadReadsTheBurstAgainAndSharesTheWholeSeries() async throws {
+        try await afterTheShareTapStartedTheSecondRead { fixture, gate, reads in
+            // The tap reads the burst again, and Share is dimmed while that read runs.
+            XCTAssertEqual(reads.count, 2, "a Share tap after a failed read must read the burst again")
+            let dimmedWhileReading = try await fixture.waitForShareEnabledState(false)
+            XCTAssertTrue(dimmedWhileReading, "Share must be dimmed while the burst is read again")
+            XCTAssertEqual(fixture.probe.events, [], "nothing is shared or refused while the read runs")
+
+            gate.open()
+            let whole = [ViewerShareSample.lead, ViewerShareSample.second, ViewerShareSample.third]
+            let wholeShare = MobileViewerShareDecisionProbe.Event.shared(
+                nodeIDs: whole.map(\.uid.nodeID), failureMessage: String(localized: "viewer.share_failed_photos"))
+            try await waitUntil { !fixture.probe.events.isEmpty }
+            XCTAssertEqual(fixture.probe.events, [wholeShare], "the tap shares the whole series once it is read")
+            XCTAssertTrue(fixture.alertControllers().isEmpty, "a successful read shows no failure")
+        }
     }
 
     func testShareAfterAFailedReadShowsTheNoticeAgainWhenTheNewReadFails() async throws {
@@ -229,35 +237,16 @@ final class MobileViewerShareWiringTests: XCTestCase {
     }
 
     func testClosingTheViewerDuringTheShareRereadSharesNothing() async throws {
-        struct ReadFailure: Error {}
-        let whole = [ViewerShareSample.lead, ViewerShareSample.second, ViewerShareSample.third]
-        let gate = AsyncGate()
-        let reads = ReadCounter()
-        // The first read fails; the read that the Share tap starts waits until the viewer is closed.
-        let fixture = try await Fixture(
-            items: [ViewerShareSample.lead, ViewerShareSample.second],
-            burstLoader: { _ in
-                if reads.next() == 1 { throw ReadFailure() }
-                await gate.arriveAndWait()
-                return whole
-            },
-            releaseOnClose: { gate.open() })
-        defer { fixture.close() }
+        try await afterTheShareTapStartedTheSecondRead { fixture, gate, _ in
+            fixture.router.presentation = nil
+            try await waitUntil { fixture.root.presentedViewController == nil }
+            XCTAssertNil(fixture.root.presentedViewController, "the viewer closed while the read ran")
 
-        try await waitUntil { reads.count == 1 }
-        let enabledAfterFailure = try await fixture.waitForShareEnabledState(true)
-        XCTAssertTrue(enabledAfterFailure, "Share is available after the failed read")
-        XCTAssertTrue(fixture.tryActivatingShare())
-        try await waitUntil { gate.arrivals >= 1 }
-
-        fixture.router.presentation = nil
-        try await waitUntil { fixture.root.presentedViewController == nil }
-        XCTAssertNil(fixture.root.presentedViewController, "the viewer closed while the read ran")
-
-        // The read finishes after the viewer closed; its result must not share anything.
-        gate.open()
-        try await Task.sleep(for: .seconds(1))
-        XCTAssertEqual(fixture.probe.events, [], "a closed viewer shares nothing")
+            // The read finishes after the viewer closed; its result must not share anything.
+            gate.open()
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(fixture.probe.events, [], "a closed viewer shares nothing")
+        }
     }
 
     func testShareOfAPartlyKnownBurstThatTheReadDoesNotConfirmShowsTheBurstFailure() async throws {
