@@ -45,6 +45,7 @@ final class VideoFailureRetryTests: XCTestCase {
             (URLError(.cannotConnectToHost), .networkUnavailable),
             (URLError(.dnsLookupFailed), .networkUnavailable), (URLError(.cannotFindHost), .networkUnavailable),
             (TypedFailure(cause: .timedOut), .timedOut),
+            (Self.rateLimit, .quotaOrRateLimited),
         ]
         for (error, shown) in cases {
             let streamer = ScriptedStreamProvider(failures: [error])
@@ -140,21 +141,6 @@ final class VideoFailureRetryTests: XCTestCase {
             XCTAssertTrue(wait.requested.isEmpty, "\(failure)")
             model.stop()
         }
-    }
-
-    @MainActor
-    func testARateLimitIsRetriedWithTheProductionWaitsAndThenShowsTheFailure() async throws {
-        let streamer = ScriptedStreamProvider(failures: [Self.rateLimit])
-        let wait = ControlledWait()
-        let model = try makeModel(streamer: streamer, wait: wait)
-        model.start()
-
-        try await waitUntil { model.videoState.error != nil || wait.requested.count > 3 }
-        let calls = await streamer.calls
-        XCTAssertEqual(wait.requested, [.seconds(3), .seconds(8), .seconds(20)])
-        XCTAssertEqual(calls, 4, "the first attempt and one attempt after each wait")
-        XCTAssertEqual(model.videoState, .failed(.quotaOrRateLimited))
-        XCTAssertEqual(model.videoState.error?.isRetryable, true)
     }
 
     @MainActor
