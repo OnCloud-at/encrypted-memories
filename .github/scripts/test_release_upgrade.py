@@ -2,6 +2,7 @@
 """Behavior checks for release upgrade selection and the explicit override."""
 
 import unittest
+from functools import partial
 from unittest.mock import patch
 import json
 from pathlib import Path
@@ -14,9 +15,13 @@ import release_upgrade
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/upgrade-test"))
 from journey import run_cases
 from release_upgrade import (
-    UpgradeError, JOB_BUDGET_MINUTES, job_minutes, journey_points, select_sources, select_plan,
-    upgrade_matrix, plan_matrix, unbudgeted_matrix, validate_override, MAX_MATRIX_JOBS, MIN_IOS_JOBS, shard_count,
+    UpgradeError, JOB_BUDGET_MINUTES, job_minutes, journey_points, select_sources,
+    unbudgeted_matrix, validate_override, MAX_MATRIX_JOBS, MIN_IOS_JOBS, shard_count,
 )
+
+# Stress every capacity limit with all the points.
+upgrade_matrix = partial(release_upgrade.upgrade_matrix, rotation=None)
+plan_matrix = partial(release_upgrade.plan_matrix, rotation=None)
 
 REQUIRED_POINTS = {
     "backup.claimed", "backup.remoteReceipt", "backup.localRecord",
@@ -28,6 +33,7 @@ REQUIRED_POINTS = {
 def release(tag, published="2026-10-01T12:00:00Z", **changes):
     result = {
         "tag_name": tag,
+        "id": 101,
         "draft": False,
         "prerelease": "-" in tag,
         "published_at": published,
@@ -50,18 +56,53 @@ def insufficient_capacity():
     return capacity
 
 
-def script_with_config(root, change=lambda config: None):
+def script_with_config(root, change=lambda config: None, version="27.1", minimum=26):
     """A copy of the planner next to a changed copy of its checked-in configuration."""
     source = Path(__file__).with_name("release_upgrade.py")
-    script = root / "release_upgrade.py"
-    script.write_text(source.read_text())
+    script = root / ".github/scripts/release_upgrade.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    action = root / ".github/actions/prepare-apple-build/action.yml"
+    action.parent.mkdir(parents=True, exist_ok=True)
+    action.write_text(f'inputs:\n  xcode-version:\n    default: "{version}"\n')
+    for name in ("release_upgrade.py", "xcodegen_project.py", "ios_simulator.py"):
+        script.with_name(name).write_text(source.with_name(name).read_text())
+    (root / "project.yml").write_text(f'targets:\n  EncryptedMemoriesMobile:\n    deploymentTarget: "{minimum}.0"\n')
     config = json.loads(source.with_name("release_upgrade_config.json").read_text())
+    config["extra_macos_runners"] = []
     change(config)
-    (root / "release_upgrade_config.json").write_text(json.dumps(config))
+    script.with_name("release_upgrade_config.json").write_text(json.dumps(config))
     return script
 
 
 class ReleaseUpgradeTests(unittest.TestCase):
+    def setUp(self):
+        pins, _ = release_upgrade.configurations(27, [], 26)
+        scenario = patch.multiple(release_upgrade, PINS=pins, CONFIGURATIONS=tuple(pins),
+                                  OLDER_IOS=next(iter(pins)), RUNNER="xcode-27")
+        scenario.start()
+        self.addCleanup(scenario.stop)
+
+    def test_xcode_prefers_the_release_version_then_the_newest_stable_of_its_major(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(release_upgrade, "XCODE_VERSION", "30.1"):
+            root = Path(folder).resolve()
+            versions = {"Xcode.app": "30.3", "Xcode_30.1.app": "30.1", "Xcode-beta.app": "30.5",
+                        "Xcode_30.4.app": "30.4", "Xcode_31.app": "31.0"}
+
+            def identify(command, env, **kwargs):
+                version = versions[Path(env["DEVELOPER_DIR"]).parents[1].name]
+                build = "27A242d" if version == "30.4" else "30A1"
+                return f"Xcode {version}\nBuild version {build}"
+
+            for name in versions:
+                (root / name).mkdir()
+            with patch.object(subprocess, "check_output", side_effect=identify):
+                self.assertEqual(release_upgrade.newest_xcode("31", root), root / "Xcode_31.app/Contents/Developer")
+                for name in ("Xcode_30.1.app", "Xcode_30.4.app", "Xcode.app"):
+                    self.assertEqual(release_upgrade.newest_xcode("30", root), root / name / "Contents/Developer")
+                    (root / name).rmdir()
+                with self.assertRaisesRegex(UpgradeError, "No usable installation of Xcode 30"):
+                    release_upgrade.newest_xcode("30", root)
+
     def test_capacity_cannot_override_checked_in_runtime_pins(self):
         capacity = synthetic_capacity()
         capacity[0]["runtime_version"] = "26.4"
@@ -300,25 +341,6 @@ class ReleaseUpgradeTests(unittest.TestCase):
         with self.assertRaisesRegex(UpgradeError, "Unknown provisioning configuration"):
             release_upgrade.validate_configuration(dict(ios, os="25"))
 
-    def test_every_ios_configuration_must_state_default_runtime_and_exactly_one_sets_it(self):
-        pins = {key: dict(value) for key, value in release_upgrade.PINS.items()}
-        release_upgrade.validate_pins(pins)
-        missing = {key: dict(value) for key, value in pins.items()}
-        del missing[("iOS", "26", "iPhone")]["default_runtime"]
-        with self.assertRaisesRegex(UpgradeError, "default_runtime must be true or false"):
-            release_upgrade.validate_pins(missing)
-        wrong_type = {key: dict(value) for key, value in pins.items()}
-        wrong_type[("iOS", "26", "iPhone")]["default_runtime"] = "no"
-        with self.assertRaisesRegex(UpgradeError, "default_runtime must be true or false"):
-            release_upgrade.validate_pins(wrong_type)
-        for value in (False, True):
-            both = {key: dict(item) for key, item in pins.items()}
-            for key in both:
-                if key[0] == "iOS":
-                    both[key]["default_runtime"] = value
-            with self.assertRaisesRegex(UpgradeError, "Exactly one iOS configuration"):
-                release_upgrade.validate_pins(both)
-
     def test_an_override_replaces_only_the_configurations_it_names(self):
         override = [dict(synthetic_capacity()[1], case_gib=0.2)]
         jobs = upgrade_matrix(["a"], ["point.a", "point.b"], override)["include"]
@@ -413,139 +435,68 @@ class ReleaseUpgradeTests(unittest.TestCase):
                 result = subprocess.run([sys.executable, script, "--check-free-disk", root, value], capture_output=True)
                 self.assertNotEqual(result.returncode, 0, value)
 
-    def test_five_new_points_are_accepted_by_the_journey_list_contract(self):
-        journey = Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py"
-        points = journey_points(journey) + [f"extra.{index}" for index in range(5)]
-        case = type(self)("test_the_journey_lists_its_points_once_for_the_matrix")
-        result = unittest.TestResult()
-        with patch(__name__ + ".journey_points", return_value=points):
-            case.run(result)
-        self.assertTrue(result.wasSuccessful(), result.failures or result.errors)
+    def test_the_window_includes_its_boundary_and_always_keeps_the_last_stable(self):
+        target = release("v2.0.0-beta.3", "2027-03-12T12:00:00Z")
+        recent = release("v1.9.9", "2027-01-01T12:00:00Z")
+        old = release("v1.9.8", "2027-01-01T11:59:59Z")
+        beta = release("v2.0.0-beta.2", old["published_at"])
+        self.assertEqual(select_sources(target, [target, recent, old, beta]), ["v1.9.9"])
+        self.assertEqual(select_sources(target, [target, old, beta, release("v1.8.0")]), ["v1.9.8"])
+        self.assertEqual(select_sources(target, [target, recent, old, dict(beta, published_at=recent["published_at"])]),
+                         ["v1.9.9", "v2.0.0-beta.2"])
 
-        sources = ["v1.0.5", "v1.1.0", "v1.2.0"]
-        jobs = upgrade_matrix(sources, points, synthetic_capacity())["include"]
-        for platform, os_version, device in release_upgrade.CONFIGURATIONS:
-            calls = []
-            for job in jobs:
-                if (job["platform"], job["os"], job["device"]) == (platform, os_version, device):
-                    run_cases(job["sources"].split(), job["points"].split(), lambda source, point: calls.append((source, point)))
-            expected = Counter((source, point) for source in sources for point in points)
-            self.assertEqual(Counter(calls), expected, platform)
-            self.assertNotEqual(Counter(calls[:-1]), expected, "an omitted case must fail coverage")
-            self.assertNotEqual(Counter(calls + [calls[0]]), expected, "a repeated case must fail coverage")
-
-    def test_journey_contract_rejects_a_missing_or_duplicated_required_point(self):
-        journey = Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py"
-        points = journey_points(journey)
-        for broken in ([point for point in points if point != required] for required in REQUIRED_POINTS):
-            case = type(self)("test_the_journey_lists_its_points_once_for_the_matrix")
-            result = unittest.TestResult()
-            with patch(__name__ + ".journey_points", return_value=broken):
-                case.run(result)
-            self.assertFalse(result.wasSuccessful())
-        for broken in (points + [point] for point in points):
-            case = type(self)("test_the_journey_lists_its_points_once_for_the_matrix")
-            result = unittest.TestResult()
-            with patch(__name__ + ".journey_points", return_value=broken):
-                case.run(result)
-            self.assertFalse(result.wasSuccessful())
-
-    def test_stable_checks_every_supported_published_stable_predecessor(self):
-        target = release("v1.1.0", "2026-10-08T12:00:00Z")
-        history = [release("v1.0.5"), release("v1.0.3"), release("v1.0.4"), target]
-        self.assertEqual(select_sources(target, history), ["v1.0.5"])
-
-    def test_new_stable_releases_join_without_an_allowlist(self):
-        target = release("v1.3.0", "2026-10-08T12:00:00Z")
-        self.assertEqual(select_sources(target, [release("v1.0.4"), release("v1.0.5"),
-                                                release("v1.1.0"), release("v1.2.0"), target]),
-                         ["v1.0.5", "v1.1.0", "v1.2.0"])
-
-    def test_patch_keeps_each_historical_boundary_and_all_unrecorded_and_latest_installations(self):
-        points = journey_points(Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py")
-        sources = ["v1.0.5", "v1.1.0", "v1.2.0", "v1.2.1"]
-        recorded = sources[:2]
-        points.append("model.newBoundary")
-        jobs = upgrade_matrix(sources, points, recorded=recorded)["include"]
-        observed = Counter()
-        for job in jobs:
-            key = job["platform"], job["os"], job["device"]
-            self.assertLessEqual(job["planned_peak_gib"], job["available_gib"])
-            self.assertLessEqual(job["planned_minutes"], JOB_BUDGET_MINUTES)
-            run_cases(job["sources"].split(), job["points"].split(), lambda tag, point: observed.update([(key, tag, point)]))
-        self.assertEqual(len(jobs), len({(j['platform'], j['os'], j['device'], j['shard']) for j in jobs}))
-        for tag in sources:
-            for point in points:
-                copies = sum(observed[key, tag, point] for key in release_upgrade.CONFIGURATIONS)
-                self.assertEqual(copies, 1 if tag in recorded and point in REQUIRED_POINTS else 3, (tag, point))
-            for key in release_upgrade.CONFIGURATIONS:
-                covered = [p for p in points if observed[key, tag, p]]
-                self.assertEqual({p.split('.')[0] for p in covered}, {"backup", "model", "index", "thumbnail"})
-                if tag not in recorded:
-                    self.assertEqual(covered, points)
-        self.assertEqual(set(observed.values()), {1})
-        with patch.object(release_upgrade, 'MAX_MATRIX_JOBS', len(jobs) - 1), self.assertRaises(UpgradeError):
-            upgrade_matrix(sources, points, recorded=recorded)
-
-    def test_recorded_patch_requires_trusted_fixture_tree_and_exact_published_commits(self):
-        tags = ["v1.0.5", "v1.1.0", "v1.2.0"]
-        commit = 'c' * 40
-        fixture = commit + ':' + release_upgrade.FIXTURE_PATH
-        first, second = 'refs/tags/v1.0.5^{commit}', 'refs/tags/v1.1.0^{commit}'
-        revisions = {
-            fixture: 'd865ef600ec80c8d3ab5e0a9453f17f6de8d3ec0',
-            first: '79d55a3fb5e3537f429808c19cfc44b6ee4d3647',
-            second: '7ef71c53ed550ffcfe4408113cc19dac209e1a9c',
-        }
-        with patch.object(release_upgrade, 'revision', side_effect=revisions.__getitem__), \
-                patch.object(release_upgrade, 'presentation_only_patch', return_value=True):
-            choose = release_upgrade.recorded_sources
-            self.assertEqual(choose('v1.2.1', tags, commit, f'recorded-patch:v1.2.1@{commit}'), tags[:2])
-            self.assertEqual(choose('v1.1.1', tags[:2], commit, f'recorded-patch:v1.1.1@{commit}'), tags[:1])
-            for target in ('v1.3.0', 'v1.3.1', 'v1.2.1-beta.1', 'v1.2.1-rc.2'):
-                self.assertEqual(choose(target, tags, commit, f'recorded-patch:{target}@{commit}'), [])
-            for value in ('', 'recorded-patch', f'recorded-patch:v1.2.2@{commit}', 'recorded-patch:v1.2.1@' + 'd' * 40):
-                self.assertEqual(choose('v1.2.1', tags, commit, value), [])
-            self.assertEqual(choose('v1.2.1', tags, '', 'recorded-patch:v1.2.1@'), [])
-            # Change one input at a time. A second bad pin must not mask a missing check.
-            for ref, retained in ((fixture, []), (first, tags[1:2]), (second, tags[:1])):
-                for invalid in (None, 'b' * 40, '64a43b06ceb7d673b00c07b5cab57453c3914475'):
-                    with self.subTest(ref=ref, invalid=invalid), patch.dict(revisions, {ref: invalid}):
-                        self.assertEqual(choose('v1.2.1', tags, commit, f'recorded-patch:v1.2.1@{commit}'), retained)
-
-    def test_patch_never_reduces_the_matrix_for_store_changes_unknown_paths_or_unreadable_history(self):
-        tags = ['v1.0.5', 'v1.1.0', 'v1.2.0']
-        commit = 'c' * 40
-        profile = f'recorded-patch:v1.2.1@{commit}'
-        safe = b'iOSApp/Localizable.xcstrings\0README.md\0'
-        def revision(ref):
-            return release_upgrade.FIXTURE_TREE if ':' in ref else release_upgrade.RECORDED[ref.split('/')[2].split('^')[0]]
-        with patch.object(release_upgrade, 'revision', side_effect=revision), \
-                patch.object(subprocess, 'check_output') as diff:
-            diff.return_value = safe
-            self.assertEqual(release_upgrade.recorded_sources('v1.2.1', tags, commit, profile), tags[:2])
-            for changed in (b'', safe[:-1], safe + b'Packages/EncryptedMemoriesKit/Sources/UploadCore/Pending/PendingBackupStore.swift\0',
-                            safe + b'new-code/unknown.swift\0', safe + b'project.yml\0', safe + b'App/Other.xcstrings\0'):
-                diff.return_value = changed
-                self.assertEqual(release_upgrade.recorded_sources('v1.2.1', tags, commit, profile), [], changed)
-            diff.side_effect = subprocess.CalledProcessError(128, 'git')
-            self.assertEqual(release_upgrade.recorded_sources('v1.2.1', tags, commit, profile), [])
-
-    def test_beta_three_reports_the_exact_previous_beta_exception(self):
-        target = release("v1.1.0-beta.3", "2026-10-08T12:00:00Z")
-        plan = select_plan(target, [release("v1.0.5"), release("v1.1.0-beta.2"), target])
-        self.assertEqual(plan["sources"], ["v1.0.5"])
-        self.assertEqual(plan["untested"], ["v1.1.0-beta.2"])
-
-    def test_later_beta_with_entry_is_not_excepted(self):
-        target = release("v1.1.0-beta.4", "2026-10-08T12:00:00Z")
-        plan = select_plan(target, [release("v1.0.5"), release("v1.1.0-beta.3"), target])
-        self.assertEqual(plan, {"sources": ["v1.0.5", "v1.1.0-beta.3"], "untested": []})
-
-    def test_stable_one_one_does_not_select_or_except_a_beta(self):
-        target = release("v1.1.0", "2026-10-08T12:00:00Z")
-        self.assertEqual(select_plan(target, [release("v1.0.5"), release("v1.1.0-beta.2"), target]),
-                         {"sources": ["v1.0.5"], "untested": []})
+    def test_future_releases_rotate_complete_sources_across_the_newest_runtimes(self):
+        import run_journey
+        points = journey_points(Path(run_journey.__file__))
+        target = release("v10.0.0-beta.3")
+        history = [release(f"v9.0.{i}") for i in range(7)] + [release("v10.0.0-beta.2"), target]
+        pins, _ = release_upgrade.configurations(27, [], 28)
+        with patch.object(release_upgrade, "CONFIGURATIONS", tuple(pins)), self.assertRaisesRegex(UpgradeError, "iOS"):
+            release_upgrade.select_plan(target, history, points)
+        runtimes = [dict(version=v, identifier=run_journey.IOS_RUNTIME_PREFIX + v.replace(".", "-"),
+                         isAvailable=True, buildversion="A1") for v in ("28.5", "29.0", "29.3", "30.1", "30.2")]
+        for count, minimum in ((1, 29), (3, 29), (4, 29), (1, 30)):
+            labels = [f"xcode-{30 + i}" for i in range(count)]
+            systems = [("iOS", str(major)) for major in range(minimum, 31)]
+            systems.extend(("macOS", label.split("-")[1]) for label in labels)
+            rotation = target["id"] % len(systems)
+            with self.subTest(macs=count, minimum=minimum), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "release").write_text(json.dumps(target))
+                (root / "history").write_text(json.dumps(history))
+                script = script_with_config(root, lambda cfg: cfg.update(extra_macos_runners=["macos-26", *labels]), "30.1", minimum)
+                subprocess.run([sys.executable, script, "--journey", run_journey.__file__, "--release", root / "release",
+                                "--history", root / "history", "--output", root / "plan"], check=True, capture_output=True,
+                               env={"GITHUB_STEP_SUMMARY": str(root / "summary")})
+                selected = json.loads((root / "plan").read_text())
+                summary = (root / "summary").read_text()
+                self.assertIn("Skipped macos-26", summary)
+                self.assertEqual("Skipped iOS 29" in summary, minimum == 30)
+                self.assertEqual("not every system runs every group" in summary, len(systems) > 4)
+                self.assertIn(f"release ID modulo {len(systems)}", summary)
+                self.assertIn("Case limit 48: omitted", summary)
+                self.assertEqual(selected["sources"], ["v9.0.4", "v9.0.5", "v9.0.6", "v10.0.0-beta.2"])
+                self.assertEqual(selected["untested"], [f"v9.0.{i}" for i in range(4)])
+                self.assertEqual(selected["rotation"], rotation)
+                actual = Counter()
+                self.assertEqual([j["runner"] for j in selected["matrix"]["include"] if j["platform"] == "macOS"], labels)
+                for job in selected["matrix"]["include"]:
+                    self.assertLessEqual(job["planned_minutes"], JOB_BUDGET_MINUTES)
+                    self.assertLessEqual(job["planned_peak_gib"], job["available_gib"])
+                    self.assertIn(f"({job['runner']})", summary)
+                    platform, major = job["platform"], job["os"]
+                    if platform == "iOS":
+                        self.assertEqual(job["runner"], "xcode-30")
+                        self.assertEqual("download" in job, major == "29")
+                        runtime = run_journey.select_ios_runtime(runtimes, {"version": major + ".0"})
+                        self.assertEqual(runtime["version"], {"29": "29.3", "30": "30.2"}[major])
+                    else:
+                        self.assertEqual(job["runner"], "xcode-" + major)
+                        run_journey.verify_macos_host(major, major + ".2")
+                    actual.update((tag, point, (platform, major)) for tag in job["sources"].split() for point in job["points"].split())
+                self.assertEqual(actual, Counter((tag, point, systems[(i + rotation) % len(systems)])
+                                                 for tag in selected["sources"] for i, point in enumerate(points)))
+                self.assertEqual(sum(actual.values()), release_upgrade.CASE_LIMIT)
 
     def test_beta_adds_the_previous_published_beta(self):
         target = release("v1.1.0-beta.2", "2026-10-08T12:00:00Z")
@@ -588,28 +539,6 @@ class ReleaseUpgradeTests(unittest.TestCase):
         with self.assertRaises(UpgradeError):
             select_sources(target, [target, release("v1.0.5", prerelease=True)])
 
-    def test_stable_sources_cannot_be_excepted_even_if_the_list_changes(self):
-        target = release("v1.1.0")
-        with patch("release_upgrade.PREVIOUS_BETA_WITHOUT_ENTRY", frozenset({"v1.0.5"})):
-            self.assertEqual(select_plan(target, [release("v1.0.5"), target]),
-                             {"sources": ["v1.0.5"], "untested": []})
-
-    def test_cli_reports_the_previous_beta_exception_and_exports_selection(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            target = release("v1.1.0-beta.3", "2026-10-08T12:00:00Z")
-            (root / "release.json").write_text(json.dumps(target))
-            (root / "history.json").write_text(json.dumps([release("v1.0.5"), release("v1.1.0-beta.2"), target]))
-            subprocess.run([sys.executable, str(script_with_config(root)), "--journey", str(Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py"),
-                            "--release", str(root / "release.json"), "--history", str(root / "history.json"),
-                            "--output", str(root / "plan.json")], check=True, capture_output=True,
-                           env={"GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary"),
-                                "UPGRADE_PROVISIONING": json.dumps(synthetic_capacity())})
-            self.assertTrue((root / "summary").exists(), "The excluded beta is absent from the job summary")
-            self.assertIn("nicht getestet: v1.1.0-beta.2 (kein Prüfeinstieg)", (root / "summary").read_text())
-            self.assertIn('upgrade_sources=["v1.0.5"]', (root / "output").read_text())
-            self.assertIn("upgrade_overridden=false", (root / "output").read_text())
-
     def test_cli_plans_from_the_checked_in_capacity_and_names_the_source_of_each_number(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -625,7 +554,7 @@ class ReleaseUpgradeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             summary = (root / "summary").read_text()
             self.assertIn("release_upgrade_config.json (provision_minutes measured", summary)
-            self.assertIn("At 10 minutes per iOS 27 case, the longest iOS 27 job would need 76.0 minutes", summary)
+            self.assertIn("At 10 minutes per iOS 27 case, the longest iOS 27 job would need 36.0 minutes", summary)
             self.assertNotIn(release_upgrade.OVERRIDE_SOURCE, summary)
             # The optional variable replaces the named configuration and the summary says so.
             override = [dict(synthetic_capacity()[0], evidence="rehearsal numbers")]
@@ -661,7 +590,7 @@ class ReleaseUpgradeTests(unittest.TestCase):
     def test_the_journey_lists_its_points_once_for_the_matrix(self):
         journey = Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py"
         points = journey_points(journey)
-        self.assertTrue(REQUIRED_POINTS.issubset(points), REQUIRED_POINTS.difference(points))
+        self.assertEqual(REQUIRED_POINTS, set(points))
         self.assertEqual(len(set(points)), len(points))
         self.assertEqual(points[0], "backup.claimed")
 
@@ -767,7 +696,8 @@ class ReleaseUpgradeTests(unittest.TestCase):
             history = [release(f"v1.0.{index}") for index in range(5, 25)] + [target]
             (root / "release.json").write_text(json.dumps(target))
             (root / "history.json").write_text(json.dumps(history))
-            command = [sys.executable, str(Path(__file__).with_name("release_upgrade.py")),
+            command = [sys.executable, str(script_with_config(root)), "--journey",
+                       str(Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py"),
                        "--release", str(root / "release.json"), "--history", str(root / "history.json"),
                        "--output", str(root / "plan.json")]
             environment = {"GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary"),
@@ -863,9 +793,12 @@ class ReleaseUpgradeTests(unittest.TestCase):
             matrix = json.loads(line.removeprefix("upgrade_matrix="))
             self.assertEqual({job["platform"] for job in matrix["include"]}, {key[0] for key in release_upgrade.CONFIGURATIONS})
             summary = (root / "summary").read_text()
-            self.assertIn("iOS 26 iPhone 1-of-2 (6 points)", summary)
-            self.assertIn("iOS 27 iPhone 2-of-2 (6 points)", summary)
-            self.assertIn("macOS 27 host 1-of-1 (12 points)", summary)
+            self.assertIn("Rotate point assignments by 2", summary)
+            first = next(job for job in matrix["include"] if "backup.claimed" in job["points"].split())
+            self.assertEqual(first["platform"], "macOS")
+            self.assertIn("iOS 26 iPhone 1-of-2 (2 points)", summary)
+            self.assertIn("iOS 27 iPhone 2-of-2 (2 points)", summary)
+            self.assertIn("macOS 27 host 1-of-1 (4 points)", summary)
             self.assertEqual(json.loads((root / "plan.json").read_text())["matrix"], matrix)
 
     def test_no_override_needs_no_reason(self):
@@ -1184,7 +1117,8 @@ class AnnotationReadTests(unittest.TestCase):
             env["RUN_ID"] = "4242"
             snapshot = [{"run_id": 4242, **job} for job in jobs]
             (root / "jobs.json").write_text(json.dumps([{"total_count": len(jobs) if total is None else total, "jobs": snapshot}]))
-            completed = subprocess.run([sys.executable, str(Path(release_upgrade.__file__)), "--classify-jobs",
+            script = script_with_config(root, lambda cfg: cfg.update(extra_macos_runners=["xcode-28"]))
+            completed = subprocess.run([sys.executable, "-I", script, "--classify-jobs",
                                         str(root / "jobs.json"), attempt], capture_output=True, text=True, env=env)
             self.assertEqual(0, completed.returncode, completed.stderr)
             return (root / "output").read_text().splitlines(), (root / "summary").read_text()
@@ -1221,8 +1155,10 @@ class AnnotationReadTests(unittest.TestCase):
         other = dict(missing, id=1002, name=UPGRADE_JOB + " (2-of-3)")
         parent = dict(passed_job(), name="Report installed upgrade scope")
         notes = {1001: [note], 1002: [note]}
-        single, _ = self.classify([missing], notes)
-        self.assertIn("retry_job=1001", single)
+        for label in ("xcode-27", "xcode-28"):
+            single, _ = self.classify([dict(missing, labels=[label])], notes)
+            self.assertIn("retry_job=1001", single)
+        self.assertIn("retry=false", self.classify([dict(missing, labels=["xcode-29"])], notes)[0])
         self.assertIn("retry=false", self.classify([missing], notes, total=2)[0])
         self.assertIn("retry=false", self.classify([dict(missing, run_id=99)], notes)[0])
         both, _ = self.classify([missing, other, parent], notes)

@@ -79,26 +79,26 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     assert_equal "${{ steps.upgrade-plan.outputs.upgrade_matrix }}", @jobs.fetch("prepare").fetch("outputs").fetch("upgrade_matrix")
     plan = @jobs.fetch("prepare").fetch("steps").find { |step| step["id"] == "upgrade-plan" }
     refute_nil plan
-    assert_equal "${{ steps.revision.outputs.commit_sha }}", plan.dig("env", "TARGET_COMMIT")
-    assert_equal "${{ vars.RELEASE_UPGRADE_PROFILE }}", plan.dig("env", "UPGRADE_PROFILE")
-    sources = %w[v1.0.5 v1.1.0 v1.2.0]
-    [points, points + (1..5).map { |index| "extra.#{index}" }].each do |listed|
-      generated = IO.popen(["python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); " \
-        "import release_upgrade as r; print(json.dumps(r.upgrade_matrix(sys.argv[3:], sys.argv[2].split())))",
-                            File.expand_path(__dir__), listed.join(" "), *sources], &:read)
-      shards = JSON.parse(generated).fetch("include")
-      shards.group_by { |shard| [shard.fetch("platform"), shard.fetch("os"), shard.fetch("device")] }.each do |configuration, group|
-        covered = group.flat_map { |shard| shard.fetch("sources").split.product(shard.fetch("points").split) }
-        assert_equal sources.product(listed).sort, covered.sort, "#{configuration} must cover each release and point once"
-      end
-      assert_equal shards.length, shards.map { |shard| [shard.fetch("platform"), shard.fetch("os"), shard.fetch("device"), shard.fetch("shard")] }.uniq.length
+    assert_equal "${{ needs.prepare.outputs.apple_runner }}", @jobs.dig("build", "runs-on")
+    assert_equal @jobs.dig("build", "runs-on"), @jobs.dig("upload", "runs-on")
+    sources = %w[v1.1.0 v1.2.0 v1.2.1 v1.2.2]
+    generated = IO.popen(["python3", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); " \
+      "import release_upgrade as r; print(json.dumps(r.upgrade_matrix(sys.argv[3:], sys.argv[2].split())))",
+                          File.expand_path(__dir__), points.join(" "), *sources], &:read)
+    shards = JSON.parse(generated).fetch("include")
+    covered = shards.flat_map { |shard| shard.fetch("sources").split.product(shard.fetch("points").split) }
+    assert_equal sources.product(points).sort, covered.sort
+    shards.each { |shard| assert_operator shard.fetch("planned_minutes"), :<=, 165 }
+    if shards.count { |s| s["platform"] == "macOS" } == 1
+      ios = shards.select { |shard| shard["platform"] == "iOS" }.map { |shard| shard["os"] }.uniq
+      assert_equal({1 => 336, 2 => 448}.fetch(ios.length), shards.sum { |shard| shard.fetch("planned_minutes") })
     end
+    assert_equal shards.length, shards.map { |shard| [shard.fetch("platform"), shard.fetch("os"), shard.fetch("shard")] }.uniq.length
     run = @jobs.fetch("upgrade").fetch("steps").find { |step| step["name"] == "Test installed upgrades" }
     assert_equal "${{ matrix.points }}", run.fetch("env").fetch("UPGRADE_POINTS")
     assert_equal "${{ matrix.sources }}", run.fetch("env").fetch("UPGRADE_SOURCES")
     assert_equal "${{ matrix.os }}", run.fetch("env")["UPGRADE_OS"]
     assert_equal "${{ matrix.device }}", run.fetch("env")["UPGRADE_DEVICE"]
-    assert_equal "${{ matrix.runtime_version }}", run.fetch("env")["UPGRADE_RUNTIME_VERSION"]
     %w[UPGRADE_RUNTIME_ID UPGRADE_RUNTIME_BUILD].each { |name| refute run.fetch("env").key?(name), "#{name}: a build is not part of the pin" }
     assert_includes run.fetch("run"), '--points "${points[@]}"'
     artifact = @jobs.fetch("upgrade").fetch("steps").find { |step| step["name"] == "Retain upgrade evidence" }
@@ -126,18 +126,17 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     end
   end
 
-  def test_ios_26_runtime_is_provisioned_before_the_journey
+  def test_the_older_runtime_is_provisioned_before_the_journey
     steps = @jobs.fetch("upgrade").fetch("steps")
-    provision = steps.find { |step| step["id"] == "ios26-runtime" }
-    refute_nil provision, "iOS 26 needs an explicit runtime provisioning step"
-    assert_equal "needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS' && matrix.os == '26'", provision.fetch("if")
+    provision = steps.find { |step| step["id"] == "older-runtime" }
+    refute_nil provision, "The older runtime needs an explicit runtime provisioning step"
+    assert_equal "needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS' && matrix.download != ''", provision.fetch("if")
     assert_includes provision.fetch("run"), '-buildVersion "$UPGRADE_RUNTIME_VERSION"'
     selection = steps.find { |step| step["id"] == "ios-runtime" }
     refute_nil selection, "every iOS job selects and reports its runtime before the journey"
     assert_equal "needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS'", selection.fetch("if")
-    assert_equal({"UPGRADE_OS" => "${{ matrix.os }}", "UPGRADE_DEVICE" => "${{ matrix.device }}",
-                  "UPGRADE_RUNTIME_VERSION" => "${{ matrix.runtime_version }}"}, selection.fetch("env"))
-    assert_equal selection.fetch("env"), provision.fetch("env"), "use the same configuration for the probe and journey"
+    assert_equal({"UPGRADE_OS" => "${{ matrix.os }}", "UPGRADE_DEVICE" => "${{ matrix.device }}"}, selection.fetch("env"))
+    assert_equal selection.fetch("env").merge("DOWNLOAD_VERSION" => "${{ matrix.download }}"), provision.fetch("env"), "use the same configuration for the probe and journey"
     assert_includes selection.fetch("run"), 'run_journey.py --check-runtime'
     assert_includes selection.fetch("run"), '$GITHUB_STEP_SUMMARY'
     assert_operator steps.index(provision), :<, steps.index(selection)
@@ -355,10 +354,11 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     root = File.expand_path("../..", __dir__)
     classify = retry_step("classify", "Classify the failed jobs")
     rerun = retry_step("rerun", "Re-run the failed jobs once")
+    major = YAML.load_file(File.join(root, ".github/actions/prepare-apple-build/action.yml")).dig("inputs", "xcode-version", "default").to_i
     missing = {"status" => "completed", "conclusion" => "cancelled", "steps" => [], "runner_id" => 0,
-               "labels" => ["xcode-27"], "run_attempt" => 1, "started_at" => "2026-12-15T10:32:54Z", "completed_at" => "2026-12-15T11:57:33Z"}
+               "labels" => ["xcode-#{major}"], "run_attempt" => 1, "started_at" => "2026-12-15T10:32:54Z", "completed_at" => "2026-12-15T11:57:33Z"}
     note = [{"annotation_level" => "failure", "message" => "The job was not acquired by Runner of type hosted even after multiple attempts"}]
-    jobs = [1, 2].map { |id| missing.merge("id" => id, "name" => "Test installed upgrades on iOS 27 iPhone (#{id}-of-3)") }
+    jobs = [1, 2].map { |id| missing.merge("id" => id, "name" => "Test installed upgrades on iOS #{major} iPhone (#{id}-of-3)") }
     jobs << missing.merge("id" => 3, "name" => @jobs.dig("upgrade-scope", "name"), "conclusion" => "success", "runner_id" => 42)
     Dir.mktmpdir do |dir|
       env = write_fake_gh(dir, jobs: jobs, annotations: {1 => note, 2 => note}).merge("RUN_ID" => "4242", "RUN_ATTEMPT" => "1")
@@ -390,7 +390,7 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     upgrade = @jobs.fetch("upgrade").fetch("steps")
     report = upgrade.find { |step| step["name"] == "Report blocked release" }
     assert_equal "${{ steps.disk.outcome }}", report.fetch("env").fetch("DISK_OUTCOME")
-    assert_equal "${{ steps.ios26-runtime.outcome }}", report.fetch("env").fetch("RUNTIME_OUTCOME")
+    assert_equal "${{ steps.older-runtime.outcome }}", report.fetch("env").fetch("RUNTIME_OUTCOME")
     assert_equal "${{ steps.ios-runtime.outcome }}", report.fetch("env").fetch("SELECTION_OUTCOME")
     assert_includes report.fetch("run"), "$SELECTION_OUTCOME"
     assert_includes report.fetch("run"), "$DISK_OUTCOME"
@@ -398,7 +398,7 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
   end
 
   def test_runtime_provisioning_accepts_every_build_of_the_pinned_version_and_rejects_another_version_or_a_missing_runtime
-    provision = @jobs.fetch("upgrade").fetch("steps").find { |step| step["id"] == "ios26-runtime" }.fetch("run")
+    provision = @jobs.fetch("upgrade").fetch("steps").find { |step| step["id"] == "older-runtime" }.fetch("run")
     selection = @jobs.fetch("upgrade").fetch("steps").find { |step| step["id"] == "ios-runtime" }.fetch("run")
     root = File.expand_path("../..", __dir__)
     Dir.mktmpdir do |dir|
@@ -455,7 +455,7 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
       end
       summary = File.join(dir, "summary.md")
       env = {"PATH" => "#{bin}:#{ENV.fetch('PATH')}", "RUNNER_TEMP" => dir, "HOME" => dir, "GITHUB_STEP_SUMMARY" => summary,
-             "UPGRADE_RUNTIME_VERSION" => "26.5", "UPGRADE_OS" => "26", "UPGRADE_DEVICE" => "iPhone"}
+             "DOWNLOAD_VERSION" => "26.5", "UPGRADE_OS" => "26", "UPGRADE_DEVICE" => "iPhone"}
       quiet = {chdir: root, out: File::NULL, err: File::NULL}
       assert system(env.merge("DOWNLOAD_FAIL" => "1"), "bash", "-c", provision, **quiet), "use the installed runtime without a download"
       File.write(File.join(dir, "broken-query"), "")
@@ -541,7 +541,7 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
       assert system({ "GITHUB_STEP_SUMMARY" => report }, "bash", "-c", scope.fetch("run"))
       summary = File.read(report)
       assert_includes summary, "macOS-Keychain-Persistenz über das Update wird nicht im Prüfbau geprüft"
-      assert_includes summary, "immediate v1.0.5 Enable-to-SIGKILL"
+      assert_includes summary, "requires consent already saved on disk"
       assert_includes summary, "CFBundleShortVersionString and CFBundleVersion"
       assert_includes summary, "string-for-string"
       assert_includes summary, "External authentication-header acceptance remains unverified"

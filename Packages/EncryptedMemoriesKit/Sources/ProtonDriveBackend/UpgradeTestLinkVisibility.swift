@@ -7,17 +7,16 @@
             Self.linkVisibility(of: linkIDs, activeLinkIDs: Set(try await links().map(\.id)))
         }
 
-        /// The synthetic server lists links without a state or role record. With the stricter root rule (#876), its
-        /// answers must carry explicit photo state, so every released version counts them as backed up roots and
-        /// avoids re-uploads that fail the duplicate-upload gate. The initializer omits `hasExplicitState` on
-        /// purpose: its fail-closed default supplies false, so no series check counts these answers.
+        /// The server lists only committed main photos. A link absent from that list has no confirmed state.
         static func linkVisibility(of linkIDs: [String], activeLinkIDs: Set<String>) -> [String: RemoteLinkVisibility] {
             Dictionary(
-                uniqueKeysWithValues: linkIDs.map {
-                    (
-                        $0,
+                uniqueKeysWithValues: linkIDs.map { linkID in
+                    let isActive = activeLinkIDs.contains(linkID)
+                    return (
+                        linkID,
                         RemoteLinkVisibility(
-                            isActive: activeLinkIDs.contains($0), mainPhotoLinkID: nil, hasExplicitPhotoState: true)
+                            isActive: isActive, mainPhotoLinkID: nil, hasExplicitState: isActive,
+                            hasExplicitPhotoState: true)
                     )
                 })
         }

@@ -8,7 +8,6 @@ import shutil
 import sys
 import subprocess
 import tempfile
-import tarfile
 import io
 import unittest
 from unittest.mock import patch
@@ -26,7 +25,7 @@ from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/upgrade-test'))
 import build_apps
-from build_apps import apply_overlay, Build, PAYLOAD, publish_product
+from build_apps import Build, publish_product
 from journey import JourneyError, run_cases
 from server import FixtureServer
 import run_journey
@@ -677,7 +676,11 @@ with SigningIdentity(root) as signer:
 
         only_system_failure = result_tree(system_suite)
         mixed_result = result_tree(system_suite, failed_node('Test Suite', 'UpgradeJourneyUITests', []))
+        loading = 'Timed out while loading Accessibility.'
+        future = log.replace(reason, loading).replace('XCTDaemonErrorDomain Code=18', 'com.apple.dt.XCTest.XCTFuture Code=1000')
         variants = [
+            ('iOS', future, only_system_failure.replace(reason, loading), 65, 0),
+            ('iOS', future, only_system_failure, 65, None),
             ('iOS', log, only_system_failure, 65, 0),
             ('iOS', log, only_system_failure, 65, 65),
             ('iOS', "Test Case '-[UpgradeJourneyUITests testInstalledAppJourney]' started.\n" + log,
@@ -692,8 +695,9 @@ with SigningIdentity(root) as signer:
             ('macOS', log, only_system_failure, 65, None),
         ]
         for platform, first_log, tree, first_exit, second_exit in variants:
-            with self.subTest(platform=platform, log=first_log, tree=tree, exits=(first_exit, second_exit)),                     tempfile.TemporaryDirectory() as directory:
-                case = Path(directory)
+            with self.subTest(platform=platform, log=first_log, tree=tree, exits=(first_exit, second_exit)), \
+                    tempfile.TemporaryDirectory() as directory:
+                case = Path(directory) / 'case'
                 app = run_journey.InstalledApp.__new__(run_journey.InstalledApp)
                 app.simulator = 'OWN-DEVICE' if platform == 'iOS' else None
                 app.launch_arguments = ['existing fixture']
@@ -727,8 +731,9 @@ with SigningIdentity(root) as signer:
                 results = [tree, self.verification_result(('testInstalledAppJourney', 'Passed'))]
                 with patch.object(run_journey, 'ui_run', side_effect=run_test), patch.object(run_journey, 'stop_group'), \
                         patch.object(run_journey.subprocess, 'check_output', side_effect=results), outcome:
-                    run_journey.verify_ui('runner', app, platform, 'thumbnail.beforeLoad', case, 'case')
-                first = case / 'verify-attempt-1'
+                    run_journey.run_with_retry(case, 'case', lambda retry: run_journey.verify_ui(
+                        'runner', app, platform, 'thumbnail.beforeLoad', case, retry))
+                first = case.with_name('case-attempt-1')
                 latest = 'first' if second_exit is None else 'second'
                 self.assertEqual((case / 'verify.xcresult/attempt').read_text(), latest)
                 self.assertEqual((case / 'verify-ui.log').read_text(), first_log if latest == 'first' else log)
@@ -797,6 +802,9 @@ with SigningIdentity(root) as signer:
         self.assertEqual(str(error), 'v1.0.5 / index.embed: UI verification failed (1); ' + ended)
         error, _, _, _ = self.run_case_on_a_virtual_clock(prepare_startup=1, verify_startup=1, verify_code=1)
         self.assertEqual(str(error), 'v1.0.5 / index.embed: UI verification failed (1)')
+        error, events, _, _ = self.run_case_on_a_virtual_clock(1, 1, verify_code=65)
+        self.assertIn('UI verification failed (65)', str(error))
+        self.assertEqual(events, ['ui-prepare', 'kill-old', 'ui-verify'])
 
     # The pin is an iOS version, never a build (#1773). The release runtime of a version has the identifier iOS-<major>-<minor>;
     # one version can be installed with several builds, and the hosted image also lists variants under another identifier.
@@ -908,16 +916,6 @@ with SigningIdentity(root) as signer:
         with self.assertRaisesRegex(JourneyError, 'No iOS Simulator runtime of 27.2 or newer'):
             run_journey.select_ios_runtime(self.HOSTED_IMAGE_RUNTIMES[:2] + self.HOSTED_IMAGE_RUNTIMES[3:], self.pin('27.2'))
 
-    def test_the_pins_name_versions_and_local_runs_default_to_ios_27(self):
-        self.assertEqual({(key[1], key[2]) for key in run_journey.CONFIGURATIONS if key[0] == 'iOS'},
-                         {('26', 'iPhone'), ('27', 'iPhone')})
-        for key, pin in run_journey.PINS.items():
-            if key[0] == 'iOS':
-                self.assertRegex(pin['runtime_version'], r'^[0-9]+\.[0-9]+$')
-                self.assertNotIn('runtime_build', pin)
-                self.assertNotIn('runtime_build_alternatives', pin)
-        self.assertEqual(run_journey.IOS_RUNTIME, self.pin(run_journey.PINS[('iOS', '27', 'iPhone')]['runtime_version']))
-
     def test_an_explicit_version_selects_the_installed_runtime_and_the_simulator_binds_its_bundle(self):
         runtimes = [self.installed('26.5', '23F73'), self.installed('26.5', '23F77'), self.installed('27.2', '24B8117')]
         create, calls, app = self.run_app(runtimes, {'UPGRADE_OS': '26', 'UPGRADE_RUNTIME_VERSION': '26.5'})
@@ -948,6 +946,11 @@ with SigningIdentity(root) as signer:
                 command.assert_not_called()
 
     def test_a_runtime_failure_ends_before_any_device_exists(self):
+        runtimes = [self.installed('27.2', '24B114'), self.installed('18.5', '22F76')]
+        for major in ('26', '18'):
+            create, calls, error = self.run_app(runtimes, {'UPGRADE_OS': major})
+            self.assertIsNone(create)
+            self.assertRegex(str(error), f'No iOS {major} Simulator runtime is installed')
         for runtimes, message in (([self.installed('26.5', '23F77')], 'No iOS 27 Simulator runtime is installed'),
                                   ([self.installed('27.2', '24B8117', isAvailable=False)], 'installed but unavailable')):
             create, calls, error = self.run_app(runtimes, {'UPGRADE_OS': '27', 'UPGRADE_RUNTIME_VERSION': '27.2'})
@@ -1099,8 +1102,10 @@ with SigningIdentity(root) as signer:
     def test_the_preflight_and_each_install_use_the_newest_compatible_runtime_of_the_requested_major(self):
         runtimes = self.HOSTED_IMAGE_RUNTIMES + [
             self.installed('26.5', '23F77'), self.installed('26.6', '23G1'), self.installed('27.3', '24C1'),
-            self.installed('27.4', '24D1', supportedDeviceTypes=[{'name': 'iPhone Duo'}])]
-        for env, expected in [({}, '24C1'), ({'UPGRADE_OS': '27', 'UPGRADE_RUNTIME_VERSION': '27.2'}, '24C1'),
+            self.installed('27.4', '24D1', supportedDeviceTypes=[{'name': 'iPhone Duo'}]), self.installed('28.1', '25A1')]
+        for env, expected in [({}, '25A1'), ({'UPGRADE_OS': '27'}, '24C1'),
+                              ({'UPGRADE_OS': '26'}, '23G1'),
+                              ({'UPGRADE_OS': '27', 'UPGRADE_RUNTIME_VERSION': '27.2'}, '24C1'),
                               ({'UPGRADE_OS': '26', 'UPGRADE_RUNTIME_VERSION': '26.5'}, '23G1')]:
             with self.subTest(env=env), patch.dict(os.environ, env, clear=True):
                 with patch.object(run_journey, 'output', return_value=json.dumps({'runtimes': runtimes})), \
@@ -1113,22 +1118,24 @@ with SigningIdentity(root) as signer:
 
     def test_the_requested_macos_must_be_configured_and_run_on_the_host(self):
         run_journey.verify_macos_host('27', '27.1')
-        for expected, actual in (('26', '26.5'), ('27', '26.5'), ('28', '28.0'), ('27', '270.1')):
+        run_journey.verify_macos_host('28', '28.0')
+        for expected, actual in (('27', '26.5'), ('27', '270.1')):
             with self.subTest(expected=expected, actual=actual), self.assertRaisesRegex(JourneyError, 'does not match the requested OS'):
                 run_journey.verify_macos_host(expected, actual)
 
     def test_boot_failure_still_deletes_only_the_owned_simulator(self):
         create, calls, error = self.run_app([self.installed('27.2', '24B8117')], {'UPGRADE_RUNTIME_VERSION': '27.2'},
-                                            boot_error=JourneyError('boot failed'))
+                                            boot_error=subprocess.CalledProcessError(1, 'simctl'))
+        self.assertIsInstance(error, run_journey.StartupFailure)
         self.assertRegex(str(error), 'boot failed')
         self.assertEqual(calls[-1], ['xcrun', 'simctl', 'delete', 'OWN-DEVICE'])
 
     @unittest.skipUnless(os.environ.get('UPGRADE_NATIVE_TARGET'), 'Native install-over rehearsal is opt-in')
     def test_native_journey_keeps_another_booted_simulator(self):
+        device, runtime = run_journey.simulator_target()
         sentinel = run_journey.output(['xcrun', 'simctl', 'create',
             'EncryptedMemoriesUpgradeIsolation-' + uuid.uuid4().hex,
-            'com.apple.CoreSimulator.SimDeviceType.iPhone-17',
-            'com.apple.CoreSimulator.SimRuntime.iOS-' + run_journey.IOS_RUNTIME['version'].replace('.', '-')])
+            device, runtime['bundlePath']])
         try:
             run_journey.command(['xcrun', 'simctl', 'boot', sentinel])
             run_journey.command(['xcrun', 'simctl', 'bootstatus', sentinel, '-b'])
@@ -1140,7 +1147,7 @@ with SigningIdentity(root) as signer:
             args = ['bash', str(repo / 'scripts/test-release-upgrade.sh'), '--target',
                     os.environ['UPGRADE_NATIVE_TARGET'], '--release-tag',
                     os.environ.get('UPGRADE_RELEASE_TAG') or os.environ['UPGRADE_NATIVE_TARGET'],
-                    '--sources', 'v1.0.5', '--platform', 'iOS']
+                    '--sources', os.environ['UPGRADE_NATIVE_SOURCE'], '--platform', 'iOS']
             if os.environ.get('UPGRADE_NATIVE_WORKING_COPY') == '1':
                 args.append('--working-copy')
             run_journey.command(args, cwd=repo)
@@ -1164,6 +1171,7 @@ import os, signal, sys
 from pathlib import Path
 from unittest.mock import patch
 os.environ['UPGRADE_NATIVE_QUERY_TARGET'] = 'HEAD'
+os.environ['UPGRADE_NATIVE_SOURCE'] = 'v1.1.0'
 sys.path.insert(0, sys.argv[1])
 from test_upgrade_journey import UpgradeJourneyTests
 import run_journey
@@ -1209,7 +1217,7 @@ else:
         root = Path(os.environ.get('ENCRYPTED_MEMORIES_BUILD_ROOT',
                     str(Path.home() / 'Developer/xcode/EncryptedMemories'))) / 'UpgradeCheck'
         argv = ['run_journey.py', '--repo', str(repo), '--automation', str(repo), '--root', str(root),
-                '--target', os.environ['UPGRADE_NATIVE_QUERY_TARGET'], '--sources', 'v1.0.5',
+                '--target', os.environ['UPGRADE_NATIVE_QUERY_TARGET'], '--sources', os.environ['UPGRADE_NATIVE_SOURCE'],
                 '--platform', os.environ.get('UPGRADE_NATIVE_QUERY_PLATFORM', 'macOS'),
                 '--points', 'model.partial']
         if os.environ.get('UPGRADE_NATIVE_WORKING_COPY') == '1':
@@ -1257,7 +1265,7 @@ else:
             (evidence / 'toolchain.json').write_text(json.dumps({
                 'xcode': run_journey.output(['xcodebuild', '-version']), 'platform': platform}) + '\n')
             target = os.environ['UPGRADE_NATIVE_SEED_TARGET']
-            for tag in [target, 'v1.0.5']:
+            for tag in [target, os.environ['UPGRADE_NATIVE_SOURCE']]:
                 with self.subTest(tag=tag):
                     metadata = run_journey.release_metadata(repo, repo, os.environ.get('UPGRADE_RELEASE_TAG') or target) if tag == target else None
                     build = build_app(repo, repo, tag, platform, root, metadata=metadata,
@@ -1377,88 +1385,6 @@ else:
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('exactly 32 ASCII hexadecimal characters', result.stderr)
 
-    def test_historical_overlays_apply_to_the_exact_published_tag(self):
-        repo = Path(__file__).resolve().parents[2]
-        overlay = repo / 'scripts/upgrade-test/overlays'
-        for tag, metadata in json.loads((overlay / 'versions.json').read_text()).items():
-            with self.subTest(tag=tag), tempfile.TemporaryDirectory() as root:
-                sha = subprocess.check_output(['git', 'rev-parse', tag + '^{commit}'], cwd=repo, text=True).strip()
-                self.assertEqual(sha, metadata['commit'])
-                archive = subprocess.check_output(['git', 'archive', sha, 'Packages/EncryptedMemoriesKit/Sources'], cwd=repo)
-                with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
-                    tree.extractall(root, filter='data')
-                subprocess.run(['git', 'apply', '--check', '--unidiff-zero', str(overlay / (tag + '.patch'))], cwd=root, check=True)
-
-    def test_release_with_its_own_test_entry_applies_only_its_reviewed_patch(self):
-        repo = Path(__file__).resolve().parents[2]
-        sha = subprocess.check_output(['git', 'rev-parse', 'v1.1.0-beta.3^{commit}'], cwd=repo, text=True).strip()
-        sources = 'Packages/EncryptedMemoriesKit/Sources'
-        with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
-            archive = subprocess.check_output(['git', 'archive', sha, sources], cwd=repo)
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
-                tree.extractall(root, filter='data')
-            before = {path.relative_to(root): path.read_bytes() for path in root.rglob('*') if path.is_file()}
-            apply_overlay(root, repo, 'v1.1.0-beta.3', sha)
-            after = {path.relative_to(root): path.read_bytes() for path in root.rglob('*') if path.is_file()}
-            metal = Path(sources) / 'MetalRenderingCore/Metal3RuntimeCapability.swift'
-            self.assertEqual(sorted(path for path in after if after[path] != before.get(path)), [metal],
-                             'The release keeps its own test entry; only the reviewed patch changes')
-            self.assertIn('#if ENCRYPTED_MEMORIES_UPGRADE_TEST && os(macOS)', after[metal].decode())
-        with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
-            (root / sources / 'PhotosCore').mkdir(parents=True)
-            (root / sources / 'PhotosCore/UpgradeTestProbe.swift').touch()
-            with self.assertRaisesRegex(JourneyError, 'no reviewed overlay'):
-                apply_overlay(root, repo, 'v1.1.0-beta.3', 'a' * 40)
-            apply_overlay(root, repo, 'v1.1.0', 'b' * 40)
-
-    def test_release_without_its_own_test_entry_receives_the_patch_and_the_test_entry(self):
-        repo = Path(__file__).resolve().parents[2]
-        sha = subprocess.check_output(['git', 'rev-parse', 'v1.0.5^{commit}'], cwd=repo, text=True).strip()
-        sources = Path('Packages/EncryptedMemoriesKit/Sources')
-        with tempfile.TemporaryDirectory() as root:
-            root = Path(root)
-            archive = subprocess.check_output(['git', 'archive', sha, str(sources)], cwd=repo)
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
-                tree.extractall(root, filter='data')
-            self.assertFalse((root / sources / 'PhotosCore/UpgradeTestProbe.swift').exists())
-            apply_overlay(root, repo, 'v1.0.5', sha)
-            pinned = repo / 'scripts/upgrade-test/overlays/v1.0.5.payload'
-            for relative in PAYLOAD:
-                with self.subTest(file=relative):
-                    expected = pinned / relative if (pinned / relative).is_file() else repo / sources / relative
-                    self.assertEqual((root / sources / relative).read_bytes(), expected.read_bytes())
-            # v1.0.5 has no UploadNetworkReservation; the candidate's backend stub since #711 needs it,
-            # so v1.0.5 must receive the pinned stub from before #711.
-            backend = 'ProtonDriveBackend/UpgradeTestBackend.swift'
-            self.assertTrue((pinned / backend).is_file())
-            self.assertNotEqual((root / sources / backend).read_bytes(), (repo / sources / backend).read_bytes())
-            metal = (root / sources / 'MetalRenderingCore/Metal3RuntimeCapability.swift').read_text()
-            self.assertIn('#if ENCRYPTED_MEMORIES_UPGRADE_TEST && os(macOS)', metal)
-
-    def test_a_pinned_test_entry_file_must_belong_to_a_release_without_its_own_entry(self):
-        repo = Path(__file__).resolve().parents[2]
-        sources = Path('Packages/EncryptedMemoriesKit/Sources')
-        with tempfile.TemporaryDirectory() as directory:
-            root, automation = Path(directory) / 'source', Path(directory) / 'automation'
-            shutil.copytree(repo / 'scripts/upgrade-test/overlays', automation / 'scripts/upgrade-test/overlays')
-            (root / sources / 'PhotosCore').mkdir(parents=True)
-            (root / sources / 'PhotosCore/UpgradeTestProbe.swift').touch()
-            pinned = automation / 'scripts/upgrade-test/overlays/v1.1.0-beta.3.payload'
-            (pinned / 'ProtonDriveBackend').mkdir(parents=True)
-            (pinned / 'ProtonDriveBackend/UpgradeTestBackend.swift').touch()
-            with self.assertRaisesRegex(JourneyError, 'has its own test entry'):
-                apply_overlay(root, automation, 'v1.1.0-beta.3', 'a' * 40)
-            (root / sources / 'PhotosCore/UpgradeTestProbe.swift').unlink()
-            shutil.rmtree(pinned)
-            pinned = automation / 'scripts/upgrade-test/overlays/v1.0.5.payload'
-            shutil.rmtree(pinned)
-            (pinned / 'ProtonDriveBackend').mkdir(parents=True)
-            (pinned / 'ProtonDriveBackend/UpgradeTestBackendTypo.swift').touch()
-            with self.assertRaisesRegex(JourneyError, 'outside the test-entry payload'):
-                apply_overlay(root, automation, 'v1.0.5', 'a' * 40)
-
     def test_a_rebuilt_product_replaces_its_restored_copy(self):
         # Release run 38171860265 saved the macOS candidate product. A later gate restored it without its source,
         # rebuilt the candidate, and copying over the restored framework symlinks failed with "File exists".
@@ -1509,8 +1435,8 @@ else:
                     (private / 'DerivedData.noindex/Build/Products/Release-iphonesimulator/App.app').mkdir(parents=True)
 
             with patch.object(build_apps, 'output', return_value='a' * 40), patch.object(build_apps, 'command', command), \
-                    patch.object(build_apps, 'source_tree'), patch.object(build_apps, 'apply_overlay'), \
-                    patch.object(build_apps, 'test_project'), patch.object(build_apps, 'verify_bundle_metadata'):
+                    patch.object(build_apps, 'source_tree'), \
+                    patch.object(build_apps, 'require_test_entry'), patch.object(build_apps, 'test_project'), patch.object(build_apps, 'verify_bundle_metadata'):
                 result = build_apps.build_app(root, root, tag, 'iOS', root, historical=candidate is not None,
                                               metadata={'tag': tag, 'commit': 'a' * 40, 'version': tag[1:], 'build_number': '1'},
                                               candidate_source=candidate)
@@ -1561,8 +1487,8 @@ else:
 
     def test_unknown_predecessor_without_entry_fails(self):
         with tempfile.TemporaryDirectory() as root:
-            with self.assertRaisesRegex(JourneyError, 'no reviewed overlay'):
-                apply_overlay(Path(root), Path(__file__).resolve().parents[2], 'v1.2.0', 'a' * 40)
+            with self.assertRaisesRegex(JourneyError, 'no installed-upgrade entry'):
+                build_apps.require_test_entry(Path(root))
 
     def test_fixture_server_keeps_a_burst_of_connections_while_its_accept_loop_is_busy(self):
         with tempfile.TemporaryDirectory() as root:
@@ -1816,13 +1742,22 @@ else:
                 self.verification_result(journey).replace('UpgradeJourneyUITests/', 'AnotherSuite/'),
                 self.verification_result(journey).replace('"Test Plan"', '"Other Plan"'),
                 self.verification_result(journey).replace('"Passed"', '"Failed"', 1),
-                '{"testNodes":[]}', 'invalid bundle', subprocess.TimeoutExpired('xcresulttool', 20)]:
+                '{"testNodes":[]}', 'invalid bundle']:
             with self.subTest(result=result):
                 error, events, _, _ = self.run_case_on_a_virtual_clock(1, 1, verification_result=result)
-                self.assertIsInstance(error, JourneyError)
+                self.assertEqual(error.kind, 'journey result unconfirmed')
                 self.assertIn('testInstalledAppJourney', str(error))
                 self.assertEqual(events.count('ui-verify'), 1)
                 self.assertFalse(any(line.startswith('PASS ') for line in self.summary_lines))
+
+        expired = subprocess.TimeoutExpired('xcresulttool', 60)
+        for last in [expired, self.verification_result(journey)]:
+            error, events, _, _ = self.run_case_on_a_virtual_clock(1, 1, verification_result=[expired, last])
+            self.assertEqual(error is None, last is not expired)
+            if error:
+                self.assertEqual(error.kind, 'retry exhausted')
+            self.assertEqual(events.count('ui-verify'), 1)
+            self.assertEqual(sum('Retrying once' in line for line in self.summary_lines), 1)
 
     def run_case_on_a_virtual_clock(
             self, prepare_startup, verify_startup, act=20, reach_at=None, app_ended=None, ended_after_start=False, verify_code=0,
@@ -1938,6 +1873,7 @@ else:
             run.retired = run.stopped = True
 
         def ui(runner, destination, point, phase, case, *_):
+            (case / (phase + '-ui.log')).touch()
             runs.append(Run(case / (phase + '-ui.log'), prepare_startup if phase == 'prepare' else verify_startup,
                             reach_at if phase == 'prepare' else None, verify_code if phase == 'verify' else 0,
                             verify_act if phase == 'verify' else None))
@@ -1960,7 +1896,7 @@ else:
                     patch.object(run_journey, 'output', side_effect=lambda args, *_, **__: '128' if args == ['sysctl', '-n', 'kern.ipc.somaxconn'] else 'arm64'), \
                     patch.object(run_journey, 'summary', side_effect=self.summary_lines.append), \
                     patch.object(run_journey, 'verify_bundle_metadata', return_value={}), \
-                    patch.object(run_journey.subprocess, 'check_output', side_effect=[verification_result]), \
+                    patch.object(run_journey.subprocess, 'check_output', side_effect=verification_result if isinstance(verification_result, list) else [verification_result]), \
                     patch.object(run_journey, 'InstalledApp', App), patch.object(run_journey, 'FixtureServer', Server), \
                     patch.object(run_journey, 'ui_run', side_effect=ui), patch.object(run_journey, 'stop_group', retire), \
                     patch.object(run_journey, 'sample_runner'), patch.object(run_journey, 'time', Clock), \
@@ -1994,13 +1930,15 @@ else:
 
     def test_ui_runner_budgets_stay_bounded(self):
         for prepare, verify, act, message, elapsed in [
-                (None, 1, 20, 'index.embed preparation: xcodebuild did not start the UI test within 600 s', 600),
-                (1, None, 20, 'index.embed verification: xcodebuild did not start the UI test within 600 s', 621),
+                (None, 1, 20, 'index.embed preparation: xcodebuild did not start the UI test within 600 s', 1200),
+                (1, None, 20, 'index.embed verification: xcodebuild did not start the UI test within 600 s', 1242),
                 (10, 1, 181, 'did not reach index.embed', 190)]:
             with self.subTest(prepare=prepare, verify=verify, act=act):
                 error, events, now, _ = self.run_case_on_a_virtual_clock(prepare, verify, act)
                 self.assertRegex(str(error), message)
                 self.assertAlmostEqual(now, elapsed, delta=1)
+                self.assertEqual(events.count('ui-prepare'), 2 if None in (prepare, verify) else 1)
+                self.assertEqual(error.kind, 'retry exhausted' if None in (prepare, verify) else 'journey assertion failed')
 
 
 if __name__ == '__main__':

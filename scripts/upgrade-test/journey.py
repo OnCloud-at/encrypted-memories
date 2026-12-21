@@ -2,12 +2,16 @@
 
 
 class JourneyError(RuntimeError):
-    """The installed app did not complete a required upgrade observation."""
+    kind = 'journey assertion failed'
+
+
+class SetupError(JourneyError):
+    kind = 'test setup failed'
 
 
 def run_cases(sources, points, execute):
     if not sources or not points:
-        raise JourneyError("The upgrade journey requires sources and interruption points")
+        raise SetupError("The upgrade journey requires sources and interruption points")
     for source in sources:
         for point in points:
             execute(source, point)

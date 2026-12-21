@@ -16,30 +16,24 @@ import uuid
 import time
 
 from build_apps import build_app, clean_environment, command, output, release_metadata, verify_bundle_metadata
-from journey import JourneyError, run_cases
+from journey import JourneyError, SetupError, run_cases
 from server import FixtureServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
-from ios_simulator import IOS_RUNTIME_PREFIX, build_key, version_key
-from release_upgrade import CONFIGURATIONS, DEVICE_NAMES, PINS
+from ios_simulator import IOS_RUNTIME_PREFIX, build_key, iphone_rank, version_key
 from run_with_timeout_retry import end_group
+from xcodegen_project import ios_deployment_target
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from runtime_pin import requested_runtime
 
 BUNDLE = 'at.oncloud.encryptedmemories.upgrade-test'
 POINTS = ['backup.claimed', 'backup.remoteReceipt', 'backup.localRecord',
           'model.partial', 'model.installRecord', 'model.promoted',
-          'index.embed', 'index.beforeCommit', 'index.afterCommit',
-          'thumbnail.beforeLoad', 'thumbnail.afterLoad', 'thumbnail.stored']
+          'index.beforeCommit', 'index.afterCommit', 'index.embed',
+          'thumbnail.beforeLoad', 'thumbnail.stored', 'thumbnail.afterLoad']
 LIMITATION = ('macOS-Keychain-Persistenz über das Update wird nicht im Prüfbau geprüft; '
               'abgedeckt durch iOS-Simulator und Entitlement-Vergleich.')
-CONSENT_LIMITATION = ('The backup journey requires consent already saved on disk. The immediate v1.0.5 '
-                     'Enable-to-SIGKILL case is a known historical limit and is not tested here.')
-
-# The local default runtime pin comes from the single requested_runtime implementation in
-# runtime_pin (no environment set = the default_runtime configuration). Every expected-runtime
-# dictionary, default or env-selected, is built there from the reviewed config.
-IOS_RUNTIME = requested_runtime(environ={})
+CONSENT_LIMITATION = 'The backup journey requires consent already saved on disk.'
 
 # xcodebuild needs its own time to start the UI runner before XCTest starts a test case. On the loaded hosted
 # runner this startup took 160 s, nearly the whole former preparation budget, and the UI test never ran. The
@@ -50,16 +44,43 @@ UI_TEST_STARTED = re.compile(r"^Test Case '[^']+' started\.$", re.M)
 UI_STARTUP_SECONDS = 600
 PREPARATION_SECONDS = 180
 VERIFICATION_SECONDS = 240
-AX_BOOTSTRAP_REASON = 'Timed out waiting for AX loaded notification'
-AX_BOOTSTRAP_FAILURE = ('The test runner failed to initialize for UI testing. '
-                        f'(Underlying Error: {AX_BOOTSTRAP_REASON})')
+AX_FAILURES = {
+    'XCTDaemonErrorDomain Code=18': 'Timed out waiting for AX loaded notification',
+    'com.apple.dt.XCTest.XCTFuture Code=1000': 'Timed out while loading Accessibility.',
+}
+
+
+class UnconfirmedResult(JourneyError):
+    kind = 'journey result unconfirmed'
+
+
+class RetryExhausted(SetupError):
+    kind = 'retry exhausted'
+
+
+class StartupFailure(SetupError):
+    """The simulator or XCTest failed before a test could run."""
+
+
+class CaseRetry:
+    def __init__(self, label):
+        self.label = label
+        self.used = False
+
+    def consume(self, reason):
+        message = str(reason) if str(reason).startswith(self.label) else f'{self.label}: {reason}'
+        if self.used:
+            raise RetryExhausted(message)
+        self.used = True
+        summary(f'Infrastructure: {message}. Retrying once.')
+
 
 METADATA_SCOPE = ('The gate requires installed CFBundleShortVersionString and CFBundleVersion to equal '
                   'the published release data string-for-string before every old and new probe starts. '
                   'External authentication-header acceptance remains unverified.')
 
 
-class NoCompatibleRuntime(JourneyError):
+class NoCompatibleRuntime(SetupError):
     """The runtime inventory succeeded, but no available release fits this configuration."""
 
 
@@ -68,17 +89,29 @@ def describe_runtime(runtime):
             f"{'available' if runtime.get('isAvailable') else 'unavailable'})")
 
 
-def select_ios_runtime(runtimes, expected=IOS_RUNTIME, device='iPhone'):
+def standard_iphone(name):
+    return name.startswith('iPhone ') and not name.startswith('iPhone Duo')
+
+
+def select_ios_runtime(runtimes, expected=None, device='iPhone'):
     """Keep each major separate. Select the newest compatible release, then its newest build.
 
     The canonical identifier excludes device-specific variants such as iOS-27-2-iPhone19-4. The
     bundle and the booted device must still match the selected build, even with sibling builds.
     """
-    wanted = version_key(expected['version'])
     installed = [r for r in runtimes if str(r.get('identifier', '')).startswith(IOS_RUNTIME_PREFIX)]
     listing = ', '.join(describe_runtime(r) for r in installed) or 'no iOS runtime'
     releases = [r for r in installed if r.get('identifier') == IOS_RUNTIME_PREFIX + str(r.get('version')).replace('.', '-')
                 and r.get('platform', 'iOS') == 'iOS' and not r.get('isInternal')]
+    minimum = ios_deployment_target()
+    releases = [r for r in releases if (version_key(r.get('version')) or ()) >= minimum and
+                ('supportedDeviceTypes' not in r or any(standard_iphone(t.get('name', '')) for t in r['supportedDeviceTypes']))]
+    if expected is None:
+        newest = max((version_key(r['version']) for r in releases if r.get('isAvailable') is True), default=None)
+        if not newest:
+            raise NoCompatibleRuntime(f'No compatible iOS Simulator runtime is installed: {listing}')
+        expected = {'version': f'{newest[0]}.0'}
+    wanted = version_key(expected['version'])
     same_major = [r for r in releases if (version_key(r.get('version')) or (None,))[0] == wanted[0]]
     if not same_major:
         raise NoCompatibleRuntime(f"No iOS {wanted[0]} Simulator runtime is installed: expected {expected['version']} "
@@ -91,12 +124,7 @@ def select_ios_runtime(runtimes, expected=IOS_RUNTIME, device='iPhone'):
     if not available:
         raise NoCompatibleRuntime(f"The iOS Simulator runtime {expected['version']} or newer is installed but unavailable: "
                                   + ', '.join(describe_runtime(r) for r in usable))
-    # Older inventories omit the supported types. Device creation still checks the exact requested type.
-    compatible = [r for r in available if 'supportedDeviceTypes' not in r or
-                  any(t.get('name') == DEVICE_NAMES[device] for t in r['supportedDeviceTypes'])]
-    if not compatible:
-        raise NoCompatibleRuntime(f"No matching iOS {wanted[0]} runtime supports {DEVICE_NAMES[device]}: {listing}")
-    return max(compatible, key=lambda r: (version_key(r['version']), build_key(str(r.get('buildversion', '')))))
+    return max(available, key=lambda r: (version_key(r['version']), build_key(str(r.get('buildversion', '')))))
 
 
 def bundle_build(bundle_path):
@@ -125,13 +153,13 @@ def verify_selected_runtime(runtime):
         try:
             stated = bundle_build(bundle)
         except (OSError, ValueError, KeyError, TypeError) as error:
-            raise JourneyError('The selected iOS Simulator runtime ' + str(runtime.get('identifier'))
+            raise SetupError('The selected iOS Simulator runtime ' + str(runtime.get('identifier'))
                                + ' has an unreadable bundle ' + str(bundle) + ': ' + str(error)) from error
     if stated is None:
-        raise JourneyError('The selected iOS Simulator runtime ' + str(runtime.get('identifier'))
+        raise SetupError('The selected iOS Simulator runtime ' + str(runtime.get('identifier'))
                            + ' does not report a bundle path')
     if stated != runtime.get('buildversion'):
-        raise JourneyError('The selected iOS Simulator runtime bundle ' + bundle + ' states build ' + stated
+        raise SetupError('The selected iOS Simulator runtime bundle ' + bundle + ' states build ' + stated
                            + ', but the registry lists build ' + str(runtime.get('buildversion')) + ' for '
                            + str(runtime.get('identifier')))
 
@@ -146,10 +174,10 @@ def verify_booted_runtime(simulator, runtime):
         try:
             reported[name] = output(['xcrun', 'simctl', 'getenv', simulator, name]).strip()
         except (subprocess.CalledProcessError, OSError) as error:
-            raise JourneyError(f'The runtime of the booted Simulator {simulator} cannot be read ({name}): {error}') from error
+            raise SetupError(f'The runtime of the booted Simulator {simulator} cannot be read ({name}): {error}') from error
     if (reported['SIMULATOR_RUNTIME_BUILD_VERSION'] != runtime.get('buildversion')
             or reported['SIMULATOR_RUNTIME_VERSION'] != runtime.get('version')):
-        raise JourneyError(
+        raise SetupError(
             f"The Simulator {simulator} booted iOS {reported['SIMULATOR_RUNTIME_VERSION']} build "
             f"{reported['SIMULATOR_RUNTIME_BUILD_VERSION']}, not the selected iOS {runtime.get('version')} build "
             f"{runtime.get('buildversion')}")
@@ -159,13 +187,15 @@ def requested_ios_runtime():
     try:
         expected = requested_runtime()
     except ValueError as error:
-        raise JourneyError(str(error)) from error
+        raise SetupError(str(error)) from error
     device = os.environ.get('UPGRADE_DEVICE', 'iPhone')
-    if device not in DEVICE_NAMES:
-        raise JourneyError('Unknown upgrade Simulator device: ' + device)
-    major = os.environ.get('UPGRADE_OS', expected['major'])
-    if major != expected['major'] or ('iOS', major, device) not in CONFIGURATIONS:
-        raise JourneyError('The Simulator runtime does not match the requested OS')
+    if device != 'iPhone':
+        raise SetupError('Unknown upgrade Simulator device: ' + device)
+    major = os.environ.get('UPGRADE_OS')
+    if expected and major and major != expected['major']:
+        raise SetupError('The Simulator runtime does not match the requested OS')
+    if not expected and major:
+        expected = {'version': major + '.0'}
     return expected, device
 
 
@@ -370,7 +400,7 @@ class SigningIdentity:
     def secure_command(self, args, operation, env=None):
         result = subprocess.run(args, env=env or clean_environment(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if result.returncode:
-            raise JourneyError(f'Temporary signing identity: {operation} failed ({result.returncode})')
+            raise SetupError(f'Temporary signing identity: {operation} failed ({result.returncode})')
 
     def __enter__(self):
         try:
@@ -396,7 +426,7 @@ class SigningIdentity:
             identities = output(['security', 'find-identity', '-p', 'codesigning', str(self.keychain)])
             match = re.search(r'\b([A-F0-9]{40})\b', identities)
             if not match:
-                raise JourneyError('The temporary keychain contains no signing identity')
+                raise SetupError('The temporary keychain contains no signing identity')
             self.identity = match[1]
             return self
         except BaseException:
@@ -423,6 +453,19 @@ class SigningIdentity:
 
 
 
+def simulator_target():
+    expected, device = requested_ios_runtime()
+    runtime = installed_ios_runtime(expected, device)
+    types = json.loads(output(['xcrun', 'simctl', 'list', 'devicetypes', '--json']))['devicetypes']
+    supported = {t['name'] for t in runtime.get('supportedDeviceTypes', [])}
+    names = [d['name'] for d in types if standard_iphone(d['name']) and (not supported or d['name'] in supported)]
+    name = max(names, key=iphone_rank, default=device)
+    matches = [d for d in types if d['name'] == name]
+    if len(matches) != 1:
+        raise SetupError(f'Expected one Simulator device type {name}, found {len(matches)}')
+    return matches[0]['identifier'], runtime
+
+
 class InstalledApp:
     def __init__(self, platform, directory, signer=None):
         self.platform = platform
@@ -433,22 +476,19 @@ class InstalledApp:
         self.simulator = None
         self.app_log = None
         if platform == 'iOS':
-            expected, device = requested_ios_runtime()
-            runtime = installed_ios_runtime(expected, device)
-            types = json.loads(output(['xcrun', 'simctl', 'list', 'devicetypes', '--json']))['devicetypes']
-            names = DEVICE_NAMES
-            matches = [d for d in types if d['name'] == names[device]]
-            if len(matches) != 1:
-                raise JourneyError(f'Expected one Simulator device type {names[device]}, found {len(matches)}')
-            self.simulator = output(['xcrun', 'simctl', 'create', 'EncryptedMemoriesUpgrade-' + self.case_id, matches[0]['identifier'], runtime['bundlePath']])
+            device_type, runtime = simulator_target()
+            self.simulator = output(['xcrun', 'simctl', 'create', 'EncryptedMemoriesUpgrade-' + self.case_id, device_type, runtime['bundlePath']])
             try:
                 (directory / 'simulator.txt').write_text(self.simulator + '\n')
                 (directory / 'simulator-runtime.json').write_text(json.dumps(runtime) + '\n')
                 print('Owned iOS Simulator runtime: ' + runtime['identifier'] + ' (' + runtime['version'] + ', build '
                       + runtime['buildversion'] + ')', flush=True)
                 print('Owned iOS Simulator: ' + self.simulator, flush=True)
-                command(['xcrun', 'simctl', 'boot', self.simulator])
-                command(['xcrun', 'simctl', 'bootstatus', self.simulator, '-b'])
+                try:
+                    command(['xcrun', 'simctl', 'boot', self.simulator])
+                    command(['xcrun', 'simctl', 'bootstatus', self.simulator, '-b'])
+                except subprocess.CalledProcessError as error:
+                    raise StartupFailure(f'Simulator boot failed ({error.returncode})') from error
                 verify_booted_runtime(self.simulator, runtime)
             except BaseException:
                 try:
@@ -554,7 +594,7 @@ class InstalledApp:
             if len(fields) == 2 and fields[1] == binary:
                 matches.append(int(fields[0]))
         if len(matches) > 1:
-            raise JourneyError('Multiple processes use the exact owned macOS app bundle')
+            raise SetupError('Multiple processes use the exact owned macOS app bundle')
         return matches[0] if matches else None
 
     def kill_app(self):
@@ -565,7 +605,7 @@ class InstalledApp:
             if executable is None:
                 return  # The app already exited after the checkpoint; there is nothing to kill.
             if not executable.startswith(bundle + '/'):
-                raise JourneyError('Refusing to kill a process outside the owned Simulator app bundle')
+                raise SetupError('Refusing to kill a process outside the owned Simulator app bundle')
             try:
                 os.kill(self.app_pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -654,18 +694,27 @@ def wait_ui_test_start(process, log, label, reached=None, timeout=UI_STARTUP_SEC
             event = 'started its first test case'
             break
         if time.monotonic() - started >= timeout:
-            raise JourneyError(f'{label}: xcodebuild did not start the UI test within {timeout} s')
+            if not log.is_file():
+                raise SetupError(f'{label}: missing XCTest log')
+            if re.search(r"Test Case ['\"]|: error: |XCTAssert", log.read_text(errors='replace')):
+                raise JourneyError(f'{label}: XCTest reported a failure before startup completed')
+            raise StartupFailure(f'{label}: xcodebuild did not start the UI test within {timeout} s')
         time.sleep(0.5)
     elapsed = round(time.monotonic() - started)
     print(f'{label}: the UI run {event} after {elapsed} s', flush=True)
     return elapsed
 
 
-def ui_result_children(result, outcome, suite, *path):
-    """Read the standalone test suite, or one exact path below it, from the owned result bundle."""
-    tree = json.loads(subprocess.check_output(
-        ['xcrun', 'xcresulttool', 'get', 'test-results', 'tests', '--path', str(result)],
-        env=clean_environment(), text=True, timeout=20))
+def ui_result_children(result, retry, outcome, suite, *path):
+    """A slow read repeats on the same bundle. Never repeat a test to recover its result."""
+    while True:
+        try:
+            tree = json.loads(subprocess.check_output(
+                ['xcrun', 'xcresulttool', 'get', 'test-results', 'tests', '--path', str(result)],
+                env=clean_environment(), text=True, timeout=60))
+            break
+        except subprocess.TimeoutExpired:
+            retry.consume(f'xcresulttool timed out reading {result.name}')
     nodes = tree['testNodes']
     for kind, name in [('Test Plan', 'UpgradeJourney'), ('UI test bundle', 'UpgradeJourneyUITests'),
                        ('Test Suite', suite), *path]:
@@ -678,74 +727,77 @@ def ui_result_children(result, outcome, suite, *path):
     return nodes
 
 
-def require_installed_journey(result, label):
+def require_installed_journey(result, retry):
     """A successful helper test or a skipped journey can also give xcodebuild exit code zero."""
     try:
-        cases = ui_result_children(result, 'Passed', 'UpgradeJourneyUITests')
+        cases = ui_result_children(result, retry, 'Passed', 'UpgradeJourneyUITests')
         if any(case['nodeType'] != 'Test Case' or case['result'] != 'Passed' for case in cases):
             raise ValueError('The suite contains an incomplete or failed test')
         journeys = [case for case in cases if case['nodeIdentifier'] == 'UpgradeJourneyUITests/testInstalledAppJourney()']
         if len(journeys) != 1 or journeys[0]['name'] != 'testInstalledAppJourney()':
             raise ValueError('Expected exactly one installed app journey')
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
-        raise JourneyError(f'{label}: cannot confirm testInstalledAppJourney in {result}: {error}') from error
+        raise UnconfirmedResult(f'{retry.label}: cannot confirm testInstalledAppJourney in {result}: {error}') from error
 
 
-def ios_verify_failed_before_ax_loaded(log, result):
-    """Require both a complete xcodebuild log and a bundle containing only the runner failure."""
+def check_ui_failure(code, app, platform, case, phase, retry):
+    """Require the same pre-test failure in the complete log and the result bundle."""
+    if platform != 'iOS' or code != 65:
+        return
     try:
-        text = log.read_text()
-        terminal = re.search(
-            r'^Testing failed:\n[ \t]+(UpgradeJourneyUITests-Runner \((\d+)\) encountered an error) '
-            rf'\({re.escape(AX_BOOTSTRAP_FAILURE)}\)\n\s*\*\* TEST EXECUTE FAILED \*\*(?:\s*Testing started)?\s*\Z',
-            text, re.M)
-        if terminal is None or re.search(r"Test Case ['\"]", text):
-            return False
-        diagnostic = (r'UpgradeJourneyUITests-Runner\[' + terminal[2] + r':\d+\] \[Default\] '
-                      r'Failed to initialize for UI testing: Error Domain=XCTDaemonErrorDomain Code=18 '
-                      rf'"{re.escape(AX_BOOTSTRAP_REASON)}"')
-        if not re.search(diagnostic, text):
-            return False
-        nodes = ui_result_children(result, 'Failed', 'System Failures', ('Test Case', terminal[1]))
-        return nodes == [{'nodeType': 'Failure Message', 'name': AX_BOOTSTRAP_FAILURE}]
+        text = (case / f'{phase}-ui.log').read_text()
+        if re.search(r"Test Case ['\"]|XCTAssert|: error: ", text):
+            return
+        for domain, reason in AX_FAILURES.items():
+            failure = f'The test runner failed to initialize for UI testing. (Underlying Error: {reason})'
+            terminal = re.search(
+                r'^Testing failed:\n[ \t]+(UpgradeJourneyUITests-Runner \((\d+)\) encountered an error) '
+                rf'\({re.escape(failure)}\)\n\s*\*\* TEST EXECUTE FAILED \*\*(?:\s*Testing started)?\s*\Z',
+                text, re.M)
+            if terminal and re.search(r'UpgradeJourneyUITests-Runner\[' + terminal[2] + r':\d+\] \[Default\] '
+                                      rf'Failed to initialize for UI testing: Error Domain={re.escape(domain)} "{re.escape(reason)}"', text):
+                nodes = ui_result_children(case / f'{phase}.xcresult', retry, 'Failed', 'System Failures',
+                                           ('Test Case', terminal[1]))
+                if nodes == [{'nodeType': 'Failure Message', 'name': failure}]:
+                    app.require_running()
+                    raise StartupFailure(f'{phase}: {reason}')
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        return False
+        return  # Incomplete evidence leaves the original failure in force.
 
 
-def verify_ui(runner, app, platform, point, case, label):
-    """Run verification on the installed session. A recognized first bootstrap failure gets one retry."""
-    log_path = case / 'verify-ui.log'
-    result = case / 'verify.xcresult'
-    for attempt in (1, 2):
-        process, log = ui_run(runner, app.destination, point, 'verify', case,
-                              getattr(app, 'installed', None), app.launch_arguments)
+def run_with_retry(case, label, execute):
+    retry = CaseRetry(label)
+    while True:
+        case.mkdir(parents=True)
         try:
-            startup = wait_ui_test_start(process, log_path, f'{label} verification',
-                                         app_check=app.require_running)
-            code = process.wait(timeout=VERIFICATION_SECONDS)
-        except subprocess.TimeoutExpired as error:
-            raise JourneyError(app.explain(f'{label}: UI verification timed out')) from error
-        finally:
-            stop_group(process)
-            log.close()
-        if code == 0:
-            require_installed_journey(result, label)
-            return startup
-        if (attempt != 1 or platform != 'iOS' or code != 65 or
-                not ios_verify_failed_before_ax_loaded(log_path, result)):
-            raise JourneyError(app.explain(f'{label}: UI verification failed ({code})'))
-        app.require_running()
-        first = case / 'verify-attempt-1'
-        first.mkdir()
-        log_path.rename(first / log_path.name)
-        result.rename(first / result.name)
-        print(f'{label}: the XCTest runner timed out before any test case started. Retrying once.', flush=True)
+            return execute(retry)
+        except StartupFailure as error:
+            retry.consume(error)
+            case.rename(case.with_name(case.name + '-attempt-1'))
+
+
+def verify_ui(runner, app, platform, point, case, retry):
+    process, log = ui_run(runner, app.destination, point, 'verify', case,
+                          getattr(app, 'installed', None), app.launch_arguments)
+    try:
+        startup = wait_ui_test_start(process, case / 'verify-ui.log', f'{retry.label} verification',
+                                     app_check=app.require_running)
+        code = process.wait(timeout=VERIFICATION_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise JourneyError(app.explain(f'{retry.label}: UI verification timed out')) from error
+    finally:
+        stop_group(process)
+        log.close()
+    if code:
+        check_ui_failure(code, app, platform, case, 'verify', retry)
+        raise JourneyError(app.explain(f'{retry.label}: UI verification failed ({code})'))
+    require_installed_journey(case / 'verify.xcresult', retry)
+    return startup
 
 
 def verify_macos_host(expected_os, actual_os):
-    """The requested macOS must be a configured one, and the host must run it."""
-    if expected_os not in {key[1] for key in CONFIGURATIONS if key[0] == 'macOS'} or actual_os.split('.')[0] != expected_os:
-        raise JourneyError(f'The macOS host {actual_os} does not match the requested OS {expected_os}')
+    if actual_os.split('.')[0] != expected_os:
+        raise SetupError(f'The macOS host {actual_os} does not match the requested OS {expected_os}')
 
 
 def main():
@@ -760,7 +812,7 @@ def main():
             print(str(error), file=sys.stderr)
             raise SystemExit(os.EX_UNAVAILABLE)
         print(f"iOS Simulator runtime: {runtime['identifier']} (iOS {runtime['version']}, build {runtime['buildversion']}), "
-              f"minimum version {expected['version']}", flush=True)
+              f"device {device}", flush=True)
         return
     if sys.argv[1:] == ['--list-points']:
         # The one list of interruption points. The release workflow builds its job matrix from this output.
@@ -802,7 +854,7 @@ def main():
     from keychain_entitlements import compare_groups, snapshot
     stable = [tag for tag in args.sources if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag)]
     if not stable:
-        raise JourneyError('No supported stable upgrade source was selected')
+        raise SetupError('No supported stable upgrade source was selected')
     previous = max(stable, key=lambda tag: tuple(map(int, tag[1:].split('.'))))
     compare_groups(snapshot(args.repo, previous),
                    snapshot(args.repo, None if args.working_copy else args.target))
@@ -814,7 +866,7 @@ def main():
                         historical=False, working_copy=args.working_copy, metadata=metadata)
     source = current.source
     if source is None:
-        raise JourneyError('The current build has no source for its UI runner')
+        raise SetupError('The current build has no source for its UI runner')
     predecessors = {tag: build_app(args.repo, args.automation, tag, args.platform, args.root, candidate_source=source)
                     for tag in args.sources}
     # Build the standalone UI runner from the current release, without an app dependency.
@@ -834,7 +886,7 @@ def main():
              'ARCHS=' + output(['uname', '-m']), 'ONLY_ACTIVE_ARCH=YES'], cwd=source)
     runners = list((dd / 'Build/Products').glob('*.xctestrun'))
     if len(runners) != 1:
-        raise JourneyError('Expected exactly one standalone UI runner')
+        raise SetupError('Expected exactly one standalone UI runner')
     runner = runners[0]
     signer = SigningIdentity(args.root) if args.platform == 'macOS' else None
     if signer:
@@ -853,7 +905,9 @@ def main():
 
         def execute(tag, point):
             case = evidence_root / args.platform / tag / point
-            case.mkdir(parents=True, exist_ok=True)
+            run_with_retry(case, f'{tag} / {point}', lambda retry: run_case(tag, point, case, retry))
+
+        def run_case(tag, point, case, retry):
             timing = {'started': time.strftime('%H:%M:%S')}
             case_started = time.monotonic()
             passed = False
@@ -873,6 +927,7 @@ def main():
                     try:
                         server.wait_checkpoint(timeout=max(0, preparation_deadline - time.monotonic()), preparing=preparing)
                     except JourneyError as error:
+                        check_ui_failure(preparing.poll(), app, args.platform, case, 'prepare', retry)
                         raise JourneyError(app.explain(str(error))) from error
                     saved_consent = None
                     consent_evidence = {}
@@ -892,7 +947,7 @@ def main():
                         (case / 'backup-consent.json').write_text(json.dumps(consent_evidence) + '\n')
                     app.launch(server)
                     timing['verify_ui_startup_s'] = verify_ui(
-                        runner, app, args.platform, point, case, f'{tag} / {point}')
+                        runner, app, args.platform, point, case, retry)
                     if point.startswith('backup.'):
                         consent_evidence['after_ui_verification'] = verify_saved_backup_consent(app.preferences_path, saved_consent)
                         (case / 'backup-consent.json').write_text(json.dumps(consent_evidence) + '\n')
@@ -940,6 +995,7 @@ if __name__ == '__main__':
     signal.signal(signal.SIGINT, terminate)
     try:
         main()
-    except (JourneyError, subprocess.CalledProcessError, OSError, ValueError) as error:
-        summary(f'**Upgrade check failed:** {error}. Re-run after correcting this cause, or use the explicit main-branch override.')
+    except (JourneyError, subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
+        kind = error.kind if isinstance(error, JourneyError) else 'command or data error'
+        summary(f'**Upgrade check failed ({kind}):** {error}')
         raise SystemExit(1)

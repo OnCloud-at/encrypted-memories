@@ -14,22 +14,17 @@ import plistlib
 import re
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / ".github/scripts"))
-from release_upgrade import PINS  # noqa: E402
-
 VERSION = re.compile(r'[0-9]+\.[0-9]+')
 
 
 def requested_runtime(environ=None):
-    """The pinned iOS version, from the environment or, without one, from the default_runtime configuration.
-
-    The result names the version and its major version. A supplied version must be a major.minor version."""
+    """An explicit local minimum or the requested download version."""
     environ = os.environ if environ is None else environ
     supplied = environ.get('UPGRADE_RUNTIME_VERSION')
     if supplied is None:
-        supplied = next(pin['runtime_version'] for key, pin in PINS.items() if key[0] == 'iOS' and pin.get('default_runtime'))
-    elif not VERSION.fullmatch(supplied):
-        raise ValueError('The Simulator runtime version must be a major.minor version such as 27.2')
+        return None
+    if not VERSION.fullmatch(supplied):
+        raise ValueError('The Simulator runtime version must be a major.minor version')
     return {'version': supplied, 'major': supplied.split('.')[0]}
 
 
@@ -59,6 +54,8 @@ def main():
     arguments = parser.parse_args()
     try:
         expected = requested_runtime()
+        if not expected:
+            raise ValueError('Missing Simulator download version')
         image, build = select_image(arguments.export_root, expected)
     except ValueError as error:
         sys.exit(str(error))
