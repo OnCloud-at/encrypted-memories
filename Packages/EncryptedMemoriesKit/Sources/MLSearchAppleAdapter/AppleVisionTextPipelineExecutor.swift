@@ -137,9 +137,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         source: CoreMLSourceImage,
         contexts: [MLNativeAnalysisKind: MLNativeResultContext]
     ) async -> [MLNativeAnalysisKind: ArtifactAnalysisResult] {
-        guard #available(macOS 15.0, iOS 18.0, *) else {
-            return Dictionary(uniqueKeysWithValues: contexts.keys.map { ($0, .unsupported) })
-        }
         let handler = ImageRequestHandler(source.cgImage, orientation: source.orientation)
         var results = await analyzeRoutingRequests(handler: handler, contexts: contexts)
         let textKinds: Set<MLNativeAnalysisKind> = [
@@ -169,7 +166,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         return results
     }
 
-    @available(macOS 15.0, iOS 18.0, *)
     private static func analyzeTextRequests(
         handler: ImageRequestHandler,
         contexts: [MLNativeAnalysisKind: MLNativeResultContext],
@@ -195,27 +191,23 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
             case .retry:
                 results[.documentRecognition] = .retryableFailure(.analysisFailed)
             case .run:
-                if #available(macOS 26.0, iOS 26.0, *) {
-                    do {
-                        if let snapshot = try await structuredDocumentSnapshot(
-                            handler: handler,
-                            requestRevision: documentContext.requestRevision,
-                            includeBarcodes: barcodeContextMatchesRuntime
-                        ) {
-                            let outputs = try encodedDocumentOutputs(snapshot, contexts: contexts)
-                            for (kind, output) in outputs { results[kind] = .completed(output) }
-                            if results[.documentRecognition] == nil {
-                                results[.documentRecognition] = .completedEmpty
-                            }
-                        } else {
+                do {
+                    if let snapshot = try await structuredDocumentSnapshot(
+                        handler: handler,
+                        requestRevision: documentContext.requestRevision,
+                        includeBarcodes: barcodeContextMatchesRuntime
+                    ) {
+                        let outputs = try encodedDocumentOutputs(snapshot, contexts: contexts)
+                        for (kind, output) in outputs { results[kind] = .completed(output) }
+                        if results[.documentRecognition] == nil {
                             results[.documentRecognition] = .completedEmpty
                         }
-                    } catch {
-                        guard let failure = textPathFailureResult(for: error) else { return [:] }
-                        results[.documentRecognition] = failure
+                    } else {
+                        results[.documentRecognition] = .completedEmpty
                     }
-                } else {
-                    results[.documentRecognition] = .unsupported
+                } catch {
+                    guard let failure = textPathFailureResult(for: error) else { return [:] }
+                    results[.documentRecognition] = failure
                 }
             }
         }
@@ -263,7 +255,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         return results
     }
 
-    @available(macOS 15.0, iOS 18.0, *)
     private static func analyzeModernTextAndBarcodes(
         handler: ImageRequestHandler,
         contexts: [MLNativeAnalysisKind: MLNativeResultContext],
@@ -307,14 +298,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
 
         var outputs: [MLNativeAnalysisKind: MLDerivedPipelineOutput] = [:]
         if let context = contexts[.textRecognition] {
-            let observations = textObservations.compactMap { observation -> MLTextObservation? in
-                textObservation(observation) {
-                    if #available(macOS 26.0, iOS 26.0, *) {
-                        return observation.recognitionLanguages.map(\.minimalIdentifier)
-                    }
-                    return []
-                }
-            }
+            let observations = textObservations.compactMap(textObservation)
             if !observations.isEmpty {
                 let artifact = try MLRecognizedTextArtifact(context: context, observations: observations)
                 outputs[.textRecognition] = try encodedOutput(
@@ -336,7 +320,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         return outputs
     }
 
-    @available(macOS 26.0, iOS 26.0, *)
     private static func structuredDocumentSnapshot(
         handler: ImageRequestHandler,
         requestRevision: String,
@@ -366,9 +349,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
             return nil
         }
         let languages = textOptions.recognitionLanguages.map(\.minimalIdentifier)
-        let text = document.text.lines.compactMap { observation in
-            textObservation(observation) { observation.recognitionLanguages.map(\.minimalIdentifier) }
-        }
+        let text = document.text.lines.compactMap(textObservation)
         let barcodes = includeBarcodes ? documentBarcodes(in: document) : []
         let regions = documentRegions(in: document)
         guard !text.isEmpty || !barcodes.isEmpty || !regions.isEmpty else { return nil }
@@ -410,7 +391,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         return outputs
     }
 
-    @available(macOS 26.0, iOS 26.0, *)
     private static func documentRegions(
         in document: DocumentObservation.Container
     ) -> [MLDocumentRegion] {
@@ -469,7 +449,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         return regions
     }
 
-    @available(macOS 26.0, iOS 26.0, *)
     private static func documentRegion(
         kind: MLDocumentRegionKind,
         text: DocumentObservation.Container.Text
@@ -484,11 +463,7 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         )
     }
 
-    @available(macOS 15.0, iOS 18.0, *)
-    private static func textObservation(
-        _ observation: RecognizedTextObservation,
-        languages: () -> [String]
-    ) -> MLTextObservation? {
+    private static func textObservation(_ observation: RecognizedTextObservation) -> MLTextObservation? {
         guard let candidate = observation.topCandidates(1).first,
             !candidate.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             let bounds = normalizedRect(points: [
@@ -498,13 +473,12 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         else { return nil }
         return MLTextObservation(
             text: candidate.string,
-            languages: languages(),
+            languages: observation.recognitionLanguages.map(\.minimalIdentifier),
             confidence: candidate.confidence,
             bounds: bounds
         )
     }
 
-    @available(macOS 15.0, iOS 18.0, *)
     private static func barcodeObservation(
         _ observation: BarcodeObservation,
         include: (String, MLNormalizedRect) -> Bool = { _, _ in true }
@@ -524,14 +498,12 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         )
     }
 
-    @available(macOS 26.0, iOS 26.0, *)
     private static func averageConfidence(_ lines: [RecognizedTextObservation]) -> Float {
         let values = lines.compactMap { $0.topCandidates(1).first?.confidence }
         guard !values.isEmpty else { return 0 }
         return values.reduce(0, +) / Float(values.count)
     }
 
-    @available(macOS 26.0, iOS 26.0, *)
     private static func documentBarcodes(
         in document: DocumentObservation.Container
     ) -> [MLBarcodeObservation] {
@@ -556,7 +528,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         return result
     }
 
-    @available(macOS 15.0, iOS 18.0, *)
     private static func preferredLanguages(
         from supported: [Locale.Language]
     ) -> [Locale.Language] {
@@ -566,7 +537,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         }
     }
 
-    @available(macOS 15.0, iOS 18.0, *)
     private static func normalizedRect(points: [NormalizedPoint]) -> MLNormalizedRect? {
         let xs = points.map { Double($0.x) }
         let ys = points.map { Double($0.y) }
@@ -585,7 +555,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
         )
     }
 
-    @available(macOS 26.0, iOS 26.0, *)
     private static func normalizedRect(_ rect: Vision.NormalizedRect) -> MLNormalizedRect? {
         normalizedRect(rect.cgRect)
     }
@@ -601,7 +570,6 @@ public final class AppleVisionPipelineExecutor: MLDerivedPipelineExecutor, Senda
     }
 }
 
-@available(macOS 15.0, iOS 18.0, *)
 extension AppleVisionPipelineExecutor {
     static func failureResult(for error: any Error) -> ArtifactAnalysisResult {
         switch error {
@@ -885,7 +853,6 @@ private extension AppleVisionPipelineExecutor {
                 transform: saliencyOutput
             )
         case .lensSmudgeDetection:
-            guard #available(macOS 26.0, iOS 26.0, *) else { return .unsupported }
             return await perform(
                 context: context,
                 revisions: DetectLensSmudgeRequest.supportedRevisions,
@@ -1446,7 +1413,6 @@ private extension AppleVisionPipelineExecutor {
         )
     }
 
-    @available(macOS 26.0, iOS 26.0, *)
     static func lensSmudgeOutput(
         _ observation: SmudgeObservation,
         context: MLNativeResultContext
