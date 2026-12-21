@@ -245,10 +245,8 @@ public actor MLIndexRunner {
             chunkStart = chunkEnd
             var records: [MLEmbeddingRecord] = []
             var failureRecords: [MLIndexFailureRecord] = []
-            var chunkPermanentUIDs: Set<PhotoUID> = []
             records.reserveCapacity(chunk.count)
             failureRecords.reserveCapacity(chunk.count)
-            var chunkPermanent = 0
             var chunkTransient = 0
             var chunkTransientUIDs: [PhotoUID] = []
             var processedCount = 0
@@ -268,8 +266,6 @@ public actor MLIndexRunner {
                     guard vector.count == descriptor.embeddingDimension,
                         let normalized = MLVectorNormalization.normalized(vector)
                     else {
-                        chunkPermanentUIDs.insert(uid)
-                        chunkPermanent += 1
                         failureRecords.append(
                             MLIndexFailureRecord(
                                 uid: uid,
@@ -287,8 +283,6 @@ public actor MLIndexRunner {
                         observer.reportEmbeddingProduced(progress)
                     }
                 case .permanentFailure(let reason):
-                    chunkPermanentUIDs.insert(uid)
-                    chunkPermanent += 1
                     failureRecords.append(
                         MLIndexFailureRecord(
                             uid: uid,
@@ -331,7 +325,7 @@ public actor MLIndexRunner {
                 total: processedCount,
                 indexed: stored.indexed,
                 skippedAlreadyIndexed: stored.skippedAlreadyIndexed,
-                permanentFailure: (failuresPersisted ? chunkPermanent : 0) + stored.permanentFailure,
+                permanentFailure: (failuresPersisted ? failureRecords.count : 0) + stored.permanentFailure,
                 transientFailure: chunkTransient
                     + (failuresPersisted ? 0 : failureRecords.count)
                     + stored.transientFailure
@@ -355,7 +349,7 @@ public actor MLIndexRunner {
                     progress: progress
                 )
             }
-            newPermanent.formUnion(chunkPermanentUIDs)
+            newPermanent.formUnion(failureRecords.map(\.uid))
             retryUIDs.append(contentsOf: chunkTransientUIDs)
 
             if stopAfterCommit { break }
