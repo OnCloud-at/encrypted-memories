@@ -77,6 +77,13 @@ import Testing
         #expect(!TimelineRawMediaType.matches("image/jpeg"))
     }
 
+    @Test func thumbnailBadgeShowsRAWForAnUntaggedCR2AndNotForJPEG() {
+        let cr2 = item("cr2", seconds: 1, mediaType: "image/x-canon-cr2")
+        let jpeg = item("jpeg", seconds: 2)
+        #expect(TimelineThumbnailOverlayPolicy.overlay(for: cr2).showsRAW)
+        #expect(!TimelineThumbnailOverlayPolicy.overlay(for: jpeg).showsRAW)
+    }
+
     @Test func refinementStacksFavoritesAndVideoWithAndSemantics() {
         let favoriteVideo = item("favorite-video", seconds: 1, mediaType: "video/quicktime")
         let favoritePhoto = item("favorite-photo", seconds: 2)

@@ -321,4 +321,8 @@ enum TimelineRawMediaType {
     static func matches(_ normalizedMediaType: String) -> Bool {
         fragments.contains { normalizedMediaType.contains($0) }
     }
+
+    static func isRAW(_ item: PhotoItem) -> Bool {
+        item.tags.contains(.raw) || matches(item.mediaType.lowercased())
+    }
 }
