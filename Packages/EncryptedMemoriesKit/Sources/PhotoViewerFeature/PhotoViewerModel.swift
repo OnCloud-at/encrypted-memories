@@ -829,6 +829,13 @@ public final class PhotoViewerModel {
         let progressAdmission = ViewerProgressAdmission()
         defer { progressAdmission.close() }
         let ref = Weak(self)
+        let reportProgress: @Sendable (Double) -> Void = { p in
+            guard let sample = progressAdmission.admit(p) else { return }
+            Task { @MainActor in
+                guard progressAdmission.isCurrent(sample) else { return }
+                ref.value?.updateDownloadProgress(sample.fraction, for: item, generation: generation)
+            }
+        }
         // Without a writer generation, a local pending original neither reads nor fills the originals cache.
         let originalWriterGeneration = item.uid.isLocalPending ? nil : originalsCache?.captureWriterGeneration()
         do {
@@ -848,24 +855,12 @@ public final class PhotoViewerModel {
                     from: originalByteStreamer,
                     uid: item.uid,
                     maxPixelSize: maxPixelSize,
-                    onProgress: { p in
-                        guard let sample = progressAdmission.admit(p) else { return }
-                        Task { @MainActor in
-                            guard progressAdmission.isCurrent(sample) else { return }
-                            ref.value?.updateDownloadProgress(sample.fraction, for: item, generation: generation)
-                        }
-                    }
+                    onProgress: reportProgress
                 )
                 full = cg.map(Self.appKitImage)
                 data = nil
             } else {
-                let original = try await media.originalData(for: item.uid) { p in
-                    guard let sample = progressAdmission.admit(p) else { return }
-                    Task { @MainActor in
-                        guard progressAdmission.isCurrent(sample) else { return }
-                        ref.value?.updateDownloadProgress(sample.fraction, for: item, generation: generation)
-                    }
-                }
+                let original = try await media.originalData(for: item.uid, onProgress: reportProgress)
                 data = original
                 full = await Task.detached(priority: .userInitiated) {
                     Self.decodeFullImage(original, maxPixelSize: maxPixelSize)
