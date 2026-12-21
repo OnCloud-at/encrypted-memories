@@ -1635,33 +1635,19 @@ class AppStoreConnectTest < Minitest::Test
       localization_lock_conflicts: 4,
       localization_conflict_transitions_to_submitted: true
     )
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
-    manager.prepare_app_store(
-      version: "1.0.0",
-      build_number: "714",
-      submit: false,
-      localization_paths: {
-        "IOS" => { "en-US" => __FILE__ },
-        "MAC_OS" => { "en-US" => __FILE__ }
-      }
-    )
-    summary_file.rewind
-    summary_content = summary_file.read
-    summary_file.close
-    summary_file.unlink
+    summary_content = with_release_summary(client) do |manager|
+      manager.prepare_app_store(
+        version: "1.0.0",
+        build_number: "714",
+        submit: false,
+        localization_paths: {
+          "IOS" => { "en-US" => __FILE__ },
+          "MAC_OS" => { "en-US" => __FILE__ }
+        }
+      )
+    end
 
     assert_match(/Skipped whatsNew update for en-US \(App Store version moved to WAITING_FOR_REVIEW on Apple's side\)/, summary_content)
-  ensure
-    summary_file&.unlink
   end
 
   def test_new_stable_release_validates_then_cancels_and_renames_older_versions
@@ -1679,14 +1665,7 @@ class AppStoreConnectTest < Minitest::Test
       app_store_versions: versions,
       review_submissions: submissions
     )
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: nil,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
+    manager = release_manager(client)
 
     manager.prepare_app_store(
       version: "1.0.2",
@@ -1736,14 +1715,7 @@ class AppStoreConnectTest < Minitest::Test
       app_store_versions: versions,
       review_submissions: submissions
     )
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: nil,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
+    manager = release_manager(client)
 
     manager.prepare_app_store(
       version: "1.0.2",
@@ -1883,14 +1855,7 @@ class AppStoreConnectTest < Minitest::Test
       review_submissions: submissions,
       cancel_error_status: 409
     )
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: nil,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
+    manager = release_manager(client)
 
     manager.prepare_app_store(
       version: "1.0.2",
@@ -2306,14 +2271,7 @@ class AppStoreConnectTest < Minitest::Test
       app_store_versions: versions,
       review_submissions: submissions
     )
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: nil,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
+    manager = release_manager(client)
 
     manager.prepare_app_store(
       version: "1.0.2",
@@ -2700,42 +2658,19 @@ class AppStoreConnectTest < Minitest::Test
         { "type" => "appStoreVersionLocalizations", "id" => "version-MAC_OS-1.0.3-en-US", "attributes" => { "locale" => "en-US", "whatsNew" => "Old notes" } }
       ]
     )
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
-    Dir.mktmpdir do |dir|
-      %w[de-DE en-US].each do |locale|
-        File.write("#{dir}/#{locale}.md", "Old notes")
-      end
+    summary_content = with_release_summary(client, "Old notes") do |manager, paths|
       manager.prepare_app_store(
         version: "1.0.3",
         build_number: "715",
         submit: true,
-        localization_paths: {
-          "IOS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" },
-          "MAC_OS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" }
-        }
+        localization_paths: { "IOS" => paths, "MAC_OS" => paths }
       )
     end
-
-    summary_file.rewind
-    summary_content = summary_file.read
-    summary_file.close
-    summary_file.unlink
 
     assert_match(/Skipped IOS whatsNew update.*version 1\.0\.3 in WAITING_FOR_REVIEW.*release notes already match/, summary_content)
     assert_match(/Skipped MAC_OS whatsNew update.*version 1\.0\.3 in WAITING_FOR_REVIEW.*release notes already match/, summary_content)
     assert_empty(client.calls.select { |m, p, _| m == :post && p == "/v1/appStoreVersionLocalizations" })
     assert_empty(client.calls.select { |m, _, b| m == :patch && b.dig(:data, :attributes, :canceled) == true })
-  ensure
-    summary_file&.unlink
   end
 
   def test_resubmit_tolerates_whitespace_drift_in_stored_release_notes
@@ -2754,41 +2689,20 @@ class AppStoreConnectTest < Minitest::Test
         { "type" => "appStoreVersionLocalizations", "id" => "version-MAC_OS-1.0.3-en-US", "attributes" => { "locale" => "en-US", "whatsNew" => "Old\r\nnotes" } }
       ]
     )
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
-    Dir.mktmpdir do |dir|
-      File.write("#{dir}/de-DE.md", "Alte Notizen\nzweite Zeile")
-      File.write("#{dir}/en-US.md", "Old notes")
+    notes = { "de-DE" => "Alte Notizen\nzweite Zeile", "en-US" => "Old notes" }
+    summary_content = with_release_summary(client, notes) do |manager, paths|
       manager.prepare_app_store(
         version: "1.0.3",
         build_number: "715",
         submit: true,
-        localization_paths: {
-          "IOS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" },
-          "MAC_OS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" }
-        }
+        localization_paths: { "IOS" => paths, "MAC_OS" => paths }
       )
     end
-
-    summary_file.rewind
-    summary_content = summary_file.read
-    summary_file.close
-    summary_file.unlink
 
     assert_match(/Skipped IOS whatsNew update.*version 1\.0\.3 in WAITING_FOR_REVIEW.*release notes already match/, summary_content)
     assert_match(/Skipped MAC_OS whatsNew update.*version 1\.0\.3 in WAITING_FOR_REVIEW.*release notes already match/, summary_content)
     assert_empty(client.calls.select { |m, p, _| m == :post && p == "/v1/appStoreVersionLocalizations" })
     assert_empty(client.calls.select { |m, _, b| m == :patch && b.dig(:data, :attributes, :canceled) == true })
-  ensure
-    summary_file&.unlink
   end
 
   def test_resubmit_cancels_when_only_one_locale_matches_on_submitted_version
@@ -2811,33 +2725,15 @@ class AppStoreConnectTest < Minitest::Test
       ],
       review_submissions: submissions
     )
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
-    Dir.mktmpdir do |dir|
-      File.write("#{dir}/de-DE.md", "Matching de-DE notes")
-      File.write("#{dir}/en-US.md", "Updated en-US notes")
+    notes = { "de-DE" => "Matching de-DE notes", "en-US" => "Updated en-US notes" }
+    summary_content = with_release_summary(client, notes) do |manager, paths|
       manager.prepare_app_store(
         version: "1.0.3",
         build_number: "715",
         submit: true,
-        localization_paths: {
-          "IOS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" }
-        }
+        localization_paths: { "IOS" => paths }
       )
     end
-
-    summary_file.rewind
-    summary_content = summary_file.read
-    summary_file.close
-    summary_file.unlink
 
     # Still triggers cancel+resubmit because en-US differs
     assert_match(/Removed IOS 1\.0\.3 from App Review/, summary_content)
@@ -2845,8 +2741,6 @@ class AppStoreConnectTest < Minitest::Test
     assert_equal 1, cancellations.size
     submissions_post = client.calls.select { |m, p, _| m == :post && p == "/v1/reviewSubmissions" }
     assert_equal 1, submissions_post.size
-  ensure
-    summary_file&.unlink
   end
 
   def test_resubmit_cancels_and_re_submits_with_outdated_notes
@@ -2866,35 +2760,14 @@ class AppStoreConnectTest < Minitest::Test
       app_store_versions: versions,
       review_submissions: submissions
     )
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
-    Dir.mktmpdir do |dir|
-      %w[de-DE en-US].each do |locale|
-        File.write("#{dir}/#{locale}.md", "Updated release notes for 1.0.3")
-      end
+    with_release_summary(client, "Updated release notes for 1.0.3") do |manager, paths|
       manager.prepare_app_store(
         version: "1.0.3",
         build_number: "715",
         submit: true,
-        localization_paths: {
-          "IOS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" },
-          "MAC_OS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" }
-        }
+        localization_paths: { "IOS" => paths, "MAC_OS" => paths }
       )
     end
-
-    summary_file.rewind
-    summary_content = summary_file.read
-    summary_file.close
-    summary_file.unlink
 
     # Should have cancel patches
     cancels = client.calls.select { |m, p, b| m == :patch && b.dig(:data, :attributes, :canceled) == true }
@@ -2902,8 +2775,6 @@ class AppStoreConnectTest < Minitest::Test
     # Should have new review submissions
     submissions_post = client.calls.select { |m, p, _| m == :post && p == "/v1/reviewSubmissions" }
     assert_equal 2, submissions_post.size
-  ensure
-    summary_file&.unlink
   end
 
   def test_resubmit_skips_cancel_when_non_submit_and_differing_notes
@@ -2922,40 +2793,17 @@ class AppStoreConnectTest < Minitest::Test
       app_store_versions: versions,
       review_submissions: submissions
     )
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
-    Dir.mktmpdir do |dir|
-      %w[de-DE en-US].each do |locale|
-        File.write("#{dir}/#{locale}.md", "Different notes that would normally require cancel")
-      end
+    summary_content = with_release_summary(client, "Different notes that would normally require cancel") do |manager, paths|
       manager.prepare_app_store(
         version: "1.0.3",
         build_number: "715",
         submit: false,
-        localization_paths: {
-          "IOS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" },
-          "MAC_OS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" }
-        }
+        localization_paths: { "IOS" => paths, "MAC_OS" => paths }
       )
     end
 
-    summary_file.rewind
-    summary_content = summary_file.read
-    summary_file.close
-    summary_file.unlink
-
     assert_match(/App Review was not canceled because submission was not requested/, summary_content)
     assert_empty(client.calls.select { |m, p, b| m == :patch && b.dig(:data, :attributes, :canceled) == true })
-  ensure
-    summary_file&.unlink
   end
 
   def test_resubmit_raises_hard_error_for_non_pre_acceptance_states
@@ -2964,34 +2812,17 @@ class AppStoreConnectTest < Minitest::Test
       [platform, [app_store_version(platform: platform, version: "1.0.3", state: "PENDING_DEVELOPER_RELEASE")]]
     end
     client = FakeAppStoreConnectClient.new(app_store_versions: versions)
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
-    Dir.mktmpdir do |dir|
-      File.write("#{dir}/de-DE.md", "Notes requiring cancel")
-      File.write("#{dir}/en-US.md", "Notes requiring cancel")
+    with_release_summary(client, "Notes requiring cancel") do |manager, paths|
       error = assert_raises(AppStoreConnect::Error) do
         manager.prepare_app_store(
           version: "1.0.3",
           build_number: "715",
           submit: true,
-          localization_paths: {
-            "IOS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" },
-            "MAC_OS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" }
-          }
+          localization_paths: { "IOS" => paths, "MAC_OS" => paths }
         )
       end
       assert_match(/Apple cannot cancel App Review from that state/, error.message)
     end
-  ensure
-    summary_file&.unlink
   end
 
   def test_resubmit_preflight_blocks_mixed_states_before_any_cancellation
@@ -3002,36 +2833,19 @@ class AppStoreConnectTest < Minitest::Test
       [platform, [app_store_version(platform: platform, version: "1.0.3", state: state)]]
     end
     client = FakeAppStoreConnectClient.new(app_store_versions: versions)
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
-    Dir.mktmpdir do |dir|
-      File.write("#{dir}/de-DE.md", "Notes requiring cancel")
-      File.write("#{dir}/en-US.md", "Notes requiring cancel")
+    with_release_summary(client, "Notes requiring cancel") do |manager, paths|
       error = assert_raises(AppStoreConnect::Error) do
         manager.prepare_app_store(
           version: "1.0.3",
           build_number: "715",
           submit: true,
-          localization_paths: {
-            "IOS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" },
-            "MAC_OS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" }
-          }
+          localization_paths: { "IOS" => paths, "MAC_OS" => paths }
         )
       end
       assert_match(/MAC_OS.*Apple cannot cancel App Review from that state/, error.message)
       # No platform may lose its App Review because another platform cannot change notes.
       assert_empty(client.calls.select { |m, _, b| m == :patch && b.dig(:data, :attributes, :canceled) == true })
     end
-  ensure
-    summary_file&.unlink
   end
 
   def test_resubmit_handles_multiple_lock_conflicts_with_submit_true
@@ -3053,28 +2867,12 @@ class AppStoreConnectTest < Minitest::Test
       localization_lock_conflicts: 1,
       localization_conflict_transitions_to_submitted: true
     )
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
-    Dir.mktmpdir do |dir|
-      %w[de-DE en-US].each do |locale|
-        File.write("#{dir}/#{locale}.md", "Updated notes after conflict resolution")
-      end
+    with_release_summary(client, "Updated notes after conflict resolution") do |manager, paths|
       manager.prepare_app_store(
         version: "1.0.3",
         build_number: "715",
         submit: true,
-        localization_paths: {
-          "IOS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" },
-          "MAC_OS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" }
-        }
+        localization_paths: { "IOS" => paths, "MAC_OS" => paths }
       )
     end
 
@@ -3084,8 +2882,6 @@ class AppStoreConnectTest < Minitest::Test
     # Should have 2 new review submissions
     submissions_post = client.calls.select { |m, p, _| m == :post && p == "/v1/reviewSubmissions" }
     assert_equal 2, submissions_post.size
-  ensure
-    summary_file&.unlink
   end
 
   def test_resubmit_detects_lock_exhaustion_and_raises
@@ -3139,36 +2935,18 @@ class AppStoreConnectTest < Minitest::Test
       localization_lock_conflicts: 1,
       localization_lock_codes: ["ENTITY_ERROR"]
     )
-    summary_file = Tempfile.new("release-summary")
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: summary_file.path,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
-
     error = assert_raises(AppStoreConnect::APIError) do
-      Dir.mktmpdir do |dir|
-        %w[de-DE en-US].each do |locale|
-          File.write("#{dir}/#{locale}.md", "Notes for lock propagation test")
-        end
+      with_release_summary(client, "Notes for lock propagation test") do |manager, paths|
         manager.prepare_app_store(
           version: "1.0.3",
           build_number: "715",
           submit: true,
-          localization_paths: {
-            "IOS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" },
-            "MAC_OS" => { "de-DE" => "#{dir}/de-DE.md", "en-US" => "#{dir}/en-US.md" }
-          }
+          localization_paths: { "IOS" => paths, "MAC_OS" => paths }
         )
       end
     end
     assert_match(/whatsNew/, error.message)
     assert_includes(error.codes, "ENTITY_ERROR")
-  ensure
-    summary_file&.unlink
   end
 
   def test_resubmit_same_version_in_review_requires_cancellation_and_build_update
@@ -3193,14 +2971,7 @@ class AppStoreConnectTest < Minitest::Test
       app_store_versions: versions,
       review_submissions: submissions
     )
-    manager = AppStoreConnect::ReleaseManager.new(
-      client: client,
-      app_id: "6805117080",
-      output_path: nil,
-      summary_path: nil,
-      sleeper: ->(_seconds) {},
-      monotonic_clock: -> { 0 }
-    )
+    manager = release_manager(client)
 
     Dir.mktmpdir do |dir|
       %w[de-DE en-US].each do |locale|
@@ -3290,15 +3061,32 @@ class AppStoreConnectTest < Minitest::Test
     )
   end
 
-  def release_manager(client)
+  def release_manager(client, summary_path: nil)
     AppStoreConnect::ReleaseManager.new(
       client: client,
       app_id: "6805117080",
       output_path: nil,
-      summary_path: nil,
+      summary_path: summary_path,
       sleeper: ->(_seconds) {},
       monotonic_clock: -> { 0 }
     )
+  end
+
+  # Yields a manager that writes its summary to a temp file and the paths of one
+  # note file per locale (a String is the text of both locales). Returns the summary.
+  def with_release_summary(client, notes = {})
+    notes = { "de-DE" => notes, "en-US" => notes } if notes.is_a?(String)
+    summary = Tempfile.new("release-summary")
+    Dir.mktmpdir do |dir|
+      paths = notes.to_h do |locale, text|
+        File.write("#{dir}/#{locale}.md", text)
+        [locale, "#{dir}/#{locale}.md"]
+      end
+      yield release_manager(client, summary_path: summary.path), paths
+    end
+    File.read(summary.path)
+  ensure
+    summary&.close!
   end
 
   def cancellation_requested?(client)
