@@ -1610,7 +1610,7 @@ struct MobileImagePage: View {
             }
         }
         // Load a screen-bounded preview for the current page only.
-        guard ViewerImageLoadPolicy.shouldLoadDisplay(distanceFromCurrent: isCurrent ? 0 : 1) else { return }
+        guard isCurrent else { return }
         if let display = await imageStore.displayImage(for: item.uid, maxPixelSize: cap), !Task.isCancelled,
             cap >= displayedCap
         {

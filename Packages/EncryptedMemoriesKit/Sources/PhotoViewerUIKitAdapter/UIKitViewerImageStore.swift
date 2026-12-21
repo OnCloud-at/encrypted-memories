@@ -47,7 +47,7 @@
         private let originalDataOverride: (@Sendable (PhotoUID) async throws -> Data)?
         private let cache = WrapperImageCache<CachedDisplayImage>(countLimit: 8, costLimitBytes: 48 * 1024 * 1024)
         /// The page currently on screen, which a `.minimal` purge keeps. `displayImage` is called for the
-        /// current page only (`ViewerImageLoadPolicy` gates neighbours), so recording it here is exact.
+        /// current page only (the page view gates neighbours), so recording it here is exact.
         private var currentPageUID: PhotoUID?
 
         public init(

@@ -17,7 +17,11 @@ import Testing
     @Test func aCellOfOnePhotoOpensThatPhoto() {
         let pin = annotation(members: ["a"], hero: "a")
 
-        #expect(pin.selection == .photo(PhotoUID(volumeID: "v", nodeID: "a")))
+        guard case .photo(let photo) = pin.selection else {
+            Issue.record("a cell of one photo must open that photo")
+            return
+        }
+        #expect(photo == PhotoUID(volumeID: "v", nodeID: "a"))
     }
 
     @Test func aCellOfSeveralPhotosOpensTheClusterWithEveryMemberAndItsCoordinate() {
