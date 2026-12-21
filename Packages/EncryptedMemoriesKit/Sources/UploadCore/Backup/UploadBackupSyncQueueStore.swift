@@ -152,7 +152,8 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                                 db,
                                 """
                                 SELECT state IN (\(Self.runnableStateList)), updated_at,
-                                       state IN (\(Self.upsertReplaceableStateList)), state, last_error
+                                       state IN (\(Self.upsertReplaceableStateList)), state, last_error,
+                                       remote_commit_reconciliation IS NOT NULL
                                 FROM backup_sync_queue
                                 WHERE source_kind=? AND source_id=? AND resource=? AND revision_us=?;
                                 """, -1, &prior, nil) == SQLITE_OK)
@@ -176,6 +177,16 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                             sqlite3_bind_int64(prior, 4, entry.revision.rawValue)
                             let result = sqlite3_step(prior)
                             if result == SQLITE_ROW {
+                                // Only a guarded reopen can replace a settled file's size. A stale scan must
+                                // neither settle reopened work nor change a claim or receipt.
+                                let wasReplaceable = sqlite3_column_int(prior, 2) != 0
+                                if entry.source.kind == .fileURL,
+                                    !wasReplaceable || entry.state == .alreadyBackedUp
+                                        || sqlite3_column_int(prior, 5) != 0
+                                {
+                                    sqlite3_reset(prior)
+                                    continue
+                                }
                                 let priorState = columnText(prior, 3).flatMap(
                                     UploadBackupSyncQueueState.init(rawValue:))
                                 if let priorState,
@@ -188,7 +199,6 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                                 }
                                 if Self.runnableStates.contains(entry.state.rawValue) {
                                     let wasRunnable = sqlite3_column_int(prior, 0) != 0
-                                    let wasReplaceable = sqlite3_column_int(prior, 2) != 0
                                     let becomesEarlier =
                                         entry.updatedAt.timeIntervalSince1970 < sqlite3_column_double(prior, 1)
                                     enqueued = enqueued || (wasReplaceable && (!wasRunnable || becomesEarlier))
