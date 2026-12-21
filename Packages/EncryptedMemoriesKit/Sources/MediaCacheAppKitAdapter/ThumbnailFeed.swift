@@ -25,26 +25,7 @@ public actor ThumbnailFeed {
         targetPixels: CGFloat = 320,
         concurrency: Int = 10,
         batch: Int = 8,
-        clock: @escaping @Sendable () -> Date = { Date() }
-    ) {
-        self.init(
-            cache: cache,
-            loader: loader,
-            targetPixels: targetPixels,
-            concurrency: concurrency,
-            batch: batch,
-            diagnostics: .shared,
-            clock: clock
-        )
-    }
-
-    public init(
-        cache: ThumbnailCache,
-        loader: ThumbnailBatchLoader,
-        targetPixels: CGFloat = 320,
-        concurrency: Int = 10,
-        batch: Int = 8,
-        diagnostics: PhotoDiagnostics,
+        diagnostics: PhotoDiagnostics = .shared,
         clock: @escaping @Sendable () -> Date = { Date() }
     ) {
         let configuration = ThumbnailFeedCoreConfiguration(
@@ -118,12 +99,6 @@ public actor ThumbnailFeed {
         core.isKnownUnfetchable(uid)
     }
 
-    public func cacheState(
-        for request: ThumbnailRequest, gpuTextureResident: Bool = false
-    ) async -> ThumbnailCacheTierState {
-        await core.cacheState(for: request, gpuTextureResident: gpuTextureResident)
-    }
-
     public func requestPriority(_ uid: PhotoUID, priority requestedPriority: ThumbnailPriority = .visibleNow) async {
         await core.requestPriority(uid, priority: requestedPriority)
     }
@@ -133,16 +108,8 @@ public actor ThumbnailFeed {
         await core.replaceVisiblePriorityDemand(orderedUIDs)
     }
 
-    public func hasRecentVisibleDemand(within: TimeInterval = 2.0) async -> Bool {
-        core.hasRecentVisibleDemand(within: within)
-    }
-
     public nonisolated func noteVisibleDemand() {
         core.noteVisibleDemand()
-    }
-
-    public func hasPendingThumbnailWork() async -> Bool {
-        await core.hasPendingThumbnailWork()
     }
 
     /// Visible-only pressure (priority queue / live viewport demand) - excludes the whole-library

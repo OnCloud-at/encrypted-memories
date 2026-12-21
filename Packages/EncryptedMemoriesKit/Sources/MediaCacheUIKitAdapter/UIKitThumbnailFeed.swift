@@ -97,12 +97,6 @@
             core.isKnownUnfetchable(uid)
         }
 
-        public func cacheState(
-            for request: ThumbnailRequest, gpuTextureResident: Bool = false
-        ) async -> ThumbnailCacheTierState {
-            await core.cacheState(for: request, gpuTextureResident: gpuTextureResident)
-        }
-
         public func requestPriority(_ uid: PhotoUID, priority requestedPriority: ThumbnailPriority = .visibleNow) async
         {
             await core.requestPriority(uid, priority: requestedPriority)
@@ -114,14 +108,6 @@
             _ callback: @escaping @Sendable () -> Void
         ) -> ThumbnailFeedWakeRegistration {
             core.setOnCacheArrivalWake(callback)
-        }
-
-        public func hasRecentVisibleDemand(within: TimeInterval = 2.0) async -> Bool {
-            core.hasRecentVisibleDemand(within: within)
-        }
-
-        public func hasPendingThumbnailWork() async -> Bool {
-            await core.hasPendingThumbnailWork()
         }
 
         /// Visible-only pressure (priority queue / live viewport demand) - excludes the whole-library

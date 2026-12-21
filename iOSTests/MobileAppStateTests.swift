@@ -1069,7 +1069,7 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
         fixture.install(into: model)
         let feed = fixture.feed
         await feed.startPrefetch(fixture.items.map(\.uid))
-        #expect(await feed.hasPendingThumbnailWork())
+        #expect(await feed.feedCore.hasPendingThumbnailWork())
 
         let store = SessionKeychainStore()
         model.configure(
@@ -1084,7 +1084,7 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
         // Sign out before the second account opens a backend. The test covers the first account only.
         model.configure(session: nil, store: store)
 
-        try await waitUntil { await !feed.hasPendingThumbnailWork() }
+        try await waitUntil { await !feed.feedCore.hasPendingThumbnailWork() }
     }
 
     @Test func favoriteFilterWaitsForAuthoritativeMembership() {
