@@ -837,7 +837,7 @@ import Testing
             #expect(installer.installedRecord(for: kept, revision: "rev1") == record)
         }
 
-        @Test func aCancelledInstallLeavesNoEntryAndTheNextInstallOfTheSameModelRunsAlone() async throws {
+        @Test func aFinishedInstallRetiresOnceAndLeavesItsRetryCancellable() async throws {
             let root = try makeRoot()
             defer { try? FileManager.default.removeItem(at: root) }
             let layout = MLModelInstallLayout(rootDirectory: root)
@@ -846,17 +846,33 @@ import Testing
             let testEntry = entry(id: "model-recancel", plan: plan(files: [("weights.bin", payload, url)]))
             let transport = HeldTransport(payloads: [url: payload])
             defer { transport.release() }
-            let installer = MLModelInstaller(layout: layout, transport: transport, availableCapacity: { _ in .max })
+            let capacity = ScriptedCapacity([0, .max])
+            let installer = MLModelInstaller(layout: layout, transport: transport, availableCapacity: capacity.next)
 
+            // Delay the caller after its worker fails. A retry must already be able to start.
+            let caller = DownloadGate()
+            let holdCaller: @Sendable () async -> Void = { await caller.begin() }
+            let (failed, _) = MLModelInstaller.$afterWaitingForInstall.withValue(holdCaller) {
+                startInstall(installer, testEntry)
+            }
+            await caller.waitForFirstStart()
             let (first, firstEnded) = startInstall(installer, testEntry)
-            try #require(await downloadStarted(transport, installEnded: firstEnded))
-            await cancelInstall(installer, model: testEntry) { transport.release(only: url) }
+            let started = await downloadStarted(transport, installEnded: firstEnded)
+            await caller.releaseFirst()
+            await #expect(throws: MLModelInstallError.self) { _ = try await failed.value }
+            try #require(started)
+
+            // Returning from the failed call must not remove the running retry.
+            let releaseDownload: @Sendable () -> Void = { transport.release(only: url) }
+            await MLModelInstaller.$beforeWaitingForInstalls.withValue(releaseDownload) {
+                await installer.cancelAllInstalls()
+            }
             await #expect(throws: MLModelInstallError.cancelled) { _ = try await first.value }
 
             // The install after the cancel registers its own entry, so a second cancel finds it and stops it.
             let (second, secondEnded) = startInstall(installer, testEntry)
             try #require(await downloadStarted(transport, installEnded: secondEnded))
-            await cancelInstall(installer, model: testEntry) { transport.release(only: url) }
+            await cancelInstall(installer, model: testEntry, release: releaseDownload)
             await #expect(throws: MLModelInstallError.cancelled) { _ = try await second.value }
 
             // Both entries are gone: a third install runs its own download and completes.
@@ -1265,7 +1281,10 @@ import Testing
             #expect(installer.installedRecord(for: entries[0], revision: "cancel-revision") == nil)
         }
 
-        @Test func uninstallFencesWaitingSuccessorAndRemovesStaging() async throws {
+        @Test(arguments: [
+            "uninstallDuringDownload", "uninstall", "cancelInstall", "cancelAllInstalls", "freshAfterCancel",
+        ])
+        func aWaitingSuccessorCannotCrossACompletedFence(operation: String) async throws {
             let root = try makeRoot()
             defer { try? FileManager.default.removeItem(at: root) }
             let layout = MLModelInstallLayout(rootDirectory: root)
@@ -1282,11 +1301,12 @@ import Testing
                     plan: plan(revision: "uninstall-revision", files: [("weights-\(index).bin", payload, url)]))
             }
 
+            if operation == "freshAfterCancel" { await installer.cancelInstall(of: entries[0].id) }
             let first = Task { try await installer.install(entries[0]) { _ in } }
             await transport.gate.waitForFirstStart()
             let (retired, announceRemoval) = AsyncStream<Void>.makeStream()
             let successor = Task {
-                try await MLModelInstaller.$afterWaitingForPredecessor.withValue({
+                try await MLModelInstaller.$afterWaitingForInstall.withValue({
                     var removal = retired.makeAsyncIterator()
                     _ = await removal.next()
                 }) {
@@ -1294,20 +1314,43 @@ import Testing
                 }
             }
             await installer.waitForInstallWaiters(1)
-            let removal = Task { await installer.uninstall(entries[0]) }
-            await installer.waitForFenceOwners(modelID: entries[0].id, minimum: 1)
-            await transport.gate.releaseFirst()
-            await removal.value
+            if operation == "uninstallDuringDownload" {
+                let removal = Task { await installer.uninstall(entries[0]) }
+                await installer.waitForFenceOwners(modelID: entries[0].id, minimum: 1)
+                await transport.gate.releaseFirst()
+                await removal.value
+                await #expect(throws: MLModelInstallError.cancelled) { _ = try await first.value }
+            } else {
+                await transport.gate.releaseFirst()
+                await #expect(throws: Never.self) { _ = try await first.value }
+                switch operation {
+                case "uninstall": await installer.uninstall(entries[0])
+                case "cancelInstall": await installer.cancelInstall(of: entries[0].id)
+                case "cancelAllInstalls": await installer.cancelAllInstalls()
+                default: break
+                }
+            }
             announceRemoval.finish()
 
-            await #expect(throws: MLModelInstallError.cancelled) { _ = try await first.value }
-            await #expect(throws: MLModelInstallError.cancelled) { _ = try await successor.value }
-            #expect(transport.downloadCount(urls[1]) == 0)
-            #expect(installer.installedRecord(for: entries[0], revision: "uninstall-revision") == nil)
-            #expect(!FileManager.default.fileExists(atPath: layout.modelDirectory(for: entries[0].id).path))
-            #expect(
-                !FileManager.default.fileExists(atPath: layout.runtimeCacheModelDirectory(for: entries[0].id).path))
-            #expect(layout.stagingDirectories(for: entries[0].id).isEmpty)
+            let result = await successor.result
+            let fresh: MLModelInstallRecord
+            if operation == "freshAfterCancel" {
+                fresh = try result.get()
+            } else {
+                #expect(throws: MLModelInstallError.cancelled) { _ = try result.get() }
+                #expect(transport.downloadCount(urls[1]) == 0)
+                if operation.hasPrefix("uninstall") {
+                    #expect(installer.installedRecord(for: entries[0], revision: "uninstall-revision") == nil)
+                    #expect(!FileManager.default.fileExists(atPath: layout.modelDirectory(for: entries[0].id).path))
+                    #expect(
+                        !FileManager.default.fileExists(
+                            atPath: layout.runtimeCacheModelDirectory(for: entries[0].id).path))
+                    #expect(layout.stagingDirectories(for: entries[0].id).isEmpty)
+                }
+
+                fresh = try await installer.install(entries[1]) { _ in }
+            }
+            #expect(installer.installedRecord(for: entries[1], revision: "uninstall-revision") == fresh)
         }
     #endif
 
