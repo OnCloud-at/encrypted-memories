@@ -6375,6 +6375,13 @@ final class BackupSyncRunnerTests: XCTestCase {
         let other = seedEntry(
             "other.jpg", state: .failed, attempts: 4,
             lastError: BackupIssueRecord(kind: .unknown, detail: "x").persistedValue)
+        let interruption = try SQLiteReadInterrupt(
+            in: queueStore!, matching: "SELECT rowid, last_error FROM backup_sync_queue WHERE state = 'failed'",
+            afterRows: 1)
+        XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: 3), 0, "an interrupted read")
+        XCTAssertTrue(interruption.fired)
+        interruption.stop()
+        XCTAssertEqual(state(of: other), .failed)
 
         XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: 3), 1, "the first run of a launch")
         XCTAssertEqual(state(of: ended), .failed, "an automatic run leaves it")
@@ -6391,6 +6398,12 @@ final class BackupSyncRunnerTests: XCTestCase {
             lastError: BackupIssueRecord(kind: .unknown, detail: "earlier failure").persistedValue)
         XCTAssertEqual(queueStore.requeueFailed(updatedAt: clock.now, attempts: 7), 1)
         let draft = seedEntry("draft.jpg", state: .blockedByDraft, attempts: 2)
+        let interruption = try SQLiteReadInterrupt(in: queueStore!, matching: "AND attempts > 0", afterRows: 1)
+        XCTAssertEqual(queueStore.makeRetryableWorkEligible(updatedAt: clock.now), 0, "an interrupted read")
+        XCTAssertTrue(interruption.fired)
+        interruption.stop()
+        XCTAssertEqual(try queueStore.entry(for: moved.source, revision: moved.revision)?.attempts, 7)
+        XCTAssertEqual(state(of: draft), .blockedByDraft)
 
         XCTAssertGreaterThan(queueStore.makeRetryableWorkEligible(updatedAt: clock.now), 0)
 

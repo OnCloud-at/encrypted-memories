@@ -1338,7 +1338,12 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
     @discardableResult
     private func requeueFailedUnobserved(updatedAt: Date, attempts: Int) -> Int {
         connection.withLock {
-            guard let ended = endedRemoteCopyWaitRowIDsLocked() else { return 0 }
+            // The failed rows whose wait for a copy at Proton ended after a week (#1712).
+            guard
+                let ended = rowIDsLocked(
+                    "SELECT rowid, last_error FROM backup_sync_queue WHERE state = 'failed';",
+                    whereRecord: { $0.remoteCopyUnavailable == true })
+            else { return 0 }
             let exclusion =
                 ended.isEmpty ? "" : "AND rowid NOT IN (\(ended.map(String.init).joined(separator: ",")))"
             var stmt: OpaquePointer?
@@ -1362,49 +1367,16 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
         }
     }
 
-    /// The rowids of runnable rows (discovered or queued) with attempts whose record shows a failure that spent an
-    /// attempt; nil when the read could not run. Call it with the connection lock held.
-    private func runnableRowIDsWithASpentAttemptLocked() -> [Int64]? {
+    /// The rowids of the rows that `sql` reads as `rowid, last_error` and whose stored record matches; nil when the
+    /// read could not run. Call it with the connection lock held.
+    private func rowIDsLocked(_ sql: String, whereRecord matches: (BackupIssueRecord) -> Bool) -> [Int64]? {
         var stmt: OpaquePointer?
-        guard
-            requireOperational(
-                sqlite3_prepare_v2(
-                    db,
-                    """
-                    SELECT rowid, last_error FROM backup_sync_queue
-                    WHERE state IN ('discovered', 'queuedForUpload') AND attempts > 0;
-                    """,
-                    -1, &stmt, nil
-                ) == SQLITE_OK)
-        else { return nil }
+        guard requireOperational(sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK) else { return nil }
         defer { sqlite3_finalize(stmt) }
         var rowIDs: [Int64] = []
         var stepResult = sqlite3_step(stmt)
         while stepResult == SQLITE_ROW {
-            if BackupIssueRecord.decode(columnText(stmt, 1))?.spentAnAttempt == true {
-                rowIDs.append(sqlite3_column_int64(stmt, 0))
-            }
-            stepResult = sqlite3_step(stmt)
-        }
-        guard requireOperational(stepResult == SQLITE_DONE) else { return nil }
-        return rowIDs
-    }
-
-    /// The rowids of failed rows whose wait for a copy at Proton ended after a week (#1712); nil when the read could
-    /// not run. Call it with the connection lock held.
-    private func endedRemoteCopyWaitRowIDsLocked() -> [Int64]? {
-        var stmt: OpaquePointer?
-        guard
-            requireOperational(
-                sqlite3_prepare_v2(
-                    db, "SELECT rowid, last_error FROM backup_sync_queue WHERE state = 'failed';", -1, &stmt, nil
-                ) == SQLITE_OK)
-        else { return nil }
-        defer { sqlite3_finalize(stmt) }
-        var rowIDs: [Int64] = []
-        var stepResult = sqlite3_step(stmt)
-        while stepResult == SQLITE_ROW {
-            if BackupIssueRecord.decode(columnText(stmt, 1))?.remoteCopyUnavailable == true {
+            if let record = BackupIssueRecord.decode(columnText(stmt, 1)), matches(record) {
                 rowIDs.append(sqlite3_column_int64(stmt, 0))
             }
             stepResult = sqlite3_step(stmt)
@@ -1425,7 +1397,13 @@ public final class UploadBackupSyncQueueManifestStore: UploadBackupSyncQueueStor
                     var count = 0
                     let committed = connection.immediateTransaction {
                         guard let markers = dismissedSourceRecheckRowIDsLocked(),
-                            let spent = runnableRowIDsWithASpentAttemptLocked()
+                            // Runnable rows whose record shows a failure that spent an attempt.
+                            let spent = rowIDsLocked(
+                                """
+                                SELECT rowid, last_error FROM backup_sync_queue
+                                WHERE state IN ('discovered', 'queuedForUpload') AND attempts > 0;
+                                """,
+                                whereRecord: \.spentAnAttempt)
                         else { return false }
                         let exclusion =
                             markers.isEmpty
