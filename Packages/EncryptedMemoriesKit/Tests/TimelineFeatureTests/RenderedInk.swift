@@ -2,26 +2,8 @@ import CoreGraphics
 import SwiftUI
 import Testing
 
-/// Renders a SwiftUI view on a white surface in the light scheme and counts the pixels that are not white. Text
-/// and symbols draw ink; the system progress indicator does not render, so this measures drawn content, not controls.
+/// Renders SwiftUI views in the light scheme and compares their pixels.
 enum RenderedInk {
-    @MainActor static func pixels<V: View>(
-        _ view: V, width: CGFloat = 480, height: CGFloat = 360
-    ) throws -> Int {
-        let framed =
-            view
-            .frame(width: width, height: height)
-            .background(Color.white)
-            .environment(\.colorScheme, .light)
-        let bytes = try rawPixels(of: framed, width: width, height: height)
-        var ink = 0
-        for pixel in bytes {
-            if pixel > 240 { continue }
-            ink &+= 1
-        }
-        return ink
-    }
-
     /// Renders `view` and returns its raw RGBA pixels without any composited background. Views that
     /// fill their own surface color stay comparable through pixel differences between two renders.
     @MainActor static func rawPixels<V: View>(
