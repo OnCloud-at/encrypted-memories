@@ -15,6 +15,7 @@ final class SQLiteStoreConnectionTests: XCTestCase {
             XCTAssertFalse(connection.operationFailed, "checking a closed connection does not mark a new failure")
             XCTAssertFalse(connection.requireOperational(true), "a true predicate cannot admit a closed handle")
             XCTAssertFalse(connection.requireOperational(query(connection.database)))
+            XCTAssertNil(connection.prepare("SELECT 1;"), "a closed handle prepares no statement")
         }
         connection.close()
     }
@@ -45,7 +46,7 @@ final class SQLiteStoreConnectionTests: XCTestCase {
         let connection = try makeConnection()
         defer { connection.close() }
         connection.withLock {
-            XCTAssertFalse(connection.requireOperational(false))
+            XCTAssertNil(connection.prepare("SELECT FROM;"), "a statement that does not prepare records the failure")
             XCTAssertTrue(connection.requireOperational(query(connection.database)))
             XCTAssertTrue(connection.operationFailed)
         }

@@ -15,7 +15,6 @@ public final class AlbumSyncMappingStore: @unchecked Sendable {
     public static let databaseFileName = "album-sync-mapping-v1.sqlite"
 
     private let connection: SQLiteStoreConnection
-    private var db: OpaquePointer? { connection.database }
     private static let schemaVersion = 1
     private static let schemaVersionRow = SQLiteInfoTableVersion(
         table: "mapping_info", version: schemaVersion, stampReplacesExistingRow: true)
@@ -69,15 +68,10 @@ public final class AlbumSyncMappingStore: @unchecked Sendable {
 
     public func mapping(localAlbumID: String) -> AlbumSyncMapping? {
         connection.withLock {
-            var stmt: OpaquePointer?
             guard
-                connection.requireOperational(
-                    sqlite3_prepare_v2(
-                        db,
-                        "SELECT local_album_id, remote_album_id, title, mode, created_at, last_synced_at, last_attached, last_failed "
-                            + "FROM album_sync_mapping WHERE local_album_id=?;",
-                        -1, &stmt, nil
-                    ) == SQLITE_OK)
+                let stmt = connection.prepare(
+                    "SELECT local_album_id, remote_album_id, title, mode, created_at, last_synced_at, last_attached, last_failed "
+                        + "FROM album_sync_mapping WHERE local_album_id=?;")
             else { return nil }
             defer { sqlite3_finalize(stmt) }
             // A key that does not bind is no proof that the mapping is absent (#1194).
@@ -94,15 +88,10 @@ public final class AlbumSyncMappingStore: @unchecked Sendable {
 
     public func allMappings() -> [AlbumSyncMapping] {
         connection.withLock {
-            var stmt: OpaquePointer?
             guard
-                connection.requireOperational(
-                    sqlite3_prepare_v2(
-                        db,
-                        "SELECT local_album_id, remote_album_id, title, mode, created_at, last_synced_at, last_attached, last_failed "
-                            + "FROM album_sync_mapping ORDER BY title;",
-                        -1, &stmt, nil
-                    ) == SQLITE_OK)
+                let stmt = connection.prepare(
+                    "SELECT local_album_id, remote_album_id, title, mode, created_at, last_synced_at, last_attached, last_failed "
+                        + "FROM album_sync_mapping ORDER BY title;")
             else { return [] }
             defer { sqlite3_finalize(stmt) }
             var result: [AlbumSyncMapping] = []
@@ -123,22 +112,17 @@ public final class AlbumSyncMappingStore: @unchecked Sendable {
     @discardableResult
     public func upsert(_ mapping: AlbumSyncMapping) -> Bool {
         connection.withLock {
-            var stmt: OpaquePointer?
             guard
-                connection.requireOperational(
-                    sqlite3_prepare_v2(
-                        db,
-                        """
-                        INSERT INTO album_sync_mapping
-                          (local_album_id, remote_album_id, title, mode, created_at, last_synced_at, last_attached, last_failed)
-                        VALUES (?,?,?,?,?,?,?,?)
-                        ON CONFLICT(local_album_id) DO UPDATE SET
-                          remote_album_id=excluded.remote_album_id, title=excluded.title, mode=excluded.mode,
-                          last_synced_at=excluded.last_synced_at, last_attached=excluded.last_attached,
-                          last_failed=excluded.last_failed;
-                        """,
-                        -1, &stmt, nil
-                    ) == SQLITE_OK)
+                let stmt = connection.prepare(
+                    """
+                    INSERT INTO album_sync_mapping
+                      (local_album_id, remote_album_id, title, mode, created_at, last_synced_at, last_attached, last_failed)
+                    VALUES (?,?,?,?,?,?,?,?)
+                    ON CONFLICT(local_album_id) DO UPDATE SET
+                      remote_album_id=excluded.remote_album_id, title=excluded.title, mode=excluded.mode,
+                      last_synced_at=excluded.last_synced_at, last_attached=excluded.last_attached,
+                      last_failed=excluded.last_failed;
+                    """)
             else { return false }
             defer { sqlite3_finalize(stmt) }
             // A failed bind leaves its parameter NULL; it records the failure and fails the write (#1194).
@@ -168,14 +152,9 @@ public final class AlbumSyncMappingStore: @unchecked Sendable {
     /// re-selecting later reuses the same Proton album without a name-conflict round.
     public func selections() -> [AlbumSyncSelection] {
         connection.withLock {
-            var stmt: OpaquePointer?
             guard
-                connection.requireOperational(
-                    sqlite3_prepare_v2(
-                        db,
-                        "SELECT local_album_id, title, added_at FROM album_sync_selection ORDER BY title;",
-                        -1, &stmt, nil
-                    ) == SQLITE_OK)
+                let stmt = connection.prepare(
+                    "SELECT local_album_id, title, added_at FROM album_sync_selection ORDER BY title;")
             else { return [] }
             defer { sqlite3_finalize(stmt) }
             var result: [AlbumSyncSelection] = []
@@ -203,15 +182,10 @@ public final class AlbumSyncMappingStore: @unchecked Sendable {
     @discardableResult
     public func addSelection(_ selection: AlbumSyncSelection) -> Bool {
         connection.withLock {
-            var stmt: OpaquePointer?
             guard
-                connection.requireOperational(
-                    sqlite3_prepare_v2(
-                        db,
-                        "INSERT INTO album_sync_selection(local_album_id, title, added_at) VALUES (?,?,?) "
-                            + "ON CONFLICT(local_album_id) DO UPDATE SET title=excluded.title;",
-                        -1, &stmt, nil
-                    ) == SQLITE_OK)
+                let stmt = connection.prepare(
+                    "INSERT INTO album_sync_selection(local_album_id, title, added_at) VALUES (?,?,?) "
+                        + "ON CONFLICT(local_album_id) DO UPDATE SET title=excluded.title;")
             else { return false }
             defer { sqlite3_finalize(stmt) }
             // A failed bind leaves its parameter NULL; it records the failure and fails the write (#1194).
@@ -229,13 +203,9 @@ public final class AlbumSyncMappingStore: @unchecked Sendable {
     @discardableResult
     public func removeSelection(localAlbumID: String) -> Bool {
         connection.withLock {
-            var stmt: OpaquePointer?
-            guard
-                connection.requireOperational(
-                    sqlite3_prepare_v2(db, "DELETE FROM album_sync_selection WHERE local_album_id=?;", -1, &stmt, nil)
-                        == SQLITE_OK
-                )
-            else { return false }
+            guard let stmt = connection.prepare("DELETE FROM album_sync_selection WHERE local_album_id=?;") else {
+                return false
+            }
             defer { sqlite3_finalize(stmt) }
             // A key that does not bind removes nothing; that is no successful removal (#1194).
             do { try connection.bindText(stmt, 1, localAlbumID) } catch { return false }

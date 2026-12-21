@@ -168,6 +168,14 @@ public final class SQLiteStoreConnection: @unchecked Sendable {
         return condition
     }
 
+    /// Call inside `withLock`. Prepares `sql` on the handle, or records the failure as `requireOperational` does and
+    /// returns nil. It binds and steps nothing; the caller finalizes the statement before `withLock` returns.
+    public func prepare(_ sql: String) -> OpaquePointer? {
+        var statement: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK
+        return requireOperational(prepared) ? statement : nil
+    }
+
     public func isOperational() -> Bool { isOperational(probeDatabase: true) }
 
     /// How many failures this connection recorded so far. A caller that compares two counts learns whether a failure
