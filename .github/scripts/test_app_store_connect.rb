@@ -1624,9 +1624,7 @@ class AppStoreConnectTest < Minitest::Test
   end
 
   def test_whats_new_409_skip_when_state_becomes_submitted_mid_flight
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.0", state: "PREPARE_FOR_SUBMISSION")]]
-    end
+    versions = versions_for("1.0.0", "PREPARE_FOR_SUBMISSION")
     # The first localization write raises a 409 whatsNew lock; Apple moved the version
     # to WAITING_FOR_REVIEW between our state read and the write. The manager must
     # re-read the state, see the submitted state, and skip the write with a summary.
@@ -1651,16 +1649,8 @@ class AppStoreConnectTest < Minitest::Test
   end
 
   def test_new_stable_release_validates_then_cancels_and_renames_older_versions
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.1", state: "WAITING_FOR_REVIEW")]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.1",
-        state: "WAITING_FOR_REVIEW"
-      )
-    end
+    versions = versions_for("1.0.1", "WAITING_FOR_REVIEW")
+    submissions = review_submissions_for("1.0.1")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       review_submissions: submissions
@@ -1875,9 +1865,7 @@ class AppStoreConnectTest < Minitest::Test
   def test_gap2_editable_predecessor_becomes_recoverable_and_renamed_instead_of_posted
     # Gap 2 regression test: PREPARE_FOR_SUBMISSION / READY_FOR_REVIEW predecessors
     # must be recoverable and renamed instead of creating a new version via POST.
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.1", state: "PREPARE_FOR_SUBMISSION")]]
-    end
+    versions = versions_for("1.0.1", "PREPARE_FOR_SUBMISSION")
     submissions = [] # No review submission yet — version is still editable
     client = FakeAppStoreConnectClient.new(app_store_versions: versions, review_submissions: submissions)
     manager = release_manager(client)
@@ -1912,9 +1900,7 @@ class AppStoreConnectTest < Minitest::Test
     # Apple keeps REJECTED, METADATA_REJECTED, and INVALID_BINARY versions editable. The owner
     # resubmits them with a new build, so the workflow reuses the record like DEVELOPER_REJECTED.
     AppStoreConnect::APPLE_REJECTED_VERSION_STATES.each do |state|
-      versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-        [platform, [app_store_version(platform: platform, version: "1.0.1", state: state)]]
-      end
+      versions = versions_for("1.0.1", state)
       client = FakeAppStoreConnectClient.new(app_store_versions: versions, review_submissions: [])
       manager = release_manager(client)
 
@@ -1937,16 +1923,8 @@ class AppStoreConnectTest < Minitest::Test
   end
 
   def test_version_update_conflict_reconciles_an_already_changed_version
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.1", state: "WAITING_FOR_REVIEW")]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.1",
-        state: "WAITING_FOR_REVIEW"
-      )
-    end
+    versions = versions_for("1.0.1", "WAITING_FOR_REVIEW")
+    submissions = review_submissions_for("1.0.1")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       review_submissions: submissions,
@@ -1971,16 +1949,8 @@ class AppStoreConnectTest < Minitest::Test
   end
 
   def test_refused_version_change_stops_safely_and_rerun_recovers_rejected_versions
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.1", state: "WAITING_FOR_REVIEW")]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.1",
-        state: "WAITING_FOR_REVIEW"
-      )
-    end
+    versions = versions_for("1.0.1", "WAITING_FOR_REVIEW")
+    submissions = review_submissions_for("1.0.1")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       review_submissions: submissions,
@@ -2165,16 +2135,8 @@ class AppStoreConnectTest < Minitest::Test
   end
 
   def test_missing_review_metadata_prevents_every_cancellation
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.1", state: "WAITING_FOR_REVIEW")]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.1",
-        state: "WAITING_FOR_REVIEW"
-      )
-    end
+    versions = versions_for("1.0.1", "WAITING_FOR_REVIEW")
+    submissions = review_submissions_for("1.0.1")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       review_submissions: submissions,
@@ -2197,16 +2159,8 @@ class AppStoreConnectTest < Minitest::Test
   end
 
   def test_missing_release_notes_file_prevents_every_cancellation
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.1", state: "WAITING_FOR_REVIEW")]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.1",
-        state: "WAITING_FOR_REVIEW"
-      )
-    end
+    versions = versions_for("1.0.1", "WAITING_FOR_REVIEW")
+    submissions = review_submissions_for("1.0.1")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       review_submissions: submissions
@@ -2229,9 +2183,7 @@ class AppStoreConnectTest < Minitest::Test
   end
 
   def test_rerun_renames_versions_that_were_already_developer_rejected
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.1", state: "DEVELOPER_REJECTED")]]
-    end
+    versions = versions_for("1.0.1", "DEVELOPER_REJECTED")
     client = FakeAppStoreConnectClient.new(app_store_versions: versions)
     manager = release_manager(client)
 
@@ -2253,20 +2205,8 @@ class AppStoreConnectTest < Minitest::Test
   end
 
   def test_pending_release_can_be_canceled_through_its_completed_review_submission
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(
-        platform: platform,
-        version: "1.0.1",
-        state: "PENDING_DEVELOPER_RELEASE"
-      )]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.1",
-        state: "COMPLETE"
-      )
-    end
+    versions = versions_for("1.0.1", "PENDING_DEVELOPER_RELEASE")
+    submissions = review_submissions_for("1.0.1", state: "COMPLETE")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       review_submissions: submissions
@@ -2289,9 +2229,7 @@ class AppStoreConnectTest < Minitest::Test
 
   def test_approved_release_with_resubmission_history_cancels_its_latest_completed_review
     [false, true].each do |newest_first|
-      versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-        [platform, [app_store_version(platform: platform, version: "1.0.3", state: "PENDING_DEVELOPER_RELEASE")]]
-      end
+      versions = versions_for("1.0.3", "PENDING_DEVELOPER_RELEASE")
       older = review_submission(platform: "IOS", version_id: "version-IOS-1.0.3", state: "COMPLETE")
       older["id"] = "earlier-review-IOS"
       older["attributes"]["submittedDate"] = "2026-09-18T06:59:02Z"
@@ -2646,9 +2584,7 @@ class AppStoreConnectTest < Minitest::Test
   def test_resubmit_ignores_outdated_notes_when_state_matches_and_files_are_identical
     # SUBMITTED + matching notes ("Old notes" file vs default localizations),
     # WAITING_FOR_REVIEW 1.0.3 versions, submit:true → no writes/cancels + "release notes already match"
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.3", state: "WAITING_FOR_REVIEW")]]
-    end
+    versions = versions_for("1.0.3", "WAITING_FOR_REVIEW")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       app_store_localizations: [
@@ -2677,9 +2613,7 @@ class AppStoreConnectTest < Minitest::Test
     # Stored notes carry CRLF line endings and double spaces vs. the local
     # files; normalized comparison must treat them as matching and must not
     # cancel App Review for invisible differences.
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.3", state: "WAITING_FOR_REVIEW")]]
-    end
+    versions = versions_for("1.0.3", "WAITING_FOR_REVIEW")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       app_store_localizations: [
@@ -2707,16 +2641,8 @@ class AppStoreConnectTest < Minitest::Test
 
   def test_resubmit_cancels_when_only_one_locale_matches_on_submitted_version
     # partial match: de-DE matches, en-US differs → must still cancel-and-resubmit both locales
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.3", state: "WAITING_FOR_REVIEW")]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.3",
-        state: "WAITING_FOR_REVIEW"
-      )
-    end
+    versions = versions_for("1.0.3", "WAITING_FOR_REVIEW")
+    submissions = review_submissions_for("1.0.3")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       app_store_localizations: [
@@ -2746,16 +2672,8 @@ class AppStoreConnectTest < Minitest::Test
   def test_resubmit_cancels_and_re_submits_with_outdated_notes
     # outdated + submit:true + WAITING_FOR_REVIEW target with review_submission fixtures
     # version_id "version-#{platform}-1.0.3" → cancel patch + localization writes + review submission POSTs + submit patches
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.3", state: "WAITING_FOR_REVIEW")]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.3",
-        state: "WAITING_FOR_REVIEW"
-      )
-    end
+    versions = versions_for("1.0.3", "WAITING_FOR_REVIEW")
+    submissions = review_submissions_for("1.0.3")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       review_submissions: submissions
@@ -2779,16 +2697,8 @@ class AppStoreConnectTest < Minitest::Test
 
   def test_resubmit_skips_cancel_when_non_submit_and_differing_notes
     # non-submit + submitted + differing → no cancel + "not canceled because submission was not requested"
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.3", state: "WAITING_FOR_REVIEW")]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.3",
-        state: "WAITING_FOR_REVIEW"
-      )
-    end
+    versions = versions_for("1.0.3", "WAITING_FOR_REVIEW")
+    submissions = review_submissions_for("1.0.3")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       review_submissions: submissions
@@ -2808,9 +2718,7 @@ class AppStoreConnectTest < Minitest::Test
 
   def test_resubmit_raises_hard_error_for_non_pre_acceptance_states
     # PENDING_DEVELOPER_RELEASE + differing + submit:true → raises "Apple cannot cancel App Review from that state"
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.3", state: "PENDING_DEVELOPER_RELEASE")]]
-    end
+    versions = versions_for("1.0.3", "PENDING_DEVELOPER_RELEASE")
     client = FakeAppStoreConnectClient.new(app_store_versions: versions)
     with_release_summary(client, "Notes requiring cancel") do |manager, paths|
       error = assert_raises(AppStoreConnect::Error) do
@@ -2851,16 +2759,8 @@ class AppStoreConnectTest < Minitest::Test
   def test_resubmit_handles_multiple_lock_conflicts_with_submit_true
     # conflicts:1 + transitions + submit:true + review_submissions in WAITING_FOR_REVIEW → cancel-and-resubmit both platforms
     # (2 cancellation patches, 2 POSTs, 2 submit patches)
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.3", state: "PREPARE_FOR_SUBMISSION")]]
-    end
-    submissions = AppStoreConnect::PLATFORMS.map do |platform|
-      review_submission(
-        platform: platform,
-        version_id: "version-#{platform}-1.0.3",
-        state: "WAITING_FOR_REVIEW"
-      )
-    end
+    versions = versions_for("1.0.3", "PREPARE_FOR_SUBMISSION")
+    submissions = review_submissions_for("1.0.3")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       review_submissions: submissions,
@@ -2887,9 +2787,7 @@ class AppStoreConnectTest < Minitest::Test
   def test_resubmit_detects_lock_exhaustion_and_raises
     # exhaustion: conflicts:100, no transition, ticks advance by 50 each poll, no-op sleeper, submit:false
     # → raises /stayed locked in PREPARE_FOR_SUBMISSION.*300s/
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.3", state: "PREPARE_FOR_SUBMISSION")]]
-    end
+    versions = versions_for("1.0.3", "PREPARE_FOR_SUBMISSION")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       localization_lock_conflicts: 100
@@ -2927,9 +2825,7 @@ class AppStoreConnectTest < Minitest::Test
 
   def test_resubmit_propagates_raw_api_error_for_wrong_codes
     # localization_lock_codes: ["ENTITY_ERROR"] → raw AppStoreConnect::APIError propagates
-    versions = AppStoreConnect::PLATFORMS.to_h do |platform|
-      [platform, [app_store_version(platform: platform, version: "1.0.3", state: "PREPARE_FOR_SUBMISSION")]]
-    end
+    versions = versions_for("1.0.3", "PREPARE_FOR_SUBMISSION")
     client = FakeAppStoreConnectClient.new(
       app_store_versions: versions,
       localization_lock_conflicts: 1,
@@ -3119,6 +3015,20 @@ class AppStoreConnectTest < Minitest::Test
         }
       }
     }
+  end
+
+  # One version in `state` on every platform.
+  def versions_for(version, state)
+    AppStoreConnect::PLATFORMS.to_h do |platform|
+      [platform, [app_store_version(platform: platform, version: version, state: state)]]
+    end
+  end
+
+  # One review submission of `version` in `state` on every platform.
+  def review_submissions_for(version, state: "WAITING_FOR_REVIEW")
+    AppStoreConnect::PLATFORMS.map do |platform|
+      review_submission(platform: platform, version_id: "version-#{platform}-#{version}", state: state)
+    end
   end
 
 end
