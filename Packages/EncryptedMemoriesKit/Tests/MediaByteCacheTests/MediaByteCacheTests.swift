@@ -160,6 +160,7 @@ struct MediaByteCacheTests {
         #expect(blob != plaintext)
         #expect(blob.range(of: plaintext) == nil)
         #expect(blob.range(of: Self.pngSignature) == nil)
+        #expect(blob.count >= plaintext.count + 12 + 16)  // nonce(12) + ciphertext + tag(16)
         #expect(cache.diskData(for: uid()) == plaintext)
     }
 
