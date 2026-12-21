@@ -45,7 +45,7 @@ runner_failed_to_bootstrap() {
   [[ $? == 1 ]] || return 1
   # A runner that never started may have left no bundle. An existing bundle must support the log.
   if [[ -n "$bundle" && ( -e "$bundle" || -L "$bundle" ) ]]; then
-    python3 -I "$(dirname "${BASH_SOURCE[0]}")/nightly_ui_evidence.py" --check-bootstrap "$bundle" <<< "$matched"
+    python3 -I "$(dirname "${BASH_SOURCE[0]}")/xctest_evidence.py" --check-bootstrap "$bundle" <<< "$matched"
   fi
 }
 

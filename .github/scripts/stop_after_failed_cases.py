@@ -22,7 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_with_timeout_retry import KILL_GRACE_SECONDS, POLL_SECONDS, end_group, group_gone  # noqa: E402  (the one way to end a process group)
 
-from nightly_ui_evidence import pair_xctest_event, xctest_event
+from xctest_evidence import pair_xctest_event, xctest_event
 
 STOPPED_STATUS = 123
 MAX_NAMES = 30
@@ -121,9 +121,7 @@ def main(argv):
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     state["process"] = process
     failed, active = [], set()
-    failed_iterations = {}
     annotate = os.environ.get("GITHUB_ACTIONS") == "true"
-    iterations = 2 if "-retry-tests-on-failure" in os.environ.get("IOS_TEST_EXTRA_XCODEBUILD_ARGS", "").split() else 1
     stopped = False
     try:
         if state["signal"] is not None:
@@ -137,9 +135,8 @@ def main(argv):
             try:
                 event = case_result(raw.decode("utf-8", "replace").rstrip("\r\n"), active)
             except ValueError:
-                # Ambiguous output cannot prove a consecutive series or confirm a failed repetition.
+                # Ambiguous output cannot prove a consecutive series.
                 failed.clear()
-                failed_iterations.clear()
                 if annotate:
                     print("::error title=Uncertain UI test evidence::An XCTest case record is incomplete or unmatched.", flush=True)
                 continue
@@ -148,12 +145,8 @@ def main(argv):
             case, result = event
             if result == "passed":
                 failed.clear()
-                failed_iterations.pop(case, None)
             elif result == "failed" and annotate:
-                count = failed_iterations.get(case, 0) + 1
-                failed_iterations[case] = count
-                if count == iterations:
-                    print(f"::error title=UI test case failed::{short_name(case)}", flush=True)
+                print(f"::error title=UI test case failed::{short_name(case)}", flush=True)
             if limit and result == "failed" and case not in failed:
                 failed.append(case)
                 if len(failed) >= limit:

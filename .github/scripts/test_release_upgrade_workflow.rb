@@ -20,85 +20,6 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     end
   end
 
-  def macos_rehearsal
-    YAML.load_file(File.expand_path("../workflows/macos-upgrade-rehearsal.yml", __dir__))
-  end
-
-  def test_macos_rehearsal_is_manual_read_only_and_uses_the_release_toolchain
-    workflow = macos_rehearsal
-    events = workflow["on"] || workflow.fetch(true)
-    assert_equal ["workflow_dispatch"], events.keys
-    inputs = events.dig("workflow_dispatch", "inputs")
-    assert_equal %w[release_tag source_tag use_selected_revision], inputs.keys.sort
-    assert_equal false, inputs.dig("use_selected_revision", "default")
-    assert_equal({"contents" => "read"}, workflow.fetch("permissions"))
-    assert_equal ["rehearse"], workflow.fetch("jobs").keys
-    job = workflow.dig("jobs", "rehearse")
-    refute job.key?("permissions")
-    refute job["continue-on-error"]
-    assert_equal "xcode-27", job.fetch("runs-on")
-    assert_equal @workflow.dig("env", "DEVELOPER_DIR"), job.dig("env", "DEVELOPER_DIR")
-    refute_match(/secrets\.|--allow-macos-desktop|--override|altool|fastlane|apple-distribution/i, workflow.to_json)
-    steps = job.fetch("steps")
-    steps.each do |step|
-      refute step["continue-on-error"]
-      refute_includes step["run"].to_s, "${{"
-    end
-    actions = steps.select { |step| step["uses"] }
-    release = @jobs.dig("upgrade", "steps").map { |step| step["uses"] unless step["id"] == "cache" }.compact
-    assert_equal release, actions.map { |step| step.fetch("uses") }
-    assert_equal 0, actions.first.dig("with", "fetch-depth")
-    assert_equal false, actions.first.dig("with", "persist-credentials")
-    assert_equal "always()", actions.last["if"]
-    assert_includes actions.last.dig("with", "path"), "UpgradeCheck/evidence"
-    assert_includes actions.last.dig("with", "path"), "macos-upgrade.log"
-    assert_equal 14, actions.last.dig("with", "retention-days")
-    assert_includes steps.map { |step| step["run"] }.join, "verify_xcode_toolchain.sh"
-    assert_includes steps.map { |step| step["run"] }.join, "--check-free-disk"
-  end
-
-  def test_macos_rehearsal_rejects_bad_tags_and_preserves_journey_failures
-    steps = macos_rehearsal.dig("jobs", "rehearse", "steps")
-    plan = steps.find { |step| step["id"] == "plan" }.fetch("run")
-    journey = steps.find { |step| step["id"] == "journey" }.fetch("run")
-    root = File.expand_path("../..", __dir__)
-    Dir.mktmpdir do |dir|
-      env = { "SOURCE_TAG" => "v1.0.5", "RELEASE_TAG" => "v1.2.1", "USE_CHECKOUT" => "false",
-              "GITHUB_SHA" => "a" * 40, "RUNNER_TEMP" => dir, "GITHUB_OUTPUT" => File.join(dir, "output") }
-      [["--help", "v1.2.1"], ["v1.0.4", "v1.2.1"], ["v1.0.5-beta.1", "v1.2.1"],
-       ["v1.0.5", "HEAD"], ["v1.2.1", "v1.2.1"], ["v1.2.1", "v1.2.0"]].each do |source, target|
-        bad = env.merge("SOURCE_TAG" => source, "RELEASE_TAG" => target)
-        refute system(bad, "bash", "-c", plan, chdir: root, out: File::NULL, err: File::NULL), [source, target].inspect
-      end
-      refute File.exist?(env["GITHUB_OUTPUT"])
-      # Only the stub runs. A test of this workflow must never start a real desktop session.
-      FileUtils.mkdir_p(File.join(dir, "scripts"))
-      File.write(File.join(dir, "scripts/test-release-upgrade.sh"), <<~'SH')
-        printf '%s\n' "$@" > arguments
-        echo 'PASS macOS: sample'
-        echo 'diagnostic'
-        exit "$RESULT"
-      SH
-      %w[false true].each do |selected|
-        source = selected == "true" ? "v1.2.1" : "v1.0.5"
-        result = selected == "true" ? 65 : 0
-        run = env.merge("SOURCE_TAG" => source, "USE_CHECKOUT" => selected, "RESULT" => result.to_s)
-        FileUtils.rm_f(env["GITHUB_OUTPUT"])
-        assert system(run, "bash", "-c", plan, chdir: root)
-        output = File.read(env["GITHUB_OUTPUT"])
-        assert_match(/^os=27$/, output)
-        assert_match(/^available_gib=32(?:\.0)?$/, output)
-        log, status = Open3.capture2e(run, "bash", "-c", journey, chdir: dir)
-        assert_equal result, status.exitstatus, log
-        assert_includes log, "PASS macOS: sample"
-        assert_includes File.read(File.join(dir, "macos-upgrade.log")), "diagnostic"
-        args = selected == "true" ? ["--target", env["GITHUB_SHA"], "--working-copy"] : ["--target", "v1.2.1"]
-        args += ["--release-tag", "v1.2.1", "--sources", source, "--platform", "macOS"]
-        assert_equal args, File.readlines(File.join(dir, "arguments"), chomp: true)
-      end
-    end
-  end
-
   def test_both_platform_archives_finish_before_the_upgrade_gate_and_upload
     assert_includes Array(@jobs.fetch("upgrade").fetch("needs")), "build"
     assert_includes Array(@jobs.fetch("upload").fetch("needs")), "upgrade"
@@ -228,77 +149,6 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     assert_equal "${{ vars.RELEASE_UPGRADE_PROVISIONING }}", plan.fetch("env").fetch("UPGRADE_PROVISIONING")
   end
 
-  def nightly_gate_step
-    @jobs.fetch("prepare").fetch("steps").find { |step| step["id"] == "nightly-gate" }
-  end
-
-  def test_the_nightly_gate_runs_in_prepare_between_the_upgrade_plan_and_the_tag_checkout_with_the_actions_scope
-    steps = @jobs.fetch("prepare").fetch("steps")
-    gate = nightly_gate_step
-    refute_nil gate
-    ids = steps.map { |step| step["id"] }
-    assert_operator ids.index("upgrade-plan"), :<, steps.index(gate)
-    checkout = steps.index { |step| step["uses"].to_s.start_with?("actions/checkout") && step.dig("with", "ref").to_s.include?("steps.release.outputs.tag") }
-    assert_operator steps.index(gate), :<, checkout, "the trusted script runs before the release tag is checked out"
-    assert_equal({"contents" => "read", "actions" => "read"}, @jobs.fetch("prepare").fetch("permissions"))
-    @jobs.each do |name, job|
-      refute job.fetch("permissions", {}).key?("actions"), "#{name} needs no actions scope" unless %w[prepare report-upgrade-failure].include?(name)
-    end
-    refute gate.key?("continue-on-error"), "a refusal must fail the job"
-    assert_equal "${{ steps.revision.outputs.commit_sha }}", gate.fetch("env").fetch("RELEASE_COMMIT")
-    assert_equal "${{ steps.upgrade-plan.outputs.upgrade_overridden }}", gate.fetch("env").fetch("OVERRIDDEN")
-    assert_equal "${{ inputs.upgrade_override_reason }}", gate.fetch("env").fetch("OVERRIDE_REASON")
-  end
-
-  # The step runs the real script with a fake `gh` that finds no run: the commit reaches the query, a refusal fails the
-  # step, and the override skips the read.
-  def test_the_nightly_gate_step_refuses_a_commit_without_a_run_and_the_override_skips_the_read
-    root = File.expand_path("../..", __dir__)
-    commit = "0123456789abcdef0123456789abcdef01234567"
-    Dir.mktmpdir do |dir|
-      gh = File.join(dir, "gh")
-      File.write(gh, "#!/usr/bin/env bash\necho \"$*\" >> \"$GH_LOG\"\necho '[{\"total_count\":0,\"workflow_runs\":[]}]'\n")
-      File.chmod(0o755, gh)
-      log = File.join(dir, "calls.log")
-      env = {"PATH" => "#{dir}:#{ENV.fetch("PATH")}", "GH_LOG" => log, "GITHUB_STEP_SUMMARY" => File.join(dir, "summary"),
-             "GITHUB_REPOSITORY" => "example/repository", "RELEASE_COMMIT" => commit, "RELEASE_TAG" => "v9.9.9",
-             "OVERRIDE_REASON" => "Hosted runners are down"}
-      run = lambda do |overridden|
-        File.write(log, "")
-        ok = system(env.merge("OVERRIDDEN" => overridden), "bash", "-c", nightly_gate_step.fetch("run"), chdir: root, out: File::NULL, err: File::NULL)
-        [ok, File.read(log)]
-      end
-      ok, calls = run.call("false")
-      refute ok, "a commit without a nightly run must fail the step"
-      assert_includes calls, "head_sha=#{commit}"
-      ok, calls = run.call("true")
-      assert ok, "the deliberate override skips the gate"
-      assert_equal "", calls
-      assert_includes File.read(File.join(dir, "summary")), "Hosted runners are down"
-      # The planner accepts a reason or a tag that starts with a dash (argparse takes such a value with a space as a value
-      # anyway, so the case without a space is the one that counts); the gate must take it as a value, not an option.
-      env = env.merge("OVERRIDE_REASON" => "-urgent", "RELEASE_TAG" => "-v9")
-      ok, calls = run.call("true")
-      assert ok, "a reason that starts with a dash is a value"
-      assert_equal "", calls
-      assert_includes File.read(File.join(dir, "summary")), "-urgent"
-    end
-  end
-
-  def test_the_nightly_gate_step_stops_after_the_time_budget_of_its_script_and_before_the_job_timeout
-    step = nightly_gate_step
-    minutes = IO.popen(["python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import release_nightly_gate as g; " \
-      "print(g.STEP_MINUTES, g.BUDGET_SECONDS)", File.expand_path(__dir__)], &:read).split.map(&:to_i)
-    assert_equal minutes[0], step.fetch("timeout-minutes"), "the step stops at the minutes that the script knows"
-    assert_operator minutes[1] + 30, :<=, step.fetch("timeout-minutes") * 60
-    assert_operator step.fetch("timeout-minutes"), :<, @jobs.fetch("prepare").fetch("timeout-minutes")
-  end
-
-  def test_the_override_input_says_that_it_skips_the_nightly_gate_too
-    inputs = (@workflow["on"] || @workflow.fetch(true)).fetch("workflow_dispatch").fetch("inputs")
-    assert_includes inputs.fetch("upgrade_override_tag").fetch("description"), "nightly UI gate"
-  end
-
   def report_step
     @jobs.fetch("report-upgrade-failure").fetch("steps").find { |step| step["name"] == "Report the cause of the failed upgrade jobs" }
   end
@@ -311,6 +161,7 @@ class ReleaseUpgradeWorkflowTest < Minitest::Test
     refute_includes job.fetch("if"), "cancelled"
     assert_equal({"contents" => "read", "actions" => "read", "checks" => "read"}, job.fetch("permissions"))
     @jobs.each do |name, other|
+      refute other.fetch("permissions", {}).key?("actions"), "#{name} needs no actions scope" unless name == "report-upgrade-failure"
       refute_includes Array(other["needs"]), "report-upgrade-failure", "#{name} must not wait for the report"
     end
     refute job.key?("environment"), "the report needs no release secret"

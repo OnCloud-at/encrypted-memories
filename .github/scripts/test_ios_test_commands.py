@@ -22,7 +22,7 @@ class IOSTestCommands(unittest.TestCase):
         shutil.copy(source, self.root / 'scripts')
         self.ci_scripts = self.root / '.github/scripts'
         self.ci_scripts.mkdir(parents=True)
-        for file in ('nightly_ui_evidence.py', 'ios_simulator.py', 'release_upgrade_config.json'):
+        for file in ('xctest_evidence.py', 'ios_simulator.py', 'release_upgrade_config.json'):
             shutil.copy(Path(__file__).with_name(file), self.ci_scripts)
         (self.root / 'scripts/build-paths.sh').write_text('''ENCRYPTED_MEMORIES_BUILD_ROOT="$TEST_ROOT"
 ENCRYPTED_MEMORIES_XCODE_SOURCE_PACKAGES="$TEST_ROOT/packages"

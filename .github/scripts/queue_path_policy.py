@@ -15,8 +15,7 @@ reaches (is_ui_relevant). UI_RELEVANT_MODULES
 pins that module closure; the test suite recomputes it from Package.swift and
 project.yml and fails when it drifted. The log of the policy names the local UI gate
 for such a diff. An empty or unreadable diff and every error name it as well: the
-decision fails toward more testing. The nightly run on main (issue #1134) and the
-release gate (#1166) are the hosted safety net.
+decision fails toward more testing.
 """
 
 import os
@@ -89,9 +88,7 @@ UI_RELEVANT_MODULES = (
 # `sources:` entry of the app and UI test targets to this rule.
 UI_TOOLING = (
     ".github/actions/prepare-apple-build/action.yml",
-    ".github/scripts/create_duo_simulator.py",
     ".github/scripts/ios_simulator.py",
-    ".github/scripts/nightly_ui_evidence.py",
     ".github/scripts/queue_path_policy.py",
     ".github/scripts/release_upgrade_config.json",
     ".github/scripts/runner_state.sh",
@@ -100,6 +97,7 @@ UI_TOOLING = (
     ".github/scripts/stop_after_failed_cases.py",
     ".github/scripts/test_queue_path_policy.py",
     ".github/scripts/verify_xcode_toolchain.sh",
+    ".github/scripts/xctest_evidence.py",
     "App/Info.plist",
     "Shared/AppIntents.xcstrings",
     "Shared/PrivacyInfo.xcprivacy",

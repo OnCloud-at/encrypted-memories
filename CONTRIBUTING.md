@@ -137,7 +137,7 @@ Use the aggregate counts for this check. A device can count each iteration of a 
 - Keep unrelated formatting and refactors out of the pull request.
 - Do not weaken a test to hide an application defect.
 
-GitHub runs repository hygiene, Swift style, package tests, iOS app tests, and both platform builds. The iOS UI tests run locally before you submit the pull request and nightly on `main` (see Local verification). A maintainer reviews the result before merge.
+GitHub runs repository hygiene, Swift style, package tests, iOS app tests, and both platform builds. The iOS UI tests run locally before you submit the pull request (see Local verification). A maintainer reviews the result before merge.
 
 ## Own your pull request
 
@@ -201,16 +201,6 @@ module that the iOS app or a UI module reaches. `is_ui_relevant` and `UI_RELEVAN
 the merge base keeps newer changes of `main` out of the diff, so the result covers only your own changes.
 The line `local UI gate applies` means that the gate applies. State the UI test run and its result in the pull request.
 
-The hosted safety net is the nightly UI run on `main`, on the default simulator and on the iPhone
-Duo (issue #1134). A release needs a green nightly run for its commit (issue #1166). The nightly run
-is not a required check and never blocks a merge.
-
-A pull request that changes `iOSApp`, `iOSWidget`, `iOSUITests`, `project.yml`, or the UI test scripts runs the iOS UI tests
-on the iPhone Duo simulator of a hosted runner when it has the label `ui-duo`. A maintainer sets the label, or starts the workflow
-`iPhone Duo UI tests` by hand on any branch. The suite takes 100 to 150 minutes on a hosted runner, so the job stops after 210 minutes.
-The label is not set on every pull request, because the nightly run covers the iPhone Duo on `main` every day. The job is advice, not a gate:
-it is not a required check, and its result never blocks the merge queue. A red Duo job still shows on the pull request.
-
 `ENCRYPTED_MEMORIES_SKIP_SDK_TESTS=1 ./scripts/verify-tests.sh` skips the vendored SDK tests for a quick local run.
 CI refuses this switch, and the gate before review runs without it.
 
@@ -250,13 +240,8 @@ The result bundle determines the verdict. The timing report cannot trigger a ret
 The UI wrapper also ends a run that has a broad regression. After 8 different failed test cases in a row (no passed case
 in between; `UI_TEST_FAIL_FAST_AFTER`, and 0 turns this off) it ends the test command with its process group and exits with
 status 123 (`.github/scripts/stop_after_failed_cases.py`). The group gets TERM and up to 10 seconds to shut down
-before KILL. A case that fails again in its repeat counts once. A failed wait takes up to 300 seconds, and the iPhone
-Duo runs each failed case twice, so the stop comes in time only when the series begins early enough; otherwise the step
-still reaches its limit. The error annotation and the summary name the failed cases. The result bundle can be incomplete.
-On a hosted runner the job counts as a real failure and no retry starts. A failed job on the self-hosted Mac, a stop included, is
-run again on hosted runners, except for a full disk, which is never retried; the re-run report does not list the names of the stop. A normal failure of a few
-tests never reaches the limit. The wrapper is used by the nightly, the Duo and the manual queue workflows; the local gate
-command does not use it.
+before KILL. The error annotation and the summary name the failed cases. The result bundle can be incomplete.
+A manual run of `Pull request verification` uses this wrapper. The local UI gate runs the suite without it.
 
 `./scripts/verify-ios-app-tests.sh ui` runs the UI tests. They launch the app in the simulator on an offline test
 account and tap through it. They need no Proton account and no network. Add a UI test when you add a user action.
@@ -307,67 +292,6 @@ It enables the public link of the external group and shows the link in the job s
 It uses the `testflight-external` environment.
 `TESTFLIGHT_EXTERNAL_GROUP_NAME` optionally overrides `External Testers`.
 Stable and prerelease release tags can be promoted externally.
-
-## Release nightly gate
-
-The prepare job of the Apple release workflow starts a release only on a commit with a green nightly UI run (issue #1166).
-`.github/scripts/release_nightly_gate.py` reads the newest run of `nightly-ui-tests.yml` whose head commit equals the
-release commit. A run for an older or a newer commit never counts. An open scheduled or manually dispatched run of
-that commit refuses the release. The refusal names the open run, so an older green run cannot hide it. Of the completed runs the newest one decides,
-ranked by the start of its latest attempt and then by id: a newer red run is not hidden by an older green one, and a
-re-run of an older run counts as the newest run. The job needs the `actions: read` scope for this read.
-
-The newest completed run counts only when all of these hold:
-
-- The event is `schedule` or `workflow_dispatch`. A run of another event is refused, also when an older scheduled run
-  of the same commit is green: the newest completed run decides.
-- The run concluded `success`, and each of the two UI jobs exists once in the latest attempt, concluded `success`
-  and ran in the attempt of the run. A rerun of only the failed jobs leaves a job in an older attempt, so the gate
-  refuses it: re-run all jobs of the nightly run, or start a new run.
-- Each job has one evidence artifact that did not expire and belongs to the release commit. Two artifacts of one name
-  refuse the release, also when one of them expired.
-- The evidence file names that job, run, attempt and commit, its counts add up, at least one test passed and none failed.
-  The gate derives this again and does not trust the `ok` field alone, because `ok` judges only the result bundle.
-  Every number must be a real integer; a boolean or a decimal number is refused.
-
-The age of the run is not limited. The refusal says so when the run is older than 14 days. The refusal names the run,
-the job and every failed condition that the data shows in the job summary, not only the first. The simulator name is not
-checked. The gate tries each GitHub call up to four times, like the release workflow, and reads within one budget of four
-minutes. A call that hangs, an encrypted or corrupt evidence archive and an answer with a missing field end in a refusal
-with its text, never in a timeout of the step or a traceback.
-
-To start a nightly run for a release commit, run `gh workflow run nightly-ui-tests.yml --ref <tag>` with the release
-tag or a branch at the release commit. The workflow has no inputs and tests the head of the chosen ref. That ref must
-contain the workflow file, so a commit older than the workflow needs a newer commit. When both jobs are green, re-run the release.
-The deliberate override of the release gates (see the upgrade verification below) skips this read and records its
-reason in the job summary. The nightly run itself is not a required check.
-
-The nightly iPhone Duo job needs 98 to 153 minutes on a hosted runner, so it stops after 210 minutes, and its preparation,
-build and test steps have limits of their own. When a nightly job cannot get a runner, loses it or reaches a time limit, the workflow
-`Retry a nightly UI run` starts the nightly run once more with all of its jobs, because the release gate reads only the
-latest attempt. It acts only when the run is at attempt 1 and the check-run annotations of every failed job name the
-infrastructure (`.github/scripts/ci_failure_kind.py`). A separate test failure on a hosted Mac blocks the retry,
-even when GitHub also reports a lost runner or a timeout. A full disk or a manual cancellation blocks the retry.
-For a step timeout, the annotation must identify one completed step with a failure, cancellation or timeout.
-A nightly UI timeout requires successful test evidence. The only exception is a timeout in a known preparation or build
-step while the test step is still unstarted. If a step timeout in this exception causes `Write the UI test evidence` and
-`Retain the UI test evidence` to fail, both steps must be completed failures in workflow order. The annotations for the
-same simulator must report a missing or unreadable result bundle and a missing evidence file. The annotation
-`The operation was canceled.` that GitHub adds after a timeout does not block the retry. A job timeout does not excuse
-evidence failures. Any other failed step, failure annotation or incomplete step record blocks the retry.
-The write job checks that the first attempt still has a final result of failure or cancellation.
-A failure in attempt 2 fails the run.
-The default-simulator job prefers the repository's self-hosted Mac runner (#1773). That Mac also runs other work, so a
-failed job on it never decides alone, also when a test failed, except for a full disk, which is never retried: the retry workflow re-runs the run, and the re-run uses
-hosted runners only. The job `Nightly iOS UI tests (default simulator)` of the re-run names the UI tests that failed on the
-self-hosted runner, in its summary and in a warning. A failure on the hosted runners of attempt 2 fails the run.
-
-A run of `Pull request verification`, `Nightly iOS UI tests`, `iPhone Duo UI tests` or `Apple release` that fails, hits a time
-limit or is cancelled gets a summary in the separate workflow `Summarize a failed run`
-(`.github/scripts/ci_health_summary.py`). The summary lists each failed job with its cause (infrastructure or real, read from the
-check-run annotations like the nightly retry) and its first failed step. It is not a required check, starts nothing and changes
-no result. In a merge group it identifies a failed result check separately from its failed worker. A setup or cleanup
-failure in the result check still counts as a separate failure.
 
 ## Release upgrade verification
 
@@ -491,7 +415,7 @@ Leave it unset for normal releases. A beta, a release candidate or a new release
 Only changes to the five known string catalogs, tests and selected documentation qualify.
 The planner checks both sides of renames against the preceding stable release. Unknown files or unreadable history require full coverage.
 The planner checks the fixture tree and the published commits. A source without matching evidence keeps every system.
-The summary lists each reduced job's sources and points. This profile never overrides the nightly gate or the upload barriers.
+The summary lists each reduced job's sources and points. This profile keeps both upload barriers.
 
 Each UI run gets up to 600 seconds to start its first test case. The 180-second preparation budget starts
 when the first test case starts, when the old app reaches its checkpoint on its own, or when the UI run ends, whichever comes first.
@@ -625,19 +549,7 @@ bash scripts/test-release-upgrade.sh --target HEAD --release-tag "$CANDIDATE_REL
 
 The Apple release workflow runs the macOS upgrade tests on a GitHub-hosted Mac.
 XCTest uses the foreground mouse and keyboard. A background shell still controls the active desktop.
-Between releases, use **Actions → Rehearse a macOS upgrade → Run workflow** on a trusted revision.
-The workflow becomes available after it reaches the default branch. It requests read access to repository contents.
-
-1. Select the published stable source tag, for example `v1.0.5`.
-2. Select a newer published stable target tag. The default mode tests the two tagged commits.
-3. To test the selected branch instead, enable **use_selected_revision**. The target tag then supplies only the version and build metadata.
-   This mode also accepts the same tag for the source and metadata.
-4. Inspect the case summary and download the log and UI results within 14 days.
-
-Each run checks every macOS interruption point for one source. It changes no release and performs no Apple upload.
-The regular release gate still tests the sources in the release plan.
-
-Local and self-hosted runs with `--platform macOS` stop before the first host check by default.
+Outside GitHub-hosted macOS runners, the journey stops before the first host check by default.
 Run the macOS build, package tests and upgrade harness tests locally without desktop interaction.
 For interactive debugging only, reserve a dedicated Mac and explicitly add `--allow-macos-desktop` for that run.
 Never add that flag to a shared script or workflow.
@@ -668,7 +580,7 @@ Warnings and notices may accompany it. Missing or unreadable annotations block t
 A failed step, a timeout, a failed job outside the upgrade gate and a
 job record with a missing field or an end before its start are never read as a lost runner.
 
-A missing assignment is different. The queue, nightly and release workflows require a completed, cancelled `xcode-27`
+A missing assignment is different. The queue and release workflows require a completed, cancelled `xcode-27`
 job, runner ID zero, no runner name, no steps and GitHub's exact failure annotation for a job that no hosted runner acquired.
 Only the known macOS capacity notice can accompany that failure. A notice alone or a long wait proves nothing.
 
@@ -707,7 +619,7 @@ Without an override, app and UI tests select one available standard iPhone. They
 before they rank the models. Within a version they prefer the iPhone 17 Pro, then the iPhone 17 Pro Max, then the
 iPhone 17 (`.github/scripts/ios_simulator.py`). They prefer iOS 27 (minimum 27.2) and fall back to iOS 26 (minimum 26.5).
 The minimum versions come from `.github/scripts/release_upgrade_config.json`. The scripts report the selected version.
-The separate Duo job selects its own runtime. The default command fails if no supported standard iPhone is available.
+The default command fails if no supported standard iPhone is available.
 Use an explicit destination to diagnose another version or device.
 A named override selects the newest matching runtime. `OS=27` matches 27.x; `OS=27.1` matches
 27.1 and 27.1.x. A three-component value such as `OS=27.1.0` matches exactly, with missing runtime
@@ -728,12 +640,6 @@ Fold and unfold during grid, viewer, selection, and search flows remain manual c
 An explicit Duo baseline can expose existing failures without changing the default simulator run.
 List each failure, its evidence, and its owning issue in the pull request. Keep every existing assertion;
 correct the underlying behavior or test assumption in its owning change.
-
-Hosted CI uses the Xcode installed on its runner image. A Duo run needs Xcode 27.1, an iOS 27 simulator runtime of
-version 27.1 or newer that supports the iPhone Duo, and a Duo simulator. The newest such runtime is used, in its newest
-build. A workflow change must select the installed toolchain and update the expected Xcode version together. The Xcode
-version must equal the reviewed version; a different build of that version only warns, because the runner image replaces
-builds without notice. Keep the merge queue and required checks unchanged.
 
 References: [Preparing your app for iPhone Duo](https://developer.apple.com/documentation/technologyoverviews/preparing-your-app-for-iphone-duo),
 [Device Hub interaction](https://developer.apple.com/documentation/xcode/interacting-with-your-app-in-device-hub),
