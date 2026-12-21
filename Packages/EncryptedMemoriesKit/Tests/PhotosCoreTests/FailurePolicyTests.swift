@@ -58,7 +58,7 @@ final class FailurePolicyTests: XCTestCase {
         for cause in FailureCause.allCases {
             XCTAssertEqual(rows.filter { $0.0 == cause }.count, 1, "Missing or duplicate row: \(cause)")
         }
-        XCTAssertEqual(FailureSituation.allCases.count, 3)
+        XCTAssertEqual(FailureSituation.allCases.count, 2)
         XCTAssertEqual(FailureOperationSafety.allCases.count, 2)
         var failures: [String] = []
         for (cause, expected) in rows {

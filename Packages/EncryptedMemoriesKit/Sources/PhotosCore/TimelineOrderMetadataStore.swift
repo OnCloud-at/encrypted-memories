@@ -689,10 +689,6 @@ public final class TimelineOrderMetadataStore {
         return TimelineOrder.orderedByCaptureSecond(result, by: TimelineOrder.areInIncreasingOrder)
     }
 
-    public func workQueryPlan() -> String {
-        SQLiteBinding.queryPlan(of: Self.workSQL, in: db)
-    }
-
     /// Binds the key of `uid` to parameters 1 and 2. A failed bind leaves its parameter NULL, so the caller must not
     /// step the statement; the failure is noted as a failed statement is (#1194).
     private func bind(_ uid: PhotoUID, to stmt: OpaquePointer?) -> Bool {

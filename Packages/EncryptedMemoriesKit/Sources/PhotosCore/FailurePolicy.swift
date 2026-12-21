@@ -51,8 +51,6 @@ public enum FailureSituation: Sendable, Equatable, CaseIterable {
     case background
     /// A person is waiting for this operation.
     case awaitedByPerson
-    /// The operation is part of a bulk action.
-    case bulkAction
 }
 
 /// Whether an operation can be repeated without first reconciling remote state.

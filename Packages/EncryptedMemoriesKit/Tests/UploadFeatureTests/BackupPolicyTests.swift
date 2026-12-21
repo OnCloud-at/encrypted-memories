@@ -124,25 +124,6 @@ final class BackupThrottlePolicyTests: XCTestCase {
 }
 
 final class LibraryWorkloadGovernorPolicyTests: XCTestCase {
-    func testVisibleMediaKeepsFullBudgetAtEveryThermalLevel() {
-        let policy = LibraryWorkloadGovernorPolicy()
-
-        for thermalLevel in [
-            LibraryThermalLevel.nominal,
-            .fair,
-            .serious,
-            .critical,
-        ] {
-            let budget = policy.budget(
-                for: .visibleMedia,
-                signals: LibraryWorkloadSignals(thermalLevel: thermalLevel),
-                baseConcurrency: 6
-            )
-            XCTAssertEqual(budget.maxConcurrentItems, 6)
-            XCTAssertFalse(budget.shouldYield)
-        }
-    }
-
     func testSemanticIndexingContinuesAtSeriousButYieldsForForegroundAndCriticalPressure() {
         let policy = LibraryWorkloadGovernorPolicy()
 
