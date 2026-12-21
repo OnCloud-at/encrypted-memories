@@ -261,17 +261,17 @@ public struct MLModelCatalogEntry: Sendable, Equatable, Identifiable {
     /// sidecars, so conversion work products cannot silently inflate the installed footprint.
     public let runtimeResourcePaths: [String]
     public let license: MLModelLicense
-    public let releaseTrack: MLModelReleaseTrack
+    public private(set) var releaseTrack: MLModelReleaseTrack
     public let localizedMetadata: MLModelLocalizedMetadata
     /// Approximate installed size for UI, before an installation exists. Actual installed
     /// size is measured after install.
     public let estimatedInstalledBytes: Int64
     /// Pinned download plan, or `nil` when no immutable hosted artifact exists yet. A `nil`
     /// plan means the model can only be installed from a developer-provided local artifact.
-    public let downloadPlan: MLModelDownloadPlan?
-    /// Optional on-device evidence for the exact hosted revision. When supplied, stale or failed
-    /// evidence keeps the entry out of Release.
-    public let releaseQualification: MLModelReleaseQualification?
+    public private(set) var downloadPlan: MLModelDownloadPlan?
+    /// Optional on-device evidence for the exact hosted revision. It never changes release
+    /// readiness: a production entry with a permitted license and a plan stays release-ready.
+    public private(set) var releaseQualification: MLModelReleaseQualification?
     /// The signed catalog retired this model. A person who already uses it keeps it; it is never offered
     /// for a new choice.
     public let isRetired: Bool
@@ -344,54 +344,17 @@ public struct MLModelCatalogEntry: Sendable, Equatable, Identifiable {
         _ plan: MLModelDownloadPlan?,
         qualification: MLModelReleaseQualification?
     ) -> MLModelCatalogEntry {
-        MLModelCatalogEntry(
-            id: id,
-            compatibilityKey: compatibilityKey,
-            displayName: displayName,
-            family: family,
-            role: role,
-            capabilities: capabilities,
-            sourceRevision: sourceRevision,
-            descriptor: descriptor,
-            tokenizerID: tokenizerID,
-            preprocessingID: preprocessingID,
-            runtimeContract: runtimeContract,
-            relevancePolicy: relevancePolicy,
-            runtimeResourcePaths: runtimeResourcePaths,
-            license: license,
-            releaseTrack: releaseTrack,
-            localizedMetadata: localizedMetadata,
-            estimatedInstalledBytes: estimatedInstalledBytes,
-            downloadPlan: plan,
-            releaseQualification: qualification,
-            isRetired: isRetired
-        )
+        var entry = self
+        entry.downloadPlan = plan
+        entry.releaseQualification = qualification
+        return entry
     }
 
     /// Change the app-owned release track without changing the remote distribution contract.
     public func withReleaseTrack(_ releaseTrack: MLModelReleaseTrack) -> MLModelCatalogEntry {
-        MLModelCatalogEntry(
-            id: id,
-            compatibilityKey: compatibilityKey,
-            displayName: displayName,
-            family: family,
-            role: role,
-            capabilities: capabilities,
-            sourceRevision: sourceRevision,
-            descriptor: descriptor,
-            tokenizerID: tokenizerID,
-            preprocessingID: preprocessingID,
-            runtimeContract: runtimeContract,
-            relevancePolicy: relevancePolicy,
-            runtimeResourcePaths: runtimeResourcePaths,
-            license: license,
-            releaseTrack: releaseTrack,
-            localizedMetadata: localizedMetadata,
-            estimatedInstalledBytes: estimatedInstalledBytes,
-            downloadPlan: downloadPlan,
-            releaseQualification: releaseQualification,
-            isRetired: isRetired
-        )
+        var entry = self
+        entry.releaseTrack = releaseTrack
+        return entry
     }
 }
 
