@@ -62,18 +62,14 @@ public final class OnThisDayInlinePlayer {
     }
 
     private func beginAudioSession() {
-        #if os(iOS)
-            guard !holdsAudioSession else { return }
-            holdsAudioSession = true
-            VideoAudioSession.begin()
-        #endif
+        guard !holdsAudioSession else { return }
+        holdsAudioSession = true
+        VideoAudioSession.begin()
     }
 
     private func endAudioSession() {
-        #if os(iOS)
-            guard holdsAudioSession else { return }
-            holdsAudioSession = false
-            VideoAudioSession.end()
-        #endif
+        guard holdsAudioSession else { return }
+        holdsAudioSession = false
+        VideoAudioSession.end()
     }
 }
