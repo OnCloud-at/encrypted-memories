@@ -55,18 +55,22 @@ extension XCUIElement {
         exists || waitForExistence(timeout: timeout)
     }
 
-    /// A loaded runner can drop the last key of an entry: a search for "Spring" was recorded as "Sprin".
-    /// Type the text, then type only the missing rest while the field holds the start of it. The field must hold
-    /// the whole text before the caller goes on. A field with other text fails at once.
+    private var textValue: String? { value as? String }
+
+    /// A busy runner can report a prefix while the remaining keys are still arriving.
+    /// Wait for the full text before clearing and retrying an incomplete entry once.
     func typeHostedText(_ text: String) -> Bool {
-        typeText(text)
-        for _ in 0..<text.count {
-            let typed = value as? String ?? ""
-            if typed == text { return true }
-            guard !typed.isEmpty, text.hasPrefix(typed) else { return false }
-            typeText(String(text.dropFirst(typed.count)))
+        func hasExactText(timeout: TimeInterval = hostedUIWaitLimit) -> Bool {
+            textValue == text || wait(for: \.textValue, toEqual: text, timeout: timeout)
         }
-        return (value as? String) == text
+
+        typeText(text)
+        if hasExactText(timeout: 5) { return true }
+        if let typed = textValue, !typed.isEmpty, typed != text, text.hasPrefix(typed) {
+            typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count))
+            typeText(text)
+        }
+        return hasExactText()
     }
 
     /// Use after an action closes a visible control. Also check the destination.
