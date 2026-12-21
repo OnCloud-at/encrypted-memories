@@ -56,8 +56,8 @@ def insufficient_capacity():
     return capacity
 
 
-def script_with_config(root, change=lambda config: None, version="27.1", minimum=26):
-    """A copy of the planner next to a changed copy of its checked-in configuration."""
+def script_with_config(root, change=lambda config: None, version="27.1", minimum=26, recorded=None):
+    """A copy of the planner next to a changed copy of its checked-in configuration and fixture list."""
     source = Path(__file__).with_name("release_upgrade.py")
     script = root / ".github/scripts/release_upgrade.py"
     script.parent.mkdir(parents=True, exist_ok=True)
@@ -67,6 +67,12 @@ def script_with_config(root, change=lambda config: None, version="27.1", minimum
     for name in ("release_upgrade.py", "xcodegen_project.py", "ios_simulator.py"):
         script.with_name(name).write_text(source.with_name(name).read_text())
     (root / "project.yml").write_text(f'targets:\n  EncryptedMemoriesMobile:\n    deploymentTarget: "{minimum}.0"\n')
+    fixtures = root / release_upgrade.FIXTURES.relative_to(Path(__file__).resolve().parents[2])
+    fixtures.parent.mkdir(parents=True, exist_ok=True)
+    catalog = json.loads(release_upgrade.FIXTURES.read_text())
+    if recorded is not None:
+        catalog["releases"] = [{"tag": tag} for tag in recorded]
+    fixtures.write_text(json.dumps(catalog))
     config = json.loads(source.with_name("release_upgrade_config.json").read_text())
     config["extra_macos_runners"] = []
     change(config)
@@ -573,6 +579,40 @@ class ReleaseUpgradeTests(unittest.TestCase):
                                      capture_output=True, text=True, env=environment)
             self.assertNotEqual(missing.returncode, 0)
             self.assertFalse((root / "plan.json").exists())
+
+    def test_summary_names_supported_releases_without_an_installed_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = release("v1.3.0", "2026-10-01T12:00:00Z")
+            history = [release("v1.0.4", "2025-12-01T12:00:00Z"), release("v1.0.5", "2026-01-01T12:00:00Z"),
+                       release("v1.1.0", "2026-02-01T12:00:00Z"), release("v1.2.0", "2026-06-01T12:00:00Z"), target]
+            (root / "release.json").write_text(json.dumps(target))
+            (root / "history.json").write_text(json.dumps(history))
+            journey = str(Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py")
+            script = script_with_config(root, recorded=["v1.0.5"])
+
+            def plan():
+                (root / "summary").write_text("")
+                subprocess.run([sys.executable, str(script), "--journey", journey,
+                                "--release", str(root / "release.json"), "--history", str(root / "history.json"),
+                                "--output", str(root / "plan.json")], check=True, capture_output=True,
+                               env={"GITHUB_STEP_SUMMARY": str(root / "summary")})
+                self.assertEqual(json.loads((root / "plan.json").read_text())["sources"], ["v1.2.0"])
+                return (root / "summary").read_text()
+
+            summary = plan()
+            self.assertIn("State fixtures only: v1.0.5\n", summary)
+            self.assertIn("no installed upgrade and no state fixture: v1.1.0\n", summary)
+            # The coverage line is only a warning: a missing, malformed or wrong-shaped list never blocks the plan.
+            fixtures = root / release_upgrade.FIXTURES.relative_to(Path(__file__).resolve().parents[2])
+            for content in ("{", "[]", None):
+                if content is None:
+                    fixtures.unlink()
+                else:
+                    fixtures.write_text(content)
+                summary = plan()
+                self.assertIn("State fixture list unreadable: coverage not checked\n", summary)
+                self.assertNotIn("state fixture: ", summary)
 
     def test_cli_failure_records_the_cause_in_the_job_summary(self):
         with tempfile.TemporaryDirectory() as directory:

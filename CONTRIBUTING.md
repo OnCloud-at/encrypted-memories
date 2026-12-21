@@ -306,6 +306,9 @@ A prerelease also includes the last published beta within the window.
 The gate budgets 48 cases. If the sources need more, it keeps the newest complete sets of twelve, including the selected beta.
 The summary lists omitted sources and the rotation. The release ID modulo the number of systems determines the rotation.
 Each source must contain its own upgrade entry.
+Every stable release from `minimumPublicRelease` in `Tests/UpgradeFixtureTests/Fixtures/releases.json` on stays supported.
+The summary names each one that only its recorded states cover. The package tests open those states on every merge.
+It warns about a supported release with neither an installed upgrade nor recorded states. Record its states before it leaves the window.
 
 The test apps use Release optimization and the exact release commit, with
 `ENCRYPTED_MEMORIES_UPGRADE_TEST` set only for these separate builds.
