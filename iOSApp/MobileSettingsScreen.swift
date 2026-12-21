@@ -1,6 +1,7 @@
 import DesignSystemCore
 import Foundation
 import MLSearchCore
+import MLSearchFeature
 import MediaByteCache
 import MemoriesFeature
 import PhotoLibraryBackupAdapter
@@ -161,7 +162,10 @@ struct MobileSettingsScreen: View {
             Section(String(localized: "settings.section_features")) {
                 if let smartSearch {
                     NavigationLink {
-                        MobileSmartSearchScreen(controller: smartSearch)
+                        List {
+                            SmartSearchSettingsSection(controller: smartSearch)
+                        }
+                        .mobileNavigationTitle(MLSmartSearchPresentation.productName)
                     } label: {
                         LabeledContent {
                             Text(onOffSummary(smartSearch.snapshot.isEnabled))

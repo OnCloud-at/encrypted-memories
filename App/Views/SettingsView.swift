@@ -3,6 +3,7 @@ import AppKit
 import DesignSystem
 import DesignSystemCore
 import MLSearchCore
+import MLSearchFeature
 import MapFeature
 import MediaCache
 import MemoriesFeature
@@ -97,7 +98,10 @@ struct SettingsView: View {
                         id: .smartSearch, title: MLSmartSearchPresentation.productName,
                         systemImage: "sparkle.magnifyingglass"
                     ) {
-                        SmartSearchSettingsTab(controller: smartSearch)
+                        Form {
+                            SmartSearchSettingsSection(controller: smartSearch)
+                        }
+                        .formStyle(.grouped)
                     })
             }
             if let backup {
