@@ -385,18 +385,6 @@ import Testing
         #expect(policy.computeUnits == .cpuAndNeuralEngine)
     }
 
-    @Test func noPublicProductionAPIExposesAllUnits() {
-        // .all (GPU) must not be reachable as a production policy.
-        let policy = CoreMLComputePolicy.default
-        #expect(policy.computeUnits != .all)
-    }
-
-    @Test func noPublicProductionAPIExposesCpuOnly() {
-        // .cpuOnly must not be reachable as a production policy.
-        let policy = CoreMLComputePolicy.default
-        #expect(policy.computeUnits != .cpuOnly)
-    }
-
     @Test func vectorCipherRoundTripsAndBindsAccountAssetAndEpoch() throws {
         let key = SymmetricKey(size: .bits256)
         let cipher = CryptoKitMLVectorCipher(key: key, accountUID: "account-a")

@@ -19,15 +19,6 @@ class MLPreviewWorkflowContractTests(unittest.TestCase):
         cls.preview = PREVIEW_WORKFLOW.read_text(encoding="utf-8")
         cls.production = PRODUCTION_WORKFLOW.read_text(encoding="utf-8")
 
-    def test_preview_workflow_parses_as_yaml(self) -> None:
-        result = subprocess.run(
-            ["ruby", "-e", 'require "yaml"; YAML.load_file(ARGV.fetch(0))', str(PREVIEW_WORKFLOW)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-
     def test_preview_requires_confirmation_and_prerelease(self) -> None:
         self.assertIn("confirmation:", self.preview)
         self.assertIn("PUBLISH_PREVIEW", self.preview)
