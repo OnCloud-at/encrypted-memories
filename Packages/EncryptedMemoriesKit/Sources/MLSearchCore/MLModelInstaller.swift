@@ -152,7 +152,6 @@ public actor MLModelInstaller {
     }
 
     private struct InFlightInstall: Sendable {
-        let token = UUID()
         let requestKey: InstallRequestKey
         let activity: InstallActivity
         let task: Task<MLModelInstallRecord, Error>
@@ -166,7 +165,6 @@ public actor MLModelInstaller {
         private struct State {
             var publication = Publication.pending
             var owners = 1
-            var wasFenced = false
 
             mutating func requestCancellation() -> Bool {
                 guard publication == .pending else { return false }
@@ -194,14 +192,7 @@ public actor MLModelInstaller {
         }
 
         func requestCancellation() -> Bool {
-            lock.withLock {
-                state.wasFenced = true
-                return state.requestCancellation()
-            }
-        }
-
-        var wasFenced: Bool {
-            lock.withLock { state.wasFenced }
+            lock.withLock { state.requestCancellation() }
         }
 
         func publish(_ prepared: PreparedInstall) throws {
@@ -242,11 +233,13 @@ public actor MLModelInstaller {
     private var inFlight: [InstallDestinationKey: InFlightInstall] = [:]
     private var modelFenceOwners: [MLModelID: Int] = [:]
     private var allInstallFenceOwners = 0
+    // A waiting request can outlive both its predecessor and a fence. The nil key covers all installs.
+    private var fenceGenerations: [MLModelID?: UInt64] = [:]
 
     #if DEBUG
         @TaskLocal internal static var beforeFinalVerification: (@Sendable () async -> Void)?
         @TaskLocal internal static var beforeWaitingForInstalls: (@Sendable () -> Void)?
-        @TaskLocal internal static var afterWaitingForPredecessor: (@Sendable () async -> Void)?
+        @TaskLocal internal static var afterWaitingForInstall: (@Sendable () async -> Void)?
         @TaskLocal internal static var beforePublishing: (@Sendable () async -> Void)?
         @TaskLocal internal static var afterPublishing: (@Sendable () async -> Void)?
         @TaskLocal internal static var didReadArtifactChunk: (@Sendable (_ reachedEnd: Bool) -> Void)?
@@ -342,6 +335,8 @@ public actor MLModelInstaller {
                 throw MLModelInstallError.cancelled
             }
             if let existing = inFlight[destinationKey] {
+                let modelFence = fenceGenerations[entry.id]
+                let globalFence = fenceGenerations[nil]
                 let ownsInstall = existing.requestKey == requestKey && existing.activity.addOwnerIfLive()
                 #if DEBUG
                     beginInstallWaiter()
@@ -351,26 +346,21 @@ public actor MLModelInstaller {
                 let result = await waitForResult(of: existing, asOwner: ownsInstall)
                 try Task.checkCancellation()
                 if ownsInstall { return try result.get() }
-                guard !existing.activity.wasFenced, !isFenced(entry.id) else {
+                guard modelFence == fenceGenerations[entry.id], globalFence == fenceGenerations[nil] else {
                     throw MLModelInstallError.cancelled
-                }
-                if inFlight[destinationKey]?.token == existing.token {
-                    inFlight[destinationKey] = nil
                 }
                 continue
             }
             let installed = installedRecord(for: entry, revision: plan.revision)
             try Task.checkCancellation()
             if let installed { return installed }
-            let layout = self.layout
-            let transport = self.transport
-            let now = self.now
-            let availableCapacity = self.availableCapacity
             let activity = InstallActivity()
             let install = InFlightInstall(
                 requestKey: requestKey,
                 activity: activity,
                 task: Task {
+                    // Retire the entry before any caller can receive this result or retry.
+                    defer { inFlight[destinationKey] = nil }
                     do {
                         return try await Self.performInstall(
                             entry: entry,
@@ -387,12 +377,6 @@ public actor MLModelInstaller {
                     }
                 })
             inFlight[destinationKey] = install
-            // Clear only our entry: a cancel + fresh install may have replaced it while we awaited.
-            defer {
-                if inFlight[destinationKey]?.token == install.token {
-                    inFlight[destinationKey] = nil
-                }
-            }
             let result = await waitForResult(of: install, asOwner: true)
             try Task.checkCancellation()
             return try result.get()
@@ -410,7 +394,7 @@ public actor MLModelInstaller {
             }
         }
         #if DEBUG
-            if !ownsInstall { await Self.afterWaitingForPredecessor?() }
+            await Self.afterWaitingForInstall?()
         #endif
         return result
     }
@@ -518,24 +502,18 @@ public actor MLModelInstaller {
         await cancelRegisteredInstalls(for: id)
     }
 
-    /// Cancels and awaits the registered installs of `id`, or of every model. Each entry is removed by its key, and
-    /// only while it still holds the cancelled install's token, so the registry itself is never copied or rebuilt
-    /// across the await.
+    /// Keep the fence until every matching worker has retired its entry.
     private func cancelRegisteredInstalls(for id: MLModelID? = nil) async {
-        var cancelled: [(key: InstallDestinationKey, install: InFlightInstall)] = []
+        fenceGenerations[id, default: 0] &+= 1
+        var tasks: [Task<MLModelInstallRecord, Error>] = []
         for (key, install) in inFlight where id == nil || key.modelID == id {
-            cancelled.append((key, install))
-        }
-        for (_, install) in cancelled where install.activity.requestCancellation() {
-            install.task.cancel()
+            if install.activity.requestCancellation() { install.task.cancel() }
+            tasks.append(install.task)
         }
         #if DEBUG
             Self.beforeWaitingForInstalls?()
         #endif
-        for (_, install) in cancelled { _ = await install.task.result }
-        for (key, install) in cancelled where inFlight[key]?.token == install.token {
-            inFlight[key] = nil
-        }
+        for task in tasks { _ = await task.result }
     }
 
     /// Cancel and await every in-flight install (session shutdown / purge).
