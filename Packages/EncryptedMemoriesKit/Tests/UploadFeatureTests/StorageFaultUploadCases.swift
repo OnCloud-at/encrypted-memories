@@ -333,8 +333,9 @@ struct ManualUploadCase: StorageFaultCase {
 
     func run(_ world: World) async -> Bool {
         let (snapshots, continuation) = AsyncStream.makeStream(of: [UploadItem].self, bufferingPolicy: .unbounded)
-        await world.manager.setOnChange { items, _ in continuation.yield(items) }
-        // The launch restored the durable rows in `setOnChange`; the person adds the photo when no item shows it.
+        await world.manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in continuation.yield(items) }, onCompleted: { _ in })
+        // The launch restored the durable rows; the person adds the photo when no item shows it.
         if await world.manager.snapshot().isEmpty {
             _ = await world.manager.enqueueFiles([Self.photo], destination: .library)
         }

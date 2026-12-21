@@ -60,7 +60,6 @@ struct MobileCollectionsScreen: View {
                         }
                         .badge(duplicates.knownDuplicateCount ?? 0)
                         .accessibilityIdentifier("duplicates.entry")
-                        .task { await duplicates.loadCountIfNeeded() }
                     }
                 }
 

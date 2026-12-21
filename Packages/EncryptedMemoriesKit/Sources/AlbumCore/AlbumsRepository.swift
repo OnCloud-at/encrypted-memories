@@ -188,18 +188,7 @@ public actor AlbumsRepository: AlbumManaging {
     }
 
     public func createAlbum(name: String) async throws -> AlbumID {
-        let trimmed = try validatedName(name)
-        guard capabilities.canCreate else {
-            throw AlbumError.unsupported(
-                operation: "Create album",
-                gap: "the wired album backend has no SDK-backed album create operation yet"
-            )
-        }
-        do {
-            return try await writeBackend.createAlbum(name: trimmed)
-        } catch {
-            throw Self.normalized(error)
-        }
+        try await createAlbum(name: name, adding: [])
     }
 
     public func createAlbum(name: String, adding photoUIDs: [PhotoUID]) async throws -> AlbumID {

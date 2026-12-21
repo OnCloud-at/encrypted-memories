@@ -1992,11 +1992,7 @@ struct MainView: View {
         duplicates = model.makeDuplicatesModel(for: facade) { trashed, token in
             await commitDuplicateTrash(trashed, account: token)
         }
-        guard let duplicates else {
-            if selection == .duplicates { selection = .all }
-            return
-        }
-        await duplicates.loadCountIfNeeded()
+        if duplicates == nil, selection == .duplicates { selection = .all }
     }
 
     /// The finder already moved the copies to Recently Deleted; the library and its derived state stop showing them.

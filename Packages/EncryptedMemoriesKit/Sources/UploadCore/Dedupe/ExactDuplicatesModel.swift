@@ -2289,9 +2289,6 @@ public final class ExactDuplicatesModel {
         L10n.string("duplicates.checking_progress \(completed.formatted()) \(total.formatted())")
     }
 
-    /// Entry counts come from the checked screen state. An unchecked entry scan cannot supply a displayable count.
-    public func loadCountIfNeeded() async {}
-
     /// Keeps `uid` instead of the ranked photo when the group is merged.
     public func keep(_ uid: PhotoUID, inGroup groupID: String) {
         guard !isMerging, let index = groups.firstIndex(where: { $0.id == groupID }),

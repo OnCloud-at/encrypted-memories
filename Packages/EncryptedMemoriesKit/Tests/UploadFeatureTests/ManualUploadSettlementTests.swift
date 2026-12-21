@@ -794,9 +794,8 @@ final class ManualUploadSettlementTests: XCTestCase {
         )
         let stats = SettlementStatsBox()
 
-        await manager.setOnChange { _, snapshot in
-            stats.store(snapshot)
-        }
+        await manager.setCoordinatorCallbacks(
+            onChange: { _, _, snapshot in stats.store(snapshot) }, onCompleted: { _ in })
 
         XCTAssertTrue(stats.snapshot.persistenceUnavailable)
         XCTAssertEqual(stats.snapshot.total, 0)
@@ -921,7 +920,6 @@ final class ManualUploadSettlementTests: XCTestCase {
         await manager.shutdown()
 
         let items = await manager.snapshot()
-        await manager.setOnChange { _, _ in }
         await manager.setCoordinatorCallbacks(onChange: { _, _, _ in }, onCompleted: { _ in })
         _ = await manager.enqueueFiles([try file()], destination: .library)
         _ = try await manager.enqueueFolder(tempDir, destination: .library)
@@ -1232,7 +1230,8 @@ final class ManualUploadSettlementTests: XCTestCase {
             settlementStore: durableStore,
             maxConcurrent: 1
         )
-        await manager.setOnChange { items, _ in recorder.record(items) }
+        await manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in recorder.record(items) }, onCompleted: { _ in })
         let ids = await manager.enqueueFiles([try file()], destination: existingAlbum())
         let id = try XCTUnwrap(ids.first)
 
@@ -1898,7 +1897,8 @@ final class ManualUploadSettlementTests: XCTestCase {
         let recorder = StateRecorder()
         let manager = UploadManager(
             uploader: uploader, identityResolver: resolver, settlementStore: store, maxConcurrent: 1)
-        await manager.setOnChange { items, _ in recorder.record(items) }
+        await manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in recorder.record(items) }, onCompleted: { _ in })
         let ids = await manager.enqueueFiles([try file()], destination: .library)
         let id = try XCTUnwrap(ids.first)
 
@@ -1990,7 +1990,8 @@ final class ManualUploadSettlementTests: XCTestCase {
         let recorder = StateRecorder()
         let manager = UploadManager(
             uploader: uploader, identityResolver: resolver, settlementStore: store, maxConcurrent: 1)
-        await manager.setOnChange { items, _ in recorder.record(items) }
+        await manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in recorder.record(items) }, onCompleted: { _ in })
         let ids = await manager.enqueueFiles([try file()], destination: .library)
         let id = try XCTUnwrap(ids.first)
 

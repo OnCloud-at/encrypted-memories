@@ -232,7 +232,8 @@ final class UploadManagerTests: XCTestCase {
         let uploader = MockUploader()
         let manager = UploadManager(uploader: uploader, maxConcurrent: 1)
         let recorder = StateRecorder()
-        await manager.setOnChange { items, _ in recorder.record(items) }
+        await manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in recorder.record(items) }, onCompleted: { _ in })
         let ids = await manager.enqueueFiles(urls, destination: .library)
         _ = await waitForAllTerminal(manager)
         let seq = recorder.sequence(ids[0])
@@ -267,7 +268,8 @@ final class UploadManagerTests: XCTestCase {
         let uploader = MockUploader(deliverProgress: false, transientFailures: ["x.jpg": 1])
         let manager = UploadManager(uploader: uploader, maxConcurrent: 1)
         let recorder = StateRecorder()
-        await manager.setOnChange { items, _ in recorder.record(items) }
+        await manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in recorder.record(items) }, onCompleted: { _ in })
         let ids = await manager.enqueueFiles(urls, destination: .library)
         _ = await waitUntil(manager) { items in
             if case .failed = items.first?.state { return true }
@@ -551,7 +553,8 @@ final class UploadManagerTests: XCTestCase {
         let uploader = MockUploader(deliverProgress: false)
         let manager = UploadManager(uploader: uploader, maxConcurrent: 1)
         let recorder = UploadCompletionRecorder()
-        await manager.setOnCompleted { event in recorder.record(event) }
+        await manager.setCoordinatorCallbacks(
+            onChange: { _, _, _ in }, onCompleted: { event in recorder.record(event) })
 
         await manager.enqueueFiles(urls, destination: .library)
         _ = await waitForAllTerminal(manager)

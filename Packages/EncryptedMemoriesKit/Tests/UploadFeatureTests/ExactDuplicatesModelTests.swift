@@ -1236,19 +1236,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.copyCountText, L10n.string("duplicates.copy_count \(2)"))
     }
 
-    func testTheEntryWaitsForTheScreenCheckWithoutScanning() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        let (model, _) = makeModel(finder)
-        await model.loadCountIfNeeded()
-        XCTAssertNil(model.knownDuplicateCount)
-        XCTAssertEqual(finder.rankCalls, 0)
-        await model.loadCountIfNeeded()
-        XCTAssertEqual(finder.scanCalls, 0, "an unchecked scan cannot supply an entry count")
-        await model.load()
-        XCTAssertEqual(finder.scanCalls, 1, "opening the screen still scans once")
-        XCTAssertEqual(model.knownDuplicateCount, 3)
-    }
-
     // MARK: - The photo to keep
 
     func testTheRankedFirstMemberIsKeptByDefault() async {
