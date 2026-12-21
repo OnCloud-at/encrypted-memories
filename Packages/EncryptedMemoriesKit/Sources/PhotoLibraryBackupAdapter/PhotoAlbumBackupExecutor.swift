@@ -18,6 +18,7 @@ public final class PhotoAlbumBackupExecutor: AlbumSyncBackupExecuting, @unchecke
     private let accountDataDirectory: URL
     private let databasePolicy: LibraryDatabasePolicy
     private let identityResolver: any UploadIdentityResolving
+    private let exclusions: (any UploadBackupExclusionFiltering)?
     private let uploader: any PhotoUploading
     private let tagAdder: (any PhotoTagAdding)?
     private let injectedResourceResolver: (any BackupResourceResolving)?
@@ -45,12 +46,14 @@ public final class PhotoAlbumBackupExecutor: AlbumSyncBackupExecuting, @unchecke
         accountDataDirectory: URL,
         databasePolicy: LibraryDatabasePolicy,
         identityResolver: any UploadIdentityResolving,
+        exclusions: any UploadBackupExclusionFiltering,
         uploader: any PhotoUploading,
         tagAdder: (any PhotoTagAdding)? = nil
     ) {
         self.accountDataDirectory = accountDataDirectory
         self.databasePolicy = databasePolicy
         self.identityResolver = identityResolver
+        self.exclusions = exclusions
         self.uploader = uploader
         self.tagAdder = tagAdder
         injectedResourceResolver = nil
@@ -69,6 +72,7 @@ public final class PhotoAlbumBackupExecutor: AlbumSyncBackupExecuting, @unchecke
         accountDataDirectory: URL,
         databasePolicy: LibraryDatabasePolicy,
         identityResolver: any UploadIdentityResolving,
+        exclusions: (any UploadBackupExclusionFiltering)? = nil,
         uploader: any PhotoUploading,
         tagAdder: (any PhotoTagAdding)? = nil,
         resourceResolver: any BackupResourceResolving,
@@ -85,6 +89,7 @@ public final class PhotoAlbumBackupExecutor: AlbumSyncBackupExecuting, @unchecke
         self.accountDataDirectory = accountDataDirectory
         self.databasePolicy = databasePolicy
         self.identityResolver = identityResolver
+        self.exclusions = exclusions
         self.uploader = uploader
         self.tagAdder = tagAdder
         injectedResourceResolver = resourceResolver
@@ -202,7 +207,8 @@ public final class PhotoAlbumBackupExecutor: AlbumSyncBackupExecuting, @unchecke
         let engine = UploadBackupSyncEngine(
             preflight: preflight,
             queue: queueStore,
-            remoteProofResolver: identityResolver
+            remoteProofResolver: identityResolver,
+            exclusions: exclusions
         )
         let runner = BackupSyncRunner(
             queue: queueStore,

@@ -63,7 +63,7 @@ final class UploadBackupSyncEngineInternalFailureTests: XCTestCase {
     }
 }
 
-private struct UnknownExclusions: UploadBackupExclusionFiltering {
+struct UnknownExclusions: UploadBackupExclusionFiltering {
     func exclusions(kind: UploadSourceIdentity.Kind, among identifiers: [String]) -> [String: BackupSourceExclusion]? {
         nil
     }

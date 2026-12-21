@@ -3,8 +3,8 @@ import Foundation
 import PhotosCore
 import UploadCore
 
-/// One account's backup stack, built the same way on macOS, iOS and iPadOS: the device-local pending store, the
-/// photo backup that refuses to run without it, and album sync. The account host keeps ownership, adds its own parts
+/// One account's backup stack, built the same way on macOS, iOS and iPadOS: the device-local pending store, and the
+/// photo backup and album sync that both refuse to run without it. The account host keeps ownership, adds its own parts
 /// (the Mac's watched folders, the iOS thumbnail feed) and keeps its teardown order.
 @MainActor
 public struct AccountBackupStack {
@@ -64,6 +64,7 @@ public struct AccountBackupStack {
         albumConfiguration.localSource = dependencies.localAlbumSource
         let pendingStore = PendingGridSession.openStore(
             accountDataDirectory: accountDataDirectory, policy: databasePolicy)
+        albumConfiguration.exclusions = pendingStore
         self.pendingStore = pendingStore
         photoBackup = PhotoLibraryBackupController(
             configuration: backupConfiguration,

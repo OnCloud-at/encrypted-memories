@@ -25,7 +25,7 @@ final class AccountBackupStackTests: XCTestCase {
     }
 
     /// Without readable exclusions a photo that the person deleted before its upload could upload, so a missing store
-    /// keeps the photo backup from running.
+    /// keeps the photo backup and album sync from running.
     func testAMissingStorePreventsBackup() async throws {
         let directory = try makeAccountDirectory()
         // A file where the store's database belongs makes the store fail to open.
@@ -37,6 +37,7 @@ final class AccountBackupStackTests: XCTestCase {
         XCTAssertNil(stack.pendingStore)
         XCTAssertNil(stack.photoBackup.pendingRecorder)
         XCTAssertFalse(stack.photoBackup.isAvailable, "backup refuses to run without its pending store")
+        XCTAssertFalse(stack.albumSync.isAvailable, "album sync refuses to run without its pending store")
 
         await stack.shutdownUnused()
     }
