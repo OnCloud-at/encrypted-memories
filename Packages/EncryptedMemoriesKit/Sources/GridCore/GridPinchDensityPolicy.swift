@@ -12,15 +12,8 @@ public enum GridPinchDensityPolicy {
     /// runaway step count; ±4 steps is already beyond any production ladder.
     public static let clampedScaleRange: ClosedRange<CGFloat> = 1.0 / 16.0...16.0
 
-    /// The number of ladder steps a cumulative gesture scale is worth (rounded to the nearest step, so
-    /// each step commits at the geometric midpoint between step anchors).
-    public static func levelSteps(pinchScale: CGFloat) -> Int {
-        Int(continuousLevelDelta(pinchScale: pinchScale).rounded())
-    }
-
     /// Continuous ladder displacement for live pinch rendering. Positive means zoom IN (toward lower level ids),
-    /// negative means zoom OUT. Hosts that can render intermediate frames should feed this directly into the shared
-    /// `GridZoomTransaction`; hosts that only commit discrete changes should use `levelSteps`.
+    /// negative means zoom OUT. Hosts feed this into the shared `GridZoomTransaction`.
     public static func continuousLevelDelta(pinchScale: CGFloat) -> CGFloat {
         guard pinchScale.isFinite, pinchScale > 0 else { return 0 }
         let clamped = min(max(pinchScale, clampedScaleRange.lowerBound), clampedScaleRange.upperBound)

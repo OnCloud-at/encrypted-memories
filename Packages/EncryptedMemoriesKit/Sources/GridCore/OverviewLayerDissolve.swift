@@ -16,14 +16,6 @@ public func overviewDissolveEase(_ q: Double) -> Double {
     return x * x * x * (x * (x * 6 - 15) + 10)
 }
 
-/// The linear cross-dissolve applied by the offscreen composite shader.
-public func overviewDissolveMix(_ a: Double, _ b: Double, _ t: Double) -> Double { a * (1 - t) + b * t }
-
-/// Reference single-pass premultiplied source-over dissolve over a shared background.
-public func overviewDissolveSinglePassBleed(_ a: Double, _ b: Double, _ bg: Double, _ t: Double) -> Double {
-    b * t + a * (1 - t) * (1 - t) + bg * t * (1 - t)
-}
-
 /// Immutable plan for one overview layer dissolve. The frame plans are already settled; only `q` changes.
 public struct OverviewLayerDissolvePlan: Equatable, Sendable {
     public let sourceLevel: Int

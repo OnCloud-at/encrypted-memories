@@ -11,7 +11,6 @@ package struct GridTransitionTuning: Equatable, Sendable {
 
     // Structural sampling targets.
     package var minFocusInteriorSamples60: Int = 4
-    package var minCornerInteriorSamples60: Int = 2
 
     // Live pinch.
     package var pinchWidthQ: Double = 0.0706
@@ -26,7 +25,6 @@ package struct GridTransitionTuning: Equatable, Sendable {
 
     // Click-window placement.
     package var leadInFrames60: Int = 1
-    package var edgeZoneLo: Double = 0.01
     package var edgeZoneHi: Double = 0.99
     package var minVisibleWindowWidthQ: Double = 0.035
 

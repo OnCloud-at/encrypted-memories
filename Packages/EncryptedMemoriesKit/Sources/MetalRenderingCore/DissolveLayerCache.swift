@@ -49,8 +49,4 @@ package struct DissolveLayerCache: Equatable {
         renderedTarget = false
         size = nil
     }
-
-    // Test/inspection surface.
-    package var hasRenderedSource: Bool { renderedSource }
-    package var hasRenderedTarget: Bool { renderedTarget }
 }
