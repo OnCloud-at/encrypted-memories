@@ -804,7 +804,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                 else { return false }
                 return
                     writeBuildContentRecordsLocked(records)
-                    && writeBuildUnresolvedLocked(unresolvedIssues, hashKeyEpoch: hashKeyEpoch)
+                    && writeRemoteIssuesLocked(unresolvedIssues, hashKeyEpoch: hashKeyEpoch, in: .staging)
                     && writeBuildExternalLocked(externalIdentities, hashKeyEpoch: hashKeyEpoch)
                     && updateBuildCursorLocked(
                         hashKeyEpoch: hashKeyEpoch,
@@ -887,17 +887,15 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                             value: hashKeyEpoch
                         )
                         && deleteResolvedRemoteIssuesAfterBuildLocked(hashKeyEpoch: hashKeyEpoch)
-                        && writeUnresolvedRemoteIssuesLocked(
-                            stagedIssues ?? [],
-                            hashKeyEpoch: hashKeyEpoch
+                        && writeRemoteIssuesLocked(
+                            stagedIssues ?? [], hashKeyEpoch: hashKeyEpoch, in: .live
                         )
                 }
                 ok =
                     ok
                     && deleteRemoteAssetEpochLocked(hashKeyEpoch: hashKeyEpoch)
                     && writeRemoteAssetRecordsLocked(remoteAssetRecords)
-                    && writeRemoteContentCheckpointLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
-                    && writeRemoteAssetCheckpointLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
+                    && writeRemoteIndexCheckpointsLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
                     && clearRemoteContentBuildLocked(hashKeyEpoch: hashKeyEpoch)
                 return ok && !Task.isCancelled
             }
@@ -943,9 +941,8 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                 }
                 let didDelete =
                     clearRemoteContentBuildLocked(hashKeyEpoch: hashKeyEpoch)
-                    && deleteRemoteContentLinksLocked(
-                        removingRemoteLinkIDs,
-                        hashKeyEpoch: hashKeyEpoch
+                    && deleteRemoteLinksLocked(
+                        removingRemoteLinkIDs, hashKeyEpoch: hashKeyEpoch, from: [.content, .unresolved]
                     )
                     && invalidateRemoteAssetRecordsLocked(
                         touching: removingRemoteLinkIDs,
@@ -954,12 +951,10 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                 let didWrite =
                     didDelete
                     && writeRemoteContentRecordsLocked(records)
-                    && writeUnresolvedRemoteIssuesLocked(
-                        unresolvedIssues,
-                        hashKeyEpoch: hashKeyEpoch
+                    && writeRemoteIssuesLocked(
+                        unresolvedIssues, hashKeyEpoch: hashKeyEpoch, in: .live
                     )
-                    && writeRemoteContentCheckpointLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
-                    && writeRemoteAssetCheckpointLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
+                    && writeRemoteIndexCheckpointsLocked(checkpoint, hashKeyEpoch: hashKeyEpoch)
                 return didWrite
             }
         }
@@ -971,9 +966,8 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
             SQLiteTransaction.immediate(db) {
                 let didDelete =
                     clearRemoteContentBuildLocked(hashKeyEpoch: record.hashKeyEpoch)
-                    && deleteUnresolvedRemoteLinksLocked(
-                        [record.remoteLinkID],
-                        hashKeyEpoch: record.hashKeyEpoch
+                    && deleteRemoteLinksLocked(
+                        [record.remoteLinkID], hashKeyEpoch: record.hashKeyEpoch, from: [.unresolved]
                     )
                 return didDelete && writeRemoteContentRecordsLocked([record])
             }
@@ -1266,50 +1260,61 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         return sqlite3_step(deleteOrphansStmt) == SQLITE_DONE
     }
 
-    private func deleteRemoteContentLinksLocked(_ linkIDs: [String], hashKeyEpoch: String) -> Bool {
-        let unique = Set(linkIDs.filter { !$0.isEmpty })
-        guard !unique.isEmpty else { return true }
-        var stmt: OpaquePointer?
-        guard
-            sqlite3_prepare_v2(
-                db,
-                "DELETE FROM remote_content_index WHERE key_epoch=? AND remote_link=?;",
-                -1, &stmt, nil
-            ) == SQLITE_OK
-        else { return false }
-        defer { sqlite3_finalize(stmt) }
-        for linkID in unique {
-            sqlite3_reset(stmt)
-            sqlite3_clear_bindings(stmt)
-            do {
-                try connection.bindText(stmt, 1, hashKeyEpoch)
-                try connection.bindText(stmt, 2, linkID)
-            } catch {
-                return false
-            }
-            guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
-        }
-        return deleteUnresolvedRemoteLinksLocked(Array(unique), hashKeyEpoch: hashKeyEpoch)
+    private enum RemoteLinkTable: String {
+        case content = "remote_content_index"
+        case unresolved = "remote_content_unresolved"
     }
 
-    private func writeUnresolvedRemoteIssuesLocked(
-        _ issues: [UploadRemoteContentIndexIssue],
-        hashKeyEpoch: String
+    private func deleteRemoteLinksLocked(
+        _ linkIDs: [String], hashKeyEpoch: String, from tables: [RemoteLinkTable]
     ) -> Bool {
-        guard !issues.isEmpty else { return true }
+        let unique = Set(linkIDs.filter { !$0.isEmpty })
+        guard !unique.isEmpty else { return true }
+        for table in tables {
+            var stmt: OpaquePointer?
+            guard
+                sqlite3_prepare_v2(
+                    db, "DELETE FROM \(table.rawValue) WHERE key_epoch=? AND remote_link=?;", -1, &stmt, nil
+                ) == SQLITE_OK
+            else { return false }
+            defer { sqlite3_finalize(stmt) }
+            for linkID in unique {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                do {
+                    try connection.bindText(stmt, 1, hashKeyEpoch)
+                    try connection.bindText(stmt, 2, linkID)
+                } catch {
+                    return false
+                }
+                guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
+            }
+        }
+        return true
+    }
+
+    private enum RemoteIssueTable: String {
+        case live = "remote_content_unresolved"
+        case staging = "remote_content_build_unresolved"
+    }
+
+    private func writeRemoteIssuesLocked(
+        _ issues: [UploadRemoteContentIndexIssue], hashKeyEpoch: String, in table: RemoteIssueTable
+    ) -> Bool {
+        if table == .live && issues.isEmpty { return true }
         var stmt: OpaquePointer?
         guard
             sqlite3_prepare_v2(
                 db,
                 """
-                INSERT INTO remote_content_unresolved(
+                INSERT INTO \(table.rawValue)(
                   key_epoch,remote_link,reason,first_observed,last_observed,last_repair,generation
                 ) VALUES(?,?,?,?,?,?,?)
                 ON CONFLICT(key_epoch,remote_link) DO UPDATE SET
                   reason=excluded.reason,
                   first_observed=CASE
-                    WHEN remote_content_unresolved.first_observed <= 0 THEN excluded.first_observed
-                    ELSE MIN(remote_content_unresolved.first_observed,excluded.first_observed)
+                    WHEN \(table.rawValue).first_observed <= 0 THEN excluded.first_observed
+                    ELSE MIN(\(table.rawValue).first_observed,excluded.first_observed)
                   END,
                   last_observed=excluded.last_observed,
                   last_repair=excluded.last_repair,
@@ -1339,35 +1344,6 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
             }
             do {
                 try connection.bindText(stmt, 7, issue.indexGeneration)
-            } catch {
-                return false
-            }
-            guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
-        }
-        return true
-    }
-
-    private func deleteUnresolvedRemoteLinksLocked(
-        _ linkIDs: [String],
-        hashKeyEpoch: String
-    ) -> Bool {
-        let unique = Set(linkIDs.filter { !$0.isEmpty })
-        guard !unique.isEmpty else { return true }
-        var stmt: OpaquePointer?
-        guard
-            sqlite3_prepare_v2(
-                db,
-                "DELETE FROM remote_content_unresolved WHERE key_epoch=? AND remote_link=?;",
-                -1, &stmt, nil
-            ) == SQLITE_OK
-        else { return false }
-        defer { sqlite3_finalize(stmt) }
-        for linkID in unique {
-            sqlite3_reset(stmt)
-            sqlite3_clear_bindings(stmt)
-            do {
-                try connection.bindText(stmt, 1, hashKeyEpoch)
-                try connection.bindText(stmt, 2, linkID)
             } catch {
                 return false
             }
@@ -1475,60 +1451,6 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                 try connection.bindText(stmt, 1, record.hashKeyEpoch)
                 try connection.bindText(stmt, 2, record.contentHash)
                 try connection.bindText(stmt, 3, record.remoteLinkID)
-            } catch {
-                return false
-            }
-            guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
-        }
-        return true
-    }
-
-    private func writeBuildUnresolvedLocked(
-        _ issues: [UploadRemoteContentIndexIssue],
-        hashKeyEpoch: String
-    ) -> Bool {
-        var stmt: OpaquePointer?
-        guard
-            sqlite3_prepare_v2(
-                db,
-                """
-                INSERT INTO remote_content_build_unresolved(
-                  key_epoch,remote_link,reason,first_observed,last_observed,last_repair,generation
-                ) VALUES(?,?,?,?,?,?,?)
-                ON CONFLICT(key_epoch,remote_link) DO UPDATE SET
-                  reason=excluded.reason,
-                  first_observed=CASE
-                    WHEN remote_content_build_unresolved.first_observed <= 0 THEN excluded.first_observed
-                    ELSE MIN(remote_content_build_unresolved.first_observed,excluded.first_observed)
-                  END,
-                  last_observed=excluded.last_observed,
-                  last_repair=excluded.last_repair,
-                  generation=excluded.generation;
-                """,
-                -1, &stmt, nil
-            ) == SQLITE_OK
-        else { return false }
-        defer { sqlite3_finalize(stmt) }
-        for issue in issues {
-            guard !issue.remoteLinkID.isEmpty, !issue.indexGeneration.isEmpty else { return false }
-            sqlite3_reset(stmt)
-            sqlite3_clear_bindings(stmt)
-            do {
-                try connection.bindText(stmt, 1, hashKeyEpoch)
-                try connection.bindText(stmt, 2, issue.remoteLinkID)
-                try connection.bindText(stmt, 3, issue.reason.rawValue)
-            } catch {
-                return false
-            }
-            sqlite3_bind_double(stmt, 4, issue.firstObservedAt.timeIntervalSince1970)
-            sqlite3_bind_double(stmt, 5, issue.lastObservedAt.timeIntervalSince1970)
-            if let attempted = issue.lastRepairAttemptAt {
-                sqlite3_bind_double(stmt, 6, attempted.timeIntervalSince1970)
-            } else {
-                sqlite3_bind_null(stmt, 6)
-            }
-            do {
-                try connection.bindText(stmt, 7, issue.indexGeneration)
             } catch {
                 return false
             }
@@ -1665,60 +1587,35 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         return sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db) == 1
     }
 
-    private func writeRemoteContentCheckpointLocked(
+    private func writeRemoteIndexCheckpointsLocked(
         _ checkpoint: UploadRemoteContentIndexCheckpoint,
         hashKeyEpoch: String
     ) -> Bool {
         guard !hashKeyEpoch.isEmpty, !checkpoint.eventID.isEmpty else { return false }
-        var stmt: OpaquePointer?
-        guard
-            sqlite3_prepare_v2(
-                db,
-                """
-                INSERT INTO remote_content_index_checkpoint(key_epoch, event_id, refreshed_at)
-                VALUES(?,?,?) ON CONFLICT(key_epoch) DO UPDATE SET
-                  event_id=excluded.event_id, refreshed_at=excluded.refreshed_at;
-                """,
-                -1, &stmt, nil
-            ) == SQLITE_OK
-        else { return false }
-        defer { sqlite3_finalize(stmt) }
-        do {
-            try connection.bindText(stmt, 1, hashKeyEpoch)
-            try connection.bindText(stmt, 2, checkpoint.eventID)
-        } catch {
-            return false
+        for table in ["remote_content_index_checkpoint", "remote_asset_index_checkpoint"] {
+            var stmt: OpaquePointer?
+            guard
+                sqlite3_prepare_v2(
+                    db,
+                    """
+                    INSERT INTO \(table)(key_epoch, event_id, refreshed_at)
+                    VALUES(?,?,?) ON CONFLICT(key_epoch) DO UPDATE SET
+                      event_id=excluded.event_id, refreshed_at=excluded.refreshed_at;
+                    """,
+                    -1, &stmt, nil
+                ) == SQLITE_OK
+            else { return false }
+            defer { sqlite3_finalize(stmt) }
+            do {
+                try connection.bindText(stmt, 1, hashKeyEpoch)
+                try connection.bindText(stmt, 2, checkpoint.eventID)
+            } catch {
+                return false
+            }
+            sqlite3_bind_double(stmt, 3, checkpoint.refreshedAt.timeIntervalSince1970)
+            guard sqlite3_step(stmt) == SQLITE_DONE else { return false }
         }
-        sqlite3_bind_double(stmt, 3, checkpoint.refreshedAt.timeIntervalSince1970)
-        return sqlite3_step(stmt) == SQLITE_DONE
-    }
-
-    private func writeRemoteAssetCheckpointLocked(
-        _ checkpoint: UploadRemoteContentIndexCheckpoint,
-        hashKeyEpoch: String
-    ) -> Bool {
-        guard !hashKeyEpoch.isEmpty, !checkpoint.eventID.isEmpty else { return false }
-        var stmt: OpaquePointer?
-        guard
-            sqlite3_prepare_v2(
-                db,
-                """
-                INSERT INTO remote_asset_index_checkpoint(key_epoch, event_id, refreshed_at)
-                VALUES(?,?,?) ON CONFLICT(key_epoch) DO UPDATE SET
-                  event_id=excluded.event_id, refreshed_at=excluded.refreshed_at;
-                """,
-                -1, &stmt, nil
-            ) == SQLITE_OK
-        else { return false }
-        defer { sqlite3_finalize(stmt) }
-        do {
-            try connection.bindText(stmt, 1, hashKeyEpoch)
-            try connection.bindText(stmt, 2, checkpoint.eventID)
-        } catch {
-            return false
-        }
-        sqlite3_bind_double(stmt, 3, checkpoint.refreshedAt.timeIntervalSince1970)
-        return sqlite3_step(stmt) == SQLITE_DONE
+        return true
     }
 
     // MARK: Column helpers
