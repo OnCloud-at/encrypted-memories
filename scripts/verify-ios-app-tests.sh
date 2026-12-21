@@ -31,7 +31,7 @@ if [[ -n "${IOS_TEST_PARALLEL_WORKERS:-}" && ! "$IOS_TEST_PARALLEL_WORKERS" =~ ^
   echo "[ios-tests] IOS_TEST_PARALLEL_WORKERS must be a positive integer." >&2
   exit 64
 fi
-# Extra xcodebuild arguments for the test run, for example the retry options of the Duo job. The caller owns the
+# Extra xcodebuild arguments for the test run, for example the hosted app test retry options. The caller owns the
 # spelling of each argument; this script only splits the value on whitespace. A build takes no test run options, so a
 # value together with build-for-testing is an error instead of a silent drop.
 IOS_TEST_EXTRA_ARGS=()
@@ -244,5 +244,5 @@ fi
 
 # Both CI test steps require a passing result and consistent counts in the bundle, even if xcodebuild returned zero.
 if [[ "$ACTION" != "build-for-testing" && -n "${IOS_TEST_RESULT_BUNDLE_PATH:-}" ]]; then
-  python3 -I "$ROOT/.github/scripts/nightly_ui_evidence.py" --check-run "$IOS_TEST_RESULT_BUNDLE_PATH" || exit 70
+  python3 -I "$ROOT/.github/scripts/xctest_evidence.py" --check-run "$IOS_TEST_RESULT_BUNDLE_PATH" || exit 70
 fi

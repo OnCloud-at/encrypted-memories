@@ -1,4 +1,4 @@
-"""Tests for list_retried_tests.py, the retry listing of the Duo UI test job."""
+"""Tests for list_retried_tests.py, the retry listing of the hosted iOS app tests."""
 import json
 import pathlib
 import subprocess

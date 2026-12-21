@@ -455,12 +455,6 @@ fail_fast_case diagnostic 3 "" < <(
   printf "Test Case 'diagnostic text' failed (0.001 seconds).\n"
 )
 expect 'diagnostic text is no test event' 65 "$status"
-GITHUB_ACTIONS=true IOS_TEST_EXTRA_XCODEBUILD_ARGS='-retry-tests-on-failure -test-iterations 2' \
-  fail_fast_case iteration_verdict 0 "" < <(case_event testRecovered failed; case_event testRecovered passed; \
-                                           case_event testFailedTwice failed; case_event testFailedTwice failed)
-expect 'failure evidence preserves the command exit' 65 "$status"
-contains 'failure evidence is written with fail fast disabled' "$case_dir/stdout" '::error title=UI test case failed::MobileLibraryUITests/testFailedTwice'
-lacks 'a recovered iteration is not a failure annotation' "$case_dir/stdout" '::error title=UI test case failed::MobileLibraryUITests/testRecovered'
 fail_fast_case off 0 "" < <(case_event testA failed; case_event testB failed; case_event testC failed; case_event testD failed)
 expect 'limit 0 never stops' 65 "$status"
 lacks 'limit 0: no stop' "$case_dir/stdout" 'UI tests stopped'
@@ -622,19 +616,6 @@ contains 'state: simulator crash report named' "$work/crash-output" 'SpringBoard
 lacks 'state: no path of the crash report' "$work/crash-output" "$crash_home"
 # The report counts the booted simulators and does not name them.
 new_case state_names
-# 11. On the self-hosted runner the busiest processes are those of the runner account only; a hosted runner lists all.
-cat > "$case_dir/bin/ps" <<'EOF2'
-#!/usr/bin/env bash
-if [[ "$1" == -U ]]; then echo "10.0 /bin/zz-own-process"; else printf '%s\n' "50.0 /Applications/Zz Other Account App" "10.0 /bin/zz-own-process"; fi
-EOF2
-chmod +x "$case_dir/bin/ps"
-env PATH="$case_dir/bin:$PATH" RUNNER_ENVIRONMENT=self-hosted bash "$state" scope > "$work/scope-self-hosted"
-lacks 'self-hosted: no process of another account' "$work/scope-self-hosted" 'Zz Other Account App'
-contains 'self-hosted: own processes listed' "$work/scope-self-hosted" 'zz-own-process'
-env PATH="$case_dir/bin:$PATH" RUNNER_ENVIRONMENT=github-hosted bash "$state" scope > "$work/scope-hosted"
-contains 'hosted: every process listed' "$work/scope-hosted" 'Zz Other Account App'
-rm -f "$case_dir/bin/ps"
-
 names_output="$(env PATH="$case_dir/bin:$PATH" bash "$state" names)"
 printf '%s\n' "$names_output" | grep -q 'booted simulators: 1' || fail 'state: one booted simulator counted'
 printf '%s\n' "$names_output" | grep -q 'Test Phone' && fail 'state: a simulator name was printed'

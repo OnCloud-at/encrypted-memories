@@ -23,7 +23,7 @@ from pathlib import Path
 
 # Isolated invocation omits the script directory from Python's import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import nightly_ui_evidence as evidence
+import xctest_evidence as evidence
 
 KILL_GRACE_SECONDS = 10
 POLL_SECONDS = 0.05

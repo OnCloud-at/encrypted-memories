@@ -19,8 +19,8 @@ from pathlib import Path
 
 # Isolated invocation omits the script directory from Python's import path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nightly_ui_evidence import (CASE_ERROR, CRASH_DIAGNOSTIC, ERROR_DIAGNOSTIC, FAILED_TEST_RUN,
-                                 RUNNER_ERROR, case_results, plain, record_text)
+from xctest_evidence import (CASE_ERROR, CRASH_DIAGNOSTIC, ERROR_DIAGNOSTIC, FAILED_TEST_RUN,
+                              RUNNER_ERROR, case_results, plain, record_text)
 
 MAX_CASES = 20
 

@@ -102,7 +102,7 @@ class VerifyTestsScriptTests(unittest.TestCase):
             stub.chmod(0o755)
         self.log = self.tmp / "stub.log"
         (self.root / ".github" / "scripts").mkdir(parents=True)
-        for name in ("package_test_retry.py", "nightly_ui_evidence.py"):
+        for name in ("package_test_retry.py", "xctest_evidence.py"):
             shutil.copy(REPO / ".github" / "scripts" / name, self.root / ".github" / "scripts")
 
     def use_retry_stubs(self, swift: dict[int, tuple[int, str]]) -> None:
