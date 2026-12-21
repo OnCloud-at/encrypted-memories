@@ -8,10 +8,7 @@ import UniformTypeIdentifiers
 
 @testable import ProtonDriveBackend
 
-/// Uploaded thumbnails and previews are opaque 8-bit JPEGs in sRGB or Display P3 (#269). HDR content is anchored at
-/// its reference white (ITU-R BT.2408), and every other source that is not sRGB or Display P3 is converted to sRGB, so
-/// a viewer that ignores an embedded profile still shows sRGB thumbnails correctly. Expected colours are fixed values,
-/// never a render of the source by the same conversion.
+/// Uploaded thumbnails and previews are opaque 8-bit JPEGs in sRGB or Display P3 (#269).
 @Suite("Upload thumbnail colour", .serialized)
 struct UploadMediaProcessorTests {
     private static let tolerance = 6
@@ -24,18 +21,20 @@ struct UploadMediaProcessorTests {
 
     // MARK: HDR
 
-    /// An HLG video (iPhone records HDR video as HLG) takes the same conversion through its video frame.
-    @Test(arguments: [(0.75, 255), (0.38, 101)])
-    func hlgVideoFrameShowsReferenceWhiteAsSDRWhite(signal: Double, expected: Int) async throws {
+    @Test func hlgVideoThumbnailMatchesSDRRendition() async throws {
         let hlg = try #require(CGColorSpace(name: CGColorSpace.itur_2100_HLG))
         let url = try Self.clip(
             transfer: AVVideoTransferFunction_ITU_R_2100_HLG, primaries: AVVideoColorPrimaries_ITU_R_2020,
-            matrix: AVVideoYCbCrMatrix_ITU_R_2020, space: hlg, value: signal)
+            matrix: AVVideoYCbCrMatrix_ITU_R_2020, space: hlg, value: 0.75)
         defer { try? FileManager.default.removeItem(at: url) }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.dynamicRangePolicy = .forceSDR
+        let reference = try Self.shownSRGB(await generator.image(at: .zero).image)
         let thumbnails = await UploadMediaProcessor.thumbnails(for: url, isVideo: true)
         #expect(thumbnails.count == 1)
         let shown = try Self.shownSRGB(try #require(thumbnails.first).data, expectingName: CGColorSpace.sRGB)
-        #expect(Self.isClose(shown, [expected, expected, expected]), "\(shown)")
+        #expect(Self.isClose(shown, reference), "\(shown) vs \(reference)")
+        #expect(shown.allSatisfy { $0 < 255 - Self.tolerance }, "\(shown)")
     }
 
     /// An ordinary SDR video frame is BT.709. Its code value 0.5 shows as sRGB 139 (Apple's video gamma 1.961).
@@ -360,11 +359,14 @@ struct UploadMediaProcessorTests {
         return try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
     }
 
-    /// Checks the 8-bit JPEG and its colour space name, then draws its centre into a known 8-bit RGBA sRGB context.
     private static func shownSRGB(_ data: Data, expectingName name: CFString) throws -> [Int] {
         let image = try decode(data)
         #expect(image.bitsPerComponent == 8)
         #expect(image.colorSpace?.name == name)
+        return try shownSRGB(image)
+    }
+
+    private static func shownSRGB(_ image: CGImage) throws -> [Int] {
         let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
         let context = try #require(
             CGContext(

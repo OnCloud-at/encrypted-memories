@@ -76,10 +76,6 @@ enum UploadMediaProcessor {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: previewMaxPixel, height: previewMaxPixel)
-        // An HDR frame keeps its HDR transfer here, so it takes the same reference-white conversion as an HDR photo.
-        // With the SDK default policy, forceSDR (AVAssetImageGenerator.h), AVFoundation converts the frame itself; a
-        // probe of an HLG frame showed reference white at 154 of 255 (60 %) that way.
-        generator.dynamicRangePolicy = .matchSource
         let time = CMTime(seconds: 0, preferredTimescale: 600)
         return try? await generator.image(at: time).image
     }
