@@ -467,12 +467,7 @@ public actor LibrarySourceCoordinator: PriorityThumbnailBatchLoader, Provisional
             change.analysisScope.revision == graph.revision
         else { return }
         let signature = ConsumerChangeSignature(change)
-        if let lastPublishedSignature,
-            signature.hasSameInventories(as: lastPublishedSignature),
-            signature.hasSameAuthority(as: lastPublishedSignature)
-        {
-            return
-        }
+        guard signature != lastPublishedSignature else { return }
         lastPublishedSignature = signature
         await changeHandler(change)
     }
@@ -657,11 +652,6 @@ private struct ConsumerScopeSignature: Equatable {
         authorizationOnlyUIDs = scope.authorizationOnlyUIDs
         isAuthoritative = scope.isAuthoritative
     }
-
-    func hasSameInventory(as other: Self) -> Bool {
-        sourceIDs == other.sourceIDs && orderedUIDs == other.orderedUIDs
-            && authorizationOnlyUIDs == other.authorizationOnlyUIDs
-    }
 }
 
 private struct ConsumerChangeSignature: Equatable {
@@ -675,20 +665,6 @@ private struct ConsumerChangeSignature: Equatable {
         analysis = ConsumerScopeSignature(change.analysisScope)
         thumbnailRetention = ConsumerScopeSignature(change.thumbnailRetentionScope)
         videoRetention = ConsumerScopeSignature(change.videoRetentionScope)
-    }
-
-    func hasSameInventories(as other: Self) -> Bool {
-        selected.hasSameInventory(as: other.selected)
-            && analysis.hasSameInventory(as: other.analysis)
-            && thumbnailRetention.hasSameInventory(as: other.thumbnailRetention)
-            && videoRetention.hasSameInventory(as: other.videoRetention)
-    }
-
-    func hasSameAuthority(as other: Self) -> Bool {
-        selected.isAuthoritative == other.selected.isAuthoritative
-            && analysis.isAuthoritative == other.analysis.isAuthoritative
-            && thumbnailRetention.isAuthoritative == other.thumbnailRetention.isAuthoritative
-            && videoRetention.isAuthoritative == other.videoRetention.isAuthoritative
     }
 }
 

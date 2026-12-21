@@ -2443,17 +2443,7 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         for uids: [PhotoUID],
         onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
     ) async -> ThumbnailBatchLoadResult {
-        do {
-            return try await withOpenSession(cause: .thumbnails) { bridge in
-                await bridge.loadThumbnailsImpl(
-                    for: uids,
-                    priority: .nearViewportScrollAhead,
-                    onLoaded: onLoaded
-                )
-            }
-        } catch {
-            return ThumbnailBatchLoadResult(batchError: "cancelled")
-        }
+        await loadThumbnails(for: uids, priority: .nearViewportScrollAhead, onLoaded: onLoaded)
     }
 
     func loadThumbnails(
