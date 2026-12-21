@@ -32,10 +32,7 @@ package final class GridTransitionController {
     ) -> Bool {
         begin(
             source: source, target: target, anchorIndex: anchorIndex, viewportSize: viewportSize,
-            schedule: {
-                ClickZoomTransitionScheduler.makePlan(
-                    lattice: $0, sourceLevel: source.levelID, targetLevel: target.levelID, tuning: self.tuning)
-            },
+            kind: .click, windows: GridTransitionScheduler.clickWindows, durationMs: tuning.clickDurationMs,
             extraFields: ["durationMs": "\(Int(tuning.clickDurationMs))"])
     }
 
@@ -49,17 +46,16 @@ package final class GridTransitionController {
     ) -> Bool {
         begin(
             source: source, target: target, anchorIndex: anchorIndex, viewportSize: viewportSize,
-            schedule: {
-                PinchZoomTransitionScheduler.makePlan(
-                    lattice: $0, sourceLevel: source.levelID, targetLevel: target.levelID, tuning: self.tuning)
-            },
-            extraFields: [:])
+            kind: .pinch, windows: GridTransitionScheduler.pinchWindows, durationMs: 0, extraFields: [:])
     }
 
-    /// Builds the lattice, schedules it and publishes the plan. `extraFields` join the `PLAN_BUILT` event.
+    /// Builds the lattice, schedules its component windows and publishes the plan. `extraFields` join the
+    /// `PLAN_BUILT` event.
     private func begin(
         source: GridFramePlan, target: GridFramePlan, anchorIndex: Int, viewportSize: CGSize,
-        schedule: (GridTransitionLattice) -> GridTransitionPlan?, extraFields: [String: String]
+        kind: GridTransitionKindTag,
+        windows: ([GridTransitionComponent], GridTransitionTuning) -> [Int: ClosedRange<Double>],
+        durationMs: Double, extraFields: [String: String]
     ) -> Bool {
         guard
             let lat = GridTransitionComponentBuilder.build(
@@ -67,7 +63,12 @@ package final class GridTransitionController {
                 anchorIndex: anchorIndex, viewportSize: viewportSize),
             !lat.components.isEmpty
         else { return fail(.latticeBuildFailed) }
-        guard let p = schedule(lat) else { return fail(.scheduleDegenerate) }
+        let scheduled = windows(lat.components, tuning)
+        guard scheduled.count == lat.components.count else { return fail(.scheduleDegenerate) }
+        let p = GridTransitionComponentBuilder.assemble(
+            kind: kind, lattice: lat, windows: scheduled,
+            sourceLevel: source.levelID, targetLevel: target.levelID,
+            durationMs: durationMs, curve: tuning.localAlphaCurve)
         plan = p
         q = 0
         elapsed = 0
@@ -102,7 +103,8 @@ package final class GridTransitionController {
     package func advanceClick(bySeconds dt: Double) -> Bool {
         guard plan != nil else { return false }
         elapsed += max(0, dt)
-        q = ClickZoomTransitionScheduler.progress(atElapsed: elapsed, tuning: tuning)
+        q = GridTransitionScheduler.clickQ(
+            elapsed, durationSeconds: tuning.clickDurationSeconds, rampFraction: tuning.clickRampFraction)
         if elapsed >= tuning.clickDurationSeconds {
             q = 1
             end()
