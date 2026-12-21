@@ -267,20 +267,37 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
             throw UploadError.internalFailure(.preflightClassificationIncomplete)
         }
 
+        var droppedProofs = Set<Int>()
+        for (index, candidate) in candidates.enumerated() {
+            let file = candidate.snapshot.source.kind == .fileURL
+            let needsProof = remoteProofResolver != nil && decisions[index] == .alreadyBackedUp
+            guard file || needsProof else { continue }
+            let row = try keyedRow(candidate.snapshot)
+            guard queue.isOperational() else { throw Self.localStateError("Backup queue could not be read") }
+            // A completion can reach the state store before its queue write. On replay it still needs proof.
+            guard let row, row.state.isBackedUp else {
+                if needsProof { decisions[index] = .needsBackendCheck(.unverifiedRemoteBackup) }
+                continue
+            }
+            // A new export can keep the file's modification date. A restart can find preflight already pending.
+            if file, let size = candidate.byteCount, let previous = row.byteCount, size != previous {
+                decisions[index] = .pendingUpload(remainingResources: candidate.snapshot.resourceCount)
+                guard row.remoteCommitReconciliation == nil,
+                    try await reopenTerminalRow(row, of: candidate, isCurrent: { true }, restoresRecord: true)
+                else {
+                    result.scanned += 1
+                    droppedProofs.insert(index)
+                    continue
+                }
+            }
+        }
+
         // A trusted external identity can prove an existing active remote compound before any
         // original bytes are requested. This is optional: a missing, stale, or unavailable remote
         // proof falls through to the normal SHA-1 + Proton duplicate path.
         var settledByProof = Set<Int>()
         var refusedProofs: [Int] = []
         if let remoteProofResolver {
-            for index in candidates.indices where decisions[index] == .alreadyBackedUp {
-                // A completion can reach the state store before its queue write. On replay it still needs proof.
-                let row = try keyedRow(candidates[index].snapshot)
-                guard queue.isOperational() else { throw Self.localStateError("Backup queue could not be read") }
-                if row?.state.isBackedUp != true {
-                    decisions[index] = .needsBackendCheck(.unverifiedRemoteBackup)
-                }
-            }
             let identities: [UploadBackupExternalIdentity] = candidates.indices.compactMap {
                 index -> UploadBackupExternalIdentity? in
                 guard Self.remoteProofCanSettle(decisions[index]) else { return nil }
@@ -354,7 +371,6 @@ public actor UploadBackupSyncEngine: UploadBackupCandidateEnqueueing {
                 }
             }
         }
-        var droppedProofs = Set<Int>()
         for index in refusedProofs {
             switch events?.exclusion(of: candidates[index].snapshot.source) {
             case .included?: break

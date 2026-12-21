@@ -828,12 +828,21 @@ final class FolderBackupIntegrationTests: XCTestCase {
     }
 
     func testScanRunRescanBacksUpOnceAndOnlyOnce() async throws {
-        for name in ["IMG_0001.jpg", "IMG_0002.heic", "clip.mov"] {
-            try Data(name.utf8).write(to: folder.appendingPathComponent(name))
+        let engine = UploadBackupSyncEngine(preflight: preflight, queue: queueStore, remoteProofResolver: pipeline)
+        let catalog = FolderBackupCatalog(folder: folder)
+        let edited = folder.appendingPathComponent("IMG_0001.jpg")
+        let duplicate = folder.appendingPathComponent("IMG_0002.heic")
+        func write(_ bytes: String, to file: URL) throws {
+            try Data(bytes.utf8).write(to: file)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSince1970: 1_800_000_000)], ofItemAtPath: file.path)
         }
+        try write("original", to: edited)
+        try write("second", to: duplicate)
+        try write("unchanged", to: folder.appendingPathComponent("clip.mov"))
 
         // First pass: everything is new, everything uploads exactly once.
-        let firstScan = try await engine.scan(FolderBackupCatalog(folder: folder))
+        let firstScan = try await engine.scan(catalog)
         XCTAssertEqual(firstScan.scanned, 3)
         XCTAssertEqual(firstScan.queuedForWork, 3)
 
@@ -846,15 +855,37 @@ final class FolderBackupIntegrationTests: XCTestCase {
             uploader.requests.allSatisfy { $0.expectedSHA1 != nil },
             "backup uploads must carry the integrity digest from the shared pipeline")
 
-        // Second pass: the preflight index proves everything backed up without touching bytes.
-        let secondScan = try await engine.scan(FolderBackupCatalog(folder: folder))
-        XCTAssertEqual(secondScan.alreadyBackedUp, 3)
-        XCTAssertEqual(secondScan.queuedForWork, 0)
+        // Both replacements keep their dates. Proton already holds the second one.
+        let original = try FolderBackupCatalog.candidate(for: edited).snapshot
+        var lateScan = try XCTUnwrap(try queueStore.entry(for: original.source, revision: original.revision))
+        lateScan.state = .alreadyBackedUp
+        try write("replacement bytes", to: edited)
+        try write("remote copy", to: duplicate)
+        let digest = try UploadContentSHA1.digest(ofFileAt: duplicate)
+        let hash = try await checker.contentHash(forSHA1Hex: UploadContentSHA1.hexString(digest: digest))
+        await checker.recordUploaded(contentHash: hash, remoteLinkID: "existing")
+        let secondScan = try await engine.scan(catalog)
+        XCTAssertEqual(secondScan.alreadyBackedUp, 1)
+        XCTAssertEqual(secondScan.queuedForWork, 2)
+        XCTAssertTrue(queueStore.upsert(lateScan))
+        let pending = try XCTUnwrap(try queueStore.entry(for: original.source, revision: original.revision))
+        XCTAssertFalse(pending.state.isBackedUp)
+        XCTAssertEqual(pending.byteCount, 17)
 
         let secondRun = await makeRunner().runUntilDrained()
-        XCTAssertEqual(uploader.requests.count, 3, "a repeat sync must never re-upload")
+        XCTAssertEqual(uploader.requests.count, 4)
+        XCTAssertEqual(uploader.requests.last?.expectedSHA1, try UploadContentSHA1.digest(ofFileAt: edited))
+        let found = await pipeline.identityRecord(for: .file(duplicate))
+        XCTAssertEqual(found?.remoteLinkID, "existing")
         XCTAssertEqual(secondRun.backedUp, 3)
         XCTAssertEqual(secondRun.hasOutstandingWork, false)
+
+        let thirdScan = try await engine.scan(catalog)
+        XCTAssertEqual(thirdScan.alreadyBackedUp, 3)
+        XCTAssertEqual(thirdScan.queuedForWork, 0)
+        let thirdRun = await makeRunner().runUntilDrained()
+        XCTAssertEqual(thirdRun.backedUp, 3)
+        XCTAssertEqual(uploader.requests.count, 4)
     }
 
     /// Identical content in copied folders uploads once and records every source as backed up.
