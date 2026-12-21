@@ -4,37 +4,39 @@ import XCTest
 
 @testable import UploadCore
 
+/// One builder for the progress snapshots of the status suites.
+func progress(
+    total: Int = 0, waiting: Int = 0, uploadQueued: Int = 0, checking: Int = 0,
+    uploading: Int = 0, uploaded: Int = 0, alreadyBackedUp: Int = 0,
+    skippedRemoteDeletions: Int = 0, sourceMissing: Int = 0, blocked: Int = 0,
+    failed: Int = 0, dismissedFailures: Int = 0, attention: Int = 0, currentItemName: String? = nil,
+    isRunning: Bool = false, isPausedByPolicy: Bool = false,
+    activeTransfer: BackupActiveTransferProgress? = nil
+) -> BackupSyncProgress {
+    var p = BackupSyncProgress()
+    p.attention = attention
+    p.total = total
+    p.waiting = waiting
+    p.uploadQueued = uploadQueued
+    p.checking = checking
+    p.uploading = uploading
+    p.uploaded = uploaded
+    p.alreadyBackedUp = alreadyBackedUp
+    p.skippedRemoteDeletions = skippedRemoteDeletions
+    p.sourceMissing = sourceMissing
+    p.blocked = blocked
+    p.failed = failed
+    p.dismissedFailures = dismissedFailures
+    p.currentItemName = currentItemName
+    p.isRunning = isRunning
+    p.isPausedByPolicy = isPausedByPolicy
+    p.activeTransfer = activeTransfer
+    return p
+}
+
 /// The shared user-facing backup status surface: phase derivation honesty (checking is never
 /// worded as uploading, no fake progress), count aggregation, and stability.
 final class BackupStatusTests: XCTestCase {
-    private func progress(
-        total: Int = 0, waiting: Int = 0, uploadQueued: Int = 0, checking: Int = 0,
-        uploading: Int = 0, uploaded: Int = 0, alreadyBackedUp: Int = 0,
-        skippedRemoteDeletions: Int = 0, sourceMissing: Int = 0, blocked: Int = 0,
-        failed: Int = 0, attention: Int = 0, currentItemName: String? = nil,
-        isRunning: Bool = false, isPausedByPolicy: Bool = false,
-        activeTransfer: BackupActiveTransferProgress? = nil
-    ) -> BackupSyncProgress {
-        var p = BackupSyncProgress()
-        p.attention = attention
-        p.total = total
-        p.waiting = waiting
-        p.uploadQueued = uploadQueued
-        p.checking = checking
-        p.uploading = uploading
-        p.uploaded = uploaded
-        p.alreadyBackedUp = alreadyBackedUp
-        p.skippedRemoteDeletions = skippedRemoteDeletions
-        p.sourceMissing = sourceMissing
-        p.blocked = blocked
-        p.failed = failed
-        p.currentItemName = currentItemName
-        p.isRunning = isRunning
-        p.isPausedByPolicy = isPausedByPolicy
-        p.activeTransfer = activeTransfer
-        return p
-    }
-
     func testScanningIsIndeterminate() {
         let status = BackupStatus(progress: progress(total: 40, waiting: 40), isScanning: true)
         XCTAssertEqual(status.phase, .scanning)

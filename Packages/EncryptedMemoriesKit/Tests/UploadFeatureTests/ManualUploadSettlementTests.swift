@@ -5,26 +5,6 @@ import XCTest
 
 @testable import UploadCore
 
-private actor SettlementLatch {
-    private var open = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        if open { return }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    func signal() {
-        guard !open else { return }
-        open = true
-        let continuations = waiters
-        waiters.removeAll(keepingCapacity: false)
-        continuations.forEach { $0.resume() }
-    }
-}
-
 private final class SettlementEventLog: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [String] = []
@@ -104,11 +84,11 @@ private final class ReadCountingSettlementStore: UploadManualSettlementStoreProt
 private final class SettlementIdentityResolver: UploadIdentityResolving, @unchecked Sendable {
     private let lock = NSLock()
     private let eventLog: SettlementEventLog?
-    private let recordStarted: SettlementLatch?
-    private let recordGate: SettlementLatch?
-    private let recordCancelled: SettlementLatch?
-    private let invalidationStarted: SettlementLatch?
-    private let invalidationGate: SettlementLatch?
+    private let recordStarted: BackupUploadTestLatch?
+    private let recordGate: BackupUploadTestLatch?
+    private let recordCancelled: BackupUploadTestLatch?
+    private let invalidationStarted: BackupUploadTestLatch?
+    private let invalidationGate: BackupUploadTestLatch?
     private var failuresRemaining: Int
     private var _recordedCount = 0
     private var _reconciliationCount = 0
@@ -117,11 +97,11 @@ private final class SettlementIdentityResolver: UploadIdentityResolving, @unchec
     init(
         failuresRemaining: Int = 0,
         eventLog: SettlementEventLog? = nil,
-        recordStarted: SettlementLatch? = nil,
-        recordGate: SettlementLatch? = nil,
-        recordCancelled: SettlementLatch? = nil,
-        invalidationStarted: SettlementLatch? = nil,
-        invalidationGate: SettlementLatch? = nil
+        recordStarted: BackupUploadTestLatch? = nil,
+        recordGate: BackupUploadTestLatch? = nil,
+        recordCancelled: BackupUploadTestLatch? = nil,
+        invalidationStarted: BackupUploadTestLatch? = nil,
+        invalidationGate: BackupUploadTestLatch? = nil
     ) {
         self.failuresRemaining = failuresRemaining
         self.eventLog = eventLog
@@ -198,9 +178,9 @@ private final class SettlementUploader: PhotoUploading, @unchecked Sendable {
     private let lock = NSLock()
     private let waitsForRelease: Bool
     private let throwsWhenCancelled: Bool
-    private let started = SettlementLatch()
-    private let release = SettlementLatch()
-    private let cancelStarted = SettlementLatch()
+    private let started = BackupUploadTestLatch()
+    private let release = BackupUploadTestLatch()
+    private let cancelStarted = BackupUploadTestLatch()
     private var _requests: [PhotoUploadRequest] = []
     private var _cancelledTokens: [UUID] = []
 
@@ -256,8 +236,8 @@ private final class SecondUploadParkingUploader: PhotoUploading, @unchecked Send
 
     private let lock = NSLock()
     private var _requests: [PhotoUploadRequest] = []
-    private let parked = SettlementLatch()
-    private let release = SettlementLatch()
+    private let parked = BackupUploadTestLatch()
+    private let release = BackupUploadTestLatch()
 
     var requestCount: Int { lock.withLock { _requests.count } }
 
@@ -484,18 +464,18 @@ private final class ScriptedReadStore: UploadManualSettlementStoreProtocol, @unc
 private final class SettlementAlbums: AlbumAttaching, @unchecked Sendable {
     private let lock = NSLock()
     private let eventLog: SettlementEventLog?
-    private let addStarted: SettlementLatch?
-    private let addGate: SettlementLatch?
-    private let addFinished: SettlementLatch?
+    private let addStarted: BackupUploadTestLatch?
+    private let addGate: BackupUploadTestLatch?
+    private let addFinished: BackupUploadTestLatch?
     private var failuresRemaining: Int
     private var _added: [(PhotoUID, String)] = []
 
     init(
         failuresRemaining: Int = 0,
         eventLog: SettlementEventLog? = nil,
-        addStarted: SettlementLatch? = nil,
-        addGate: SettlementLatch? = nil,
-        addFinished: SettlementLatch? = nil
+        addStarted: BackupUploadTestLatch? = nil,
+        addGate: BackupUploadTestLatch? = nil,
+        addFinished: BackupUploadTestLatch? = nil
     ) {
         self.failuresRemaining = failuresRemaining
         self.eventLog = eventLog
@@ -1219,9 +1199,9 @@ final class ManualUploadSettlementTests: XCTestCase {
 
     func testShutdownWaitsForPendingSettlementAndLateCancelCannotDemoteReceipt() async throws {
         let uploader = SettlementUploader()
-        let addStarted = SettlementLatch()
-        let addRelease = SettlementLatch()
-        let addFinished = SettlementLatch()
+        let addStarted = BackupUploadTestLatch()
+        let addRelease = BackupUploadTestLatch()
+        let addFinished = BackupUploadTestLatch()
         let albums = SettlementAlbums(addStarted: addStarted, addGate: addRelease, addFinished: addFinished)
         let durableStore = try store()
         let recorder = StateRecorder()
@@ -1308,8 +1288,8 @@ final class ManualUploadSettlementTests: XCTestCase {
         await firstManager.shutdown()
 
         let replayStore = try store()
-        let addStarted = SettlementLatch()
-        let addRelease = SettlementLatch()
+        let addStarted = BackupUploadTestLatch()
+        let addRelease = BackupUploadTestLatch()
         let replayAlbums = SettlementAlbums(addStarted: addStarted, addGate: addRelease)
         let replayManager = UploadManager(
             uploader: uploader,
@@ -1457,8 +1437,8 @@ final class ManualUploadSettlementTests: XCTestCase {
     }
 
     func testCancelDuringRetryInvalidationPreventsNewAttempt() async throws {
-        let invalidationStarted = SettlementLatch()
-        let invalidationRelease = SettlementLatch()
+        let invalidationStarted = BackupUploadTestLatch()
+        let invalidationRelease = BackupUploadTestLatch()
         let resolver = SettlementIdentityResolver(
             failuresRemaining: 1,
             invalidationStarted: invalidationStarted,
@@ -1487,8 +1467,8 @@ final class ManualUploadSettlementTests: XCTestCase {
     }
 
     func testShutdownJoinsRetryInvalidationAndPreventsNewAttempt() async throws {
-        let invalidationStarted = SettlementLatch()
-        let invalidationRelease = SettlementLatch()
+        let invalidationStarted = BackupUploadTestLatch()
+        let invalidationRelease = BackupUploadTestLatch()
         let resolver = SettlementIdentityResolver(
             failuresRemaining: 1,
             invalidationStarted: invalidationStarted,
@@ -1522,8 +1502,8 @@ final class ManualUploadSettlementTests: XCTestCase {
     }
 
     func testRepeatedRetryRequestsCreateOneNewAttempt() async throws {
-        let invalidationStarted = SettlementLatch()
-        let invalidationRelease = SettlementLatch()
+        let invalidationStarted = BackupUploadTestLatch()
+        let invalidationRelease = BackupUploadTestLatch()
         let resolver = SettlementIdentityResolver(
             failuresRemaining: 1,
             invalidationStarted: invalidationStarted,
@@ -1816,8 +1796,8 @@ final class ManualUploadSettlementTests: XCTestCase {
     /// fails. The persisting write caches the pending record in the same actor step, so the cache is
     /// the durable evidence; a failed read can neither strand nor demote the settlement.
     func testPauseNeverDemotesALiveUploadWithAPersistedReceiptWhileStoreReadsFail() async throws {
-        let recordStarted = SettlementLatch()
-        let recordGate = SettlementLatch()
+        let recordStarted = BackupUploadTestLatch()
+        let recordGate = BackupUploadTestLatch()
         let resolver = SettlementIdentityResolver(recordStarted: recordStarted, recordGate: recordGate)
         let uploader = SettlementUploader()
         let store = ScriptedReadStore()
@@ -1852,8 +1832,8 @@ final class ManualUploadSettlementTests: XCTestCase {
     /// read fails. The settlement task owns the item; its cached pending record decides.
     func testCancelNeverDemotesAPendingAlbumSettlementWhileStoreReadsFail() async throws {
         let uploader = SettlementUploader()
-        let addStarted = SettlementLatch()
-        let addGate = SettlementLatch()
+        let addStarted = BackupUploadTestLatch()
+        let addGate = BackupUploadTestLatch()
         let albums = SettlementAlbums(addStarted: addStarted, addGate: addGate)
         let store = ScriptedReadStore()
         let manager = UploadManager(
@@ -1888,9 +1868,9 @@ final class ManualUploadSettlementTests: XCTestCase {
     /// Shutdown must not claim the native cancellation of a live upload whose receipt row is
     /// persisted, even while every store read fails. The row stays pending for the next launch.
     func testShutdownNeverCancelsALiveUploadWithAPersistedReceiptWhileStoreReadsFail() async throws {
-        let recordStarted = SettlementLatch()
-        let recordGate = SettlementLatch()
-        let recordCancelled = SettlementLatch()
+        let recordStarted = BackupUploadTestLatch()
+        let recordGate = BackupUploadTestLatch()
+        let recordCancelled = BackupUploadTestLatch()
         let resolver = SettlementIdentityResolver(
             recordStarted: recordStarted, recordGate: recordGate, recordCancelled: recordCancelled)
         let uploader = SettlementUploader()
@@ -1981,8 +1961,8 @@ final class ManualUploadSettlementTests: XCTestCase {
     /// A replay sweep that succeeds only after a live upload of this session wrote its receipt row
     /// must leave that row to the live upload. A second owner would record the manifest twice.
     func testALateReplaySweepLeavesTheRowOfALiveUploadToThatUpload() async throws {
-        let recordStarted = SettlementLatch()
-        let recordGate = SettlementLatch()
+        let recordStarted = BackupUploadTestLatch()
+        let recordGate = BackupUploadTestLatch()
         let resolver = SettlementIdentityResolver(recordStarted: recordStarted, recordGate: recordGate)
         let uploader = SettlementUploader()
         let store = ScriptedReadStore()

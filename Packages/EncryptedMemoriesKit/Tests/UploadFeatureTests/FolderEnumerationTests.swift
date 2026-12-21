@@ -288,8 +288,8 @@ final class FolderEnumerationTests: XCTestCase {
 
     func testAsyncStreamChecksCancellationBetweenEntries() async throws {
         let root = try makeTree()
-        let beforeSecond = EnumerationGate()
-        let allowSecond = EnumerationGate()
+        let beforeSecond = BackupUploadTestLatch()
+        let allowSecond = BackupUploadTestLatch()
         let task = Task { () throws -> FolderEnumerator.Entry? in
             let iterator = FolderEnumerator.stream(root).makeAsyncIterator()
             _ = try await iterator.next()
@@ -361,26 +361,6 @@ private final class FetchThreadProbe: @unchecked Sendable {
             }
             if let immediate { continuation.resume(returning: immediate) }
         }
-    }
-}
-
-private actor EnumerationGate {
-    private var signaled = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        if signaled { return }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    func signal() {
-        guard !signaled else { return }
-        signaled = true
-        let pending = waiters
-        waiters.removeAll(keepingCapacity: false)
-        pending.forEach { $0.resume() }
     }
 }
 

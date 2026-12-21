@@ -9,28 +9,6 @@ private func isOrderedSubsequence(_ sub: [UploadItemState], of seq: [UploadItemS
     return i == sub.count
 }
 
-private actor UploadManagerTestLatch {
-    private var signaled = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        if signaled { return }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    func signal() {
-        guard !signaled else { return }
-        signaled = true
-        let pending = waiters
-        waiters.removeAll(keepingCapacity: false)
-        pending.forEach { $0.resume() }
-    }
-
-    func isSignaled() -> Bool { signaled }
-}
-
 private final class ShutdownControlledUploader: PhotoUploading, @unchecked Sendable {
     let capabilities = UploadBackendCapabilities(
         canUpload: true,
@@ -39,10 +17,10 @@ private final class ShutdownControlledUploader: PhotoUploading, @unchecked Senda
         supportsResumeAcrossRelaunch: false
     )
 
-    let uploadStarted = UploadManagerTestLatch()
-    let uploadRelease = UploadManagerTestLatch()
-    let cancelStarted = UploadManagerTestLatch()
-    let cancelRelease = UploadManagerTestLatch()
+    let uploadStarted = BackupUploadTestLatch()
+    let uploadRelease = BackupUploadTestLatch()
+    let cancelStarted = BackupUploadTestLatch()
+    let cancelRelease = BackupUploadTestLatch()
 
     private let lock = NSLock()
     private var _requestCount = 0
@@ -77,9 +55,9 @@ private final class UploadChangeCounter: @unchecked Sendable {
 }
 
 private final class CancellationAwareAlbumResolver: AlbumAttaching, @unchecked Sendable {
-    let resolveStarted = UploadManagerTestLatch()
-    let resolveRelease = UploadManagerTestLatch()
-    let resolveCancelled = UploadManagerTestLatch()
+    let resolveStarted = BackupUploadTestLatch()
+    let resolveRelease = BackupUploadTestLatch()
+    let resolveCancelled = BackupUploadTestLatch()
 
     func resolveAlbum(for target: UploadDestination.Target) async throws -> String? {
         await resolveStarted.signal()
@@ -98,7 +76,7 @@ private final class CancellationAwareAlbumResolver: AlbumAttaching, @unchecked S
 }
 
 /// Waits for a latch and reports whether it fired before `timeout`. The timeout only bounds a failing run.
-private func waitForSignal(_ latch: UploadManagerTestLatch, timeout: Duration = .seconds(5)) async -> Bool {
+private func waitForSignal(_ latch: BackupUploadTestLatch, timeout: Duration = .seconds(5)) async -> Bool {
     let timeouts = UploadChangeCounter()
     await withTaskGroup(of: Void.self) { group in
         group.addTask { await latch.wait() }
@@ -292,9 +270,9 @@ final class UploadManagerTests: XCTestCase {
         await manager.enqueueFiles(urls, destination: .library)
         await uploader.uploadStarted.wait()
 
-        let firstReturned = UploadManagerTestLatch()
-        let secondStarted = UploadManagerTestLatch()
-        let secondReturned = UploadManagerTestLatch()
+        let firstReturned = BackupUploadTestLatch()
+        let secondStarted = BackupUploadTestLatch()
+        let secondReturned = BackupUploadTestLatch()
         let first = Task {
             await manager.shutdown()
             await firstReturned.signal()
@@ -510,7 +488,7 @@ final class UploadManagerTests: XCTestCase {
         let pending = Task { try await enqueue(manager, destination) }
         await albums.resolveStarted.wait()
 
-        let returned = UploadManagerTestLatch()
+        let returned = BackupUploadTestLatch()
         let shutdown = Task {
             await manager.shutdown()
             await returned.signal()

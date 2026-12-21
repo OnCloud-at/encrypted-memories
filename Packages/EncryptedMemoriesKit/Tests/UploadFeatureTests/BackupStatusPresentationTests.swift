@@ -27,34 +27,6 @@ final class BackupStatusPresentationTests: XCTestCase {
             ).retryDescription)
     }
 
-    private func progress(
-        total: Int = 0, waiting: Int = 0, uploadQueued: Int = 0, checking: Int = 0,
-        uploading: Int = 0, uploaded: Int = 0, alreadyBackedUp: Int = 0,
-        skippedRemoteDeletions: Int = 0, sourceMissing: Int = 0, blocked: Int = 0,
-        failed: Int = 0, dismissedFailures: Int = 0, attention: Int = 0,
-        isRunning: Bool = false, isPausedByPolicy: Bool = false,
-        activeTransfer: BackupActiveTransferProgress? = nil
-    ) -> BackupSyncProgress {
-        var p = BackupSyncProgress()
-        p.attention = attention
-        p.total = total
-        p.waiting = waiting
-        p.uploadQueued = uploadQueued
-        p.checking = checking
-        p.uploading = uploading
-        p.uploaded = uploaded
-        p.alreadyBackedUp = alreadyBackedUp
-        p.skippedRemoteDeletions = skippedRemoteDeletions
-        p.sourceMissing = sourceMissing
-        p.blocked = blocked
-        p.failed = failed
-        p.dismissedFailures = dismissedFailures
-        p.isRunning = isRunning
-        p.isPausedByPolicy = isPausedByPolicy
-        p.activeTransfer = activeTransfer
-        return p
-    }
-
     private func status(_ p: BackupSyncProgress, isScanning: Bool = false) -> BackupStatus {
         BackupStatus(progress: p, isScanning: isScanning)
     }
@@ -529,11 +501,6 @@ final class BackupStatusPresentationTests: XCTestCase {
         XCTAssertEqual(idle.headlineKey, "backup.phase_idle")
         XCTAssertNil(idle.localizedSubtitle)
         XCTAssertEqual(idle.accessory, .idle)
-    }
-
-    func testMappingIsDeterministic() {
-        let s = status(progress(total: 100, checking: 1, alreadyBackedUp: 40, isRunning: true))
-        XCTAssertEqual(BackupStatusPresentation(s), BackupStatusPresentation(s))
     }
 
     /// #1769: exactly the internal steps are background steps; every visible state - uploading, paused,

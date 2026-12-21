@@ -6692,33 +6692,6 @@ final class PendingBackupCoordinatorTests: XCTestCase {
             store: store, replacementLedger: .shared(accountDataDirectory: directory), now: { [date] in date })
     }
 
-    /// Holds every waiter until `open()`; afterwards `wait()` returns at once.
-    private final class OpenGate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var isOpen = false
-        private var waiters: [CheckedContinuation<Void, Never>] = []
-
-        func wait() async {
-            await withCheckedContinuation { continuation in
-                let resume = lock.withLock { () -> Bool in
-                    if isOpen { return true }
-                    waiters.append(continuation)
-                    return false
-                }
-                if resume { continuation.resume() }
-            }
-        }
-
-        func open() {
-            let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-                isOpen = true
-                defer { waiters.removeAll() }
-                return waiters
-            }
-            waiting.forEach { $0.resume() }
-        }
-    }
-
     /// Interrupts every read whose SQL contains `fragment` on the store's own connection, as a failing disk read would.
     /// The default is the keyed read of a source state.
     private final class KeyedReadFailure: @unchecked Sendable {
@@ -6865,6 +6838,33 @@ final class PendingBackupCoordinatorTests: XCTestCase {
         private var recorded: [Duration] = []
         var values: [Duration] { lock.withLock { recorded } }
         func append(_ duration: Duration) { lock.withLock { recorded.append(duration) } }
+    }
+}
+
+/// Holds every waiter until `open()`; afterwards `wait()` returns at once.
+final class OpenGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let resume = lock.withLock { () -> Bool in
+                if isOpen { return true }
+                waiters.append(continuation)
+                return false
+            }
+            if resume { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            isOpen = true
+            defer { waiters.removeAll() }
+            return waiters
+        }
+        waiting.forEach { $0.resume() }
     }
 }
 
