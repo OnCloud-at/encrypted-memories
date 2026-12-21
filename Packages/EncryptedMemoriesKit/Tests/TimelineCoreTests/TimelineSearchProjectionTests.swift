@@ -68,6 +68,15 @@ import Testing
         }
     }
 
+    @Test func rawMIMEFamilyMatchesEveryFragmentAndRejectsJPEG() {
+        for fragment in [
+            "raw", "dng", "x-canon-cr2", "x-canon-cr3", "x-nikon-nef", "x-sony-arw", "x-panasonic-rw2", "x-fuji-raf",
+        ] {
+            #expect(TimelineRawMediaType.matches("image/\(fragment)"))
+        }
+        #expect(!TimelineRawMediaType.matches("image/jpeg"))
+    }
+
     @Test func refinementStacksFavoritesAndVideoWithAndSemantics() {
         let favoriteVideo = item("favorite-video", seconds: 1, mediaType: "video/quicktime")
         let favoritePhoto = item("favorite-photo", seconds: 2)

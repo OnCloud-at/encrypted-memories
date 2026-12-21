@@ -213,7 +213,7 @@ public struct TimelineSearchQuery: Equatable, Sendable {
         case .videos:
             return item.isVideo
         case .raw:
-            return isRawMediaType(item.mediaType)
+            return TimelineRawMediaType.matches(normalize(item.mediaType))
         case .screenshots:
             return haystack().contains("screenshot") || haystack().contains("bildschirmfoto")
                 || item.mediaType == "image/png"
@@ -281,18 +281,6 @@ public struct TimelineSearchQuery: Equatable, Sendable {
         ]
     }
 
-    private static func isRawMediaType(_ mediaType: String) -> Bool {
-        let value = normalize(mediaType)
-        return value.contains("raw")
-            || value.contains("dng")
-            || value.contains("x-canon-cr2")
-            || value.contains("x-canon-cr3")
-            || value.contains("x-nikon-nef")
-            || value.contains("x-sony-arw")
-            || value.contains("x-panasonic-rw2")
-            || value.contains("x-fuji-raf")
-    }
-
     private static func tokens(from raw: String) -> [String] {
         normalize(raw)
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
@@ -321,5 +309,16 @@ public struct TimelineSearchQuery: Equatable, Sendable {
 
     private static func twoDigits(_ value: Int) -> String {
         value < 10 ? "0\(value)" : "\(value)"
+    }
+}
+
+/// The MIME fragments of the RAW file family. Callers pass an already normalized media type.
+enum TimelineRawMediaType {
+    private static let fragments = [
+        "raw", "dng", "x-canon-cr2", "x-canon-cr3", "x-nikon-nef", "x-sony-arw", "x-panasonic-rw2", "x-fuji-raf",
+    ]
+
+    static func matches(_ normalizedMediaType: String) -> Bool {
+        fragments.contains { normalizedMediaType.contains($0) }
     }
 }

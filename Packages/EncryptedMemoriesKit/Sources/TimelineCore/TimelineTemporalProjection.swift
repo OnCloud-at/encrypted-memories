@@ -640,16 +640,7 @@ public struct TimelineTemporalProjection: Equatable, Sendable {
     }
 
     private static func isRaw(_ item: PhotoItem) -> Bool {
-        if item.tags.contains(.raw) { return true }
-        let mediaType = item.mediaType.lowercased()
-        return mediaType.contains("raw")
-            || mediaType.contains("dng")
-            || mediaType.contains("x-canon-cr2")
-            || mediaType.contains("x-canon-cr3")
-            || mediaType.contains("x-nikon-nef")
-            || mediaType.contains("x-sony-arw")
-            || mediaType.contains("x-panasonic-rw2")
-            || mediaType.contains("x-fuji-raf")
+        item.tags.contains(.raw) || TimelineRawMediaType.matches(item.mediaType.lowercased())
     }
 
     private static func stableUIDHash(_ uid: PhotoUID) -> UInt64 {
