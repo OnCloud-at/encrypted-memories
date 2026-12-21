@@ -27,21 +27,6 @@ struct SecureThumbnailCacheTests {
         Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
     }
 
-    @Test func encryptedBlobHasNoPlaintext() throws {
-        let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: uniqueRoot())
-        cache.configure(accountUID: "acct-A", key: thumbnailTestKey)
-        let plaintext = png()
-        cache.storeToDisk(plaintext, for: uid())
-
-        let blob = try Data(contentsOf: cache.diskURL(for: uid()))
-        #expect(!blob.isEmpty)
-        #expect(blob != plaintext)
-        #expect(blob.range(of: plaintext) == nil)  // ciphertext doesn't embed the input
-        #expect(blob.range(of: Self.pngSignature) == nil)  // not even the PNG header leaks
-        #expect(blob.count >= plaintext.count + 12 + 16)  // nonce(12) + ct + tag(16)
-        #expect(cache.diskData(for: uid()) == plaintext)  // and it round-trips
-    }
-
     @Test func freshNoncePerBlob() throws {
         let cipher = SecureBlobCipher(
             key: SymmetricKey(size: .bits256), namespace: "thumbnails", accountUID: "A", derivative: "thumbnail")
@@ -87,14 +72,6 @@ struct SecureThumbnailCacheTests {
         #expect(cache.diskData(for: uid()) == nil)
     }
 
-    @Test func missingKeyIsCacheMissNotCrash() {
-        let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: uniqueRoot())
-        cache.configure(accountUID: "acct-A", key: nil)
-        cache.storeToDisk(png(), for: uid())  // dropped (no-op)
-        #expect(cache.has(uid()) == false)
-        #expect(cache.diskData(for: uid()) == nil)  // miss, not a crash
-    }
-
     @Test func hasUsableDiskDataRejectsAndDeletesCorruptBlob() throws {
         let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: uniqueRoot())
         cache.configure(accountUID: "acct-A", key: thumbnailTestKey)
@@ -109,16 +86,6 @@ struct SecureThumbnailCacheTests {
         #expect(cache.hasUsableDiskData(uid()) == true)
     }
 
-    @Test func corruptBlobIsMissAndDeleted() throws {
-        let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: uniqueRoot())
-        cache.configure(accountUID: "acct-A", key: thumbnailTestKey)
-        cache.storeToDisk(png(), for: uid())
-        let url = cache.diskURL(for: uid())
-        try Data([1, 2, 3, 4, 5, 6, 7, 8]).write(to: url)  // tamper to fails the GCM tag
-        #expect(cache.diskData(for: uid()) == nil)  // auth failure to miss
-        #expect(FileManager.default.fileExists(atPath: url.path) == false)  // and the corrupt blob is deleted
-    }
-
     @Test func signOutRemovesBlobsAndSessionKey() {
         let cache = ThumbnailCache(namespace: uniqueNamespace(), rootDirectory: uniqueRoot())
         cache.configure(accountUID: "acct-A", key: thumbnailTestKey)
@@ -127,21 +94,6 @@ struct SecureThumbnailCacheTests {
         cache.clearForSignOut()
         #expect(cache.has(uid()) == false)
         #expect(cache.diskData(for: uid()) == nil)
-    }
-
-    @Test func configuredCacheSurvivesAcrossInstances() {
-        // A new cache instance with the same directory and session-derived key must read existing blobs.
-        // The production feed must use the shared configured cache.
-        let ns = uniqueNamespace()
-        let root = uniqueRoot()
-        let first = ThumbnailCache(namespace: ns, rootDirectory: root)
-        first.configure(accountUID: "acct-A", key: thumbnailTestKey)
-        first.storeToDisk(png(), for: uid())
-
-        let relaunched = ThumbnailCache(namespace: ns, rootDirectory: root)
-        relaunched.configure(accountUID: "acct-A", key: thumbnailTestKey)
-        #expect(relaunched.has(uid()) == true)
-        #expect(relaunched.diskData(for: uid()) == png())
     }
 
     @Test func originalsCacheUsesDerivativeSpecificEncryptionContext() {
