@@ -340,9 +340,9 @@ public enum SQLiteStoreSchemaGate {
             let inspection
         else {
             sqlite3_close(inspection)
-            return compatibilityOfWritableCopy(
-                at: url, busyTimeoutMs: busyTimeoutMs, copyItem: copyItem, createDirectory: createDirectory,
-                probe: probe)
+            return inspectCopy(of: url, copyItem: copyItem, createDirectory: createDirectory) {
+                emptyCompatibility(at: $0, busyTimeoutMs: busyTimeoutMs, probe: probe)
+            }
         }
         defer { sqlite3_close(inspection) }
         // A statement that meets a lock waits as long as the busy timeout. If the lock stays, no answer of this
@@ -365,29 +365,31 @@ public enum SQLiteStoreSchemaGate {
             return keepsFile() ? .retryLater : .incompatible
         case .unavailable:
             if keepsFile() { return .retryLater }
-            return compatibilityOfWritableCopy(
-                at: url, busyTimeoutMs: busyTimeoutMs, copyItem: copyItem, createDirectory: createDirectory,
-                probe: probe)
+            return inspectCopy(of: url, copyItem: copyItem, createDirectory: createDirectory) {
+                emptyCompatibility(at: $0, busyTimeoutMs: busyTimeoutMs, probe: probe)
+            }
         }
     }
+
+    /// Holds the private inspection copies. Sign-out removes it, with any copy that a stopped inspection left.
+    static let inspectionFolder = FileManager.default.temporaryDirectory
+        .appendingPathComponent("SQLiteStoreInspection", isDirectory: true)
 
     /// The private directory of a recovery inspection. A test passes its own `createDirectory` to simulate a full disk.
     private static func createInspectionDirectory(_ url: URL) throws {
         try FileManager.default.createDirectory(
-            at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     }
 
-    /// A read-write schema read can roll back a hot journal. Preserve the original and all its sidecars,
-    /// even when recovery finds a populated database that this build must refuse to open.
-    private static func compatibilityOfWritableCopy(
-        at url: URL,
-        busyTimeoutMs: Int,
-        copyItem: (URL, URL) throws -> Void,
-        createDirectory: ((URL) throws -> Void)?,
-        probe: SQLiteFailureProbe
+    /// A read-write read can roll back a hot journal. Inspect only a private copy of the database and all its sidecars,
+    /// so the original stays byte-identical, even when recovery finds a database that this build must refuse to open.
+    package static func inspectCopy(
+        of url: URL,
+        copyItem: (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) },
+        createDirectory: ((URL) throws -> Void)? = nil,
+        inspect: (URL) -> SQLiteStoreSchemaCompatibility
     ) -> SQLiteStoreSchemaCompatibility {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SQLiteStoreInspection-\(UUID().uuidString)", isDirectory: true)
+        let directory = inspectionFolder.appendingPathComponent(UUID().uuidString, isDirectory: true)
         do {
             try (createDirectory ?? Self.createInspectionDirectory)(directory)
         } catch {
@@ -405,7 +407,7 @@ public enum SQLiteStoreSchemaGate {
                     try copyItem(original, URL(fileURLWithPath: copy.path + suffix))
                 }
             }
-            compatibility = emptyCompatibility(at: copy, busyTimeoutMs: busyTimeoutMs, probe: probe)
+            compatibility = inspect(copy)
         } catch {
             logger.error("SQLite could not copy the database and journals for recovery inspection.")
             // A full disk says nothing about the file, so it stays. An unreadable file keeps its earlier meaning.
@@ -418,6 +420,20 @@ public enum SQLiteStoreSchemaGate {
             return .unavailable
         }
         return compatibility
+    }
+
+    /// Opens an existing database read-write, so SQLite completes an interrupted write, and checks its integrity.
+    package static func integrityCheckPassed(at url: URL) -> Bool {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
+            sqlite3_prepare_v2(db, "PRAGMA integrity_check;", -1, &statement, nil) == SQLITE_OK
+        else { return false }
+        return sqlite3_step(statement) == SQLITE_ROW
+            && sqlite3_column_text(statement, 0).map { String(cString: $0) } == "ok"
+            && sqlite3_step(statement) == SQLITE_DONE
     }
 
     private static func emptyCompatibility(

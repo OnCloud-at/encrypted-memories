@@ -37,6 +37,58 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
 
     public func close() { connection.close() }
 
+    package static func retainLocalExclusionsForScopeRecovery(
+        at url: URL, policy: LibraryDatabasePolicy, allowEmpty: Bool
+    ) -> Bool {
+        // Plain file checks come first: SQLite reads a one-byte main as empty and deletes its WAL, even read-only.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes?[.type] as? FileAttributeType == .typeRegular,
+            let data = try? Data(contentsOf: url, options: .alwaysMapped)
+        else { return false }
+        // A zero-length main holds nothing only alone. A size that is no multiple of the header page size is refused.
+        if data.isEmpty { return allowEmpty }
+        let pageSize = data.count < 18 ? 0 : Int(data[16]) << 8 | Int(data[17])
+        guard data.count.isMultiple(of: pageSize == 1 ? 65_536 : pageSize) else { return false }
+        func cleaned(_ store: URL) -> Bool {
+            Self(url: store, policy: policy)?.retainLocalExclusionsForScopeRecovery() == true
+        }
+        // The whole proof runs on a private copy. Only a store whose copy was cleaned is then cleaned in place.
+        let proof = SQLiteStoreSchemaGate.inspectCopy(of: url) { copy in
+            guard SQLiteStoreSchemaGate.integrityCheckPassed(at: copy) else { return .unavailable }
+            let compatibility = SQLiteStoreSchemaGate.compatibility(
+                at: copy, schemaSQL: schema, busyTimeoutMs: policy.busyTimeoutMs, strictEmptySchema: true,
+                versionIsCurrent: { verifyVersion($0, expected: schemaVersion) })
+            return compatibility == .empty ? .empty : cleaned(copy) ? .current : .unavailable
+        }
+        return proof == .empty
+            || proof == .current && SQLiteStoreSchemaGate.integrityCheckPassed(at: url) && cleaned(url)
+    }
+
+    /// Keeps the local exclusion and its presentation. The recovery purge removes the old queue separately.
+    package func retainLocalExclusionsForScopeRecovery() -> Bool {
+        connection.withLock {
+            SQLiteStoreSchemaGate.withDurableCommits(db) {
+                transaction {
+                    guard sourceStatesLocked(where: nil, requireStoredKey: true).succeeded else { return false }
+                    let sql = """
+                        DELETE FROM source_state WHERE desired='included';
+                        UPDATE source_state SET needs_queue_sync=0, needs_remote_trash=0, needs_remote_restore=0,
+                            remote_volume_id=NULL, remote_link_id=NULL, remote_trashed=0, remote_op=NULL,
+                            listed_in_trash=0, attempts=0, next_attempt_at=updated_at;
+                        DELETE FROM upload_evidence;
+                        DELETE FROM handoff;
+                        DELETE FROM pending_action;
+                        DELETE FROM saved_from_app;
+                        DELETE FROM remote_operation;
+                        DELETE FROM pending_info WHERE key<>'schema';
+                        """
+                    return connection.requireOperationalRecordingSQLiteError(
+                        sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
+                }
+            } ?? false
+        }
+    }
+
     /// A failed call stops the store only until the database answers again, see
     /// `SQLiteStoreConnection.isOperationalAfterRecovery()`. A row that does not decode never stops it (#982).
     public func isOperational() -> Bool { connection.isOperationalAfterRecovery() }
@@ -1532,6 +1584,7 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
 
     private func sourceStatesLocked(
         where condition: String?,
+        requireStoredKey: Bool = false,
         bind: ((OpaquePointer?) throws -> Void)? = nil
     ) -> (states: [PendingSourceState], succeeded: Bool, queried: Bool) {
         var result: [PendingSourceState] = []
@@ -1542,8 +1595,9 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
         let queried = query(sql, bind: bind) { stmt in
             let remoteOperationIsNull = sqlite3_column_type(stmt, 20) == SQLITE_NULL
             let remoteOperation = columnText(stmt, 20, roundTrip: true).flatMap(PendingSourceEffect.init(rawValue:))
-            guard let kind = columnText(stmt, 0, roundTrip: true).flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
-                let identifier = columnText(stmt, 1),
+            guard !requireStoredKey || [0, 1, 2].allSatisfy({ sqlite3_column_type(stmt, $0) == SQLITE_TEXT }),
+                let kind = columnText(stmt, 0, roundTrip: true).flatMap(UploadSourceIdentity.Kind.init(rawValue:)),
+                let identifier = columnText(stmt, 1, roundTrip: requireStoredKey),
                 let desired = columnText(stmt, 2, roundTrip: true).flatMap(PendingDesiredState.init(rawValue:)),
                 remoteOperationIsNull || remoteOperation != nil
             else {
@@ -1946,11 +2000,9 @@ public final class PendingBackupManifestStore: PendingBackupStore, @unchecked Se
 
     /// Takes ownership of a verified legacy handle. A failed migration never exposes a v1 handle as v2.
     static func openMigratedLegacyStore(_ handle: OpaquePointer) -> OpaquePointer? {
-        guard migrateLegacyStore(handle) else {
-            sqlite3_close(handle)
-            return nil
-        }
-        return handle
+        if migrateLegacyStore(handle) { return handle }
+        sqlite3_close(handle)
+        return nil
     }
 
     /// The locked recheck, table and version commit together. A refused statement or a crash leaves v1 intact.

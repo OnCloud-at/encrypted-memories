@@ -150,8 +150,8 @@ public enum ProtonDriveBackendFactory {
     }
 
     /// Deletes the local data of the lost Drive scope while the account stays signed in; macOS, iOS and iPadOS call it
-    /// after their scope-recovery teardown. What the person chose for the account stays
-    /// (`LibraryDatabaseLocation.scopeRecoveryKeptFileNames`). Never use it for sign-out: that purge removes everything.
+    /// after their scope-recovery teardown. Local exclusions and hidden memories stay.
+    /// Never use it for sign-out: that purge removes everything.
     ///
     /// Returns true when nothing but the kept files is left of the account blobs, the SDK metadata and the account
     /// directory, and removes the marker then. The clear of the video byte cache is not part of the result. A false result is counted in
@@ -160,14 +160,16 @@ public enum ProtonDriveBackendFactory {
     /// purge again at the next opening of the account. The caller must not report the recovery as done and must not
     /// open the account.
     public static func purgeLocalAccountDataForScopeRecovery(
-        uid: String, policy: ProtonDriveBackendPolicy, defaults: UserDefaults = .standard
+        uid: String, policy: ProtonDriveBackendPolicy, defaults: UserDefaults = .standard,
+        videoCache: VideoByteRangeCache = .shared
     ) -> Bool {
-        let cache = AccountDataCache.clear(uid: uid, in: policy.sdkCacheDirectory)
-        // The next account prewarms map tiles only after it opened the Map itself.
-        UserDefaults.standard.removeObject(forKey: AppSettingsKey.libraryMapViewportSize)
-        let metadata = DriveSDKBridge.purgeMetadataForScopeRecovery(uid: uid, policy: policy)
-        VideoByteRangeCache.shared.clearAll()
-        guard cache && metadata else {
+        let purged = DriveSDKBridge.purgeMetadataForScopeRecovery(uid: uid, policy: policy) {
+            // The next account prewarms map tiles only after it opened the Map itself.
+            defaults.removeObject(forKey: AppSettingsKey.libraryMapViewportSize)
+            videoCache.clearAll()
+            return AccountDataCache.clear(uid: uid, in: policy.sdkCacheDirectory)
+        }
+        guard purged else {
             PhotoDiagnostics.shared.increment(ScopeRecoveryPurgeMarker.incompleteCounterKey)
             // A partial purge stays pending whatever the caller did before: a caller that never marked the start of
             // the recovery must not leave the next opening free to open the stores on the leftovers. Marking is
@@ -193,10 +195,13 @@ public enum ProtonDriveBackendFactory {
     /// Runs the purge of an earlier scope recovery that did not finish, before the account opens any store. Does
     /// nothing for an account without a pending purge. Throws while data of the lost scope stays.
     public static func retryPendingScopeRecoveryPurge(
-        uid: String, policy: ProtonDriveBackendPolicy, defaults: UserDefaults = .standard
+        uid: String, policy: ProtonDriveBackendPolicy, defaults: UserDefaults = .standard,
+        videoCache: VideoByteRangeCache = .shared
     ) throws {
         guard ScopeRecoveryPurgeMarker.isPending(uid: uid, defaults: defaults) else { return }
-        guard purgeLocalAccountDataForScopeRecovery(uid: uid, policy: policy, defaults: defaults) else {
+        guard
+            purgeLocalAccountDataForScopeRecovery(uid: uid, policy: policy, defaults: defaults, videoCache: videoCache)
+        else {
             throw ScopeRecoveryPurgeIncompleteError()
         }
     }
