@@ -20,7 +20,7 @@ struct ThumbnailHealthTests {
         let loader = FakeThumbnailLoader()
         let feed = await Self.makeFeed(cache: cache, loader: loader)
 
-        let before = await feed.cacheState(for: ThumbnailRequest(uid: uid))
+        let before = await feed.feedCore.cacheState(for: ThumbnailRequest(uid: uid))
         #expect(before.diskThumbnail)
         #expect(!before.ramDecoded)
 
@@ -29,7 +29,7 @@ struct ThumbnailHealthTests {
         #expect(result.queuedNetwork == 0)
         #expect(await loader.requestCount() == 0)
 
-        let after = await feed.cacheState(for: ThumbnailRequest(uid: uid))
+        let after = await feed.feedCore.cacheState(for: ThumbnailRequest(uid: uid))
         #expect(after.diskThumbnail)
         #expect(after.ramDecoded)
     }
@@ -238,14 +238,14 @@ struct ThumbnailHealthTests {
         cache.storeToDisk(Self.pngData(), for: uid)
         let feed = await Self.makeFeed(cache: cache, loader: FakeThumbnailLoader())
 
-        let diskOnly = await feed.cacheState(for: ThumbnailRequest(uid: uid))
+        let diskOnly = await feed.feedCore.cacheState(for: ThumbnailRequest(uid: uid))
         #expect(diskOnly.knownInTimeline)
         #expect(diskOnly.diskThumbnail)
         #expect(!diskOnly.ramDecoded)
         #expect(!diskOnly.gpuTexture)
 
         _ = await feed.warmDecoded([ThumbnailRequest(uid: uid)], priority: .visibleNow, limit: 1)
-        let decoded = await feed.cacheState(for: ThumbnailRequest(uid: uid), gpuTextureResident: false)
+        let decoded = await feed.feedCore.cacheState(for: ThumbnailRequest(uid: uid), gpuTextureResident: false)
         #expect(decoded.diskThumbnail)
         #expect(decoded.ramDecoded)
         #expect(!decoded.gpuTexture)

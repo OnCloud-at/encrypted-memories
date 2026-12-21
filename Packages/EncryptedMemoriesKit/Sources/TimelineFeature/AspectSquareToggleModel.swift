@@ -27,11 +27,6 @@ public enum AspectSquareToggleModel {
         return nil
     }
 
-    /// True when a native SF Symbol resolves for both modes (so the vector fallback is never needed).
-    public static var hasNativeSymbols: Bool {
-        resolvedSymbolName(for: .squareFillCrop) != nil && resolvedSymbolName(for: .aspectFitInsideSquare) != nil
-    }
-
     /// A simple in-app vector glyph (CoreGraphics) used when no SF Symbol resolves: a square outline with
     /// a wide inner rectangle (aspect-fit) or an inner square (square-fill). The template image tints natively.
     public static func fallbackImage(for mode: TileContentDisplayMode, side: CGFloat = 16) -> NSImage {

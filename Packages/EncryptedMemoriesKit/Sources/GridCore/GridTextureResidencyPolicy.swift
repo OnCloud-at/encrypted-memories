@@ -11,11 +11,6 @@
 /// Platform adapters provide their own memory budgets. The same policy must behave identically for macOS,
 /// iOS, and iPadOS because IDs are generic and the policy has no UI, MetalKit, or PhotosCore dependency.
 package struct GridTextureResidencyPolicy<ID: Hashable & Sendable>: Equatable {
-    package enum DrawState: Equatable, Sendable {
-        case real
-        case placeholder
-    }
-
     package let capacity: Int
     package let costCapacity: Int
     package let uploadBudgetPerFrame: Int
@@ -42,8 +37,6 @@ package struct GridTextureResidencyPolicy<ID: Hashable & Sendable>: Equatable {
     package var inFlightCount: Int { inFlight.count }
     package var pinnedCount: Int { pinned.count }
 
-    /// What the renderer should draw for `id` this frame: the real texture if resident, else a placeholder.
-    package func drawState(_ id: ID) -> DrawState { resident.contains(id) ? .real : .placeholder }
     package func isResident(_ id: ID) -> Bool { resident.contains(id) }
     package func isInFlight(_ id: ID) -> Bool { inFlight.contains(id) }
 

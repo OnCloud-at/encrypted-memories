@@ -161,22 +161,6 @@ public struct GridFramePlan: Equatable, Sendable {
     public var pitch: CGFloat { slotSide + gap }
 }
 
-/// The fixed point a live zoom holds: the item under the cursor (or a content fraction over a gap) is kept
-/// under `viewportPoint` as the grid metrics change.
-public struct GridZoomAnchor: Equatable, Sendable {
-    public let flatIndex: Int?
-    public let viewportPoint: CGPoint
-    public let contentFractionY: CGFloat
-    public let relInCell: CGPoint
-
-    public init(flatIndex: Int?, viewportPoint: CGPoint, contentFractionY: CGFloat, relInCell: CGPoint) {
-        self.flatIndex = flatIndex
-        self.viewportPoint = viewportPoint
-        self.contentFractionY = contentFractionY
-        self.relInCell = relInCell
-    }
-}
-
 // MARK: - The engine
 
 public struct SquareTileGridEngine: Equatable, Sendable {
@@ -242,15 +226,6 @@ public struct SquareTileGridEngine: Equatable, Sendable {
     public func adjacentTransitionKind(_ a: Int, _ b: Int) -> GridTransitionKind? {
         guard abs(a - b) == 1 else { return nil }
         return metrics(level: min(a, b)).transitionKindToNext
-    }
-
-    public func derivedTransitionKindToNext(level: Int) -> GridTransitionKind? {
-        let lower = clampLevel(level)
-        guard lower < levelCount - 1 else { return nil }
-        return GridTransitionKind.semantic(
-            from: metrics(level: lower).semanticRole,
-            to: metrics(level: lower + 1).semanticRole
-        )
     }
 
     /// Whether the adjacent step between `a` and `b` uses the overview dissolve path.
@@ -418,16 +393,6 @@ public struct SquareTileGridEngine: Equatable, Sendable {
         }
     }
 
-    /// Builds a resolved grid whose column count comes from the target slot side. The live over-zoom path uses
-    /// it between integer detents.
-    func resolved(
-        targetSide: CGFloat, gap: CGFloat, headerHeight: CGFloat, interSectionSpacing: CGFloat, width: CGFloat
-    ) -> ResolvedGrid {
-        resolved(
-            columns: Self.columnsForFixedSide(side: targetSide, gap: gap, width: width), gap: gap,
-            headerHeight: headerHeight, interSectionSpacing: interSectionSpacing, width: width)
-    }
-
     /// Builds a resolved grid with a fixed column count, as settled levels and integer pinch detents use. The
     /// slots fill the available width. A phase may be supplied for a single-section zoom commit; nil uses the
     /// configured fill order.
@@ -503,24 +468,6 @@ public struct SquareTileGridEngine: Equatable, Sendable {
             viewportSize: viewportSize, scrollOffset: scrollOffset, overscan: overscan)
     }
 
-    /// Apparent-metrics plan for a fractional level. The production pinch uses `GridZoomTransaction` because
-    /// this general-purpose plan can rewrap indices when its inferred column count changes.
-    public func zoomFramePlan(
-        continuousLevel x: CGFloat, viewportSize: CGSize, anchor: GridZoomAnchor, overscan: CGFloat
-    ) -> GridFramePlan {
-        let baseLevel = clampLevel(Int(x.rounded()))
-        let side = apparentSlotSide(at: x, width: viewportSize.width)
-        let gap = apparentGap(at: x)
-        let m = metrics(level: baseLevel)
-        let grid = resolved(
-            targetSide: side, gap: gap, headerHeight: m.headerHeight,
-            interSectionSpacing: m.interSectionSpacing, width: viewportSize.width)
-        let offset = anchoredScrollOffset(grid: grid, anchor: anchor)
-        return plan(
-            grid: grid, levelID: baseLevel, continuousLevel: x,
-            viewportSize: viewportSize, scrollOffset: offset, overscan: overscan)
-    }
-
     private func plan(
         grid: ResolvedGrid, levelID: Int, continuousLevel: CGFloat,
         viewportSize: CGSize, scrollOffset: CGPoint, overscan: CGFloat
@@ -557,13 +504,6 @@ public struct SquareTileGridEngine: Equatable, Sendable {
     /// One item's square content-space frame at a settled level (nil if out of range).
     public func slotRect(flatIndex: Int, level: Int, width: CGFloat, columnPhase: Int? = nil) -> CGRect? {
         resolvedForLevel(level, width: width, columnPhase: columnPhase).placement(globalIndex: flatIndex)?.rect
-    }
-
-    /// The content-space Y where a section's first grid row begins.
-    public func sectionTop(section: Int, level: Int, width: CGFloat) -> CGFloat? {
-        let grid = resolvedForLevel(level, width: width)
-        guard section >= 0, section < grid.sectionContentTop.count else { return nil }
-        return grid.sectionContentTop[section]
     }
 
     /// Resolved (columns, side, gap, pitch) for a settled level at a width.
@@ -613,31 +553,7 @@ public struct SquareTileGridEngine: Equatable, Sendable {
         return sectionFlatStart[section] + item
     }
 
-    // MARK: Apparent metrics (continuous zoom - engine-owned)
-
-    /// The apparent square slot size for a continuous level position `x`, including the soft rubber-band:
-    /// within the ladder it interpolates the bracketing detents; past the largest end it grows with
-    /// diminishing return; past the densest end it clamps (never over-shrink below fill).
-    public func apparentSlotSide(at x: CGFloat, width: CGFloat) -> CGFloat {
-        GridApparentMetrics.slotSide(at: x, width: width, levels: levels)
-    }
-
-    /// The apparent gap for a continuous level position (first-class: scales smoothly through the pinch).
-    public func apparentGap(at x: CGFloat) -> CGFloat {
-        GridApparentMetrics.gap(at: x, levels: levels)
-    }
-
     // MARK: Anchor preservation
-
-    private func anchoredScrollOffset(grid: ResolvedGrid, anchor: GridZoomAnchor) -> CGPoint {
-        let anchorContentY: CGFloat
-        if let item = anchor.flatIndex, let p = grid.placement(globalIndex: item) {
-            anchorContentY = p.rect.minY + anchor.relInCell.y * p.rect.height
-        } else {
-            anchorContentY = anchor.contentFractionY * grid.contentHeight
-        }
-        return CGPoint(x: 0, y: anchorContentY - anchor.viewportPoint.y)
-    }
 
     /// The settled scroll offset Y that keeps an anchor under a viewport point at a final level (used by the
     /// host to re-anchor after a commit). Clamps are applied by the caller.
@@ -708,23 +624,6 @@ public struct SquareTileGridEngine: Equatable, Sendable {
     /// exactly where the live transaction held it.
     public func cursorColumn(viewportX: CGFloat, level: Int, width: CGFloat) -> Int {
         resolvedForLevel(level, width: width).columnGeometry.column(at: viewportX)
-    }
-
-    /// Captures the item under the cursor at `sourceLevel` and returns the target scroll Y that keeps
-    /// that item under the same viewport point. The cursor item remains anchored wherever it appears.
-    /// Returns nil for an empty library.
-    public func cursorAnchoredScrollOffsetY(
-        levelChangeFrom sourceLevel: Int, to targetLevel: Int, width: CGFloat,
-        cursorContentPoint: CGPoint, sourceScrollOriginY: CGFloat
-    ) -> CGFloat? {
-        guard let a = anchorItem(nearContentPoint: cursorContentPoint, level: sourceLevel, width: width) else {
-            return nil
-        }
-        let cursorViewportY = cursorContentPoint.y - sourceScrollOriginY
-        return anchoredScrollOffset(
-            flatIndex: a.flatIndex, localFraction: a.localFraction,
-            viewportPoint: CGPoint(x: 0, y: cursorViewportY), level: targetLevel, width: width
-        ).y
     }
 
     private static func localFraction(of point: CGPoint, in rect: CGRect) -> CGPoint {

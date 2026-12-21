@@ -361,8 +361,8 @@ public actor ThumbnailFeedCore {
     private var priorityReservations: [PriorityReservation] = []
     private var sequential: [PhotoUID] = []
     private var sequentialIndex = 0
-    private var workersRunning = false
     private var workerTask: Task<Void, Never>?
+    private var workersRunning: Bool { workerTask != nil }
     /// The fixed crawl workers are retained separately so restart/teardown can cancel each task directly.
     /// `workerTask` aggregates their completion and remains the single join handle.
     private var workerTasks: [Task<Void, Never>] = []
@@ -1707,7 +1707,6 @@ public actor ThumbnailFeedCore {
             retiredWorkerTasks.append(activeWorker)
         }
         workerTask = nil
-        workersRunning = false
         sequential = uids
         sequentialIndex = 0
 
@@ -1778,7 +1777,6 @@ public actor ThumbnailFeedCore {
             retiredWorkerTasks.append(activeWorker)
         }
         workerTask = nil
-        workersRunning = false
         priority.removeAll()
         priorityByUID.removeAll()
         priorityReservations.removeAll(keepingCapacity: false)
@@ -2238,7 +2236,6 @@ public actor ThumbnailFeedCore {
 
     private func startWorkers() {
         guard !workersRunning else { return }
-        workersRunning = true
         workerStarts &+= 1
         let generation = prefetchGeneration
         let workers: [Task<Void, Never>] = (0..<configuration.downloadConcurrencyLimit).map { _ in
@@ -2267,7 +2264,6 @@ public actor ThumbnailFeedCore {
         #endif
         workerTasks.removeAll(keepingCapacity: false)
         workerTask = nil
-        workersRunning = false
         // A wake that ran before this stop found the workers still running, so the remaining crawl restarts here: the
         // rest of the library, photos withheld for a retry, or an end-of-crawl coverage check that a hold stopped.
         let crawlRemains =
