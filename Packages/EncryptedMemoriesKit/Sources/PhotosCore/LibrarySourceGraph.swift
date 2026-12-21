@@ -621,6 +621,17 @@ public final class LibrarySourceGraph {
         /// not force a complete item comparison in the persistence layer after a no-op refresh.
         var itemGeneration: UInt64
 
+        /// Invalidates every outstanding lease, then drops the inventory. The item test stays before
+        /// `clearInventory()`, as it was before this helper existed.
+        mutating func resetAccess(to accessState: AccessState, authority: SourceInventoryAuthority) {
+            refreshGeneration &+= 1
+            accessGeneration &+= 1
+            if !items.isEmpty { itemGeneration &+= 1 }
+            self.accessState = accessState
+            self.authority = authority
+            clearInventory()
+        }
+
         mutating func clearInventory() {
             items = []
             itemIndexByUID = [:]
@@ -748,12 +759,7 @@ public final class LibrarySourceGraph {
 
         for sourceID in Array(records.keys) where incoming[sourceID] == nil {
             guard var record = records[sourceID], record.accessState != .accessLost else { continue }
-            record.refreshGeneration &+= 1
-            record.accessGeneration &+= 1
-            if !record.items.isEmpty { record.itemGeneration &+= 1 }
-            record.accessState = .accessLost
-            record.authority = .authoritative
-            record.clearInventory()
+            record.resetAccess(to: .accessLost, authority: .authoritative)
             records[sourceID] = record
         }
 
@@ -763,12 +769,7 @@ public final class LibrarySourceGraph {
                 let discoveredSource = source.settingIncluded(record.source.isIncluded)
                 let reactivating = record.accessState == .accessLost
                 if reactivating {
-                    record.refreshGeneration &+= 1
-                    record.accessGeneration &+= 1
-                    if !record.items.isEmpty { record.itemGeneration &+= 1 }
-                    record.accessState = .temporarilyUnavailable
-                    record.authority = .hydrating
-                    record.clearInventory()
+                    record.resetAccess(to: .temporarilyUnavailable, authority: .hydrating)
                 }
                 if !reactivating, record.source.capabilities != discoveredSource.capabilities {
                     record.accessGeneration &+= 1
@@ -938,12 +939,7 @@ public final class LibrarySourceGraph {
         let previousRetentionUIDs = retentionUIDs()
         // A catalog result captured before terminal access loss must not reactivate the source.
         sourceSetGeneration &+= 1
-        record.refreshGeneration &+= 1
-        record.accessGeneration &+= 1
-        if !record.items.isEmpty { record.itemGeneration &+= 1 }
-        record.accessState = .accessLost
-        record.authority = .authoritative
-        record.clearInventory()
+        record.resetAccess(to: .accessLost, authority: .authoritative)
         records[sourceID] = record
         revision &+= 1
         return makeChange(previousRetentionUIDs: previousRetentionUIDs)
