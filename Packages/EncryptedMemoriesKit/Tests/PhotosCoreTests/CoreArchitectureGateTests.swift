@@ -255,7 +255,8 @@ final class CoreArchitectureGateTests: XCTestCase {
         "TimelineFeature",
     ]
 
-    private static let renderingCoreForbiddenTokens: [String] = [
+    /// The platform UI types that the rendering and texture cores must never name.
+    private static let metalUIForbiddenTokens: [String] = [
         "MTKView",
         "NSView",
         "UIView",
@@ -272,19 +273,23 @@ final class CoreArchitectureGateTests: XCTestCase {
         "UIColor",
         "NSFont",
         "UIFont",
-        "NSBezierPath",
-        "UIBezierPath",
-        "PhotoUID",
-        "PhotoItem",
-        "ThumbnailFeed",
-        "MediaCache",
-        "CAMetalLayer",
-        "CAMetalDisplayLink",
-        "CADisplayLink",
-        "CALayer",
-        "ProcessInfo.processInfo.physicalMemory",
-        "ProcessInfo.processInfo.activeProcessorCount",
     ]
+
+    private static let renderingCoreForbiddenTokens: [String] =
+        metalUIForbiddenTokens + [
+            "NSBezierPath",
+            "UIBezierPath",
+            "PhotoUID",
+            "PhotoItem",
+            "ThumbnailFeed",
+            "MediaCache",
+            "CAMetalLayer",
+            "CAMetalDisplayLink",
+            "CADisplayLink",
+            "CALayer",
+            "ProcessInfo.processInfo.physicalMemory",
+            "ProcessInfo.processInfo.activeProcessorCount",
+        ]
 
     private static let composeCoreAllowedImports: Set<String> = [
         "CoreGraphics",
@@ -355,41 +360,26 @@ final class CoreArchitectureGateTests: XCTestCase {
         "DesignSystem",
     ]
 
-    private static let textureCoreForbiddenTokens: [String] = [
-        "MTKView",
-        "NSView",
-        "UIView",
-        "NSImage",
-        "UIImage",
-        "NSScrollView",
-        "UIScrollView",
-        "NSEvent",
-        "UIEvent",
-        "NSGestureRecognizer",
-        "UIGestureRecognizer",
-        "NSAccessibility",
-        "NSColor",
-        "UIColor",
-        "NSFont",
-        "UIFont",
-        "PhotoUID",
-        "PhotoItem",
-        "ThumbnailFeed",
-        "MediaCache",
-        "MetalGridRenderer",
-        "MetalGridDrawableTarget",
-        "CAMetalDrawable",
-        "CAMetalLayer",
-        "CAMetalDisplayLink",
-        "CADisplayLink",
-        "CALayer",
-        "MTLCommandQueue",
-        "MTLCommandBuffer",
-        "MTLRenderPassDescriptor",
-        "MTLRenderCommandEncoder",
-        "ProcessInfo.processInfo.physicalMemory",
-        "ProcessInfo.processInfo.activeProcessorCount",
-    ]
+    private static let textureCoreForbiddenTokens: [String] =
+        metalUIForbiddenTokens + [
+            "PhotoUID",
+            "PhotoItem",
+            "ThumbnailFeed",
+            "MediaCache",
+            "MetalGridRenderer",
+            "MetalGridDrawableTarget",
+            "CAMetalDrawable",
+            "CAMetalLayer",
+            "CAMetalDisplayLink",
+            "CADisplayLink",
+            "CALayer",
+            "MTLCommandQueue",
+            "MTLCommandBuffer",
+            "MTLRenderPassDescriptor",
+            "MTLRenderCommandEncoder",
+            "ProcessInfo.processInfo.physicalMemory",
+            "ProcessInfo.processInfo.activeProcessorCount",
+        ]
 
     // Rules for the Proton boundary (#1147). Every list below is named in the test that enforces it
     // and is the only place that may admit a new importer; renaming a listed file is a conscious
@@ -563,6 +553,14 @@ final class CoreArchitectureGateTests: XCTestCase {
                 let code = try strippedCode(of: file)
                 for token in try references(to: forbidden, in: code) {
                     violations.append("\(rule.name)/\(file.lastPathComponent): \(token)")
+                }
+                // PhotosCore also rejects a platform type that only a string literal names, such as a class
+                // lookup by name.
+                if rule.name == "PhotosCore" {
+                    let text = try String(contentsOf: file, encoding: .utf8)
+                    for token in try references(to: forbidden, in: text) {
+                        violations.append("\(rule.name)/\(file.lastPathComponent): \(token) (raw text)")
+                    }
                 }
             }
         }

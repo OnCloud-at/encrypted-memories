@@ -44,6 +44,11 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
             relatedVideoID: relatedVideoID, tags: tags, burstMemberIDs: burstMemberIDs)
     }
 
+    /// Fails every bind of `statement` whose value exceeds the lowered length limit, after `after` has run.
+    private func bindFault(_ statement: String, after: String? = nil) throws -> BindFailureUntilStep {
+        try XCTUnwrap(BindFailureUntilStep(onStore: store!, statement: statement, after: after, limit: Self.limit))
+    }
+
     /// A save that fails because of `fault` keeps the stored timeline. The fault starts after the timeline is read.
     private func assertSaveFails(
         _ items: [PhotoItem], validationToken: String? = nil,
@@ -67,10 +72,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
         XCTAssertTrue(store.save([photo(longVolume)]).succeeded)
         try assertSaveFails(
             [photo(longVolume, mediaType: "image/heic")],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT OR IGNORE INTO save_incoming_keys", after: nil,
-                    limit: Self.limit)))
+            fault: try bindFault("INSERT OR IGNORE INTO save_incoming_keys"))
     }
 
     /// The save that loses its scratch key would sweep away the photo it lists; the stored photo must stay.
@@ -78,88 +80,63 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
         XCTAssertTrue(store.save([photo(longNode)]).succeeded)
         try assertSaveFails(
             [photo(longNode, mediaType: "image/heic")],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT OR IGNORE INTO save_incoming_keys", after: nil,
-                    limit: Self.limit)))
+            fault: try bindFault("INSERT OR IGNORE INTO save_incoming_keys"))
     }
 
     func testSaveWithAVolumeThatDoesNotBindFailsBeforeThePhotoUpsert() throws {
         try assertSaveFails(
             [photo(longVolume)],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO photos(vol",
-                    after: "INSERT OR IGNORE INTO save_incoming_keys", limit: Self.limit)))
+            fault: try bindFault("INSERT INTO photos(vol", after: "INSERT OR IGNORE INTO save_incoming_keys"))
     }
 
     func testSaveWithANodeThatDoesNotBindFailsBeforeThePhotoUpsert() throws {
         try assertSaveFails(
             [photo(longNode)],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO photos(vol",
-                    after: "INSERT OR IGNORE INTO save_incoming_keys", limit: Self.limit)))
+            fault: try bindFault("INSERT INTO photos(vol", after: "INSERT OR IGNORE INTO save_incoming_keys"))
     }
 
     func testSaveWithAMediaTypeThatDoesNotBindFailsBeforeThePhotoUpsert() throws {
         try assertSaveFails(
             [photo(shortUID, mediaType: Self.long)],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO photos(vol", after: nil, limit: Self.limit)))
+            fault: try bindFault("INSERT INTO photos(vol"))
     }
 
     func testSaveWithARelatedVideoThatDoesNotBindFailsInsteadOfStoringNull() throws {
         try assertSaveFails(
             [photo(shortUID, relatedVideoID: Self.long)],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO photos(vol", after: nil, limit: Self.limit)))
+            fault: try bindFault("INSERT INTO photos(vol"))
     }
 
     func testSaveWithAVolumeThatDoesNotBindFailsBeforeTheTagScratchRow() throws {
         try assertSaveFails(
             [photo(longVolume, tags: [.favorites])],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO save_incoming_tags",
-                    after: "DELETE FROM photos WHERE NOT EXISTS", limit: Self.limit)))
+            fault: try bindFault("INSERT INTO save_incoming_tags", after: "DELETE FROM photos WHERE NOT EXISTS"))
     }
 
     func testSaveWithANodeThatDoesNotBindFailsBeforeTheTagScratchRow() throws {
         try assertSaveFails(
             [photo(longNode, tags: [.favorites])],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO save_incoming_tags",
-                    after: "DELETE FROM photos WHERE NOT EXISTS", limit: Self.limit)))
+            fault: try bindFault("INSERT INTO save_incoming_tags", after: "DELETE FROM photos WHERE NOT EXISTS"))
     }
 
     func testSaveWithAVolumeThatDoesNotBindFailsBeforeTheBurstScratchRow() throws {
         try assertSaveFails(
             [photo(longVolume, burstMemberIDs: ["member"])],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO save_incoming_bursts",
-                    after: "INSERT INTO photo_tags(vol, node, tag) SELECT", limit: Self.limit)))
+            fault: try bindFault(
+                "INSERT INTO save_incoming_bursts", after: "INSERT INTO photo_tags(vol, node, tag) SELECT"))
     }
 
     func testSaveWithANodeThatDoesNotBindFailsBeforeTheBurstScratchRow() throws {
         try assertSaveFails(
             [photo(longNode, burstMemberIDs: ["member"])],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO save_incoming_bursts",
-                    after: "INSERT INTO photo_tags(vol, node, tag) SELECT", limit: Self.limit)))
+            fault: try bindFault(
+                "INSERT INTO save_incoming_bursts", after: "INSERT INTO photo_tags(vol, node, tag) SELECT"))
     }
 
     func testSaveWithABurstMemberThatDoesNotBindFailsBeforeTheBurstScratchRow() throws {
         try assertSaveFails(
             [photo(shortUID, burstMemberIDs: [Self.long])],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO save_incoming_bursts", after: nil, limit: Self.limit)))
+            fault: try bindFault("INSERT INTO save_incoming_bursts"))
     }
 
     /// The second save lists the same photos, so the token write is the first metadata write of the call.
@@ -167,9 +144,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
         XCTAssertTrue(store.save([photo(shortUID)]).succeeded)
         try assertSaveFails(
             [photo(shortUID)], validationToken: Self.long,
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO store_meta", after: nil, limit: Self.limit)))
+            fault: try bindFault("INSERT INTO store_meta"))
         XCTAssertNil(store.validationToken())
     }
 
@@ -319,35 +294,26 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
     func testEvidenceWithAVolumeThatDoesNotBindFailsBeforeTheEvidenceWrite() throws {
         assertEvidenceFails(
             [longVolume: "video/mp4"],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO media_type_evidence", after: nil, limit: Self.limit)))
+            fault: try bindFault("INSERT INTO media_type_evidence"))
     }
 
     func testEvidenceWithANodeThatDoesNotBindFailsBeforeTheEvidenceWrite() throws {
         assertEvidenceFails(
             [longNode: "video/mp4"],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO media_type_evidence", after: nil, limit: Self.limit)))
+            fault: try bindFault("INSERT INTO media_type_evidence"))
     }
 
     func testEvidenceWithAMediaTypeThatDoesNotBindFailsBeforeTheEvidenceWrite() throws {
         assertEvidenceFails(
             [shortUID: "video/" + Self.long],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT INTO media_type_evidence", after: nil, limit: Self.limit)))
+            fault: try bindFault("INSERT INTO media_type_evidence"))
     }
 
     func testEvidenceWithAVolumeThatDoesNotBindFailsBeforeThePhotoRepair() throws {
         XCTAssertTrue(store.save([photo(longVolume)]).succeeded)
         assertEvidenceFails(
             [longVolume: "video/mp4"],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "UPDATE photos SET mime", after: "INSERT INTO media_type_evidence",
-                    limit: Self.limit)))
+            fault: try bindFault("UPDATE photos SET mime", after: "INSERT INTO media_type_evidence"))
         XCTAssertEqual(try store.load().map(\.mediaType), ["image/jpeg"])
     }
 
@@ -355,10 +321,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
         XCTAssertTrue(store.save([photo(longNode)]).succeeded)
         assertEvidenceFails(
             [longNode: "video/mp4"],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "UPDATE photos SET mime", after: "INSERT INTO media_type_evidence",
-                    limit: Self.limit)))
+            fault: try bindFault("UPDATE photos SET mime", after: "INSERT INTO media_type_evidence"))
         XCTAssertEqual(try store.load().map(\.mediaType), ["image/jpeg"])
     }
 
@@ -366,10 +329,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
         XCTAssertTrue(store.save([photo(shortUID)]).succeeded)
         assertEvidenceFails(
             [shortUID: "video/" + Self.long],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "UPDATE photos SET mime", after: "INSERT INTO media_type_evidence",
-                    limit: Self.limit)))
+            fault: try bindFault("UPDATE photos SET mime", after: "INSERT INTO media_type_evidence"))
         XCTAssertEqual(try store.load().map(\.mediaType), ["image/jpeg"])
     }
 
@@ -377,26 +337,19 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
         XCTAssertTrue(store.save([photo(longVolume)]).succeeded)
         assertEvidenceFails(
             [longVolume: "video/mp4"],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT OR IGNORE INTO photo_tags", after: "UPDATE photos SET mime",
-                    limit: Self.limit)))
+            fault: try bindFault("INSERT OR IGNORE INTO photo_tags", after: "UPDATE photos SET mime"))
     }
 
     func testEvidenceWithANodeThatDoesNotBindFailsBeforeTheVideoTag() throws {
         XCTAssertTrue(store.save([photo(longNode)]).succeeded)
         assertEvidenceFails(
             [longNode: "video/mp4"],
-            fault: try XCTUnwrap(
-                BindFailureUntilStep(
-                    onStore: store!, statement: "INSERT OR IGNORE INTO photo_tags", after: "UPDATE photos SET mime",
-                    limit: Self.limit)))
+            fault: try bindFault("INSERT OR IGNORE INTO photo_tags", after: "UPDATE photos SET mime"))
     }
 
     func testUnmaterializedEvidenceReadWithAVolumeThatDoesNotBindIsAFailedRead() throws {
         XCTAssertTrue(store.recordMediaTypeEvidence([longVolume: "video/mp4"]).succeeded)
-        let fault = try XCTUnwrap(
-            BindFailureUntilStep(onStore: store!, statement: "SELECT evidence.node", after: nil, limit: Self.limit))
+        let fault = try bindFault("SELECT evidence.node")
         defer { fault.remove() }
         XCTAssertNil(
             store.unmaterializedMediaTypeEvidenceNodeIDs(volumeID: Self.long),
@@ -406,9 +359,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
 
     func testEvidencePruneWithAVolumeThatDoesNotBindFailsAndKeepsTheEvidence() throws {
         XCTAssertTrue(store.recordMediaTypeEvidence([longVolume: "video/mp4"]).succeeded)
-        let fault = try XCTUnwrap(
-            BindFailureUntilStep(
-                onStore: store!, statement: "DELETE FROM media_type_evidence", after: nil, limit: Self.limit))
+        let fault = try bindFault("DELETE FROM media_type_evidence")
         XCTAssertFalse(
             store.pruneUnmaterializedMediaTypeEvidence(volumeID: Self.long),
             "A prune that matched no row removed nothing")
@@ -421,8 +372,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
 
     func testDurationUpdateWithAVolumeThatDoesNotBindFails() throws {
         XCTAssertTrue(store.save([photo(longVolume)]).succeeded)
-        let fault = try XCTUnwrap(
-            BindFailureUntilStep(onStore: store!, statement: "UPDATE photos SET dur", after: nil, limit: Self.limit))
+        let fault = try bindFault("UPDATE photos SET dur")
         defer { fault.remove() }
         XCTAssertFalse(store.updateDurations([longVolume: 3]).succeeded, "An update that matched no row is no update")
         XCTAssertNil(fault.failedBeforeStepProblem)
@@ -430,8 +380,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
 
     func testDurationUpdateWithANodeThatDoesNotBindFails() throws {
         XCTAssertTrue(store.save([photo(longNode)]).succeeded)
-        let fault = try XCTUnwrap(
-            BindFailureUntilStep(onStore: store!, statement: "UPDATE photos SET dur", after: nil, limit: Self.limit))
+        let fault = try bindFault("UPDATE photos SET dur")
         defer { fault.remove() }
         XCTAssertFalse(store.updateDurations([longNode: 3]).succeeded, "An update that matched no row is no update")
         XCTAssertNil(fault.failedBeforeStepProblem)
@@ -444,9 +393,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
             store.save([photo(uid, relatedVideoID: "video"), photo(shortUID, relatedVideoID: "video")]).succeeded,
             file: file, line: line)
         XCTAssertTrue(store.markRelatedVideosChosen(by: "rule"), file: file, line: line)
-        let fault = try XCTUnwrap(
-            BindFailureUntilStep(
-                onStore: store!, statement: "SELECT relvid, live FROM photos", after: nil, limit: Self.limit))
+        let fault = try bindFault("SELECT relvid, live FROM photos")
         defer { fault.remove() }
         XCTAssertTrue(
             store.relatedVideos(for: [uid, shortUID], chosenBy: "rule").isEmpty,
@@ -464,9 +411,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
 
     private func assertItemReadDoesNotRun(_ uid: PhotoUID, file: StaticString = #filePath, line: UInt = #line) throws {
         XCTAssertTrue(store.save([photo(uid), photo(shortUID)]).succeeded, file: file, line: line)
-        let fault = try XCTUnwrap(
-            BindFailureUntilStep(
-                onStore: store!, statement: "SELECT t, mime FROM photos", after: nil, limit: Self.limit))
+        let fault = try bindFault("SELECT t, mime FROM photos")
         defer { fault.remove() }
         XCTAssertEqual(
             store.items(for: [uid, shortUID]), [], "A key that does not bind leaves the whole answer unknown",
@@ -486,9 +431,7 @@ final class TimelineMetadataStoreBindingFailureTests: XCTestCase {
         _ uid: PhotoUID, file: StaticString = #filePath, line: UInt = #line
     ) throws {
         XCTAssertTrue(store.save([photo(uid)]).succeeded, file: file, line: line)
-        let fault = try XCTUnwrap(
-            BindFailureUntilStep(
-                onStore: store!, statement: "DELETE FROM photos WHERE vol=?", after: nil, limit: Self.limit))
+        let fault = try bindFault("DELETE FROM photos WHERE vol=?")
         XCTAssertFalse(store.remove([uid]), "A removal that matched no row removed nothing", file: file, line: line)
         XCTAssertNil(fault.failedBeforeStepProblem, file: file, line: line)
         fault.remove()

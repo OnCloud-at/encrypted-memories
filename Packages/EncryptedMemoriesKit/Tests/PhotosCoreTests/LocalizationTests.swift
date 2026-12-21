@@ -105,6 +105,15 @@ final class LocalizationTests: XCTestCase {
         return unit?["value"] as? String
     }
 
+    private func assertCopy(
+        _ texts: [(String, String, String)], in catalog: URL, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        for (key, english, german) in texts {
+            XCTAssertEqual(try localizedValue(key, language: "en", in: catalog), english, key, file: file, line: line)
+            XCTAssertEqual(try localizedValue(key, language: "de", in: catalog), german, key, file: file, line: line)
+        }
+    }
+
     func testBulkBackUpAgainCopyUsesTheFrozenEnglishAndGermanText() throws {
         let texts: [(String, String, String)] = [
             ("backup.bulk_count_one %@", "%@ photo · Deleted in Proton Drive", "%@ Foto · In Proton Drive gelöscht"),
@@ -137,10 +146,7 @@ final class LocalizationTests: XCTestCase {
             ("backup.bulk_cancelled", "Cancelled", "Abgebrochen"),
             ("backup.bulk_dismiss_result", "Dismiss result", "Ergebnis schließen"),
         ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
+        try assertCopy(texts, in: packageCatalog)
     }
 
     /// The Widgets switch and the widget's off state. The footer never calls the copies encrypted: they are stored
@@ -169,10 +175,7 @@ final class LocalizationTests: XCTestCase {
                 "Noch keine Erinnerungen aus früheren Jahren"
             ),
         ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
+        try assertCopy(texts, in: packageCatalog)
     }
 
     /// The next-memories line of the On This Day area, without and with the year of the day.
@@ -181,89 +184,51 @@ final class LocalizationTests: XCTestCase {
             ("onthisday.next_memories %@", "Next memories on %@", "Nächste Erinnerungen am %@"),
             ("onthisday.next_memories_with_year %@", "Next memories on %@", "Nächste Erinnerungen am %@"),
         ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
+        try assertCopy(texts, in: packageCatalog)
     }
 
-    func testExcludedIncludeFailureCopyUsesTheApprovedEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            ("backup.excluded_include_failed", "Couldn’t back up this photo again.", "Wieder sichern nicht möglich.")
-        ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
-    }
-
-    /// Pins the English and German text of the missing-library reason of Keep Only Favorites.
-    func testSeriesLibraryUnavailableCopyUsesTheApprovedEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            (
-                "error.series_library_unavailable",
-                "The library is not available right now.",
-                "Die Bibliothek ist gerade nicht verfügbar."
-            )
-        ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
-    }
-
-    func testBurstExportFailureCopyUsesTheApprovedEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            (
-                "export.burst_load_failed",
-                "The photos of this burst could not be loaded, so nothing was exported.",
-                "Die Fotos dieser Serie konnten nicht geladen werden. Deshalb wurde nichts exportiert."
-            )
-        ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: appCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: appCatalog), german, key)
-        }
-    }
-
-    func testBurstShareFailureCopyUsesTheApprovedEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            (
-                "viewer.share_burst_load_failed",
-                "The burst photos couldn’t be loaded for sharing.",
-                "Die Fotos der Serie konnten nicht zum Teilen geladen werden."
-            )
-        ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: mobileCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: mobileCatalog), german, key)
-        }
-    }
-
-    /// One share failure text for each content: a series, one photo (also a Live Photo or the
+    /// The approved failure texts of the backup include action, the series library, the burst export and the
+    /// burst share, and one share failure text for each content: a series, one photo (also a Live Photo or the
     /// original of an edited photo), or one video.
-    func testViewerShareFailureCopyUsesTheApprovedEnglishAndGermanText() throws {
-        let texts: [(String, String, String)] = [
-            (
-                "viewer.share_failed_photos",
-                "The photos couldn’t be prepared for sharing.",
-                "Die Fotos konnten nicht zum Teilen vorbereitet werden."
-            ),
-            (
-                "viewer.share_failed",
-                "The photo couldn’t be prepared for sharing.",
-                "Das Foto konnte nicht zum Teilen vorbereitet werden."
-            ),
-            (
-                "viewer.share_failed_video",
-                "The video couldn’t be prepared for sharing.",
-                "Das Video konnte nicht zum Teilen vorbereitet werden."
-            ),
-        ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: mobileCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: mobileCatalog), german, key)
-        }
+    func testFailureCopyUsesTheApprovedEnglishAndGermanText() throws {
+        try assertCopy(
+            [
+                (
+                    "backup.excluded_include_failed", "Couldn’t back up this photo again.",
+                    "Wieder sichern nicht möglich."
+                ),
+                (
+                    "error.series_library_unavailable", "The library is not available right now.",
+                    "Die Bibliothek ist gerade nicht verfügbar."
+                ),
+            ], in: packageCatalog)
+        try assertCopy(
+            [
+                (
+                    "export.burst_load_failed",
+                    "The photos of this burst could not be loaded, so nothing was exported.",
+                    "Die Fotos dieser Serie konnten nicht geladen werden. Deshalb wurde nichts exportiert."
+                )
+            ], in: appCatalog)
+        try assertCopy(
+            [
+                (
+                    "viewer.share_burst_load_failed", "The burst photos couldn’t be loaded for sharing.",
+                    "Die Fotos der Serie konnten nicht zum Teilen geladen werden."
+                ),
+                (
+                    "viewer.share_failed_photos", "The photos couldn’t be prepared for sharing.",
+                    "Die Fotos konnten nicht zum Teilen vorbereitet werden."
+                ),
+                (
+                    "viewer.share_failed", "The photo couldn’t be prepared for sharing.",
+                    "Das Foto konnte nicht zum Teilen vorbereitet werden."
+                ),
+                (
+                    "viewer.share_failed_video", "The video couldn’t be prepared for sharing.",
+                    "Das Video konnte nicht zum Teilen vorbereitet werden."
+                ),
+            ], in: mobileCatalog)
     }
 
     func testBulkRestoreCopyUsesTheApprovedEnglishAndGermanText() throws {
@@ -294,10 +259,7 @@ final class LocalizationTests: XCTestCase {
             ("contextmenu.restore", "Restore", "Wiederherstellen"),
             ("albumsync.error_restore_photo", "Couldn't restore this photo.", "Wiederherstellen nicht möglich."),
         ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
+        try assertCopy(texts, in: packageCatalog)
     }
 
     /// The owner froze these texts: the command, the alert title, the message, the confirm button and the failure. The
@@ -319,10 +281,7 @@ final class LocalizationTests: XCTestCase {
             ),
             ("action.cancel", "Cancel", "Abbrechen"),
         ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
+        try assertCopy(texts, in: packageCatalog)
         for language in ["en", "de"] {
             let failure = try XCTUnwrap(
                 try localizedValue("viewer.revert_original_failed", language: language, in: packageCatalog), language)
@@ -351,10 +310,7 @@ final class LocalizationTests: XCTestCase {
                 "Sicherungsindex wird vorbereitet: %@"
             ),
         ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
+        try assertCopy(texts, in: packageCatalog)
     }
 
     /// The helper must resolve against the package catalog in any host language, so this test never
@@ -397,10 +353,7 @@ final class LocalizationTests: XCTestCase {
                 "Zusammenführen gestoppt. %1$@ von %2$@ Gruppen wurden zusammengeführt."
             ),
         ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
+        try assertCopy(texts, in: packageCatalog)
     }
 
     func testPartialMergeFailureCountUsesTotalForPluralSelection() throws {
@@ -432,10 +385,7 @@ final class LocalizationTests: XCTestCase {
             ),
             ("backup.hint_large_backup_mac", "Faster on Wi-Fi or Ethernet.", "Schneller mit WLAN oder Ethernet."),
         ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english, key)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german, key)
-        }
+        try assertCopy(texts, in: packageCatalog)
         let details: [(language: String, count: Int, text: String)] = [
             ("en", 1, "1 file backed up."), ("en", 1_200, "All 1,200 files backed up."),
             ("de", 1, "1 Datei gesichert."), ("de", 1_200, "Alle 1.200 Dateien gesichert."),
@@ -524,10 +474,7 @@ final class LocalizationTests: XCTestCase {
                 "Mobile Daten sind für Sicherungen aus."
             ),
         ]
-        for (key, english, german) in texts {
-            XCTAssertEqual(try localizedValue(key, language: "en", in: packageCatalog), english)
-            XCTAssertEqual(try localizedValue(key, language: "de", in: packageCatalog), german)
-        }
+        try assertCopy(texts, in: packageCatalog)
     }
 
     func testSharedLibraryTitleLivesInCore() throws {
@@ -633,67 +580,55 @@ final class LocalizationTests: XCTestCase {
         XCTAssertFalse(L10n.fileSize(1_024).isEmpty)
     }
 
-    func testRepresentativeAppKeysHaveEnglishAndGerman() throws {
-        let cov = try loadCatalog(appCatalog).coverage
-        let reps = [
-            "login.tagline", "sidebar.all_photos", "settings.library_tab", "menu.upload_photos",
-            "alert.trash_confirmation_title_other %lld",
-            "a11y.download_count_selected_originals %lld",
-        ]
-        for key in reps {
-            let langs = cov[key] ?? []
-            XCTAssertTrue(langs.contains("en"), "App catalog missing English for \(key)")
-            XCTAssertTrue(langs.contains("de"), "App catalog missing German for \(key)")
-        }
-    }
-
-    func testRepresentativeMobileKeysHaveEnglishAndGerman() throws {
-        let cov = try loadCatalog(mobileCatalog).coverage
-        let reps = [
-            "tab.collections", "loading.library_title", "loading.preparing_count %lld",
-            "auth.sign_in_prompt",
-            "viewer.share_action", "viewer.move_to_trash_action", "viewer.restore_action",
-        ]
-        for key in reps {
-            let langs = cov[key] ?? []
-            XCTAssertTrue(langs.contains("en"), "Mobile catalog missing English for \(key)")
-            XCTAssertTrue(langs.contains("de"), "Mobile catalog missing German for \(key)")
-        }
-    }
-
-    func testRepresentativePackageKeysHaveEnglishAndGerman() throws {
-        let cov = try loadCatalog(packageCatalog).coverage
-        let reps = [
-            "tag.favorites", "error.video.not_a_video", "upload.state_queued",
-            "upload.queue_stats %lld %lld %lld", "action.retry", "infopanel.dimensions",
-            "empty.no_photos_title", "empty.trash_title", "library.title", "action.cancel",
-            "settings.photos_backup_explainer", "map.empty_message", "selection.select_items",
-            "auth.progress_waiting_for_browser", "sign_out.confirmation_title %@",
-            "sign_out.confirmation_message", "brand.independence_notice",
-            "login.account_requirement", "settings.tip_jar_title",
-            "settings.bug_report_action", "settings.bug_report_privacy",
-            "settings.bug_report_download", "settings.bug_report_support",
-            "settings.bug_report_support_failed",
-            "device.requires_metal3 %@",
-            "device.unsupported_reassurance", "device.unsupported_title",
-            "albums.photo_count %lld",
-            "trash.empty_blocked_merge_message", "trash.empty_blocked_journal_message", "trash.empty_failed_message",
-        ]
-        for key in reps {
-            let langs = cov[key] ?? []
-            XCTAssertTrue(langs.contains("en"), "Package catalog missing English for \(key)")
-            XCTAssertTrue(langs.contains("de"), "Package catalog missing German for \(key)")
-        }
-    }
-
+    /// Every key has both languages. The listed keys must also still exist in their catalog, so a lost key is
+    /// reported even though it leaves no entry to check.
     func testEveryKeyHasEnglishAndGerman() throws {
-        for (name, url) in [("App", appCatalog), ("Mobile", mobileCatalog), ("Package", packageCatalog)] {
+        let required: [(name: String, url: URL, keys: [String])] = [
+            (
+                "App", appCatalog,
+                [
+                    "login.tagline", "sidebar.all_photos", "settings.library_tab", "menu.upload_photos",
+                    "alert.trash_confirmation_title_other %lld",
+                    "a11y.download_count_selected_originals %lld",
+                ]
+            ),
+            (
+                "Mobile", mobileCatalog,
+                [
+                    "tab.collections", "loading.library_title", "loading.preparing_count %lld",
+                    "auth.sign_in_prompt",
+                    "viewer.share_action", "viewer.move_to_trash_action", "viewer.restore_action",
+                ]
+            ),
+            (
+                "Package", packageCatalog,
+                [
+                    "tag.favorites", "error.video.not_a_video", "upload.state_queued",
+                    "upload.queue_stats %lld %lld %lld", "action.retry", "infopanel.dimensions",
+                    "empty.no_photos_title", "empty.trash_title", "library.title", "action.cancel",
+                    "settings.photos_backup_explainer", "map.empty_message", "selection.select_items",
+                    "auth.progress_waiting_for_browser", "sign_out.confirmation_title %@",
+                    "sign_out.confirmation_message", "brand.independence_notice",
+                    "login.account_requirement", "settings.tip_jar_title",
+                    "settings.bug_report_action", "settings.bug_report_privacy",
+                    "settings.bug_report_download", "settings.bug_report_support",
+                    "settings.bug_report_support_failed",
+                    "device.requires_metal3 %@",
+                    "device.unsupported_reassurance", "device.unsupported_title",
+                    "albums.photo_count %lld",
+                    "trash.empty_blocked_merge_message", "trash.empty_blocked_journal_message",
+                    "trash.empty_failed_message",
+                ]
+            ),
+        ]
+        for (name, url, keys) in required {
             let cov = try loadCatalog(url).coverage
             XCTAssertFalse(cov.isEmpty, "\(name) catalog is empty")
             for (key, langs) in cov {
                 XCTAssertTrue(langs.contains("en"), "\(name) catalog: \(key) has no English value")
                 XCTAssertTrue(langs.contains("de"), "\(name) catalog: \(key) has no German value")
             }
+            for key in keys { XCTAssertNotNil(cov[key], "\(name) catalog lost \(key)") }
         }
     }
 

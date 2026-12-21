@@ -79,26 +79,20 @@ final class BurstExportExpansionTests: XCTestCase {
         XCTAssertEqual(result, .success(items: [plain], expandedSingleSeries: false))
     }
 
-    func testBurstCandidateWithSingletonGroupExportsAsSingleItem() async {
+    func testBurstCandidateWithSingletonOrEmptyGroupExportsAsSingleItem() async {
         let burst = item("burst", burst: true)
-        let result = await BurstExportExpansion.expand(
-            sourceItems: [burst],
-            preferredSeriesNameSource: burst,
-            burstGroupReader: { _ in [burst] }
-        )
+        for answer in [[burst], []] {
+            let result = await BurstExportExpansion.expand(
+                sourceItems: [burst],
+                preferredSeriesNameSource: burst,
+                burstGroupReader: { uid in
+                    XCTAssertEqual(uid, burst.uid)
+                    return answer
+                }
+            )
 
-        XCTAssertEqual(result, .success(items: [burst], expandedSingleSeries: false))
-    }
-
-    func testBurstCandidateWithEmptyGroupExportsAsSingleItem() async {
-        let burst = item("burst", burst: true)
-        let result = await BurstExportExpansion.expand(
-            sourceItems: [burst],
-            preferredSeriesNameSource: burst,
-            burstGroupReader: { _ in [] }
-        )
-
-        XCTAssertEqual(result, .success(items: [burst], expandedSingleSeries: false))
+            XCTAssertEqual(result, .success(items: [burst], expandedSingleSeries: false))
+        }
     }
 
     func testDeclaredBurstWhoseGroupAnswerMissesItsMembersFailsTheRequest() async {

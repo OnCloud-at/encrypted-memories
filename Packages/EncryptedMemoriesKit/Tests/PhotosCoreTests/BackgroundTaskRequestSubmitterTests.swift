@@ -196,7 +196,15 @@ final class BackgroundTaskRequestSubmitterTests: XCTestCase {
     }
 
     #if DEBUG
-        func testALateRequestOfAStoppedTaskDoesNotRemoveTheRequestOfTheRestart() async {
+        /// A first request that waits off the main thread behind a predecessor deadline that `limit` ends.
+        private struct HeldFirstSubmission {
+            let submitter: BackgroundTaskRequestSubmitter
+            let limit: AsyncTestSignal
+            let releaseFirst: AsyncTestSignal
+            let first: Task<Void, Never>?
+        }
+
+        private func holdFirstSubmission() async -> HeldFirstSubmission {
             let limit = AsyncTestSignal()
             let submitter = makeSubmitter(predecessorDeadline: { await limit.wait() })
             let firstEntered = AsyncTestSignal()
@@ -212,79 +220,49 @@ final class BackgroundTaskRequestSubmitterTests: XCTestCase {
             let first = submitter.lastSubmissionForTesting
             let firstHappened = await happened(firstEntered)
             XCTAssertTrue(firstHappened, "the first request did not happen")
-            submitter.cancel()  // the task stops
-            submitter.submit(  // and starts again
+            return HeldFirstSubmission(submitter: submitter, limit: limit, releaseFirst: releaseFirst, first: first)
+        }
+
+        /// Submits the second request behind the first one and lets it reach the scheduler.
+        private func submitSecond(_ held: HeldFirstSubmission) async {
+            held.submitter.submit(
                 blocking: {}, offMainThread: {},
                 completion: { [weak self] _ in self?.log.append("second") })
-            limit.fire()
-            await submitter.lastSubmissionForTesting?.value
+            held.limit.fire()
+            await held.submitter.lastSubmissionForTesting?.value
+        }
+
+        func testALateRequestOfAStoppedTaskDoesNotRemoveTheRequestOfTheRestart() async {
+            let held = await holdFirstSubmission()
+            held.submitter.cancel()  // the task stops
+            await submitSecond(held)  // and starts again
             XCTAssertEqual(log, ["second"], "the request of the restart reached the scheduler")
-            releaseFirst.fire()
-            await first?.value
+            held.releaseFirst.fire()
+            await held.first?.value
 
             XCTAssertEqual(cancels, 1, "the late request of the stopped task must not remove the newer request")
             XCTAssertEqual(log, ["second"])
         }
-    #endif
 
-    #if DEBUG
         func testALateRequestIsRemovedWhenTheTaskStoppedAgainAfterItsRestart() async {
-            let limit = AsyncTestSignal()
-            let submitter = makeSubmitter(predecessorDeadline: { await limit.wait() })
-            let firstEntered = AsyncTestSignal()
-            let releaseFirst = AsyncTestSignal()
-
-            submitter.submit(
-                blocking: {},
-                offMainThread: {
-                    firstEntered.fire()
-                    await releaseFirst.wait()
-                },
-                completion: { [weak self] _ in self?.log.append("first") })
-            let first = submitter.lastSubmissionForTesting
-            let firstHappened = await happened(firstEntered)
-            XCTAssertTrue(firstHappened, "the first request did not happen")
-            submitter.cancel()  // the task stops
-            submitter.submit(  // starts again
-                blocking: {}, offMainThread: {},
-                completion: { [weak self] _ in self?.log.append("second") })
-            limit.fire()
-            await submitter.lastSubmissionForTesting?.value
-            submitter.cancel()  // and stops again
+            let held = await holdFirstSubmission()
+            held.submitter.cancel()  // the task stops
+            await submitSecond(held)  // starts again
+            held.submitter.cancel()  // and stops again
             XCTAssertEqual(cancels, 2)
-            releaseFirst.fire()
-            await first?.value
+            held.releaseFirst.fire()
+            await held.first?.value
 
             XCTAssertEqual(cancels, 3, "the task is stopped, so the late request must not stay pending")
             XCTAssertEqual(log, ["second"])
         }
-    #endif
 
-    #if DEBUG
         func testALateRequestIsRemovedWhenALaterOneOfTheSameRunWentAheadBeforeTheStop() async {
-            let limit = AsyncTestSignal()
-            let submitter = makeSubmitter(predecessorDeadline: { await limit.wait() })
-            let firstEntered = AsyncTestSignal()
-            let releaseFirst = AsyncTestSignal()
-
-            submitter.submit(
-                blocking: {},
-                offMainThread: {
-                    firstEntered.fire()
-                    await releaseFirst.wait()
-                },
-                completion: { [weak self] _ in self?.log.append("first") })
-            let first = submitter.lastSubmissionForTesting
-            let firstHappened = await happened(firstEntered)
-            XCTAssertTrue(firstHappened, "the first request did not happen")
-            submitter.submit(
-                blocking: {}, offMainThread: {},
-                completion: { [weak self] _ in self?.log.append("second") })
-            limit.fire()
-            await submitter.lastSubmissionForTesting?.value
-            submitter.cancel()  // the task stops; no restart
-            releaseFirst.fire()
-            await first?.value
+            let held = await holdFirstSubmission()
+            await submitSecond(held)
+            held.submitter.cancel()  // the task stops; no restart
+            held.releaseFirst.fire()
+            await held.first?.value
 
             XCTAssertEqual(cancels, 2, "the task is stopped, so the late request must not stay pending")
             XCTAssertEqual(log, ["second"])
