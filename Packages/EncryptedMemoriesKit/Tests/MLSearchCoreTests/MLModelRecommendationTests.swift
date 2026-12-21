@@ -19,7 +19,7 @@ import Testing
     }
 
     @Test func withoutAMultilingualModelTheSmallestIsRecommended() {
-        let other = entry(id: "larger-english", bytes: 300, languages: .englishOnly)
+        let other = Self.entry(id: "larger-english", bytes: 300, languages: .englishOnly)
         let recommended = MLModelRecommendation.recommendedModel(among: [other, small], preferredLanguages: ["de"])
         #expect(recommended?.id == small.id)
     }
@@ -43,9 +43,5 @@ import Testing
             estimatedInstalledBytes: bytes,
             downloadPlan: nil
         )
-    }
-
-    private func entry(id: String, bytes: Int64, languages: MLModelQueryLanguages) -> MLModelCatalogEntry {
-        Self.entry(id: id, bytes: bytes, languages: languages)
     }
 }

@@ -17,11 +17,6 @@ enum SmartSearchSettingsContent: Equatable {
 }
 
 enum SmartSearchSettingsPolicy {
-    /// The switch looks on while Smart Search starts, before anything is stored.
-    static func isToggleOn(isEnabled: Bool, isStarting: Bool) -> Bool {
-        isEnabled || isStarting
-    }
-
     static func content(
         isSupported: Bool,
         isEnabled: Bool,
@@ -46,12 +41,6 @@ enum SmartSearchSettingsPolicy {
     static func pauseNotice(_ mlFeature: MLFeatureAvailability) -> String? {
         if case .paused(let notice) = mlFeature { return notice }
         return nil
-    }
-
-    /// Replacing a model that was activated rebuilds its index, so it asks first, also while that model is not
-    /// loaded. Before the first model is ready, the choice only stops or skips a download.
-    static func asksBeforeSwitching(hasActivatedModel: Bool) -> Bool {
-        hasActivatedModel
     }
 }
 
@@ -171,12 +160,8 @@ public struct SmartSearchSettingsSection: View {
 
     private var enabledBinding: Binding<Bool> {
         Binding(
-            get: {
-                SmartSearchSettingsPolicy.isToggleOn(
-                    isEnabled: controller.snapshot.isEnabled,
-                    isStarting: isStarting
-                )
-            },
+            // The switch looks on while Smart Search starts, before anything is stored.
+            get: { controller.snapshot.isEnabled || isStarting },
             set: { enable in
                 if enable {
                     // Starts at once with the recommended model; the picker below changes it at any time.
@@ -282,9 +267,9 @@ public struct SmartSearchSettingsSection: View {
                 guard let id, id != controller.snapshot.selectedModelID,
                     let model = controller.snapshot.availableModels.first(where: { $0.id == id })
                 else { return }
-                if SmartSearchSettingsPolicy.asksBeforeSwitching(
-                    hasActivatedModel: controller.snapshot.hasActivatedModel)
-                {
+                // Replacing a model that was activated rebuilds its index, so it asks first, also while that
+                // model is not loaded. Before the first model is ready, the choice only stops or skips a download.
+                if controller.snapshot.hasActivatedModel {
                     pendingModelSwitch = model
                 } else {
                     activate(model)
