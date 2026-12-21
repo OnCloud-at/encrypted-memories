@@ -105,10 +105,6 @@ final class MobileLibraryUITests: XCTestCase {
         XCTAssertEqual(label.value as? String, "hidden 0 0", "the date label is not permanent")
         let scene = app.descendants(matching: .any)["timeline.sceneOrientation"]
         XCTAssertTrue(scene.waitForHostedExistence())
-        let portrait = "\(UIInterfaceOrientation.portrait.rawValue) unlocked"
-        let duoStartedInPortrait =
-            ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] == "iPhone19,4"
-            && scene.value as? String == portrait
         var shows = 0
         for orientation in [UIDeviceOrientation.landscapeLeft, UIDeviceOrientation.landscapeRight] {
             if shows > 0 {
@@ -116,13 +112,8 @@ final class MobileLibraryUITests: XCTestCase {
             }
             guard app.turnWindow(to: orientation, confirming: scene) else {
                 let value = scene.value as? String
-                if shows == 0 {
-                    if value?.hasSuffix(" locked") == true {
-                        throw XCTSkip("The window scene reports that its orientation is locked")
-                    }
-                    if duoStartedInPortrait, value == portrait {
-                        throw XCTSkip("The iPhone Duo simulator scene stayed in portrait after the landscape request")
-                    }
+                if shows == 0, value?.hasSuffix(" locked") == true {
+                    throw XCTSkip("The window scene reports that its orientation is locked")
                 }
                 XCTFail("The window scene did not reach \(orientation), got \(value ?? "nil")")
                 return
