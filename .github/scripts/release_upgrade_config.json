@@ -1,10 +1,10 @@
 {
+  "extra_macos_runners": [],
   "configurations": [
     {
       "platform": "iOS",
       "os": "26",
       "device": "iPhone",
-      "runner": "xcode-27",
       "runtime_version": "26.5",
       "pin_evidence": "Run 45890080546 (Apple release): xcodebuild -downloadPlatform iOS -buildVersion 26.5 served 23F77 to shards 2 and 3 and 23F73 to shards 1 and 4 of the same run. Both builds identify as com.apple.CoreSimulator.SimRuntime.iOS-26-5 (26.5), so the pin names the version and accepts every build of it.",
       "capacity": {
@@ -19,14 +19,12 @@
           "case_gib": "estimated"
         },
         "evidence": "Hosted run 43908282083 on Xcode 27.1 took 181 s to export iOS 26.5 and 55 s to import it. Free disk fell 8.18 GiB. Run 41098205915 had 35 to 36 GiB free before three source builds and 25.9 to 26.5 GiB after them. Each iOS 27.0 case used 0.52 to 0.91 GiB. The disk estimate still uses that sample. Job 152455560226 later passed nine iOS 26.5 cases."
-      },
-      "default_runtime": false
+      }
     },
     {
       "platform": "iOS",
       "os": "27",
       "device": "iPhone",
-      "runner": "xcode-27",
       "runtime_version": "27.2",
       "capacity": {
         "provision_minutes": 4,
@@ -40,14 +38,11 @@
           "case_gib": "measured on another runtime"
         },
         "evidence": "Hosted run 41098205915 had 35 to 36 GiB free before three source builds and 25.9 to 26.5 GiB after them. Each iOS 27.0 case used 0.52 to 0.91 GiB. The peak estimate uses those builds. The provisioning reserve is an estimate for a preinstalled runtime. Job 148921898967 later passed twelve cases with the iOS 27.2 runtime."
-      },
-      "default_runtime": true
+      }
     },
     {
       "platform": "macOS",
-      "os": "27",
       "device": null,
-      "runner": "xcode-27",
       "capacity": {
         "provision_minutes": 4,
         "available_gib": 32,
@@ -62,8 +57,5 @@
         "evidence": "Hosted run 41098205915 (Apple release, 3 sources): free disk 35 to 36 GiB at job start, 25.9 to 26.5 GiB after the builds, 0.125 GiB per macOS case over 36 cases. Nothing is provisioned; the reserve is an estimate. The peak disk is the footprint of the three-source builds of that run."
       }
     }
-  ],
-  "devices": {
-    "iPhone": "iPhone 17"
-  }
+  ]
 }

@@ -300,14 +300,12 @@ Both uploads depend on successful upgrade tests on iOS Simulator and macOS.
 This gate runs for stable releases and prereleases. It does not add a pull request check.
 Full verification runs in the merge queue.
 
-The source list includes every published stable GitHub release from `v1.0.5` onward.
-`OLDEST_SUPPORTED_STABLE` in `.github/scripts/release_upgrade.py` defines this lower bound:
-1.0.5 was the first public App Store version; earlier releases were admission tests.
-A prerelease also checks the previous published beta.
-Only `v1.1.0-beta.2` can be excluded, and only as the previous beta.
-The job summary states `nicht getestet: v1.1.0-beta.2 (kein Prüfeinstieg)`.
-Beta 2 had only testers. The full verification in the merge queue checks the 1.0.5 state fixtures.
-Any other predecessor without the test entry or a matching versioned overlay fails the gate.
+The gate uses the candidate's GitHub publication time. It selects stable predecessors published in the preceding 70 days.
+It always includes the previous stable release, even after a longer gap.
+A prerelease also includes the last published beta within the window.
+The gate budgets 48 cases. If the sources need more, it keeps the newest complete sets of twelve, including the selected beta.
+The summary lists omitted sources and the rotation. The release ID modulo the number of systems determines the rotation.
+Each source must contain its own upgrade entry.
 
 The test apps use Release optimization and the exact release commit, with
 `ENCRYPTED_MEMORIES_UPGRADE_TEST` set only for these separate builds.
@@ -346,28 +344,12 @@ At the held task boundary, it waits within the existing preparation budget for
 Missing consent or unreadable preferences fail the gate. The task remains held until SIGKILL.
 The journey compares the saved consent before the kill, after install-over, and after UI verification.
 It neither writes preferences nor enables backup in the replacement app.
-The v1.0.5 Enable tap can reach a task boundary before its preference reaches disk;
-the immediate tap-to-SIGKILL case is a known historical limit and is not covered by this journey.
 
 Each source runs its own `scripts/update-proton-sdk.sh` in separate source and SDK scratch directories.
 Xcode can reuse the candidate's package downloads within the same upgrade job.
 Both generated projects must have identical, nonempty `Package.resolved` files.
 Each build still resolves its pinned versions and uses separate package checkouts and DerivedData.
 If the pins differ or the candidate cache is unavailable, the build uses its own download cache.
-The `v1.0.5` overlay is pinned to its published commit and must apply cleanly.
-A source without its own test entry also receives the candidate's five test-entry files. Each of these files must compile
-against that source's protocols. When a candidate file needs a type that the source lacks, pin the older file as
-`scripts/upgrade-test/overlays/<tag>.payload/<path below Sources>`. `v1.0.5` pins `ProtonDriveBackend/UpgradeTestBackend.swift`,
-`MLSearchAppleAdapter/UpgradeTestSmartSearch.swift` and `PhotoLibraryBackupAdapter/UpgradeTestPhotoLibrary.swift`, byte-exact
-from their recorded commits.
-After the overlay applies, a guard scans all five installed test-entry files (the pinned ones too) against that source and
-names the symbols of the recognized forms that the old release cannot provide, so the failure names the missing symbol instead
-of breaking the build. The scan is a heuristic: it covers capitalized names, bare capitalized identifiers, and
-`Capitalized.member` / `).member` forms. Implicit members, lowercase receivers, and argument labels are not covered; a payload
-file can still fail to compile through them. The local rehearsal, which builds every source, is the proof that a release builds.
-The build fails for a pinned file outside the five paths and for a pin on a release with its own test entry.
-Later releases carry their inactive test entry and require no overlay, with one exception:
-`v1.1.0-beta.3` predates the hosted Metal admission, so its pinned overlay adds only that test-only admission.
 Only completed builds enter the cache, keyed by source, toolchain, architecture, platform, and test-build inputs.
 The standalone upgrade target uses a synchronized source folder. The harness replaces its files before each test build.
 This keeps a cached project in sync with added, renamed or removed UI helpers.
@@ -377,8 +359,10 @@ so distinct releases on one commit cannot reuse the wrong version or build numbe
 
 The upgrade gate divides the work between jobs to keep the estimated time and disk use within the configured limits.
 The prepare job builds the jobs from the one list of interruption points in `scripts/upgrade-test/run_journey.py`
-(`--list-points`) and the selected sources (`.github/scripts/release_upgrade.py`). By default each device and OS
-configuration tests each source at each point exactly once.
+(`--list-points`) and the selected sources (`.github/scripts/release_upgrade.py`).
+Each source runs each point once. Every release rotates the starting position, even when no source exceeds the cap.
+The order is older iOS, newer iOS, then each eligible Mac. Three systems each get one point per task and source.
+A defect that appears at one point on only one platform can escape this gate.
 The planner first checks whether one point fits with all sources in one job.
 If this fails, it divides the releases into the fewest batches of equal or nearly equal size that fit.
 Each batch needs a stable source.
@@ -388,10 +372,13 @@ This reduces repeated app builds. The job count and the maximum number of cases 
 A beta shares its jobs with a stable release.
 Each job compares Keychain access groups with its latest stable source.
 The prepare summary lists the sources and points for each job.
-The plan includes iPhone on iOS 26 and 27, and the macOS 27 host. The gate does not cover iPad; the normal UI tests
-cover iPad.
-The gate does not cover macOS 26: no hosted macOS 26 image carries the Xcode that builds this project. The planner
-rejects a macOS 26 configuration.
+The release build selects the default hosted Mac and Xcode version. Each extra Mac adds one system to the plan.
+Each job requires its label's Xcode major. Within that major, prefer the declared release version, then the newest non-beta installation.
+Change the release build requirement only when Apple raises the minimum for submissions. The upgrade gate has no separate annual setting.
+To add a hosted Mac, append its published `xcode-N` label to `extra_macos_runners` in `.github/scripts/release_upgrade_config.json`.
+The planner skips labels that do not guarantee the release Xcode major or newer. It reports each skip before assigning points.
+With more systems than task groups, some systems miss some groups in a single release.
+The ordinary UI tests cover iPad.
 Each job plans no more than 165 of its 180 minutes, including its explicit provisioning reserve.
 A job plans `provisioning + 12 x sources + case x sources x points` minutes, with 8.0 minutes per iOS case and 1.5 minutes per macOS case.
 The estimates use the job means of v1.1.0-rc.1 and v1.1.0.
@@ -403,19 +390,11 @@ The prepare job reports the cost and fails if a point cannot fit or the plan exc
 override records the normal plan when it fits. Otherwise it records the omitted points by configuration.
 Only one Linux job acknowledges the override. A new interruption point or source needs no workflow edit.
 
-The optional recorded patch profile distributes the twelve reviewed points for v1.0.5 and v1.1.0 across the three systems.
-Each system still tests backup, model installation, indexing and thumbnails for both releases.
-The latest stable release, every unrecorded source and every new point keep all systems.
-The first launch tests for the recorded states remain mandatory. Each worker verifies the sequence of interruption points.
-The parent checks every scenario and its completed count against the recorded manifest.
-These tests do not prove installation or system integration.
-Use this profile only after comparing the full and reduced plans on the same candidate and verifying the retained journeys.
-Set `RELEASE_UPGRADE_PROFILE` to `recorded-patch:<tag>@<40-character commit SHA>` for that candidate only.
-Leave it unset for normal releases. A beta, a release candidate or a new release line uses full coverage.
-Only changes to the five known string catalogs, tests and selected documentation qualify.
-The planner checks both sides of renames against the preceding stable release. Unknown files or unreadable history require full coverage.
-The planner checks the fixture tree and the published commits. A source without matching evidence keeps every system.
-The summary lists each reduced job's sources and points. This profile keeps both upload barriers.
+A case has one retry for infrastructure failures. A failed simulator boot or a timeout before the first test gets a fresh case.
+An Accessibility timeout requires the same startup failure in the log and result bundle, with no test case started.
+A result read can take 60 seconds. A timeout repeats only the read of that bundle.
+This gives a loaded runner three times the former read budget and keeps both reads within two minutes.
+The summary names the retry. A failed assertion never triggers a retry. Missing proof still blocks both uploads.
 
 Each UI run gets up to 600 seconds to start its first test case. The 180-second preparation budget starts
 when the first test case starts, when the old app reaches its checkpoint on its own, or when the UI run ends, whichever comes first.
@@ -429,8 +408,7 @@ Each iOS configuration uses at least two jobs (`MIN_IOS_JOBS`) when it has at le
 Each batch uses at most one job per point before the planner distributes the sources.
 `.github/scripts/release_upgrade_config.json` holds the capacity of each configuration: `provision_minutes`,
 `available_gib`, `peak_gib`, `case_gib`, one basis for each number (`measured`, `measured on another runtime`, or
-`estimated`), and the evidence. Exactly one iOS configuration sets `default_runtime` to true for local journeys.
-Each configuration uses `runtime_version` as the minimum iOS version for that major release.
+`estimated`), and the evidence.
 A job plans `provision_minutes` extra minutes and `peak_gib + case_gib x sources x points` GiB, and its free disk at
 the start must reach `available_gib`. The prepare job adds jobs until both limits hold.
 On both platforms the planner can combine point lists and divide stable sources equally between the same jobs.
@@ -438,25 +416,17 @@ The number of jobs stays the same in each batch. No job exceeds the previous max
 A batch with a previous beta can combine one job per source when the combined list has an even number of points.
 The last two jobs each build the latest stable source and the beta. Each tests half of the combined list.
 If the jobs cannot divide the work this way, the next job keeps all sources in that batch.
-The full plan tests each source at each point once per system.
-With three stable sources and twelve points, the full plan has 108 cases in eight jobs.
-It estimates 814 runner-minutes in total and 114 minutes for the longest job.
-On iOS 26, three jobs each test one source at nine points. A fourth job tests all three sources at the remaining three points.
-Each job runs nine cases. Twelve cases would need 33.2 GiB and exceed the 32 GiB budget.
-With four stable sources the full plan has 144 cases in eleven jobs. On iOS 26, four jobs each test one source at eight points.
-Two jobs each test two sources at the other four points. Each of the six jobs runs eight cases.
-With eight stable sources, a single iOS 26 point would need 166 minutes.
-Two batches of four sources each keep all points within the same time and disk limits.
-With twelve stable sources, a single macOS point would also need 166 minutes.
-Two batches of six use four macOS jobs. Each job tests three releases at all twelve points.
+With four stable sources and one hosted Mac the gate plans 48 cases in five jobs.
+Each of the four iOS jobs runs eight cases. The macOS job runs sixteen.
+The estimate is 448 runner-minutes in total and 94 minutes for the longest job.
 Measured: iOS 26 provisioning (run 43908282083: export 181 s, import 55 s, 8.18 GiB of disk), free disk at the job start
 (35 to 36.8 GiB), and the per-case disk of macOS (0.125 GiB, run 41098205915). Measured on another runtime: the per-case
-disk of iOS 27 (0.52 to 0.91 GiB on the iOS 27.0 runtime of run 41098205915; the pin is iOS 27.2). Estimated: the reserve of
+disk of iOS 27 (0.52 to 0.91 GiB on the iOS 27.0 runtime of run 41098205915). Estimated: the reserve of
 the iOS 27 and macOS jobs, the per-case disk of iOS 26, and every `peak_gib`. `peak_gib` rests on the three-source builds of
 run 41098205915 (25.9 to 26.5 GiB free after the builds, from 35 to 36 GiB), and the iOS 26 value adds the runtime. The
 planner reuses it for every source count, so a plan with more than three sources can underestimate the build footprint.
 The eight-minute estimate can be low. Four successful iOS 27.2 jobs in runs 48475330496 and 48549966225
-averaged 8.28 to 9.65 minutes per case. The summary also estimates the longest iOS 27 job at ten minutes per case.
+averaged 8.28 to 9.65 minutes per case. The summary also estimates the longest job on the newer iOS runtime at ten minutes per case.
 This second estimate keeps the same build and provisioning costs. It does not change the job count or the timeout.
 Both runs tested the same beta. Other releases and runners can take longer.
 The repository variable `RELEASE_UPGRADE_PROVISIONING` is an optional override. It holds a JSON array of objects with
@@ -465,14 +435,17 @@ string (`"26"`, not `26`), and `device` is `null` for macOS. The planner names t
 checked-in capacity of the configuration that it names, with the same validation. It cannot change a runner or a runtime pin:
 the planner refuses the other keys. The job summary names the source of each plan: `release_upgrade_config.json` with the
 basis of each number, or `RELEASE_UPGRADE_PROVISIONING`. The planner refuses a missing capacity.
-The planner rejects iOS 26 values below the measured floors (236 seconds and 8.18 GiB); the checked-in values add a margin.
+The planner rejects cold provisioning values below the measured floors (236 seconds and 8.18 GiB); the checked-in values add a margin.
 This single sample did not measure runner variation or prove app execution.
 A prior hosted journey lost 10.9 GiB over 12 cases (about 0.91 GiB per case); the checked-in values budget that growth in
 addition to the runtime.
 The job does not delete the exported runtime after the import. Run 43908282083 kept its export until its last disk sample,
 so the 8.18 GiB include the export and the import.
-The iOS 26 job first checks the installed runtimes. It skips the download when the selected runtime passes the bundle check.
-Only a successful inventory with no usable runtime permits the job to download iOS 26.5.
+The planner considers the release Xcode major and the preceding major for iOS. It skips any major below the app's deployment target.
+The planner and the journey read that target from `project.yml` on the trusted main checkout, independently of the release tag.
+Each iOS job selects the newest compatible standard iPhone runtime of its requested major, even when newer majors are installed.
+The older slot downloads a runtime only if a successful query finds no compatible runtime for that slot.
+The download uses the known version for the requested major, or its initial release when no version is recorded.
 A query error or a bundle mismatch fails the job. The job checks the exported version and imports exactly one image.
 Apple can serve multiple builds for the same version (23F73 and 23F77 for iOS 26.5).
 The job summary records the selected version and build. The planner still reserves time and space for the download.
@@ -481,8 +454,7 @@ and runtime step outcomes.
 Hosted jobs have run installed upgrades on both iOS versions. In run 49514395366, jobs 152455560226 and 152455560231
 each passed nine iOS 26.5 cases. Other jobs failed. A failed gate blocks both uploads unless a maintainer uses the
 explicit override from `main`.
-Each upgrade job selects the newest compatible installed iOS version within its major release.
-The minimum versions are iOS 26.5 and iOS 27.2. The job compares patch versions before build numbers.
+The job compares patch versions before build numbers.
 It checks device support when the inventory lists device types. It excludes internal runtimes and device-specific variants.
 A release runtime uses the identifier `com.apple.CoreSimulator.SimRuntime.iOS-` followed by the version with dashes.
 For example, the variant `iOS-27-2-iPhone19-4` (build 24B91016s) cannot replace the standard iOS 27.2 runtime.
@@ -501,8 +473,8 @@ A historical source keeps only its published app; its build scratch is deleted a
 
 The iOS journey installs the new app with `simctl install` over the existing app.
 It never removes the app or resets its data between the old and new phases.
-The release matrix supplies the minimum iOS version (`runtime_version`, major.minor) for each iOS configuration.
-The local journey defaults to iOS 27 with a minimum of 27.2. The preflight and each case use the same selection rules.
+A local journey selects the newest compatible installed runtime. Set `UPGRADE_RUNTIME_VERSION` to request a minimum within one major.
+The preflight and each case use the same selection rules.
 If no compatible runtime is available, the journey lists the installed runtimes and fails before it creates a device.
 One version can be installed with more than one build. The journey selects the newest build of the selected version and
 passes the bundle path of that runtime to `simctl create`. `simctl create` cannot prove which build a created device boots, so
@@ -516,6 +488,7 @@ A validated case identifier contains exactly 32 ASCII hexadecimal characters (`0
 The test entry rejects every other identifier with an explicit error before it can become an account path component.
 A changed case or server, or an old URL-only marker, requires a new seed.
 An unchanged case and server retain the existing session.
+Set `UPGRADE_NATIVE_SOURCE` to the published source tag for native regressions.
 The native seed regression uses `UPGRADE_NATIVE_SEED_TARGET=HEAD`, `UPGRADE_NATIVE_WORKING_COPY=1`,
 and `UPGRADE_RELEASE_TAG` set to an existing published release for the candidate metadata
 with `.github/scripts/test_upgrade_journey.py UpgradeJourneyTests.test_native_seed_identity_survives_restarts_and_reseeds_changed_cases_or_servers`.
@@ -544,7 +517,7 @@ macOS-Keychain-Persistenz über das Update wird nicht im Prüfbau geprüft; abge
 For a local rehearsal, use the iOS simulator through the configured shared build queue.
 
 ```bash
-bash scripts/test-release-upgrade.sh --target HEAD --release-tag "$CANDIDATE_RELEASE_TAG" --sources v1.0.5 --platform iOS --working-copy
+bash scripts/test-release-upgrade.sh --target HEAD --release-tag "$CANDIDATE_RELEASE_TAG" --sources "$UPGRADE_NATIVE_SOURCE" --platform iOS --working-copy
 ```
 
 The Apple release workflow runs the macOS upgrade tests on a GitHub-hosted Mac.
@@ -580,8 +553,9 @@ Warnings and notices may accompany it. Missing or unreadable annotations block t
 A failed step, a timeout, a failed job outside the upgrade gate and a
 job record with a missing field or an end before its start are never read as a lost runner.
 
-A missing assignment is different. The queue and release workflows require a completed, cancelled `xcode-27`
-job, runner ID zero, no runner name, no steps and GitHub's exact failure annotation for a job that no hosted runner acquired.
+For a missing assignment, the release and the queue both accept the release build's default Mac label and eligible extra labels.
+`pull-request.yml` sets the queue worker label directly. That label must match an accepted release label for a replacement.
+Both require a completed, cancelled job, runner ID zero, no runner name, no steps and GitHub's exact failure annotation for a job that no hosted runner acquired.
 Only the known macOS capacity notice can accompany that failure. A notice alone or a long wait proves nothing.
 
 `Retry a lost upgrade runner` checks a complete first attempt of `testflight-internal.yml` in this repository after

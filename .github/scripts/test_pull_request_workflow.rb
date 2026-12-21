@@ -1688,7 +1688,7 @@ class PullRequestWorkflowTests < Minitest::Test
     Dir.mktmpdir do |directory|
       bin = File.join(directory, "bin")
       FileUtils.mkdir_p(bin)
-      developer = File.join(directory, "SelectedXcode.app", "Contents", "Developer")
+      developer = File.join(directory, "Xcode.app", "Contents", "Developer")
       FileUtils.mkdir_p(developer)
       calls = File.join(directory, "xcode-calls")
       executable = File.join(bin, "xcodebuild")
@@ -1698,6 +1698,7 @@ class PullRequestWorkflowTests < Minitest::Test
       environment = {
         "PATH" => "#{bin}:#{ENV.fetch('PATH')}", "DEVELOPER_DIR" => developer, "GITHUB_OUTPUT" => github_output,
         "XCODE_CALLS" => calls, "FAKE_XCODE_OUTPUT" => output,
+        "FAKE_APPLICATIONS" => directory, "GITHUB_ENV" => File.join(directory, "github-env"),
         # nil removes the variable, so an expectation that a case omits is unset, not inherited from the test run.
         "EXPECTED_XCODE_VERSION" => nil, "EXPECTED_XCODE_BUILD" => nil
       }.merge(extra_env)
@@ -1749,28 +1750,27 @@ class PullRequestWorkflowTests < Minitest::Test
     toolchain = upgrade.find { |step| step["id"] == "toolchain" }
     refute_includes toolchain.fetch("run"), build
     refute_includes toolchain.fetch("run"), version
-    # The upgrade job has no copy of the pins: it reads the action's defaults, so a changed pin reaches it.
-    run_with_fake_xcodebuild(toolchain.fetch("run"), "Xcode #{version}\nBuild version #{build}\n") do |_out, err, status, called, key|
-      assert status.success?, err
-      assert called
-      assert_match(/\Akey=\h{64}-\S+\n\z/, key)
+    major = version.to_i
+    body = toolchain.fetch("run").sub("/Applications", '"$FAKE_APPLICATIONS"')
+    keys = [version, "#{major}.99"].map do |release|
+      run_with_fake_xcodebuild(body, "Xcode #{release}\nBuild version #{build}\n", "APPLE_RUNNER" => "xcode-#{major}") do |_out, err, status, called, key|
+        assert status.success?, err
+        assert called
+        assert_match(/\Akey=\h{64}-\S+\n\z/, key)
+        key
+      end
     end
-    run_with_fake_xcodebuild(toolchain.fetch("run"), "Xcode 27.0\nBuild version #{build}\n") do |_out, err, status, _called, key|
+    refute_equal keys.first, keys.last
+    run_with_fake_xcodebuild(body, "Xcode #{major - 1}.0\nBuild version #{build}\n", "APPLE_RUNNER" => "xcode-#{major}") do |_out, err, status, _called, key|
       refute status.success?
-      assert_includes err, "expected Xcode '#{version}'"
+      assert_includes err, "No usable installation of Xcode #{major}"
       assert_empty key
-    end
-    # Another build of the reviewed version goes on: the key of the caches changes with it, and the run warns.
-    run_with_fake_xcodebuild(toolchain.fetch("run"), "Xcode #{version}\nBuild version 27A0000\n") do |out, err, status, _called, key|
-      assert status.success?, err
-      assert_includes out, "Xcode build differs from the reviewed build"
-      assert_match(/\Akey=\h{64}-\S+\n\z/, key)
     end
   end
 
   def test_hosted_workflows_select_the_reviewed_xcode_and_upgrade_checks_before_cache
     developer = "/Applications/Xcode_27.1.app/Contents/Developer"
-    %w[pull-request.yml testflight-internal.yml dependency-cache.yml].each do |name|
+    %w[pull-request.yml dependency-cache.yml].each do |name|
       workflow = YAML.load_file(File.join(WORKFLOWS, name), aliases: true)
       assert_equal developer, workflow.fetch("env").fetch("DEVELOPER_DIR"), name
     end
@@ -1784,7 +1784,7 @@ class PullRequestWorkflowTests < Minitest::Test
       package.find { |step| step.fetch("name", "").start_with?("Select Xcode") }.fetch("run")
     upgrade = YAML.load_file(File.join(WORKFLOWS, "testflight-internal.yml"), aliases: true).fetch("jobs").fetch("upgrade").fetch("steps")
     toolchain = upgrade.find { |step| step["id"] == "toolchain" }
-    assert_includes toolchain.fetch("run"), "bash .github/scripts/verify_xcode_toolchain.sh"
+    assert_includes toolchain.fetch("run"), "release_upgrade.py --developer-dir"
     assert_operator upgrade.index(toolchain), :<, upgrade.index { |step| step["id"] == "cache" }
     cache_inputs = action.fetch("runs").fetch("steps").find { |step| step["id"] == "dependency-cache-key" }.fetch("run")
     assert_includes cache_inputs, ".github/scripts/verify_xcode_toolchain.sh"

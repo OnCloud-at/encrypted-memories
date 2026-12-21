@@ -14,6 +14,7 @@ SHIPPING = """settings:
 targets:
   EncryptedMemories:
     type: application
+    deploymentTarget: "30.0"
     platform: macOS
     settings:
       base:
@@ -24,6 +25,7 @@ targets:
           PROVISIONING_PROFILE_SPECIFIER: $(ENCRYPTED_MEMORIES_PROVISIONING_PROFILE_SPECIFIER)
   EncryptedMemoriesMobile:
     type: application
+    deploymentTarget: "30.0"
     platform: iOS
     dependencies:
       - package: EncryptedMemoriesKit

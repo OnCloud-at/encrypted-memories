@@ -27,9 +27,6 @@ concurrency:
   group: ${{ startsWith(github.event.release.tag_name, 'ml-model-') && format('apple-skipped-{0}', github.run_id) || 'apple-distribution' }}
   cancel-in-progress: false
 
-env:
-  DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-
 jobs:
   prepare:
     name: Validate GitHub release
@@ -46,6 +43,7 @@ jobs:
       channel: ${{ steps.release.outputs.channel }}
       commit_sha: ${{ steps.revision.outputs.commit_sha }}
       automation_sha: ${{ steps.automation.outputs.commit_sha }}
+      apple_runner: ${{ steps.upgrade-plan.outputs.apple_runner }}
       upgrade_matrix: ${{ steps.upgrade-plan.outputs.upgrade_matrix }}
       upgrade_overridden: ${{ steps.upgrade-plan.outputs.upgrade_overridden }}
       notes_ios_de_base64: ${{ steps.release.outputs.notes_ios_de_base64 }}
@@ -148,8 +146,6 @@ jobs:
           OVERRIDE_TAG: ${{ inputs.upgrade_override_tag }}
           OVERRIDE_REASON: ${{ inputs.upgrade_override_reason }}
           UPGRADE_PROVISIONING: ${{ vars.RELEASE_UPGRADE_PROVISIONING }}
-          UPGRADE_PROFILE: ${{ vars.RELEASE_UPGRADE_PROFILE }}
-          TARGET_COMMIT: ${{ steps.revision.outputs.commit_sha }}
         run: |
           set -euo pipefail
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$RUNNER_TEMP/release-pages.json"
@@ -196,7 +192,7 @@ jobs:
   build:
     name: Build ${{ matrix.platform }}
     needs: [prepare, in-app-purchase-preflight]
-    runs-on: xcode-27
+    runs-on: ${{ needs.prepare.outputs.apple_runner }}
     timeout-minutes: 60
     environment: testflight-internal
     strategy:
@@ -541,7 +537,7 @@ jobs:
           )"
           [[ -n "$actual_fastlane_version" ]] || release_fail toolchain \
             "The installed fastlane version could not be determined." \
-            "Install the pinned fastlane version on the xcode-27 runner."
+            "Install the pinned fastlane version on the Apple runner."
           if ! ruby -rrubygems -e '
             version = Gem::Version.new(ARGV.fetch(0))
             requirement = Gem::Requirement.new(
@@ -552,7 +548,7 @@ jobs:
           ' "$actual_fastlane_version"; then
             release_fail toolchain \
               "Installed fastlane version '$actual_fastlane_version' was outside the supported range $FASTLANE_MIN_VERSION to $FASTLANE_MAX_VERSION." \
-              "Install a fastlane version in the supported range on the xcode-27 runner."
+              "Install a fastlane version in the supported range on the Apple runner."
           fi
           echo "Using compatible fastlane $actual_fastlane_version."
           # Each signed bundle needs its own App Store profile: the app and every app extension that it embeds.
@@ -915,7 +911,7 @@ jobs:
         run: |
           {
             echo 'macOS-Keychain-Persistenz über das Update wird nicht im Prüfbau geprüft; abgedeckt durch iOS-Simulator und Entitlement-Vergleich.'
-            echo 'The backup journey requires consent already saved on disk. The immediate v1.0.5 Enable-to-SIGKILL case is a known historical limit and is not tested here.'
+            echo 'The backup journey requires consent already saved on disk.'
             echo 'The gate requires installed CFBundleShortVersionString and CFBundleVersion to equal the published release data string-for-string before every old and new probe starts. External authentication-header acceptance remains unverified.'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -926,13 +922,11 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      # The planner supplies both axes of each job. A recorded patch can split historical points
-      # across systems. A new source or point always runs on all systems.
       matrix: ${{ fromJSON(needs.prepare.outputs.upgrade_matrix) }}
     env:
       # The lines that tell each case's result, timing and free disk. GitHub cuts a step log at about 10 MB, so the
       # journey step prints only these lines; the full output stays in the retained release-upgrade.log.
-      JOURNEY_LINES: '^(PASS |\*\*Upgrade check failed|(iOS|macOS) (old|new) bundle: |Free disk |Xcode toolchain: |Owned iOS Simulator( runtime)?: )|: the UI run |: case took | error: |\*\* (BUILD|TEST) (FAILED|INTERRUPTED) \*\*'
+      JOURNEY_LINES: '^(PASS |Infrastructure: |\*\*Upgrade check failed|(iOS|macOS) (old|new) bundle: |Free disk |Xcode toolchain: |Owned iOS Simulator( runtime)?: )|: the UI run |: case took | error: |\*\* (BUILD|TEST) (FAILED|INTERRUPTED) \*\*'
     steps:
       - name: Check out trusted upgrade automation
         id: checkout
@@ -950,27 +944,28 @@ jobs:
         with:
           python-version: '3.14'
 
-      - name: Install pinned XcodeGen
+      - name: Select XcodeGen
         id: xcodegen
         if: needs.prepare.outputs.upgrade_overridden != 'true'
         run: |
           set -euo pipefail
-          executable="$(bash scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen-install")"
-          dirname "$executable" >> "$GITHUB_PATH"
-          "$executable" --version
+          executable="$(command -v xcodegen || bash scripts/install-xcodegen.sh "$RUNNER_TEMP/xcodegen-install")"
+          echo "UPGRADE_XCODEGEN=$executable" >> "$GITHUB_ENV"
+          version="$("$executable" --version)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "XcodeGen $version" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Record upgrade toolchain
         id: toolchain
         if: needs.prepare.outputs.upgrade_overridden != 'true'
+        env:
+          APPLE_RUNNER: ${{ matrix.runner }}
         run: |
           set -euo pipefail
-          # The reviewed pins are the defaults of the prepare-apple-build action; read them from there.
-          pin() {
-            ruby -ryaml -e 'puts YAML.load_file(ARGV[0]).fetch("inputs").fetch(ARGV[1]).fetch("default")' \
-              .github/actions/prepare-apple-build/action.yml "$1"
-          }
-          EXPECTED_XCODE_VERSION="$(pin xcode-version)" EXPECTED_XCODE_BUILD="$(pin xcode-build)" \
-            bash .github/scripts/verify_xcode_toolchain.sh
+          DEVELOPER_DIR="$(python3 .github/scripts/release_upgrade.py --developer-dir "$APPLE_RUNNER" /Applications)"
+          export DEVELOPER_DIR
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
           echo "key=$(xcodebuild -version | shasum -a 256 | cut -d ' ' -f 1)-$(uname -m)" >> "$GITHUB_OUTPUT"
 
       - name: Report runner disk
@@ -983,13 +978,13 @@ jobs:
           { echo '### Runner disk at job start'; echo '```'; df -h "$HOME"; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           python3 .github/scripts/release_upgrade.py --check-free-disk "$HOME" "$REQUIRED_FREE_GIB"
 
-      - name: Provision iOS 26 only when no compatible runtime is available
-        id: ios26-runtime
-        if: needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS' && matrix.os == '26'
+      - name: Provision the older iOS runtime when missing
+        id: older-runtime
+        if: needs.prepare.outputs.upgrade_overridden != 'true' && matrix.platform == 'iOS' && matrix.download != ''
         env:
           UPGRADE_OS: ${{ matrix.os }}
           UPGRADE_DEVICE: ${{ matrix.device }}
-          UPGRADE_RUNTIME_VERSION: ${{ matrix.runtime_version }}
+          DOWNLOAD_VERSION: ${{ matrix.download }}
         run: |
           set -euo pipefail
           # Exit 69 means the inventory succeeded but no compatible runtime is available.
@@ -1001,6 +996,7 @@ jobs:
             [[ "$status" == 69 ]] || exit "$status"
           fi
           runtime_dir="$(mktemp -d "$RUNNER_TEMP/upgrade-runtime.XXXXXX")"
+          export UPGRADE_RUNTIME_VERSION="$DOWNLOAD_VERSION"
           xcodebuild -downloadPlatform iOS -exportPath "$runtime_dir" -buildVersion "$UPGRADE_RUNTIME_VERSION" -architectureVariant arm64
           image="$(python3 scripts/upgrade-test/runtime_pin.py "$runtime_dir")"
           xcodebuild -importPlatform "$image"
@@ -1012,7 +1008,6 @@ jobs:
         env:
           UPGRADE_OS: ${{ matrix.os }}
           UPGRADE_DEVICE: ${{ matrix.device }}
-          UPGRADE_RUNTIME_VERSION: ${{ matrix.runtime_version }}
         run: |
           set -euo pipefail
           { echo '### iOS Simulator runtime'; python3 scripts/upgrade-test/run_journey.py --check-runtime; echo; } | tee -a "$GITHUB_STEP_SUMMARY"
@@ -1023,9 +1018,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/Developer/xcode/EncryptedMemories/UpgradeCheck/products
-          key: release-upgrade-${{ matrix.platform }}-${{ matrix.group }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('scripts/upgrade-test/build_apps.py', '.github/scripts/release_identity.rb', '.github/scripts/release_build_number.rb', 'scripts/upgrade-test/overlays/**', 'Packages/EncryptedMemoriesKit/Sources/**/UpgradeTest*.swift') }}-${{ needs.prepare.outputs.tag }}
+          key: release-upgrade-${{ matrix.platform }}-${{ matrix.group }}-${{ steps.toolchain.outputs.key }}-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('scripts/upgrade-test/build_apps.py', '.github/scripts/release_identity.rb', '.github/scripts/release_build_number.rb', '.github/scripts/xcodegen_project.py') }}-${{ needs.prepare.outputs.tag }}
           restore-keys: |
-            release-upgrade-${{ matrix.platform }}-${{ matrix.group }}-${{ steps.toolchain.outputs.key }}-${{ hashFiles('scripts/upgrade-test/build_apps.py', '.github/scripts/release_identity.rb', '.github/scripts/release_build_number.rb', 'scripts/upgrade-test/overlays/**', 'Packages/EncryptedMemoriesKit/Sources/**/UpgradeTest*.swift') }}-
+            release-upgrade-${{ matrix.platform }}-${{ matrix.group }}-${{ steps.toolchain.outputs.key }}-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('scripts/upgrade-test/build_apps.py', '.github/scripts/release_identity.rb', '.github/scripts/release_build_number.rb', '.github/scripts/xcodegen_project.py') }}-
 
       - name: Test installed upgrades
         id: journey
@@ -1039,7 +1034,6 @@ jobs:
           UPGRADE_POINTS: ${{ matrix.points }}
           UPGRADE_OS: ${{ matrix.os }}
           UPGRADE_DEVICE: ${{ matrix.device }}
-          UPGRADE_RUNTIME_VERSION: ${{ matrix.runtime_version }}
         run: |
           set -euo pipefail
           read -ra sources <<< "$UPGRADE_SOURCES"
@@ -1065,14 +1059,14 @@ jobs:
           XCODEGEN_OUTCOME: ${{ steps.xcodegen.outcome }}
           TOOLCHAIN_OUTCOME: ${{ steps.toolchain.outcome }}
           DISK_OUTCOME: ${{ steps.disk.outcome }}
-          RUNTIME_OUTCOME: ${{ steps.ios26-runtime.outcome }}
+          RUNTIME_OUTCOME: ${{ steps.older-runtime.outcome }}
           SELECTION_OUTCOME: ${{ steps.ios-runtime.outcome }}
           CACHE_OUTCOME: ${{ steps.cache.outcome }}
           JOURNEY_OUTCOME: ${{ steps.journey.outcome }}
         run: |
           {
-            echo 'Both Apple uploads remain blocked. Correct the failed step and re-run, or use the explicit main-branch override.'
-            echo "Checkout: $CHECKOUT_OUTCOME; Python: $PYTHON_OUTCOME; XcodeGen: $XCODEGEN_OUTCOME; toolchain: $TOOLCHAIN_OUTCOME; free disk: $DISK_OUTCOME; iOS 26 runtime: $RUNTIME_OUTCOME; runtime selection: $SELECTION_OUTCOME; cache: $CACHE_OUTCOME; journey: $JOURNEY_OUTCOME."
+            echo 'Both Apple uploads remain blocked. Correct the failed step before retrying.'
+            echo "Checkout: $CHECKOUT_OUTCOME; Python: $PYTHON_OUTCOME; XcodeGen: $XCODEGEN_OUTCOME; toolchain: $TOOLCHAIN_OUTCOME; free disk: $DISK_OUTCOME; Older runtime: $RUNTIME_OUTCOME; runtime selection: $SELECTION_OUTCOME; cache: $CACHE_OUTCOME; journey: $JOURNEY_OUTCOME."
             echo 'The journey log reports the failing source, task boundary, and cause. Retained evidence contains the UI logs and result bundles.'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -1124,7 +1118,7 @@ jobs:
   upload:
     name: Upload ${{ matrix.platform }}
     needs: [prepare, build, upgrade]
-    runs-on: xcode-27
+    runs-on: ${{ needs.prepare.outputs.apple_runner }}
     timeout-minutes: 30
     environment: testflight-internal
     strategy:

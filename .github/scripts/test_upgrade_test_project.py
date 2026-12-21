@@ -82,6 +82,7 @@ class UpgradeTestProjectTests(unittest.TestCase):
         runner = project['targets']['UpgradeJourneyUITests']
         self.assertEqual(runner['sources'], [{'path': 'UpgradeUITests', 'type': 'syncedFolder'}])
         self.assertNotIn('dependencies', runner)
+        self.assertEqual(runner['deploymentTarget'], project['targets']['EncryptedMemoriesMobile']['deploymentTarget'])
 
     def test_the_shipping_project_gets_the_test_app_identifier(self):
         project = self.rewrite(SHIPPING)

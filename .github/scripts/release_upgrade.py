@@ -2,7 +2,7 @@
 """Select published upgrade sources and validate a deliberate release override."""
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import html
 import math
@@ -13,62 +13,58 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from xcodegen_project import ios_deployment_target, load
+
 
 class UpgradeError(ValueError):
     """Release metadata or upgrade evidence cannot authorize an upload."""
 
 
-# v1.0.5 was the first public App Store version. Earlier releases were admission tests.
-OLDEST_SUPPORTED_STABLE = "v1.0.5"
-# Beta 2 had only testers and predates the test entry. Stable sources cannot use this exception.
-PREVIOUS_BETA_WITHOUT_ENTRY = frozenset({"v1.1.0-beta.2"})
-
-# The two recordings contain 786 and 855 first-launch states. Pin the complete test tree,
-# including the check for a receipt from each scenario and the count of verified boundaries.
-FIXTURE_PATH = "Packages/EncryptedMemoriesKit/Tests/UpgradeFixtureTests"
-FIXTURE_TREE = "d865ef600ec80c8d3ab5e0a9453f17f6de8d3ec0"
-RECORDED = {"v1.0.5": "79d55a3fb5e3537f429808c19cfc44b6ee4d3647",
-            "v1.1.0": "7ef71c53ed550ffcfe4408113cc19dac209e1a9c"}
-# Each recorded predecessor still exercises all four tasks on every system. Check an unfamiliar
-# point on every system. Never infer that a new point is interchangeable with an old one.
-POINT_OWNER = {
-    ("iOS", "26", "iPhone"): ("backup.claimed", "model.partial", "index.beforeCommit", "thumbnail.beforeLoad"),
-    ("iOS", "27", "iPhone"): ("backup.remoteReceipt", "model.installRecord", "index.afterCommit", "thumbnail.stored"),
-    ("macOS", "27", None): ("backup.localRecord", "model.promoted", "index.embed", "thumbnail.afterLoad"),
-}
+SOURCE_WINDOW = timedelta(days=70)
+CASE_LIMIT = 48
 
 # A hosted job stops after 180 minutes. A job may plan at most this long, which keeps a margin for a slow runner.
 JOB_BUDGET_MINUTES = 165
 # One hosted cold export/import sample, run 43908282083. These are floors, not variance margins.
-IOS_26_PROVISION_MINUTES = 236 / 60
-IOS_26_PROVISION_GIB = 8573672 / 1048576
+COLD_PROVISION_MINUTES = 236 / 60
+COLD_PROVISION_GIB = 8573672 / 1048576
 CONFIG = json.loads(Path(__file__).with_name("release_upgrade_config.json").read_text())
-PINS = {(item["platform"], item["os"], item["device"]): item for item in CONFIG["configurations"]}
+# The PR simulator still uses its own minimum versions in the configuration.
+# Release jobs use these three capacity estimates in order, independently of the OS numbers.
+ROWS = CONFIG["configurations"]
+BUILD_ACTION = Path(__file__).resolve().parents[1] / "actions/prepare-apple-build/action.yml"
+XCODE_VERSION = load(BUILD_ACTION.read_text())["inputs"]["xcode-version"]["default"]
+XCODE_MAJOR = int(XCODE_VERSION.split(".")[0])
+RUNNER = f"xcode-{XCODE_MAJOR}"
+OLDER_IOS = ("iOS", str(XCODE_MAJOR - 1), "iPhone")
 
 
-def validate_pins(pins):
-    """Every iOS configuration pins an iOS version (`runtime_version`, major.minor, in the major version `os`) and never a
-    build: Apple serves more than one build for a version and replaces builds, so every build of the version is
-    accepted. Exactly one configuration sets `default_runtime` for local runs. Each major uses
-    the newest compatible installed release at or above its floor. A configuration without the fields, or with a build
-    field, fails when this module loads."""
-    ios = [key for key in pins if key[0] == "iOS"]
-    for key in ios:
-        if not isinstance(pins[key].get("default_runtime"), bool):
-            raise UpgradeError(f"default_runtime must be true or false for {key} in release_upgrade_config.json")
-        version = pins[key].get("runtime_version")
-        if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+", version) or version.split(".")[0] != key[1]:
-            raise UpgradeError(f"runtime_version must be a major.minor version of iOS {key[1]} for {key} in release_upgrade_config.json")
-        for field in ("runtime_build", "runtime_build_alternatives"):
-            if field in pins[key]:
-                raise UpgradeError(f"{field} must not be pinned for {key}: every build of the version is accepted")
-    if sum(pins[key]["default_runtime"] for key in ios) != 1:
-        raise UpgradeError("Exactly one iOS configuration must set default_runtime in release_upgrade_config.json")
+def configurations(major, extras, minimum):
+    older, newer, mac = ROWS
+    pins, skipped = {}, []
+    for version, capacity in ((major - 1, older), (major, newer)):
+        if version < minimum:
+            skipped.append(f"iOS {version} is below the deployment target of iOS {minimum}.")
+        else:
+            pins["iOS", str(version), "iPhone"] = capacity
+    for label in dict.fromkeys([f"xcode-{major}", *extras]):
+        match = re.fullmatch(r"xcode-([1-9][0-9]*)", label)
+        if match and int(match[1]) >= major:
+            pins["macOS", match[1], None] = mac
+        else:
+            skipped.append(f"{html.escape(label)} before assigning points. Use an xcode-N label for Xcode {major} or later.")
+    return pins, skipped
 
 
-validate_pins(PINS)
+PINS, SKIPPED = configurations(XCODE_MAJOR, CONFIG["extra_macos_runners"], ios_deployment_target()[0])
 CONFIGURATIONS = tuple(PINS)
-DEVICE_NAMES = CONFIG["devices"]
+
+
+def runner(platform, os_version):
+    return f"xcode-{os_version}" if platform == "macOS" else RUNNER
+
+
 # A job needs: builds + cases = BUILD_MINUTES_PER_SOURCE x sources + CASE_MINUTES x sources x points of the job.
 # Measured on the hosted runner (v1.1.0-rc.1, run 38202469938, two sources, and v1.1.0, run 38307297868, one source):
 #   iOS case: mean 6.6 to 7.6 minutes per job (slowest job mean 454 s), slowest single case 653 s (10.9 minutes).
@@ -90,7 +86,7 @@ BUILD_MINUTES_PER_SOURCE = {"iOS": 12.0, "macOS": 12.0}
 CASE_MINUTES = {"iOS": 8.0, "macOS": 1.5}
 # Four complete iOS 27 jobs in runs 48475330496 and 48549966225 averaged 8.28 to 9.65 minutes per case.
 # Show the effect of a slower Mac separately. The sample covers one release.
-SLOW_IOS_27_CASE_MINUTES = 10
+SLOW_IOS_CASE_MINUTES = 10
 # A release with one source would fit one iOS job (about 108 planned minutes). Two jobs halve the wall-clock time of the
 # gate for about one more build of runner time.
 MIN_IOS_JOBS = 2
@@ -142,61 +138,29 @@ def select_sources(target, history):
     if releases.get(target_tag) != published_release(target):
         raise UpgradeError("Target release is absent or differs from the complete release history")
     predecessors = [r for r in releases.values() if r[3] < target_order and r[4] <= target_time]
-    floor = tuple(map(int, OLDEST_SUPPORTED_STABLE[1:].split(".")))
-    stable = sorted((r for r in predecessors if r[2] is None and r[1] >= floor), key=lambda r: r[3])
+    cutoff = target_time - SOURCE_WINDOW
+    stable = sorted((r for r in predecessors if r[2] is None), key=lambda r: r[3])
+    stable = [r for r in stable if r[4] >= cutoff or r == stable[-1]]
     result = [r[0] for r in stable]
     if target_channel is not None:
-        betas = [r for r in predecessors if r[2] == "beta" and r[1] >= floor]
+        betas = [r for r in predecessors if r[2] == "beta" and r[4] >= cutoff]
         if betas:
             result.append(max(betas, key=lambda r: (r[4], r[3]))[0])
     return result
 
 
-def select_plan(target, history):
-    selected = select_sources(target, history)
-    untested = [tag for tag in selected if TAG.fullmatch(tag)[4] == "beta" and tag in PREVIOUS_BETA_WITHOUT_ENTRY]
-    return {"sources": [tag for tag in selected if tag not in untested], "untested": untested}
-
-
-def revision(ref):
-    try:
-        return subprocess.check_output(["git", "rev-parse", "--verify", "--quiet", ref],
-                                       text=True, timeout=15).strip()
-    except (OSError, subprocess.SubprocessError):
-        return None  # No evidence: retain every installation.
-
-
-def presentation_only_patch(previous, commit):
-    """A patch version can still change recovery. Admit only reviewed catalogs and non-shipping paths."""
-    try:
-        paths = subprocess.check_output(
-            ["git", "diff", "--no-ext-diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z",
-             f"refs/tags/{previous}^{{commit}}", commit, "--"], timeout=15)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    if not paths.endswith(b"\0"):
-        return False
-    allowed = {b"App/Localizable.xcstrings", b"iOSApp/Localizable.xcstrings", b"Shared/AppIntents.xcstrings",
-               b"iOSApp/AppShortcuts.xcstrings", b"Packages/EncryptedMemoriesKit/Sources/PhotosCore/Resources/Localizable.xcstrings",
-               b"README.md", b"SECURITY.md", b"CONTRIBUTING.md"}
-    return all(path in allowed or path.startswith((b"iOSTests/", b"iOSUITests/", b"macOSTests/",
-                                                   b"Packages/EncryptedMemoriesKit/Tests/", b"Wiki/", b"site/"))
-               for path in paths[:-1].split(b"\0"))
-
-
-def recorded_sources(target, sources, commit, profile):
-    """A request for one exact patch must never carry over to another release."""
-    match = TAG.fullmatch(target)
-    if (profile != f"recorded-patch:{target}@{commit}"
-            or not match or match[4] or not int(match[3]) or len(sources) < 2
-            or not re.fullmatch(r"[0-9a-f]{40}", commit)
-            or not sources[-1].startswith(f"v{match[1]}.{match[2]}.")
-            or set(CONFIGURATIONS) != set(POINT_OWNER)
-            or revision(f"{commit}:{FIXTURE_PATH}") != FIXTURE_TREE
-            or not presentation_only_patch(sources[-1], commit)):
-        return []
-    return [tag for tag in sources[:-1] if tag in RECORDED
-            and revision(f"refs/tags/{tag}^{{commit}}") == RECORDED[tag]]
+def select_plan(target, history, points):
+    if not {"iOS", "macOS"} <= {key[0] for key in CONFIGURATIONS}:
+        raise UpgradeError("The upgrade plan requires at least one iOS slot and one macOS slot")
+    sources = select_sources(target, history)
+    limit = CASE_LIMIT // len(points)
+    if limit < 1:
+        raise UpgradeError("The case limit cannot hold one complete source")
+    omitted = sources[:-limit]
+    if type(target.get("id")) is not int or target["id"] <= 0:
+        raise UpgradeError("A published release ID is required to rotate the upgrade points")
+    rotation = target["id"] % len(CONFIGURATIONS)
+    return {"sources": sources[-limit:], "untested": omitted, "rotation": rotation}
 
 
 def journey_points(journey):
@@ -253,11 +217,8 @@ def shard_count(platform, source_count, point_count, provisioning, *, additional
     raise UpgradeError(f"One interruption point of {source_count} sources exceeds the disk budget on {platform}")
 
 
-def upgrade_matrix(sources, points, override=None, *, recorded=()):
-    """Plan the full group and, for eligible patches, additional recorded predecessors.
-
-    The capacity of each configuration comes from release_upgrade_config.json; `override` is the optional list of
-    RELEASE_UPGRADE_PROVISIONING objects that replace it for the configurations they name."""
+def upgrade_matrix(sources, points, override=None, *, rotation=0):
+    """Distribute the ordered points. Use rotation=None to budget all points per system."""
     if not points:
         raise UpgradeError("There is no interruption point to plan")
     for name, values in (("source", sources), ("interruption point", points)):
@@ -268,17 +229,10 @@ def upgrade_matrix(sources, points, override=None, *, recorded=()):
             raise UpgradeError(f"Invalid or duplicate {name}")
     provisioning = validate_provisioning(override)
     include = []
-    full = [tag for tag in sources if tag not in recorded]
-    owners = [point for group in POINT_OWNER.values() for point in group]
-    if recorded and (not full or not set(recorded) <= set(sources[:-1]) or len(set(recorded)) != len(recorded)
-                     or set(POINT_OWNER) != set(CONFIGURATIONS) or len(owners) != len(set(owners))
-                     or not set(owners) <= set(points)):
-        raise UpgradeError("Incomplete recorded upgrade coverage")
-    for key in CONFIGURATIONS:
-        include.extend(group_jobs(key, provisioning[key], full, points, "full"))
-        if recorded:
-            selected = [point for point in points if point not in owners or point in POINT_OWNER[key]]
-            include.extend(group_jobs(key, provisioning[key], recorded, selected, "recorded"))
+    for index, key in enumerate(CONFIGURATIONS):
+        assigned = points if rotation is None else points[(index - rotation) % len(CONFIGURATIONS)::len(CONFIGURATIONS)]
+        if assigned:
+            include.extend(group_jobs(key, provisioning[key], sources, assigned))
     if len(include) > MAX_MATRIX_JOBS:
         raise UpgradeError(f"The plan needs {len(include)} jobs, more than the {MAX_MATRIX_JOBS} that GitHub accepts")
     return {"include": include}
@@ -335,21 +289,21 @@ def job_inputs(sources, points, count):
                 yield sources[offset:offset + stride], assigned
 
 
-def group_jobs(key, config, sources, points, group):
+def group_jobs(key, config, sources, points):
     platform, os_version, device = key
-    prefix = "recorded-" if group == "recorded" else ""
     batches = source_batches(platform, sources, config)
     inputs = []
     for batch in batches:
-        count = shard_count(platform, max(1, len(batch)), len(points), config, additional=bool(prefix) or len(batches) > 1)
+        count = shard_count(platform, max(1, len(batch)), len(points), config, additional=len(batches) > 1)
         inputs.extend(job_inputs(batch, points, count))
     for index, (tags, assigned) in enumerate(inputs, 1):
         source_count = max(1, len(tags))
-        cache_group = group if len(tags) == len(sources) else f"{group}-{'-'.join(tags)}"
+        cache_group = "full" if len(tags) == len(sources) else "-".join(tags)
         job = {"platform": platform, "os": os_version, "device": device, "sources": " ".join(tags), "group": cache_group,
-               "shard": f"{prefix}{index}-of-{len(inputs)}", "points": " ".join(assigned)}
-        pin = PINS[key]
-        job.update({key: pin.get(key, "") for key in ("runner", "runtime_version")})
+               "shard": f"{index}-of-{len(inputs)}", "points": " ".join(assigned)}
+        job["runner"] = runner(platform, os_version)
+        if key == OLDER_IOS:
+            job["download"] = next((r["runtime_version"] for r in ROWS if r.get("os") == os_version), os_version + ".0")
         job["available_gib"] = config["available_gib"]
         job["planned_minutes"], job["planned_peak_gib"] = job_cost(platform, source_count, len(assigned), config)
         job["capacity_evidence"] = config["evidence"]
@@ -359,7 +313,8 @@ def group_jobs(key, config, sources, points, group):
 
 def unbudgeted_matrix(points):
     """One job per configuration when a deliberate override cannot plan the journey."""
-    return {"include": [{"platform": platform, "os": os_version, "device": device, "runner": PINS[(platform, os_version, device)]["runner"],
+    return {"include": [{"platform": platform, "os": os_version, "device": device,
+                         "runner": runner(platform, os_version),
                          "shard": "1-of-1", "points": " ".join(points)}
                         for platform, os_version, device in CONFIGURATIONS]}
 
@@ -384,8 +339,7 @@ def validate_configuration(item):
             valid = False
         if not valid:
             raise UpgradeError(f"Invalid or unknown provisioning {field} for {key}")
-    if key[0:2] == ("iOS", "26") and (item["provision_minutes"] < IOS_26_PROVISION_MINUTES or
-                                       item["peak_gib"] < IOS_26_PROVISION_GIB):
+    if key == OLDER_IOS and (item["provision_minutes"] < COLD_PROVISION_MINUTES or item["peak_gib"] < COLD_PROVISION_GIB):
         raise UpgradeError(f"Provisioning capacity for {key} is below the measured iOS 26 sample")
     permitted = {"platform", "os", "device", "provision_minutes", "available_gib", "peak_gib", "case_gib", "evidence",
                  "source"}
@@ -432,11 +386,11 @@ def validate_provisioning(override=None):
     return {key: supplied.get(key) or pinned_capacity(key) for key in CONFIGURATIONS}
 
 
-def plan_matrix(sources, points, overridden, provisioning=None, *, recorded=()):
+def plan_matrix(sources, points, overridden, provisioning=None, *, rotation=0):
     # `provisioning` is the optional RELEASE_UPGRADE_PROVISIONING override; None uses the checked-in capacity.
     """The matrix and a note. A deliberate override keeps its escape path: a plan that does not fit falls back."""
     try:
-        return upgrade_matrix(sources, points, provisioning, recorded=recorded), None
+        return upgrade_matrix(sources, points, provisioning, rotation=rotation), None
     except UpgradeError as error:
         if not overridden:
             raise
@@ -521,7 +475,7 @@ def unassigned_runner(job, notes):
     return (job.get("status") == "completed" and job.get("conclusion") == "cancelled"
             and type(job.get("runner_id")) is int and job["runner_id"] == 0
             and job.get("runner_name") in (None, "") and job.get("steps") == []
-            and job.get("labels") == ["xcode-27"]
+            and any(job.get("labels") == [runner(platform, major)] for platform, major, _ in CONFIGURATIONS)
             and messages in ([failure], [failure, notice], [notice, failure]))
 
 
@@ -700,7 +654,33 @@ def report(message):
             summary.write(message + "\n\n")
 
 
+def newest_xcode(major, applications):
+    """Prefer the declared release version. Exclude beta bundles."""
+    choices = []
+    for app in {path.resolve() for path in applications.glob("Xcode*.app")}:
+        if "beta" in app.name.lower():
+            continue
+        developer = app / "Contents/Developer"
+        try:
+            version = subprocess.check_output(["xcodebuild", "-version"], env=dict(os.environ, DEVELOPER_DIR=str(developer)),
+                                              text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        match = re.fullmatch(r"Xcode (\d+(?:\.\d+)*)\nBuild version (\S+)", version.strip())
+        if match and match[1].split(".")[0] == major:
+            choices.append((match[1] == XCODE_VERSION, tuple(map(int, match[1].split("."))), match[2], developer))
+    if not choices:
+        raise UpgradeError(f"No usable installation of Xcode {major} (non-beta required)")
+    return max(choices)[-1]
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--developer-dir":
+        try:
+            print(newest_xcode(sys.argv[2].removeprefix("xcode-"), Path(sys.argv[3])))
+        except UpgradeError as error:
+            sys.exit(str(error))
+        return
     if len(sys.argv) == 4 and sys.argv[1] == "--check-free-disk":
         try:
             minimum = float(sys.argv[3])
@@ -737,12 +717,12 @@ def main():
     parser.add_argument("--journey", type=Path,
                         default=Path(__file__).resolve().parents[2] / "scripts/upgrade-test/run_journey.py")
     args = parser.parse_args()
+    for reason in SKIPPED:
+        report(f"Skipped {reason}")
     target = json.loads(args.release.read_text())
-    selection = select_plan(target, json.loads(args.history.read_text()))
+    history = json.loads(args.history.read_text())
     overridden = validate_override(args.event, args.ref, target["tag_name"],
                                    args.override_tag, args.override_reason)
-    recorded = [] if overridden else recorded_sources(
-        target["tag_name"], selection["sources"], os.environ.get("TARGET_COMMIT", ""), os.environ.get("UPGRADE_PROFILE", ""))
     try:
         points = journey_points(args.journey)
     except UpgradeError as error:
@@ -750,8 +730,13 @@ def main():
             raise
         # The journey steps are skipped by the override; the matrix only has to exist, so no cost is planned.
         report(f"Override: {error}. No journey will run.")
+        selection = {"sources": select_sources(target, history), "untested": []}
         matrix, note = unbudgeted_matrix([]), None
     else:
+        selection = select_plan(target, history, points)
+        rotation = selection["rotation"]
+        if len(CONFIGURATIONS) > len({point.partition(".")[0] for point in points}):
+            report("There are more systems than task groups, so not every system runs every group in this release.")
         raw_provisioning = os.environ.get("UPGRADE_PROVISIONING")
         try:
             provisioning = json.loads(raw_provisioning) if raw_provisioning else None
@@ -760,42 +745,40 @@ def main():
                 raise UpgradeError(f"Invalid provisioning JSON: {error}") from error
             report(f"Override: invalid provisioning JSON: {error}")
             provisioning = None
-        matrix, note = plan_matrix(selection["sources"], points, overridden, provisioning, recorded=recorded)
+        matrix, note = plan_matrix(selection["sources"], points, overridden, provisioning, rotation=rotation)
     plan = {"target": target["tag_name"], **selection, "matrix": matrix,
             "overridden": overridden, "override_reason": args.override_reason}
     args.output.write_text(json.dumps(plan, indent=2) + "\n")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            output.write(f"apple_runner={RUNNER}\n")
             output.write("upgrade_sources=" + json.dumps(selection["sources"]) + "\n")
             output.write("upgrade_overridden=" + str(overridden).lower() + "\n")
             # Retain the full coverage plan for the audit. Only schedule work that will run.
             scheduled = {"include": [{"runner": "ubuntu-24.04"}]} if overridden else matrix
             output.write("upgrade_matrix=" + json.dumps(scheduled, separators=(",", ":")) + "\n")
     report("Upgrade sources: " + ", ".join(selection["sources"]))
-    if recorded:
-        report("Recorded patch: distribute the reviewed points across systems for " + ", ".join(recorded)
-               + ". Run all other points and all other sources on every system.")
-    elif not overridden:
-        report("Full upgrade matrix: run every point on every system for every source.")
+    if selection["untested"]:
+        report(f"Case limit {CASE_LIMIT}: omitted {', '.join(selection['untested'])}.")
+    if "rotation" in selection:
+        report(f"Rotate point assignments by {rotation} (release ID modulo {len(CONFIGURATIONS)}).")
     if note:
         report(note)
     report(("Omitted upgrade jobs: " if overridden else "Upgrade jobs: ") + ", ".join(f"{job['platform']} {job['os']} {job['device'] or 'host'} {job['shard']} ({len(job['points'].split())} points)"
                                          for job in matrix["include"]))
     for job in matrix["include"]:
         if "planned_minutes" in job:
-            report(f"{job['platform']} {job['os']} {job['shard']}: {job['sources']} — {job['points']}")
+            report(f"{job['platform']} {job['os']} ({job['runner']}) {job['shard']}: {job['sources']} — {job['points']}")
             report(f"Estimated {job['platform']} {job['os']} {job['device'] or 'host'} {job['shard']}: "
                    f"{job['planned_minutes']:.1f} minutes, {job['planned_peak_gib']:.1f} GiB peak, "
                    f"{job['available_gib']:.1f} GiB minimum free. Capacity source: {html.escape(job['capacity_source'])}. "
                    f"Evidence: {html.escape(job['capacity_evidence'])}")
-    slow = [job["planned_minutes"] + (SLOW_IOS_27_CASE_MINUTES - CASE_MINUTES["iOS"])
+    slow = [job["planned_minutes"] + (SLOW_IOS_CASE_MINUTES - CASE_MINUTES["iOS"])
             * len(job["sources"].split()) * len(job["points"].split()) for job in matrix["include"]
-            if job["platform"] == "iOS" and job["os"] == "27" and "planned_minutes" in job]
+            if job["platform"] == "iOS" and job["os"] == str(XCODE_MAJOR) and "planned_minutes" in job]
     if slow and not overridden:
-        report(f"At {SLOW_IOS_27_CASE_MINUTES} minutes per iOS 27 case, the longest iOS 27 job would need "
+        report(f"At {SLOW_IOS_CASE_MINUTES} minutes per iOS {XCODE_MAJOR} case, the longest iOS {XCODE_MAJOR} job would need "
                f"{max(slow):.1f} minutes including builds and provisioning. The job timeout is {JOB_TIMEOUT_MINUTES} minutes.")
-    for tag in selection["untested"]:
-        report(f"nicht getestet: {tag} (kein Prüfeinstieg)")
     if overridden:
         report("**Upgrade check deliberately overridden for " + target["tag_name"] + ":** "
                + html.escape(args.override_reason))

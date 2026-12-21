@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Read the XcodeGen project: Release settings, embedded app extensions, and the signed bundles."""
 import argparse
+from functools import cache
+from pathlib import Path
 import json
 import re
 import subprocess
@@ -25,6 +27,16 @@ def target(project, name):
         return project['targets'][name]
     except (KeyError, TypeError):
         raise ProjectError(f'project.yml has no target {name}') from None
+
+
+@cache
+def ios_deployment_target():
+    from ios_simulator import version_key
+    project = load((Path(__file__).resolve().parents[2] / 'project.yml').read_text())
+    minimum = version_key(target(project, 'EncryptedMemoriesMobile').get('deploymentTarget'))
+    if not minimum:
+        raise ProjectError('Invalid iOS deployment target in project.yml')
+    return minimum
 
 
 def release_settings(project, name):

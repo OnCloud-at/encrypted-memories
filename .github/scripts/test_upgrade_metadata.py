@@ -56,7 +56,7 @@ class UpgradeMetadataTests(unittest.TestCase):
         with patch.object(build_apps, 'output', side_effect=output), \
                 patch.object(build_apps, 'command', side_effect=command), \
                 patch.object(build_apps, 'source_tree', side_effect=lambda repo, sha, destination, **_: destination.mkdir()), \
-                patch.object(build_apps, 'apply_overlay'), patch.object(build_apps, 'test_project'), \
+                patch.object(build_apps, 'require_test_entry'), patch.object(build_apps, 'test_project'), \
                 patch.object(build_apps, 'harness_digest', return_value='harness'), \
                 patch.object(build_apps, 'release_metadata', return_value=release, create=True):
             return build_apps.build_app(REPO, REPO, release['tag'], platform, root)
@@ -270,7 +270,7 @@ class UpgradeMetadataTests(unittest.TestCase):
             raise ReachedCandidateBuild()
 
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
-                'UPGRADE_NATIVE_SEED_TARGET': 'HEAD', 'UPGRADE_NATIVE_WORKING_COPY': '1',
+                'UPGRADE_NATIVE_SEED_TARGET': 'HEAD', 'UPGRADE_NATIVE_WORKING_COPY': '1', 'UPGRADE_NATIVE_SOURCE': 'v1.1.0',
                 'UPGRADE_RELEASE_TAG': RELEASE['tag'], 'ENCRYPTED_MEMORIES_BUILD_ROOT': directory}), \
                 patch.object(run_journey, 'output', return_value='Xcode fixture'), \
                 patch.object(run_journey, 'release_metadata', return_value=RELEASE) as metadata, \
@@ -289,7 +289,8 @@ class UpgradeMetadataTests(unittest.TestCase):
             (home / 'tmp').mkdir(parents=True)
             devices = {'devices': {'runtime': [{'udid': 'OWN-SENTINEL', 'state': 'Booted'}]}}
             with patch.dict(os.environ, {'UPGRADE_NATIVE_TARGET': 'HEAD',
-                    'UPGRADE_NATIVE_WORKING_COPY': '1', 'UPGRADE_RELEASE_TAG': RELEASE['tag']}), \
+                    'UPGRADE_NATIVE_WORKING_COPY': '1', 'UPGRADE_NATIVE_SOURCE': 'v1.1.0', 'UPGRADE_RELEASE_TAG': RELEASE['tag']}), \
+                    patch.object(run_journey, 'simulator_target', return_value=('phone', {'bundlePath': 'runtime'})), \
                     patch.object(run_journey, 'output', side_effect=['OWN-SENTINEL', str(home), json.dumps(devices)]), \
                     patch.object(run_journey, 'command') as command:
                 inspect.unwrap(UpgradeJourneyTests.test_native_journey_keeps_another_booted_simulator)(

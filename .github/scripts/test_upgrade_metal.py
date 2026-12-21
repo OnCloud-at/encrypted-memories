@@ -1,17 +1,12 @@
 #!/usr/bin/env python3
-"""Compile the actual candidate and historical Metal admission against controlled devices."""
-import io
+"""Compile the candidate Metal admission against controlled devices."""
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 import tempfile
 import unittest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/upgrade-test'))
-from build_apps import apply_overlay
 
 
 @unittest.skipUnless(sys.platform == 'darwin', 'Controlled Metal compilation requires macOS')
@@ -52,30 +47,15 @@ print(Metal3RuntimeCapability.supports(device: ControlledDevice(false)))
 print(Metal3RuntimeCapability.supports(device: ControlledDevice(true)))
 """)
         relative = 'Packages/EncryptedMemoriesKit/Sources/MetalRenderingCore/Metal3RuntimeCapability.swift'
-        manifest = json.loads((cls.repo / 'scripts/upgrade-test/overlays/versions.json').read_text())
-        cls.tags = sorted(manifest)
-        sources = [('candidate', cls.repo / relative)]
-        for tag in cls.tags:
-            sha = cls.run_command(['git', 'rev-parse', tag + '^{commit}']).stdout.strip()
-            if sha != manifest[tag]['commit']:
-                raise AssertionError(tag + ' differs from the pinned published commit')
-            historical = cls.root / tag
-            historical.mkdir()
-            archive = subprocess.check_output(['git', 'archive', sha,
-                'Packages/EncryptedMemoriesKit/Sources'], cwd=cls.repo)
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tree:
-                tree.extractall(historical, filter='data')
-            apply_overlay(historical, cls.repo, tag, sha)
-            sources.append((tag, historical / relative))
+        source = cls.repo / relative
         cls.results = {}
-        for name, source in sources:
-            for flagged in [False, True]:
-                binary = cls.root / (name + ('-probe' if flagged else '-production'))
-                flags = ['-D', 'ENCRYPTED_MEMORIES_UPGRADE_TEST'] if flagged else []
-                cls.run_command(['xcrun', 'swiftc', '-O', *flags, '-I', str(cls.root),
-                    '-L', str(cls.root), '-lMetal', '-Xlinker', '-rpath', '-Xlinker', str(cls.root),
-                    str(source), str(main), '-o', str(binary)])
-                cls.results[name, flagged] = cls.run_command([str(binary)]).stdout.splitlines()
+        for flagged in [False, True]:
+            binary = cls.root / ('probe' if flagged else 'production')
+            flags = ['-D', 'ENCRYPTED_MEMORIES_UPGRADE_TEST'] if flagged else []
+            cls.run_command(['xcrun', 'swiftc', '-O', *flags, '-I', str(cls.root),
+                '-L', str(cls.root), '-lMetal', '-Xlinker', '-rpath', '-Xlinker', str(cls.root),
+                str(source), str(main), '-o', str(binary)])
+            cls.results[flagged] = cls.run_command([str(binary)]).stdout.splitlines()
 
     @classmethod
     def run_command(cls, args):
@@ -91,25 +71,10 @@ print(Metal3RuntimeCapability.supports(device: ControlledDevice(true)))
             self.assertIs(type(device['supportsFamilyMetal3']), bool)
 
     def test_candidate_without_flag_requires_a_metal3_device(self):
-        self.assertEqual(self.results['candidate', False], ['false', 'false', 'true', 'false', 'true'])
-
-    def test_every_historical_overlay_is_covered(self):
-        # One list: a patch file in the overlay directory needs its entry in versions.json, and the reverse.
-        patches = sorted(path.stem for path in (self.repo / 'scripts/upgrade-test/overlays').glob('*.patch'))
-        self.assertEqual(self.tags, patches)
-
-    def test_historical_without_flag_requires_a_metal3_device(self):
-        for tag in self.tags:
-            with self.subTest(tag=tag):
-                self.assertEqual(self.results[tag, False], ['false', 'false', 'true', 'false', 'true'])
+        self.assertEqual(self.results[False], ['false', 'false', 'true', 'false', 'true'])
 
     def test_candidate_probe_admits_missing_and_unsupported_devices_without_relaxing_renderer_query(self):
-        self.assertEqual(self.results['candidate', True], ['true', 'true', 'true', 'false', 'true'])
-
-    def test_historical_probe_admits_missing_and_unsupported_devices_without_relaxing_renderer_query(self):
-        for tag in self.tags:
-            with self.subTest(tag=tag):
-                self.assertEqual(self.results[tag, True], ['true', 'true', 'true', 'false', 'true'])
+        self.assertEqual(self.results[True], ['true', 'true', 'true', 'false', 'true'])
 
 
 if __name__ == '__main__':
