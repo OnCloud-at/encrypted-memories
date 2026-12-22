@@ -75,6 +75,15 @@ final class LibraryStoragePressureTests: XCTestCase {
             ).isAdmitted)
     }
 
+    func testAvailableCapacityIsReadAgainThroughAStoredURL() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        XCTAssertNotNil(DeviceStorage.availableCapacity(at: directory))
+        try FileManager.default.removeItem(atPath: directory.path)
+        XCTAssertNil(DeviceStorage.availableCapacity(at: directory), "a missing directory has no volume to read")
+    }
+
     func testOutOfSpaceErrorsAreRecognizedWhenWrapped() {
         XCTAssertTrue(DeviceStorage.isOutOfSpace(CocoaError(.fileWriteOutOfSpace)))
         XCTAssertTrue(DeviceStorage.isOutOfSpace(POSIXError(.ENOSPC)))
