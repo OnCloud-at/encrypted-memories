@@ -45,7 +45,7 @@ struct VideoByteRangeCacheTests {
     @Test func defaultBudgetAndExplicitOverrideStayUnchanged() {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let policy = DiskCacheBudgetPolicy(platform: .mobile)
+        let policy = DiskCacheBudgetPolicy()
         let cache = VideoByteRangeCache(rootDirectory: root)
         #expect(policy.videoBudget == .bytes(512 * 1024 * 1024))
         #expect(cache.budgetBytes == 512 * 1024 * 1024)

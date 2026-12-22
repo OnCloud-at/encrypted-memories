@@ -37,4 +37,4 @@ Open the **Photos** tab. Use the account button for [[Settings, Cache, and Priva
 
 Choose **All Photos** or a filter in the sidebar. The toolbar owns display, selection, upload, and library controls. The Mac can also upload selected photos or a folder directly.
 
-Offline or reconnecting states appear as library status, not as a second library. Cached media remains available according to the current cache settings.
+Offline or reconnecting states appear as library status, not as a second library. Cached media remains available; the app sizes the cache automatically.

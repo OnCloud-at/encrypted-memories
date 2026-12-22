@@ -1268,7 +1268,6 @@ struct MainView: View {
             previewCache: offline.previewCache,
             originalsCache: offline.originalsCache,
             cacheOriginals: offline.offlineEnabled,
-            originalsCapBytes: offline.originalsCapBytes,
             allowsVisibleDuplicateThumbnails: allowsVisibleDuplicateThumbnails,
             editedOriginalProvider: backend as? any EditedPhotoOriginalProviding,
             editedPhotoReverter: facade.editedPhotoReverter,

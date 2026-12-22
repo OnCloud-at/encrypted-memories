@@ -107,7 +107,7 @@ private final class ProgressBox: @unchecked Sendable {
         let u = uid("miss")
         let net = Data("network-original-bytes".utf8)
         let spy = SpyMediaProvider(bytes: net)
-        let helper = EncryptedOriginalProvider(media: spy, cache: cache, policy: .persisting(capBytes: nil))
+        let helper = EncryptedOriginalProvider(media: spy, cache: cache, policy: .persisting)
 
         let out = try await helper.originalData(for: u)
 
@@ -134,7 +134,7 @@ private final class ProgressBox: @unchecked Sendable {
     @Test func destructiveClearRejectsLateOriginalWriter() async throws {
         let cache = makeCache()
         let provider = BlockingOriginalProvider(bytes: Data("late-original".utf8))
-        let helper = EncryptedOriginalProvider(media: provider, cache: cache, policy: .persisting(capBytes: nil))
+        let helper = EncryptedOriginalProvider(media: provider, cache: cache, policy: .persisting)
         let uid = uid("late-original")
         let load = Task { try await helper.originalData(for: uid) }
 
@@ -154,7 +154,7 @@ private final class ProgressBox: @unchecked Sendable {
         let cache = makeCache()
         cache.configure(accountUID: "acct-A", key: SymmetricKey(size: .bits256))
         let provider = BlockingOriginalProvider(bytes: Data("account-a".utf8))
-        let helper = EncryptedOriginalProvider(media: provider, cache: cache, policy: .persisting(capBytes: nil))
+        let helper = EncryptedOriginalProvider(media: provider, cache: cache, policy: .persisting)
         let photo = uid("account-change")
         let load = Task { try await helper.originalData(for: photo) }
 

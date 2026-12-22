@@ -18,11 +18,6 @@ public enum AppSettingsKey {
     /// persisted to the encrypted on-disk `originals` cache so reopening them (even after relaunch / offline) is
     /// instant. Grid thumbnails are mandatory infrastructure and crawl independently of this toggle.
     public static let offlineLibraryEnabled = "EncryptedMemories.offlineLibraryEnabled"
-    /// Whether the offline originals disk cache is unbounded (no size cap). When false, `offlineOriginalsCapGB`
-    /// bounds it and the least-recently-used originals are purged once the cap is exceeded.
-    public static let offlineOriginalsCapUnlimited = "EncryptedMemories.offlineOriginalsCapUnlimited"
-    /// Size cap (in gigabytes) for the offline originals disk cache when bounded.
-    public static let offlineOriginalsCapGB = "EncryptedMemories.offlineOriginalsCapGB"
     /// User-resizable left sidebar width (points).
     public static let sidebarWidth = "EncryptedMemories.sidebarWidth"
     /// Whether the left sidebar is visible.
@@ -58,13 +53,9 @@ public enum AppSettingsDefault {
     public static let appLockEnabled = false
     /// The app lock asks again after 30 seconds in the background unless the person picks another time.
     public static let appLockGracePeriodSeconds = 30
-    /// Offline Photo Library is **on by default**: viewed originals are kept locally (encrypted) up to the cap.
-    /// Thumbnails are always crawled while signed in, regardless of this value.
+    /// Offline Photo Library is **on by default**: viewed originals are kept locally (encrypted) within a limit
+    /// derived from the free space. Thumbnails are always crawled while signed in, regardless of this value.
     public static let offlineLibraryEnabled = true
-    /// Bounded by default (no surprise unbounded disk growth).
-    public static let offlineOriginalsCapUnlimited = false
-    /// Default originals-cache cap: 5 GB.
-    public static let offlineOriginalsCapGB = 5.0
     /// Auto-lock remains enabled unless the user explicitly opts in for a large foreground import.
     public static let keepDisplayAwakeDuringForegroundBackup = false
     /// Wait for Wi-Fi on expensive networks unless cellular backup is explicitly enabled.

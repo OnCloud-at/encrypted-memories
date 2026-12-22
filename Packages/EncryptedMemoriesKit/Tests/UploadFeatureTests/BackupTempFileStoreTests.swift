@@ -38,7 +38,7 @@ final class BackupTempFileStoreTests: XCTestCase {
     }
 
     func testDefaultLimitsMatchPolicy() {
-        let policy = DiskCacheBudgetPolicy(platform: .mobile)
+        let policy = DiskCacheBudgetPolicy()
         let store = BackupTempFileStore(directory: directory)
         XCTAssertEqual(store.maximumBytes, 2 << 30)
         XCTAssertEqual(store.minimumFreeBytes, 1 << 30)

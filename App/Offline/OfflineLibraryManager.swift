@@ -36,29 +36,17 @@ final class OfflineLibraryManager {
     /// The GPS crawl session shared with iOS. The account configuration and the prewarmer stay here.
     @ObservationIgnored private let locationCrawl: LocationCrawlSession
     @ObservationIgnored private let diagnosticsSources: SupportDiagnosticsSources
-    @ObservationIgnored private let defaults: UserDefaults
     private var locationConfigurationGeneration: UInt64 = 0
     private var locationConfigurationTask: Task<Void, Never>?
     private var originalsCapEnforcementTask: Task<Void, Never>?
-    /// Admission for account-bound cap passes. Teardown closes it before its first suspension, so a Settings
-    /// change during sign-out cannot start a pass that outlives the purge; the persisted cap applies at the
-    /// next `configure(session:)`.
+    /// Admission for account-bound cap passes. Teardown closes it before its first suspension, so a pass cannot
+    /// outlive the purge.
     private var originalsCapGate = JoinedShutdownGate()
     private var configuredAccountUID: String?
 
-    /// Persisted switch for retaining viewed originals in the encrypted cache up to the configured cap.
+    /// Persisted switch for retaining viewed originals in the encrypted cache up to the originals limit.
     /// Thumbnail crawling is independent of this setting.
     private(set) var offlineEnabled: Bool
-
-    /// Current originals-cache byte budget, or `nil` when the user chose "unbounded".
-    var originalsCapBytes: Int64? {
-        let d = defaults
-        if d.bool(forKey: AppSettingsKey.offlineOriginalsCapUnlimited) { return nil }
-        let gb =
-            d.object(forKey: AppSettingsKey.offlineOriginalsCapGB) as? Double
-            ?? AppSettingsDefault.offlineOriginalsCapGB
-        return Int64(max(0, gb) * 1_073_741_824)  // Convert GiB to bytes.
-    }
 
     /// Latest computed cache sizes for Settings (refreshed on demand).
     private(set) var status = OfflineCacheStatus()
@@ -80,7 +68,6 @@ final class OfflineLibraryManager {
     }
 
     private init(root: URL? = nil, sources: SupportDiagnosticsSources = .shared, defaults: UserDefaults = .standard) {
-        self.defaults = defaults
         self.diagnosticsSources = sources
         let media = root?.appendingPathComponent("media", isDirectory: true)
         let policy = MacMediaCachePolicy.thumbnailByteCacheConfiguration()
@@ -97,9 +84,7 @@ final class OfflineLibraryManager {
             store: PhotoLocationStore(directory: locations))
         mapPrewarmer = PhotoMapPrewarmer(defaults: defaults)
         defaults.register(defaults: [
-            AppSettingsKey.offlineLibraryEnabled: AppSettingsDefault.offlineLibraryEnabled,
-            AppSettingsKey.offlineOriginalsCapUnlimited: AppSettingsDefault.offlineOriginalsCapUnlimited,
-            AppSettingsKey.offlineOriginalsCapGB: AppSettingsDefault.offlineOriginalsCapGB,
+            AppSettingsKey.offlineLibraryEnabled: AppSettingsDefault.offlineLibraryEnabled
         ])
         offlineEnabled = defaults.bool(forKey: AppSettingsKey.offlineLibraryEnabled)
     }
@@ -221,24 +206,20 @@ final class OfflineLibraryManager {
             self.locationConfigurationTask = nil
         }
         if originalsCapGate.isClosed { originalsCapGate = JoinedShutdownGate() }
-        if let cap = originalsCapBytes {
-            enforceOriginalsCap(cap)
-        }
+        enforceOriginalsCap()
     }
 
-    /// Chains cap passes so a later cap replaces, rather than races, an earlier one. Each pass is admitted
-    /// through `originalsCapGate`; a pass that reaches the gate after teardown closed it does nothing.
-    @discardableResult
-    private func enforceOriginalsCap(_ cap: Int64) -> Task<Void, Never> {
+    /// Chains cap passes so a later pass replaces, rather than races, an earlier one. Each pass is admitted
+    /// through `originalsCapGate`; a pass that reaches the gate after teardown closed it does nothing. The pass
+    /// computes the originals limit from its own listing and removes nothing when the free space is unknown.
+    private func enforceOriginalsCap() {
         let oc = originalsCache
         let gate = originalsCapGate
         let previous = originalsCapEnforcementTask
-        let task = Task.detached(priority: .utility) {
+        originalsCapEnforcementTask = Task.detached(priority: .utility) {
             await previous?.value
-            try? await gate.withAdmission { oc.enforceByteCap(cap) }
+            _ = try? await gate.withAdmission { oc.enforceOriginalsLimit() }
         }
-        originalsCapEnforcementTask = task
-        return task
     }
 
     /// Stops account-bound location and activity work before any facade or cache owner is closed.
@@ -377,21 +358,6 @@ final class OfflineLibraryManager {
         offlineEnabled = enabled
         UserDefaults.standard.set(enabled, forKey: AppSettingsKey.offlineLibraryEnabled)
         markStatusDirty()
-    }
-
-    /// Persists the originals-cache cap and enforces it immediately - lowering it (or switching from unbounded to
-    /// bounded) purges the least-recently-used originals down to the new budget right away.
-    func setOriginalsCap(unlimited: Bool, gigabytes: Double) {
-        let d = UserDefaults.standard
-        d.set(unlimited, forKey: AppSettingsKey.offlineOriginalsCapUnlimited)
-        d.set(gigabytes, forKey: AppSettingsKey.offlineOriginalsCapGB)
-        guard let cap = originalsCapBytes else { return }  // An unbounded cache needs no cap enforcement.
-        let task = enforceOriginalsCap(cap)
-        Task {
-            await task.value  // file I/O off the main actor
-            markStatusDirty()
-            await refreshStatus()
-        }
     }
 
     /// The three media caches whose size Settings shows.

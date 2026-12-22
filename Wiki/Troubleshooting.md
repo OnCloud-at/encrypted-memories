@@ -47,6 +47,6 @@ Suggestions appear after the library and its thumbnails finish loading. The app 
 
 ## Cached media is unavailable offline
 
-Only media already present in the configured encrypted cache can open offline. Reconnect and open or cache the media before the next offline period.
+Only media already present in the encrypted cache can open offline. Reconnect and open or cache the media before the next offline period.
 
 If a problem is reproducible after these checks, use [[Support and Feedback|Support-and-Feedback]].
