@@ -409,9 +409,10 @@ public actor MLIndexRunner {
             let currentTime = now()
             let work: [MLDerivedPipelineWorkItem]
             do {
+                // Reading more assets than this pass can still process would build work rows for nothing.
                 work = try store.nextWorkBatch(
                     for: key,
-                    limit: configuration.chunkSize * max(1, key.artifacts.count),
+                    limit: min(configuration.chunkSize, remainingAnalysisPlans ?? .max) * max(1, key.artifacts.count),
                     now: currentTime
                 )
             } catch {

@@ -187,14 +187,15 @@ import Testing
         #expect(await runtime.progress().total == 3)
     }
 
-    @Test func completedPassRemovesDeletedAssetsFromEveryNativePosting() async throws {
+    @Test func libraryChangeSubmitsOnlyNewAssetsAndRemovesDeletedOnes() async throws {
         let configuration = try MLNativeSearchConfiguration(
             accountIdentifier: "account",
             capabilitySnapshot: capabilitySnapshot(kinds: [.textRecognition, .barcodeDetection])
         )
+        let store = InMemoryMLDerivedPipelineStore()
         let runtime = MLNativeSearchRuntime(
             configuration: configuration,
-            store: InMemoryMLDerivedPipelineStore(),
+            store: store,
             executor: NativeTextTestExecutor()
         )
         let retained = try MLPipelineAssetRevision(uid: uid("retained"), sourceRevision: "retained")
@@ -206,6 +207,11 @@ import Testing
         #expect(await indexAll(runtime, [retained], generation: 2).reason == .drained)
         #expect(await runtime.search("grusse", scope: .text, limit: 10) == [retained.uid])
         #expect(await runtime.progress().total == 2)
+        #expect(store.enqueuedAssetCount == 2, "a deletion submits nothing")
+
+        #expect(await indexAll(runtime, [retained, deleted], generation: 3).reason == .drained)
+        #expect(Set(await runtime.search("grusse", scope: .text, limit: 10)) == [retained.uid, deleted.uid])
+        #expect(store.enqueuedAssetCount == 3, "a restored photo is indexed again without the rest of the library")
     }
 
     @Test func completedPassRevalidatesAuthorityBeforeRemovingStoredAssets() async throws {
