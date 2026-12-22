@@ -1090,7 +1090,7 @@ class PullRequestWorkflowTests < Minitest::Test
     {"code-quality" => {"MACOS_RESULT" => "package.style"},
      "package-tests" => {"PACKAGE_RESULT" => "package.tests", "RELEASE_RESULT" => "macos.release"},
      "architecture" => {"PACKAGE_RESULT" => "package.tests", "RELEASE_RESULT" => "macos.release",
-                        "IOS_RESULT" => "ios.architecture", "MACOS_RESULT" => "macos.architecture"},
+                        "IOS_RESULT" => "ios.architecture", "MACOS_RESULT" => "ios.macos_architecture"},
      "ios-app-shell" => {"RESULT" => "ios.shell"}, "ios-app-tests" => {"RESULT" => "ios.tests"},
      "macos-app-shell" => {"SHELL_RESULT" => "macos.shell", "PROBES_RESULT" => "macos.upgrade_probes"}}.each do |id, mappings|
       gate = @workflow.fetch("jobs").fetch(id)
@@ -1169,7 +1169,18 @@ class PullRequestWorkflowTests < Minitest::Test
     refute_match(/\|\||;\s*true/, command)
     refute build.key?("continue-on-error"), "The Release build must not continue on error"
     assert_includes build.fetch("if"), "!cancelled()"
-    assert_operator steps.index(build), :<, steps.index { |step| step["id"] == "architecture" }
+    shell = steps.find { |step| step["id"] == "shell" }
+    assert_operator steps.index(build), :<, steps.index(shell)
+    ios = jobs.fetch("ios-verification")
+    ios_steps = ios.fetch("steps")
+    boot = ios_steps.index { |step| step["name"] == "Start the simulator" }
+    {"architecture" => "ios", "macos_architecture" => "macos"}.each do |id, platform|
+      proof = ios_steps.find { |step| step["id"] == id }
+      refute_nil proof, platform
+      assert_equal "bash ./scripts/verify-universal-core.sh build-#{platform}", proof.fetch("run")
+      assert_equal "${{ steps.#{id}.outcome }}", ios.fetch("outputs").fetch(id)
+      assert_operator ios_steps.index(proof), :<, boot
+    end
     tests = package.fetch("steps").find { |step| step["id"] == "tests" }
     assert_includes tests.fetch("run"), "bash ./scripts/verify-tests.sh"
     refute tests.key?("continue-on-error")
@@ -1185,10 +1196,7 @@ class PullRequestWorkflowTests < Minitest::Test
     end
     outcomes.each do |release|
       context = {"steps.prepare.outcome" => "success", "steps.release-test-build.outcome" => release}
-      %w[architecture shell].each do |id|
-        step = steps.find { |s| s["id"] == id }
-        assert_equal release == "success", evaluate(step.fetch("if"), context), "#{id} after Release #{release}"
-      end
+      assert_equal release == "success", evaluate(shell.fetch("if"), context), "shell after Release #{release}"
     end
     # Feed the actual worker outputs to both required checks. A skipped or cancelled build cannot pass either check.
     %w[package-tests architecture].each do |id|
