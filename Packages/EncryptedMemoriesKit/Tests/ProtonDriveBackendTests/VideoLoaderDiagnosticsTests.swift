@@ -12,40 +12,85 @@ import Testing
 /// video, like the player diagnostics.
 @Suite("Video loader diagnostics", .serialized)
 struct VideoLoaderDiagnosticsTests {
-    /// The error events of the deep-warm and prefetch strategies report only the error's type,
-    /// never its description: a `URLError` description carries the failing block URL, and a URL
-    /// component cannot be proven free of identifiers.
-    @Test func loaderDiagnosticsErrorsCarryOnlyTheErrorType() async throws {
+    private let uid = PhotoUID(volumeID: "volume-secret-1", nodeID: "node-secret-2")
+
+    /// A loader for ten blocks of 64 bytes.
+    private func makeLoader(
+        failingBlockIndices: Set<Int> = [], storage: LibraryStoragePressure = .normal
+    ) throws -> (ProtonVideoResourceLoader, VideoByteRangeCache, DiagnosticEventBox, root: URL) {
         injectDefaultCryptoImplementation()
-        let uid = PhotoUID(volumeID: "volume-secret-1", nodeID: "node-secret-2")
         let key = try #require(CryptoGo.CryptoNewSessionKeyFromToken(Data(repeating: 5, count: 32), "aes256"))
         let clear = Data(repeating: 7, count: 64)
-        // Ten blocks keep read-ahead over the hot window, so blocks past it are deep-warmed; the
-        // deep blocks answer HTTP 500, which fails both the deep warm and the opening tail
-        // prefetch while the head blocks still serve bytes.
         LoaderDiagnosticBlockURLProtocol.configure(
-            try key.encrypt(CryptoGo.CryptoNewPlainMessage(clear)), failingBlockIndices: [9, 10])
+            try key.encrypt(CryptoGo.CryptoNewPlainMessage(clear)), failingBlockIndices: failingBlockIndices)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
         let session = DriveSession(
             session: ProtonSession(uid: "test", accessToken: "test", refreshToken: "test", keyPassword: "test"),
             store: SessionKeychainStore(service: "tests.loader-diagnostics.unused"), accountCacheDirectory: root,
             urlProtocolClasses: [LoaderDiagnosticBlockURLProtocol.self])
         let crypto = DriveCrypto(addressKeys: [], signers: [])
-        let source = PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "test")
         let blocks = (1...10).map { index in
             VideoBlock(
                 index: index, url: "https://example.invalid/block/\(index)", token: nil,
                 clearOffset: (index - 1) * clear.count, clearSize: clear.count)
         }
-        let prepared = PreparedVideo(
-            uid: uid, totalSize: blocks.count * clear.count, contentTypeUTI: "public.movie",
-            blocks: blocks, sessionKey: key)
         let events = DiagnosticEventBox()
+        let runtimeState = LibraryRuntimeState()
+        runtimeState.update { $0.storagePressure = storage }
+        let cache = VideoByteRangeCache(
+            rootDirectory: root.appendingPathComponent("blocks"), runtimeState: runtimeState)
         let loader = ProtonVideoResourceLoader(
-            prepared: prepared, source: source, crypto: crypto, admission: JoinedShutdownGate(),
-            cache: VideoByteRangeCache(rootDirectory: root.appendingPathComponent("blocks")),
+            prepared: PreparedVideo(
+                uid: uid, totalSize: blocks.count * clear.count, contentTypeUTI: "public.movie",
+                blocks: blocks, sessionKey: key),
+            source: PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "test"),
+            crypto: crypto, admission: JoinedShutdownGate(), cache: cache,
             diagnostics: { name, fields in events.append(name: name, fields: fields) })
+        return (loader, cache, events, root)
+    }
+
+    /// The player reads many places of a high-bitrate file in turn, and each one plans the read-ahead again. Blocks
+    /// that are on disk already start no work there, or the reads delay the block that the player waits for.
+    @Test func readAheadStartsNoWorkForDeepBlocksThatAreOnDisk() async throws {
+        let (loader, cache, _, root) = try makeLoader()
+        defer {
+            loader.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let owner = cache.captureOwnerGeneration()
+        for block in 3...7 {
+            #expect(
+                cache.store(uid: uid, block: block, encrypted: Data([1]), ticket: owner, ownerGeneration: owner))
+        }
+
+        // Two blocks are kept decrypted. Of the deep window, 3 to 8, only block 8 is missing on disk.
+        #expect(loader.scheduleForwardPrefetch(afterClearOffset: 0, reason: "test") == [1, 2, 8])
+        // A jump, as in scrubbing, loads only the two blocks at the new place.
+        #expect(loader.scheduleForwardPrefetch(afterClearOffset: 4 * 64, reason: "test") == [5, 6])
+        // A closed player keeps no clear content, also when a decrypt asks for its place late.
+        loader.close()
+        await #expect(throws: CancellationError.self) { try await loader.decryptedBlocks.block(1) { Data() } }
+        #expect(!loader.decryptedBlocks.contains(1))
+
+        // While the disk takes no blocks, nothing is loaded for it: eight blocks stay ready in memory instead.
+        let (full, _, _, fullRoot) = try makeLoader(storage: .low)
+        defer {
+            full.close()
+            try? FileManager.default.removeItem(at: fullRoot)
+        }
+        full.useReadAhead(forPlaybackDuration: 1)
+        #expect(full.scheduleForwardPrefetch(afterClearOffset: 0, reason: "test") == Array(1...8))
+    }
+
+    /// The error events of the deep-warm and prefetch strategies report only the error's type,
+    /// never its description: a `URLError` description carries the failing block URL, and a URL
+    /// component cannot be proven free of identifiers.
+    @Test func loaderDiagnosticsErrorsCarryOnlyTheErrorType() async throws {
+        // Ten blocks keep read-ahead over the hot window, so blocks past it are deep-warmed; the
+        // deep blocks answer HTTP 500, which fails both the deep warm and the opening tail
+        // prefetch while the head blocks still serve bytes.
+        let (loader, _, events, root) = try makeLoader(failingBlockIndices: [9, 10])
+        defer { try? FileManager.default.removeItem(at: root) }
         defer { loader.close() }
         loader.useReadAhead(forPlaybackDuration: 1)
         loader.primePlaybackStart()
