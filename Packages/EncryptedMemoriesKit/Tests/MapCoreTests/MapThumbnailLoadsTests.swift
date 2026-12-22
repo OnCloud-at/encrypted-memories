@@ -92,7 +92,7 @@ import Testing
         await drain.wait(forCount: 1)
     }
 
-    @Test func aSecondRequestForAPhotoThatIsLoadingStartsNoSecondLoad() async {
+    @Test func aPhotoThatIsLoadingStartsNoSecondLoadAndCanBeRequestedAgainOnceItsLoadFinished() async {
         let loads = MapThumbnailLoads<String>()
         let gated = GatedLoad()
         let applied = Applied()
@@ -105,16 +105,6 @@ import Testing
 
         #expect(gated.startCount == 1)
         #expect(applied.values == ["first:image-first"])
-    }
-
-    @Test func aPhotoCanBeRequestedAgainAfterItsLoadFinished() async {
-        let loads = MapThumbnailLoads<String>()
-        let gated = GatedLoad()
-        let applied = Applied()
-        loads.requestIfNeeded(first, load: gated.load, apply: applied.record)
-        await gated.waitUntilStarted(first)
-        gated.finish(first)
-        await applied.wait(forCount: 1)
 
         // The slot is free again once the load ended, so another request starts a new load. Its gate is open.
         loads.requestIfNeeded(first, load: gated.load, apply: applied.record)
