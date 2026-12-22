@@ -324,13 +324,8 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         guard block.clearSize > 0 else { return (Data(), false) }
         let (encrypted, hit) = try await sharedEncryptedBlock(block, priority: priority)
         try checkOpen()
-        let clear = try await decryptedBlocks.block(block.index) { [crypto, prepared] in
-            let clear = try crypto.decryptBlock(encrypted, sessionKey: prepared.sessionKey)
-            guard clear.count >= block.clearSize else {
-                throw StreamingError.decryptedBlockLengthMismatch(
-                    blockIndex: block.index, expected: block.clearSize, actual: clear.count)
-            }
-            return clear
+        let clear = try await decryptedBlocks.block(block.index) { [crypto, prepared, cache] in
+            try prepared.decrypt(encrypted, of: block, crypto: crypto, cache: cache)
         }
         try checkOpen()
         return (clear, hit)

@@ -23,8 +23,7 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     private let lock = NSLock()
     /// Filesystem work runs on one dedicated queue so range-serving tasks never block the cooperative executor.
     private let ioQueue = DispatchQueue(label: "me.proton.photos.video-byte-range-cache", qos: .utility)
-    /// The limit for the current size, or `nil` when it is unknown; then nothing is evicted.
-    private let limit: @Sendable (_ cacheBytes: Int64, _ directory: URL) -> Int64?
+    private let limit: @Sendable (_ cacheBytes: Int64, _ directory: URL) -> Int64
     private let fm = FileManager.default
     /// Shared fence used by detached range fetches that can return after `clearAll()`.
     private let writerGeneration = CacheWriterGeneration()
@@ -40,10 +39,8 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     init(
         rootDirectory: URL? = nil,
         runtimeState: LibraryRuntimeState = .shared,
-        limit: @escaping @Sendable (_ cacheBytes: Int64, _ directory: URL) -> Int64? = { cacheBytes, directory in
-            // Every limit is at least the floor, so a smaller cache fits without a look at the free space.
-            cacheBytes <= DiskCacheBudgetPolicy.openedMediaFloorBytes
-                ? cacheBytes : DiskCacheBudgetPolicy.openedMediaLimit(cacheBytes: cacheBytes, directory: directory)
+        limit: @escaping @Sendable (_ cacheBytes: Int64, _ directory: URL) -> Int64 = {
+            VideoByteRangeCache.limit(cacheBytes: $0, directory: $1)
         }
     ) {
         self.limit = limit
@@ -67,6 +64,18 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     }
 
     deinit { storageTask?.cancel() }
+
+    /// Every limit is at least the floor, so a smaller cache fits without a look at the free space. The floor also
+    /// applies while the free space is unknown.
+    static func limit(
+        cacheBytes: Int64, directory: URL,
+        availableCapacity: (URL) -> Int64? = DeviceStorage.availableCapacity(at:)
+    ) -> Int64 {
+        let floor = DiskCacheBudgetPolicy.openedMediaFloorBytes
+        guard cacheBytes > floor else { return floor }
+        return DiskCacheBudgetPolicy.openedMediaLimit(
+            cacheBytes: cacheBytes, directory: directory, availableCapacity: availableCapacity) ?? floor
+    }
 
     /// Stable, filesystem-safe directory name for a revision (SHA-256 hex of volume~node~revision).
     private func dir(for revision: MediaRevision) -> URL {
@@ -205,13 +214,24 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     public func clearAll() {
         // Advance before deleting. Tickets are per lookup, so late old requests cannot consume a new miss.
         writerGeneration.invalidateAndPerform {
-            lock.withLock {
-                try? fm.removeItem(at: root)
-                try? fm.createDirectory(at: root, withIntermediateDirectories: true)
-                sizeOnDisk = 0
-            }
+            lock.withLock { removeAllLocked() }
         }
-        PhotoDiagnostics.shared.emit("VideoCache", ["action": "clearAll", "sizeOnDisk": "0"])
+        PhotoDiagnostics.shared.emit("VideoCache", ["action": "clearAll"])
+    }
+
+    /// The size is measured again afterwards, because a removal can fail.
+    private func removeAllLocked() {
+        try? fm.removeItem(at: root)
+        try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+        sizeOnDisk = nil
+    }
+
+    /// Removes one block that cannot be used.
+    func remove(_ revision: MediaRevision, block: Int) {
+        lock.withLock {
+            try? fm.removeItem(at: file(for: revision, block: block))
+            sizeOnDisk = nil
+        }
     }
 
     /// Async reset for UI-facing cache controls. It joins the dedicated I/O queue before returning.
@@ -239,9 +259,7 @@ public final class VideoByteRangeCache: @unchecked Sendable {
                 let cleared = self.writerGeneration.performIfCurrent(generation) {
                     self.lock.withLock { () -> Bool in
                         guard self.runtimeState.snapshot().storagePressure == .critical else { return false }
-                        try? self.fm.removeItem(at: self.root)
-                        try? self.fm.createDirectory(at: self.root, withIntermediateDirectories: true)
-                        self.sizeOnDisk = nil
+                        self.removeAllLocked()
                         return true
                     }
                 }
@@ -257,7 +275,8 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     /// together, which keeps a partially-played file fully reusable.
     private func enforceLimitLocked(keep: String) {
         var total = sizeOnDiskLocked()
-        guard let limit = limit(Int64(total), root), total > limit else { return }
+        let limit = limit(Int64(total), root)
+        guard total > limit else { return }
         let dirs =
             (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey]))
             ?? []
@@ -267,7 +286,7 @@ public final class VideoByteRangeCache: @unchecked Sendable {
             .sorted { mtime($0) < mtime($1) }  // oldest first
         for d in sorted where total > limit {
             let size = directorySize(d)
-            try? fm.removeItem(at: d)
+            guard (try? fm.removeItem(at: d)) != nil else { continue }
             total = max(0, total - size)
             sizeOnDisk = total
             PhotoDiagnostics.shared.emit(

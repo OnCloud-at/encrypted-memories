@@ -40,6 +40,10 @@ struct VideoByteRangeCacheTests {
                 ownerGeneration: currentTicket))
         #expect(cache.lookup(old, block: 0).encrypted == nil)
         #expect(cache.lookup(current, block: 0).encrypted == Data(repeating: 2, count: 11))
+        // The floor holds while the free space is unknown.
+        #expect(
+            VideoByteRangeCache.limit(cacheBytes: 1 << 40, directory: root, availableCapacity: { _ in nil })
+                == 512 << 20)
     }
 
     @Test func aBlockOfAnotherRevisionIsNeverServedAndLocalDataDeletionRemovesAll() {
@@ -253,7 +257,7 @@ struct VideoByteRangeCacheTests {
         #expect(cache.lookup(photo, block: 3).encrypted == Data("fresh".utf8))
     }
 
-    @Test func asyncRangeCacheRoundTripUsesTheSameGenerationContract() async {
+    @Test func asyncRangeCacheRoundTripUsesTheSameGenerationContract() async throws {
         let fixture = makeCache()
         let cache = fixture.cache
         defer { try? FileManager.default.removeItem(at: fixture.root) }
@@ -272,5 +276,15 @@ struct VideoByteRangeCacheTests {
         let result = await cache.lookupAsync(photo, block: 1)
         #expect(result.encrypted == Data("async-payload".utf8))
         #expect(await cache.sizeOnDiskAsync() == 13)
+
+        // A block that cannot be removed still counts.
+        let files = FileManager.default
+        let folder = try #require(files.contentsOfDirectory(at: fixture.root, includingPropertiesForKeys: nil).first)
+        try files.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        await cache.clearAllAsync()
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        #expect(await cache.sizeOnDiskAsync() == 13)
+        await cache.clearAllAsync()
+        #expect(await cache.sizeOnDiskAsync() == 0)
     }
 }

@@ -78,6 +78,23 @@ final class PreparedVideo: @unchecked Sendable {
     }
 
     func block(at index: Int) -> VideoBlock? { byIndex[index] }
+
+    /// The clear bytes of a block. A block that does not decrypt to its size leaves the disk, so the next try loads it.
+    func decrypt(
+        _ encrypted: Data, of block: VideoBlock, crypto: DriveCrypto, cache: VideoByteRangeCache
+    ) throws -> Data {
+        do {
+            let clear = try crypto.decryptBlock(encrypted, sessionKey: sessionKey)
+            guard clear.count >= block.clearSize else {
+                throw StreamingError.decryptedBlockLengthMismatch(
+                    blockIndex: block.index, expected: block.clearSize, actual: clear.count)
+            }
+            return clear
+        } catch {
+            cache.remove(revision, block: block.index)
+            throw error
+        }
+    }
 }
 
 /// Resolves the Drive key chain for a file and prepares its block map for streaming. Caches the
@@ -95,9 +112,6 @@ actor PhotoVideoStreamSource {
     private let linkReads = SharedInFlightOperations<LinkReadKey, LinkBody>()
 
     private let cache: VideoByteRangeCache
-    /// The files that this session resolved. An answer serves again only while every block of it is on disk, because
-    /// its block addresses age.
-    private var resolved: [PhotoUID: PreparedVideo] = [:]
 
     init(session: DriveSession, crypto: DriveCrypto, shareID: String, cache: VideoByteRangeCache = .shared) {
         self.session = session
@@ -110,7 +124,7 @@ actor PhotoVideoStreamSource {
     /// (after the full key/XAttr resolve, since the UTI comes from the resolved link), so the viewer
     /// can fall back to the image path.
     func prepare(uid: PhotoUID) async throws -> PreparedVideo {
-        let prepared = try await resolveFile(uid: uid)
+        let prepared = try await prepareAnyFile(uid: uid)
         guard
             prepared.contentTypeUTI.hasPrefix("public.movie")
                 || prepared.contentTypeUTI.hasPrefix("public.video")
@@ -143,7 +157,7 @@ actor PhotoVideoStreamSource {
         onProgress: @Sendable (Double) -> Void
     ) async throws {
         let owner = keepsBlocks ? cache.captureOwnerGeneration() : nil
-        let prepared = try await keepsBlocks ? resolveFile(uid: uid) : prepareAnyFile(uid: uid)
+        let prepared = try await prepareAnyFile(uid: uid)
         try await decryptBlocks(
             of: prepared, allowsExpensiveNetwork: allowsExpensiveNetwork, keepingBlocksFor: owner,
             onProgress: onProgress, onChunk: onChunk)
@@ -167,11 +181,7 @@ actor PhotoVideoStreamSource {
                 if let owner { try await storedBlock(block, of: prepared, ownerGeneration: owner) } else {
                     try await encryptedBlockData(block, allowsExpensiveNetwork: allowsExpensiveNetwork)
                 }
-            let clear = try crypto.decryptBlock(encrypted, sessionKey: prepared.sessionKey)
-            guard clear.count >= block.clearSize else {
-                throw StreamingError.decryptedBlockLengthMismatch(
-                    blockIndex: block.index, expected: block.clearSize, actual: clear.count)
-            }
+            let clear = try prepared.decrypt(encrypted, of: block, crypto: crypto, cache: cache)
             try await onChunk(Data(clear.prefix(block.clearSize)))
             streamed += block.clearSize
             onProgress(min(1, Double(streamed) / Double(total)))
@@ -180,17 +190,6 @@ actor PhotoVideoStreamSource {
             throw StreamingError.incompleteStream(streamed: streamed, expected: prepared.totalSize)
         }
         onProgress(1)
-    }
-
-    private func resolveFile(uid: PhotoUID) async throws -> PreparedVideo {
-        if let kept = resolved[uid],
-            kept.blocks.allSatisfy({ $0.clearSize == 0 || cache.contains(kept.revision, block: $0.index) })
-        {
-            return kept
-        }
-        let prepared = try await prepareAnyFile(uid: uid)
-        resolved[uid] = prepared
-        return prepared
     }
 
     private func storedBlock(
