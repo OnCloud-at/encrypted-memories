@@ -515,84 +515,6 @@ private struct TestActivePointerPayload: Codable {
         #expect(StubProtocol.recordedRequests.contains { $0.url == v1URL })
     }
 
-    @Test func atomicPointerResolvesOneSignedContentAddressedPair() async throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("signed-model-pointer-\(UUID().uuidString)", isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let pointerURL = URL(string: "https://catalog.test/active-pair.json")!
-        let artifactBaseURL = URL(string: "https://catalog.test/models/")!
-        let key = Curve25519.Signing.PrivateKey()
-        let catalog = try encodedV2(sequence: 12, artifactBaseURL: artifactBaseURL)
-        let v1Document = MLRemoteModelCatalogDocument(models: [
-            .init(
-                id: MLModelCatalogEntry.tinyCLIPVit40M.id,
-                revision: "revision-12",
-                artifacts: [
-                    .init(
-                        path: "TinyCLIP.mlmodelc/weights.bin",
-                        url: artifactBaseURL.appendingPathComponent("tiny/revision-12/weights.bin"),
-                        sha256: String(repeating: "a", count: 64),
-                        bytes: 123
-                    )
-                ]
-            )
-        ])
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let v1Data = try encoder.encode(v1Document)
-        let pairData = Data("release-pair-12".utf8)
-        let pairID = sha256(pairData)
-        let basePath = "catalog-history/\(pairID)"
-        let objectValues: [(String, Data)] = [
-            ("catalog-v1.json", v1Data),
-            ("catalog-v1.sig", try key.signature(for: v1Data)),
-            ("catalog-v2.json", catalog.data),
-            ("catalog-v2.sig", try key.signature(for: catalog.data)),
-            ("release-pair.json", pairData),
-        ]
-        let objects = objectValues.map { name, data in
-            TestActivePointerObject(
-                name: name,
-                path: "\(basePath)/\(name)",
-                sha256: sha256(data),
-                bytes: data.count
-            )
-        }
-        let payload = TestActivePointerPayload(
-            schemaVersion: 1,
-            pairID: pairID,
-            catalogSequence: 12,
-            objects: objects
-        )
-        let payloadEncoder = JSONEncoder()
-        payloadEncoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let payloadData = try payloadEncoder.encode(payload)
-        let payloadJSON = try JSONSerialization.jsonObject(with: payloadData)
-        let pointer: [String: Any] = [
-            "payload": payloadJSON,
-            "signature": try key.signature(for: payloadData).base64EncodedString(),
-        ]
-        let pointerData = try JSONSerialization.data(withJSONObject: pointer, options: [.sortedKeys])
-        var responses: [URL: Data] = [pointerURL: pointerData]
-        for (name, data) in objectValues {
-            responses[pointerURL.deletingLastPathComponent().appendingPathComponent("\(basePath)/\(name)")] = data
-        }
-        StubProtocol.configure(responses: responses)
-        let provider = SignedRemoteMLModelCatalogProvider(
-            trustedCatalog: .builtIn,
-            cacheDirectory: root,
-            version: .v2,
-            session: catalogStubSession(for: StubProtocol.self),
-            catalogURL: pointerURL,
-            signatureURL: URL(string: "https://catalog.test/catalog-v2.sig")!,
-            artifactBaseURL: artifactBaseURL,
-            publicKey: key.publicKey.rawRepresentation
-        )
-
-        let resolved = try await provider.catalog()
-        #expect(resolved.entry(for: MLModelCatalogEntry.tinyCLIPVit40M.id)?.downloadPlan?.totalByteCount == 123)
-    }
-
     @Test func atomicPointerFailureKeepsThePreviousPairCacheIntact() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("signed-model-pointer-cache-\(UUID().uuidString)", isDirectory: true)
@@ -667,7 +589,8 @@ private struct TestActivePointerPayload: Codable {
             publicKey: key.publicKey.rawRepresentation
         )
 
-        _ = try await provider.catalog()
+        let resolved = try await provider.catalog()
+        #expect(resolved.entry(for: MLModelCatalogEntry.tinyCLIPVit40M.id)?.downloadPlan?.totalByteCount == 123)
         let pointerCacheURL = root.appendingPathComponent("active-pair/active-pair.json")
         let pairCacheURL = root.appendingPathComponent("active-pair/\(pairID)/catalog-v2.json")
         #expect(FileManager.default.fileExists(atPath: pointerCacheURL.path))

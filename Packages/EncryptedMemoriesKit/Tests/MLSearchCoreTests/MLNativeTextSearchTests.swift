@@ -23,6 +23,9 @@ import Testing
         #expect(configuration.key(for: .barcodes)?.artifacts.count == 1)
         #expect(configuration.key(for: .documents) == nil)
         #expect(configuration.key(for: .semantic) == nil)
+        #expect(MLSearchScopePolicy.availableScopes(for: configuration.availableBackends) == [.all, .text])
+        #expect(MLSearchScopePolicy.availableScopes(for: [.semantic]) == [.all])
+        #expect(MLSearchScopePolicy.availableScopes(for: []).isEmpty)
     }
 
     @Test func defaultConfigurationSchedulesOnlyStagesWithSearchBackends() throws {
