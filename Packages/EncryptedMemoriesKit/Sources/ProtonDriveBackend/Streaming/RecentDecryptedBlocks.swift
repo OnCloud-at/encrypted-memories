@@ -8,7 +8,8 @@ final class RecentDecryptedBlocks: @unchecked Sendable {
 
     private let lock = NSLock()
     /// Least recent first. A running decrypt is an entry too, so a second reader waits for it.
-    private var blocks: [(index: Int, clear: Task<Data, Error>)] = []
+    private var blocks: [(index: Int, clear: Task<Data, Error>, isRunning: Bool)] = []
+    private var isClosed = false
     private var tier: MemoryBudgetTier
     private var tierUpdates: Task<Void, Never>?
 
@@ -22,28 +23,40 @@ final class RecentDecryptedBlocks: @unchecked Sendable {
 
     deinit { tierUpdates?.cancel() }
 
+    /// The block in use and its neighbours stay even under memory pressure.
+    var capacity: Int { lock.withLock { capacityLocked } }
+    private var capacityLocked: Int { max(4, Int(Double(Self.limit) * tier.budgetScale)) }
+
     func contains(_ index: Int) -> Bool { lock.withLock { blocks.contains { $0.index == index } } }
 
     func recent(_ index: Int) async throws -> Data? { try await lock.withLock { recentLocked(index) }?.value }
 
     /// Decrypts outside the lock, so different blocks decrypt at the same time.
     func block(_ index: Int, decrypt: @escaping @Sendable () throws -> Data) async throws -> Data {
-        let clear = lock.withLock { () -> Task<Data, Error> in
-            if let running = recentLocked(index) { return running }
+        let clear = try lock.withLock { () -> Task<Data, Error> in
+            guard !isClosed else { throw CancellationError() }
+            if let shared = recentLocked(index) { return shared }
             let started = Task { try decrypt() }
-            blocks.append((index, started))
+            blocks.append((index, started, true))
             trimLocked()
             return started
         }
-        do {
-            return try await clear.value
-        } catch {
-            lock.withLock { blocks.removeAll { $0.clear == clear } }
-            throw error
+        let result = await clear.result
+        lock.withLock {
+            if case .failure = result { blocks.removeAll { $0.clear == clear } }
+            if let position = blocks.firstIndex(where: { $0.clear == clear }) { blocks[position].isRunning = false }
+            trimLocked()
         }
+        return try result.get()
     }
 
-    func removeAll() { lock.withLock { blocks.removeAll() } }
+    /// Removes every block. A decrypt that asks for its place later is refused, so no clear content stays behind.
+    func close() {
+        lock.withLock {
+            isClosed = true
+            blocks.removeAll()
+        }
+    }
 
     private func use(_ newTier: MemoryBudgetTier) {
         lock.withLock {
@@ -58,9 +71,10 @@ final class RecentDecryptedBlocks: @unchecked Sendable {
         return blocks.last?.clear
     }
 
-    /// The block in use and its neighbours stay even under memory pressure.
+    /// A running decrypt never leaves, or the next reader starts a second one.
     private func trimLocked() {
-        let allowed = max(4, Int(Double(Self.limit) * tier.budgetScale))
-        blocks.removeFirst(max(0, blocks.count - allowed))
+        while blocks.count > capacityLocked, let oldest = blocks.firstIndex(where: { !$0.isRunning }) {
+            blocks.remove(at: oldest)
+        }
     }
 }

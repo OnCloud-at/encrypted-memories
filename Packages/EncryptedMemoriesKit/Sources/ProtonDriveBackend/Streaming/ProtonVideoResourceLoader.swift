@@ -20,7 +20,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// Stable owner lease for this loader lifetime. A later lookup after clear cannot authorize an old loader.
     private let ownerGeneration: CacheWriterGeneration.Token
     private let publicationOwner = VideoCacheWriteOwner()
-    private let decryptedBlocks = RecentDecryptedBlocks()
+    let decryptedBlocks = RecentDecryptedBlocks()
 
     // In-flight serving tasks, keyed by the loading request, so a seek can cancel obsolete prefetch.
     private let lock = NSLock()
@@ -50,6 +50,8 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// The block at the served position and the next one stay decrypted. AVFoundation reads several places of a
     /// high-bitrate file in turn, and each place gets this window. The deep window below covers the network.
     private let forwardPrefetchBlockCount = 2
+    /// Blocks that stay decrypted ahead while the disk takes no blocks. Then memory alone carries the read-ahead.
+    private static let memoryPrefetchBlockCount = 8
     /// Blocks warmed beyond the hot window as encrypted bytes on disk. Deep enough for a high-bitrate clip
     /// to survive a slow stretch, cheap in memory because nothing is decrypted before it is needed.
     /// Sized from the clip's own bitrate once the player reports its duration.
@@ -148,7 +150,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             tasks.removeAll()
             prefetchTasks.removeAll()
             encryptedFetches.removeAll()
-            decryptedBlocks.removeAll()
+            decryptedBlocks.close()
             return (requests, prefetches, fetches)
         }
         active.0.forEach {
@@ -423,10 +425,14 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         // block, or the windows of all the stops share the line with the block that the player waits for.
         let isReadingOn =
             position.flatMap { prepared.block(at: $0.index - 1) }.map { decryptedBlocks.contains($0.index) } ?? true
+        let storesBlocks = cache.storesBlocks
+        let decryptedCount =
+            isReadingOn && !storesBlocks
+            ? min(Self.memoryPrefetchBlockCount, decryptedBlocks.capacity / 2) : forwardPrefetchBlockCount
         let window = prepared.blockMap
             .forwardBlocks(
                 afterClearOffset: clearOffset,
-                count: isReadingOn ? lock.withLock { deepPrefetchBlockCount } : forwardPrefetchBlockCount
+                count: isReadingOn && storesBlocks ? lock.withLock { deepPrefetchBlockCount } : decryptedCount
             )
             .compactMap { prepared.block(at: $0.index) }
         var started: [Int] = []
@@ -434,7 +440,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             // Beyond the hot window keep the bytes encrypted on disk. Decrypting them early would cost
             // about 4 MB of memory per block for content the player may never reach.
             let isStarted =
-                position < forwardPrefetchBlockCount
+                position < decryptedCount
                 ? schedulePrefetch(block, reason: reason) : scheduleEncryptedWarm(block, reason: reason)
             if isStarted { started.append(block.index) }
         }

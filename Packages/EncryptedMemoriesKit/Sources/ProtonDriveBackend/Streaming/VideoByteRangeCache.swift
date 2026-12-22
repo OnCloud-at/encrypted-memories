@@ -74,6 +74,9 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         dir(for: uid).appendingPathComponent("\(block).blk")
     }
 
+    /// False while the device is almost full; then a loaded block does not reach the disk.
+    var storesBlocks: Bool { runtimeState.snapshot().storagePressure.permitsDiskWrite(for: .video) }
+
     /// Whether the block is on disk, without reading it. A block that is removed right after only loads again.
     func contains(uid: PhotoUID, block: Int) -> Bool {
         fm.fileExists(atPath: file(for: uid, block: block).path)
@@ -124,15 +127,13 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         // A fresh post-clear lookup must not let an old owner write. Equality also rejects a stale miss
         // ticket when a caller mixes requests from different generations.
         guard ticket == ownerGeneration else { return false }
-        guard runtimeState.snapshot().storagePressure.permitsDiskWrite(for: .video) else { return false }
+        guard storesBlocks else { return false }
         let d = dir(for: uid)
         // Keep the generation fence across the complete write and budget pass. This establishes the one
         // lock order used by this cache: generation first, then cache. clearAll uses the same order.
         return writerGeneration.performIfCurrent(ownerGeneration) {
             lock.withLock { () -> Bool in
-                guard runtimeState.snapshot().storagePressure.permitsDiskWrite(for: .video) else {
-                    return false
-                }
+                guard storesBlocks else { return false }
                 try? fm.createDirectory(at: d, withIntermediateDirectories: true)
                 let url = d.appendingPathComponent("\(block).blk")
                 let previousTotal = sizeOnDiskLocked()

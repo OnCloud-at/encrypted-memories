@@ -19,15 +19,18 @@ struct RecentDecryptedBlocksTests {
             }
         }
         for await _ in started {}
-        for index in 2...RecentDecryptedBlocks.limit {
+        for index in 2...RecentDecryptedBlocks.limit + 1 {
             #expect(try await blocks.block(index) { Data([2]) } == Data([2]))
         }
+        #expect(!blocks.contains(2), "the list is over its limit while the first block still decrypts")
+        // The second demand joins before the first decrypt ends; its own decrypt would return another value.
+        let second = Task.immediate { try await blocks.block(1) { Data([9]) } }
         held.signal()
-        #expect(try await blocks.block(1) { Data([9]) } == Data([1]))
         #expect(try await first.value == Data([1]))
+        #expect(try await second.value == Data([1]))
 
         _ = try await blocks.block(100) { Data() }
         #expect(blocks.contains(1))
-        #expect(!blocks.contains(2))
+        #expect(!blocks.contains(3))
     }
 }

@@ -16,7 +16,7 @@ struct VideoLoaderDiagnosticsTests {
 
     /// A loader for ten blocks of 64 bytes.
     private func makeLoader(
-        failingBlockIndices: Set<Int> = []
+        failingBlockIndices: Set<Int> = [], storage: LibraryStoragePressure = .normal
     ) throws -> (ProtonVideoResourceLoader, VideoByteRangeCache, DiagnosticEventBox, root: URL) {
         injectDefaultCryptoImplementation()
         let key = try #require(CryptoGo.CryptoNewSessionKeyFromToken(Data(repeating: 5, count: 32), "aes256"))
@@ -35,8 +35,10 @@ struct VideoLoaderDiagnosticsTests {
                 clearOffset: (index - 1) * clear.count, clearSize: clear.count)
         }
         let events = DiagnosticEventBox()
+        let runtimeState = LibraryRuntimeState()
+        runtimeState.update { $0.storagePressure = storage }
         let cache = VideoByteRangeCache(
-            rootDirectory: root.appendingPathComponent("blocks"), runtimeState: LibraryRuntimeState())
+            rootDirectory: root.appendingPathComponent("blocks"), runtimeState: runtimeState)
         let loader = ProtonVideoResourceLoader(
             prepared: PreparedVideo(
                 uid: uid, totalSize: blocks.count * clear.count, contentTypeUTI: "public.movie",
@@ -49,7 +51,7 @@ struct VideoLoaderDiagnosticsTests {
 
     /// The player reads many places of a high-bitrate file in turn, and each one plans the read-ahead again. Blocks
     /// that are on disk already start no work there, or the reads delay the block that the player waits for.
-    @Test func readAheadStartsNoWorkForDeepBlocksThatAreOnDisk() throws {
+    @Test func readAheadStartsNoWorkForDeepBlocksThatAreOnDisk() async throws {
         let (loader, cache, _, root) = try makeLoader()
         defer {
             loader.close()
@@ -65,6 +67,19 @@ struct VideoLoaderDiagnosticsTests {
         #expect(loader.scheduleForwardPrefetch(afterClearOffset: 0, reason: "test") == [1, 2, 8])
         // A jump, as in scrubbing, loads only the two blocks at the new place.
         #expect(loader.scheduleForwardPrefetch(afterClearOffset: 4 * 64, reason: "test") == [5, 6])
+        // A closed player keeps no clear content, also when a decrypt asks for its place late.
+        loader.close()
+        await #expect(throws: CancellationError.self) { try await loader.decryptedBlocks.block(1) { Data() } }
+        #expect(!loader.decryptedBlocks.contains(1))
+
+        // While the disk takes no blocks, nothing is loaded for it: eight blocks stay ready in memory instead.
+        let (full, _, _, fullRoot) = try makeLoader(storage: .low)
+        defer {
+            full.close()
+            try? FileManager.default.removeItem(at: fullRoot)
+        }
+        full.useReadAhead(forPlaybackDuration: 1)
+        #expect(full.scheduleForwardPrefetch(afterClearOffset: 0, reason: "test") == Array(1...8))
     }
 
     /// The error events of the deep-warm and prefetch strategies report only the error's type,
