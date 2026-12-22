@@ -215,6 +215,7 @@ import Testing
         private(set) var calls: [PhotoUID: Int] = [:]
         private var delay: Duration?
         private var embeddingIndices: [PhotoUID: Int] = [:]
+        private var failures: [PhotoUID: MLEmbeddingOutcome] = [:]
         private var cancelledEmbeddings = 0
 
         func embed(uid: PhotoUID, descriptor: MLModelDescriptor) async -> MLEmbeddingOutcome {
@@ -227,6 +228,7 @@ import Testing
                 try? await Task.sleep(for: delay)
             }
             lock.withLock { calls[uid, default: 0] += 1 }
+            if let failure = lock.withLock({ failures[uid] }) { return failure }
             var vector = ContiguousArray<Float32>(repeating: 0, count: descriptor.embeddingDimension)
             let index =
                 lock.withLock { embeddingIndices[uid] }
@@ -240,6 +242,9 @@ import Testing
         var cancellationCount: Int { lock.withLock { cancelledEmbeddings } }
         func setDelay(_ value: Duration?) { lock.withLock { delay = value } }
         func setEmbeddingIndex(_ index: Int, for uid: PhotoUID) { lock.withLock { embeddingIndices[uid] = index } }
+        func fail(_ uids: [PhotoUID], with outcome: MLEmbeddingOutcome) {
+            lock.withLock { for uid in uids { failures[uid] = outcome } }
+        }
         func blockNextEmbedding() async { await barrier.arm() }
         func waitUntilEmbeddingStarted() async { await barrier.waitUntilBlocked() }
         func releaseEmbedding() async { await barrier.release() }
@@ -427,8 +432,6 @@ import Testing
 
     private final class FixedSemanticSession: WholePassSession, @unchecked Sendable {
         let descriptor: MLModelDescriptor
-        private let readLock = NSLock()
-        private var suppressionReads = 0
         private let permanentlyUnavailable: Set<PhotoUID>
         private let suppressionRead: BlockingSuppressionRead?
         private let duringBatch: @Sendable () -> Void
@@ -469,7 +472,6 @@ import Testing
         }
 
         func permanentlyUnavailableAssetUIDs(_ assets: [PhotoUID]) async throws -> Set<PhotoUID> {
-            readLock.withLock { suppressionReads += 1 }
             if let suppressionRead {
                 return try await suppressionRead.read()
             }
@@ -558,6 +560,7 @@ import Testing
         private let permanentlyUnavailable: Set<PhotoUID>
         private let suppressionRead: BlockingSuppressionRead?
         private let deferredCount: Int
+        private let unfinishedQuanta: Int
         private let afterProgressReport: (@Sendable () async -> Void)?
         private let beforeAuthorization: (@Sendable () -> Void)?
         private var indexedAssets: [MLPipelineAssetRevision] = []
@@ -570,11 +573,13 @@ import Testing
             permanentlyUnavailable: Set<PhotoUID> = [],
             suppressionRead: BlockingSuppressionRead? = nil,
             deferredCount: Int = 0,
+            unfinishedQuanta: Int = 0,
             afterProgressReport: (@Sendable () async -> Void)? = nil,
             beforeAuthorization: (@Sendable () -> Void)? = nil
         ) {
             self.results = results
             self.deferredCount = deferredCount
+            self.unfinishedQuanta = unfinishedQuanta
             self.afterProgressReport = afterProgressReport
             self.beforeAuthorization = beforeAuthorization
             self.permanentlyUnavailable = permanentlyUnavailable
@@ -649,7 +654,8 @@ import Testing
             }
             let permanentFailure = permanentlyUnavailable.intersection(Set(assets.map(\.uid))).count
             let outcome = MLDerivedPipelinePassOutcome(
-                reason: deferredCount > 0 ? .retryPending : .drained,
+                reason: indexCount <= unfinishedQuanta
+                    ? .workQuantumCompleted : deferredCount > 0 ? .retryPending : .drained,
                 progress: MLDerivedPipelineProgress(
                     total: visibleCount,
                     completed: max(0, visibleCount - permanentFailure - deferredCount),
@@ -3269,12 +3275,13 @@ import Testing
             }, "Even a briefly published retired storage failure violates the session boundary")
     }
 
-    @Test func realSemanticSessionRetainsEarlierPermanentFailuresAcrossQuanta() async throws {
+    @Test func permanentFailuresStayCountedAcrossQuantaWithOneLibraryRead() async throws {
         let payload = Data("semantic-suppression-model".utf8)
         let (entry, url) = downloadableEntry(id: "persisted-failure", payload: payload)
-        let semanticFailure = uid("semantic-failure")
+        let storedFailure = uid("stored-failure")
+        let newFailure = uid("new-failure")
         let nativeFailure = uid("native-failure")
-        let assets = [semanticFailure, nativeFailure]
+        let assets = [storedFailure, newFailure, nativeFailure] + (0..<4).map { uid("fresh\($0)") }
         let native = RecordingNativeSearch(results: [], permanentlyUnavailable: [nativeFailure])
         let harness = try makeHarness(
             catalog: MLModelCatalog(entries: [entry]), payloads: [url: payload], assets: assets, nativeSearch: native
@@ -3284,23 +3291,10 @@ import Testing
         #expect(
             store.recordFailures([
                 MLIndexFailureRecord(
-                    uid: semanticFailure, descriptor: entry.descriptor, kind: .permanent,
+                    uid: storedFailure, descriptor: entry.descriptor, kind: .permanent,
                     reason: "unsupported", attempts: 1)
             ]))
-        let service = MLSearchService(
-            descriptor: entry.descriptor, store: store, assetEmbedder: harness.provider.embedder,
-            textEncoder: FixedTextEncoder(), scorer: ReferenceDotProductScorer()
-        )
-        let first = await service.indexQuantum(
-            assets, libraryGeneration: 1, maximumAssets: 1, shouldContinue: { true }, observer: MLIndexPassObserver()
-        )
-        let second = await service.indexQuantum(
-            assets, libraryGeneration: 1, maximumAssets: 1, shouldContinue: { true }, observer: MLIndexPassObserver()
-        )
-        #expect(first.progress.permanentFailure == 1)
-        #expect(second.progress.permanentFailure == 1)
-        #expect(try await service.permanentlyUnavailableAssetUIDs(assets) == [semanticFailure])
-        harness.provider.sessionOverride = { _ in service }
+        harness.provider.embedder.fail([newFailure], with: .permanentFailure(reason: "unsupported"))
         await harness.lifecycle.start()
         await harness.lifecycle.enable(with: entry.id)
         #expect(
@@ -3308,8 +3302,42 @@ import Testing
                 guard case .ready(let progress) = await harness.lifecycle.currentSnapshot().indexingState else {
                     return false
                 }
-                return progress.permanentlyUnavailableAssets == 2
+                return progress.permanentlyUnavailableAssets == 3
             })
+        #expect(store.failureReadCount == 2, "one read plans the library and one read seeds the failed photos")
+        await harness.lifecycle.shutdown()
+    }
+
+    @Test func missingThumbnailsWaitForTheNextWakeWhileNativeWorkContinues() async throws {
+        let payload = Data("model".utf8)
+        let (entry, url) = downloadableEntry(id: "missing-thumbnails", payload: payload)
+        let assets = (0..<4).map { uid("missing\($0)") }
+        let native = RecordingNativeSearch(results: [], unfinishedQuanta: 6)
+        let harness = try makeHarness(
+            catalog: .init(entries: [entry]), payloads: [url: payload], assets: assets,
+            closedGateRecheckDelay: .seconds(60), nativeSearch: native)
+        defer { try? FileManager.default.removeItem(at: harness.layout.rootDirectory) }
+        let embedder = harness.provider.embedder
+        embedder.fail(assets, with: .transientFailure)
+        harness.governor.set(false)
+        await harness.lifecycle.start()
+        await harness.lifecycle.enable(with: entry.id)
+        #expect(
+            await waitUntil {
+                if case .waiting = await harness.lifecycle.currentSnapshot().phase { return true }
+                return false
+            })
+
+        harness.governor.set(true)
+        for round in 1...2 {
+            await harness.lifecycle.noteConditionsChanged()
+            #expect(
+                await waitUntil {
+                    guard case .waiting = await harness.lifecycle.currentSnapshot().indexingState else { return false }
+                    return native.indexCount > 6 && embedder.totalCalls >= round * assets.count
+                })
+            #expect(embedder.totalCalls == round * assets.count, "each wake tries every missing thumbnail once")
+        }
         await harness.lifecycle.shutdown()
     }
 

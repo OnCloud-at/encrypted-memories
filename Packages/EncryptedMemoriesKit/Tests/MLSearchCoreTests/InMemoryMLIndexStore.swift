@@ -14,7 +14,11 @@ public final class InMemoryMLIndexStore: MLIndexStore, @unchecked Sendable {
     private var recordsByDescriptor: [MLModelDescriptor: [PhotoUID: MLEmbeddingRecord]] = [:]
     private var failuresByDescriptor: [MLModelDescriptor: [PhotoUID: MLIndexFailureRecord]] = [:]
     private var generations: [MLModelDescriptor: UInt64] = [:]
+    private var failureReads = 0
     private let lock = NSLock()
+
+    /// Library-wide failure reads, which a planned pass and the suppression state each cost once.
+    var failureReadCount: Int { lock.withLock { failureReads } }
 
     public init() {}
 
@@ -164,6 +168,7 @@ public final class InMemoryMLIndexStore: MLIndexStore, @unchecked Sendable {
         from uids: [PhotoUID]
     ) -> [PhotoUID: MLIndexFailureRecord] {
         lock.withLock {
+            failureReads += 1
             guard let bucket = failuresByDescriptor[descriptor] else { return [:] }
             return Dictionary(
                 uniqueKeysWithValues: uids.compactMap { uid in
