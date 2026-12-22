@@ -735,10 +735,10 @@ public enum UploadRemoteContentIndexHealth: Sendable, Equatable {
 /// Persistent, platform-neutral cache for account-wide content dedupe. Proton-specific code owns
 /// remote enumeration and event decoding; Core owns the transactional storage contract.
 public protocol UploadRemoteContentIndexStore: Sendable {
-    /// At most `limit` indexed links that hold this content.
+    /// At most `limit` indexed links that hold this content. Nil after a failed read, which never proves a miss.
     func remoteContentRecords(
         contentHash: String, hashKeyEpoch: String, limit: Int
-    ) -> [UploadRemoteContentIndexRecord]
+    ) -> [UploadRemoteContentIndexRecord]?
     func remoteContentIndexCheckpoint(hashKeyEpoch: String) -> UploadRemoteContentIndexCheckpoint?
     func hasRemoteAssetIndexCheckpoint(hashKeyEpoch: String) -> Bool
     func remoteAssetRecords(

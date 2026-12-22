@@ -1,7 +1,7 @@
 /// The favorite state of one library host: the server favorites, the writes in flight, and whether a read is known.
 ///
-/// Every host keeps one value and runs the backend calls itself. This type owns the transitions, so an optimistic
-/// write, its rollback, and a server read that overlaps a write behave the same on every platform.
+/// Every host keeps one value and passes its backend calls to `setFavorite` and `reload`. This type owns the order
+/// and the transitions, so a write, its rollback, and an overlapping server read behave the same on every platform.
 public struct FavoriteState: Sendable, Equatable {
     public enum Availability: Sendable, Equatable {
         /// No server read has finished since the last reset.
@@ -130,16 +130,53 @@ public struct FavoriteState: Sendable, Equatable {
         inFlight.subtract(request.requested)
     }
 
-    /// Runs a planned write through `write` and returns the identities that failed.
-    public static func perform(
-        _ request: FavoriteMutationRequest,
-        write: ([PhotoUID], Bool) async throws -> Void
-    ) async -> Set<PhotoUID> {
-        do {
-            try await write(Array(request.requested), request.target)
-            return []
-        } catch {
-            return FavoriteMutationPolicy.failedUIDs(after: error, requested: request.requested)
+    /// Gives a selection one favorite direction and returns false when a part failed. Photos that wait for backup
+    /// store their intent through `pending` first (nil without a backup session), then failed Proton photos roll
+    /// back. A change that `isCurrent` no longer accepts leaves `state` alone and reports no failure.
+    public static func setFavorite(
+        _ selection: Set<PhotoUID>,
+        shown: Set<PhotoUID>,
+        pending: (([PhotoUID], Bool) async -> Bool)?,
+        remote: ([PhotoUID], Bool) async throws -> Void,
+        isCurrent: () -> Bool = { true },
+        state: (_ change: (inout FavoriteState) -> Void) -> Void,
+        isolation: isolated (any Actor)? = #isolation
+    ) async -> Bool {
+        guard let target = FavoriteMutationPolicy.target(for: selection, current: shown) else { return true }
+        let split = LocalPendingSplit(selection)
+        var pendingStored = true
+        if !split.local.isEmpty { pendingStored = await pending?(split.local, target) ?? false }
+        guard isCurrent() else { return true }
+        var request: FavoriteMutationRequest?
+        state { request = $0.beginWrite(selection: Set(split.remote), target: target) }
+        guard let request else { return pendingStored }
+        var failed: Set<PhotoUID> = []
+        do { try await remote(Array(request.requested), target) } catch {
+            failed = FavoriteMutationPolicy.failedUIDs(after: error, requested: request.requested)
+        }
+        guard isCurrent() else { return true }
+        state { $0.finishWrite(request, failed: failed) }
+        return pendingStored && failed.isDisjoint(with: request.requested)
+    }
+
+    /// Reads the server favorites again, also after a trash or restore changed which photos can carry them. When
+    /// the read fails, the `trashed` photos still lose their hearts.
+    public static func reload(
+        trashed: Set<PhotoUID> = [],
+        read: () async -> Set<PhotoUID>?,
+        isCurrent: () -> Bool = { true },
+        state: (_ change: (inout FavoriteState) -> Void) -> Void,
+        isolation: isolated (any Actor)? = #isolation
+    ) async {
+        guard isCurrent() else { return }
+        var load: Read?
+        state { load = $0.beginLoad() }
+        let loaded = await read()
+        guard isCurrent(), let load else { return }
+        state {
+            guard !Task.isCancelled else { return $0.cancelLoad(load) }
+            $0.finishLoad(loaded, for: load)
+            if loaded == nil { $0.removeTrashed(trashed) }
         }
     }
 }

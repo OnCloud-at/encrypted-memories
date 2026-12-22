@@ -2576,7 +2576,8 @@ public final class PhotoLibraryBackupController {
                 _ = await statusProjector.projectNow(
                     context: request.context,
                     generation: generation,
-                    revision: request.revision
+                    revision: request.revision,
+                    reusingUnchangedSummary: true
                 )
             }
         }

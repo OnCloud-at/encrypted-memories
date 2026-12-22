@@ -5553,6 +5553,13 @@
         "en": { "stringUnit": { "state": "translated", "value": "%lld Items Selected" } }
       }
     },
+    "selection.favorite_failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": { "stringUnit": { "state": "translated", "value": "Einige Favoriten konnten nicht aktualisiert werden. Fehlgeschlagene Änderungen wurden zurückgesetzt." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Some favorites couldn’t be updated. Failed changes were restored." } }
+      }
+    },
     "selection.one_selected": {
       "extractionState": "manual",
       "localizations": {

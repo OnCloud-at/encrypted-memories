@@ -125,7 +125,7 @@ final class MobileGridSelectionController {
     }
 
     func performFavorite(
-        failureMessage: String = String(localized: "selection.favorite_failed"),
+        failureMessage: String = L10n.string("selection.favorite_failed"),
         _ action: @escaping @MainActor (Set<PhotoUID>) async -> Bool
     ) {
         let uids = selected

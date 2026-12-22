@@ -251,25 +251,19 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
         try await findDuplicates(contentHash: contentHash, limit: 1).first
     }
 
+    /// A readable index without a match permits the upload, also while some remote photos have no readable content
+    /// hash. A failed read does not.
     func findDuplicates(contentHash: String, limit: Int) async throws -> [RemotePhotoDuplicate] {
         let material = try await resolveMaterial()
         try await refreshRemoteContentIndex(material: material)
-        let records = contentIndexStore.remoteContentRecords(
-            contentHash: contentHash,
-            hashKeyEpoch: material.epoch,
-            limit: limit
-        )
-        let health = contentIndexStore.remoteContentIndexHealth(hashKeyEpoch: material.epoch)
-        if records.isEmpty, case .degraded(_, let unresolvedCount) = health {
-            DebugLog.log(
-                "[Dedupe] content miss with incomplete remote metadata; continuing availability-first unresolved=\(unresolvedCount)"
-            )
+        guard
+            let records = contentIndexStore.remoteContentRecords(
+                contentHash: contentHash, hashKeyEpoch: material.epoch, limit: limit)
+        else { throw UploadError.internalFailure(.duplicateIndexUnavailable) }
+        return records.map { record in
+            RemotePhotoDuplicate(
+                nameHash: "", contentHash: contentHash, linkState: .active, linkID: record.remoteLinkID)
         }
-        return try ProtonRemoteContentIndexLookup.duplicates(
-            contentHash: contentHash,
-            records: records,
-            health: health
-        )
     }
 
     func relatedPhotoLinkIDs(ofMainLinkID mainLinkID: String) async throws -> Set<String> {
@@ -1489,28 +1483,6 @@ actor ProtonUploadDedupeService: UploadDuplicateChecking {
                 .joined(separator: ",")
             DebugLog.log(
                 "[Dedupe] degraded remote metadata unresolved=\(rows.unresolvedIssues.count) reasons=\(counts)"
-            )
-        }
-    }
-}
-
-/// Narrow availability-first rule: an exact indexed match still wins; a readable index with remote
-/// rows missing encrypted SHA-1 metadata permits upload on a content miss; local index failure does not.
-enum ProtonRemoteContentIndexLookup {
-    static func duplicates(
-        contentHash: String,
-        records: [UploadRemoteContentIndexRecord],
-        health: UploadRemoteContentIndexHealth
-    ) throws -> [RemotePhotoDuplicate] {
-        guard !records.isEmpty || health != .unavailable else {
-            throw UploadError.internalFailure(.duplicateIndexUnavailable)
-        }
-        return records.map { record in
-            RemotePhotoDuplicate(
-                nameHash: "",
-                contentHash: contentHash,
-                linkState: .active,
-                linkID: record.remoteLinkID
             )
         }
     }

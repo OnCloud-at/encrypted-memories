@@ -5,6 +5,7 @@ import ProtonCoreCryptoDrivePatchedGoImplementation
 import ProtonCoreCryptoGoInterface
 import ProtonDriveSDK
 import SQLite3
+import SQLiteTestSupport
 import Testing
 import UploadTestSupport
 
@@ -561,6 +562,46 @@ extension DriveSessionStubSuite {
             #expect(snapshot.passes[SupportMeasurementKind.indexRebuild.rawValue].started == 0)
         }
 
+        /// Each photo of a backup runs this lookup, so it reads the rows of one content and never counts the index.
+        /// A read that fails proves no miss: a miss uploads the photo.
+        @Test func aContentLookupNeverCountsTheIndexAndRefusesAFailedRead() async throws {
+            StubURLProtocol.reset()
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let content = try #require(
+                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
+            defer { content.close() }
+            #expect(
+                content.seedRemoteContentIndex(
+                    [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
+                    unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
+            routeEmptyEvents(from: "one", to: "two")
+            let service = makeService(content: content, lineage: nil)
+            try await service.prepareRemoteIndex { _ in }
+
+            let connection = try #require(
+                Mirror(reflecting: content).children.first { $0.label == "connection" }?.value
+                    as? SQLiteStoreConnection)
+            let counts = SQLiteStatementFaults(on: connection, fails: false) {
+                $0.contains("COUNT(*) FROM remote_content_index")
+            }
+            let match = try #require(await service.findDuplicate(contentHash: "hash"))
+            #expect(match.linkID == "main")
+            #expect(match.linkState == .active)
+            #expect(try await service.findDuplicate(contentHash: "other") == nil)
+            counts.stop()
+            #expect(counts.matchedCount == 0)
+
+            let failure = SQLiteStatementFaults(on: connection) {
+                $0.contains("SELECT remote_link FROM remote_content_index")
+            }
+            defer { failure.stop() }
+            await #expect(throws: UploadError.internalFailure(.duplicateIndexUnavailable)) {
+                _ = try await service.findDuplicate(contentHash: "other")
+            }
+        }
+
         @Test func missingBehindOrFailedLineageUsesTheContentEventPath() async throws {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -602,7 +643,7 @@ extension DriveSessionStubSuite {
                 try await refresh(content: content, lineage: lineage)
                 #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "two")
                 #expect(
-                    content.remoteContentRecords(contentHash: "hash", hashKeyEpoch: "epoch", limit: 1).first?
+                    content.remoteContentRecords(contentHash: "hash", hashKeyEpoch: "epoch", limit: 1)?.first?
                         .remoteLinkID == "main")
                 #expect(StubURLProtocol.requests().map(\.path) == ["/drive/volumes/vol1/events/one"])
                 if let lineage {
@@ -970,7 +1011,7 @@ extension DriveSessionStubSuite {
             let service = makeService(content: content, lineage: nil)
             await service.recordUploaded(contentHash: "early", remoteLinkID: "link-early")
             #expect(
-                content.remoteContentRecords(contentHash: "early", hashKeyEpoch: "epoch", limit: 1).first != nil,
+                content.remoteContentRecords(contentHash: "early", hashKeyEpoch: "epoch", limit: 1)?.first != nil,
                 "before the shutdown")
             // A new record ends a staged build, so the build starts after it.
             #expect(
@@ -987,7 +1028,7 @@ extension DriveSessionStubSuite {
                 content.remoteContentIndexBuildCheckpoint(hashKeyEpoch: "epoch") != nil,
                 "the invalidation after the shutdown leaves the staged build alone")
             #expect(
-                content.remoteContentRecords(contentHash: "late", hashKeyEpoch: "epoch", limit: 1).first == nil,
+                content.remoteContentRecords(contentHash: "late", hashKeyEpoch: "epoch", limit: 1)?.first == nil,
                 "no write after the shutdown")
         }
 
@@ -1215,7 +1256,7 @@ extension DriveSessionStubSuite {
             try await refresh(content: content, lineage: lineage)
             #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "three")
             #expect(
-                content.remoteContentRecords(contentHash: "hash", hashKeyEpoch: "epoch", limit: 1).first?.remoteLinkID
+                content.remoteContentRecords(contentHash: "hash", hashKeyEpoch: "epoch", limit: 1)?.first?.remoteLinkID
                     == "main")
             #expect(lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint("three")) == .incomplete)
             #expect(
@@ -1452,7 +1493,7 @@ extension DriveSessionStubSuite {
                 json: #"{"Code":1000,"Photos":[{"LinkID":"main","CaptureTime":1,"Tags":[],"RelatedPhotos":[]}]}"#)
             try await refresh(content: content, lineage: lineage)
             #expect(
-                content.remoteContentRecords(contentHash: "hash", hashKeyEpoch: "epoch", limit: 1).first?.remoteLinkID
+                content.remoteContentRecords(contentHash: "hash", hashKeyEpoch: "epoch", limit: 1)?.first?.remoteLinkID
                     == "main")
             #expect(lineage.health(hashKeyEpoch: "epoch", contentCheckpoint: checkpoint("one")) == .incomplete)
             #expect(StubURLProtocol.requests().map(\.path).filter { $0.contains("fetch_metadata") }.isEmpty)
@@ -1969,7 +2010,7 @@ extension DriveSessionStubSuite {
             }
             #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "one")
             #expect(
-                content.remoteContentRecords(contentHash: "hash", hashKeyEpoch: "epoch", limit: 1).first?.remoteLinkID
+                content.remoteContentRecords(contentHash: "hash", hashKeyEpoch: "epoch", limit: 1)?.first?.remoteLinkID
                     == "main")
             #expect(lineage.hasCheckpoint(hashKeyEpoch: "epoch", eventID: "one"))
             #expect(lineage.activeMainLinkIDs(forExternalIdentifier: "cloud", hashKeyEpoch: "epoch") == ["main"])

@@ -1203,7 +1203,7 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
         try await waitUntil { await MainActor.run { !selection.isFavoriting } }
         #expect(selection.isSelecting)
         #expect(selection.selected == [first, second])
-        #expect(selection.actionError?.message == String(localized: "selection.favorite_failed"))
+        #expect(selection.actionError?.message == L10n.string("selection.favorite_failed"))
     }
 
     @Test func livePhotoMotionTaskIdentityIgnoresImageViewportChanges() {

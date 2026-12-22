@@ -1,5 +1,6 @@
 import Foundation
 import PhotosCore
+import SQLiteTestSupport
 import XCTest
 
 @testable import UploadCore
@@ -1162,20 +1163,28 @@ final class BackupStatusProjectorTests: XCTestCase {
         }
     }
 
-    /// An explicit projection always reads the queue, also when nothing changed since the last one, so its read can
-    /// still report an unknown summary.
-    func testAnExplicitProjectionReadsTheUnchangedQueueAgain() async throws {
+    /// The heartbeat reuses the counts of an unchanged queue for a minute, because the count of long waits also grows
+    /// with time. An explicit projection always reads the queue.
+    func testTheHeartbeatReusesTheCountsOfAnUnchangedQueueForAMinute() async throws {
         let queue = try XCTUnwrap(self.queue)
         XCTAssertTrue(queue.upsert(entry(id: "kept", state: .discovered)))
-        let projector = BackupStatusProjector(queue: queue)
+        let clock = BackupTestClock()
+        let projector = BackupStatusProjector(queue: queue, now: { clock.now })
         let generation = UUID()
-        await projector.start(generation: generation, context: BackupStatusProjectionContext(isRunning: true)) { _ in }
-        let read = try SQLiteReadInterrupt(in: queue, matching: "GROUP BY state, source_kind")
-        let result = await projector.projectNow(
-            context: BackupStatusProjectionContext(isRunning: true), generation: generation, revision: 1)
-        read.stop()
-        XCTAssertTrue(read.fired, "the explicit projection read the queue")
-        XCTAssertNil(result, "an unknown summary publishes nothing")
+        let context = BackupStatusProjectionContext(isRunning: true)
+        await projector.start(generation: generation, context: context) { _ in }
+        let reads = try SQLiteStatementFaults(in: queue, fails: false) { $0.contains("GROUP BY state, source_kind") }
+        defer { reads.stop() }
+        let heartbeat = await projector.projectNow(
+            context: context, generation: generation, revision: 1, reusingUnchangedSummary: true)
+        XCTAssertEqual(heartbeat?.progress.outstanding.count, 1)
+        XCTAssertEqual(reads.matchedCount, 0, "the heartbeat reuses the counts")
+        clock.advance(by: 60)
+        _ = await projector.projectNow(
+            context: context, generation: generation, revision: 2, reusingUnchangedSummary: true)
+        XCTAssertEqual(reads.matchedCount, 1, "the heartbeat reads again after a minute")
+        _ = await projector.projectNow(context: context, generation: generation, revision: 3)
+        XCTAssertEqual(reads.matchedCount, 2, "an explicit projection reads the unchanged queue")
         await projector.stop()
     }
 

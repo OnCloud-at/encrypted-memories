@@ -4,7 +4,9 @@ import Foundation
 /// system data counts as free.
 public enum DeviceStorage {
     public static func availableCapacity(at url: URL) -> Int64? {
-        (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+        var fresh = url
+        fresh.removeAllCachedResourceValues()  // A URL keeps the values that it read before.
+        return (try? fresh.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage
     }
 

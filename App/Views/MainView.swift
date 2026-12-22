@@ -179,6 +179,7 @@ struct MainView: View {
     private var favorites: Set<PhotoUID> { favoriteState.favorites }
     private var favoritesLoaded: Bool { favoriteState.availability == .available }
     @State private var favoriteState = FavoriteState()
+    @State private var favoriteFailed = false
     /// Offers to undo the last delete of photos that were not backed up yet.
     @State private var undoNotice: UndoNoticeContent?
     /// Refresh routes and the library activity banner state.
@@ -331,6 +332,7 @@ struct MainView: View {
             .applying { searchDiscoveryLifecycle($0) }
             .applying { mapAndPlacesLifecycle($0) }
             .applying { viewerFollowLifecycle($0) }
+            .applying { favoriteFailureAlert($0) }
             .task(id: temporalProjectionRequestID) {
                 await rebuildTemporalProjection()
             }
@@ -1807,37 +1809,27 @@ struct MainView: View {
 
     // MARK: - Favorites / trash
 
-    /// Applies an optimistic favorite mutation for `selection`, rejecting a call that overlaps any
-    /// mutation already in flight so a stale rollback cannot clobber a newer optimistic state.
+    /// Gives `selection` one favorite direction through the shared order and reports a failed part.
     private func mutateFavorites(_ selection: Set<PhotoUID>) {
-        // One direction for the whole selection; the backup applies it to pending photos after their upload.
-        guard let target = FavoriteMutationPolicy.target(for: selection, current: displayedFavorites) else { return }
-        let split = LocalPendingSplit(selection)
-        if !split.local.isEmpty, let session = model.pendingGrid {
-            Task { await session.setFavorite(split.local, favorite: target) }
-        }
-        guard let request = favoriteState.beginWrite(selection: Set(split.remote), target: target) else { return }
+        let shown = displayedFavorites
+        let pendingGrid = model.pendingGrid
         Task {
-            let failed = await FavoriteState.perform(request) { try await backend.setFavorites($0, $1) }
-            favoriteState.finishWrite(request, failed: failed)
+            let succeeded = await FavoriteState.setFavorite(
+                selection, shown: shown,
+                pending: pendingGrid.map { grid in { await grid.setFavorite($0, favorite: $1) } },
+                remote: { try await backend.setFavorites($0, $1) }, state: { $0(&favoriteState) })
+            if !succeeded { favoriteFailed = true }
         }
     }
 
-    /// Reads the server favorites, also after a trash or restore changed which photos can carry them. When the
-    /// read fails, the `trashed` photos still lose their hearts.
-    private func reloadFavorites(
-        trashed: Set<PhotoUID> = [], isCurrent: @MainActor () -> Bool = { true }
-    ) async {
-        guard isCurrent() else { return }
-        let read = favoriteState.beginLoad()
-        let loaded = try? await backend.favoriteUIDs()
-        guard isCurrent() else { return }
-        guard !Task.isCancelled else {
-            favoriteState.cancelLoad(read)
-            return
-        }
-        favoriteState.finishLoad(loaded, for: read)
-        if loaded == nil { favoriteState.removeTrashed(trashed) }
+    private func favoriteFailureAlert<Content: View>(_ view: Content) -> some View {
+        view.alert(L10n.string("selection.favorite_failed"), isPresented: $favoriteFailed) {}
+    }
+
+    private func reloadFavorites(trashed: Set<PhotoUID> = [], isCurrent: () -> Bool = { true }) async {
+        await FavoriteState.reload(
+            trashed: trashed, read: { try? await backend.favoriteUIDs() }, isCurrent: isCurrent,
+            state: { $0(&favoriteState) })
     }
 
     /// Indicates whether every selected photo is a favorite.
