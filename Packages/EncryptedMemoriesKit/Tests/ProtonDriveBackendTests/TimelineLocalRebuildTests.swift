@@ -172,8 +172,7 @@ struct TimelineLocalRebuildTests {
 
     @Test func theBasisIsTheRawCursorOfASavedLoadAndOfNothingElse() throws {
         let revisions = TimelineLocalRevisions(mediaType: 1, order: 1)
-        let commit = TimelineLoadCommitPolicy.decide(
-            startEventToken: Self.cursor, endEventToken: Self.cursor, enrichmentComplete: true)
+        let commit = TimelineLoadCommitPolicy.decide(startEventToken: Self.cursor, enrichmentComplete: true)
         let basis = try #require(
             TimelineLocalRebuild.basis(
                 persistedValidationToken: commit.persistedValidationToken, eventToken: commit.monitorBaseline,
@@ -195,8 +194,7 @@ struct TimelineLocalRebuildTests {
             TimelineLocalRebuild.basis(
                 persistedValidationToken: commit.persistedValidationToken, eventToken: commit.monitorBaseline,
                 revisions: revisions, saved: false) == nil)
-        let incomplete = TimelineLoadCommitPolicy.decide(
-            startEventToken: Self.cursor, endEventToken: Self.cursor, enrichmentComplete: false)
+        let incomplete = TimelineLoadCommitPolicy.decide(startEventToken: Self.cursor, enrichmentComplete: false)
         #expect(incomplete.persistedValidationToken == nil)
         #expect(
             TimelineLocalRebuild.basis(

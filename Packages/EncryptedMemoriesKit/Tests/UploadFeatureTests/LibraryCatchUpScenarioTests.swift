@@ -277,8 +277,7 @@ private actor CatchUpEditRepository: PhotosRepository, PhotoLibraryProvider, Lib
                 throw TimelineInventoryVisibilityError.remoteChangesNotVisible(awaited.count)
             }
         }
-        let decision = TimelineLoadCommitPolicy.decide(
-            startEventToken: start, endEventToken: currentCursor, enrichmentComplete: true)
+        let decision = TimelineLoadCommitPolicy.decide(startEventToken: start, enrichmentComplete: true)
         persistedCursor = decision.persistedValidationToken
         let sections = [
             TimelineSection(id: "all", date: listed.first?.captureTime ?? .distantPast, title: "", items: listed)
