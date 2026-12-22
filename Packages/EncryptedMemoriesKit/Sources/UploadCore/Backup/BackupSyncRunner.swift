@@ -223,6 +223,8 @@ public actor BackupSyncRunner {
     /// Durable per-source events for the pending grid: duplicate-check evidence, handoffs, exclusion and
     /// ring progress.
     private let events: (any BackupItemEventSink)?
+    /// The person's exclusions for a runner without `events`, such as the one of Album Sync.
+    private let exclusions: (any UploadBackupExclusionFiltering)?
 
     public init(
         queue: any UploadBackupSyncQueueStore,
@@ -239,12 +241,14 @@ public actor BackupSyncRunner {
         markSourceUnavailable: (@Sendable (UploadSourceIdentity) -> Bool)? = nil,
         clock: any BackupSchedulerClock = BackupContinuousClock(),
         events: (any BackupItemEventSink)? = nil,
+        exclusions: (any UploadBackupExclusionFiltering)? = nil,
         localReadFailureHints: BackupLocalReadFailureHintStore? = nil,
         now: @Sendable @escaping () -> Date = { Date() },
         remoteCopyWaitJitter: @Sendable @escaping () -> Double = { Double.random(in: 0..<1) }
     ) {
         self.queue = queue
         self.events = events
+        self.exclusions = exclusions
         self.localReadFailureHints = localReadFailureHints
         self.preflight = preflight
         self.resolver = resolver
@@ -1060,7 +1064,7 @@ public actor BackupSyncRunner {
         peek.removeSubrange(min(window, peek.count)...)
         // A photo whose pending row this build cannot read waits at its claim; its name goes to Proton only once its
         // row reads again (#982).
-        if let events { peek.removeAll { events.exclusion(of: $0.source) == .unreadable } }
+        peek.removeAll { exclusion(of: $0.source) == .unreadable }
         guard !peek.isEmpty else { return }
         let descriptors = peek.map { entry in
             UploadResourceDescriptor(
@@ -1117,7 +1121,7 @@ public actor BackupSyncRunner {
         // A photo with a pending row that this build cannot read waits before its file is exported or hashed: a newer
         // build may have excluded it. A dismissed photo keeps its check, and a saved upload receipt stays. Every
         // revision of the photo waits like this, without a problem. The check before each transfer stays (#982).
-        if events?.exclusion(of: checkingEntry.source) == .unreadable {
+        if exclusion(of: checkingEntry.source) == .unreadable {
             if isSourceRecheck {
                 rememberDeferredSource(checkingEntry)
                 preserveDismissedSourceRecheck(checkingEntry)
@@ -1527,14 +1531,20 @@ public actor BackupSyncRunner {
     /// A source whose pending row this build cannot read, for example one that a newer build wrote.
     private struct PendingSourceUnreadableError: Error {}
 
+    /// Nil when the answer is unknown. A runner without `events` and `exclusions` has no source to leave out.
+    private func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? {
+        if let events { return events.exclusion(of: source) }
+        guard let exclusions else { return .included }
+        return exclusions.exclusion(of: source)
+    }
+
     /// Checked right before every resource transfer, primary and secondary. A source that the person
     /// excluded is removed like a local deletion. A source with a pending row that this build cannot read waits,
     /// and its rows stay: `PendingSourceUnreadableError`. An unknown answer ends the pass without removing
     /// anything, so no photo uploads while its exclusion cannot be read.
     private func admitsTransfer(for source: UploadSourceIdentity) async throws -> Bool {
         guard !sourceWasRemoved(source) else { return false }
-        guard let events else { return true }
-        switch events.exclusion(of: source) {
+        switch exclusion(of: source) {
         case .included?:
             return true
         case .excluded?:
@@ -1585,7 +1595,7 @@ public actor BackupSyncRunner {
         else { return true }
         // The store refuses the record of a photo whose pending row it cannot read; that photo waits (#982).
         let error: Error =
-            events?.exclusion(of: entry.source) == .unreadable
+            exclusion(of: entry.source) == .unreadable
             ? PendingSourceUnreadableError() : UploadError.internalFailure(.pendingHandoffNotSaved)
         retryOrPark(entry, from: state, error: error)
         return false

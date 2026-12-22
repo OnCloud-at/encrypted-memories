@@ -352,7 +352,7 @@ public final class PendingBackupEventRecorder: BackupItemEventSink, @unchecked S
     }
 
     public func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? {
-        store.exclusions(kind: source.kind, among: [source.identifier]).map { $0[source.identifier] ?? .included }
+        store.exclusion(of: source)
     }
 
     public func reportProgress(source: UploadSourceIdentity, revision: UploadBackupRevision, step: Int?) {
