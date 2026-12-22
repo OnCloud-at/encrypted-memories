@@ -194,10 +194,12 @@ struct MobilePhotoViewer: View {
                             }
                         },
                         chromeVisible: chromeVisible,
-                        onToggleChrome: toggleChrome,
+                        onToggleChrome: { setChrome(visible: !chromeVisible) },
+                        onShowChrome: { setChrome(visible: true) },
                         onTransportChange: { transport, isShown in
-                            guard isShown || videoTransport == transport else { return }
-                            withAnimation(chromeAnimation) { videoTransport = isShown ? transport : nil }
+                            withAnimation(chromeAnimation) {
+                                videoTransport = .current(videoTransport, after: transport, isShown: isShown)
+                            }
                         },
                         onCloseRequested: { dismiss() }
                     )
@@ -248,7 +250,8 @@ struct MobilePhotoViewer: View {
             .background {
                 if chromeVisible, let videoTransport {
                     MobileViewerIdleHide(
-                        transport: videoTransport, activity: chromeActivity, showsInfo: showInfo, hide: toggleChrome)
+                        transport: videoTransport, activity: chromeActivity, showsInfo: showInfo
+                    ) { setChrome(visible: false) }
                 }
             }
             .background { keyboardCommands }
@@ -385,8 +388,8 @@ struct MobilePhotoViewer: View {
         MobileViewerMotionPolicy.chrome(reduceMotion: reduceMotion)
     }
 
-    private func toggleChrome() {
-        withAnimation(chromeAnimation) { chromeVisible.toggle() }
+    private func setChrome(visible: Bool) {
+        withAnimation(chromeAnimation) { chromeVisible = visible }
     }
 
     /// The route filmstrip over the bottom of the media, and above it the time line of a video. It stays mounted while
@@ -1351,6 +1354,7 @@ private struct MobileViewerPage: View {
     let onLiveTextAvailable: (PhotoUID, Bool) -> Void
     let chromeVisible: Bool
     let onToggleChrome: () -> Void
+    let onShowChrome: () -> Void
     let onTransportChange: (ViewerVideoTransport, Bool) -> Void
     let onCloseRequested: () -> Void
 
@@ -1362,6 +1366,7 @@ private struct MobileViewerPage: View {
                 libraryModel: libraryModel,
                 chromeVisible: chromeVisible,
                 onToggleChrome: onToggleChrome,
+                onShowChrome: onShowChrome,
                 onTransportChange: onTransportChange,
                 onCloseRequested: onCloseRequested
             )
@@ -1930,6 +1935,7 @@ private struct MobileVideoPage: View {
     let libraryModel: MobileLibraryModel
     let chromeVisible: Bool
     let onToggleChrome: () -> Void
+    let onShowChrome: () -> Void
     /// Hands the playback of this page to the viewer while the page is current.
     let onTransportChange: (ViewerVideoTransport, Bool) -> Void
     let onCloseRequested: () -> Void
@@ -2046,9 +2052,9 @@ private struct MobileVideoPage: View {
             sceneIsActive = phase == .active
             updatePlaybackHold()
         }
-        // A failed video has no tap that brings the bars back, and Close is in them.
-        .onChange(of: failure != nil) { _, failed in
-            if failed, isCurrent, !chromeVisible { onToggleChrome() }
+        // A failed video has no tap that brings the bars back, and Close is in them. The person can also return to it.
+        .onChange(of: isCurrent && failure != nil) { _, showsFailure in
+            if showsFailure { onShowChrome() }
         }
         .onDisappear {
             teardown()

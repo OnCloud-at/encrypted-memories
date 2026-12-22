@@ -36,6 +36,14 @@ public final class ViewerVideoTransport: Equatable {
 
     nonisolated public static func == (lhs: ViewerVideoTransport, rhs: ViewerVideoTransport) -> Bool { lhs === rhs }
 
+    /// The transport that the controls use after a page shows or ends its own. A former page can end after the current one
+    /// started, and it never takes the controls from it.
+    public static func current(
+        _ current: ViewerVideoTransport?, after transport: ViewerVideoTransport, isShown: Bool
+    ) -> ViewerVideoTransport? {
+        isShown ? transport : current == transport ? nil : current
+    }
+
     public var isLoading: Bool { isPlaying && !isProgressing && !isScrubbing }
     /// The picture moves by itself.
     public var isRunning: Bool { isPlaying && isProgressing && !isScrubbing }

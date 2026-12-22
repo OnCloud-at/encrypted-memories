@@ -1,4 +1,3 @@
-import AVFoundation
 import PhotoViewerCore
 import PhotosCore
 import SwiftUI
@@ -58,6 +57,7 @@ struct MobileViewerBarFade: UIViewControllerRepresentable {
         override func viewWillDisappear(_ animated: Bool) {
             super.viewWillDisappear(animated)
             touches.view?.removeGestureRecognizer(touches)
+            touches.forgetTouches()
         }
 
         func apply() {

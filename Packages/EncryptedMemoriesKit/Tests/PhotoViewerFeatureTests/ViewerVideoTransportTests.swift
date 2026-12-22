@@ -5,7 +5,8 @@ import Testing
 
 @MainActor
 @Suite struct ViewerVideoTransportTests {
-    /// A fast finger sees pictures because no seek cancels another one, and its release reaches the exact place.
+    /// A fast finger sees pictures because no seek cancels another one, and its release reaches the exact place. A former
+    /// page cannot take the controls from the current one.
     @Test func scrubbingRunsOneSeekAtATimeAndEndsAtTheExactPlace() async {
         let player = SeekRecorder()
         let transport = ViewerVideoTransport(player: player)
@@ -24,6 +25,11 @@ import Testing
         #expect(player.places == [4, 6, 7])
         #expect(player.exact.last == true)
         #expect(transport.isPlaying, "Scrubbing keeps the playback")
+
+        let former = ViewerVideoTransport(player: SeekRecorder())
+        #expect(ViewerVideoTransport.current(former, after: transport, isShown: true) == transport)
+        #expect(ViewerVideoTransport.current(transport, after: former, isShown: false) == transport)
+        #expect(ViewerVideoTransport.current(transport, after: transport, isShown: false) == nil)
     }
 
     @Test func onlyARunningVideoWithoutAnyInputHidesItsControls() {

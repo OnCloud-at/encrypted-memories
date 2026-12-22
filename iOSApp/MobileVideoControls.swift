@@ -142,6 +142,9 @@ final class MobileViewerTouchMonitor: UIGestureRecognizer {
     override func canBePrevented(by preventing: UIGestureRecognizer) -> Bool { false }
     override func canPrevent(_ prevented: UIGestureRecognizer) -> Bool { false }
 
+    /// A recognizer that left the window hears nothing about the end of its touches.
+    func forgetTouches() { active = [] }
+
     private func end(_ touches: Set<UITouch>) {
         active.subtract(touches)
         if active.isEmpty { state = .failed }
@@ -168,7 +171,8 @@ struct MobileViewerIdleHide: View {
             repeat {
                 try? await Task.sleep(for: ViewerChromeIdlePolicy.delay)
             } while !Task.isCancelled && activity.hasPresentation
-            if !Task.isCancelled { hide() }
+            // The video can fail in the moment in which the time ends. Its page then needs the controls.
+            if !Task.isCancelled, transport.isRunning { hide() }
         }
     }
 }
