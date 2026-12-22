@@ -135,9 +135,9 @@ final class UploadIdentityManifestBindingFailureTests: XCTestCase {
         try assertBindFailureRecorded()
     }
 
-    func testRemoteContentRecordsWithAnEpochThatDoesNotBindAreEmptyAndRecordTheFailure() throws {
+    func testRemoteContentRecordsWithAnEpochThatDoesNotBindAreUnknownAndRecordTheFailure() throws {
         try lowerLengthLimit()
-        XCTAssertEqual(store.remoteContentRecords(contentHash: "c", hashKeyEpoch: longLink, limit: 5), [])
+        XCTAssertNil(store.remoteContentRecords(contentHash: "c", hashKeyEpoch: longLink, limit: 5))
         try assertBindFailureRecorded()
     }
 

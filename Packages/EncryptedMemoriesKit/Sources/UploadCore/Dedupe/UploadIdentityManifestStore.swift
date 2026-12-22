@@ -552,7 +552,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
         contentHash: String,
         hashKeyEpoch: String,
         limit: Int
-    ) -> [UploadRemoteContentIndexRecord] {
+    ) -> [UploadRemoteContentIndexRecord]? {
         connection.withLock {
             var stmt: OpaquePointer?
             guard
@@ -561,17 +561,19 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                     "SELECT remote_link FROM remote_content_index WHERE key_epoch=? AND content_hash=? LIMIT ?;",
                     -1, &stmt, nil
                 ) == SQLITE_OK
-            else { return [] }
+            else { return nil }
             defer { sqlite3_finalize(stmt) }
             do {
                 try connection.bindText(stmt, 1, hashKeyEpoch)
                 try connection.bindText(stmt, 2, contentHash)
             } catch {
-                return []
+                return nil
             }
             sqlite3_bind_int64(stmt, 3, Int64(max(0, limit)))
             var records: [UploadRemoteContentIndexRecord] = []
-            while sqlite3_step(stmt) == SQLITE_ROW {
+            var stepResult = sqlite3_step(stmt)
+            while stepResult == SQLITE_ROW {
+                defer { stepResult = sqlite3_step(stmt) }
                 guard let remoteLinkID = columnText(stmt, 0) else { continue }
                 records.append(
                     UploadRemoteContentIndexRecord(
@@ -580,7 +582,7 @@ public final class UploadIdentityManifestStore: UploadIdentityStore, UploadRemot
                         remoteLinkID: remoteLinkID
                     ))
             }
-            return records
+            return stepResult == SQLITE_DONE ? records : nil
         }
     }
 

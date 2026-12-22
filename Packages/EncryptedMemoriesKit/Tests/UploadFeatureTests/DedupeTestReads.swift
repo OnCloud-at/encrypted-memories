@@ -56,7 +56,7 @@ extension UploadIdentityStore {
 extension UploadRemoteContentIndexStore {
     /// One record of `remoteContentRecords`.
     func remoteContentRecord(contentHash: String, hashKeyEpoch: String) -> UploadRemoteContentIndexRecord? {
-        remoteContentRecords(contentHash: contentHash, hashKeyEpoch: hashKeyEpoch, limit: 1).first
+        remoteContentRecords(contentHash: contentHash, hashKeyEpoch: hashKeyEpoch, limit: 1)?.first
     }
 }
 
