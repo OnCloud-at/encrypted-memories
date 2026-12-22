@@ -17,8 +17,6 @@ public typealias PhotosBackend = PhotosRepository
     & PhotoLibrarySaving
     & TrashProvider
 
-/// The video-block cache budget is not part of this policy. `DiskCacheBudgetPolicy.videoBudget` is the
-/// single source, and `VideoByteRangeCache` applies it.
 public struct ProtonDriveBackendPolicy: Sendable, Equatable {
     public let sdkCacheDirectory: URL
     public let libraryDatabaseBaseDirectory: URL

@@ -289,7 +289,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
             ) async throws -> Void = { bridge, uid, allowsExpensiveNetwork, consume in
                 let source = try await bridge.fileSource()
                 try await source.streamOriginalBytes(
-                    uid: uid, allowsExpensiveNetwork: allowsExpensiveNetwork, onChunk: consume, onProgress: { _ in })
+                    uid: uid, allowsExpensiveNetwork: allowsExpensiveNetwork, keepsBlocks: false, onChunk: consume,
+                    onProgress: { _ in })
             }
         var uploadTransport:
             @Sendable (isolated DriveSDKBridge, PhotoUploadRequest, UploadLogging) async throws -> PhotoUID = {
@@ -2562,7 +2563,8 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
         try await withViewerPriorityScope {
             try await ProtonRequestContext.$priority.withValue(.immediate) {
                 let source = try await fileSource()
-                try await source.streamOriginalBytes(uid: uid, onChunk: onChunk, onProgress: onProgress)
+                try await source.streamOriginalBytes(
+                    uid: uid, keepsBlocks: true, onChunk: onChunk, onProgress: onProgress)
             }
         }
     }

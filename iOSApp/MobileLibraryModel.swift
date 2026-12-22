@@ -66,8 +66,10 @@ import UploadCore
         let caches: AccountOwnerGraphFactory.Shutdown? =
             signingOut
             ? { @MainActor @Sendable in
-                guard let originalsCache else { return }
-                await Task.detached(priority: .utility) { originalsCache.clearForSignOut() }.value
+                await Task.detached(priority: .utility) {
+                    originalsCache?.clearForSignOut()
+                    VideoByteRangeCache.shared.clearAll()
+                }.value
             } : nil
         let logs: AccountOwnerGraphFactory.Shutdown? =
             signingOut ? { @MainActor @Sendable in await DebugLog.flush() } : nil

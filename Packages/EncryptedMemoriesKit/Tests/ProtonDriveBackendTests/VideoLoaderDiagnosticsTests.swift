@@ -13,6 +13,7 @@ import Testing
 @Suite("Video loader diagnostics", .serialized)
 struct VideoLoaderDiagnosticsTests {
     private let uid = PhotoUID(volumeID: "volume-secret-1", nodeID: "node-secret-2")
+    private var revision: MediaRevision { MediaRevision(uid: uid, id: "revision") }
 
     /// A loader for ten blocks of 64 bytes.
     private func makeLoader(
@@ -41,7 +42,7 @@ struct VideoLoaderDiagnosticsTests {
             rootDirectory: root.appendingPathComponent("blocks"), runtimeState: runtimeState)
         let loader = ProtonVideoResourceLoader(
             prepared: PreparedVideo(
-                uid: uid, totalSize: blocks.count * clear.count, contentTypeUTI: "public.movie",
+                revision: revision, totalSize: blocks.count * clear.count, contentTypeUTI: "public.movie",
                 blocks: blocks, sessionKey: key),
             source: PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "test"),
             crypto: crypto, admission: JoinedShutdownGate(), cache: cache,
@@ -60,7 +61,7 @@ struct VideoLoaderDiagnosticsTests {
         let owner = cache.captureOwnerGeneration()
         for block in 3...7 {
             #expect(
-                cache.store(uid: uid, block: block, encrypted: Data([1]), ticket: owner, ownerGeneration: owner))
+                cache.store(revision, block: block, encrypted: Data([1]), ticket: owner, ownerGeneration: owner))
         }
 
         // Two blocks are kept decrypted. Of the deep window, 3 to 8, only block 8 is missing on disk.

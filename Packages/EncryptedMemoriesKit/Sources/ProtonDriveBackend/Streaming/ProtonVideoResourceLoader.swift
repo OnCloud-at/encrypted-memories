@@ -383,17 +383,18 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         _ block: VideoBlock, priority: ProtonRequestPriority,
         priorityHandle: ProtonRequestGovernor.PriorityHandle
     ) async throws -> (Data, Bool) {
-        let lookup = await cache.lookupAsync(uid: prepared.uid, block: block.index)
+        let result = try await cache.encryptedBlock(
+            prepared.revision, block: block.index, ownerGeneration: ownerGeneration,
+            publicationOwner: publicationOwner
+        ) {
+            try checkOpen()
+            let encrypted = try await source.encryptedBlockData(
+                block, priority: priority, priorityHandle: priorityHandle)
+            try checkOpen()
+            return encrypted
+        }
         try checkOpen()
-        if let disk = lookup.encrypted { return (disk, true) }
-        let encrypted = try await source.encryptedBlockData(
-            block, priority: priority, priorityHandle: priorityHandle)
-        try checkOpen()
-        _ = await cache.storeAsync(
-            uid: prepared.uid, block: block.index, encrypted: encrypted, ticket: lookup.ticket,
-            ownerGeneration: ownerGeneration, publicationOwner: publicationOwner)
-        try checkOpen()
-        return (encrypted, false)
+        return result
     }
 
     /// Starts warming the blocks immediately after the bytes AVFoundation just consumed. This matters
@@ -451,7 +452,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// needs no work: reading it would only delay the blocks that the player waits for.
     private func scheduleEncryptedWarm(_ block: VideoBlock, reason: String) -> Bool {
         guard !decryptedBlocks.contains(block.index),
-            !cache.contains(uid: prepared.uid, block: block.index)
+            !cache.contains(prepared.revision, block: block.index)
         else { return false }
         let scheduled = startPrefetchTask(for: block) { loader in
             do {

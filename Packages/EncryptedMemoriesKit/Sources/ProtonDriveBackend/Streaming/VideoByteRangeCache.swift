@@ -3,21 +3,28 @@ import Foundation
 import MediaByteCache
 import PhotosCore
 
-/// On-disk cache of a video's *encrypted* blocks, keyed by `uid` + block index, so reopening a video
-/// (or seeking back over already-watched regions) reuses bytes instead of re-downloading. We persist
+/// One revision of a photo or video. Blocks of another revision hold other content.
+struct MediaRevision: Hashable, Sendable {
+    let uid: PhotoUID
+    let id: String
+}
+
+/// On-disk cache of the *encrypted* blocks of opened videos and originals, keyed by revision + block index, so
+/// opening one again (or seeking back over watched regions) reuses bytes instead of re-downloading. We persist
 /// the encrypted block - not the decrypted plaintext - so no clear video content lands on disk; the
 /// decrypt happens in memory on read (mirroring Proton Drive Web, which keeps decrypted bytes only in
-/// the page's memory and never persists them). A size budget with LRU eviction keeps disk bounded.
+/// the page's memory and never persists them). The limit follows the free storage and evicts the oldest file first.
 ///
 /// Thread-safe (NSLock); the resource loader hits this from its serving queue + detached tasks.
 public final class VideoByteRangeCache: @unchecked Sendable {
     public static let shared = VideoByteRangeCache()
 
-    private let root: URL
+    let root: URL
     private let lock = NSLock()
     /// Filesystem work runs on one dedicated queue so range-serving tasks never block the cooperative executor.
     private let ioQueue = DispatchQueue(label: "me.proton.photos.video-byte-range-cache", qos: .utility)
-    let budgetBytes: Int
+    /// The limit for the current size, or `nil` when it is unknown; then nothing is evicted.
+    private let limit: @Sendable (_ cacheBytes: Int64, _ directory: URL) -> Int64?
     private let fm = FileManager.default
     /// Shared fence used by detached range fetches that can return after `clearAll()`.
     private let writerGeneration = CacheWriterGeneration()
@@ -31,14 +38,15 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     }
 
     init(
-        budgetBytes: Int? = nil,
         rootDirectory: URL? = nil,
         runtimeState: LibraryRuntimeState = .shared,
-        policyBudget: @Sendable (DiskCacheBudgetPolicy) -> Int = { policy in
-            VideoByteRangeCache.byteLimit(for: policy.videoBudget)
+        limit: @escaping @Sendable (_ cacheBytes: Int64, _ directory: URL) -> Int64? = { cacheBytes, directory in
+            // Every limit is at least the floor, so a smaller cache fits without a look at the free space.
+            cacheBytes <= DiskCacheBudgetPolicy.openedMediaFloorBytes
+                ? cacheBytes : DiskCacheBudgetPolicy.openedMediaLimit(cacheBytes: cacheBytes, directory: directory)
         }
     ) {
-        self.budgetBytes = budgetBytes ?? policyBudget(DiskCacheBudgetPolicy())
+        self.limit = limit
         self.runtimeState = runtimeState
         let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         self.root =
@@ -46,46 +54,57 @@ public final class VideoByteRangeCache: @unchecked Sendable {
             ?? caches.appendingPathComponent("EncryptedMemories/video-blocks", isDirectory: true)
         // Reads do not require the directory. The first store or clear creates it on the I/O queue.
         storageTask = Task { [weak self, runtimeState] in
-            var wasCritical = false
+            var cleared = false
             for await snapshot in runtimeState.updates() {
-                let critical = snapshot.storagePressure == .critical
-                if critical, !wasCritical { await self?.clearForStoragePressureAsync() }
-                wasCritical = critical
+                if snapshot.storagePressure != .critical {
+                    cleared = false
+                } else if !cleared {
+                    // An event that arrived too late does not count, so the next critical event still clears.
+                    cleared = await self?.clearIfStorageIsCritical() ?? true
+                }
             }
-        }
-    }
-
-    static func byteLimit(for budget: DiskCacheBudgetPolicy.Budget) -> Int {
-        switch budget {
-        case .bytes(let bytes): Int(clamping: bytes)
-        case .unlimited: Int.max
         }
     }
 
     deinit { storageTask?.cancel() }
 
-    /// Stable, filesystem-safe directory name for a uid (SHA-256 hex of the volume~node pair).
-    private func dir(for uid: PhotoUID) -> URL {
-        let digest = SHA256.hash(data: Data("\(uid.volumeID)~\(uid.nodeID)".utf8))
+    /// Stable, filesystem-safe directory name for a revision (SHA-256 hex of volume~node~revision).
+    private func dir(for revision: MediaRevision) -> URL {
+        let digest = SHA256.hash(
+            data: Data("\(revision.uid.volumeID)~\(revision.uid.nodeID)~\(revision.id)".utf8))
         return root.appendingPathComponent(digest.lowercaseHexString, isDirectory: true)
     }
 
-    private func file(for uid: PhotoUID, block: Int) -> URL {
-        dir(for: uid).appendingPathComponent("\(block).blk")
+    private func file(for revision: MediaRevision, block: Int) -> URL {
+        dir(for: revision).appendingPathComponent("\(block).blk")
     }
 
     /// False while the device is almost full; then a loaded block does not reach the disk.
     var storesBlocks: Bool { runtimeState.snapshot().storagePressure.permitsDiskWrite(for: .video) }
 
     /// Whether the block is on disk, without reading it. A block that is removed right after only loads again.
-    func contains(uid: PhotoUID, block: Int) -> Bool {
-        fm.fileExists(atPath: file(for: uid, block: block).path)
+    func contains(_ revision: MediaRevision, block: Int) -> Bool {
+        fm.fileExists(atPath: file(for: revision, block: block).path)
+    }
+
+    /// The encrypted bytes of one block: from disk (`hit`), else from `load`, which are then kept on disk.
+    func encryptedBlock(
+        _ revision: MediaRevision, block: Int, ownerGeneration: CacheWriterGeneration.Token,
+        publicationOwner: VideoCacheWriteOwner? = nil, load: () async throws -> Data
+    ) async throws -> (data: Data, hit: Bool) {
+        let lookup = await lookupAsync(revision, block: block)
+        if let encrypted = lookup.encrypted { return (encrypted, true) }
+        let encrypted = try await load()
+        await storeAsync(
+            revision, block: block, encrypted: encrypted, ticket: lookup.ticket,
+            ownerGeneration: ownerGeneration, publicationOwner: publicationOwner)
+        return (encrypted, false)
     }
 
     /// Captures one ticket before checking disk. The caller passes the same ticket to `store`, so concurrent
     /// misses for one block cannot consume another request's generation.
-    func lookup(uid: PhotoUID, block: Int) -> Lookup {
-        let url = file(for: uid, block: block)
+    func lookup(_ revision: MediaRevision, block: Int) -> Lookup {
+        let url = file(for: revision, block: block)
         let ticket = writerGeneration.capture()
         let encrypted: Data? = lock.withLock {
             guard let data = try? Data(contentsOf: url) else {
@@ -99,10 +118,10 @@ public final class VideoByteRangeCache: @unchecked Sendable {
     }
 
     /// Async cache lookup for range-serving paths. The synchronous method remains for diagnostics and tests.
-    func lookupAsync(uid: PhotoUID, block: Int) async -> Lookup {
+    func lookupAsync(_ revision: MediaRevision, block: Int) async -> Lookup {
         await withCheckedContinuation { continuation in
             ioQueue.async {
-                continuation.resume(returning: self.lookup(uid: uid, block: block))
+                continuation.resume(returning: self.lookup(revision, block: block))
             }
         }
     }
@@ -113,11 +132,11 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         writerGeneration.capture()
     }
 
-    /// Persists a block's encrypted bytes for the exact lookup ticket, then enforces the budget. A missing,
+    /// Persists a block's encrypted bytes for the exact lookup ticket, then enforces the limit. A missing,
     /// failed, or cancelled request carries no cache-side reservation and therefore cannot leak state.
     @discardableResult
     func store(
-        uid: PhotoUID,
+        _ revision: MediaRevision,
         block: Int,
         encrypted: Data,
         ticket: CacheWriterGeneration.Token,
@@ -128,8 +147,8 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         // ticket when a caller mixes requests from different generations.
         guard ticket == ownerGeneration else { return false }
         guard storesBlocks else { return false }
-        let d = dir(for: uid)
-        // Keep the generation fence across the complete write and budget pass. This establishes the one
+        let d = dir(for: revision)
+        // Keep the generation fence across the complete write and limit pass. This establishes the one
         // lock order used by this cache: generation first, then cache. clearAll uses the same order.
         return writerGeneration.performIfCurrent(ownerGeneration) {
             lock.withLock { () -> Bool in
@@ -147,20 +166,20 @@ public final class VideoByteRangeCache: @unchecked Sendable {
                     self.sizeOnDisk = max(0, previousTotal - oldSize + encrypted.count)
                     return true
                 }
-                // The owner fence covers publication, not the later budget scan. Close waits at most
+                // The owner fence covers publication, not the later limit scan. Close waits at most
                 // for this block's write, and queued writes recheck ownership on the I/O queue.
                 let published = publicationOwner.map { $0.performIfOpen(publish) ?? false } ?? publish()
                 guard published else { return false }
-                enforceBudgetLocked(keep: d.lastPathComponent, ticket: ticket)
+                enforceLimitLocked(keep: d.lastPathComponent)
                 return true
             }
         } ?? false
     }
 
-    /// Async cache store for range-serving paths. Budget accounting and eviction stay serialized with writes.
+    /// Async cache store for range-serving paths. Size accounting and eviction stay serialized with writes.
     @discardableResult
     func storeAsync(
-        uid: PhotoUID,
+        _ revision: MediaRevision,
         block: Int,
         encrypted: Data,
         ticket: CacheWriterGeneration.Token,
@@ -171,7 +190,7 @@ public final class VideoByteRangeCache: @unchecked Sendable {
             ioQueue.async {
                 continuation.resume(
                     returning: self.store(
-                        uid: uid,
+                        revision,
                         block: block,
                         encrypted: encrypted,
                         ticket: ticket,
@@ -182,7 +201,7 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         }
     }
 
-    /// Clears the whole video block cache (wired to the existing "delete cache" Settings action).
+    /// Clears the whole block cache (wired to the existing "delete cache" Settings action).
     public func clearAll() {
         // Advance before deleting. Tickets are per lookup, so late old requests cannot consume a new miss.
         writerGeneration.invalidateAndPerform {
@@ -205,40 +224,41 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         }
     }
 
-    private func clearForStoragePressureAsync() async {
+    private func clearIfStorageIsCritical() async -> Bool {
         await withCheckedContinuation { continuation in
             ioQueue.async {
                 // Keep the owner generation so an open player can cache new blocks after recovery.
                 let generation = self.writerGeneration.capture()
-                _ = self.writerGeneration.performIfCurrent(generation) {
-                    self.lock.withLock {
-                        guard self.runtimeState.snapshot().storagePressure == .critical else { return }
+                let cleared = self.writerGeneration.performIfCurrent(generation) {
+                    self.lock.withLock { () -> Bool in
+                        guard self.runtimeState.snapshot().storagePressure == .critical else { return false }
                         try? self.fm.removeItem(at: self.root)
                         try? self.fm.createDirectory(at: self.root, withIntermediateDirectories: true)
                         self.sizeOnDisk = nil
+                        return true
                     }
                 }
-                continuation.resume()
+                continuation.resume(returning: cleared ?? false)
             }
         }
     }
 
-    // MARK: - Budget
+    // MARK: - Limit
 
-    /// Evicts least-recently-used uid directories until under budget. Coarse-grained (per video, by
-    /// the directory's newest mtime) - cheap and good enough; a single video's blocks live or die
+    /// Evicts least-recently-used directories until under the limit. Coarse-grained (per file, by
+    /// the directory's newest mtime) - cheap and good enough; the blocks of one file live or die
     /// together, which keeps a partially-played file fully reusable.
-    private func enforceBudgetLocked(keep: String, ticket: CacheWriterGeneration.Token) {
+    private func enforceLimitLocked(keep: String) {
         var total = sizeOnDiskLocked()
-        guard total > budgetBytes else { return }
+        guard let limit = limit(Int64(total), root), total > limit else { return }
         let dirs =
             (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.contentModificationDateKey]))
             ?? []
         let sorted =
             dirs
-            .filter { $0.lastPathComponent != keep }  // never evict the video being played
+            .filter { $0.lastPathComponent != keep }  // never evict the file being opened
             .sorted { mtime($0) < mtime($1) }  // oldest first
-        for d in sorted where total > budgetBytes {
+        for d in sorted where total > limit {
             let size = directorySize(d)
             try? fm.removeItem(at: d)
             total = max(0, total - size)

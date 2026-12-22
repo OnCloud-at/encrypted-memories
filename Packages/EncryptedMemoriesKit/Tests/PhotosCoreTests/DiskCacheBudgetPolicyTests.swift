@@ -3,11 +3,11 @@ import XCTest
 @testable import PhotosCore
 
 final class DiskCacheBudgetPolicyTests: XCTestCase {
-    func testOriginalsLimitIsATenthOfFreeAndCachedSpaceWithinFloorAndCeiling() {
+    func testOpenedMediaLimitIsATenthOfFreeAndCachedSpaceWithinFloorAndCeiling() {
         let gib: Int64 = 1 << 30
         let mib: Int64 = 1 << 20
         func limit(_ free: Int64, _ cache: Int64) -> Int64 {
-            DiskCacheBudgetPolicy.originalsLimit(availableBytes: free, cacheBytes: cache)
+            DiskCacheBudgetPolicy.openedMediaLimit(availableBytes: free, cacheBytes: cache)
         }
         XCTAssertEqual(limit(30 * gib, 10 * gib), 4 * gib)
         XCTAssertEqual(limit(0, 0), 512 * mib)

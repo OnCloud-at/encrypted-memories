@@ -485,7 +485,8 @@ struct DriveSDKRelatedFileTransferTests {
         #expect(requestCount == 1)
     }
 
-    @Test func streamOriginalBytesKeepsTheViewerDefaultOnTheActualBlockRequest() async throws {
+    /// An opened original loads once until its blocks are removed. A file that is only copied stays out of the cache.
+    @Test func anOpenedOriginalLoadsOnceAndACopiedFileKeepsItsNetworkRule() async throws {
         _ = relatedStreamCryptoReady
         let boot = DriveCrypto(addressKeys: [], signers: [])
         func key() throws -> UnlockableKey {
@@ -513,7 +514,7 @@ struct DriveSDKRelatedFileTransferTests {
             "/drive/shares/fixture/links/related": try JSONSerialization.data(withJSONObject: [
                 "Code": 1000,
                 "Link": [
-                    "LinkID": "related", "NodeKey": node.armored,
+                    "LinkID": "related", "MIMEType": "video/quicktime", "NodeKey": node.armored,
                     "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: share),
                     "XAttr": try crypto.encrypt(text: #"{"Common":{"Size":3,"BlockSizes":[3]}}"#, to: node),
                     "FileProperties": ["ContentKeyPacket": packet, "ActiveRevision": ["ID": "revision"]],
@@ -532,18 +533,36 @@ struct DriveSDKRelatedFileTransferTests {
             store: SessionKeychainStore(
                 service: "related-file-fixture", account: "fixture", keychain: DenyingKeychainStore()),
             accountCacheDirectory: directory, urlProtocolClasses: [RelatedFileBlockHTTP.self])
-        let stream = PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "fixture")
-        let bytes = RelatedFileStreamBytes()
-        try await stream.streamOriginalBytes(
-            uid: PhotoUID(volumeID: "vol", nodeID: "related"),
-            onChunk: { await bytes.append($0) }, onProgress: { _ in })
-        #expect(await bytes.data == Data("abc".utf8))
-        #expect(RelatedFileBlockHTTP.policies == [true, true, true, true])
+        let cache = VideoByteRangeCache(
+            rootDirectory: directory.appendingPathComponent("blocks"), runtimeState: LibraryRuntimeState())
+        let stream = PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "fixture", cache: cache)
+        let uid = PhotoUID(volumeID: "vol", nodeID: "related")
+        /// Opens the original and returns the network policy of each request it sent.
+        func open() async throws -> [Bool] {
+            RelatedFileBlockHTTP.reset(routes: routes)
+            let bytes = RelatedFileStreamBytes()
+            try await stream.streamOriginalBytes(
+                uid: uid, keepsBlocks: true, onChunk: { await bytes.append($0) }, onProgress: { _ in })
+            #expect(await bytes.data == Data("abc".utf8))
+            return RelatedFileBlockHTTP.policies
+        }
+        #expect(try await open() == [true, true, true, true])
+        #expect(try await open() == [])
+        cache.clearAll()
+        #expect(try await open() == [true, true, true], "link, block list and block")
+
+        cache.clearAll()
+        RelatedFileBlockHTTP.reset(routes: routes)
+        try await stream.prefetchEncrypted(uid: uid)
+        _ = try await stream.prepare(uid: uid)
+        #expect(RelatedFileBlockHTTP.policies == [true, true, true], "playback after a prefetch sends no request")
+
+        cache.clearAll()
         RelatedFileBlockHTTP.reset(routes: routes)
         try await stream.streamOriginalBytes(
-            uid: PhotoUID(volumeID: "vol", nodeID: "related"), allowsExpensiveNetwork: false,
-            onChunk: { _ in }, onProgress: { _ in })
+            uid: uid, allowsExpensiveNetwork: false, keepsBlocks: false, onChunk: { _ in }, onProgress: { _ in })
         #expect(RelatedFileBlockHTTP.policies == [true, true, false])
+        #expect(!cache.contains(MediaRevision(uid: uid, id: "revision"), block: 1), "a copied file is not kept")
     }
 
     @Test func sdkSerializationDiscardsTheReasonAndBridgeDecodesOnlyURLNetworkCodes() async throws {

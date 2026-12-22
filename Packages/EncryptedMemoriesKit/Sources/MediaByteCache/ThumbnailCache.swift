@@ -618,13 +618,12 @@ public actor ThumbnailCache {
         let generation = generation ?? writerGeneration.capture()
         guard writerGeneration.isCurrent(generation) else { return false }
         // Every limit is at least the floor, so a known total at or below the floor fits without a listing.
-        let floor = DiskCacheBudgetPolicy.originalsFloorBytes
+        let floor = DiskCacheBudgetPolicy.openedMediaFloorBytes
         return enforceByteCapUnlocked(skipAtOrBelow: floor, generation: generation) { listedBytes in
-            // A new URL on each pass: a URL keeps the resource values it read once.
-            guard let listedBytes, let free = availableCapacity(URL(fileURLWithPath: directory.path)) else {
-                return nil
+            listedBytes.flatMap {
+                DiskCacheBudgetPolicy.openedMediaLimit(
+                    cacheBytes: $0, directory: directory, availableCapacity: availableCapacity)
             }
-            return DiskCacheBudgetPolicy.originalsLimit(availableBytes: free, cacheBytes: listedBytes)
         }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import MediaByteCache
 import PhotosCore
 import ProtonCoreCryptoGoInterface
 import UniformTypeIdentifiers
@@ -47,11 +48,11 @@ struct VideoBlock: Sendable {
     let clearSize: Int  // decrypted byte length of this block
 }
 
-/// Everything needed to serve a streaming video: the item uid (cache key), total size, the per-block
+/// Everything needed to serve a streaming video: the revision (cache key), total size, the per-block
 /// map, the content session key, and the content UTI. The session key is a gopenpgp object reused
 /// across block decrypts.
 final class PreparedVideo: @unchecked Sendable {
-    let uid: PhotoUID
+    let revision: MediaRevision
     let totalSize: Int
     let contentTypeUTI: String
     let blocks: [VideoBlock]
@@ -60,8 +61,11 @@ final class PreparedVideo: @unchecked Sendable {
     let blockMap: VideoBlockMap
     private let byIndex: [Int: VideoBlock]
 
-    init(uid: PhotoUID, totalSize: Int, contentTypeUTI: String, blocks: [VideoBlock], sessionKey: CryptoSessionKey) {
-        self.uid = uid
+    init(
+        revision: MediaRevision, totalSize: Int, contentTypeUTI: String, blocks: [VideoBlock],
+        sessionKey: CryptoSessionKey
+    ) {
+        self.revision = revision
         self.totalSize = totalSize
         self.contentTypeUTI = contentTypeUTI
         self.blocks = blocks
@@ -90,40 +94,22 @@ actor PhotoVideoStreamSource {
     /// runs waits for that read. Nothing is kept after the read ended, so every later caller asks the server again.
     private let linkReads = SharedInFlightOperations<LinkReadKey, LinkBody>()
 
-    /// How long after `prefetchEncrypted` resolved a clip the next `prepare` of the same clip reuses that answer.
-    /// The block addresses in the answer age with it; the lifetime of Proton block URLs is not stated in this
-    /// repository, so this value is a cautious guess. A shorter window needs only this constant.
-    nonisolated static let prefetchReuseWindow: Duration = .seconds(20)
-    private let prepareFile: (@Sendable (PhotoUID) async throws -> PreparedVideo)?
-    private let now: @Sendable () -> ContinuousClock.Instant
-    /// The clip that the last `prefetchEncrypted` prepared. One `prepare` of that clip takes it, once, within the window.
-    private var prefetched: (video: PreparedVideo, until: ContinuousClock.Instant)?
+    private let cache: VideoByteRangeCache
+    /// The files that this session resolved. An answer serves again only while every block of it is on disk, because
+    /// its block addresses age.
+    private var resolved: [PhotoUID: PreparedVideo] = [:]
 
-    /// `prepareFile` and `now` are test seams; production resolves the file through the key chain and the clock.
-    init(
-        session: DriveSession, crypto: DriveCrypto, shareID: String,
-        prepareFile: (@Sendable (PhotoUID) async throws -> PreparedVideo)? = nil,
-        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
-    ) {
+    init(session: DriveSession, crypto: DriveCrypto, shareID: String, cache: VideoByteRangeCache = .shared) {
         self.session = session
         self.crypto = crypto
         self.shareID = shareID
-        self.prepareFile = prepareFile
-        self.now = now
+        self.cache = cache
     }
 
     /// Resolves keys + block map for the file `uid`. Throws `.notAVideo` if the link isn't a video
     /// (after the full key/XAttr resolve, since the UTI comes from the resolved link), so the viewer
     /// can fall back to the image path.
     func prepare(uid: PhotoUID) async throws -> PreparedVideo {
-        if let kept = prefetched {
-            prefetched = nil
-            if kept.video.uid == uid, now() < kept.until { return kept.video }
-        }
-        return try await prepareVideo(uid: uid)
-    }
-
-    private func prepareVideo(uid: PhotoUID) async throws -> PreparedVideo {
         let prepared = try await resolveFile(uid: uid)
         guard
             prepared.contentTypeUTI.hasPrefix("public.movie")
@@ -148,21 +134,26 @@ actor PhotoVideoStreamSource {
 
     /// Streams bounded decrypted blocks without aggregating the plaintext original. Viewer decoders consume each
     /// chunk immediately; the legacy `originalData` contract remains for callers that explicitly require `Data`.
+    /// `keepsBlocks` serves and stores the encrypted blocks on disk, for an original that a person opens.
     func streamOriginalBytes(
         uid: PhotoUID,
         allowsExpensiveNetwork: Bool = true,
+        keepsBlocks: Bool,
         onChunk: @Sendable (Data) async throws -> Void,
         onProgress: @Sendable (Double) -> Void
     ) async throws {
-        let prepared = try await prepareAnyFile(uid: uid)
+        let owner = keepsBlocks ? cache.captureOwnerGeneration() : nil
+        let prepared = try await keepsBlocks ? resolveFile(uid: uid) : prepareAnyFile(uid: uid)
         try await decryptBlocks(
-            of: prepared, allowsExpensiveNetwork: allowsExpensiveNetwork, onProgress: onProgress, onChunk: onChunk)
+            of: prepared, allowsExpensiveNetwork: allowsExpensiveNetwork, keepingBlocksFor: owner,
+            onProgress: onProgress, onChunk: onChunk)
     }
 
     /// Fetches and decrypts the blocks of `prepared` in order and hands each decrypted block to `onChunk`.
     private func decryptBlocks(
         of prepared: PreparedVideo,
         allowsExpensiveNetwork: Bool,
+        keepingBlocksFor owner: CacheWriterGeneration.Token? = nil,
         onProgress: @Sendable (Double) -> Void,
         onChunk: (Data) async throws -> Void
     ) async throws {
@@ -172,8 +163,10 @@ actor PhotoVideoStreamSource {
         for block in prepared.blocks {
             try Task.checkCancellation()
             guard block.clearSize > 0 else { continue }
-            let encrypted = try await encryptedBlockData(
-                block, priority: .immediate, allowsExpensiveNetwork: allowsExpensiveNetwork)
+            let encrypted =
+                if let owner { try await storedBlock(block, of: prepared, ownerGeneration: owner) } else {
+                    try await encryptedBlockData(block, allowsExpensiveNetwork: allowsExpensiveNetwork)
+                }
             let clear = try crypto.decryptBlock(encrypted, sessionKey: prepared.sessionKey)
             guard clear.count >= block.clearSize else {
                 throw StreamingError.decryptedBlockLengthMismatch(
@@ -190,8 +183,22 @@ actor PhotoVideoStreamSource {
     }
 
     private func resolveFile(uid: PhotoUID) async throws -> PreparedVideo {
-        if let prepareFile { return try await prepareFile(uid) }
-        return try await prepareAnyFile(uid: uid)
+        if let kept = resolved[uid],
+            kept.blocks.allSatisfy({ $0.clearSize == 0 || cache.contains(kept.revision, block: $0.index) })
+        {
+            return kept
+        }
+        let prepared = try await prepareAnyFile(uid: uid)
+        resolved[uid] = prepared
+        return prepared
+    }
+
+    private func storedBlock(
+        _ block: VideoBlock, of prepared: PreparedVideo, ownerGeneration: CacheWriterGeneration.Token
+    ) async throws -> Data {
+        try await cache.encryptedBlock(prepared.revision, block: block.index, ownerGeneration: ownerGeneration) {
+            try await encryptedBlockData(block)
+        }.data
     }
 
     private func prepareAnyFile(uid: PhotoUID) async throws -> PreparedVideo {
@@ -214,7 +221,7 @@ actor PhotoVideoStreamSource {
         )
         let uti = UTType(mimeType: link.mimeType ?? "") ?? .data
         return PreparedVideo(
-            uid: uid, totalSize: total, contentTypeUTI: uti.identifier,
+            revision: MediaRevision(uid: uid, id: rev.id), totalSize: total, contentTypeUTI: uti.identifier,
             blocks: blocks, sessionKey: sessionKey)
     }
 
@@ -332,30 +339,15 @@ actor PhotoVideoStreamSource {
 
     /// Fully downloads the clip's encrypted blocks into the shared range cache (no plaintext written anywhere),
     /// so a later streaming play serves entirely from local encrypted bytes. Used after a Live Photo motion
-    /// request and before playback starts. Idempotent: skips blocks already cached. A completed prefetch keeps the
-    /// prepared clip for one `prepare` of the same clip until `prefetchReuseWindow` after the prefetch started to
-    /// resolve it, so the player does not resolve the same link and revision again. A prefetch always resolves the
-    /// clip itself and never takes the clip that an earlier prefetch kept.
+    /// request and before playback starts. Idempotent: skips blocks already cached.
     func prefetchEncrypted(uid: PhotoUID) async throws {
-        let cache = VideoByteRangeCache.shared
         let ownerGeneration = cache.captureOwnerGeneration()
-        let started = now()
-        let prepared = try await prepareVideo(uid: uid)
-        for block in prepared.blocks {
+        let prepared = try await prepare(uid: uid)
+        for block in prepared.blocks
+        where cache.storesBlocks && !cache.contains(prepared.revision, block: block.index) {
             try Task.checkCancellation()
-            let lookup = await cache.lookupAsync(uid: prepared.uid, block: block.index)
-            guard lookup.encrypted == nil else { continue }
-            let encrypted = try await encryptedBlockData(block, priority: .immediate)
-            _ = await cache.storeAsync(
-                uid: prepared.uid,
-                block: block.index,
-                encrypted: encrypted,
-                ticket: lookup.ticket,
-                ownerGeneration: ownerGeneration
-            )
+            _ = try await storedBlock(block, of: prepared, ownerGeneration: ownerGeneration)
         }
-        // The streaming asset that follows prepares the same clip: hand it this answer instead of two more requests.
-        prefetched = (prepared, started + Self.prefetchReuseWindow)
     }
 
     // MARK: - Key chain

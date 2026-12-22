@@ -10,65 +10,68 @@ struct VideoByteRangeCacheTests {
         let fixture = makeCache()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let cache = fixture.cache
-        let photo = uid("stale-ticket-current-owner")
-        let staleTicket = cache.lookup(uid: photo, block: 1).ticket
+        let photo = revision("stale-ticket-current-owner")
+        let staleTicket = cache.lookup(photo, block: 1).ticket
         cache.clearAll()
         let currentOwner = cache.captureOwnerGeneration()
 
         #expect(
             !cache.store(
-                uid: photo, block: 1, encrypted: Data([42]), ticket: staleTicket,
+                photo, block: 1, encrypted: Data([42]), ticket: staleTicket,
                 ownerGeneration: currentOwner))
-        #expect(cache.lookup(uid: photo, block: 1).encrypted == nil)
+        #expect(cache.lookup(photo, block: 1).encrypted == nil)
     }
 
-    @Test func defaultPolicyBudgetControlsEvictionAndPreservesCurrentVideo() throws {
+    @Test func theLimitControlsEvictionAndPreservesCurrentVideo() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let cache = VideoByteRangeCache(rootDirectory: root, policyBudget: { _ in 10 })
-        let old = uid("policy-old")
-        let current = uid("policy-current")
-        let oldTicket = cache.lookup(uid: old, block: 0).ticket
+        let cache = VideoByteRangeCache(rootDirectory: root, limit: { _, _ in 10 })
+        let old = revision("policy-old")
+        let current = revision("policy-current")
+        let oldTicket = cache.lookup(old, block: 0).ticket
         #expect(
             cache.store(
-                uid: old, block: 0, encrypted: Data(repeating: 1, count: 6), ticket: oldTicket,
+                old, block: 0, encrypted: Data(repeating: 1, count: 6), ticket: oldTicket,
                 ownerGeneration: oldTicket))
-        let currentTicket = cache.lookup(uid: current, block: 0).ticket
+        let currentTicket = cache.lookup(current, block: 0).ticket
         #expect(
             cache.store(
-                uid: current, block: 0, encrypted: Data(repeating: 2, count: 11), ticket: currentTicket,
+                current, block: 0, encrypted: Data(repeating: 2, count: 11), ticket: currentTicket,
                 ownerGeneration: currentTicket))
-        #expect(cache.lookup(uid: old, block: 0).encrypted == nil)
-        #expect(cache.lookup(uid: current, block: 0).encrypted == Data(repeating: 2, count: 11))
+        #expect(cache.lookup(old, block: 0).encrypted == nil)
+        #expect(cache.lookup(current, block: 0).encrypted == Data(repeating: 2, count: 11))
     }
 
-    @Test func defaultBudgetAndExplicitOverrideStayUnchanged() {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let policy = DiskCacheBudgetPolicy()
-        let cache = VideoByteRangeCache(rootDirectory: root)
-        #expect(policy.videoBudget == .bytes(512 * 1024 * 1024))
-        #expect(cache.budgetBytes == 512 * 1024 * 1024)
-        #expect(VideoByteRangeCache.shared.budgetBytes == 512 * 1024 * 1024)
-        let override = VideoByteRangeCache(budgetBytes: 23, rootDirectory: root, policyBudget: { _ in 10 })
-        #expect(override.budgetBytes == 23)
-        #expect(VideoByteRangeCache.byteLimit(for: .unlimited) == Int.max)
-        #expect(VideoByteRangeCache.byteLimit(for: .bytes(17)) == 17)
+    @Test func aBlockOfAnotherRevisionIsNeverServedAndLocalDataDeletionRemovesAll() {
+        let fixture = makeCache()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let photo = PhotoUID(volumeID: "volume", nodeID: "edited")
+        let first = MediaRevision(uid: photo, id: "first")
+        let second = MediaRevision(uid: photo, id: "second")
+        let owner = fixture.cache.captureOwnerGeneration()
+        #expect(fixture.cache.store(first, block: 1, encrypted: Data([1]), ticket: owner, ownerGeneration: owner))
+        #expect(!fixture.cache.contains(second, block: 1))
+        #expect(fixture.cache.lookup(second, block: 1).encrypted == nil)
+        #expect(fixture.cache.lookup(first, block: 1).encrypted == Data([1]))
+        #expect(
+            BackupLocalDataPurge.localDataRoots(widgetFolder: nil).contains {
+                VideoByteRangeCache().root.path.hasPrefix($0.path + "/")
+            })
     }
 
-    @Test func evictionStartsOnlyAboveBudgetAndRemovesOldest() throws {
-        let fixture = makeCache(budgetBytes: 10)
+    @Test func evictionStartsOnlyAboveTheLimitAndRemovesOldest() throws {
+        let fixture = makeCache(limit: 10)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let cache = fixture.cache
-        let oldest = uid("oldest")
-        let newer = uid("newer")
-        let exact = uid("exact")
-        let trigger = uid("trigger")
-        func put(_ photo: PhotoUID, _ size: Int) {
-            let ticket = cache.lookup(uid: photo, block: 0).ticket
+        let oldest = revision("oldest")
+        let newer = revision("newer")
+        let exact = revision("exact")
+        let trigger = revision("trigger")
+        func put(_ photo: MediaRevision, _ size: Int) {
+            let ticket = cache.lookup(photo, block: 0).ticket
             #expect(
                 cache.store(
-                    uid: photo, block: 0, encrypted: Data(repeating: 1, count: size), ticket: ticket,
+                    photo, block: 0, encrypted: Data(repeating: 1, count: size), ticket: ticket,
                     ownerGeneration: ticket))
         }
         put(oldest, 4)
@@ -78,14 +81,14 @@ struct VideoByteRangeCacheTests {
             [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: firstDirectory.path)
         put(newer, 4)
         put(exact, 2)
-        #expect(cache.lookup(uid: oldest, block: 0).encrypted != nil)
+        #expect(cache.lookup(oldest, block: 0).encrypted != nil)
         try FileManager.default.setAttributes(
             [.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: firstDirectory.path)
         put(trigger, 2)
-        #expect(cache.lookup(uid: oldest, block: 0).encrypted == nil)
-        #expect(cache.lookup(uid: newer, block: 0).encrypted != nil)
-        #expect(cache.lookup(uid: exact, block: 0).encrypted != nil)
-        #expect(cache.lookup(uid: trigger, block: 0).encrypted != nil)
+        #expect(cache.lookup(oldest, block: 0).encrypted == nil)
+        #expect(cache.lookup(newer, block: 0).encrypted != nil)
+        #expect(cache.lookup(exact, block: 0).encrypted != nil)
+        #expect(cache.lookup(trigger, block: 0).encrypted != nil)
     }
 
     @Test func storagePressurePausesWritesAndEvictsAtCritical() async throws {
@@ -94,91 +97,91 @@ struct VideoByteRangeCacheTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let runtime = LibraryRuntimeState()
         let cache = VideoByteRangeCache(rootDirectory: root, runtimeState: runtime)
-        let photo = uid("pressure")
-        let first = cache.lookup(uid: photo, block: 1)
+        let photo = revision("pressure")
+        let first = cache.lookup(photo, block: 1)
         #expect(
             cache.store(
-                uid: photo, block: 1, encrypted: Data([1]), ticket: first.ticket,
+                photo, block: 1, encrypted: Data([1]), ticket: first.ticket,
                 ownerGeneration: first.ticket))
 
         runtime.update { $0.storagePressure = .low }
-        let low = cache.lookup(uid: photo, block: 2)
+        let low = cache.lookup(photo, block: 2)
         #expect(
             !cache.store(
-                uid: photo, block: 2, encrypted: Data([2]), ticket: low.ticket,
+                photo, block: 2, encrypted: Data([2]), ticket: low.ticket,
                 ownerGeneration: low.ticket))
-        #expect(cache.lookup(uid: photo, block: 1).encrypted == Data([1]))
+        #expect(cache.lookup(photo, block: 1).encrypted == Data([1]))
 
         runtime.update { $0.storagePressure = .critical }
-        for _ in 0..<100 where cache.lookup(uid: photo, block: 1).encrypted != nil {
+        for _ in 0..<100 where cache.lookup(photo, block: 1).encrypted != nil {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(cache.lookup(uid: photo, block: 1).encrypted == nil)
+        #expect(cache.lookup(photo, block: 1).encrypted == nil)
         runtime.update { $0.storagePressure = .normal }
-        let recovered = cache.lookup(uid: photo, block: 3)
+        let recovered = cache.lookup(photo, block: 3)
         #expect(
             cache.store(
-                uid: photo, block: 3, encrypted: Data([3]), ticket: recovered.ticket,
+                photo, block: 3, encrypted: Data([3]), ticket: recovered.ticket,
                 ownerGeneration: first.ticket))
     }
     @Test func closedPlayerCannotPublishQueuedBytesOrInvalidateAnotherPlayer() async {
         let fixture = makeCache()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let cache = fixture.cache
-        let photo = uid("closed-player")
+        let photo = revision("closed-player")
         let owner = VideoCacheWriteOwner()
         let other = VideoCacheWriteOwner()
         let generation = cache.captureOwnerGeneration()
-        let lookup = cache.lookup(uid: photo, block: 1)
+        let lookup = cache.lookup(photo, block: 1)
         let queue = DispatchQueue(label: "tests.video-cache.queued-write")
         queue.suspend()
         let stored = await withCheckedContinuation { continuation in
             queue.async {
                 continuation.resume(
                     returning: cache.store(
-                        uid: photo, block: 1, encrypted: Data([1]), ticket: lookup.ticket,
+                        photo, block: 1, encrypted: Data([1]), ticket: lookup.ticket,
                         ownerGeneration: generation, publicationOwner: owner))
             }
             owner.close()
             queue.resume()
         }
         #expect(stored == false)
-        #expect(cache.lookup(uid: photo, block: 1).encrypted == nil)
+        #expect(cache.lookup(photo, block: 1).encrypted == nil)
         #expect(
             await cache.storeAsync(
-                uid: photo, block: 1, encrypted: Data([2]), ticket: lookup.ticket,
+                photo, block: 1, encrypted: Data([2]), ticket: lookup.ticket,
                 ownerGeneration: generation, publicationOwner: other))
-        #expect(cache.lookup(uid: photo, block: 1).encrypted == Data([2]))
+        #expect(cache.lookup(photo, block: 1).encrypted == Data([2]))
     }
 
-    private func makeCache(budgetBytes: Int = 1024 * 1024) -> (cache: VideoByteRangeCache, root: URL) {
+    private func makeCache(limit: Int64 = 1024 * 1024) -> (cache: VideoByteRangeCache, root: URL) {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent(
                 "EncryptedMemories-VideoByteRangeCacheTests-\(UUID().uuidString)", isDirectory: true)
-        return (VideoByteRangeCache(budgetBytes: budgetBytes, rootDirectory: root), root)
+        return (VideoByteRangeCache(rootDirectory: root, limit: { _, _ in limit }), root)
     }
 
-    private func uid(_ id: String) -> PhotoUID {
-        PhotoUID(volumeID: "video-cache-test-volume", nodeID: id)
+    private func revision(_ node: String) -> MediaRevision {
+        MediaRevision(uid: PhotoUID(volumeID: "video-cache-test-volume", nodeID: node), id: "revision")
     }
 
     @Test func newerRequestWinsWhenOlderRequestCompletesLast() {
         let fixture = makeCache()
         let cache = fixture.cache
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let photo = uid("new-first-old-last")
+        let photo = revision("new-first-old-last")
 
         let oldOwner = cache.captureOwnerGeneration()
-        let oldRequest = cache.lookup(uid: photo, block: 1)
+        let oldRequest = cache.lookup(photo, block: 1)
         #expect(oldRequest.encrypted == nil)
 
         cache.clearAll()
         let newOwner = cache.captureOwnerGeneration()
-        let newRequest = cache.lookup(uid: photo, block: 1)
+        let newRequest = cache.lookup(photo, block: 1)
         #expect(newRequest.encrypted == nil)
         #expect(
             cache.store(
-                uid: photo,
+                photo,
                 block: 1,
                 encrypted: Data("new".utf8),
                 ticket: newRequest.ticket,
@@ -186,87 +189,87 @@ struct VideoByteRangeCacheTests {
             ))
         #expect(
             cache.store(
-                uid: photo,
+                photo,
                 block: 1,
                 encrypted: Data("old".utf8),
                 ticket: oldRequest.ticket,
                 ownerGeneration: oldOwner
             ) == false)
 
-        #expect(cache.lookup(uid: photo, block: 1).encrypted == Data("new".utf8))
+        #expect(cache.lookup(photo, block: 1).encrypted == Data("new".utf8))
     }
 
     @Test func abandonedMissDoesNotReserveOrConsumeTheNextRequest() {
         let fixture = makeCache()
         let cache = fixture.cache
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let photo = uid("abandoned-miss")
+        let photo = revision("abandoned-miss")
 
         let owner = cache.captureOwnerGeneration()
         // This request models a failed or cancelled network operation. It captures no cache-side
         // reservation, and therefore has no state that the next successful request can consume.
-        _ = cache.lookup(uid: photo, block: 2)
-        let successfulRequest = cache.lookup(uid: photo, block: 2)
+        _ = cache.lookup(photo, block: 2)
+        let successfulRequest = cache.lookup(photo, block: 2)
 
         #expect(
             cache.store(
-                uid: photo,
+                photo,
                 block: 2,
                 encrypted: Data("survivor".utf8),
                 ticket: successfulRequest.ticket,
                 ownerGeneration: owner
             ))
-        #expect(cache.lookup(uid: photo, block: 2).encrypted == Data("survivor".utf8))
+        #expect(cache.lookup(photo, block: 2).encrypted == Data("survivor".utf8))
     }
 
     @Test func staleOwnerCannotUsePostClearLookup() {
         let fixture = makeCache()
         let cache = fixture.cache
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let photo = uid("stale-owner-post-clear")
+        let photo = revision("stale-owner-post-clear")
 
         let staleOwner = cache.captureOwnerGeneration()
         cache.clearAll()
         let freshOwner = cache.captureOwnerGeneration()
-        let freshLookup = cache.lookup(uid: photo, block: 3)
+        let freshLookup = cache.lookup(photo, block: 3)
 
         #expect(
             cache.store(
-                uid: photo,
+                photo,
                 block: 3,
                 encrypted: Data("stale".utf8),
                 ticket: freshLookup.ticket,
                 ownerGeneration: staleOwner
             ) == false)
-        #expect(cache.lookup(uid: photo, block: 3).encrypted == nil)
+        #expect(cache.lookup(photo, block: 3).encrypted == nil)
         #expect(
             cache.store(
-                uid: photo,
+                photo,
                 block: 3,
                 encrypted: Data("fresh".utf8),
                 ticket: freshLookup.ticket,
                 ownerGeneration: freshOwner
             ))
-        #expect(cache.lookup(uid: photo, block: 3).encrypted == Data("fresh".utf8))
+        #expect(cache.lookup(photo, block: 3).encrypted == Data("fresh".utf8))
     }
 
     @Test func asyncRangeCacheRoundTripUsesTheSameGenerationContract() async {
         let fixture = makeCache()
         let cache = fixture.cache
         defer { try? FileManager.default.removeItem(at: fixture.root) }
-        let photo = uid("async-round-trip")
+        let photo = revision("async-round-trip")
         let owner = cache.captureOwnerGeneration()
-        let lookup = await cache.lookupAsync(uid: photo, block: 1)
+        let lookup = await cache.lookupAsync(photo, block: 1)
 
         #expect(
             await cache.storeAsync(
-                uid: photo,
+                photo,
                 block: 1,
                 encrypted: Data("async-payload".utf8),
                 ticket: lookup.ticket,
                 ownerGeneration: owner
             ))
-        let result = await cache.lookupAsync(uid: photo, block: 1)
+        let result = await cache.lookupAsync(photo, block: 1)
         #expect(result.encrypted == Data("async-payload".utf8))
     }
 }
