@@ -48,11 +48,14 @@ import Testing
     }
 
     @Test func withoutAPendingRequestExactlyOneRequestIsSubmitted() async {
-        let scheduler = Scheduler(pending: [])
-        await makeCheck(scheduler).run()
+        // The refresh request is no processing request, so it does not count as pending.
+        for pending in [[], [PhotoBackupBackgroundCoordinator.refreshTaskIdentifier]] {
+            let scheduler = Scheduler(pending: pending)
+            await makeCheck(scheduler).run()
 
-        #expect(scheduler.queryCount == 1, "the scheduler was asked once for its pending requests")
-        #expect(scheduler.submittedCount == 1, "one new request is submitted")
+            #expect(scheduler.queryCount == 1, "the scheduler was asked once for its pending requests")
+            #expect(scheduler.submittedCount == 1, "one new request is submitted")
+        }
     }
 
     /// The answer wait ends at its injected limit, so the test does not sleep the real five seconds.

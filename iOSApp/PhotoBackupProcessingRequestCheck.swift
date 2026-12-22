@@ -7,8 +7,6 @@ import PhotosCore
 /// than none.
 @MainActor
 final class PhotoBackupProcessingRequestCheck {
-    /// The request whose pending state the check asks the scheduler for.
-    let identifier: String
     /// Asks the scheduler for the identifiers of its pending task requests.
     private let pendingIdentifiers: @Sendable () async -> [String]
     /// Ends the wait for the scheduler's answer; by default after `BackgroundTaskRequestSubmitter.endOfWindowWaitLimit`.
@@ -17,12 +15,10 @@ final class PhotoBackupProcessingRequestCheck {
     private let submit: @MainActor () -> Void
 
     init(
-        identifier: String = PhotoBackupBackgroundCoordinator.processingTaskIdentifier,
         pendingIdentifiers: @escaping @Sendable () async -> [String],
         answerDeadline: @escaping @Sendable () async -> Void = BackgroundTaskRequestSubmitter.defaultDeadline,
         submit: @escaping @MainActor () -> Void
     ) {
-        self.identifier = identifier
         self.pendingIdentifiers = pendingIdentifiers
         self.answerDeadline = answerDeadline
         self.submit = submit
@@ -31,7 +27,7 @@ final class PhotoBackupProcessingRequestCheck {
     /// Runs the check: keeps a pending request and submits one only when none is pending.
     func run() async {
         let isPending = await BackgroundTaskRequestSubmitter.answer(of: pendingIdentifiers, deadline: answerDeadline)
-            .map { $0.contains(identifier) }
+            .map { $0.contains(PhotoBackupBackgroundCoordinator.processingTaskIdentifier) }
         BackgroundWorkLog.system.notice(
             .photoBackup, "request.ensured",
             [

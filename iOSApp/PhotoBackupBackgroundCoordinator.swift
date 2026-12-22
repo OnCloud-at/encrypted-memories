@@ -350,7 +350,7 @@ final class PhotoBackupBackgroundCoordinator {
                 didExpire: { attempt.didExpire },
                 backupStopped: { self?.backupStopped() },
                 backupPaused: { self?.backupPaused() },
-                ensureLongWindowRequest: { await self?.ensureProcessingRequest() },
+                ensureLongWindowRequest: { await self?.processingRequestCheck.run() },
                 onRunStarted: { runID in
                     attempt.noteRefreshRun(controller: PhotoLibraryBackupSharedRef.shared.controller, runID: runID)
                 })
@@ -369,12 +369,6 @@ final class PhotoBackupBackgroundCoordinator {
                 }
             }
         }
-    }
-
-    /// Submits the processing request only when none is pending, so a short window never moves the next long one.
-    /// The wait and the fallback for a scheduler that does not answer live in `PhotoBackupProcessingRequestCheck`.
-    private func ensureProcessingRequest() async {
-        await processingRequestCheck.run()
     }
 
     private func waitForController() async -> BackgroundAccountWait<PhotoLibraryBackupController> {
