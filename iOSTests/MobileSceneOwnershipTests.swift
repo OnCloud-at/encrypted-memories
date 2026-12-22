@@ -60,19 +60,15 @@ import UIKit
             smartSearchForegroundChanged: { states.append($0) })
     }
 
-    @Test func aStartWithoutASceneIsNotForegroundActivity() {
+    @Test func aStartWithoutASceneIsNotForegroundActivityAndInstallsOnce() {
         let states = ValueRecorder<Bool>()
         let runtime = Self.isolatedRuntime(recording: states)
         runtime.start()
         #expect(!runtime.libraryModel.applicationIsActive, "a background window starts no foreground polling")
         #expect(states.values == [false], "Smart Search learns that the app is not in the foreground")
         #expect(runtime.appliedOpportunity == nil, "the first scene applies its phase")
-    }
 
-    @Test func aSecondStartFromABackgroundWindowStartsNothingAgain() {
         // A background window and a scene both start the account; only the first start installs anything.
-        let runtime = Self.isolatedRuntime(recording: ValueRecorder<Bool>())
-        runtime.start()
         let observers = runtime.sceneObserverCount
         #expect(runtime.isStarted)
         #expect(observers > 0)
