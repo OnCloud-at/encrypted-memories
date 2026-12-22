@@ -539,19 +539,13 @@ private struct LibrarySettingsTab: View {
         }
         .alert("alert.delete_offline_cache_title", isPresented: $confirmDelete) {
             Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button("action.delete", role: .destructive) { Task { await delete() } }
+            Button("action.delete", role: .destructive) { delete() }
         } message: {
             Text("alert.delete_offline_cache_message \(L10n.fileSize(cacheSize))")
         }
         .alert("settings.disable_offline_title", isPresented: $confirmDisableOffline) {
             Button(L10n.string("action.cancel"), role: .cancel) {}
-            Button("settings.disable_offline_confirm", role: .destructive) {
-                offline.setOfflineEnabled(false)
-                Task {
-                    await offline.purgeOriginalsCache()
-                    await refreshSize()
-                }
-            }
+            Button("settings.disable_offline_confirm", role: .destructive) { disableOffline() }
         } message: {
             Text("settings.disable_offline_message \(L10n.fileSize(originalsSize))")
         }
@@ -565,11 +559,16 @@ private struct LibrarySettingsTab: View {
         if originalsSize > 0 {
             confirmDisableOffline = true
         } else {
-            offline.setOfflineEnabled(false)
-            Task {
-                await offline.purgeOriginalsCache()
-                await refreshSize()
-            }
+            disableOffline()
+        }
+    }
+
+    private func disableOffline() {
+        offline.setOfflineEnabled(false)
+        let removal = offline.purgeOriginalsCache()
+        Task {
+            await removal.value
+            await refreshSize()
         }
     }
 
@@ -579,11 +578,14 @@ private struct LibrarySettingsTab: View {
         originalsSize = status.originalsCacheSizeBytes
     }
 
-    private func delete() async {
+    private func delete() {
         deleting = true
-        await OfflineLibraryManager.shared.deleteOfflineCache()
-        await refreshSize()
-        deleting = false
+        let removal = offline.deleteOfflineCache()
+        Task {
+            await removal.value
+            await refreshSize()
+            deleting = false
+        }
     }
 }
 

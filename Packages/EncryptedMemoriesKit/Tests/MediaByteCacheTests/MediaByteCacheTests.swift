@@ -91,6 +91,19 @@ struct MediaByteCacheTests {
         #expect(try remaining() == 3)  // The 512 MiB floor, target 480 MiB.
     }
 
+    @Test func lateCriticalStorageEventKeepsTheFilesOfTheNextAccount() async {
+        let root = uniqueRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = ThumbnailCache(
+            namespace: "original", derivative: "original", rootDirectory: root, runtimeState: LibraryRuntimeState())
+        original.configure(accountUID: "acct-B", key: byteCacheTestKey)
+        let photo = uid("next-account")
+        original.storeToDisk(png(), for: photo)
+
+        #expect(await !original.clearIfStorageIsCritical())  // The pressure ended before the event arrived.
+        #expect(original.diskData(for: photo) == png())
+    }
+
     @Test func storagePressurePausesOptionalWritesAndEvictsThemAtCritical() async throws {
         let root = uniqueRoot()
         defer { try? FileManager.default.removeItem(at: root) }

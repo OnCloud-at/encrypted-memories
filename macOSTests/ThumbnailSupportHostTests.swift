@@ -23,6 +23,14 @@ final class ThumbnailSupportHostTests: XCTestCase {
         return (OfflineLibraryManager(testRoot: root, testSources: sources, testDefaults: defaults), sources)
     }
 
+    /// Stores one 31-byte block of an opened original in the shared block cache.
+    private func storeBlocks() throws -> URL {
+        let blocks = URL.cachesDirectory.appending(path: "EncryptedMemories/video-blocks/fixture")
+        try FileManager.default.createDirectory(at: blocks, withIntermediateDirectories: true)
+        try Data(repeating: 4, count: 31).write(to: blocks.appending(path: "0.blk"))
+        return blocks
+    }
+
     @MainActor func testPrepareRejectsInFlightRetiringSource() async throws {
         let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -108,20 +116,49 @@ final class ThumbnailSupportHostTests: XCTestCase {
         XCTAssertGreaterThan(previewBytes, 0)
         XCTAssertGreaterThan(originalBytes, 0)
         // An original can also be stored as blocks, which the size and the removal of the originals include.
-        let blocks = URL.cachesDirectory.appending(path: "EncryptedMemories/video-blocks/fixture")
-        try FileManager.default.createDirectory(at: blocks, withIntermediateDirectories: true)
-        try Data(repeating: 4, count: 31).write(to: blocks.appending(path: "0.blk"))
+        let blocks = try storeBlocks()
         let status = await manager.refreshStatus()
         XCTAssertEqual(status.cacheSizeBytes, thumbnailBytes)
         XCTAssertEqual(status.previewCacheSizeBytes, previewBytes)
         XCTAssertEqual(status.originalsCacheSizeBytes, originalBytes + 31)
         XCTAssertEqual(status.totalCacheSizeBytes, thumbnailBytes + previewBytes + originalBytes + 31)
-        await manager.purgeOriginalsCache()
+        await manager.purgeOriginalsCache().value
         XCTAssertEqual(manager.status.originalsCacheSizeBytes, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: blocks.path))
         manager.prepareForAccountTeardown()
         let cleared = await manager.refreshStatus()
         XCTAssertEqual(cleared.totalCacheSizeBytes, 0)
+        await manager.stopForAccountTeardown()
+        await manager.previewCache.flushAutomaticDiskCap()
+    }
+
+    @MainActor func testSettingsRemovalsOfTheOldSessionKeepTheFilesOfTheNextSession() async throws {
+        let root = try makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "issue1931-host-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (manager, _) = makeManager(root: root, defaults: defaults)
+        func session(_ uid: String) -> ProtonSession {
+            ProtonSession(uid: uid, accessToken: "fixture", refreshToken: "fixture", keyPassword: "fixture")
+        }
+        manager.configure(session: session("old"))
+        manager.prepareForAccountTeardown()
+        await manager.stopForAccountTeardown()
+        let removals = [manager.deleteOfflineCache(), manager.purgeOriginalsCache()]
+
+        // No suspension until the next session has stored its files: the removals start after the handover.
+        manager.configure(session: session("next"))
+        let uid = PhotoUID(volumeID: "volume", nodeID: "photo")
+        manager.previewCache.storeToDisk(Data([1]), for: uid)
+        manager.originalsCache.storeToDisk(Data([2]), for: uid)
+        let blocks = try storeBlocks()
+        defer { try? FileManager.default.removeItem(at: blocks) }
+        for removal in removals { await removal.value }
+
+        XCTAssertEqual(manager.previewCache.diskData(for: uid), Data([1]))
+        XCTAssertEqual(manager.originalsCache.diskData(for: uid), Data([2]))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: blocks.path))
         await manager.stopForAccountTeardown()
         await manager.previewCache.flushAutomaticDiskCap()
     }

@@ -247,11 +247,14 @@ public actor ThumbnailCache {
         }
         if storageKind.evictsOnCritical {
             storageTask = Task { [weak self, runtimeState] in
-                var wasCritical = false
+                var cleared = false
                 for await snapshot in runtimeState.updates() {
-                    let critical = snapshot.storagePressure == .critical
-                    if critical, !wasCritical { await self?.clearForStoragePressure() }
-                    wasCritical = critical
+                    if snapshot.storagePressure != .critical {
+                        cleared = false
+                    } else if !cleared {
+                        // An event that arrived too late does not count, so the next critical event still clears.
+                        cleared = await self?.clearIfStorageIsCritical() ?? true
+                    }
                 }
             }
         }
@@ -836,25 +839,29 @@ public actor ThumbnailCache {
 
     /// Erases the on-disk cache (keeps the account key - re-crawl refills). Used by "Delete Offline Cache".
     public func clear() {
+        clear { true }
+    }
+
+    /// Empties the cache only while storage is critical. A pressure event can arrive late, also after an account
+    /// change; once the pressure is over, it removes nothing. Returns whether the cache was cleared.
+    func clearIfStorageIsCritical() -> Bool {
+        clear { runtimeState.snapshot().storagePressure == .critical }
+    }
+
+    @discardableResult
+    private func clear(ifDue isDue: () -> Bool) -> Bool {
         // Advance before removing files. A late non-cooperative loader can still invoke its callback,
         // but its captured token will fail the write fence instead of recreating stale data.
         writerGeneration.invalidateAndPerform {
+            guard isDue() else { return false }
             #if DEBUG
                 clearHookForTesting?()
             #endif
             memory.removeAllObjects()
             validated.clearAll()
             if purgeDirectoryContents() { diskUsage.reset() } else { diskUsage.invalidate() }
-        }
-    }
-
-    private func clearForStoragePressure() {
-        // Revoke in-flight optional writes before removing their encrypted blobs and RAM copies.
-        writerGeneration.invalidateAndPerform {
-            memory.removeAllObjects()
-            validated.clearAll()
-            if purgeDirectoryContents() { diskUsage.reset() } else { diskUsage.invalidate() }
-        }
+            return true
+        }.result
     }
 
     /// Sign-out purge: erases blobs and replaces the session-derived key with a fresh ephemeral key.

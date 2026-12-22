@@ -39,9 +39,9 @@ final class OfflineLibraryManager {
     private var locationConfigurationGeneration: UInt64 = 0
     private var locationConfigurationTask: Task<Void, Never>?
     private var originalsCapEnforcementTask: Task<Void, Never>?
-    /// Admission for account-bound cap passes. Teardown closes it before its first suspension, so a pass cannot
-    /// outlive the purge.
-    private var originalsCapGate = JoinedShutdownGate()
+    /// Admission for account-bound cap passes and Settings removals. Teardown closes it before its first
+    /// suspension, so neither can outlive the purge.
+    private var cacheRemovalGate = JoinedShutdownGate()
     private var configuredAccountUID: String?
 
     /// Persisted switch for retaining viewed originals in the encrypted cache up to the originals limit.
@@ -205,16 +205,16 @@ final class OfflineLibraryManager {
             self.mapPrewarmer.prewarm(coordinates: self.locationIndex.coordinates)
             self.locationConfigurationTask = nil
         }
-        if originalsCapGate.isClosed { originalsCapGate = JoinedShutdownGate() }
+        if cacheRemovalGate.isClosed { cacheRemovalGate = JoinedShutdownGate() }
         enforceOriginalsCap()
     }
 
     /// Chains cap passes so a later pass replaces, rather than races, an earlier one. Each pass is admitted
-    /// through `originalsCapGate`; a pass that reaches the gate after teardown closed it does nothing. The pass
+    /// through `cacheRemovalGate`; a pass that reaches the gate after teardown closed it does nothing. The pass
     /// computes the originals limit from its own listing and removes nothing when the free space is unknown.
     private func enforceOriginalsCap() {
         let oc = originalsCache
-        let gate = originalsCapGate
+        let gate = cacheRemovalGate
         let previous = originalsCapEnforcementTask
         originalsCapEnforcementTask = Task.detached(priority: .utility) {
             await previous?.value
@@ -229,7 +229,7 @@ final class OfflineLibraryManager {
             diagnosticsSources.unregisterThumbnailCaches(source)
             thumbnailSupportSource = nil
         }
-        originalsCapGate.closeAdmission()
+        cacheRemovalGate.closeAdmission()
         let retiringStatsSession = statsTeardownSession
         let activeLocationConfiguration = locationConfigurationTask
         let activeFeed = feed
@@ -245,8 +245,8 @@ final class OfflineLibraryManager {
         await activeLocationConfiguration?.value
         await activeLocationCrawlStarter?.value
         await activeThumbnailUpdateTask?.value
-        // Joins every admitted cap pass; a pass admitted after `closeAdmission()` never runs.
-        await originalsCapGate.closeAdmissionAndJoin()
+        // Joins every admitted cap pass and removal; work that arrives after `closeAdmission()` never runs.
+        await cacheRemovalGate.closeAdmissionAndJoin()
         originalsCapEnforcementTask = nil
         if let retiringStatsSession {
             await statsCoordinator.stopAndJoin(retiringStatsSession)
@@ -363,25 +363,43 @@ final class OfflineLibraryManager {
     /// The three media caches whose size Settings shows.
     var diskCaches: ThumbnailCacheGroup { ThumbnailCacheGroup([cache, previewCache, originalsCache]) }
 
-    /// Clears the full-resolution originals, stored whole or as blocks, when retention is disabled. Thumbnail and
-    /// preview caches and the account key remain available to the grid.
-    func purgeOriginalsCache() async {
-        await originalsCache.clear()
-        await VideoByteRangeCache.shared.clearAllAsync()
-        markStatusDirty()
-        await refreshStatus()
+    /// Clears the full-resolution originals when retention is disabled. Thumbnail and preview caches and the account
+    /// key remain available to the grid.
+    func purgeOriginalsCache() -> Task<Void, Never> {
+        removeInCurrentSession { [self] in await clearOriginals() }
     }
 
     /// Erases all account media caches and streamed video blocks while retaining the account key. The grid
     /// repopulates them on its next crawl. Callers invoke this only from the explicit cache-delete action.
-    func deleteOfflineCache() async {
-        if let feed {
-            await feed.clearCacheAndRestartPrefetch()
-        } else {
-            await cache.clear()
+    func deleteOfflineCache() -> Task<Void, Never> {
+        removeInCurrentSession { [self] in
+            if let feed {
+                await feed.clearCacheAndRestartPrefetch()
+            } else {
+                await cache.clear()
+            }
+            await previewCache.clear()
+            await clearOriginals()
         }
-        await previewCache.clear()
-        await purgeOriginalsCache()
+    }
+
+    /// Clears the originals, stored whole or as blocks.
+    private func clearOriginals() async {
+        await originalsCache.clear()
+        await VideoByteRangeCache.shared.clearAllAsync()
+    }
+
+    /// Binds a removal to the session of the request, before its task starts. Teardown joins a removal that
+    /// already runs; a later one does nothing.
+    private func removeInCurrentSession(
+        _ removal: @escaping @MainActor @Sendable () async -> Void
+    ) -> Task<Void, Never> {
+        let gate = cacheRemovalGate
+        return Task {
+            try? await gate.withAdmission(removal)
+            markStatusDirty()
+            await refreshStatus()
+        }
     }
 
     /// Recomputes `status` from the sizes of the three media caches and the blocks.
