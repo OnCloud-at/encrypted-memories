@@ -3,6 +3,7 @@ import ImageIO
 import MediaByteCache
 import MediaCache
 import MediaDecodingCore
+import MediaFeedCore
 import PhotosCore
 import TimelineCore
 

@@ -72,16 +72,20 @@ public struct EncryptedOriginalProvider: Sendable {
     }
 
     /// Decrypted preview bytes, cache-first; the cache holds previews and keeps its own fixed limit. A photo that is
-    /// not in Proton yet opens from its local source and stays out of the cache.
-    public func previewData(for uid: PhotoUID) async throws -> Data {
+    /// not in Proton yet opens from its local source and stays out of the cache. A cached preview that is not usable
+    /// loads again and is replaced.
+    package func previewData(
+        for uid: PhotoUID, isUsable: @escaping @Sendable (Data) -> Bool
+    ) async throws -> Data {
         guard !uid.isLocalPending else { return try await media.preview(for: uid) }
-        return try await data(for: uid) { try await media.preview(for: uid) }
+        return try await data(for: uid, isUsable: isUsable) { try await media.preview(for: uid) }
     }
 
     private func data(
         for uid: PhotoUID,
         onProgress: @Sendable (Double) -> Void = { _ in },
         limit: @escaping @Sendable (ThumbnailCache, CacheWriterGeneration.Token) -> Void = { _, _ in },
+        isUsable: @escaping @Sendable (Data) -> Bool = { _ in true },
         load: () async throws -> Data
     ) async throws -> Data {
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
@@ -90,7 +94,7 @@ public struct EncryptedOriginalProvider: Sendable {
             // Encrypted read + AES-GCM decrypt off the caller's actor; bump LRU on a hit.
             let cached = await Task.detached(priority: .userInitiated) { () -> Data? in
                 guard cache.isCurrentWriterGeneration(readGeneration) else { return nil }
-                guard let data = cache.diskData(for: uid) else { return nil }
+                guard let data = cache.diskData(for: uid), isUsable(data) else { return nil }
                 guard cache.isCurrentWriterGeneration(readGeneration) else { return nil }
                 _ = cache.touch(uid, ifCurrent: readGeneration)
                 return data

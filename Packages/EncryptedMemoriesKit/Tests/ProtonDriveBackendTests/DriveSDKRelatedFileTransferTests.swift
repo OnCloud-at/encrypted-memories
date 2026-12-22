@@ -564,6 +564,12 @@ struct DriveSDKRelatedFileTransferTests {
         cache.store(revision, block: 1, encrypted: Data([0]), ticket: owner, ownerGeneration: owner)
         await #expect(throws: (any Error).self) { try await open() }
         #expect(try await open() == [true, true, true])
+        // A damaged download of a copy does not touch the good block on disk.
+        RelatedFileBlockHTTP.reset(routes: routes.merging(["/block": Data([0])]) { $1 })
+        await #expect(throws: (any Error).self) {
+            try await stream.streamOriginalBytes(uid: uid, keepsBlocks: false, onChunk: { _ in }, onProgress: { _ in })
+        }
+        #expect(cache.contains(revision, block: 1))
 
         // A failed prefetch leaves nothing on disk, and the playback after it still resolves the clip.
         for broken in [["/drive/shares/fixture/links/related": Data("abc".utf8)], ["/block": Data()]] {

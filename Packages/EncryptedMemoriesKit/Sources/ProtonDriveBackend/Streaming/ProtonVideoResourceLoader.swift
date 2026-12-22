@@ -325,7 +325,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         let (encrypted, hit) = try await sharedEncryptedBlock(block, priority: priority)
         try checkOpen()
         let clear = try await decryptedBlocks.block(block.index) { [crypto, prepared, cache] in
-            try prepared.decrypt(encrypted, of: block, crypto: crypto, cache: cache)
+            try prepared.decrypt(encrypted, of: block, crypto: crypto, readFrom: hit ? cache : nil)
         }
         try checkOpen()
         return (clear, hit)
