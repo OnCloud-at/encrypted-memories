@@ -823,11 +823,13 @@ public final class LibrarySourceInventoryStore: @unchecked Sendable {
         )
     }
 
-    private static func readDigest(
+    /// Resets the statement and binds `bindings`. It never steps: the reader accepts ROW and DONE, the writer
+    /// accepts DONE only.
+    private static func rebind(
         _ statement: OpaquePointer?,
         bindings: [Data],
         transient: sqlite3_destructor_type
-    ) throws -> Data? {
+    ) throws {
         guard sqlite3_reset(statement) == SQLITE_OK,
             sqlite3_clear_bindings(statement) == SQLITE_OK
         else { throw LibrarySourceInventoryStoreError.corruptData }
@@ -841,6 +843,14 @@ public final class LibrarySourceInventoryStore: @unchecked Sendable {
                 )
             else { throw LibrarySourceInventoryStoreError.corruptData }
         }
+    }
+
+    private static func readDigest(
+        _ statement: OpaquePointer?,
+        bindings: [Data],
+        transient: sqlite3_destructor_type
+    ) throws -> Data? {
+        try rebind(statement, bindings: bindings, transient: transient)
         switch sqlite3_step(statement) {
         case SQLITE_ROW:
             guard let digest = columnData(statement, 0) else {
@@ -859,19 +869,7 @@ public final class LibrarySourceInventoryStore: @unchecked Sendable {
         bindings: [Data],
         transient: sqlite3_destructor_type
     ) throws {
-        guard sqlite3_reset(statement) == SQLITE_OK,
-            sqlite3_clear_bindings(statement) == SQLITE_OK
-        else { throw LibrarySourceInventoryStoreError.corruptData }
-        for (offset, binding) in bindings.enumerated() {
-            guard
-                bind(
-                    binding,
-                    to: statement,
-                    at: Int32(offset + 1),
-                    transient: transient
-                )
-            else { throw LibrarySourceInventoryStoreError.corruptData }
-        }
+        try rebind(statement, bindings: bindings, transient: transient)
         let step = sqlite3_step(statement)
         guard step == SQLITE_DONE else { throw readError(step) }
     }

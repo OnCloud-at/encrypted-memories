@@ -21,13 +21,7 @@ public struct TimelineSnapshot: Sendable {
     /// result and index in one O(n) pass; an inversion falls back to one sort. Pure and safe to run off-main.
     /// The first occurrence of a uid in the incoming section/item order is authoritative.
     public init(sections: [TimelineSection]) {
-        let count = sections.reduce(into: 0) { $0 += $1.items.count }
-        let result = try! Self.canonicalized(
-            sections.lazy.flatMap { $0.items },
-            estimatedCount: count,
-            checkCancellation: false
-        )
-        self.init(items: result.items, indexByUID: result.indexByUID)
+        try! self.init(canonicalizing: sections, checkCancellation: false)
     }
 
     /// Canonicalizes sections while allowing an off-actor caller to observe cancellation during the scan.

@@ -19,11 +19,9 @@ public enum SearchTextNormalization {
 public struct PhotoNameIndex: Sendable, Hashable {
     private final class Storage: Sendable {
         let names: [Int: String]
-        let onLookup: (@Sendable () -> Void)?
 
-        init(names: [Int: String], onLookup: (@Sendable () -> Void)?) {
+        init(names: [Int: String]) {
             self.names = names
-            self.onLookup = onLookup
         }
     }
 
@@ -42,14 +40,9 @@ public struct PhotoNameIndex: Sendable, Hashable {
         self.init(normalizedNames: normalized, revision: revision)
     }
 
-    init(normalizedNames: [Int: String], revision: UInt64, onLookup: (@Sendable () -> Void)? = nil) {
+    init(normalizedNames: [Int: String], revision: UInt64) {
         self.revision = revision
-        storage = Storage(names: normalizedNames, onLookup: onLookup)
-    }
-
-    /// Test seam: the same names, with a callback for every lookup, so a test can count the work of one search.
-    package func observingLookups(_ onLookup: @escaping @Sendable () -> Void) -> PhotoNameIndex {
-        PhotoNameIndex(normalizedNames: storage.names, revision: revision, onLookup: onLookup)
+        storage = Storage(names: normalizedNames)
     }
 
     public var count: Int { storage.names.count }
@@ -57,8 +50,7 @@ public struct PhotoNameIndex: Sendable, Hashable {
 
     /// The normalized name of `uid`, or nil when the name is unknown.
     public func normalizedName(of uid: PhotoUID) -> String? {
-        storage.onLookup?()
-        return storage.names[Self.key(uid)]
+        storage.names[Self.key(uid)]
     }
 
     static func key(_ uid: PhotoUID) -> Int { uid.hashValue }

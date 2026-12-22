@@ -45,16 +45,13 @@ public enum BurstExportExpansion {
             expanded.append(item)
         }
 
-        let memberIDSet = Set(
-            (preferredSeriesNameSource?.burstMemberIDs ?? []).map {
-                PhotoUID(volumeID: preferredSeriesNameSource?.uid.volumeID ?? "", nodeID: $0)
-            })
+        let memberUIDSet = Set(preferredSeriesNameSource?.burstMemberUIDs ?? [])
         let sourceUIDSet = Set(sourceItems.map(\.uid))
         let alreadyExpandedPreferredSeries =
             sourceItems.count > 1
             && preferredSeriesNameSource?.isBurstCandidate == true
-            && !memberIDSet.isEmpty
-            && sourceUIDSet.isSubset(of: memberIDSet)
+            && !memberUIDSet.isEmpty
+            && sourceUIDSet.isSubset(of: memberUIDSet)
 
         if alreadyExpandedPreferredSeries {
             sourceItems.forEach(appendUnique)

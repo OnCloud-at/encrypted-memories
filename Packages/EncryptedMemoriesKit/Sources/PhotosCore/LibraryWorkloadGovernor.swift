@@ -14,7 +14,6 @@ public enum LibraryThermalLevel: Int, Sendable, Comparable, Equatable {
 }
 
 public enum LibraryWorkloadKind: Sendable, Equatable {
-    case visibleMedia
     case userInitiatedBackup
     case backgroundThumbnailCrawl
     case backgroundLocationCrawl
@@ -79,11 +78,9 @@ public struct LibraryWorkloadGovernorPolicy: Sendable, Equatable {
     ) -> LibraryWorkloadBudget {
         let base = max(1, baseConcurrency)
 
-        // Foreground media retains its full budget while deferrable work yields at critical pressure.
+        // Deferrable work yields at critical pressure.
         if signals.thermalLevel == .critical {
             switch workload {
-            case .visibleMedia:
-                return LibraryWorkloadBudget(maxConcurrentItems: base)
             case .userInitiatedBackup:
                 break
             case .backgroundThumbnailCrawl, .backgroundLocationCrawl, .backgroundSemanticIndexing:
@@ -92,9 +89,6 @@ public struct LibraryWorkloadGovernorPolicy: Sendable, Equatable {
         }
 
         switch workload {
-        case .visibleMedia:
-            return LibraryWorkloadBudget(maxConcurrentItems: base)
-
         case .userInitiatedBackup:
             if signals.isLowPowerMode || signals.isNetworkConstrained || signals.isNetworkExpensive {
                 return LibraryWorkloadBudget(maxConcurrentItems: 1)
