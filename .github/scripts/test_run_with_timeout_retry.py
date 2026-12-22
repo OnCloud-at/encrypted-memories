@@ -352,6 +352,23 @@ class RunWithTimeoutRetryTests(unittest.TestCase):
                 self.assertEqual(status, done.returncode)
                 self.assertEqual(1, len(count.read_text().split()), "a failed test is never run again by this script")
 
+    def test_a_surviving_process_cannot_replace_the_exit_status_or_hide_output(self):
+        # The child keeps the pipe open after the leader ended, like a process that KILL has not ended yet.
+        for status in (0, 65):
+            capture, survivors = BytesIO(), []
+
+            def survive(process):
+                survivors.append(process.pid)
+                self.addCleanup(os.killpg, process.pid, signal.SIGKILL)
+                raise RuntimeError("group remains after KILL")
+
+            command = ["bash", "-c", f"tail -f /dev/null & echo result; exit {status}"]
+            with self.subTest(status=status), patch.object(retry, "end_group", side_effect=survive), \
+                    patch.object(retry.subprocess, "run") as listing:
+                self.assertEqual(status, retry.run_attempt(command, 60, capture))
+                self.assertEqual(b"result\n", capture.getvalue())
+                self.assertIn(str(survivors[0]), listing.call_args.args[0])
+
     def test_an_attempt_that_hangs_preserves_the_bundle_and_runs_once_more(self):
         with tempfile.TemporaryDirectory() as directory:
             bundle = Path(directory) / "tests.xcresult"
