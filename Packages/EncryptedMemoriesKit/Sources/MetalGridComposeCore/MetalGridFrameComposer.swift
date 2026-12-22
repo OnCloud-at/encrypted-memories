@@ -121,6 +121,9 @@ package enum MetalGridFrameComposer {
     /// While a visible tile is missing and can still be fetched, only the visible tiles are pinned. The overscan band
     /// stays evictable, so textures of another zoom level cannot block the visible upload. Otherwise the nearest
     /// overscan is pinned too, within `cache.maxSafePinnedCount`.
+    ///
+    /// At critical memory pressure the decoded tier keeps one image, so the sources of two upgrades evict each other
+    /// without end. Residents keep their size until the pressure ends.
     @MainActor
     package static func stream<ID: Hashable & Sendable>(
         cache: MetalGridTextureCache<ID>,
@@ -138,6 +141,7 @@ package enum MetalGridFrameComposer {
         // Level-aware upload size first: `maxSafePinnedCount` reads the effective cap, so setting it here lets
         // dense zoom levels pin far more (cheap) visible tiles within the same byte budget.
         cache.setEffectiveMaxTexturePixels(effectiveUploadPixels)
+        let allowUpgrade = allowUpgrade && cache.residencyPressureScale > 0
         let visibleMissing = visibleIDs.contains { !cache.isResident($0) && canRetry($0) }
         // Pinning is clamped to what the byte budget can guarantee (visible first, then nearest overscan).
         let window = GridTextureStreamingPolicy.window(
