@@ -1,4 +1,5 @@
 require "minitest/autorun"
+require "digest"
 require "yaml"
 require "open3"
 require "tmpdir"
@@ -631,16 +632,36 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_match(/\A\h{64}\z/, env.fetch("SWIFT_SHA256"))
     assert_match(/\A\h{64}\z/, env.fetch("SWIFTLINT_SHA256"))
     script = install.fetch("run")
-    # Each download is checked by a hash that fails the step, before anything is unpacked, over https only.
-    checks = script.lines.select { |line| line.include?("sha256sum") }
-    assert_equal 2, checks.length
-    checks.each { |line| assert_match(/\A\s*echo "\$\{?\w+\}?  \$RUNNER_TEMP\/\S+" \| sha256sum --check\n?\z/, line) }
-    assert script.index("sha256sum").to_i < script.index("tar -xzf")
-    assert script.index("sha256sum", script.index("swiftlint.zip\" ")) < script.index("unzip")
     assert_match(/\Aset -euo pipefail/, script)
-    assert_equal 2, script.scan("--proto '=https' --proto-redir '=https'").length
-    assert_equal 2, script.scan("--max-time").length
-    assert_equal 2, script.scan("--retry 3").length
+    # Exercise both download paths. No archive can be unpacked before its checksum passes.
+    stub = <<~'BASH'
+      curl() {
+        [[ "$*" == *--fail*"--proto =https --proto-redir =https"*"--max-time 300"* ]] || exit 1
+        [[ "$*" == *api.github.com* || "$*" == *"--retry 3"* ]] || exit 1
+        case "$*" in
+          *download.swift.org*) printf swift ;;
+          *releases/download/*) [[ "$SOURCE" == direct ]] || return 22; printf direct ;;
+          *"Accept: application/octet-stream"*"https://api.github.com/repos/realm/SwiftLint/releases/assets/"*)
+            [[ "$SOURCE" == api ]] || return 22
+            printf api ;;
+          *) exit 1 ;;
+        esac > "${!#}"
+      }
+      sha256sum() { shasum -a 256 "$@"; }
+      tar() { echo toolchain; }
+      unzip() { echo unpacked; }
+    BASH
+    %w[direct api offline].product(%w[valid bad_lint]).push(%w[direct bad_swift]).each do |source, scenario|
+      Dir.mktmpdir do |dir|
+        pins = env.merge("RUNNER_TEMP" => dir, "SOURCE" => source,
+                         "SWIFT_SHA256" => Digest::SHA256.hexdigest(scenario == "bad_swift" ? "corrupt" : "swift"),
+                         "SWIFTLINT_SHA256" => Digest::SHA256.hexdigest(scenario == "bad_lint" ? "corrupt" : source))
+        out, status = Open3.capture2e(pins, "bash", "-c", stub + script)
+        assert_equal scenario != "bad_swift", out.lines.include?("toolchain\n"), out
+        assert_equal source != "offline" && scenario == "valid", status.success?, out
+        assert_equal status.success?, out.include?("unpacked"), out
+      end
+    end
     refute_match(/latest/i, script)
     action = YAML.load_file(File.join(WORKFLOWS, "../actions/install-swiftlint/action.yml"), aliases: true)
     assert_equal action.fetch("runs").fetch("steps").first.fetch("env").fetch("SWIFTLINT_VERSION"), env.fetch("SWIFTLINT_VERSION")
