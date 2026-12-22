@@ -671,15 +671,9 @@ extension DriveSessionStubSuite {
         /// starts no full build, which would hold every duplicate lookup without progress. The index preparation of
         /// the backup and of Duplicates builds it once and reports the progress of that build.
         @Test func aResolveStartsNoLineageRebuildAndTheIndexPreparationRunsItWithProgress() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -717,15 +711,9 @@ extension DriveSessionStubSuite {
         /// itself keeps running: a later preparation joins it instead of starting a second one, and the timeline
         /// metadata pass stays held until the build ends.
         @Test func aCancelledIndexPreparationStopsWaitingAndTheBuildKeepsRunning() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -800,15 +788,9 @@ extension DriveSessionStubSuite {
         /// Sign-out closes the account's stores after the shutdown of its work. A build that a cancelled waiter left
         /// running must end first, and no build starts after the shutdown.
         @Test func theShutdownEndsTheRunningBuildAndStartsNoOther() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -867,15 +849,9 @@ extension DriveSessionStubSuite {
         /// An invalidation cancels a build without waiting for it. The shutdown still waits for that build, so it cannot
         /// touch the stores after the shutdown.
         @Test func theShutdownWaitsForABuildThatAnInvalidationCancelled() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -904,15 +880,9 @@ extension DriveSessionStubSuite {
         /// A preparation that needs the first full build can stop while a shorter refresh runs. The end of that refresh
         /// is not the end of the first full build, so the timeline metadata pass stays held.
         @Test func theEndOfAShorterRefreshKeepsThePassHeldForTheFirstFullBuild() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -1026,15 +996,9 @@ extension DriveSessionStubSuite {
                 _ holdsTheBuild: HandlerGate
             ) async throws -> Void
         ) async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -1094,15 +1058,9 @@ extension DriveSessionStubSuite {
         /// A build that ended no longer counts as running: once its result is no longer current, the next preparation
         /// refreshes the index again instead of reusing the ended build.
         @Test func anEndedBuildLetsTheNextPreparationRefreshAgain() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -1225,15 +1183,9 @@ extension DriveSessionStubSuite {
         }
 
         @Test func lineageSaveFailureMarksTheEventUpdatePassAsPartial() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -1243,7 +1195,7 @@ extension DriveSessionStubSuite {
                     identities: [], lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []))
             var db: OpaquePointer?
             #expect(
-                sqlite3_open(directory.appendingPathComponent("lineage.sqlite").path, &db) == SQLITE_OK)
+                sqlite3_open(stores.directory.appendingPathComponent("lineage.sqlite").path, &db) == SQLITE_OK)
             defer { sqlite3_close(db) }
             #expect(
                 sqlite3_exec(
@@ -1392,15 +1344,9 @@ extension DriveSessionStubSuite {
         }
 
         @Test func refreshRequiredEventEndsTheEventUpdatePassBeforeTheNestedRebuild() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -1427,15 +1373,9 @@ extension DriveSessionStubSuite {
         }
 
         @Test func missingLineageStagingDoesNotRestartAResumedContentBuild() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             let fingerprint = SHA256.hash(data: Data("main\0".utf8)).map { String(format: "%02x", $0) }.joined()
             let build = try #require(
                 content.beginRemoteContentIndexBuild(
@@ -1460,15 +1400,9 @@ extension DriveSessionStubSuite {
         }
 
         @Test func unresolvedMetadataSurvivesEmptyEventsUntilTheLinksAreRemoved() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [], unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
@@ -1519,15 +1453,9 @@ extension DriveSessionStubSuite {
         /// One failed metadata read during a build left a link unresolved. The next event apply reads it again, so the
         /// index becomes complete without a full build.
         @Test func aRepairCompletesTheIndexAfterOneFailedRead() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             let keys = try LineageKeys()
             #expect(
                 content.seedRemoteContentIndex(
@@ -1556,15 +1484,9 @@ extension DriveSessionStubSuite {
 
         /// The four lineage reads answer from the lineage store, and each reports whether the index is complete.
         @Test func theLineageReadsAnswerFromTheStoreAndReportItsCompleteness() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [], unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
@@ -1619,15 +1541,9 @@ extension DriveSessionStubSuite {
         /// A lineage store that is behind the content index proves nothing: every lineage read reports its answer
         /// from the store, and none reports the index as complete.
         @Test func aLineageStoreBehindTheContentIndexMakesEveryLineageReadIncomplete() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [], unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
@@ -1657,15 +1573,9 @@ extension DriveSessionStubSuite {
         /// update event on a link that a proof row names deletes the proof row of the whole compound, and the asset
         /// checkpoint moves to the event.
         @Test func anUpdateEventOnALinkOfACompoundDeletesItsProofRowAndMovesTheAssetCheckpoint() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             let keys = try LineageKeys()
             let identity = UploadBackupExternalIdentity(
                 identifier: "cloud", modificationDate: Date(timeIntervalSince1970: 1_700_000_000))
@@ -1680,7 +1590,7 @@ extension DriveSessionStubSuite {
                 lineage.replaceRows(
                     identities: [], lineage: [], hashKeyEpoch: "epoch", eventID: "one", unresolvedRemoteLinkIDs: []))
             #expect(content.remoteAssetRecords(for: [identity], hashKeyEpoch: "epoch")[identity] == proof)
-            #expect(try assetCheckpointEventID(in: directory) == "one")
+            #expect(try assetCheckpointEventID(in: stores.directory) == "one")
             StubURLProtocol.reset()
             routeEventPage(
                 from: "one",
@@ -1695,7 +1605,8 @@ extension DriveSessionStubSuite {
                 content.remoteAssetRecords(for: [identity], hashKeyEpoch: "epoch")[identity] == nil,
                 "an update event on a link of the compound deletes the proof row of the whole compound")
             #expect(content.remoteContentIndexCheckpoint(hashKeyEpoch: "epoch")?.eventID == "two")
-            #expect(try assetCheckpointEventID(in: directory) == "two", "the asset checkpoint moves with the event")
+            #expect(
+                try assetCheckpointEventID(in: stores.directory) == "two", "the asset checkpoint moves with the event")
         }
 
         /// The event of the asset checkpoint, read with a second connection.
@@ -1772,15 +1683,9 @@ extension DriveSessionStubSuite {
         /// Proton sends state 3 for a link that is deleted for good. Such a link leaves the index, from an event and
         /// from a repair read. State 4 (restoring) and unknown states stay unresolved.
         @Test func aDeletedLinkStateDoesNotBlockTheIndex() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [], unresolvedIssues: [], hashKeyEpoch: "epoch", checkpoint: checkpoint("one")))
@@ -1817,15 +1722,9 @@ extension DriveSessionStubSuite {
         /// A large backlog never stalls a pass: one repair reads one metadata window, the next pass continues the
         /// sweep, and a finished sweep waits for its interval.
         @Test func oneRepairReadsABoundedShareOfTheBacklog() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             let backlog = (0..<601).map { String(format: "link%04d", $0) }
             #expect(
                 content.seedRemoteContentIndex(
@@ -2002,15 +1901,9 @@ extension DriveSessionStubSuite {
         /// At the first launch after the update the lineage index has no checkpoint, so the index preparation runs the
         /// first full build. The timeline metadata pass reads the whole library too; it starts after the build ends.
         @Test func theFirstFullBuildHoldsTheTimelineMetadataPassUntilItEnds() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -2048,15 +1941,9 @@ extension DriveSessionStubSuite {
         /// A refresh for an asset proof is no first full build. It ends while no preparation waits, and the pass stays held
         /// for the preparation that builds the index.
         @Test func aRefreshForAnAssetProofKeepsTheTimelineMetadataPassHeld() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             #expect(
                 content.seedRemoteContentIndex(
                     [.init(contentHash: "hash", hashKeyEpoch: "epoch", remoteLinkID: "main")],
@@ -2095,15 +1982,9 @@ extension DriveSessionStubSuite {
         }
 
         @Test func aFailedFirstBuildReleasesTheTimelineMetadataPass() async throws {
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: directory) }
-            let content = try #require(
-                UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
-            defer { content.close() }
-            let lineage = try #require(
-                UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
-            defer { lineage.close() }
+            let stores = try IndexStores()
+            defer { stores.close() }
+            let (content, lineage) = (stores.content, stores.lineage)
             StubURLProtocol.reset()
             let gate = TimelineMetadataStartGate(
                 startLimit: .seconds(20), limit: .seconds(20), sleep: Self.neverFires)
@@ -2321,6 +2202,28 @@ extension DriveSessionStubSuite {
                 #expect(try metadataRequestLinkIDs() == ["foreground", "background", "proof"])
             }
         #endif
+
+        /// The content and lineage index stores in one temporary directory. `close()` closes the lineage store, then
+        /// the content store, then removes the directory.
+        private struct IndexStores {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let content: UploadIdentityManifestStore
+            let lineage: UploadRemoteLineageIndexStore
+
+            init() throws {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                content = try #require(
+                    UploadIdentityManifestStore(url: directory.appendingPathComponent("content.sqlite")))
+                lineage = try #require(
+                    UploadRemoteLineageIndexStore(url: directory.appendingPathComponent("lineage.sqlite")))
+            }
+
+            func close() {
+                lineage.close()
+                content.close()
+                try? FileManager.default.removeItem(at: directory)
+            }
+        }
 
         private func makeService(
             content: UploadIdentityManifestStore, lineage: UploadRemoteLineageIndexStore?,

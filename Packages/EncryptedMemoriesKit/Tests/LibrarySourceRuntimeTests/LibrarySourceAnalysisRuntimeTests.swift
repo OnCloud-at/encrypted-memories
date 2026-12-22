@@ -41,21 +41,8 @@ private func yieldUntil(_ condition: () async -> Bool) async {
             ]
         ]
     )
-    let coordinator = LibrarySourceCoordinator(
-        remote: backend,
-        thumbnailLoader: backend,
-        inventoryStore: nil
-    )
-    await coordinator.prepare()
-
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("library-source-runtime-\(UUID().uuidString)", isDirectory: true)
+    let (coordinator, _, feed, universe, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "runtime-test", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
-    let universe = MLAssetUniverse()
     let notifications = NotificationCounter()
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator,
@@ -89,20 +76,8 @@ private func yieldUntil(_ condition: () async -> Bool) async {
 
 @Test func delayedStartupCannotOverwriteANewerPrimaryInventoryGeneration() async throws {
     let backend = FakeLibrarySourceBackend(locators: [], itemsByAlbum: [:])
-    let coordinator = LibrarySourceCoordinator(
-        remote: backend,
-        thumbnailLoader: backend,
-        inventoryStore: nil
-    )
-    await coordinator.prepare()
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("library-source-startup-race-\(UUID().uuidString)", isDirectory: true)
+    let (coordinator, _, feed, universe, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "runtime-startup-race", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
-    let universe = MLAssetUniverse()
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator,
         feed: feed,
@@ -155,19 +130,8 @@ private func yieldUntil(_ condition: () async -> Bool) async {
 
 @Test func shutdownCancelsAndJoinsTheCoordinatorOwnedRefresh() async throws {
     let backend = CancellationDeferredLibrarySourceBackend()
-    let coordinator = LibrarySourceCoordinator(
-        remote: backend,
-        thumbnailLoader: backend,
-        inventoryStore: nil
-    )
-    await coordinator.prepare()
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("library-source-shutdown-barrier-\(UUID().uuidString)", isDirectory: true)
+    let (coordinator, _, feed, _, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "runtime-shutdown-barrier", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator,
         feed: feed,
@@ -208,20 +172,8 @@ private func yieldUntil(_ condition: () async -> Bool) async {
             knownFields: [.captureTime, .mediaType]
         )
     )
-    let coordinator = LibrarySourceCoordinator(
-        remote: backend,
-        thumbnailLoader: backend,
-        inventoryStore: nil
-    )
-    await coordinator.prepare()
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("library-source-inactive-refresh-\(UUID().uuidString)", isDirectory: true)
+    let (coordinator, _, feed, universe, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "runtime-inactive-refresh", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
-    let universe = MLAssetUniverse()
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator,
         feed: feed,
@@ -253,19 +205,8 @@ private func yieldUntil(_ condition: () async -> Bool) async {
 
 @Test func becomingInactiveCancelsAndJoinsTheCoordinatorOwnedRefresh() async throws {
     let backend = CancellationDeferredLibrarySourceBackend()
-    let coordinator = LibrarySourceCoordinator(
-        remote: backend,
-        thumbnailLoader: backend,
-        inventoryStore: nil
-    )
-    await coordinator.prepare()
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("library-source-inactive-barrier-\(UUID().uuidString)", isDirectory: true)
+    let (coordinator, _, feed, _, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "runtime-inactive-barrier", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator,
         feed: feed,
@@ -307,20 +248,8 @@ private func yieldUntil(_ condition: () async -> Bool) async {
             knownFields: [.captureTime, .mediaType]
         )
     )
-    let coordinator = LibrarySourceCoordinator(
-        remote: backend,
-        thumbnailLoader: backend,
-        inventoryStore: nil
-    )
-    await coordinator.prepare()
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("library-source-refresh-retry-\(UUID().uuidString)", isDirectory: true)
+    let (coordinator, _, feed, universe, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "runtime-refresh-retry", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
-    let universe = MLAssetUniverse()
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator,
         feed: feed,
@@ -347,17 +276,8 @@ private func yieldUntil(_ condition: () async -> Bool) async {
 
 @Test func failedCacheCleanupPausesWhileInactiveAndRetriesTheSameAuthoritativeScope() async throws {
     let backend = FakeLibrarySourceBackend(locators: [], itemsByAlbum: [:])
-    let coordinator = LibrarySourceCoordinator(
-        remote: backend,
-        thumbnailLoader: backend,
-        inventoryStore: nil
-    )
-    await coordinator.prepare()
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("library-source-cache-retry-\(UUID().uuidString)", isDirectory: true)
+    let (coordinator, cache, feed, _, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "runtime-cache-retry", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
     let orphan = PhotoUID(volumeID: "removed-volume", nodeID: "removed-photo")
     let writer = cache.captureWriterGeneration()
     #expect(
@@ -367,8 +287,6 @@ private func yieldUntil(_ condition: () async -> Bool) async {
             ifCurrent: writer
         ) == .stored
     )
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator,
         feed: feed,
@@ -411,15 +329,8 @@ private func yieldUntil(_ condition: () async -> Bool) async {
 func productionBurstGroupsAdmitAndDecodeVisibleThumbnails(authority: SourceInventoryAuthority) async throws {
     let fixture = try makeSourceRuntimePNG()
     let backend = FakeLibrarySourceBackend(locators: [], itemsByAlbum: [:], thumbnail: fixture)
-    let coordinator = LibrarySourceCoordinator(remote: backend, thumbnailLoader: backend, inventoryStore: nil)
-    await coordinator.prepare()
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let (coordinator, cache, feed, universe, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "burst-admission", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
-    let universe = MLAssetUniverse()
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator, feed: feed, assets: universe, initiallyActive: false, onAssetsChanged: {}
     )
@@ -472,15 +383,8 @@ func livePhotoTagWithoutMotionDoesNotRejectTheFirstLibraryInventory(
     #expect(items[1].relatedVideoID == "motion")
 
     let backend = FakeLibrarySourceBackend(locators: [], itemsByAlbum: [:], thumbnail: try makeSourceRuntimePNG())
-    let coordinator = LibrarySourceCoordinator(remote: backend, thumbnailLoader: backend, inventoryStore: nil)
-    await coordinator.prepare()
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let (coordinator, cache, feed, universe, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "first-live-inventory", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
-    let universe = MLAssetUniverse()
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator, feed: feed, assets: universe, initiallyActive: false, onAssetsChanged: {}
     )
@@ -522,15 +426,8 @@ func livePhotoTagWithoutMotionDoesNotRejectTheFirstLibraryInventory(
 
 @Test func rejectedPrimaryInventoryDoesNotReportReadyOrAuthorizePartialData() async throws {
     let backend = FakeLibrarySourceBackend(locators: [], itemsByAlbum: [:], thumbnail: try makeSourceRuntimePNG())
-    let coordinator = LibrarySourceCoordinator(remote: backend, thumbnailLoader: backend, inventoryStore: nil)
-    await coordinator.prepare()
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let (coordinator, cache, feed, universe, root) = await makeSourceRuntimeFixture(backend)
     defer { try? FileManager.default.removeItem(at: root) }
-    let cache = ThumbnailCache(namespace: "rejected-admission", rootDirectory: root)
-    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
-    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
-    await feed.setPrefetchEnabled(false)
-    let universe = MLAssetUniverse()
     let runtime = LibrarySourceAnalysisRuntime(
         coordinator: coordinator, feed: feed, assets: universe, initiallyActive: false, onAssetsChanged: {}
     )
@@ -563,6 +460,23 @@ func livePhotoTagWithoutMotionDoesNotRejectTheFirstLibraryInventory(
     }
     await runtime.shutdown()
     await coordinator.shutdown()
+}
+
+/// A prepared coordinator and a thumbnail feed over a cache in a temporary `root`. The caller removes `root`.
+private func makeSourceRuntimeFixture(
+    _ backend: some LibrarySourceRemoteBackend & ThumbnailBatchLoader
+) async -> (
+    coordinator: LibrarySourceCoordinator, cache: ThumbnailCache, feed: ThumbnailFeedCore, universe: MLAssetUniverse,
+    root: URL
+) {
+    let coordinator = LibrarySourceCoordinator(remote: backend, thumbnailLoader: backend, inventoryStore: nil)
+    await coordinator.prepare()
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    let cache = ThumbnailCache(namespace: "runtime-test", rootDirectory: root)
+    cache.configure(accountUID: "account", key: SymmetricKey(size: .bits256))
+    let feed = ThumbnailFeedCore(cache: cache, loader: coordinator)
+    await feed.setPrefetchEnabled(false)
+    return (coordinator, cache, feed, MLAssetUniverse(), root)
 }
 
 private func makeSourceRuntimePNG() throws -> Data {
