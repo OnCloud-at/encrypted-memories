@@ -10,8 +10,10 @@ enum MobileViewerMotionPolicy {
 
     /// The fade that all controls of the viewer share.
     static func chrome(reduceMotion: Bool) -> Animation? {
-        animation(.easeInOut(duration: 0.2), reduceMotion: reduceMotion)
+        animation(.easeInOut(duration: chromeDuration), reduceMotion: reduceMotion)
     }
+
+    static let chromeDuration: TimeInterval = 0.2
 
     static func duration(_ duration: TimeInterval, reduceMotion: Bool) -> TimeInterval {
         reduceMotion ? 0 : duration

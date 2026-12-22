@@ -1378,6 +1378,7 @@ private struct MobileViewerPage: View {
                 streamer: libraryModel.backend,
                 liveTextHighlighted: liveTextHighlighted,
                 onLiveTextAvailable: onLiveTextAvailable,
+                chromeVisible: chromeVisible,
                 onToggleChrome: onToggleChrome,
                 onCloseRequested: onCloseRequested
             )
@@ -1399,6 +1400,7 @@ struct MobileImagePage: View {
     let streamer: (any VideoStreamProvider)?
     var liveTextHighlighted = false
     var onLiveTextAvailable: (PhotoUID, Bool) -> Void = { _, _ in }
+    var chromeVisible = true
     let onToggleChrome: () -> Void
     let onCloseRequested: () -> Void
 
@@ -1447,7 +1449,8 @@ struct MobileImagePage: View {
                     onPhotoFrameChanged: { photoFrame = $0 },
                     onZoomSettled: { loadZoomedDecodeIfNeeded(zoom: $0) },
                     liveTextAnalysis: isCurrent ? liveTextAnalysis : nil,
-                    liveTextHighlighted: isCurrent && liveTextHighlighted
+                    liveTextHighlighted: isCurrent && liveTextHighlighted,
+                    chromeVisible: chromeVisible
                 )
             } else if livePhotoReadiness == .notApplicable {
                 ProgressView().tint(.white)
@@ -2288,6 +2291,7 @@ struct MobileZoomableImage: UIViewRepresentable {
     /// Highlights the recognized text and makes it selectable. A Live Photo needs this, because its long press
     /// plays the motion; a still also selects text with a long press directly on the text.
     var liveTextHighlighted = false
+    var chromeVisible = true
 
     func makeUIView(context: Context) -> UIScrollView {
         let scrollView = MobileViewerZoomScrollView()
@@ -2300,6 +2304,7 @@ struct MobileZoomableImage: UIViewRepresentable {
         scrollView.leftEdgeEffect.isHidden = true
         scrollView.rightEdgeEffect.isHidden = true
         scrollView.topEdgeEffect.style = .soft
+        scrollView.topEdgeEffect.isHidden = !chromeVisible
         scrollView.backgroundColor = .clear
         scrollView.contentInsetAdjustmentBehavior = .never
 
@@ -2361,6 +2366,15 @@ struct MobileZoomableImage: UIViewRepresentable {
     }
 
     func updateUIView(_ scrollView: UIScrollView, context: Context) {
+        if scrollView.topEdgeEffect.isHidden == chromeVisible {
+            // iOS 27 keeps the shade of the bar at the top when only the content of the bar fades.
+            let duration = MobileViewerMotionPolicy.duration(
+                MobileViewerMotionPolicy.chromeDuration, reduceMotion: reduceMotion)
+            UIView.animate(withDuration: duration) {
+                scrollView.topEdgeEffect.isHidden = !chromeVisible
+                scrollView.layoutIfNeeded()
+            }
+        }
         context.coordinator.onSingleTap = onSingleTap
         context.coordinator.onCloseRequested = onCloseRequested
         context.coordinator.onMotionStart = onMotionStart
