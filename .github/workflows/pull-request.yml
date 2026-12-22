@@ -353,11 +353,11 @@ jobs:
     needs: [queue-path-policy]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && !(github.event_name == 'merge_group' && needs.queue-path-policy.result == 'success' && needs.queue-path-policy.outputs.run_macos == 'false') }}
     runs-on: xcode-27
-    # The steps before the tests took up to 33 minutes in 40 green queue runs (the whole job 69 minutes). The limit holds
-    # them, both attempts of the tests (125 minutes) and the closing steps, and stays far below the 360 minutes of GitHub.
+    # Allow 125 minutes for both test attempts and 55 for setup, both platform builds and reporting.
     timeout-minutes: 180
     outputs: &ios-outputs
       architecture: ${{ steps.architecture.outcome }}
+      macos_architecture: ${{ steps.macos_architecture.outcome }}
       shell: ${{ steps.shell.outcome }}
       tests: ${{ steps.tests.outcome }}
     steps: &ios-steps
@@ -381,6 +381,10 @@ jobs:
         id: architecture
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: bash ./scripts/verify-universal-core.sh build-ios
+      - name: Verify macOS shared architecture
+        id: macos_architecture
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: bash ./scripts/verify-universal-core.sh build-macos
       - name: Build the iOS app shell
         id: shell
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
@@ -581,7 +585,6 @@ jobs:
     timeout-minutes: 120
     outputs: &macos-outputs
       release: ${{ steps.release-test-build.outcome }}
-      architecture: ${{ steps.architecture.outcome }}
       shell: ${{ steps.shell.outcome }}
       upgrade_probes: ${{ steps.upgrade-probes.outcome }}
     steps: &macos-steps
@@ -598,7 +601,7 @@ jobs:
           save-cache: "false"
       # Compile the same tests with Release flags to catch calls to Debug-only code (#1101).
       # Use the existing Mac while the package worker runs Debug. Both required checks read both results.
-      # Run this step first so a compile error stops the other macOS builds.
+      # Run this step first so a compile error stops the macOS app shell build.
       - name: Build the package tests in the Release configuration
         id: release-test-build
         if: ${{ !cancelled() && github.event_name != 'pull_request' && steps.prepare.outcome == 'success' }}
@@ -611,10 +614,6 @@ jobs:
             --cache-path "$ENCRYPTED_MEMORIES_SWIFTPM_CACHE" \
             --force-resolved-versions \
             --build-tests -c release -Xswiftc -enable-testing
-      - name: Verify macOS shared architecture
-        id: architecture
-        if: ${{ !cancelled() && steps.release-test-build.outcome == 'success' }}
-        run: bash ./scripts/verify-universal-core.sh build-macos
       - name: Build the macOS app shell
         id: shell
         if: ${{ !cancelled() && steps.release-test-build.outcome == 'success' }}
@@ -928,8 +927,8 @@ jobs:
           RELEASE_RESULT: *release-verdict
           IOS_RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.architecture ||
             (needs.ios-verification.result == 'cancelled' || needs.ios-verification.result == 'abandoned') && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.architecture || 'failure' }}
-          MACOS_RESULT: ${{ needs.macos-verification.result == 'success' && needs.macos-verification.outputs.architecture ||
-            (needs.macos-verification.result == 'cancelled' || needs.macos-verification.result == 'abandoned') && needs.macos-replacement.result == 'success' && needs.macos-replacement.outputs.architecture || 'failure' }}
+          MACOS_RESULT: ${{ needs.ios-verification.result == 'success' && needs.ios-verification.outputs.macos_architecture ||
+            (needs.ios-verification.result == 'cancelled' || needs.ios-verification.result == 'abandoned') && needs.ios-replacement.result == 'success' && needs.ios-replacement.outputs.macos_architecture || 'failure' }}
           WORKER_0: ${{ needs.package-verification.result }}
           WORKER_1: ${{ needs.ios-verification.result }}
           WORKER_2: ${{ needs.macos-verification.result }}

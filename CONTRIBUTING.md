@@ -186,9 +186,10 @@ same commit. The required checks wait for its results. They still fail if a requ
 No job requeues a pull request or changes a branch rule.
 
 The package worker runs the Debug and SDK tests while the macOS worker compiles the package tests in Release.
-The Swift package and architecture checks each require both results. A Release error stops the other macOS builds.
+The Swift package and architecture checks each require both results. A Release error stops the macOS app shell build.
 
-The architecture check builds all required package products in one temporary Xcode scheme per platform.
+The iOS worker builds all required package products for iOS and macOS before it starts the simulator.
+Each platform uses its own temporary Xcode scheme. The architecture check requires both build results.
 The check reads the dependency graph in the Xcode result bundle. It requires both the product and its module.
 Xcode can silently omit an unknown scheme entry, even when it reports a successful build.
 
