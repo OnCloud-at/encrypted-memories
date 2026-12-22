@@ -530,19 +530,23 @@ private func waitUntil(timeout: Duration = .seconds(5), _ condition: @MainActor 
         #expect(await index.coordinates.count == 2)
     }
 
-    @Test func checkpointInventoryIncludesAUIDAddedAfterTheInitialSnapshot() async throws {
+    @Test func checkpointsWalkTheInventoryOnlyWhenItChanged() async throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = makeStore(dir)
         let index = await PhotoLocationIndex()
         let crawl = LocationCrawl(throttle: .zero, mergeEvery: 1, saveEvery: 1)
-        let first = uid("initial")
-        let added = uid("added")
+        // Four preparation batches; the crawl asks for permission before each batch that it walks.
+        let indexed = (0..<1_000).map { uid("indexed\($0)") }
+        await index.markNoLocation(indexed)
+        let initial = LocationCrawlInventory(uids: indexed + (0..<3).map { uid("initial\($0)") })
+        let added = LocationCrawlInventory(uids: initial.uids + [uid("added")])
         let inventoryCalls = Counter()
         let probes = Counter()
+        let permissionChecks = Counter()
 
         await crawl.start(
-            uids: [first],
+            uids: initial.uids,
             captureDates: [:],
             location: { _ in
                 _ = probes.increment()
@@ -550,16 +554,18 @@ private func waitUntil(timeout: Duration = .seconds(5), _ condition: @MainActor 
             },
             index: index,
             store: store,
-            inventory: {
-                let call = inventoryCalls.increment()
-                return LocationCrawlInventory(uids: call == 1 ? [first] : [first, added])
-            }
+            shouldYield: {
+                _ = permissionChecks.increment()
+                return false
+            },
+            inventory: { inventoryCalls.increment() < 4 ? initial : added }
         )
         try await waitUntil { await index.scanProgress.phase == .completed }
 
-        #expect(probes.value() == 2)
-        let coordinates = await index.coordinates
-        #expect(Set(coordinates.map(\.uid)) == Set([first, added]))
+        #expect(await Set(index.coordinates.map(\.uid)) == Set(added.uids.suffix(4)))
+        #expect(probes.value() == 4)
+        // One at the start, one for each photo and two for each inventory read, plus the batches of the two lists.
+        #expect(permissionChecks.value() == 1 + 4 + 2 * inventoryCalls.value() + 2 * 4)
     }
 
     @Test func noLocationResultsPersistAndSkipTheNextCrawl() async throws {
