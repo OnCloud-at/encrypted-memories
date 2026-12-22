@@ -801,7 +801,7 @@ struct MobilePhotoViewer: View {
             } label: {
                 Label(
                     liveTextHighlighted ? L10n.string("viewer.live_text_hide") : L10n.string("viewer.live_text_show"),
-                    systemImage: MobileLiveText.systemImage
+                    systemImage: ViewerLiveText.systemImage
                 )
             }
         }
@@ -1563,7 +1563,7 @@ struct MobileImagePage: View {
         .task(id: MobileLivePhotoMotionTaskID(item: item, isCurrent: isCurrent)) {
             prepareOrStopMotion()
         }
-        .task(id: MobileLiveTextTaskID(uid: item.uid, isCurrent: isCurrent, image: image.map(ObjectIdentifier.init))) {
+        .task(id: ViewerLiveTextTaskID(uid: item.uid, image: image, isReady: isCurrent)) {
             await analyzeLiveText()
         }
         .onChange(of: isCurrent) { _, current in
@@ -1580,12 +1580,12 @@ struct MobileImagePage: View {
     /// Recognizes text in the displayed still of the current page. A sharper image replaces the analysis; the grid
     /// thumbnail shown while the display image loads is skipped.
     private func analyzeLiveText() async {
-        guard isCurrent, let image, displayedCap > 0 else {
+        guard isCurrent, let image, let cgImage = image.cgImage, displayedCap > 0 else {
             liveTextAnalysis = nil
             onLiveTextAvailable(item.uid, false)
             return
         }
-        let analysis = await MobileLiveText.analyze(image)
+        let analysis = await ViewerLiveText.analysis(of: cgImage, shownBy: image)
         guard !Task.isCancelled, isCurrent else { return }
         liveTextAnalysis = analysis
         onLiveTextAvailable(item.uid, analysis != nil)

@@ -133,10 +133,14 @@
                 at: NSPoint(x: 40, y: 60),
                 withAttributes: [.font: NSFont.systemFont(ofSize: 64), .foregroundColor: NSColor.black])
             image.unlockFocus()
-            let analysis = try await ImageAnalyzer().analyze(image, orientation: .up, configuration: .init([.text]))
-            guard !analysis.transcript.isEmpty else {
+            let cgImage = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            guard let analysis = await ViewerLiveText.analysis(of: cgImage, shownBy: image),
+                !analysis.transcript.isEmpty
+            else {
                 throw XCTSkip("VisionKit returned no text for the known-text image on this host")
             }
+            let again = await ViewerLiveText.analysis(of: cgImage, shownBy: image)
+            XCTAssertTrue(again === analysis, "a return to the image analyzes nothing again")
             let probe = LivePhotoHoldProbe()
             let (host, scroll, press) = try makePhotoHost(
                 onStart: probe.onStart, onStop: probe.onStop, analysis: analysis, image: image)

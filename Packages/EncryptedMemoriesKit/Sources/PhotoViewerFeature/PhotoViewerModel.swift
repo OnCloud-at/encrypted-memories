@@ -575,12 +575,14 @@ public final class PhotoViewerModel {
     /// Recognizes text in the displayed still once the sharp image is shown. The view restarts it whenever the
     /// displayed image changes; a result for a photo that is no longer shown is dropped.
     public func refreshLiveText() async {
-        guard isSharp, player == nil, let image else {
+        guard isSharp, player == nil, let image,
+            let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        else {
             liveTextAnalysis = nil
             return
         }
         let uid = current.uid
-        let analysis = await ViewerLiveText.analyze(image)
+        let analysis = await ViewerLiveText.analysis(of: cgImage, shownBy: image)
         guard !Task.isCancelled, current.uid == uid, self.image === image else { return }
         liveTextAnalysis = analysis
         if analysis == nil { liveTextHighlighted = false }
