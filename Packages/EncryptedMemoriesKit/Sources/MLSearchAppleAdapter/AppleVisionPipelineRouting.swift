@@ -1,4 +1,3 @@
-@available(macOS 15.0, iOS 18.0, *)
 extension AppleVisionPipelineExecutor {
     enum RoutingDecision: Equatable {
         case run

@@ -37,55 +37,18 @@ enum AppleVisionRuntimeSupport {
         await barcodeDetectionProbe.value
     }
 
-    static func firstOperationalRevision<Revision: Comparable>(
-        from revisions: [Revision],
-        probe: (Revision) async -> Bool
-    ) async -> Revision? {
-        for revision in revisions.sorted(by: >) {
-            if await probe(revision) { return revision }
-        }
-        return nil
-    }
-
     private static func probeBarcodeDetectionRevision() async -> String? {
         guard let image = probeImage() else { return nil }
-
-        if #available(macOS 15.0, iOS 18.0, *) {
-            let revision = await firstOperationalRevision(
-                from: DetectBarcodesRequest.supportedRevisions
-            ) { revision in
-                var request = DetectBarcodesRequest(revision)
-                let symbologies = request.supportedSymbologies
-                guard !symbologies.isEmpty else { return false }
-                request.symbologies = symbologies
-                do {
-                    _ = try await request.perform(on: image, orientation: .up)
-                    return true
-                } catch {
-                    return false
-                }
-            }
-            return revision.map { String(describing: $0) }
-        }
-
-        let revision = await firstOperationalRevision(
-            from: Array(VNDetectBarcodesRequest.supportedRevisions)
-        ) { revision in
-            let request = VNDetectBarcodesRequest()
-            request.revision = revision
-            guard let symbologies = try? request.supportedSymbologies(), !symbologies.isEmpty else {
-                return false
-            }
+        for revision in DetectBarcodesRequest.supportedRevisions.sorted(by: >) {
+            var request = DetectBarcodesRequest(revision)
+            let symbologies = request.supportedSymbologies
+            guard !symbologies.isEmpty else { continue }
             request.symbologies = symbologies
-            request.preferBackgroundProcessing = true
-            do {
-                try VNImageRequestHandler(cgImage: image, orientation: .up, options: [:]).perform([request])
-                return true
-            } catch {
-                return false
+            if (try? await request.perform(on: image, orientation: .up)) != nil {
+                return String(describing: revision)
             }
         }
-        return revision.map { "revision\($0)" }
+        return nil
     }
 
     private static func probeImage() -> CGImage? {
@@ -127,26 +90,10 @@ private enum AppleVisionCapabilityProbe {
         let barcodeDetectionRevision =
             await AppleVisionRuntimeSupport
             .barcodeDetectionRevisionIdentifier()
-        var capabilities: [MLNativeAnalysisCapability]
-        if #available(macOS 15.0, iOS 18.0, *) {
-            capabilities = modernBaseCapabilities(barcodeDetectionRevision: barcodeDetectionRevision)
-        } else {
-            capabilities = legacyBaseCapabilities(barcodeDetectionRevision: barcodeDetectionRevision)
-        }
-
-        if #available(macOS 26.0, iOS 26.0, *) {
-            capabilities.append(structuredDocumentCapability())
-            capabilities.append(lensSmudgeCapability())
-        } else {
-            capabilities.append(unavailable(.documentRecognition, reason: .operatingSystem))
-            capabilities.append(unavailable(.lensSmudgeDetection, reason: .operatingSystem))
-        }
-
-        if #available(macOS 15.0, iOS 18.0, *) {
-            capabilities.append(imageAestheticsCapability())
-        } else {
-            capabilities.append(unavailable(.imageAesthetics, reason: .operatingSystem))
-        }
+        var capabilities = modernBaseCapabilities(barcodeDetectionRevision: barcodeDetectionRevision)
+        capabilities.append(structuredDocumentCapability())
+        capabilities.append(lensSmudgeCapability())
+        capabilities.append(imageAestheticsCapability())
 
         #if compiler(>=6.4)
             if #available(macOS 27.0, iOS 27.0, *) {
@@ -169,83 +116,6 @@ private enum AppleVisionCapabilityProbe {
         )
     }
 
-    private static func legacyBaseCapabilities(
-        barcodeDetectionRevision: String?
-    ) -> [MLNativeAnalysisCapability] {
-        let textRequest = VNRecognizeTextRequest()
-        let barcodeRequest = VNDetectBarcodesRequest()
-        let classificationRequest = VNClassifyImageRequest()
-        let animalRequest = VNRecognizeAnimalsRequest()
-
-        var capabilities: [MLNativeAnalysisCapability] = [
-            legacyCapability(
-                .textRecognition,
-                request: textRequest,
-                supportedLanguages: (try? textRequest.supportedRecognitionLanguages()) ?? []
-            ),
-            legacyBarcodeCapability(
-                barcodeRequest,
-                selectedRevisionIdentifier: barcodeDetectionRevision
-            ),
-            legacyCapability(.documentSegmentation, request: VNDetectDocumentSegmentationRequest()),
-            legacyCapability(
-                .imageClassification,
-                request: classificationRequest,
-                supportedIdentifiers: (try? classificationRequest.supportedIdentifiers()) ?? []
-            ),
-            legacyCapability(
-                .animalRecognition,
-                request: animalRequest,
-                supportedAnimals: ((try? animalRequest.supportedIdentifiers()) ?? [])
-                    .map { $0.rawValue.lowercased() }
-            ),
-            legacyCapability(.humanDetection, request: VNDetectHumanRectanglesRequest()),
-            legacyCapability(.imageFeaturePrint, request: VNGenerateImageFeaturePrintRequest()),
-            legacyCapability(.faceDetection, request: VNDetectFaceRectanglesRequest()),
-            legacyCapability(.faceLandmarks, request: VNDetectFaceLandmarksRequest()),
-            legacyCapability(.faceCaptureQuality, request: VNDetectFaceCaptureQualityRequest()),
-            legacyCapability(.personSegmentation, request: VNGeneratePersonSegmentationRequest()),
-            legacyCapability(.attentionSaliency, request: VNGenerateAttentionBasedSaliencyImageRequest()),
-            legacyCapability(.objectnessSaliency, request: VNGenerateObjectnessBasedSaliencyImageRequest()),
-            legacyCapability(.humanBodyPose, request: VNDetectHumanBodyPoseRequest()),
-            legacyCapability(.humanHandPose, request: VNDetectHumanHandPoseRequest()),
-            legacyCapability(.contours, request: VNDetectContoursRequest()),
-            legacyCapability(.horizon, request: VNDetectHorizonRequest()),
-            legacyCapability(.rectangles, request: VNDetectRectanglesRequest()),
-            legacyCapability(.textRectangles, request: VNDetectTextRectanglesRequest()),
-            legacyRevisionOnly(.trajectories, requestType: VNDetectTrajectoriesRequest.self),
-            legacyRevisionOnly(.pairwiseOpticalFlow, requestType: VNGenerateOpticalFlowRequest.self),
-            legacyRevisionOnly(.objectTracking, requestType: VNTrackObjectRequest.self),
-            legacyRevisionOnly(.rectangleTracking, requestType: VNTrackRectangleRequest.self),
-            legacyRevisionOnly(
-                .translationalImageRegistration,
-                requestType: VNTranslationalImageRegistrationRequest.self
-            ),
-            legacyRevisionOnly(
-                .homographicImageRegistration,
-                requestType: VNHomographicImageRegistrationRequest.self
-            ),
-        ]
-
-        if #available(macOS 14.0, iOS 17.0, *) {
-            capabilities.append(legacyCapability(.animalBodyPose, request: VNDetectAnimalBodyPoseRequest()))
-            capabilities.append(
-                legacyCapability(.foregroundInstanceMask, request: VNGenerateForegroundInstanceMaskRequest()))
-            capabilities.append(legacyCapability(.personInstanceMask, request: VNGeneratePersonInstanceMaskRequest()))
-            capabilities.append(legacyCapability(.humanBodyPose3D, request: VNDetectHumanBodyPose3DRequest()))
-            capabilities.append(legacyCapability(.opticalFlow, request: VNTrackOpticalFlowRequest()))
-        } else {
-            capabilities.append(unavailable(.animalBodyPose, reason: .operatingSystem))
-            capabilities.append(unavailable(.foregroundInstanceMask, reason: .operatingSystem))
-            capabilities.append(unavailable(.personInstanceMask, reason: .operatingSystem))
-            capabilities.append(unavailable(.humanBodyPose3D, reason: .operatingSystem))
-            capabilities.append(unavailable(.opticalFlow, reason: .operatingSystem))
-        }
-
-        return capabilities
-    }
-
-    @available(macOS 15.0, iOS 18.0, *)
     private static func modernBaseCapabilities(
         barcodeDetectionRevision: String?
     ) -> [MLNativeAnalysisCapability] {
@@ -359,7 +229,7 @@ private enum AppleVisionCapabilityProbe {
                 .trajectories,
                 revisions: DetectTrajectoriesRequest.supportedRevisions
             ),
-            legacyRevisionOnly(.pairwiseOpticalFlow, requestType: VNGenerateOpticalFlowRequest.self),
+            objectiveCRevisionOnly(.pairwiseOpticalFlow, requestType: VNGenerateOpticalFlowRequest.self),
             selectedModernCapability(
                 .opticalFlow,
                 revisions: TrackOpticalFlowRequest.supportedRevisions,
@@ -412,34 +282,6 @@ private enum AppleVisionCapabilityProbe {
         ]
     }
 
-    private static func legacyBarcodeCapability(
-        _ request: VNDetectBarcodesRequest,
-        selectedRevisionIdentifier: String?
-    ) -> MLNativeAnalysisCapability {
-        let requestType = type(of: request)
-        guard let selectedRevisionIdentifier,
-            let selectedRevision = requestType.supportedRevisions.first(where: {
-                "revision\($0)" == selectedRevisionIdentifier
-            })
-        else {
-            return unavailable(.barcodeDetection, reason: .runtime)
-        }
-        request.revision = selectedRevision
-        return MLNativeAnalysisCapability(
-            kind: .barcodeDetection,
-            implementationIdentifier: implementationIdentifier(for: .barcodeDetection),
-            executionMode: executionMode(for: .barcodeDetection),
-            availability: .available,
-            selectedRevision: selectedRevisionIdentifier,
-            supportedRevisions: requestType.supportedRevisions.map { "revision\($0)" },
-            supportedSymbologies: ((try? request.supportedSymbologies()) ?? [])
-                .map(\.rawValue)
-                .sorted(),
-            computeSupport: legacyComputeSupport(for: request)
-        )
-    }
-
-    @available(macOS 15.0, iOS 18.0, *)
     private static func modernBarcodeCapability(
         selectedRevisionIdentifier: String?
     ) -> MLNativeAnalysisCapability {
@@ -461,34 +303,7 @@ private enum AppleVisionCapabilityProbe {
         )
     }
 
-    private static func legacyCapability(
-        _ kind: MLNativeAnalysisKind,
-        request: VNRequest,
-        supportedLanguages: [String] = [],
-        supportedIdentifiers: [String] = [],
-        supportedAnimals: [String] = [],
-        supportedSymbologies: [String] = []
-    ) -> MLNativeAnalysisCapability {
-        let requestType = type(of: request)
-        let revisions = requestType.supportedRevisions.map { "revision\($0)" }
-        guard !revisions.isEmpty else { return unavailable(kind, reason: .runtime) }
-        let selected = "revision\(requestType.defaultRevision)"
-        return MLNativeAnalysisCapability(
-            kind: kind,
-            implementationIdentifier: implementationIdentifier(for: kind),
-            executionMode: executionMode(for: kind),
-            availability: .available,
-            selectedRevision: selected,
-            supportedRevisions: revisions,
-            supportedLanguages: supportedLanguages.sorted(),
-            supportedIdentifiers: supportedIdentifiers.sorted(),
-            supportedAnimals: supportedAnimals.sorted(),
-            supportedSymbologies: supportedSymbologies.sorted(),
-            computeSupport: legacyComputeSupport(for: request)
-        )
-    }
-
-    private static func legacyRevisionOnly(
+    private static func objectiveCRevisionOnly(
         _ kind: MLNativeAnalysisKind,
         requestType: VNRequest.Type
     ) -> MLNativeAnalysisCapability {
@@ -504,7 +319,6 @@ private enum AppleVisionCapabilityProbe {
         )
     }
 
-    @available(macOS 15.0, iOS 18.0, *)
     private static func selectedModernCapability<Request: VisionRequest, Revision: Comparable>(
         _ kind: MLNativeAnalysisKind,
         revisions: [Revision],
@@ -530,7 +344,6 @@ private enum AppleVisionCapabilityProbe {
         )
     }
 
-    @available(macOS 15.0, iOS 18.0, *)
     private static func modernRevisionOnly<Revision: Comparable>(
         _ kind: MLNativeAnalysisKind,
         revisions: [Revision]
@@ -548,7 +361,6 @@ private enum AppleVisionCapabilityProbe {
         )
     }
 
-    @available(macOS 26.0, iOS 26.0, *)
     private static func structuredDocumentCapability() -> MLNativeAnalysisCapability {
         let revisions = RecognizeDocumentsRequest.supportedRevisions
         guard let selected = revisions.max() else {
@@ -565,7 +377,6 @@ private enum AppleVisionCapabilityProbe {
         )
     }
 
-    @available(macOS 26.0, iOS 26.0, *)
     private static func lensSmudgeCapability() -> MLNativeAnalysisCapability {
         let revisions = DetectLensSmudgeRequest.supportedRevisions
         guard let selected = revisions.max() else {
@@ -579,7 +390,6 @@ private enum AppleVisionCapabilityProbe {
         )
     }
 
-    @available(macOS 15.0, iOS 18.0, *)
     private static func imageAestheticsCapability() -> MLNativeAnalysisCapability {
         let revisions = CalculateImageAestheticsScoresRequest.supportedRevisions
         guard let selected = revisions.max() else {
@@ -613,7 +423,6 @@ private enum AppleVisionCapabilityProbe {
         }
     #endif
 
-    @available(macOS 15.0, iOS 18.0, *)
     private static func modernCapability<Request: VisionRequest, Revision>(
         _ kind: MLNativeAnalysisKind,
         request: Request,
@@ -639,20 +448,6 @@ private enum AppleVisionCapabilityProbe {
         )
     }
 
-    private static func legacyComputeSupport(for request: VNRequest) -> [MLNativeAnalysisComputeSupport] {
-        guard #available(macOS 14.0, iOS 17.0, *),
-            let devicesByStage = try? request.supportedComputeStageDevices
-        else { return [] }
-        return devicesByStage.map { stage, devices in
-            MLNativeAnalysisComputeSupport(
-                stage: map(stage),
-                devices: uniqueDevices(devices.map(map))
-            )
-        }
-        .sorted { $0.stage.rawValue < $1.stage.rawValue }
-    }
-
-    @available(macOS 15.0, iOS 18.0, *)
     private static func modernComputeSupport<Request: VisionRequest>(
         for request: Request
     ) -> [MLNativeAnalysisComputeSupport] {
@@ -665,13 +460,6 @@ private enum AppleVisionCapabilityProbe {
         .sorted { $0.stage.rawValue < $1.stage.rawValue }
     }
 
-    private static func map(_ stage: VNComputeStage) -> MLNativeAnalysisComputeStage {
-        if stage == .main { return .main }
-        if stage == .postProcessing { return .postProcessing }
-        return .other
-    }
-
-    @available(macOS 15.0, iOS 18.0, *)
     private static func map(_ stage: ComputeStage) -> MLNativeAnalysisComputeStage {
         switch stage {
         case .main: .main

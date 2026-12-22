@@ -11,7 +11,6 @@ import Vision
 
 @Suite struct AppleVisionPipelineExecutorTests {
     @Test func realVisionRequestAcceptsSupportedRevisionAndRejectsUnknownRevision() async throws {
-        guard #available(macOS 15.0, iOS 18.0, *) else { return }
         let revision = try #require(GenerateImageFeaturePrintRequest.supportedRevisions.last)
         let executor = AppleVisionPipelineExecutor(
             imageSource: CountingVisionImageSource(outcome: .image(try sourceImage()))
@@ -184,7 +183,6 @@ import Vision
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ENCRYPTED_MEMORIES_RUN_VISION_QUALIFICATION"] == "1"))
     func structuredDocumentQualificationFixture() async throws {
-        guard #available(macOS 26.0, iOS 26.0, *) else { return }
         let imageSource = CountingVisionImageSource(
             outcome: .image(CoreMLSourceImage(cgImage: try qualificationDocumentImage()))
         )
@@ -238,7 +236,6 @@ import Vision
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ENCRYPTED_MEMORIES_RUN_VISION_QUALIFICATION"] == "1"))
     func boundedVisionBatchQualificationFixture() async throws {
-        guard #available(macOS 26.0, iOS 26.0, *) else { return }
         let imageSource = CountingVisionImageSource(
             outcome: .image(CoreMLSourceImage(cgImage: try qualificationDocumentImage()))
         )
@@ -309,7 +306,6 @@ import Vision
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["ENCRYPTED_MEMORIES_RUN_VISION_QUALIFICATION"] == "1"))
     func boundedConcurrentVisionQualificationFixture() async throws {
-        guard #available(macOS 26.0, iOS 26.0, *) else { return }
         let imageSource = CountingVisionImageSource(
             outcome: .image(CoreMLSourceImage(cgImage: try qualificationDocumentImage()))
         )
