@@ -13,6 +13,10 @@ import XCTest
 final class PhotoViewerSessionLeaseTests: XCTestCase {
     private let key = SymmetricKey(size: .bits256)
 
+    private nonisolated static let onePixelPNG = Data(
+        base64Encoded:
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==")!
+
     private final class CountingMedia: FullMediaProvider, @unchecked Sendable {
         private let lock = NSLock()
         private var reads = 0
@@ -22,7 +26,7 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
 
         func originalData(for uid: PhotoUID, onProgress: @escaping @Sendable (Double) -> Void) async throws -> Data {
             lock.withLock { reads += 1 }
-            throw CancellationError()
+            return PhotoViewerSessionLeaseTests.onePixelPNG
         }
     }
 
@@ -62,9 +66,12 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
         return media.originalReads
     }
 
-    func testAViewerWithoutCachesReadsTheOriginal() async {
+    /// The original has fewer pixels than the first request, so a larger request needs no other read.
+    func testAViewerWithoutCachesReadsASmallOriginalOnceForEveryZoom() async {
         let media = CountingMedia()
         let model = makeModel(media: media, previewCache: nil, originalsCache: nil)
+        model.requestOriginal(maxPixelSize: 512)
+        for await isSharp in Observations({ model.isSharp }) where isSharp { break }
 
         let reads = await originalReads(of: model, media: media)
 

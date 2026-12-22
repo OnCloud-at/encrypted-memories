@@ -498,7 +498,8 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
     }
 
     /// A photo that the library no longer holds cannot be streamed either, so the viewer reads the cached original at
-    /// once. Any other preview failure still tries the stream first.
+    /// once. Any other preview failure still tries the stream first. A zoom needs no other load, because the original has
+    /// fewer pixels than the first request.
     @Test(arguments: [true, false]) func aMissingPhotoSkipsTheStreamAndKeepsTheCachedOriginal(gone: Bool) async throws {
         let original = try #require(makeViewerImage(size: CGSize(width: 120, height: 80)).pngData())
         let probe = FailedPreviewProbe(
@@ -507,8 +508,10 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
             thumbnailProvider: { _ in nil }, media: probe, originalDataOverride: { _ in original })
 
         let shown = await store.displayImage(for: uid("missing-photo-\(gone)"), maxPixelSize: 512)
+        let zoomed = await store.originalImage(for: uid("missing-photo-\(gone)"), maxPixelSize: 2048)
 
         #expect(shown?.source == "originalFallback", "the cached original shows the photo")
+        #expect(zoomed?.image === shown?.image)
         #expect(await probe.streams == (gone ? 0 : 1))
     }
 

@@ -313,8 +313,10 @@
             let cost = Int(px.width * px.height) * 4
             guard generation(of: uid) == startGeneration else { return nil }
             cache.set(
-                CachedDisplayImage(image: image, source: source, cost: cost, decodedCap: maxPixelSize), forKey: key,
-                cost: cost)
+                CachedDisplayImage(
+                    image: image, source: source, cost: cost,
+                    decodedCap: ViewerImageLoadPolicy.satisfiedPixelSize(decoded: px, maxPixelSize: maxPixelSize)),
+                forKey: key, cost: cost)
             return DisplayImage(image: image, source: source)
         }
 
@@ -346,7 +348,7 @@
         let image: UIImage
         let source: String
         let cost: Int
-        /// Pixel cap used for the decode.
+        /// The largest request that this decode satisfies.
         let decodedCap: Int
 
         init(image: UIImage, source: String, cost: Int, decodedCap: Int) {

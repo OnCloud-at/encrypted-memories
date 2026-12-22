@@ -843,7 +843,9 @@ public final class PhotoViewerModel {
             if let full {
                 image = full
                 isSharp = true
-                loadedSharpPixelSize = max(loadedSharpPixelSize, targetPixelSize)
+                loadedSharpPixelSize = max(
+                    loadedSharpPixelSize,
+                    ViewerImageLoadPolicy.satisfiedPixelSize(decoded: full.size, maxPixelSize: targetPixelSize))
                 requestedSharpPixelSize = loadedSharpPixelSize
                 originalLoadFailed = false
                 video.reset()
