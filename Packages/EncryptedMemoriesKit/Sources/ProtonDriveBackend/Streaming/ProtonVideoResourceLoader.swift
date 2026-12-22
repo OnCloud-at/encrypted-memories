@@ -548,8 +548,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
 }
 
 /// How many blocks the read-ahead loads at the same time. The two blocks that opening needs load alone. After that the
-/// number doubles as long as this raises the total rate by a tenth. Blocks that only share a slow connection all take
-/// longer, and the player waits longer for the next one.
+/// number doubles as long as this raises the total rate by a tenth, but at least four load together.
 struct VideoParallelLoads {
     private(set) var count = 2
     var canGrow = false
@@ -569,7 +568,7 @@ struct VideoParallelLoads {
             let isFaster = roundRate > bestRate * 1.1
             isSettled = !isFaster || count == 8
             if isFaster { bestRate = roundRate }
-            count = isFaster ? min(count * 2, 8) : count / 2
+            count = isFaster ? min(count * 2, 8) : 4
         } else if !(bestRate / 2...bestRate * 2).contains(roundRate) {
             self = VideoParallelLoads(canGrow: true)  // the connection changed, so measure again
         }

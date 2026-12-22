@@ -89,7 +89,7 @@ struct VideoLoaderDiagnosticsTests {
     /// `total` is the rate of the connection, and `each` is the most that the server gives one request, in blocks per
     /// second.
     @Test(arguments: [
-        (total: 0.15, each: 2.0, loads: 2), (total: 4, each: 2, loads: 2), (total: 99, each: 0.3, loads: 8),
+        (total: 0.15, each: 2.0, loads: 4), (total: 4, each: 2, loads: 4), (total: 99, each: 0.3, loads: 8),
     ])
     func moreBlocksLoadTogetherOnlyWhileThatIsFaster(total: Double, each: Double, loads: Int) {
         var parallel = VideoParallelLoads()
@@ -108,7 +108,7 @@ struct VideoLoaderDiagnosticsTests {
         load(rounds: 6, total: total)
         #expect(parallel.count == loads)
         load(rounds: 6, total: 0.01)
-        #expect(parallel.count == 2, "The connection became slow")
+        #expect(parallel.count == 4, "The connection became slow")
     }
 
     /// The error events of the deep-warm and prefetch strategies report only the error's type,

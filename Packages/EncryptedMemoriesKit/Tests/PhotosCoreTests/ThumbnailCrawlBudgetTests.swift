@@ -26,7 +26,8 @@ struct ThumbnailCrawlBudgetTests {
         #expect(lanes(LibraryRuntimeSnapshot(activeUserTransferCount: 2), upload: true) == 1)
     }
 
-    @Test func criticalHeatHoldsTheCrawl() {
+    @Test func criticalHeatAndAPlayingVideoHoldTheCrawl() {
+        #expect(lanes(LibraryRuntimeSnapshot(activeVideoPlaybackCount: 1)) == 0)
         #expect(lanes(LibraryRuntimeSnapshot(thermalLevel: .critical)) == 0)
     }
 
