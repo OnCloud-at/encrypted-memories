@@ -33,10 +33,13 @@ final class RecentDecryptedBlocks: @unchecked Sendable {
 
     /// Decrypts outside the lock, so different blocks decrypt at the same time.
     func block(_ index: Int, decrypt: @escaping @Sendable () throws -> Data) async throws -> Data {
-        let clear = try lock.withLock { () -> Task<Data, Error> in
-            guard !isClosed else { throw CancellationError() }
+        let clear = lock.withLock { () -> Task<Data, Error> in
             if let shared = recentLocked(index) { return shared }
-            let started = Task { try decrypt() }
+            let started = Task {
+                // The player can close while this task waits for a thread. Then the key is not used any more.
+                guard !lock.withLock({ isClosed }) else { throw CancellationError() }
+                return try decrypt()
+            }
             blocks.append((index, started, true))
             trimLocked()
             return started
@@ -50,7 +53,7 @@ final class RecentDecryptedBlocks: @unchecked Sendable {
         return try result.get()
     }
 
-    /// Removes every block. A decrypt that asks for its place later is refused, so no clear content stays behind.
+    /// Removes every block. A decrypt that starts later is refused, so no clear content stays behind.
     func close() {
         lock.withLock {
             isClosed = true
