@@ -549,34 +549,36 @@ private struct TestActivePointerPayload: Codable {
             ("catalog-v2.sig", try key.signature(for: catalog.data)),
             ("release-pair.json", pairData),
         ]
-        let pointerObjects = objectValues.map { name, data in
-            TestActivePointerObject(
-                name: name,
-                path: "catalog-history/\(pairID)/\(name)",
-                sha256: sha256(data),
-                bytes: data.count
-            )
-        }
-        let payload = TestActivePointerPayload(
-            schemaVersion: 1,
-            pairID: pairID,
-            catalogSequence: 12,
-            objects: pointerObjects
-        )
         let payloadEncoder = JSONEncoder()
         payloadEncoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let payloadData = try payloadEncoder.encode(payload)
-        let pointer: [String: Any] = [
-            "payload": try JSONSerialization.jsonObject(with: payloadData),
-            "signature": try key.signature(for: payloadData).base64EncodedString(),
-        ]
-        let pointerData = try JSONSerialization.data(withJSONObject: pointer, options: [.sortedKeys])
-        var responses: [URL: Data] = [pointerURL: pointerData]
-        for (name, data) in objectValues {
-            responses[
-                pointerURL.deletingLastPathComponent().appendingPathComponent("catalog-history/\(pairID)/\(name)")] =
-                data
+        // A signed pointer to `id` and the five objects, served under catalog-history/<id>/.
+        // `v1` replaces the declared digest and length of the V1 document.
+        func publish(
+            _ id: String, sequence: Int, renaming: [String: String] = [:], v1: (sha256: String, bytes: Int)? = nil
+        ) throws -> (pointer: Data, responses: [URL: Data]) {
+            let payloadData = try payloadEncoder.encode(
+                TestActivePointerPayload(
+                    schemaVersion: 1, pairID: id, catalogSequence: sequence,
+                    objects: objectValues.map { original, data in
+                        let name = renaming[original] ?? original
+                        let declared = original == "catalog-v1.json" ? v1 : nil
+                        return TestActivePointerObject(
+                            name: name, path: "catalog-history/\(id)/\(name)",
+                            sha256: declared?.sha256 ?? sha256(data), bytes: declared?.bytes ?? data.count)
+                    }))
+            let pointer: [String: Any] = [
+                "payload": try JSONSerialization.jsonObject(with: payloadData),
+                "signature": try key.signature(for: payloadData).base64EncodedString(),
+            ]
+            let pointerData = try JSONSerialization.data(withJSONObject: pointer, options: [.sortedKeys])
+            var responses: [URL: Data] = [pointerURL: pointerData]
+            let base = pointerURL.deletingLastPathComponent()
+            for (name, data) in objectValues {
+                responses[base.appendingPathComponent("catalog-history/\(id)/\(name)")] = data
+            }
+            return (pointerData, responses)
         }
+        let (pointerData, responses) = try publish(pairID, sequence: 12)
         StubProtocol.configure(responses: responses)
         let provider = SignedRemoteMLModelCatalogProvider(
             trustedCatalog: .builtIn,
@@ -603,7 +605,7 @@ private struct TestActivePointerPayload: Codable {
         var tamperedResponses = responses
         tamperedResponses[
             pointerURL.deletingLastPathComponent().appendingPathComponent("catalog-history/\(pairID)/catalog-v1.json")] =
-            Data("tampered".utf8)
+            Data(v1Data.reversed())
         StubProtocol.configure(responses: tamperedResponses)
         let failingProvider = SignedRemoteMLModelCatalogProvider(
             trustedCatalog: .builtIn,
@@ -619,33 +621,46 @@ private struct TestActivePointerPayload: Codable {
             _ = try await failingProvider.catalog()
         }
 
-        let interruptedPairID = String(repeating: "c", count: 64)
-        let interruptedPayload = TestActivePointerPayload(
-            schemaVersion: 1,
-            pairID: interruptedPairID,
-            catalogSequence: 13,
-            objects: pointerObjects.map { object in
-                TestActivePointerObject(
-                    name: object.name,
-                    path: "catalog-history/\(interruptedPairID)/\(object.name)",
-                    sha256: object.sha256,
-                    bytes: object.bytes
-                )
-            }
-        )
-        let interruptedPayloadData = try payloadEncoder.encode(interruptedPayload)
-        let interruptedPointer: [String: Any] = [
-            "payload": try JSONSerialization.jsonObject(with: interruptedPayloadData),
-            "signature": try key.signature(for: interruptedPayloadData).base64EncodedString(),
-        ]
-        StubProtocol.configure(responses: [
-            pointerURL: try JSONSerialization.data(withJSONObject: interruptedPointer, options: [.sortedKeys])
-        ])
+        // A signed pointer whose pair ID is not the hash of the pair manifest.
+        let forgedPairID = String(repeating: "d", count: 64)
+        let forged = try publish(forgedPairID, sequence: 12)
+        StubProtocol.configure(responses: forged.responses)
+        await #expect(throws: MLRemoteCatalogTransportError.activeCatalogObjectMismatch("release-pair.json")) {
+            _ = try await failingProvider.catalog()
+        }
 
+        // A signed pointer that names one object twice and omits the pair manifest.
+        let duplicate = try publish(pairID, sequence: 12, renaming: ["release-pair.json": "catalog-v1.json"])
+        StubProtocol.configure(responses: duplicate.responses)
+        await #expect(throws: MLRemoteCatalogTransportError.invalidActiveCatalogPointer) {
+            _ = try await failingProvider.catalog()
+        }
+
+        // The signed pointer declares one byte more for the unchanged V1 document.
+        let longer = (sha256: sha256(v1Data), bytes: v1Data.count + 1)
+        StubProtocol.configure(responses: try publish(pairID, sequence: 12, v1: longer).responses)
+        await #expect(throws: MLRemoteCatalogTransportError.activeCatalogObjectMismatch("catalog-v1.json")) {
+            _ = try await failingProvider.catalog()
+        }
+
+        let interrupted = try publish(String(repeating: "c", count: 64), sequence: 13)
+        StubProtocol.configure(responses: [pointerURL: interrupted.pointer])
         let cached = try await provider.catalog()
         #expect(cached.entry(for: MLModelCatalogEntry.tinyCLIPVit40M.id)?.downloadPlan?.totalByteCount == 123)
         #expect(try Data(contentsOf: pointerCacheURL) == pointerData)
         #expect(try Data(contentsOf: pairCacheURL) == catalog.data)
+
+        // The cached files stay valid while the cached pointer declares another length or digest for V1.
+        for declared in [longer, (sha256: String(repeating: "e", count: 64), bytes: v1Data.count)] {
+            try publish(pairID, sequence: 12, v1: declared).pointer.write(to: pointerCacheURL)
+            #expect(await provider.cachedCatalog() == nil)
+        }
+
+        try FileManager.default.copyItem(
+            at: pairCacheURL.deletingLastPathComponent(),
+            to: root.appendingPathComponent("active-pair/\(forgedPairID)", isDirectory: true))
+        try forged.pointer.write(to: pointerCacheURL)
+        #expect(await provider.cachedCatalog() == nil)
     }
 
     @Test func atomicPointerRejectsPathEscapeBeforeFetchingPair() async throws {

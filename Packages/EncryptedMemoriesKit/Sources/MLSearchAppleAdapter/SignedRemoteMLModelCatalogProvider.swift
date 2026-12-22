@@ -379,18 +379,35 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         let pointer = try decodeAndValidatePointer(pointerData)
         var dataByName: [String: Data] = [:]
         for object in pointer.payload.objects {
-            let url = try pointerObjectURL(object.path)
             let data = try await fetch(
-                url,
+                try pointerObjectURL(object.path),
                 maximumBytes: object.name.hasSuffix(".sig") ? Self.maximumSignatureBytes : Self.maximumCatalogBytes
             )
-            guard data.count == object.bytes,
-                sha256(data) == object.sha256
-            else {
-                throw MLRemoteCatalogTransportError.activeCatalogObjectMismatch(object.name)
-            }
-            dataByName[object.name] = data
+            dataByName[object.name] = try verified(data, as: object)
         }
+        return try atomicPair(pointer: pointer, pointerData: pointerData, dataByName: dataByName)
+    }
+
+    private func loadCachedAtomicPair() throws -> AtomicPair {
+        guard let pointerURL = pointerCacheURL else {
+            throw MLRemoteCatalogTransportError.invalidActiveCatalogPointer
+        }
+        let pointerData = try Data(contentsOf: pointerURL)
+        let pointer = try decodeAndValidatePointer(pointerData)
+        let pairDirectory = pointerURL.deletingLastPathComponent()
+            .appendingPathComponent(pointer.payload.pairID, isDirectory: true)
+        var dataByName: [String: Data] = [:]
+        for object in pointer.payload.objects {
+            let data = try Data(contentsOf: pairDirectory.appendingPathComponent(object.name))
+            dataByName[object.name] = try verified(data, as: object)
+        }
+        return try atomicPair(pointer: pointer, pointerData: pointerData, dataByName: dataByName)
+    }
+
+    /// The five verified objects of `pointer`; the pair manifest must hash to the pair ID.
+    private func atomicPair(
+        pointer: ActiveCatalogPointer, pointerData: Data, dataByName: [String: Data]
+    ) throws -> AtomicPair {
         guard let catalogV1 = dataByName["catalog-v1.json"],
             let signatureV1 = dataByName["catalog-v1.sig"],
             let catalogV2 = dataByName["catalog-v2.json"],
@@ -413,54 +430,11 @@ public actor SignedRemoteMLModelCatalogProvider: MLModelCatalogProvider {
         )
     }
 
-    private func loadCachedAtomicPair() throws -> AtomicPair {
-        guard let pointerURL = pointerCacheURL else {
-            throw MLRemoteCatalogTransportError.invalidActiveCatalogPointer
+    private func verified(_ data: Data, as object: ActiveCatalogObject) throws -> Data {
+        guard data.count == object.bytes, sha256(data) == object.sha256 else {
+            throw MLRemoteCatalogTransportError.activeCatalogObjectMismatch(object.name)
         }
-        let pointerData = try Data(contentsOf: pointerURL)
-        let pointer = try decodeAndValidatePointer(pointerData)
-        let pairDirectory = pointerURL.deletingLastPathComponent()
-            .appendingPathComponent(pointer.payload.pairID, isDirectory: true)
-        let catalogV1URL = pairDirectory.appendingPathComponent("catalog-v1.json")
-        let signatureV1URL = pairDirectory.appendingPathComponent("catalog-v1.sig")
-        let catalogV2URL = pairDirectory.appendingPathComponent("catalog-v2.json")
-        let signatureV2URL = pairDirectory.appendingPathComponent("catalog-v2.sig")
-        let pairManifestURL = pairDirectory.appendingPathComponent("release-pair.json")
-        let values = try [
-            ("catalog-v1.json", Data(contentsOf: catalogV1URL)),
-            ("catalog-v1.sig", Data(contentsOf: signatureV1URL)),
-            ("catalog-v2.json", Data(contentsOf: catalogV2URL)),
-            ("catalog-v2.sig", Data(contentsOf: signatureV2URL)),
-            ("release-pair.json", Data(contentsOf: pairManifestURL)),
-        ]
-        for (name, data) in values {
-            guard let object = pointer.payload.objects.first(where: { $0.name == name }),
-                data.count == object.bytes,
-                sha256(data) == object.sha256
-            else {
-                throw MLRemoteCatalogTransportError.activeCatalogObjectMismatch(name)
-            }
-        }
-        guard let catalogV1 = values.first(where: { $0.0 == "catalog-v1.json" })?.1,
-            let signatureV1 = values.first(where: { $0.0 == "catalog-v1.sig" })?.1,
-            let catalogV2 = values.first(where: { $0.0 == "catalog-v2.json" })?.1,
-            let signatureV2 = values.first(where: { $0.0 == "catalog-v2.sig" })?.1,
-            let pairManifest = values.first(where: { $0.0 == "release-pair.json" })?.1
-        else {
-            throw MLRemoteCatalogTransportError.invalidActiveCatalogPointer
-        }
-        guard sha256(pairManifest) == pointer.payload.pairID else {
-            throw MLRemoteCatalogTransportError.activeCatalogObjectMismatch("release-pair.json")
-        }
-        return AtomicPair(
-            pointer: pointer,
-            pointerData: pointerData,
-            catalogV1: catalogV1,
-            signatureV1: signatureV1,
-            catalogV2: catalogV2,
-            signatureV2: signatureV2,
-            pairManifest: pairManifest
-        )
+        return data
     }
 
     private func pointerObjectURL(_ path: String) throws -> URL {
