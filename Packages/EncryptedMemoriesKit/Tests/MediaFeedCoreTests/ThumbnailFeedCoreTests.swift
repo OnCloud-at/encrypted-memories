@@ -979,8 +979,16 @@ struct ThumbnailFeedCoreTests {
         let feed = ThumbnailFeedCore(
             cache: Self.cache("visible-decoded"), loader: loader, configuration: Self.configuration())
 
-        #expect(await feed.visibleDecoded(for: uid) != nil)
+        #if DEBUG
+            // A queued crawl request would finish before the direct one starts, so the loader would see both.
+            let shown = await ThumbnailFeedCore.$beforeDirectDownloadForTesting.withValue(
+                { try? await feed.waitForPrefetchToFinish() }, operation: { await feed.visibleDecoded(for: uid) })
+        #else
+            let shown = await feed.visibleDecoded(for: uid)
+        #endif
+        #expect(shown != nil)
         #expect(feed.memoryDecoded(for: uid) != nil, "the image stays in the bounded decoded tier, not in a view")
+        #expect(await loader.requestCount() == 1, "one shown thumbnail is one request")
     }
 
     @Test func duplicateCachedOutsideTheLibraryScopeAppears() async throws {
