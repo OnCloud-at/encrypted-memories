@@ -1418,13 +1418,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Opened photos are stored locally (encrypted) and stay available offline. Offline you only get thumbnails and photos you already opened - no videos."
+            "value": "Opened photos are stored locally (encrypted) and stay available offline while there is enough free space. Offline you only get thumbnails and photos you already opened - no videos."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Geöffnete Fotos bleiben lokal (verschlüsselt) gespeichert und sind auch offline verfügbar. Offline gibt es nur Thumbnails und bereits geöffnete Fotos – keine Videos."
+            "value": "Geöffnete Fotos werden lokal (verschlüsselt) gespeichert und sind offline verfügbar, solange genug Speicher frei ist. Offline gibt es nur Thumbnails und bereits geöffnete Fotos – keine Videos."
           }
         }
       }
