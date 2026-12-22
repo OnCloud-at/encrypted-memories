@@ -312,7 +312,9 @@ final class MobileOnThisDaySwipeUITests: XCTestCase {
         let speeds: [XCUIGestureVelocity] = [
             .slow, .default, .fast, XCUIGestureVelocity(600), XCUIGestureVelocity(3_000),
         ]
-        let starts: [CGFloat] = [0.5, 0.2, 0.8, 0.5, 0.35]
+        // No start close to the leading edge: on iPhone Duo a flick outward from there is the system's Reachability
+        // gesture (iOS 27.3), which cancels the touch.
+        let starts: [CGFloat] = [0.5, 0.4, 0.8, 0.5, 0.35]
         let lengths: [CGFloat] = [40, 90, 160, 260, 60]
         var index = 1
         for attempt in 0..<20 {
