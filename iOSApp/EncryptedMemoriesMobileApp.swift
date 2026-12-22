@@ -11,6 +11,7 @@ import MapUIKitAdapter
 import MemoriesFeature
 import Metal
 import PhotoLibraryBackupAdapter
+import PhotoViewerUIKitAdapter
 import PhotosCore
 import PrivacyFeature
 import SwiftUI
@@ -36,6 +37,7 @@ struct EncryptedMemoriesMobileApp: App {
         let metal3Supported = MobileMetal3Runtime.isSupported()
         self.metal3Supported = metal3Supported
         MobileBuildProvenanceLog.noteCurrentBuild()
+        VideoAudioSessionAdapter.install()
         guard metal3Supported else { return }
 
         _ = MobileAppLockCenter.shared
