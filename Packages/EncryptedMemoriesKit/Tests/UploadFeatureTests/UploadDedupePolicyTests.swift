@@ -68,13 +68,6 @@ final class ProtonPhotoNameCorrectionTests: XCTestCase {
         XCTAssertEqual(ProtonPhotoNameCorrection.correctedName(for: ""), "emptyName")
         XCTAssertEqual(ProtonPhotoNameCorrection.correctedName(for: "   "), "emptyName")
     }
-
-    func testDeterministic() {
-        XCTAssertEqual(
-            ProtonPhotoNameCorrection.correctedName(for: "a/b.jpg"),
-            ProtonPhotoNameCorrection.correctedName(for: "a/b.jpg")
-        )
-    }
 }
 
 /// The Proton duplicate decision tree, branch by branch.

@@ -409,14 +409,14 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
         private let lock = NSLock()
         private var value: Date
         private var recorded: [Duration] = []
-        private var sleeping: [(Date, ScheduleGate)] = []
+        private var sleeping: [(Date, OpenGate)] = []
         var now: Date { lock.withLock { value } }
         var waits: [Duration] { lock.withLock { recorded } }
 
         init(_ date: Date) { value = date }
 
         func sleep(_ duration: Duration) async throws {
-            let gate = ScheduleGate()
+            let gate = OpenGate()
             lock.withLock {
                 recorded.append(duration)
                 let parts = duration.components
@@ -428,7 +428,7 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
         }
 
         func advance(by duration: Duration) {
-            let due = lock.withLock { () -> [ScheduleGate] in
+            let due = lock.withLock { () -> [OpenGate] in
                 let parts = duration.components
                 value = value.addingTimeInterval(Double(parts.seconds) + Double(parts.attoseconds) / 1e18)
                 let due = sleeping.filter { $0.0 <= value }.map(\.1)
@@ -444,33 +444,6 @@ final class PendingEffectScheduleGenerationTests: XCTestCase {
                 return sleeping.map(\.1)
             }
             gates.forEach { $0.open() }
-        }
-    }
-
-    /// Holds every waiter until `open()`; afterwards `wait()` returns at once.
-    private final class ScheduleGate: @unchecked Sendable {
-        private let lock = NSLock()
-        private var isOpen = false
-        private var waiters: [CheckedContinuation<Void, Never>] = []
-
-        func wait() async {
-            await withCheckedContinuation { continuation in
-                let resume = lock.withLock { () -> Bool in
-                    if isOpen { return true }
-                    waiters.append(continuation)
-                    return false
-                }
-                if resume { continuation.resume() }
-            }
-        }
-
-        func open() {
-            let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
-                isOpen = true
-                defer { waiters.removeAll() }
-                return waiters
-            }
-            waiting.forEach { $0.resume() }
         }
     }
 
