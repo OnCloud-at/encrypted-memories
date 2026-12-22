@@ -1,4 +1,4 @@
-import ProtonCoreCryptoPatchedGoImplementation
+import ProtonCoreCryptoDrivePatchedGoImplementation
 
 /// Process-wide setup that the Proton crypto layer needs before its first use.
 public enum ProtonRuntime {

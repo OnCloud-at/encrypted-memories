@@ -36,7 +36,7 @@ enum SDKAlbumWriteError: Error, Equatable {
     case missingResult(PhotoUID)
 }
 
-/// `AlbumWriteBackend` over the album calls of SDK 0.35.0. The SDK runs the album cryptography.
+/// `AlbumWriteBackend` over the album calls of SDK 0.37.0. The SDK runs the album cryptography.
 ///
 /// An album identifier is a bare node identifier of an album in the account's own Photos volume, so every
 /// call addresses `ownVolumeID()`. Shared albums stay read-only (`AlbumsRepository.rejectSharedAlbumTarget`).
@@ -108,7 +108,7 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
         try await write {
             let album = SDKNodeUid(volumeID: try await ownVolumeID(), nodeID: albumID)
             let sdkUIDs = photoUIDs.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) }
-            let collector = SDKEnumerationCollector<NodeResult>()
+            let collector = SDKEnumerationCollector<SDKNodeResult>()
             try await SDKCancellableOperation.run { [client] token in
                 try await client.addPhotosToAlbum(
                     albumUid: album, photoUids: sdkUIDs, cancellationToken: token,
@@ -134,7 +134,7 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
         try await write {
             let album = SDKNodeUid(volumeID: try await ownVolumeID(), nodeID: albumID)
             let sdkUIDs = photoUIDs.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) }
-            let collector = SDKEnumerationCollector<NodeResult>()
+            let collector = SDKEnumerationCollector<SDKNodeResult>()
             try await SDKCancellableOperation.run { [client] token in
                 try await client.removePhotosFromAlbum(
                     albumUid: album, photoUids: sdkUIDs, cancellationToken: token,
@@ -144,7 +144,7 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
             }
             let results = try collector.collected()
             if let failure = results.lazy.compactMap(\.error).first { throw failure }
-            let confirmed = Set(results.map(\.nodeUid.sdkCompatibleIdentifier))
+            let confirmed = Set(results.map(\.uid.sdkCompatibleIdentifier))
             if let missing = photoUIDs.first(where: {
                 !confirmed.contains(SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID).sdkCompatibleIdentifier)
             }) {
@@ -159,24 +159,24 @@ struct SDKAlbumWriteBackend: AlbumWriteBackend {
     /// of the same photo, and a failed result for a photo that nobody requested (a Live Photo companion that
     /// the SDK added with the main photo) counts as a failure of the whole add.
     static func attachResult(
-        requested: [PhotoUID], results: [NodeResult]
+        requested: [PhotoUID], results: [SDKNodeResult]
     ) -> (result: AlbumAttachResult, checked: [PhotoUID]) {
         var result = AlbumAttachResult()
         var checked = requested
         let requestedIDs = Set(requested.map(\.nodeID))
         for item in results {
             let outcome = outcome(of: item)
-            let linkID = item.nodeUid.nodeID
+            let linkID = item.uid.nodeID
             if case .failed? = result.outcomes[linkID] { continue }
             result.outcomes[linkID] = outcome
             if case .failed = outcome, !requestedIDs.contains(linkID) {
-                checked.append(PhotoUID(volumeID: item.nodeUid.volumeID, nodeID: linkID))
+                checked.append(PhotoUID(volumeID: item.uid.volumeID, nodeID: linkID))
             }
         }
         return (result, checked)
     }
 
-    private static func outcome(of result: NodeResult) -> AlbumAttachItemOutcome {
+    private static func outcome(of result: SDKNodeResult) -> AlbumAttachItemOutcome {
         guard let error = result.error else { return .attached }
         let code = error.underlyingAPINetworkError?.domainCode
         if code == alreadyInAlbumCode || error.type == alreadyInAlbumErrorType { return .alreadyMember }

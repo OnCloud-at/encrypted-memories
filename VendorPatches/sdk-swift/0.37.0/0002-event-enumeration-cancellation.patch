@@ -1,17 +1,17 @@
 diff --git a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
-index 3d6f8c3..6ba90eb 100644
+index 661ba97..9e01356 100644
 --- a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 +++ b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 @@ -69,0 +70 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 +    private var activeEventEnumerations: [OperationIdentifier: EventEnumerationCancellationState] = [:]
-@@ -168,0 +170,2 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -160,0 +162,2 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 +        let eventEnumerations = Array(activeEventEnumerations.values)
 +        activeEventEnumerations.removeAll(keepingCapacity: false)
-@@ -176,0 +180,3 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -168,0 +172,3 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 +            for enumeration in eventEnumerations {
 +                await enumeration.cancelAndRelease()
 +            }
-@@ -220,0 +227,16 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -212,0 +219,16 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 +
 +    private func releaseEventEnumeration(
 +        identifier: OperationIdentifier,
@@ -28,7 +28,7 @@ index 3d6f8c3..6ba90eb 100644
 +            await state.completeAndRelease()
 +        }
 +    }
-@@ -1090,4 +1112,4 @@ extension EncryptedMemoriesClient {
+@@ -1104,4 +1126,4 @@ extension EncryptedMemoriesClient {
 -        let cancellationTokenSource = try await createCancellationTokenSource(.enumerateEvents(cancellationToken), logger)
 -        defer {
 -            freeCancellationTokenSourceIfNeeded(identifier: .enumerateEvents(cancellationToken))
@@ -37,7 +37,7 @@ index 3d6f8c3..6ba90eb 100644
 +        let cancellationTokenSource = try await CancellationTokenSource(logger: logger)
 +        let cancellationState = EventEnumerationCancellationState(tokenSource: cancellationTokenSource)
 +        activeEventEnumerations[identifier] = cancellationState
-@@ -1106,7 +1128,29 @@ extension EncryptedMemoriesClient {
+@@ -1120,7 +1142,29 @@ extension EncryptedMemoriesClient {
 -        let _: Void = try await SDKRequestHandler.send(
 -            request,
 -            state: WeakReference(value: callbackState),
@@ -74,7 +74,7 @@ index 3d6f8c3..6ba90eb 100644
 +            )
 +            throw error
 +        }
-@@ -1116 +1160,7 @@ extension EncryptedMemoriesClient {
+@@ -1130 +1174,7 @@ extension EncryptedMemoriesClient {
 -        try await cancelOperation(identifier: .enumerateEvents(cancellationToken))
 +        let identifier = OperationIdentifier.enumerateEvents(cancellationToken)
 +        guard let state = activeEventEnumerations.removeValue(forKey: identifier) else {
@@ -143,12 +143,12 @@ index 0000000..b8d0022
 +    }
 +}
 diff --git a/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift b/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
-index ac4a694..57d08a5 100644
+index 6c171fc..f0b506d 100644
 --- a/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
 +++ b/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
 @@ -82,0 +83 @@ public actor ProtonDriveClient: Sendable, ProtonSDKClient {
 +    private var activeEventEnumerations: [OperationIdentifier: EventEnumerationCancellationState] = [:]
-@@ -188 +189,9 @@ public actor ProtonDriveClient: Sendable, ProtonSDKClient {
+@@ -185 +186,9 @@ public actor ProtonDriveClient: Sendable, ProtonSDKClient {
 -        Self.freeProtonDriveClient(Int64(clientHandle), logger)
 +        let handle = Int64(clientHandle)
 +        let logger = logger
@@ -159,7 +159,7 @@ index ac4a694..57d08a5 100644
 +            }
 +            Self.freeProtonDriveClient(handle, logger)
 +        }
-@@ -213,0 +223,16 @@ public actor ProtonDriveClient: Sendable, ProtonSDKClient {
+@@ -210,0 +220,16 @@ public actor ProtonDriveClient: Sendable, ProtonSDKClient {
 +    private func releaseEventEnumeration(
 +        identifier: OperationIdentifier,
 +        state: EventEnumerationCancellationState,
@@ -176,7 +176,7 @@ index ac4a694..57d08a5 100644
 +        }
 +    }
 +
-@@ -635,4 +660,4 @@ extension ProtonDriveClient {
+@@ -649,4 +674,4 @@ extension ProtonDriveClient {
 -        let cancellationTokenSource = try await createCancellationTokenSource(.enumerateEvents(cancellationToken), logger)
 -        defer {
 -            freeCancellationTokenSourceIfNeeded(identifier: .enumerateEvents(cancellationToken))
@@ -185,7 +185,7 @@ index ac4a694..57d08a5 100644
 +        let cancellationTokenSource = try await CancellationTokenSource(logger: logger)
 +        let cancellationState = EventEnumerationCancellationState(tokenSource: cancellationTokenSource)
 +        activeEventEnumerations[identifier] = cancellationState
-@@ -651,7 +676,29 @@ extension ProtonDriveClient {
+@@ -665,7 +690,29 @@ extension ProtonDriveClient {
 -        let _: Void = try await SDKRequestHandler.send(
 -            request,
 -            state: WeakReference(value: callbackState),
@@ -222,7 +222,7 @@ index ac4a694..57d08a5 100644
 +            )
 +            throw error
 +        }
-@@ -661 +708,7 @@ extension ProtonDriveClient {
+@@ -675 +722,7 @@ extension ProtonDriveClient {
 -        try await cancelOperation(identifier: .enumerateEvents(cancellationToken))
 +        let identifier = OperationIdentifier.enumerateEvents(cancellationToken)
 +        guard let state = activeEventEnumerations.removeValue(forKey: identifier) else {

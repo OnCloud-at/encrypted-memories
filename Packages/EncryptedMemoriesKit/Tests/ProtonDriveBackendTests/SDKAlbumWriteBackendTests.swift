@@ -399,8 +399,9 @@ struct SDKAlbumWriteBackendTests {
 
 // MARK: - Fixtures
 
-private func result(_ uid: PhotoUID, error: ProtonDriveSDKError? = nil) -> NodeResult {
-    NodeResult(nodeUid: SDKNodeUid(volumeID: uid.volumeID, nodeID: uid.nodeID), error: error)
+private func result(_ uid: PhotoUID, error: ProtonDriveSDKError? = nil) -> SDKNodeResult {
+    let uid = SDKNodeUid(volumeID: uid.volumeID, nodeID: uid.nodeID)
+    return error.map { .failure(uid: uid, error: $0) } ?? .success(uid: uid, value: ())
 }
 
 private func sdkError(
@@ -450,14 +451,14 @@ private actor FakeSDKAlbumWriteClient: SDKAlbumWriteClient {
     private(set) var usedTokens: [UUID] = []
     private(set) var cancelledTokens: [UUID] = []
     private var node: DriveNode?
-    private var results: [NodeResult] = []
+    private var results: [SDKNodeResult] = []
     private var failure: (any Error)?
     private var failureAfterResults: (any Error)?
     private var callbackFailure: (any Error)?
     private var blocking = false
 
     func setNode(_ node: DriveNode) { self.node = node }
-    func setResults(_ results: [NodeResult]) { self.results = results }
+    func setResults(_ results: [SDKNodeResult]) { self.results = results }
     func setFailure(_ error: any Error) { failure = error }
     func setFailureAfterResults(_ error: any Error) { failureAfterResults = error }
     func setCallbackFailure(_ error: any Error) { callbackFailure = error }

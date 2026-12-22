@@ -1181,7 +1181,7 @@ struct SDKNodeBatchReadTests {
         #expect(await client.enumerateNodesCalls == 0)
     }
 
-    @Test func aNodeThatTheBatchSkippedIsConfirmedWithGetNodeBeforeItCountsAsMissing() async throws {
+    @Test func aNodeThatTheBatchReportsMissingIsMissingWithoutAnotherRead() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let all = photos(4)
         await configured(Array(all.dropLast()), client: client)
@@ -1189,89 +1189,34 @@ struct SDKNodeBatchReadTests {
         await #expect(throws: SDKAlbumCatalogError.self) {
             _ = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(all))
         }
-        #expect(await client.getNodeCalls == 1)
-    }
-
-    @Test func aFailedBatchKeepsTheNodesItDeliveredAndReadsTheRestOneByOne() async throws {
-        let client = FakeSDKPhotoCatalogClient()
-        let all = photos(10)
-        await configured(all, client: client)
-        await client.failEnumeration(at: [all[6].uid.sdkCompatibleIdentifier])
-
-        let facts = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(all))
-
-        #expect(facts.count == 10)
-        #expect(await client.enumerateNodesCalls == 1)
-        // The nodes in front of the failing one arrive; every other node, that one included, is read on its own.
-        let delivered = await client.enumerationDelivered
-        #expect(delivered < 10)
-        #expect(await client.getNodeCalls == 10 - delivered)
-    }
-
-    @Test func aStreamedFailureFallsBackTheSameWay() async throws {
-        let client = FakeSDKPhotoCatalogClient()
-        let all = photos(6)
-        await configured(all, client: client)
-        await client.failEnumerationCallback(at: [all[2].uid.sdkCompatibleIdentifier])
-
-        let facts = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(all))
-
-        #expect(facts.count == 6)
-        // The collector keeps the nodes in front of the first failure and nothing after it.
-        let delivered = await client.enumerationDelivered
-        #expect(await client.getNodeCalls == 6 - delivered)
-        #expect(await client.getNodeCalls >= 1)
-    }
-
-    @Test func aCancellationStreamedByTheSDKNeverFallsBack() async throws {
-        let client = FakeSDKPhotoCatalogClient()
-        let all = photos(6)
-        await configured(all, client: client)
-        await client.failEnumerationCallback(at: [all[2].uid.sdkCompatibleIdentifier], with: CancellationError())
-
-        await #expect(throws: CancellationError.self) {
-            _ = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(all))
-        }
         #expect(await client.getNodeCalls == 0)
     }
 
-    @Test func aNodeThatStillFailsOnItsOwnFailsTheReadWithItsOwnError() async throws {
+    /// A node that the SDK could not read may still exist, so its error fails the read and is never a missing node.
+    @Test func aNodeThatFailsFailsTheReadWithItsOwnError() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let all = photos(10)
         await configured(all, client: client)
-        let broken = all[6].uid.sdkCompatibleIdentifier
-        await client.failEnumeration(at: [broken])
-        await client.failGetNode(broken)
+        let failure = ProtonFailureTestFixture.api(httpCode: 403, wrapped: false)
+        await client.failNode(all[6].uid.sdkCompatibleIdentifier, with: failure)
 
-        await #expect(throws: FakeSDKPhotoCatalogClient.FakeNodeFailure.node) {
+        let error = await #expect(throws: ProtonDriveSDKError.self) {
             _ = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(all))
         }
+        #expect(error?.type == failure.type)
+        #expect(await client.getNodeCalls == 0)
     }
 
-    @Test func aFailedReadIsNeverReadAsAMissingNode() async throws {
+    @Test func aFailedBatchFailsTheReadWithoutSingleReads() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let all = photos(10)
         await configured(all, client: client)
-        await client.failEnumeration(at: [all[0].uid.sdkCompatibleIdentifier])
-        await client.failGetNode(all[0].uid.sdkCompatibleIdentifier)
+        await client.failEnumeration(with: FakeSDKPhotoCatalogClient.FakeNodeFailure.enumeration)
 
-        do {
-            _ = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(all))
-            Issue.record("the read must fail")
-        } catch {
-            #expect(!(error is SDKAlbumCatalogError))
-        }
-    }
-
-    @Test func aCancellationReportedByTheSDKNeverFallsBack() async throws {
-        let client = FakeSDKPhotoCatalogClient()
-        let all = photos(10)
-        await configured(all, client: client)
-        await client.failEnumeration(at: [all[3].uid.sdkCompatibleIdentifier], with: CancellationError())
-
-        await #expect(throws: CancellationError.self) {
+        await #expect(throws: FakeSDKPhotoCatalogClient.FakeNodeFailure.enumeration) {
             _ = try await SDKAlbumCatalogBackend(client: client).nodeFacts(of: uids(all))
         }
+        #expect(await client.enumerateNodesCalls == 1)
         #expect(await client.getNodeCalls == 0)
     }
 
@@ -1325,22 +1270,18 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
     private var heldGetNodes: [UUID: CheckedContinuation<Void, any Error>] = [:]
     private(set) var cancelledGetNodeTokens: [UUID] = []
     private(set) var enumerateNodesCalls = 0
-    /// The nodes that enumeration calls delivered; a request order that a set made random decides how many.
-    private(set) var enumerationDelivered = 0
     private(set) var enumeratedBatches: [[String]] = []
     private(set) var maximumConcurrentEnumerateCalls = 0
     private(set) var cancelledEnumerateTokens: [UUID] = []
     private var concurrentEnumerateCalls = 0
     private var holdEnumerate = false
     private var heldEnumerations: [UUID: CheckedContinuation<Void, any Error>] = [:]
-    /// The enumeration delivers the nodes in front of the first of these identifiers, then throws.
-    private var enumerationFailsAt: Set<String> = []
-    private var enumerationCallbackFailsAt: Set<String> = []
+    /// The enumeration answers these nodes with their error.
+    private var nodeFailures: [String: ProtonDriveSDKError] = [:]
     private var enumerationDeliversReversed = false
-    private var enumerationFailure: any Error = FakeNodeFailure.enumeration
-    private var getNodeFailures: [String: any Error] = [:]
+    private var enumerationFailure: (any Error)?
 
-    enum FakeNodeFailure: Error { case enumeration, node }
+    enum FakeNodeFailure: Error { case enumeration }
 
     init(
         nodeDelay: Duration = .zero,
@@ -1451,7 +1392,6 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
                 try await withCheckedThrowingContinuation { heldGetNodes[cancellationToken] = $0 }
             }
             concurrentGetNodeCalls -= 1
-            if let failure = getNodeFailures[nodeUid.sdkCompatibleIdentifier] { throw failure }
             return nodes[nodeUid.sdkCompatibleIdentifier]
         } catch {
             concurrentGetNodeCalls -= 1
@@ -1459,16 +1399,9 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
         }
     }
 
-    func failEnumeration(at uids: Set<String>, with error: any Error = FakeNodeFailure.enumeration) {
-        enumerationFailsAt = uids
-        enumerationFailure = error
-    }
-    func failEnumerationCallback(at uids: Set<String>, with error: any Error = FakeNodeFailure.enumeration) {
-        enumerationCallbackFailsAt = uids
-        enumerationFailure = error
-    }
+    func failEnumeration(with error: any Error) { enumerationFailure = error }
+    func failNode(_ uid: String, with error: ProtonDriveSDKError) { nodeFailures[uid] = error }
     func deliverEnumerationReversed() { enumerationDeliversReversed = true }
-    func failGetNode(_ uid: String, with error: any Error = FakeNodeFailure.node) { getNodeFailures[uid] = error }
 
     func enumerateNodes(
         nodeUids: [SDKNodeUid], cancellationToken: UUID, onNodeEnumerated: @escaping NodeCallback
@@ -1483,19 +1416,16 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
             if cancelledEnumerateTokens.contains(cancellationToken) { throw CancellationError() }
             try await withCheckedThrowingContinuation { heldEnumerations[cancellationToken] = $0 }
         }
-        let requested = enumerationDeliversReversed ? Array(nodeUids.reversed()) : nodeUids
-        for uid in requested {
+        if let enumerationFailure { throw enumerationFailure }
+        // The SDK answers every UID once: with its node, its error, or as a missing node.
+        for uid in enumerationDeliversReversed ? Array(nodeUids.reversed()) : nodeUids {
             let id = uid.sdkCompatibleIdentifier
-            if enumerationFailsAt.contains(id) { throw enumerationFailure }
-            if enumerationCallbackFailsAt.contains(id) {
-                // The SDK ends an enumeration at the first error.
-                onNodeEnumerated(.failure(enumerationFailure))
-                return
-            }
-            // The SDK skips a UID that resolves to no node.
-            if let node = nodes[id] {
-                enumerationDelivered += 1
-                onNodeEnumerated(.success(node))
+            if let error = nodeFailures[id] {
+                onNodeEnumerated(.success(.failure(uid: uid, error: error)))
+            } else if let node = nodes[id] {
+                onNodeEnumerated(.success(.success(uid: uid, value: node)))
+            } else {
+                onNodeEnumerated(.success(.failure(uid: uid, error: ProtonFailureTestFixture.notFound(uid))))
             }
         }
     }

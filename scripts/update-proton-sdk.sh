@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 SDK_DIR="Vendor/sdk-swift"
 REPO="https://github.com/ProtonDriveApps/sdk-swift.git"
-TAG="${1:-0.35.0}"
+TAG="${1:-0.37.0}"
 PATCH_DIR="$ROOT/VendorPatches/sdk-swift/$TAG"
 PIN_FILE="$PATCH_DIR/UPSTREAM_COMMIT"
 shopt -s nullglob
@@ -130,9 +130,8 @@ lipo -create \
   "$SDK_DIR/Resources/libbootstrapperdll.osx-x64.o" \
   -output "$SDK_DIR/Resources/libbootstrapperdll.osx-universal.o"
 
-# The vendored test target links ProtonCore GoLibs with a version range so the app remains the only
-# exact pin. Seed the standalone lock from the committed merged lock so `swift test` in Vendor/sdk-swift
-# resolves the same ProtonCore revision as the app instead of floating to a newer release.
+# Seed the standalone lock from the committed merged lock so `swift test` in Vendor/sdk-swift resolves the
+# same package revisions as the app instead of floating to newer releases.
 cp "$ROOT/BuildSupport/Package.resolved" "$SDK_DIR/Package.resolved"
 
 echo "Clearing local Xcode module caches that may reference the previous SDK..."

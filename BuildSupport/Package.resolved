@@ -1,5 +1,5 @@
 {
-  "originHash": "1f591dc65af5a23fded1f51b7ba413f2d276dbcb68b2d33d7acede03a7eb896b",
+  "originHash": "64887756d907dab7e3db51ce4f605d7c8d00382aba0b47720473092e30b6529a",
   "pins": [
     {
       "identity": "alamofire",
@@ -51,17 +51,8 @@
       "kind": "remoteSourceControl",
       "location": "https://github.com/ProtonMail/protoncore_ios.git",
       "state": {
-        "revision": "b095b4efed08c9560481d56a3bf0565cc7e3e2f0",
-        "version": "37.3.0"
-      }
-    },
-    {
-      "identity": "reachability.swift",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/ashleymills/Reachability.swift",
-      "state": {
-        "revision": "21d1dc412cfecbe6e34f1f4c4eb88d3f912654a6",
-        "version": "5.2.4"
+        "revision": "3292bf5da3c5d99dda4fa39ff68005068d8550b4",
+        "version": "40.0.0"
       }
     },
     {
@@ -80,6 +71,24 @@
       "state": {
         "revision": "53eb9bd5da18e208cfd80e86863d3f4c7ba21b1d",
         "version": "9.21.0"
+      }
+    },
+    {
+      "identity": "swift-asn1",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/apple/swift-asn1.git",
+      "state": {
+        "revision": "298eca20ac3bff311aea140d21ee221f1cc04460",
+        "version": "1.8.1"
+      }
+    },
+    {
+      "identity": "swift-crypto",
+      "kind": "remoteSourceControl",
+      "location": "https://github.com/apple/swift-crypto.git",
+      "state": {
+        "revision": "95ba0316a9b733e92bb6b071255ff46263bbe7dc",
+        "version": "3.15.1"
       }
     },
     {
@@ -132,8 +141,8 @@
       "kind": "remoteSourceControl",
       "location": "https://github.com/lachlanbell/SwiftOTP",
       "state": {
-        "revision": "93d4942c90dd498580988ffb9971e2ddf91d5a28",
-        "version": "2.0.3"
+        "revision": "9660551ea3df153c3cbacfa34ac3abbec73a8b84",
+        "version": "3.0.2"
       }
     },
     {

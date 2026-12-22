@@ -34,7 +34,7 @@ index 0000000..cc7eebe
 +}
 diff --git a/Tests/NodeContractTests.swift b/Tests/NodeContractTests.swift
 new file mode 100644
-index 0000000..f8d7385
+index 0000000..7aac892
 --- /dev/null
 +++ b/Tests/NodeContractTests.swift
 @@ -0,0 +1,70 @@
@@ -75,9 +75,9 @@ index 0000000..f8d7385
 +        thumbnail.revisionUid = "volume~node~revision"
 +        thumbnail.error = protoError
 +
-+        let delivered = try #require(ThumbnailDataWithId(revisionThumbnail: thumbnail))
++        let delivered = try #require(IdentifiedResult<SDKRevisionUid, Data>(revisionThumbnail: thumbnail))
 +
-+        guard case .failure(let error) = delivered.result else {
++        guard case .failure(_, let error) = delivered else {
 +            Issue.record("expected a thumbnail error")
 +            return
 +        }

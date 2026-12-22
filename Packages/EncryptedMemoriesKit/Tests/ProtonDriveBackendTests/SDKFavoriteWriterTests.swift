@@ -10,7 +10,7 @@ struct SDKFavoriteWriterTests {
     @Test func unsupportedTagPreventsTheWholeUpdate() async throws {
         let client = FakeSDKPhotoTagsClient()
         let uid = SDKNodeUid(volumeID: "volume", nodeID: "one")
-        await client.setResults([NodeResult(nodeUid: uid, error: nil)])
+        await client.setResults([.success(uid: uid, value: ())])
 
         await #expect(throws: SDKPhotoTagAdder.Failure.unsupportedTag) {
             try await SDKPhotoTagAdder(client: client).addTags(
@@ -24,8 +24,8 @@ struct SDKFavoriteWriterTests {
         let one = PhotoUID(volumeID: "volume", nodeID: "one")
         let two = PhotoUID(volumeID: "volume", nodeID: "two")
         await client.setResults([
-            NodeResult(nodeUid: sdkUID(one), error: nil),
-            NodeResult(nodeUid: sdkUID(two), error: nil),
+            .success(uid: sdkUID(one), value: ()),
+            .success(uid: sdkUID(two), value: ()),
         ])
 
         try await SDKFavoriteWriter(client: client).setFavorites([one, two, one], favorite: true)
@@ -39,7 +39,7 @@ struct SDKFavoriteWriterTests {
     @Test func unfavoriteBatchRemovesSDKFavoriteTag() async throws {
         let client = FakeSDKPhotoTagsClient()
         let uid = PhotoUID(volumeID: "volume", nodeID: "one")
-        await client.setResults([NodeResult(nodeUid: sdkUID(uid), error: nil)])
+        await client.setResults([.success(uid: sdkUID(uid), value: ())])
 
         try await SDKFavoriteWriter(client: client).setFavorites([uid], favorite: false)
 
@@ -52,7 +52,7 @@ struct SDKFavoriteWriterTests {
         let client = FakeSDKPhotoTagsClient()
         let one = PhotoUID(volumeID: "volume", nodeID: "one")
         let two = PhotoUID(volumeID: "volume", nodeID: "two")
-        await client.setResults([NodeResult(nodeUid: sdkUID(one), error: nil)])
+        await client.setResults([.success(uid: sdkUID(one), value: ())])
 
         do {
             try await SDKFavoriteWriter(client: client).setFavorites([one, two], favorite: true)
@@ -80,10 +80,10 @@ struct SDKFavoriteWriterTests {
 
 private actor FakeSDKPhotoTagsClient: SDKPhotoTagsClient {
     private(set) var updates: [PhotoTagsUpdate] = []
-    private var results: [NodeResult] = []
+    private var results: [SDKNodeResult] = []
     private var callbackError: TestCallbackError?
 
-    func setResults(_ results: [NodeResult]) {
+    func setResults(_ results: [SDKNodeResult]) {
         self.results = results
     }
 

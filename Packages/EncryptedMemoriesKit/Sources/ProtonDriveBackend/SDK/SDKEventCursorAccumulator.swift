@@ -11,11 +11,14 @@ struct SDKEventCursorResult: Sendable, Equatable {
 
 enum SDKEventCursorError: LocalizedError {
     case missingCursor
+    case scopeAccessLost
 
     var errorDescription: String? {
         switch self {
         case .missingCursor:
             "The Proton Drive event enumeration completed without a cursor."
+        case .scopeAccessLost:
+            "Proton Drive refused the event read of this volume."
         }
     }
 }
@@ -59,6 +62,8 @@ final class SDKEventCursorAccumulator: @unchecked Sendable {
 
     func result() throws -> SDKEventCursorResult {
         try lock.withLock {
+            // A lost scope fails this read like any other failed read, so the monitor tries again later.
+            if scopeAccessLost { throw SDKEventCursorError.scopeAccessLost }
             if let firstError, !requiresAuthoritativeRefresh, !scopeAccessLost { throw firstError }
             if cursor == nil, !requiresAuthoritativeRefresh, !scopeAccessLost {
                 throw SDKEventCursorError.missingCursor

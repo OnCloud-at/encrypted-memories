@@ -290,18 +290,14 @@ enum SDKNodeRead {
         return try await sharing.run(key, operation: read)
     }
 
-    /// The most UIDs that one `enumerateNodes` call carries. A smaller call fails or finishes sooner, so a failed
-    /// call costs fewer single reads in the fallback below.
+    /// The most UIDs that one `enumerateNodes` call carries.
     static let batchSize = 50
 
     /// One entry for each requested UID, in request order, read with one `enumerateNodes` call for each batch
-    /// and at most `limit` calls at once. The SDK skips a UID without a node, does not order its answers and ends the
-    /// call at the first unrecoverable error. This reader keeps the answer of `getNode` for every UID:
-    /// - A UID that the call did not answer is read again with `getNode`, so a missing node is a node that
-    ///   `getNode` reports as missing, and an error of that node is the error of that node.
-    /// - A call that fails keeps the nodes that it delivered; `getNode` reads the others one by one.
-    /// - Cancellation ends the whole read at once and never starts a single read.
-    /// A UID that the caller repeats gets an answer for each entry from the one node that the call delivered.
+    /// and at most `limit` calls at once. The SDK answers every UID once, in no order, with the same rule as `getNode`:
+    /// a node, a missing node, or the error of that node. A missing node is `nil`; the error of one node, a failed
+    /// call and a UID without an answer fail the whole read, so a node is never missing because it could not be read.
+    /// A UID that the caller repeats gets an answer for each entry from the one answer of the call.
     static func nodes(
         _ uids: [SDKNodeUid], client: any SDKPhotoCatalogClient, limit: Int,
         measurement: SupportWorkMeasurementPass? = nil
@@ -323,51 +319,39 @@ enum SDKNodeRead {
     private static func batch(
         _ uids: [SDKNodeUid], client: any SDKPhotoCatalogClient, measurement: SupportWorkMeasurementPass?
     ) async throws -> [(SDKNodeUid, DriveNode?)] {
-        let collector = SDKEnumerationCollector<DriveNode>()
-        var failure: (any Error)?
-        do {
-            try await SDKCancellableOperation.run { token in
-                measurement?.record(.nodeCallsStarted)
-                try await client.enumerateNodes(
-                    nodeUids: uids, cancellationToken: token, onNodeEnumerated: { collector.receive($0) })
-                measurement?.record(.nodeCallsReturned)
-            } cancel: { token in
-                try? await client.cancelEnumerateNodes(cancellationToken: token)
-            }
-        } catch {
-            failure = error
+        let collector = SDKEnumerationCollector<IdentifiedResult<SDKNodeUid, DriveNode>>()
+        try await SDKCancellableOperation.run { token in
+            measurement?.record(.nodeCallsStarted)
+            try await client.enumerateNodes(
+                nodeUids: uids, cancellationToken: token, onNodeEnumerated: { collector.receive($0) })
+            measurement?.record(.nodeCallsReturned)
+        } cancel: { token in
+            try? await client.cancelEnumerateNodes(cancellationToken: token)
         }
-        let received = collector.snapshot()
-        if let ended = failure ?? received.failure, isCancellation(ended) { throw ended }
-        var byID: [String: DriveNode] = [:]
-        for node in received.elements { byID[uid(of: node).sdkCompatibleIdentifier] = node }
-        var answers: [(SDKNodeUid, DriveNode?)] = []
-        answers.reserveCapacity(uids.count)
-        for requested in uids {
-            if let delivered = byID[requested.sdkCompatibleIdentifier] {
-                answers.append((requested, delivered))
-            } else {
-                answers.append((requested, try await node(requested, client: client, measurement: measurement)))
+        var byID: [String: IdentifiedResult<SDKNodeUid, DriveNode>] = [:]
+        for answer in try collector.collected() { byID[answer.uid.sdkCompatibleIdentifier] = answer }
+        return try uids.map { uid in
+            switch byID[uid.sdkCompatibleIdentifier] {
+            case .success(_, let node)?: return (uid, node)
+            case .failure(_, let error)? where isMissing(error): return (uid, nil)
+            case .failure(_, let error)?: throw error
+            case nil: throw SDKAlbumCatalogError.missingNode(.init(volumeID: uid.volumeID, nodeID: uid.nodeID))
             }
         }
-        return answers
+    }
+
+    /// The SDK reports a node that does not exist, or that the user cannot reach, with this error of that node. Any
+    /// other error of a node says that the node may still exist.
+    static func isMissing(_ error: ProtonDriveSDKError) -> Bool {
+        error.additionalErrorData is NodeNotFoundErrorData
     }
 
     static func isCancellation(_ error: any Error) -> Bool {
         error is CancellationError || Task.isCancelled || ProtonFailureClassifier.containsSDKCancellation(error)
     }
-
-    private static func uid(of node: DriveNode) -> SDKNodeUid {
-        switch node {
-        case .folder(let node): node.uid
-        case .file(let node): node.uid
-        case .album(let node): node.uid
-        case .photo(let node): node.uid
-        }
-    }
 }
 
-/// SDK 0.35.0 catalog/sharing/membership adapter. Enumerations publish only after their native
+/// SDK 0.37.0 catalog/sharing/membership adapter. Enumerations publish only after their native
 /// callback stream completes, and node hydration uses a bounded task group so a large catalog
 /// cannot create one unbounded task per album.
 struct SDKAlbumCatalogBackend: AlbumCatalogBackend {

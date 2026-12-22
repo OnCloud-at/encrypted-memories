@@ -1,4 +1,5 @@
 import Foundation
+import ProtonDriveSDK
 
 /// Couples one SDK operation to its matching native cancellation call with the same token.
 enum SDKCancellableOperation {
@@ -96,5 +97,16 @@ final class SDKEnumerationCollector<Element: Sendable>: @unchecked Sendable {
             }
             return elements
         }
+    }
+}
+
+/// The answer of the SDK for one node of a batch write.
+typealias SDKNodeResult = IdentifiedResult<SDKNodeUid, Void>
+
+extension IdentifiedResult {
+    /// The error of a failed item, or `nil` for a success.
+    var error: ProtonDriveSDKError? {
+        guard case .failure(_, let error) = self else { return nil }
+        return error
     }
 }

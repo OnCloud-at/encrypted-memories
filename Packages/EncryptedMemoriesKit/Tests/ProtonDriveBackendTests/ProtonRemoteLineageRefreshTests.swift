@@ -1,8 +1,8 @@
 import CryptoKit
 import Foundation
 import ProtonAuth
+import ProtonCoreCryptoDrivePatchedGoImplementation
 import ProtonCoreCryptoGoInterface
-import ProtonCoreCryptoPatchedGoImplementation
 import ProtonDriveSDK
 import SQLite3
 import Testing
