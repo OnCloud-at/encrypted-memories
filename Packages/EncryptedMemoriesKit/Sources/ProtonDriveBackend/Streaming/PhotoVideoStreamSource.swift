@@ -121,20 +121,10 @@ actor PhotoVideoStreamSource {
         self.cache = cache
     }
 
-    /// Resolves keys + block map for the file `uid`. Throws `.notAVideo` if the link isn't a video
-    /// (after the full key/XAttr resolve, since the UTI comes from the resolved link), so the viewer
-    /// can fall back to the image path.
+    /// Resolves keys + block map for the file `uid`. Throws `.notAVideo` if the link isn't a video, before it loads the
+    /// revision, so the viewer can fall back to the image path.
     func prepare(uid: PhotoUID) async throws -> PreparedVideo {
-        let prepared = try await prepareAnyFile(uid: uid)
-        guard
-            prepared.contentTypeUTI.hasPrefix("public.movie")
-                || prepared.contentTypeUTI.hasPrefix("public.video")
-                || prepared.contentTypeUTI == "com.apple.quicktime-movie"
-                || UTType(prepared.contentTypeUTI)?.conforms(to: .movie) == true
-        else {
-            throw VideoStreamError.notAVideo
-        }
-        return prepared
+        try await prepareAnyFile(uid: uid, videosOnly: true)
     }
 
     /// Decrypts the original into RAM without persisting app-owned plaintext. Used by image viewing and
@@ -201,9 +191,11 @@ actor PhotoVideoStreamSource {
         }
     }
 
-    private func prepareAnyFile(uid: PhotoUID) async throws -> PreparedVideo {
+    private func prepareAnyFile(uid: PhotoUID, videosOnly: Bool = false) async throws -> PreparedVideo {
         let linkID = uid.nodeID
         let link = try await fetchLink(linkID)
+        let contentType = UTType(mimeType: link.mimeType ?? "") ?? .data
+        guard !videosOnly || contentType.conforms(to: .movie) else { throw VideoStreamError.notAVideo }
         guard let fp = link.fileProperties, let rev = fp.activeRevision else { throw StreamingError.noRevision }
 
         let nodeKey = try await nodeKey(for: link)
@@ -219,9 +211,8 @@ actor PhotoVideoStreamSource {
             blockSizes: xattr.common.blockSizes,
             declaredSize: xattr.common.size
         )
-        let uti = UTType(mimeType: link.mimeType ?? "") ?? .data
         return PreparedVideo(
-            revision: MediaRevision(uid: uid, id: rev.id), totalSize: total, contentTypeUTI: uti.identifier,
+            revision: MediaRevision(uid: uid, id: rev.id), totalSize: total, contentTypeUTI: contentType.identifier,
             blocks: blocks, sessionKey: sessionKey)
     }
 

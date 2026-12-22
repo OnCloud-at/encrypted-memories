@@ -507,11 +507,11 @@ struct DriveSDKRelatedFileTransferTests {
         defer { ring.clearPrivateParams() }
         let packet = try ring.encryptSessionKey(sessionKey).base64EncodedString()
         let encrypted = try sessionKey.encrypt(CryptoGo.CryptoNewPlainMessageFromString("abc"))
-        func link(_ id: String) throws -> Data {
+        func link(_ id: String, mimeType: String = "video/quicktime") throws -> Data {
             try JSONSerialization.data(withJSONObject: [
                 "Code": 1000,
                 "Link": [
-                    "LinkID": id, "MIMEType": "video/quicktime", "NodeKey": node.armored,
+                    "LinkID": id, "MIMEType": mimeType, "NodeKey": node.armored,
                     "NodePassphrase": try crypto.encrypt(text: node.passphrase, to: share),
                     "XAttr": try crypto.encrypt(text: #"{"Common":{"Size":3,"BlockSizes":[3]}}"#, to: node),
                     "FileProperties": ["ContentKeyPacket": packet, "ActiveRevision": ["ID": "revision"]],
@@ -528,6 +528,7 @@ struct DriveSDKRelatedFileTransferTests {
             ]),
             "/drive/shares/fixture/links/related": try link("related"),
             "/drive/shares/fixture/links/other": try link("other"),
+            "/drive/shares/fixture/links/photo": try link("photo", mimeType: "image/heic"),
             "/drive/shares/fixture/files/related/revisions/revision": blocks,
             "/drive/shares/fixture/files/other/revisions/revision": blocks,
             "/block": encrypted,
@@ -584,6 +585,13 @@ struct DriveSDKRelatedFileTransferTests {
         #expect(cache.contains(revision, block: 1))
         let other = PhotoUID(volumeID: "vol", nodeID: "other")
         #expect(try await stream.prepare(uid: other).revision.uid == other)
+
+        // A photo is no video, which its link already tells, so the viewer asks for nothing else.
+        RelatedFileBlockHTTP.reset(routes: routes)
+        await #expect(throws: VideoStreamError.notAVideo) {
+            try await stream.prepare(uid: PhotoUID(volumeID: "vol", nodeID: "photo"))
+        }
+        #expect(RelatedFileBlockHTTP.policies.count == 1)
 
         cache.clearAll()
         RelatedFileBlockHTTP.reset(routes: routes)
