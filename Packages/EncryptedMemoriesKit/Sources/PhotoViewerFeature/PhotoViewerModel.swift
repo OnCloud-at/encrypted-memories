@@ -469,12 +469,13 @@ public final class PhotoViewerModel {
         loadDisplayedItem(selected)
     }
 
-    /// In-memory cache of already-loaded full-resolution images (shared across viewer instances) so
+    /// In-memory cache of already-loaded full-resolution images and previews (shared across viewer instances) so
     /// reopening / re-navigating to a photo is instant and never re-shows the spinner.
     private static let fullImageCacheCountLimit = 8
     private static let fullImageCacheByteLimit = 512 * 1024 * 1024
     private final class CachedSharpImage: NSObject {
         let image: NSImage
+        /// The largest request that the image satisfies, or 0 for a preview.
         let pixelSize: Int
 
         init(image: NSImage, pixelSize: Int) {
@@ -629,17 +630,20 @@ public final class PhotoViewerModel {
         motion.prepare(for: item, streamer: streamer) { [weak self] in self?.isDisplaying(item) ?? false }
 
         // Instant: if we already have the sharp original cached, show it - no spinner, no network.
-        if let cached = Self.fullImageCache.object(forKey: item.uid.cacheKey) {
+        let cached = Self.fullImageCache.object(forKey: item.uid.cacheKey)
+        if let cached, cached.pixelSize > 0 {
             image = cached.image
             isSharp = true
             loadedSharpPixelSize = cached.pixelSize
             requestedSharpPixelSize = cached.pixelSize
             return
         }
-        // Otherwise show the thumbnail synchronously so rapid arrow navigation always shows something
-        // immediately), and defer the heavy load so flicking past photos doesn't fire a network
+        // Otherwise show the preview of an earlier visit or the thumbnail synchronously, so rapid arrow navigation
+        // always shows something, and defer the heavy load so flicking past photos doesn't fire a network
         // storm - only the photo you actually land on loads its preview/original.
-        if let visibleThumbnail {
+        if let cached {
+            image = cached.image
+        } else if let visibleThumbnail {
             image = visibleThumbnail.memoryImage(for: item.uid)
         } else {
             image = feed.memoryImage(for: item.uid)
@@ -663,11 +667,12 @@ public final class PhotoViewerModel {
                 if let thumb, !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() { self.image = thumb }
             }
             // Larger preview for a crisper interim image (disk-cached for offline browsing).
-            var hasDisplayPreview = false
-            if let preview = await self.loadPreviewImage(item.uid), !Task.isCancelled,
+            var hasDisplayPreview = cached != nil
+            if !hasDisplayPreview, let preview = await self.loadPreviewImage(item.uid), !Task.isCancelled,
                 self.isDisplaying(item), self.sessionIsCurrent()
             {
                 self.image = preview
+                Self.cacheFullImage(preview, pixelSize: 0, for: item.uid)
                 hasDisplayPreview = true
             }
             guard !Task.isCancelled, self.isDisplaying(item), self.sessionIsCurrent() else { return }
