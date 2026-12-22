@@ -324,8 +324,7 @@ struct MobileSettingsScreen: View {
     }
 
     private func refreshCacheSize() async {
-        let videoBlocks = await VideoByteRangeCache.shared.sizeOnDiskAsync()
-        cacheSize = await libraryModel.diskCaches.diskSizeBytes() + videoBlocks
+        cacheSize = await libraryModel.diskCaches.diskSizeBytesWithBlocks()
     }
 
     private func clearCache() {

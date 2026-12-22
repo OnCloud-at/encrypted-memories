@@ -244,8 +244,7 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         }
     }
 
-    /// The bytes on disk, for the cache size in Settings.
-    public func sizeOnDiskAsync() async -> Int64 {
+    func sizeOnDiskAsync() async -> Int64 {
         await withCheckedContinuation { continuation in
             ioQueue.async { continuation.resume(returning: Int64(self.lock.withLock { self.sizeOnDiskLocked() })) }
         }
@@ -319,5 +318,12 @@ public final class VideoByteRangeCache: @unchecked Sendable {
             total += (try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         }
         return total
+    }
+}
+
+extension ThumbnailCacheGroup {
+    /// The bytes of these caches and of the blocks of opened videos and originals, for the cache size in Settings.
+    public func diskSizeBytesWithBlocks() async -> Int64 {
+        await diskSizeBytes() + VideoByteRangeCache.shared.sizeOnDiskAsync()
     }
 }

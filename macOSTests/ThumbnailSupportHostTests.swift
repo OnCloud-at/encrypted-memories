@@ -2,6 +2,7 @@ import Darwin
 import Foundation
 import PhotosCore
 import ProtonAuth
+import ProtonDriveBackend
 import XCTest
 
 final class ThumbnailSupportHostTests: XCTestCase {
@@ -95,6 +96,7 @@ final class ThumbnailSupportHostTests: XCTestCase {
         manager.configure(
             session: ProtonSession(
                 uid: "fixture", accessToken: "fixture", refreshToken: "fixture", keyPassword: "fixture"))
+        VideoByteRangeCache.shared.clearAll()
         let uid = PhotoUID(volumeID: "volume", nodeID: "photo")
         manager.cache.storeToDisk(Data(repeating: 1, count: 11), for: uid)
         manager.previewCache.storeToDisk(Data(repeating: 2, count: 19), for: uid)
@@ -105,11 +107,18 @@ final class ThumbnailSupportHostTests: XCTestCase {
         XCTAssertGreaterThan(thumbnailBytes, 0)
         XCTAssertGreaterThan(previewBytes, 0)
         XCTAssertGreaterThan(originalBytes, 0)
+        // An original can also be stored as blocks, which the size and the removal of the originals include.
+        let blocks = URL.cachesDirectory.appending(path: "EncryptedMemories/video-blocks/fixture")
+        try FileManager.default.createDirectory(at: blocks, withIntermediateDirectories: true)
+        try Data(repeating: 4, count: 31).write(to: blocks.appending(path: "0.blk"))
         let status = await manager.refreshStatus()
         XCTAssertEqual(status.cacheSizeBytes, thumbnailBytes)
         XCTAssertEqual(status.previewCacheSizeBytes, previewBytes)
-        XCTAssertEqual(status.originalsCacheSizeBytes, originalBytes)
-        XCTAssertEqual(status.totalCacheSizeBytes, thumbnailBytes + previewBytes + originalBytes)
+        XCTAssertEqual(status.originalsCacheSizeBytes, originalBytes + 31)
+        XCTAssertEqual(status.totalCacheSizeBytes, thumbnailBytes + previewBytes + originalBytes + 31)
+        await manager.purgeOriginalsCache()
+        XCTAssertEqual(manager.status.originalsCacheSizeBytes, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: blocks.path))
         manager.prepareForAccountTeardown()
         let cleared = await manager.refreshStatus()
         XCTAssertEqual(cleared.totalCacheSizeBytes, 0)

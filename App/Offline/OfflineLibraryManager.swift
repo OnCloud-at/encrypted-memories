@@ -363,10 +363,11 @@ final class OfflineLibraryManager {
     /// The three media caches whose size Settings shows.
     var diskCaches: ThumbnailCacheGroup { ThumbnailCacheGroup([cache, previewCache, originalsCache]) }
 
-    /// Clears the full-resolution originals cache when retention is disabled. Thumbnail and preview caches
-    /// and the account key remain available to the grid.
+    /// Clears the full-resolution originals, stored whole or as blocks, when retention is disabled. Thumbnail and
+    /// preview caches and the account key remain available to the grid.
     func purgeOriginalsCache() async {
         await originalsCache.clear()
+        await VideoByteRangeCache.shared.clearAllAsync()
         markStatusDirty()
         await refreshStatus()
     }
@@ -380,13 +381,10 @@ final class OfflineLibraryManager {
             await cache.clear()
         }
         await previewCache.clear()
-        await originalsCache.clear()
-        await VideoByteRangeCache.shared.clearAllAsync()  // also drop streamed video blocks
-        markStatusDirty()
-        await refreshStatus()
+        await purgeOriginalsCache()
     }
 
-    /// Recomputes `status` from the sizes of the three media caches.
+    /// Recomputes `status` from the sizes of the three media caches and the blocks.
     @discardableResult
     func refreshStatus() async -> OfflineCacheStatus {
         guard !accountTeardownInProgress,
@@ -404,7 +402,7 @@ final class OfflineLibraryManager {
 
                 let thumbnailSizeBytes = current.cache.trackedDiskSizeBytes()
                 let previewSizeBytes = current.previewCache.trackedDiskSizeBytes()
-                let originalsSizeBytes = current.originalsCache.trackedDiskSizeBytes()
+                let originalsSizeBytes = await ThumbnailCacheGroup([current.originalsCache]).diskSizeBytesWithBlocks()
                 var snapshot = OfflineCacheStatus()
                 snapshot.cacheSizeBytes = thumbnailSizeBytes
                 snapshot.previewCacheSizeBytes = previewSizeBytes
