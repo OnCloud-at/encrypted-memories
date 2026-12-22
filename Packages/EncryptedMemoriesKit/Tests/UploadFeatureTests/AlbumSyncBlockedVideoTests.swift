@@ -264,14 +264,22 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
         XCTAssertEqual(uploader.requests.map(\.name), ["photo.heic"])
     }
 
+    /// The album route also leaves out a photo that the person excluded from backup.
     func testTheAlbumExecutorRouteAddsTheLivePhotoTagAfterBothPartsSettle() async throws {
         resolver.setSecondaries(["live.mov"], for: "live")
         let tagAdder = SpyTagAdder()
+        let exclusions = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("pending")))
+        defer { exclusions.close() }
+        let excluded = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "excluded")
+        XCTAssertNotNil(
+            exclusions.exclude(
+                [PendingExclusionRequest(key: PendingSourceKey(excluded), presentation: nil, remote: nil)], at: Date()))
         let executor = PhotoAlbumBackupExecutor(
             accountDataDirectory: tempDir.appendingPathComponent("album-route", isDirectory: true),
             databasePolicy: .conservative,
             identityResolver: UploadDedupePipeline(
                 store: manifest, hasher: hasher, checker: checker, now: { [clock] in clock!.now }),
+            exclusions: exclusions,
             uploader: uploader,
             tagAdder: tagAdder,
             resourceResolver: resolver,
@@ -282,16 +290,22 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
                         revision: UploadBackupRevision(date: resolver.defaultModified),
                         resourceCount: 2),
                     originalFilename: "live.heic",
-                    byteCount: 4)
+                    byteCount: 4),
+                UploadBackupAssetCandidate(
+                    snapshot: UploadBackupAssetSnapshot(
+                        source: excluded, revision: UploadBackupRevision(date: resolver.defaultModified),
+                        resourceCount: 1),
+                    originalFilename: "excluded.heic",
+                    byteCount: 4),
             ]),
             runtimeSignals: .wiFiWithMobileDataOff,
             clock: clock)
 
-        let report = try await executor.ensureBackedUp(localIdentifiers: ["live"]) { _ in }
+        let report = try await executor.ensureBackedUp(localIdentifiers: ["live", "excluded"]) { _ in }
 
         XCTAssertEqual(
             uploader.requests.map(\.name), ["live.heic", "live.mov"],
-            "the album route uploads the still first, then its video")
+            "the album route uploads the still first, then its video, and never the excluded photo")
         XCTAssertEqual(uploader.requests.map(\.tags), [[], []], "neither part carries tag 3 at creation")
         XCTAssertEqual(
             tagAdder.calls.map(\.tags), [[PhotoTag.livePhotos.rawValue]],

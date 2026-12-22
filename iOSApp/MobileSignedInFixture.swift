@@ -339,8 +339,12 @@ import os
             let directory = cacheDirectory.appendingPathComponent("albumsync", isDirectory: true)
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                var configuration = AlbumSyncController.Configuration(
+                    accountDataDirectory: directory, databasePolicy: .conservative)
+                configuration.exclusions = PendingGridSession.openStore(
+                    accountDataDirectory: directory, policy: .conservative)
                 let controller = AlbumSyncController(
-                    configuration: .init(accountDataDirectory: directory, databasePolicy: .conservative),
+                    configuration: configuration,
                     identityResolver: MobileFixtureBackupBackend(), uploader: MobileFixtureBackupBackend(),
                     remoteOps: MobileFixtureAlbumSyncRemoteOps())
                 guard

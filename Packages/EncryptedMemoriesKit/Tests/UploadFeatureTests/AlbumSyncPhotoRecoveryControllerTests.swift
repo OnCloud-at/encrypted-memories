@@ -1056,6 +1056,8 @@ private struct RecoveryControllerFixture {
         configuration.changeSleep = { _ in
             if !automaticBatch { try await Task.sleep(nanoseconds: UInt64.max) }
         }
+        configuration.exclusions = PendingGridSession.openStore(
+            accountDataDirectory: device.directory, policy: .conservative)
         configure(&configuration, device)
         controller = AlbumSyncController(
             configuration: configuration, identityResolver: device.identityResolver,

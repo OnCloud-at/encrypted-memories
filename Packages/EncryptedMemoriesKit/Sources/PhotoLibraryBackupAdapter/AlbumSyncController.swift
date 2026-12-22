@@ -28,6 +28,8 @@ public final class AlbumSyncController {
         var changeSleep: @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
         var localSource: any AlbumSyncLocalAlbumSource = PhotoKitAlbumSource()
         var backupExecutorOverride: (any AlbumSyncBackupExecuting)? = nil
+        /// The photos that the person excluded from backup. Without them album sync does not run.
+        public var exclusions: (any UploadBackupExclusionFiltering)?
         var recoveryCatalog: @Sendable (String) -> any UploadBackupAssetCatalog = {
             PhotoLibraryBackupCatalog(localIdentifiers: [$0])
         }
@@ -222,16 +224,14 @@ public final class AlbumSyncController {
         )
         remoteLinkLookup = lookup
 
-        if let mappingStore, let lookup, let identityResolver {
-            let executor =
-                configuration.backupExecutorOverride
-                ?? PhotoAlbumBackupExecutor(
-                    accountDataDirectory: directory,
-                    databasePolicy: configuration.databasePolicy,
-                    identityResolver: identityResolver,
-                    uploader: uploader,
-                    tagAdder: tagAdder
-                )
+        if let mappingStore, let lookup, let identityResolver,
+            let executor = configuration.backupExecutorOverride
+                ?? configuration.exclusions.map({
+                    PhotoAlbumBackupExecutor(
+                        accountDataDirectory: directory, databasePolicy: configuration.databasePolicy,
+                        identityResolver: identityResolver, exclusions: $0, uploader: uploader, tagAdder: tagAdder)
+                })
+        {
             backupExecutor = executor
             runner = AlbumSyncRunner(
                 localSource: localSource,

@@ -199,7 +199,7 @@ final class AlbumRemoteProofLookupTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: blocker) }
         let executor = PhotoAlbumBackupExecutor(
             accountDataDirectory: blocker, databasePolicy: .conservative,
-            identityResolver: ScriptedAlbumProofResolver(), uploader: MockUploader())
+            identityResolver: ScriptedAlbumProofResolver(), exclusions: UnknownExclusions(), uploader: MockUploader())
         do {
             _ = try await executor.remoteProofLinks(for: ["asset"])
             XCTFail("The executor must report an unavailable queue store")
