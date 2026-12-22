@@ -131,7 +131,8 @@ public actor BackupStatusProjector {
     private var lastRawPhase: BackupStatus.Phase?
     private var lastPublishedAt = Date.distantPast
     /// The last queue summary and the change token read before it. A runner tick whose token is unchanged reuses it.
-    private var cachedSummary: (token: UploadBackupSyncQueueChangeToken, summary: UploadBackupSyncQueueSummary)?
+    private var cachedSummary:
+        (token: UploadBackupSyncQueueChangeToken, summary: UploadBackupSyncQueueSummary, readAt: Date)?
     /// The photo groups of the last read at rest, reused while the queue is unchanged.
     private var cachedPhotoGroups: (token: UploadBackupSyncQueueChangeToken, counts: BackupPhotoGroupCounts)?
     private var speedEstimator = BackupUploadSpeedEstimator()
@@ -260,12 +261,14 @@ public actor BackupStatusProjector {
     }
 
     /// Explicit durable refresh for launch/finalization and the low-frequency one-second truth
-    /// heartbeat. The queue read executes on this actor, never on `MainActor`.
+    /// heartbeat, which reuses the summary of an unchanged queue. The queue read executes on this actor, never on
+    /// `MainActor`.
     @discardableResult
     public func projectNow(
         context: BackupStatusProjectionContext,
         generation: UUID,
-        revision: UInt64
+        revision: UInt64,
+        reusingUnchangedSummary: Bool = false
     ) async -> BackupStatusProjection? {
         guard generation == self.generation, revision >= contextRevision else { return nil }
         if self.context.isRunning != context.isRunning {
@@ -275,7 +278,7 @@ public actor BackupStatusProjector {
         contextRevision = revision
         delayedPublicationTask?.cancel()
         delayedPublicationTask = nil
-        return await publishNow(followingSuccessors: true)
+        return await publishNow(reusingUnchangedSummary: reusingUnchangedSummary, followingSuccessors: true)
     }
 
     public func stop() async {
@@ -378,8 +381,8 @@ public actor BackupStatusProjector {
         _ = await publishNow(reusingUnchangedSummary: true)
     }
 
-    /// Runner ticks reuse the last summary while the queue is unchanged; the start and an explicit projection always
-    /// read the queue.
+    /// Runner ticks and the heartbeat reuse the last summary of an unchanged queue for up to a minute; the start and
+    /// every other explicit projection read the queue.
     private func publishNow(
         reusingUnchangedSummary: Bool = false, followingSuccessors: Bool = false
     ) async -> BackupStatusProjection? {
@@ -417,7 +420,11 @@ public actor BackupStatusProjector {
         // Read before the summary: a write between the two then changes the token, and the next tick reads again.
         let token = queue.changeToken()
         let summary: UploadBackupSyncQueueSummary
-        if reusingUnchangedSummary, let token, let cached = cachedSummary, cached.token == token {
+        let readAt = now()
+        // The count of long waits also grows with time, so an unchanged queue is read again after a minute.
+        if reusingUnchangedSummary, let token, let cached = cachedSummary, cached.token == token,
+            readAt.timeIntervalSince(cached.readAt) < 60
+        {
             summary = cached.summary
         } else {
             guard let read = queue.summary() else {
@@ -425,7 +432,7 @@ public actor BackupStatusProjector {
                 return nil
             }
             summary = read
-            cachedSummary = token.map { ($0, read) }
+            cachedSummary = token.map { ($0, read, readAt) }
         }
         guard queue.isOperational() else { return nil }
 
