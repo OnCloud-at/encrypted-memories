@@ -30,6 +30,7 @@ JOB_BUDGET_MINUTES = 165
 COLD_PROVISION_MINUTES = 236 / 60
 COLD_PROVISION_GIB = 8573672 / 1048576
 CONFIG = json.loads(Path(__file__).with_name("release_upgrade_config.json").read_text())
+FIXTURES = Path(__file__).resolve().parents[2] / "Packages/EncryptedMemoriesKit/Tests/UpgradeFixtureTests/Fixtures/releases.json"
 # The PR simulator still uses its own minimum versions in the configuration.
 # Release jobs use these three capacity estimates in order, independently of the OS numbers.
 ROWS = CONFIG["configurations"]
@@ -120,8 +121,9 @@ def published_release(payload):
     return tag, version, match[4], order, timestamp
 
 
-def select_sources(target, history):
-    target_tag, _, target_channel, target_order, target_time = published_release(target)
+def predecessors(target, history):
+    """The parsed target and every release published before it."""
+    target_tag, _, _, target_order, target_time = published_release(target)
     if not isinstance(history, list):
         raise UpgradeError("Release history must contain every API page")
     releases = {}
@@ -137,13 +139,17 @@ def select_sources(target, history):
         releases[parsed[0]] = parsed
     if releases.get(target_tag) != published_release(target):
         raise UpgradeError("Target release is absent or differs from the complete release history")
-    predecessors = [r for r in releases.values() if r[3] < target_order and r[4] <= target_time]
+    return releases[target_tag], [r for r in releases.values() if r[3] < target_order and r[4] <= target_time]
+
+
+def select_sources(target, history):
+    (_, _, target_channel, _, target_time), earlier = predecessors(target, history)
     cutoff = target_time - SOURCE_WINDOW
-    stable = sorted((r for r in predecessors if r[2] is None), key=lambda r: r[3])
+    stable = sorted((r for r in earlier if r[2] is None), key=lambda r: r[3])
     stable = [r for r in stable if r[4] >= cutoff or r == stable[-1]]
     result = [r[0] for r in stable]
     if target_channel is not None:
-        betas = [r for r in predecessors if r[2] == "beta" and r[4] >= cutoff]
+        betas = [r for r in earlier if r[2] == "beta" and r[4] >= cutoff]
         if betas:
             result.append(max(betas, key=lambda r: (r[4], r[3]))[0])
     return result
@@ -160,7 +166,20 @@ def select_plan(target, history, points):
     if type(target.get("id")) is not int or target["id"] <= 0:
         raise UpgradeError("A published release ID is required to rotate the upgrade points")
     rotation = target["id"] % len(CONFIGURATIONS)
-    return {"sources": sources[-limit:], "untested": omitted, "rotation": rotation}
+    plan = {"sources": sources[-limit:], "untested": omitted, "rotation": rotation}
+    earlier = predecessors(target, history)[1]
+    # The package tests open the recorded on-disk states of these releases on every merge.
+    # The coverage line is only a warning, so an unreadable list never blocks a release.
+    try:
+        catalog = json.loads(FIXTURES.read_text())
+        recorded = {record["tag"] for record in catalog["releases"]}
+        oldest = tuple(int(part) for part in catalog["minimumPublicRelease"][1:].split("."))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return plan | {"fixtures_unreadable": True}
+    others = sorted((r for r in earlier
+                     if r[2] is None and r[1] >= oldest and r[0] not in sources[-limit:]), key=lambda r: r[3])
+    return plan | {"fixture_only": [r[0] for r in others if r[0] in recorded],
+            "uncovered": [r[0] for r in others if r[0] not in recorded]}
 
 
 def journey_points(journey):
@@ -760,6 +779,12 @@ def main():
     report("Upgrade sources: " + ", ".join(selection["sources"]))
     if selection["untested"]:
         report(f"Case limit {CASE_LIMIT}: omitted {', '.join(selection['untested'])}.")
+    if selection.get("fixtures_unreadable"):
+        report("State fixture list unreadable: coverage not checked")
+    if selection.get("fixture_only"):
+        report("State fixtures only: " + ", ".join(selection["fixture_only"]))
+    if selection.get("uncovered"):
+        report("**Warning:** no installed upgrade and no state fixture: " + ", ".join(selection["uncovered"]))
     if "rotation" in selection:
         report(f"Rotate point assignments by {rotation} (release ID modulo {len(CONFIGURATIONS)}).")
     if note:
