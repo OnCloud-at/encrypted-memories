@@ -315,7 +315,8 @@ import Testing
             maximumAssets: 4,
             libraryGeneration: 1
         )
-        #expect(!second.ranToCompletion)
+        #expect(second.ranToCompletion, "the round ends here, and the deferred photo waits for the next one")
+        #expect(!second.progress.isComplete)
         #expect(second.report.indexed == 4)
         #expect(embedder.callCount(for: flaky) == 1)
 
