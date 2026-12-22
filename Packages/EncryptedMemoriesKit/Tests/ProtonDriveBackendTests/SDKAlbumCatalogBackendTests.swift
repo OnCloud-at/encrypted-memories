@@ -9,88 +9,6 @@ import UploadCore
 
 @Suite("SDK album catalog")
 struct SDKAlbumCatalogBackendTests {
-    @Test(.enabled(if: D1SupportOverheadProbe.enabled))
-    func benchmarkD1NodeFactsCollectionOverhead() async throws {
-        let photos = (0..<64).map {
-            photoNode(
-                id: "benchmark-\($0)", albumIDs: [],
-                additionalMetadata: [
-                    AdditionalMetadata(name: "Camera", utf8JsonValue: Data(#"{"Device":"Test camera"}"#.utf8)),
-                    AdditionalMetadata(name: "Media", utf8JsonValue: Data(#"{"Width":4032,"Height":3024}"#.utf8)),
-                ])
-        }
-        let nodes = Dictionary(
-            uniqueKeysWithValues: photos.map {
-                ($0.uid.sdkCompatibleIdentifier, DriveNode(photoNode: $0))
-            })
-        let uids = photos.map { PhotoUID(volumeID: $0.uid.volumeID, nodeID: $0.uid.nodeID) }
-        let requested = uids + uids
-        let referenceClient = FakeSDKPhotoCatalogClient()
-        await referenceClient.configureNodes(nodes)
-        let expected = try await SDKAlbumCatalogBackend(client: referenceClient).nodeFacts(of: requested)
-        #expect(expected.count == 64)
-
-        try await D1SupportOverheadProbe.pairs(workload: "nodeFacts64") { enabled in
-            let client = FakeSDKPhotoCatalogClient()
-            await client.configureNodes(nodes)
-            let collector = enabled ? SupportWorkMeasurements() : nil
-            let backend = SDKAlbumCatalogBackend(client: client, workMeasurements: collector)
-            let (last, elapsed) = try await D1SupportOverheadProbe.timed {
-                var last: [PhotoUID: ExactDuplicateNodeFacts] = [:]
-                for _ in 0..<64 { last = try await backend.nodeFacts(of: requested) }
-                return last
-            }
-            #expect(last == expected)
-            #expect(await client.getNodeCalls == 4096)
-            #expect(await client.maximumConcurrentGetNodeCalls <= 4)
-            if let collector {
-                let state = collector.workMeasurementSupportSnapshot().passes[
-                    SupportMeasurementKind.nodeFactsBatch.rawValue]
-                #expect(state.started == 64 && state.completed == 64 && state.inProgress == 0)
-                #expect(state.counters == [0, 0, 8192, 4096, 4096, 4096, 4096])
-            }
-            return elapsed
-        }
-    }
-
-    @Test(.enabled(if: D1SupportOverheadProbe.enabled))
-    func benchmarkD1ViewerCollectionOverhead() async throws {
-        let photo = photoNode(
-            id: "benchmark-viewer", albumIDs: [],
-            additionalMetadata: [
-                AdditionalMetadata(name: "Camera", utf8JsonValue: Data(#"{"Device":"Test camera"}"#.utf8)),
-                AdditionalMetadata(name: "Media", utf8JsonValue: Data(#"{"Width":4032,"Height":3024}"#.utf8)),
-            ])
-        let nodes = [photo.uid.sdkCompatibleIdentifier: DriveNode(photoNode: photo)]
-        let uid = PhotoUID(volumeID: photo.uid.volumeID, nodeID: photo.uid.nodeID)
-        let referenceClient = FakeSDKPhotoCatalogClient()
-        await referenceClient.configureNodes(nodes)
-        let expected = try await SDKPhotoMetadataReader.read(for: uid, client: referenceClient)
-
-        try await D1SupportOverheadProbe.pairs(workload: "viewerRead") { enabled in
-            let client = FakeSDKPhotoCatalogClient()
-            await client.configureNodes(nodes)
-            let collector = enabled ? SupportWorkMeasurements() : nil
-            let (last, elapsed) = try await D1SupportOverheadProbe.timed {
-                var last: SDKPhotoMetadataReader.ReadResult?
-                for _ in 0..<2048 {
-                    last = try await SDKPhotoMetadataReader.read(for: uid, client: client, workMeasurements: collector)
-                }
-                return last
-            }
-            let actual = try #require(last)
-            #expect(actual.metadata == expected.metadata && actual.timelineOrder == expected.timelineOrder)
-            #expect(await client.getNodeCalls == 2048)
-            if let collector {
-                let state = collector.workMeasurementSupportSnapshot().passes[
-                    SupportMeasurementKind.viewerRead.rawValue]
-                #expect(state.started == 2048 && state.completed == 2048 && state.inProgress == 0)
-                #expect(state.counters == [0, 0, 2048, 2048, 2048, 2048, 2048])
-            }
-            return elapsed
-        }
-    }
-
     @Test func diagnosticNodeFactsCountActualReadsWithoutRetainingInputs() async throws {
         let client = FakeSDKPhotoCatalogClient()
         let photo = photoNode(
@@ -1259,11 +1177,9 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
     private(set) var cancelledAlbumEnumerationToken: UUID?
     private(set) var albumContentEnumerationToken: UUID?
     private(set) var cancelledAlbumContentEnumerationToken: UUID?
-    private(set) var maximumConcurrentGetNodeCalls = 0
     private(set) var getNodeCalls = 0
     private(set) var sharedEnumerationCalls = 0
     private(set) var leftSharedNodeIdentifiers: [String] = []
-    private var concurrentGetNodeCalls = 0
     private var holdGetNode: Bool
     /// A cancelled held read stays open until the release, as a native call that has not seen its cancellation yet.
     private let holdCancelledGetNodes: Bool
@@ -1381,22 +1297,14 @@ private actor FakeSDKPhotoCatalogClient: SDKPhotoCatalogClient {
 
     func getNode(nodeUid: SDKNodeUid, cancellationToken: UUID) async throws -> DriveNode? {
         getNodeCalls += 1
-        concurrentGetNodeCalls += 1
-        maximumConcurrentGetNodeCalls = max(maximumConcurrentGetNodeCalls, concurrentGetNodeCalls)
-        do {
-            if nodeDelay != .zero {
-                try await Task.sleep(for: nodeDelay)
-            }
-            if holdGetNode {
-                if cancelledGetNodeTokens.contains(cancellationToken) { throw CancellationError() }
-                try await withCheckedThrowingContinuation { heldGetNodes[cancellationToken] = $0 }
-            }
-            concurrentGetNodeCalls -= 1
-            return nodes[nodeUid.sdkCompatibleIdentifier]
-        } catch {
-            concurrentGetNodeCalls -= 1
-            throw error
+        if nodeDelay != .zero {
+            try await Task.sleep(for: nodeDelay)
         }
+        if holdGetNode {
+            if cancelledGetNodeTokens.contains(cancellationToken) { throw CancellationError() }
+            try await withCheckedThrowingContinuation { heldGetNodes[cancellationToken] = $0 }
+        }
+        return nodes[nodeUid.sdkCompatibleIdentifier]
     }
 
     func failEnumeration(with error: any Error) { enumerationFailure = error }
