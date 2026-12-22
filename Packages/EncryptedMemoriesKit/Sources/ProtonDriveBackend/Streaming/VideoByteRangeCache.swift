@@ -224,6 +224,13 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         }
     }
 
+    /// The bytes on disk, for the cache size in Settings.
+    public func sizeOnDiskAsync() async -> Int64 {
+        await withCheckedContinuation { continuation in
+            ioQueue.async { continuation.resume(returning: Int64(self.lock.withLock { self.sizeOnDiskLocked() })) }
+        }
+    }
+
     private func clearIfStorageIsCritical() async -> Bool {
         await withCheckedContinuation { continuation in
             ioQueue.async {

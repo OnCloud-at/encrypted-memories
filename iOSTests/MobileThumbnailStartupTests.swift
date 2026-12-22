@@ -8,6 +8,7 @@ import MediaCacheUIKitAdapter
 import Observation
 import PhotoLibraryBackupAdapter
 import PhotosCore
+import ProtonAuth
 import Testing
 import UIKit
 
@@ -181,7 +182,7 @@ import UIKit
             let admittedCalls = await loader.requests(for: added)
             #expect(admittedCalls > 0)
 
-            await model.clearCache()
+            await model.clearCache().value
             try await feed.waitForPrefetchToFinish()
 
             #expect(await loader.requests(for: added) > admittedCalls)
@@ -270,7 +271,7 @@ import UIKit
             await pending.close()
         }
 
-        @Test func explicitCacheClearRestartsTheOwnedCrawl() async throws {
+        @Test func explicitCacheClearRestartsTheOwnedCrawlAndEndsBeforeTheNextAccount() async throws {
             let fixture = try await MobileSignedInFixture(itemsPerSection: 1)
             defer { fixture.removeCache() }
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -278,22 +279,33 @@ import UIKit
             let uid = PhotoUID(volumeID: "thumbnail-owner", nodeID: "cached")
             let loader = ThumbnailLoaderProbe(data: [uid: try imageData(color: .purple)])
             let cache = ThumbnailCache(rootDirectory: root)
+            let previews = ThumbnailCache(namespace: "previews", derivative: "preview", rootDirectory: root)
+            previews.storeToDisk(Data([1]), for: uid)
             let feed = UIKitThumbnailFeed(cache: cache, loader: loader, concurrency: 1, batch: 1)
             let model = MobileLibraryModel()
             fixture.install(
                 into: model, backend: fixture.backend, sections: [section(items: [item(uid)])],
-                thumbnailFeed: feed, thumbnailCache: cache)
+                thumbnailFeed: feed, thumbnailCache: cache, previewCache: previews)
+            #expect(model.diskCaches.caches.count == 2)
 
             model.startIsolatedThumbnailPrefetchForTests()
             #expect(await waitUntil { !model.isBackgroundLoading })
             let callsBeforeClear = await loader.callCount
 
-            await model.clearCache()
+            await model.clearCache().value
             try await feed.waitForPrefetchToFinish()
 
             #expect(await loader.callCount > callsBeforeClear)
             #expect(await feed.image(for: uid) != nil)
-            await feed.stopPrefetch()
+            #expect(!previews.has(uid))
+
+            // The next account uses the same folder. A removal that the old account asked for must not reach its files.
+            let clear = model.clearCache()
+            model.configure(session: nil, store: SessionKeychainStore())
+            await model.signOutTeardownTaskForTesting?.value
+            previews.storeToDisk(Data([2]), for: uid)
+            await clear.value
+            #expect(previews.diskData(for: uid) == Data([2]))
         }
 
         /// Waits until `predicate` holds. Every wait in this suite expects the state to arrive, so the limit only ends a

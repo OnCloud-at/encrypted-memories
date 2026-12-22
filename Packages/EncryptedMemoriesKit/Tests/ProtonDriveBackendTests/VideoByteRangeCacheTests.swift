@@ -271,5 +271,6 @@ struct VideoByteRangeCacheTests {
             ))
         let result = await cache.lookupAsync(photo, block: 1)
         #expect(result.encrypted == Data("async-payload".utf8))
+        #expect(await cache.sizeOnDiskAsync() == 13)
     }
 }
