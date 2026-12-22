@@ -58,7 +58,7 @@ import SwiftUI
             isBusy = true
             Task {
                 defer { isBusy = false }
-                if !(await model.toggleFavorite(uids)) { error = String(localized: "selection.favorite_failed") }
+                if !(await model.toggleFavorite(uids)) { error = L10n.string("selection.favorite_failed") }
             }
         case .restore:
             mutate(failure: String(localized: "trash.restore_failed_message"), removed: uids, onRemoved: onRemoved) {

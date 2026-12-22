@@ -284,14 +284,27 @@ final class FavoriteStateTests: XCTestCase {
         XCTAssertEqual(state.favorites, [b])
     }
 
-    func testPerformReportsThePartialFailureOfTheBackend() async throws {
+    func testSetFavoriteReportsAFailedPendingIntentOrAPartialProtonFailure() async {
         var state = loaded([])
-        let request = try XCTUnwrap(state.beginWrite(selection: [a, b], target: true))
+        let waiting = PhotoUID(localPending: .photoLibrary, identifier: "waiting")
+        var calls: [String] = []
 
-        let failed = await FavoriteState.perform(request) { _, _ in
-            throw FavoriteMutationError(succeeded: [a], failed: [b], diagnosticMessage: "partial")
-        }
+        let partial = await FavoriteState.setFavorite(
+            [a, b], shown: [], pending: nil,
+            remote: { _, _ in throw FavoriteMutationError(succeeded: [a], failed: [b], diagnosticMessage: "partial") },
+            state: { $0(&state) })
+        XCTAssertFalse(partial)
+        XCTAssertEqual(state.favorites, [a])
 
-        XCTAssertEqual(failed, [b])
+        let pendingFailed = await FavoriteState.setFavorite(
+            [waiting, c], shown: [],
+            pending: { _, _ in
+                calls.append("pending")
+                return false
+            },
+            remote: { _, _ in calls.append("remote") }, state: { $0(&state) })
+        XCTAssertFalse(pendingFailed)
+        XCTAssertEqual(calls, ["pending", "remote"])
+        XCTAssertEqual(state.favorites, [a, c])
     }
 }
