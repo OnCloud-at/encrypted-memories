@@ -10,7 +10,8 @@ import XCTest
 @testable import EncryptedMemoriesMobile
 
 /// Injects the system's arrangement fact through the production cover. This verifies the player's owner and hierarchy,
-/// not the native geometry of a Device Hub pose. The playback uses a local, playable stream.
+/// not the native geometry of a Device Hub pose. The playback uses a local, playable stream. The person comes from a
+/// photo with hidden controls, and a video page without a player has no tap that shows them.
 final class MobileViewerVideoControlsTests: XCTestCase {
     @MainActor func testTheVideoKeepsOnePlayingStreamThroughArrangementChanges() async throws {
         let clip = try await MobileFixturePlayableClip.make()
@@ -43,9 +44,31 @@ final class MobileViewerVideoControlsTests: XCTestCase {
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             router.presentation = MobileViewerPresentation(
-                index: index, items: fixture.items, context: ViewerCollectionContext(filter: .all),
+                index: index - 1, items: fixture.items, context: ViewerCollectionContext(filter: .all),
                 showsInfoInitially: false)
         }
+        func views<T>(_ type: T.Type) -> [T] {
+            func find(_ view: UIView) -> [T] {
+                [view as? T].compactMap(\.self) + view.subviews.flatMap(find)
+            }
+            return (root.presentedViewController?.view).map(find) ?? []
+        }
+        var photo: MobileZoomableImage.Coordinator? {
+            views(UIScrollView.self).compactMap { $0.delegate as? MobileZoomableImage.Coordinator }.first
+        }
+        var controlsAreHidden: Bool? { views(UINavigationBar.self).first?.accessibilityElementsHidden }
+        try await require("SETUP: the photo before the video shows with the controls") {
+            photo != nil && controlsAreHidden == false
+        }
+        photo?.onSingleTap()
+        try await require("SETUP: a tap hides the controls") { controlsAreHidden == true }
+        let pager = try XCTUnwrap(controllers(UIPageViewController.self, in: root.presentedViewController).first)
+        let photoPage = try XCTUnwrap(pager.viewControllers?.first)
+        let videoPage = try XCTUnwrap(pager.dataSource?.pageViewController(pager, viewControllerAfter: photoPage))
+        pager.setViewControllers([videoPage], direction: .forward, animated: false)
+        pager.delegate?.pageViewController?(
+            pager, didFinishAnimating: true, previousViewControllers: [photoPage], transitionCompleted: true)
+        try await require("The video page shows the controls again") { controlsAreHidden == false }
         try await require("SETUP: the video plays") {
             playerControllers(in: root.presentedViewController).first?.player?.timeControlStatus == .playing
         }
@@ -73,9 +96,13 @@ final class MobileViewerVideoControlsTests: XCTestCase {
 }
 
 @MainActor private func playerControllers(in controller: UIViewController?) -> [AVPlayerViewController] {
+    controllers(AVPlayerViewController.self, in: controller)
+}
+
+@MainActor private func controllers<T>(_ type: T.Type, in controller: UIViewController?) -> [T] {
     guard let controller else { return [] }
-    if let player = controller as? AVPlayerViewController { return [player] }
-    return controller.children.flatMap { playerControllers(in: $0) }
+    if let match = controller as? T { return [match] }
+    return controller.children.flatMap { controllers(type, in: $0) }
 }
 
 @MainActor private func require(_ message: String, condition: () -> Bool) async throws {

@@ -2055,9 +2055,9 @@ private struct MobileVideoPage: View {
             sceneIsActive = phase == .active
             updatePlaybackHold()
         }
-        // A failed video has no tap that brings the bars back, and Close is in them. The person can also return to it.
-        .onChange(of: isCurrent && failure != nil) { _, showsFailure in
-            if showsFailure { onShowChrome() }
+        // Without a player, while the video loads or after it failed, no tap brings the bars back, and Close is in them.
+        .onChange(of: isCurrent && transport == nil, initial: true) { _, hasNoTap in
+            if hasNoTap { onShowChrome() }
         }
         .onDisappear {
             teardown()
