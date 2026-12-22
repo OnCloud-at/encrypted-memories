@@ -43,17 +43,14 @@ struct MobilePhotoViewer: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var index: Int
     /// The chrome state a tap chooses.
-    @State private var chromeChosen = true
-    /// Video pages that showed a playback failure and have no player yet. Such a page has no tap to bring the chrome
-    /// back, and a card that scrolls leaves every pan to its scrolling, so the chrome stays visible there: Close is the
-    /// way out.
-    @State private var failedVideoUIDs: Set<PhotoUID> = []
+    @State private var chromeVisible = true
+    @State private var chromeActivity = MobileViewerChromeActivity()
+    /// The playback of the video page on screen.
+    @State private var videoTransport: ViewerVideoTransport?
     /// Whether the system put the media and the lower part side by side: the folded layout of a partly open device.
     @State private var arrangementSideBySide = false
-    @State private var videoTransport: ViewerVideoTransport
     #if DEBUG
         @Environment(\.mobileViewerIsDividedForTesting) private var dividedArrangementForTesting
-        @Environment(\.mobileViewerTransportChromeForTesting) private var transportChromeForTesting
         @Environment(\.mobileViewerShareProbeForTesting) private var shareProbeForTesting
     #endif
     @State private var burstSelection = BurstSelectionModel()
@@ -109,10 +106,8 @@ struct MobilePhotoViewer: View {
         viewerRouter: MobileViewerRouter,
         showsInfoInitially: Bool = false,
         followsLibraryReplacements: Bool = false,
-        duplicateGroup: MobileDuplicateViewerGroup? = nil,
-        videoTransport: ViewerVideoTransport? = nil
+        duplicateGroup: MobileDuplicateViewerGroup? = nil
     ) {
-        _videoTransport = State(initialValue: videoTransport ?? ViewerVideoTransport())
         _showInfo = State(initialValue: showsInfoInitially)
         _infoReshow = State(
             initialValue: MobileViewerInfoReshow(
@@ -178,15 +173,14 @@ struct MobilePhotoViewer: View {
                 // `.id` was a hard cut instead). UIPageViewController participates in the size transition and keeps
                 // the current page centred through the whole rotation - the Photos-app behavior.
                 MobileViewerPager(
-                    count: items.count, revision: itemsRevision, id: { items[$0].uid }, index: $index
+                    count: items.count, revision: itemsRevision, id: { items[$0].uid },
+                    bottomInset: isDivided ? 0 : chromeLayoutProfile.stackedLowerPartHeight, index: $index
                 ) { i, isCurrent in
                     // The page of an edited photo shows its original while the person asks for it.
                     let item = editedOriginal.displayed(items[i])
                     MobileViewerPage(
                         item: item,
                         isCurrent: isCurrent,
-                        videoTransport: videoTransport,
-                        transportPlacement: videoTransportPlacement,
                         resolvedMediaKind: resolvedMediaKinds[item.uid],
                         libraryModel: libraryModel,
                         imageStore: imageStore,
@@ -199,26 +193,19 @@ struct MobilePhotoViewer: View {
                                 liveTextHighlighted = false
                             }
                         },
-                        onToggleChrome: {
-                            withAnimation(
-                                MobileViewerMotionPolicy.animation(
-                                    .easeInOut(duration: 0.2), reduceMotion: reduceMotion
-                                )
-                            ) {
-                                chromeChosen.toggle()
-                            }
-                        },
-                        onPlaybackFailureShown: { uid, shown in
-                            if shown {
-                                failedVideoUIDs.insert(uid)
-                            } else {
-                                failedVideoUIDs.remove(uid)
-                            }
+                        chromeVisible: chromeVisible,
+                        onToggleChrome: toggleChrome,
+                        onTransportChange: { transport, isShown in
+                            guard isShown || videoTransport == transport else { return }
+                            withAnimation(chromeAnimation) { videoTransport = isShown ? transport : nil }
                         },
                         onCloseRequested: { dismiss() }
                     )
                     .id(item.uid)
                 }
+                // The media keeps the full height whether the controls show or not, so a tap never changes its size. The
+                // sides stay in the safe area, because the inspector column is part of it.
+                .ignoresSafeArea(edges: isDivided ? [] : .vertical)
             }
             // The Live Photo status sits on the media inside the safe area, below the navigation bar.
             .overlay(alignment: .topLeading) {
@@ -238,18 +225,14 @@ struct MobilePhotoViewer: View {
                     viewerSeriesButton(count: seriesItems.count)
                 }
             }
-            // The filmstrip is bottom safe-area content, the Photos-app contract: the media refits when the chrome
-            // toggles, and the native bottom bar stacks below the strip. In the folded layout the system puts the
+            // The filmstrip lies over the media, above the native bottom bar. In the folded layout the system puts the
             // filmstrip and the details on the other part of the display.
-            .viewerArrangement(
-                showsLowerPart: chromeVisible,
-                stackedLowerPartHeight: chromeLayoutProfile.stackedLowerPartHeight,
-                isSideBySide: $arrangementSideBySide
-            ) {
-                viewerBottomAccessory
+            .viewerArrangement(isSideBySide: $arrangementSideBySide) {
+                viewerBottomAccessory.viewerChrome(isVisible: chromeVisible)
             } notice: {
                 UndoNoticeOverlay(
-                    notice: Binding(get: { libraryModel.undoNotice }, set: { libraryModel.undoNotice = $0 }))
+                    notice: Binding(get: { libraryModel.undoNotice }, set: { libraryModel.undoNotice = $0 }),
+                    bottomPadding: noticeBottomPadding)
             }
             .background { Color.black.ignoresSafeArea() }
             // The principal item draws both lines. A blank title string would render as quotation marks while
@@ -259,14 +242,20 @@ struct MobilePhotoViewer: View {
             .toolbar { viewerToolbar }
             // The media background is always black; the bars keep light glyphs and titles over it.
             .toolbarColorScheme(.dark, for: .navigationBar, .bottomBar)
-            // One tap hides both bars, the filmstrip, the status bar and the home indicator together.
-            .toolbarVisibility(chromeVisible ? .automatic : .hidden, for: .navigationBar, .bottomBar)
+            // One tap fades both bars, the filmstrip and the home indicator together. The status bar stays: hiding it moves
+            // the safe area, and the bar at the top with it.
+            .background { MobileViewerBarFade(isVisible: chromeVisible, activity: chromeActivity) }
+            .background {
+                if chromeVisible, let videoTransport {
+                    MobileViewerIdleHide(
+                        transport: videoTransport, activity: chromeActivity, showsInfo: showInfo, hide: toggleChrome)
+                }
+            }
             .background { keyboardCommands }
         }
         // The app shell passes the brand tint into this cover. Bar glyphs over the photo keep the system's light
         // appearance, like the Photos app; the information inspector outside the stack keeps the brand tint.
         .tint(nil)
-        .statusBarHidden(!chromeVisible)
         .persistentSystemOverlays(chromeVisible ? .automatic : .hidden)
         .task {
             // Register the viewer's transient display cache with the shared memory governor (identity-keyed:
@@ -392,52 +381,59 @@ struct MobilePhotoViewer: View {
         )
     }
 
-    /// Bottom safe-area content below the media: the route filmstrip. It leaves with the bars on a chrome tap,
-    /// so the media refits to the full window the way the Photos app does. The strip keeps its bounded UIKit
-    /// collection view; it is not a bar item, so the system never moves it to a vertical bar.
-    @ViewBuilder private var viewerBottomAccessory: some View {
-        if chromeVisible {
-            let profile = chromeLayoutProfile
-            VStack(spacing: 0) {
-                if videoTransportPlacement == .lowerPart {
-                    MobileViewerTransportRow(transport: videoTransport)
-                }
-                MobileViewerFilmstrip(
-                    items: items,
-                    selectedUID: currentBaseItem?.uid,
-                    feed: libraryModel.thumbnailFeed,
-                    itemSide: profile.filmstripItemSide,
-                    allowsVisibleDuplicateThumbnails: duplicateGroup != nil,
-                    onSelect: selectPage
-                )
-                .frame(height: profile.filmstripHeight)
-                .padding(.horizontal, MobileViewerBottomLayout.horizontalPadding)
-                .padding(.top, profile.rowSpacing)
-                .padding(.bottom, profile.bottomPadding)
-                // The details fill the rest of the lower part and scroll when many albums or a large text size need
-                // more room, so nothing reaches the fold.
-                if let details = profile.details, let item = currentBaseItem {
-                    ScrollView {
-                        MobileViewerDetailsSummary(
-                            details: details,
-                            item: item,
-                            placeName: ViewerInfoLocation(
-                                metadata: metadataLoadState.metadata,
-                                placeName: titleMetadataState.resolution?.placeName,
-                                mapAndPlacesEnabled: mapAndPlacesEnabled
-                            ).placeName,
-                            albumTitles: albumTitles
-                        )
-                        .padding(.horizontal, details.horizontalPadding)
-                        .padding(.vertical, details.verticalPadding)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .environment(\.colorScheme, .dark)
-                }
+    private var chromeAnimation: Animation? {
+        MobileViewerMotionPolicy.chrome(reduceMotion: reduceMotion)
+    }
+
+    private func toggleChrome() {
+        withAnimation(chromeAnimation) { chromeVisible.toggle() }
+    }
+
+    /// The route filmstrip over the bottom of the media, and above it the time line of a video. It stays mounted while
+    /// the chrome is hidden. The strip keeps its bounded UIKit collection view; it is not a bar item, so the system never
+    /// moves it to a vertical bar.
+    private var viewerBottomAccessory: some View {
+        let profile = chromeLayoutProfile
+        return VStack(spacing: 0) {
+            if let videoTransport {
+                MobileVideoTimeline(transport: videoTransport, isVisible: chromeVisible)
+                    .padding(.horizontal, MobileViewerBottomLayout.horizontalPadding)
+                    .transition(.opacity)
             }
-            .frame(maxWidth: .infinity)
-            .transition(.opacity)
+            MobileViewerFilmstrip(
+                items: items,
+                selectedUID: currentBaseItem?.uid,
+                feed: libraryModel.thumbnailFeed,
+                itemSide: profile.filmstripItemSide,
+                allowsVisibleDuplicateThumbnails: duplicateGroup != nil,
+                onSelect: selectPage
+            )
+            .frame(height: profile.filmstripHeight)
+            .padding(.horizontal, MobileViewerBottomLayout.horizontalPadding)
+            .padding(.top, profile.rowSpacing)
+            .padding(.bottom, profile.bottomPadding)
+            // The details fill the rest of the lower part and scroll when many albums or a large text size need
+            // more room, so nothing reaches the fold.
+            if let details = profile.details, let item = currentBaseItem {
+                ScrollView {
+                    MobileViewerDetailsSummary(
+                        details: details,
+                        item: item,
+                        placeName: ViewerInfoLocation(
+                            metadata: metadataLoadState.metadata,
+                            placeName: titleMetadataState.resolution?.placeName,
+                            mapAndPlacesEnabled: mapAndPlacesEnabled
+                        ).placeName,
+                        albumTitles: albumTitles
+                    )
+                    .padding(.horizontal, details.horizontalPadding)
+                    .padding(.vertical, details.verticalPadding)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .environment(\.colorScheme, .dark)
+            }
         }
+        .frame(maxWidth: .infinity)
     }
 
     private var isDivided: Bool {
@@ -447,40 +443,37 @@ struct MobilePhotoViewer: View {
         return arrangementSideBySide
     }
 
-    private var transportChromeVisible: Bool {
-        #if DEBUG
-            if let transportChromeForTesting { return transportChromeForTesting }
-        #endif
-        return chromeVisible
-    }
-
-    private var videoTransportPlacement: ViewerArrangement.VideoTransportPlacement {
-        let available = videoTransport.isAttached(to: currentBaseItem.map { editedOriginal.displayed($0).uid })
-        return ViewerArrangement.videoTransportPlacement(
-            isDivided: isDivided, showsChrome: transportChromeVisible, isAvailable: available)
+    /// A notice stays above the filmstrip and the time line. In the folded layout the lower part fills its region.
+    private var noticeBottomPadding: CGFloat {
+        guard chromeVisible, !isDivided else { return 20 }
+        let timelineHeight = videoTransport == nil ? 0 : MobileVideoTimeline.height
+        return chromeLayoutProfile.stackedLowerPartHeight + timelineHeight + 12
     }
 
     private var isCompactLandscape: Bool { verticalSizeClass == .compact }
+    /// A low or a wide window has room for every control in one row at the top. Only the filmstrip then lies over the
+    /// bottom of the media.
+    private var usesOneBar: Bool { isCompactLandscape || horizontalSizeClass == .regular }
     private var chromeLayoutProfile: ViewerChromeLayoutProfile {
         MobileViewerBottomLayout.profile(compactLandscape: isCompactLandscape, sideBySide: isDivided)
     }
 
     /// Native bar content. Close leads the navigation bar and the more-actions menu trails it; the per-photo
-    /// actions are bottom bar items with a symbol and a title, so the system can show either representation.
-    /// Regular iPad windows move the bottom bar items into the navigation bar; iPhone Duo moves both bars to
-    /// the vertical edge. Photos and videos share this one toolbar, so paging never inserts or removes items.
+    /// actions are items with a symbol and a title, so the system can show either representation. They sit in the
+    /// bottom bar, or beside the title when the window uses one bar. iPhone Duo moves both bars to the vertical edge.
+    /// Photos and videos share this one toolbar, so paging never inserts or removes items.
     @ToolbarContentBuilder private var viewerToolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) { viewerTitleView }
         viewerCloseItem
-        viewerMoreActions
+        let placement: ToolbarItemPlacement = usesOneBar ? .topBarTrailing : .bottomBar
         // A group of duplicates keeps this toolbar: Keep This Copy takes the place of Share, which stays in the
         // more-actions menu, and Merge takes the place of the mutation.
-        ToolbarItem(placement: .bottomBar) {
+        ToolbarItem(placement: placement) {
             if let duplicateGroup { duplicateKeepButton(duplicateGroup) } else { viewerShareButton }
         }
         .mobileVisibilityPriority(.high)
-        ToolbarSpacer(.flexible, placement: .bottomBar)
-        ToolbarItemGroup(placement: .bottomBar) {
+        if !usesOneBar { ToolbarSpacer(.flexible, placement: placement) }
+        ToolbarItemGroup(placement: placement) {
             // Shared photos cannot carry the account's favorite tag; the context is fixed for the presentation.
             if context.allowsFavorites { viewerFavoriteButton }
             viewerAlbumButton
@@ -488,11 +481,13 @@ struct MobilePhotoViewer: View {
         }
         // Favorite, Album, and Info are the first to leave a compressed bar; the overflow menu keeps their titles.
         .mobileVisibilityPriority(.low)
-        ToolbarSpacer(.flexible, placement: .bottomBar)
-        ToolbarItem(placement: .bottomBar) {
+        ToolbarSpacer(usesOneBar ? .fixed : .flexible, placement: placement)
+        ToolbarItem(placement: placement) {
             if let duplicateGroup { duplicateMergeButton(duplicateGroup) } else { viewerMutationButton }
         }
         .mobileVisibilityPriority(.high)
+        if usesOneBar { ToolbarSpacer(.fixed, placement: placement) }
+        viewerMoreActions
     }
 
     /// Keeps the photo shown when its group is merged. "Kept" with a filled checkmark once a merge keeps it.
@@ -633,7 +628,7 @@ struct MobilePhotoViewer: View {
                     hasKnownLocation: libraryModel.locationIndex.hasKnownLocation(current.uid)
                 ),
             filename: metadataLoadState.metadata?.filename,
-            detailsShowDateAndPlace: chromeLayoutProfile.showsDetails
+            layout: chromeLayoutProfile.showsDetails ? .position : usesOneBar ? .shortDate : .full
         )
     }
 
@@ -641,10 +636,8 @@ struct MobilePhotoViewer: View {
     private func viewerBadge(_ badge: MobileViewerBadge) -> some View {
         badge
             .padding(16)
-            .opacity(chromeVisible ? 1 : 0)
             .allowsHitTesting(false)
-            // It leaves VoiceOver with the rest of the chrome and returns with it.
-            .accessibilityHidden(!chromeVisible)
+            .viewerChrome(isVisible: chromeVisible)
     }
 
     /// The Photos-style series control: the photo count with a disclosure chevron, in system Liquid Glass. It
@@ -664,9 +657,7 @@ struct MobilePhotoViewer: View {
         .controlSize(.small)
         .padding(.horizontal, 16)
         .padding(.top, 8)
-        .opacity(chromeVisible ? 1 : 0)
-        .allowsHitTesting(chromeVisible)
-        .accessibilityHidden(!chromeVisible)
+        .viewerChrome(isVisible: chromeVisible)
         .accessibilityLabel(String(localized: "viewer.series_button \(count)"))
         .accessibilityHint(String(localized: "viewer.series_button_hint"))
         .accessibilityIdentifier("viewer.seriesButton")
@@ -1086,13 +1077,6 @@ struct MobilePhotoViewer: View {
         items.indices.contains(index) ? items[index] : nil
     }
 
-    /// The chosen chrome, shown in any case from a playback failure of the current page until that page leaves or a
-    /// player mounts on it; then the chosen state returns.
-    private var chromeVisible: Bool {
-        guard let currentBaseItem else { return chromeChosen }
-        return chromeChosen || failedVideoUIDs.contains(editedOriginal.displayed(currentBaseItem).uid)
-    }
-
     @MainActor
     private func selectPage(_ uid: PhotoUID) {
         guard let selected = pageIndex.index(of: uid) else { return }
@@ -1124,6 +1108,7 @@ struct MobilePhotoViewer: View {
             Button("") { stepPage(-1) }.keyboardShortcut(.leftArrow, modifiers: [])
             Button("") { stepPage(1) }.keyboardShortcut(.rightArrow, modifiers: [])
             Button("") { dismiss() }.keyboardShortcut(.cancelAction)
+            Button("") { videoTransport?.togglePlayback() }.keyboardShortcut(.space, modifiers: [])
         }
         .frame(width: 0, height: 0)
         .opacity(0)
@@ -1229,6 +1214,8 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
     /// Changes when the collection changes. A page keeps its controller while its photo stays in the collection.
     let revision: Int
     let id: (Int) -> PhotoUID
+    /// The height of the filmstrip above the bottom bar. The card of a failed video stays clear of it.
+    let bottomInset: CGFloat
     @Binding var index: Int
     @ViewBuilder let page: (Int, Bool) -> Page
 
@@ -1251,6 +1238,7 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
 
     func updateUIViewController(_ pvc: UIPageViewController, context: Context) {
         context.coordinator.parent = self
+        pvc.additionalSafeAreaInsets.bottom = bottomInset
         // A page that left the collection shifts the later pages. Kept pages move to their new index with their state,
         // such as zoom or playback; setting the visible page again makes the pager ask for fresh neighbours.
         let collectionChanged = context.coordinator.remapPagesIfCollectionChanged()
@@ -1273,9 +1261,6 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
             self.pageIndex = index
             self.pageID = id
             super.init(rootView: root)
-            // The outer SwiftUI layout accounts for device safe areas and the inspector column.
-            // A nested page must not apply the pager's cached safe area a second time.
-            safeAreaRegions = []
             view.backgroundColor = .clear  // never flash the hosting default background between pages
         }
         @available(*, unavailable)
@@ -1359,15 +1344,14 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
 private struct MobileViewerPage: View {
     let item: PhotoItem
     let isCurrent: Bool
-    let videoTransport: ViewerVideoTransport
-    let transportPlacement: ViewerArrangement.VideoTransportPlacement
     let resolvedMediaKind: MediaKind?
     let libraryModel: MobileLibraryModel
     let imageStore: UIKitViewerImageStore
     let liveTextHighlighted: Bool
     let onLiveTextAvailable: (PhotoUID, Bool) -> Void
+    let chromeVisible: Bool
     let onToggleChrome: () -> Void
-    let onPlaybackFailureShown: (PhotoUID, Bool) -> Void
+    let onTransportChange: (ViewerVideoTransport, Bool) -> Void
     let onCloseRequested: () -> Void
 
     var body: some View {
@@ -1375,11 +1359,10 @@ private struct MobileViewerPage: View {
             MobileVideoPage(
                 item: item,
                 isCurrent: isCurrent,
-                transport: videoTransport,
-                transportPlacement: transportPlacement,
                 libraryModel: libraryModel,
+                chromeVisible: chromeVisible,
                 onToggleChrome: onToggleChrome,
-                onPlaybackFailureShown: onPlaybackFailureShown,
+                onTransportChange: onTransportChange,
                 onCloseRequested: onCloseRequested
             )
         } else {
@@ -1393,6 +1376,7 @@ private struct MobileViewerPage: View {
                 onToggleChrome: onToggleChrome,
                 onCloseRequested: onCloseRequested
             )
+            .ignoresSafeArea()
         }
     }
 }
@@ -1679,21 +1663,66 @@ struct MobileImagePage: View {
     }
 }
 
+extension UIPanGestureRecognizer {
+    /// Only a vertical pan closes the viewer. A sideways one belongs to the pager.
+    fileprivate var prefersDismissal: Bool {
+        let velocity = velocity(in: view)
+        return ViewerDragDismissPolicy.prefersDismissalAxis(velocity: CGSize(width: velocity.x, height: velocity.y))
+    }
+
+    fileprivate func reportDismissal(onChanged: (CGSize) -> Void, onEnded: (CGSize, CGFloat, Bool) -> Void) {
+        let translation = translation(in: view)
+        let value = CGSize(width: translation.x, height: translation.y)
+        switch state {
+        case .began, .changed: onChanged(value)
+        case .ended, .cancelled, .failed: onEnded(value, velocity(in: view).y, state == .ended)
+        default: break
+        }
+    }
+}
+
+/// The swipe that closes a video page without a player. A SwiftUI drag would take every direction from the pager.
+private struct MobileViewerDismissPan: UIGestureRecognizerRepresentable {
+    let isEnabled: Bool
+    let onChanged: (CGSize) -> Void
+    let onEnded: (CGSize, CGFloat, Bool) -> Void
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ pan: UIPanGestureRecognizer, context: Context) { pan.isEnabled = isEnabled }
+
+    func handleUIGestureRecognizerAction(_ pan: UIPanGestureRecognizer, context: Context) {
+        pan.reportDismissal(onChanged: onChanged, onEnded: onEnded)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            (recognizer as? UIPanGestureRecognizer)?.prefersDismissal ?? true
+        }
+    }
+}
+
 /// Native AVKit surface that keeps viewer gestures on UIKit's responder path. SwiftUI gestures attached outside
 /// `VideoPlayer` do not reliably receive touches once AVKit's playback surface is active. AVKit documents its
 /// content overlay for noninteractive decoration, so the recognizers live on the player controller's root view.
-/// AVKit chrome is intentionally disabled because iOS exposes it only as one all-or-nothing surface; the app
-/// owns the visible play and seek controls while AVKit retains playback, poster, and Picture in Picture behavior.
+/// AVKit does not report when its own controls show or hide, so they are off, and the viewer's controls fade with its bars.
 private struct MobileNativeVideoPlayer: UIViewControllerRepresentable {
     @Environment(\.protectedContentIsCovered) private var isCovered
     let player: AVPlayer
     let poster: UIImage?
     let reduceMotion: Bool
+    let onSingleTap: () -> Void
     let onDragChanged: (CGSize) -> Void
     let onDragEnded: (CGSize, CGFloat, Bool) -> Void
     let onPinchChanged: (CGFloat, UnitPoint) -> Void
     let onPinchEnded: (CGFloat, Bool) -> Void
-    let onSingleTap: () -> Void
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
@@ -1709,6 +1738,12 @@ private struct MobileNativeVideoPlayer: UIViewControllerRepresentable {
         context.coordinator.attachPoster(poster, to: controller)
 
         let gestureSurface = controller.view!
+
+        let singleTap = UITapGestureRecognizer(
+            target: context.coordinator, action: #selector(Coordinator.handleSingleTap))
+        singleTap.cancelsTouchesInView = false
+        singleTap.delegate = context.coordinator
+        gestureSurface.addGestureRecognizer(singleTap)
 
         let dismissPan = UIPanGestureRecognizer(
             target: context.coordinator,
@@ -1728,15 +1763,6 @@ private struct MobileNativeVideoPlayer: UIViewControllerRepresentable {
         dismissPinch.delegate = context.coordinator
         gestureSurface.addGestureRecognizer(dismissPinch)
         context.coordinator.dismissPinch = dismissPinch
-
-        let singleTap = UITapGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handleSingleTap(_:))
-        )
-        singleTap.cancelsTouchesInView = false
-        singleTap.delegate = context.coordinator
-        gestureSurface.addGestureRecognizer(singleTap)
-        context.coordinator.singleTap = singleTap
 
         return controller
     }
@@ -1766,7 +1792,6 @@ private struct MobileNativeVideoPlayer: UIViewControllerRepresentable {
         weak var controller: AVPlayerViewController?
         weak var dismissPan: UIPanGestureRecognizer?
         weak var dismissPinch: UIPinchGestureRecognizer?
-        weak var singleTap: UITapGestureRecognizer?
         let playback = ProtectedMediaPlayback()
         private weak var posterView: UIImageView?
         private var displayReadinessObservation: NSKeyValueObservation?
@@ -1846,16 +1871,10 @@ private struct MobileNativeVideoPlayer: UIViewControllerRepresentable {
             if gestureRecognizer === dismissPan || gestureRecognizer === dismissPinch, isNativeVideoZoomed {
                 return false
             }
-            guard gestureRecognizer === dismissPan,
-                let pan = gestureRecognizer as? UIPanGestureRecognizer,
-                let view = pan.view
-            else { return true }
-            let velocity = pan.velocity(in: view)
-            // Match the photo page: only a vertical pan belongs to dismiss. Returning false here leaves a
-            // horizontal drag to the enclosing UIPageViewController's existing previous/next interaction.
-            return ViewerDragDismissPolicy.prefersDismissalAxis(
-                velocity: CGSize(width: velocity.x, height: velocity.y))
+            return gestureRecognizer !== dismissPan || dismissPan?.prefersDismissal == true
         }
+
+        @objc func handleSingleTap() { parent.onSingleTap() }
 
         /// AVKit owns video zoom and pan. Its public `videoBounds` reports the displayed media rect, so custom
         /// viewer-dismiss gestures must stand down once AVKit has enlarged it beyond the aspect-fit rect.
@@ -1880,17 +1899,7 @@ private struct MobileNativeVideoPlayer: UIViewControllerRepresentable {
         }
 
         @objc func handleDismissPan(_ gesture: UIPanGestureRecognizer) {
-            guard let view = gesture.view else { return }
-            let translation = gesture.translation(in: view)
-            let value = CGSize(width: translation.x, height: translation.y)
-            switch gesture.state {
-            case .began, .changed:
-                parent.onDragChanged(value)
-            case .ended, .cancelled, .failed:
-                parent.onDragEnded(value, gesture.velocity(in: view).y, gesture.state == .ended)
-            default:
-                break
-            }
+            gesture.reportDismissal(onChanged: parent.onDragChanged, onEnded: parent.onDragEnded)
         }
 
         @objc func handleDismissPinch(_ gesture: UIPinchGestureRecognizer) {
@@ -1909,136 +1918,24 @@ private struct MobileNativeVideoPlayer: UIViewControllerRepresentable {
                 break
             }
         }
-
-        @objc func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-            guard gesture.state == .ended else { return }
-            parent.onSingleTap()
-        }
-    }
-}
-
-private struct MobileViewerTransportRow: View {
-    let transport: ViewerVideoTransport
-
-    var body: some View {
-        let snapshot = transport.snapshot
-        MobileVideoPlaybackControls(
-            currentTime: snapshot.currentTime, duration: snapshot.duration, isPlaying: snapshot.isPlaying,
-            isLoading: snapshot.isLoading, onTogglePlayback: transport.togglePlayback,
-            onSeekTo: transport.seek(to:), fillsHeight: false
-        )
-    }
-}
-
-private struct MobileVideoPlaybackControls: View {
-    let currentTime: Double
-    let duration: Double
-    let isPlaying: Bool
-    let isLoading: Bool
-    let onTogglePlayback: () -> Void
-    let onSeekTo: (Double) -> Void
-    let fillsHeight: Bool
-
-    @State private var scrubTime: Double?
-    @Environment(\.verticalSizeClass) private var verticalSizeClass
-
-    private var displayedTime: Double { scrubTime ?? currentTime }
-    private var seekRange: ClosedRange<Double> { 0...max(duration, 0.1) }
-    private var layoutProfile: ViewerChromeLayoutProfile {
-        // Both placements keep the existing transport sizes and design.
-        MobileViewerBottomLayout.profile(compactLandscape: verticalSizeClass == .compact, sideBySide: false)
-    }
-
-    var body: some View {
-        VStack {
-            if fillsHeight { Spacer() }
-
-            HStack(spacing: 12) {
-                playbackButton(
-                    symbol: isPlaying ? "pause.fill" : "play.fill",
-                    label: isPlaying
-                        ? L10n.string("viewer.video_pause_a11y") : String(localized: "viewer.video_play_a11y")
-                ) {
-                    onTogglePlayback()
-                }
-                Slider(
-                    value: Binding(
-                        get: { min(max(displayedTime, seekRange.lowerBound), seekRange.upperBound) },
-                        set: { scrubTime = $0 }
-                    ), in: seekRange
-                ) { editing in
-                    if !editing, let scrubTime {
-                        onSeekTo(scrubTime)
-                        self.scrubTime = nil
-                    }
-                }
-                .accessibilityLabel(Text("viewer.video_position_a11y"))
-                .accessibilityValue(Text(Self.positionDescription(displayedTime, duration: duration)))
-                .tint(Color.primary)
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(.primary)
-                    .frame(width: 24, height: layoutProfile.controlSide)
-                    .opacity(isLoading ? 1 : 0)
-                    .allowsHitTesting(false)
-                    .accessibilityLabel(Text("viewer.video_loading_a11y"))
-                    .accessibilityHidden(!isLoading)
-            }
-            .padding(.horizontal, 16)
-            .frame(height: layoutProfile.controlSide)
-            .glassEffect(in: Capsule())
-            .padding(.horizontal, MobileViewerBottomLayout.horizontalPadding)
-            // The filmstrip is safe-area content below the page, so the transport keeps only its row spacing.
-            .padding(.bottom, layoutProfile.rowSpacing)
-        }
-    }
-
-    private func playbackButton(
-        symbol: String,
-        label: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.primary)
-                .frame(
-                    width: layoutProfile.controlSide,
-                    height: layoutProfile.controlSide
-                )
-        }
-        .accessibilityLabel(label)
-    }
-
-    private static func timestamp(_ seconds: Double) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
-        let rounded = Int(seconds.rounded(.down))
-        return String(format: "%d:%02d", rounded / 60, rounded % 60)
-    }
-
-    private static func positionDescription(_ seconds: Double, duration: Double) -> String {
-        "\(timestamp(seconds)) / \(timestamp(duration))"
     }
 }
 
 /// Native video playback via AVKit over the shared `VideoStreamProvider` streaming asset. The grid thumbnail
 /// remains in AVKit's noninteractive content overlay until `isReadyForDisplay` proves the first video frame can
-/// replace it. The app owns the visible playback controls because hiding AVKit's AirPlay and volume buttons also
-/// hides its entire control surface. Paging and dismiss continue through the same shared policies as photos.
+/// replace it. Paging and dismiss continue through the same shared policies as photos.
 private struct MobileVideoPage: View {
     let item: PhotoItem
     let isCurrent: Bool
-    let transport: ViewerVideoTransport
-    let transportPlacement: ViewerArrangement.VideoTransportPlacement
     let libraryModel: MobileLibraryModel
+    let chromeVisible: Bool
     let onToggleChrome: () -> Void
-    /// Reports whether this page needs Close visible: from its failure until the page leaves or a player mounts, so
-    /// also while Try again prepares the video once more.
-    let onPlaybackFailureShown: (PhotoUID, Bool) -> Void
+    /// Hands the playback of this page to the viewer while the page is current.
+    let onTransportChange: (ViewerVideoTransport, Bool) -> Void
     let onCloseRequested: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var player: AVPlayer?
+    @State private var transport: ViewerVideoTransport?
     /// The streaming asset is the only strong owner of the range resource-loader, which AVFoundation holds
     /// weakly - it must live as long as the player, or every protonvideo:// range request goes unserved.
     @State private var streamingAsset: StreamingVideoAsset?
@@ -2048,24 +1945,11 @@ private struct MobileVideoPage: View {
     @State private var retryCount = 0
     /// True while the failure card is taller than the page and scrolls.
     @State private var failureCardScrolls = false
-    /// True from a failure until a player mounts; see `onPlaybackFailureShown`.
-    @State private var needsClose = false
     @State private var poster: UIImage?
     @State private var pinch = ViewerPinchState()
     @State private var drag = ViewerDragState()
-    /// True while the page's own drag runs. The system resets it also when it cancels the drag without an end, such as
-    /// on rotation or when the player mounts, so the page then returns to rest.
-    @GestureState private var isPlaceholderDragging = false
     @State private var viewportHeight: CGFloat = 0
-    @State private var playbackTime: Double = 0
-    @State private var playbackDuration: Double = 0
-    @State private var playbackIsPlaying = false
-    /// `timeControlStatus == .waitingToPlayAtSpecifiedRate` means playback still intends to continue after
-    /// buffering. Keep that intent separate from the visible "currently progressing" state.
-    @State private var playbackIntendsToPlay = false
-    @State private var playbackIsBuffering = false
     @State private var playbackGeneration: UInt64 = 0
-    @State private var playbackAttachment: VideoPlaybackAttachmentIdentity?
     @State private var playbackSourceIdentity: ObjectIdentifier?
     @State private var playbackSourceRevision: UInt64?
     /// Video playback counts while the person plays the video in the active scene. Pause, the end of the video and
@@ -2085,51 +1969,29 @@ private struct MobileVideoPage: View {
         ZStack {
             if let failure {
                 PlaybackFailedView(failure) { retryCount += 1 }
-            } else if let player {
-                MobileNativeVideoPlayer(
-                    player: player,
-                    poster: poster,
-                    reduceMotion: reduceMotion,
-                    onDragChanged: handleDragChanged,
-                    onDragEnded: handleDragEnded,
-                    onPinchChanged: handlePinchChanged,
-                    onPinchEnded: handlePinchEnded,
-                    onSingleTap: onToggleChrome
-                )
-                .ignoresSafeArea()
-                .onAppear {
-                    if isCurrent {
-                        playbackIntendsToPlay = true
-                        player.play()
-                    }
-                }
-
-                if transportPlacement == .media {
-                    MobileVideoPlaybackControls(
-                        currentTime: playbackTime,
-                        duration: playbackDuration,
-                        isPlaying: playbackIsPlaying || playbackIsBuffering,
-                        isLoading: MobileVideoPlaybackIntent.showsLoadingIndicator(
-                            intendsToPlay: playbackIntendsToPlay,
-                            isActivelyPlaying: playbackIsPlaying
-                        ),
-                        onTogglePlayback: togglePlayback,
-                        onSeekTo: seek(to:), fillsHeight: true
-                    )
-                    .transition(.opacity)
-                }
             } else {
-                // AVKit is not mounted yet, so this is the only loading indicator. Once `player` is assigned,
-                // the entire preparation layer leaves and can no longer cover native buffering or controls.
-                if let poster {
+                if let transport {
+                    MobileNativeVideoPlayer(
+                        player: transport.player,
+                        poster: poster,
+                        reduceMotion: reduceMotion,
+                        onSingleTap: onToggleChrome,
+                        onDragChanged: handleDragChanged,
+                        onDragEnded: handleDragEnded,
+                        onPinchChanged: handlePinchChanged,
+                        onPinchEnded: handlePinchEnded
+                    )
+                    MobileVideoPlaybackButtons(transport: transport)
+                        .viewerChrome(isVisible: chromeVisible)
+                        // The pager hosts the page, so the animation of the viewer does not reach it.
+                        .animation(MobileViewerMotionPolicy.chrome(reduceMotion: reduceMotion), value: chromeVisible)
+                } else if let poster {
                     Image(uiImage: poster)
                         .resizable()
                         .scaledToFit()
                         .allowsHitTesting(false)
                 }
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(.white)
+                MobileVideoLoadingIndicator(isLoading: transport?.isLoading ?? true)
             }
         }
         .scaleEffect(pinch.displayScale * drag.scale, anchor: drag.isActive ? .center : pinch.anchor)
@@ -2140,25 +2002,18 @@ private struct MobileVideoPage: View {
         // for its scrolling; the Close button still closes the viewer.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())
-        .simultaneousGesture(placeholderDismissDrag, including: player == nil && !failureCardScrolls ? .all : .subviews)
+        .gesture(
+            MobileViewerDismissPan(
+                isEnabled: transport == nil && !failureCardScrolls, onChanged: handleDragChanged,
+                onEnded: handleDragEnded)
+        )
         .onGeometryChange(for: CGFloat.self) {
             $0.size.height
         } action: {
             viewportHeight = $0
         }
-        // A drag that ended normally is already done; a cancelled one springs back.
-        .onChange(of: isPlaceholderDragging) { _, isDragging in
-            if !isDragging { handleDragEnded(.zero, velocityY: 0, completed: false) }
-        }
-        .onChange(of: failure != nil) { _, failed in
-            if failed { needsClose = true }
-        }
-        .onChange(of: player != nil) { _, mounted in
-            if mounted { needsClose = false }
-        }
-        .onChange(of: needsClose) { _, needed in onPlaybackFailureShown(item.uid, needed) }
-        .onAppear { onPlaybackFailureShown(item.uid, needsClose) }
-        .onDisappear { onPlaybackFailureShown(item.uid, false) }
+        // The media fills the page; only the failure card stays clear of the controls.
+        .ignoresSafeArea(edges: failure == nil ? .all : [])
         .task(
             id: LoadToken(
                 uid: item.uid,
@@ -2168,33 +2023,32 @@ private struct MobileVideoPage: View {
                 retryCount: retryCount
             )
         ) { await prepare() }
-        .task(id: playbackAttachment?.generation) {
-            guard let player, let generation = playbackAttachment?.generation else { return }
-            await observePlayback(player, generation: generation)
-        }
         .onChange(of: isCurrent) { _, current in
-            if current {
-                playbackIntendsToPlay = true
-                player?.play()
-                attachTransport()
-            } else {
-                playbackIntendsToPlay = false
-                player?.pause()
-                detachTransport()
-            }
+            guard let transport else { return }
+            current ? transport.play() : transport.pause()
+            onTransportChange(transport, current)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) {
-            [playbackGeneration] note in
-            handleFailureNotification(note, generation: playbackGeneration)
+        .onChange(of: transport?.duration) { _, _ in
+            guard let item = transport?.player.currentItem else { return }
+            VideoPlaybackTuning.reportDuration(of: item, to: streamingAsset)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) {
-            [playbackGeneration] note in
-            handleEndNotification(note, generation: playbackGeneration)
+        .onChange(of: transport?.failure) { _, failure in
+            if let failure { failPlayback(failure) }
         }
-        .onChange(of: playbackIntendsToPlay) { _, _ in updatePlaybackHold() }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) { note in
+            guard let item = transport?.player.currentItem, note.object as? AVPlayerItem === item else { return }
+            failPlayback(
+                (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)
+                    .map(VideoPlaybackError.classify) ?? .playerItemFailed(detail: "failedToPlayToEnd"))
+        }
+        .onChange(of: transport?.isPlaying) { _, _ in updatePlaybackHold() }
         .onChange(of: scenePhase, initial: true) { _, phase in
             sceneIsActive = phase == .active
             updatePlaybackHold()
+        }
+        // A failed video has no tap that brings the bars back, and Close is in them.
+        .onChange(of: failure != nil) { _, failed in
+            if failed, isCurrent, !chromeVisible { onToggleChrome() }
         }
         .onDisappear {
             teardown()
@@ -2202,7 +2056,7 @@ private struct MobileVideoPage: View {
     }
 
     private func updatePlaybackHold() {
-        playbackHold.update(isInUse: player != nil && playbackIntendsToPlay, sceneIsActive: sceneIsActive)
+        playbackHold.update(isInUse: transport?.isPlaying == true, sceneIsActive: sceneIsActive)
     }
 
     private struct LoadToken: Equatable {
@@ -2211,109 +2065,6 @@ private struct MobileVideoPage: View {
         let sourceRevision: UInt64
         let sourceIdentity: ObjectIdentifier?
         let retryCount: Int
-    }
-
-    @MainActor
-    private func observePlayback(_ observedPlayer: AVPlayer, generation: UInt64) async {
-        guard let observedItem = observedPlayer.currentItem else { return }
-        var didReportDuration = false
-        while !Task.isCancelled,
-            isCurrentAttachment(generation: generation, player: observedPlayer, item: observedItem)
-        {
-            let time = observedPlayer.currentTime().seconds
-            if time.isFinite { playbackTime = max(0, time) }
-            let duration = observedItem.duration.seconds
-            if duration.isFinite, duration > 0 { playbackDuration = duration }
-
-            if !didReportDuration, duration.isFinite, duration > 0 {
-                VideoPlaybackTuning.reportDuration(of: observedItem, to: streamingAsset)
-                didReportDuration = true
-            }
-
-            if observedItem.status == .failed {
-                failPlayback(
-                    observedItem.error.map(VideoPlaybackError.classify)
-                        ?? .playerItemFailed(detail: nil),
-                    generation: generation,
-                    player: observedPlayer,
-                    item: observedItem
-                )
-                return
-            }
-
-            playbackIsPlaying = MobileVideoPlaybackIntent.isActivelyPlaying(observedPlayer.timeControlStatus)
-            playbackIsBuffering = MobileVideoPlaybackIntent.isBuffering(observedPlayer.timeControlStatus)
-            switch observedPlayer.timeControlStatus {
-            case .playing, .waitingToPlayAtSpecifiedRate:
-                playbackIntendsToPlay = true
-            case .paused:
-                playbackIntendsToPlay = false
-            @unknown default:
-                break
-            }
-            publishTransport()
-            try? await Task.sleep(for: .milliseconds(150))
-        }
-    }
-
-    private func togglePlayback() {
-        guard let player else { return }
-        let willPlay = !playbackIntendsToPlay
-        playbackIntendsToPlay = willPlay
-        if willPlay {
-            if MobileVideoPlaybackIntent.reachedEnd(current: playbackTime, duration: playbackDuration) {
-                playbackTime = 0
-                player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-            }
-            player.play()
-        } else {
-            player.pause()
-        }
-        playbackIsPlaying = willPlay && player.timeControlStatus == .playing
-        playbackIsBuffering = willPlay && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
-        publishTransport()
-    }
-
-    private func seek(to seconds: Double) {
-        guard let player else { return }
-        let upper = playbackDuration > 0 ? playbackDuration : max(0, seconds)
-        let target = min(max(0, seconds), upper)
-        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-        playbackTime = target
-        publishTransport()
-    }
-
-    private var transportSnapshot: ViewerVideoTransport.Snapshot {
-        ViewerVideoTransport.Snapshot(
-            currentTime: playbackTime, duration: playbackDuration,
-            isPlaying: playbackIsPlaying || playbackIsBuffering,
-            isLoading: MobileVideoPlaybackIntent.showsLoadingIndicator(
-                intendsToPlay: playbackIntendsToPlay, isActivelyPlaying: playbackIsPlaying)
-        )
-    }
-
-    private func attachTransport() {
-        guard isCurrent, let playbackAttachment else { return }
-        transport.attach(
-            uid: item.uid, attachment: playbackAttachment, snapshot: transportSnapshot,
-            onTogglePlayback: togglePlayback, onSeekTo: seek(to:))
-    }
-
-    private func publishTransport() {
-        guard let playbackAttachment else { return }
-        transport.update(transportSnapshot, attachment: playbackAttachment)
-    }
-
-    private func detachTransport() {
-        guard let playbackAttachment else { return }
-        transport.detach(attachment: playbackAttachment)
-    }
-
-    private var placeholderDismissDrag: some Gesture {
-        DragGesture(minimumDistance: 10)
-            .updating($isPlaceholderDragging) { _, isDragging, _ in isDragging = true }
-            .onChanged { handleDragChanged($0.translation) }
-            .onEnded { handleDragEnded($0.translation, velocityY: $0.velocity.height, completed: true) }
     }
 
     private func handleDragChanged(_ translation: CGSize) {
@@ -2390,13 +2141,13 @@ private struct MobileVideoPage: View {
         }
         let requestedSourceIdentity = sourceIdentity
         let requestedSourceRevision = libraryModel.scopePresentationRevision
-        if player != nil,
+        if transport != nil,
             playbackSourceIdentity != requestedSourceIdentity
                 || playbackSourceRevision != requestedSourceRevision
         {
             teardown()
         }
-        guard isCurrent, player == nil, let backend = libraryModel.backend else { return }
+        guard isCurrent, transport == nil, let backend = libraryModel.backend else { return }
         playbackGeneration &+= 1
         let generation = playbackGeneration
         failure = nil
@@ -2419,27 +2170,19 @@ private struct MobileVideoPage: View {
             let playerItem = AVPlayerItem(asset: streaming.asset)
             let newPlayer = AVPlayer(playerItem: playerItem)
             VideoPlaybackTuning.configure(player: newPlayer, item: playerItem, isStreaming: true)
-            let attachment = VideoPlaybackAttachmentIdentity(
-                generation: generation,
-                player: newPlayer,
-                item: playerItem
-            )
             streamingAsset = streaming  // retain the resource loader for the player's lifetime
             if !holdsVideoAudio {
                 VideoAudioSession.begin()
                 holdsVideoAudio = true
             }
-            playbackAttachment = attachment
             playbackSourceIdentity = requestedSourceIdentity
             playbackSourceRevision = requestedSourceRevision
-            player = newPlayer
-            if isCurrent {
-                playbackIntendsToPlay = true
-                newPlayer.play()
-            }
+            let newTransport = ViewerVideoTransport(player: newPlayer)
+            newTransport.play()
+            transport = newTransport
+            onTransportChange(newTransport, true)
             // Before the preparation ends, so automatic work cannot start in between.
             updatePlaybackHold()
-            attachTransport()
         } catch is CancellationError {
             return
         } catch {
@@ -2453,14 +2196,15 @@ private struct MobileVideoPage: View {
     }
 
     private func teardown() {
-        detachTransport()
         playbackGeneration &+= 1
-        playbackAttachment = nil
         playbackSourceIdentity = nil
         playbackSourceRevision = nil
-        player?.pause()
-        player?.replaceCurrentItem(with: nil)
-        player = nil
+        if let transport {
+            onTransportChange(transport, false)
+            transport.pause()
+            transport.player.replaceCurrentItem(with: nil)
+        }
+        transport = nil
         streamingAsset?.close()
         streamingAsset = nil
         playbackHold.end()
@@ -2468,61 +2212,9 @@ private struct MobileVideoPage: View {
             VideoAudioSession.end()
             holdsVideoAudio = false
         }
-        playbackTime = 0
-        playbackDuration = 0
-        playbackIsPlaying = false
-        playbackIntendsToPlay = false
-        playbackIsBuffering = false
     }
 
-    private func isCurrentAttachment(
-        generation: UInt64,
-        player observedPlayer: AVPlayer,
-        item observedItem: AVPlayerItem
-    ) -> Bool {
-        guard generation == playbackGeneration,
-            let playbackAttachment,
-            player === observedPlayer,
-            observedPlayer.currentItem === observedItem
-        else { return false }
-        return playbackAttachment.matches(
-            generation: generation,
-            player: observedPlayer,
-            item: observedItem
-        )
-    }
-
-    private func handleFailureNotification(_ note: Notification, generation: UInt64) {
-        guard let observedPlayer = player,
-            let observedItem = note.object as? AVPlayerItem,
-            isCurrentAttachment(generation: generation, player: observedPlayer, item: observedItem)
-        else { return }
-        let error =
-            (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)
-            .map(VideoPlaybackError.classify)
-            ?? .playerItemFailed(detail: "failedToPlayToEnd")
-        failPlayback(error, generation: generation, player: observedPlayer, item: observedItem)
-    }
-
-    private func handleEndNotification(_ note: Notification, generation: UInt64) {
-        guard let observedPlayer = player,
-            let observedItem = note.object as? AVPlayerItem,
-            isCurrentAttachment(generation: generation, player: observedPlayer, item: observedItem)
-        else { return }
-        playbackTime = max(playbackTime, playbackDuration)
-        playbackIsPlaying = false
-        playbackIntendsToPlay = false
-        playbackIsBuffering = false
-        publishTransport()
-    }
-
-    private func failPlayback(
-        _ error: VideoPlaybackError,
-        generation: UInt64,
-        player observedPlayer: AVPlayer,
-        item observedItem: AVPlayerItem
-    ) {
-        guard isCurrentAttachment(generation: generation, player: observedPlayer, item: observedItem) else { return }
+    private func failPlayback(_ error: VideoPlaybackError) {
         failure = error
         teardown()
     }
@@ -2601,6 +2293,7 @@ struct MobileZoomableImage: UIViewRepresentable {
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.leftEdgeEffect.isHidden = true
         scrollView.rightEdgeEffect.isHidden = true
+        scrollView.topEdgeEffect.style = .soft
         scrollView.backgroundColor = .clear
         scrollView.contentInsetAdjustmentBehavior = .never
 
@@ -2885,9 +2578,7 @@ struct MobileZoomableImage: UIViewRepresentable {
             guard gestureRecognizer === dismissPan, let scrollView else { return true }
             let isZoomedIn = scrollView.zoomScale > scrollView.minimumZoomScale + 0.01
             guard !isZoomedIn else { return false }
-            let v = (gestureRecognizer as? UIPanGestureRecognizer)?.velocity(in: scrollView) ?? .zero
-            return ViewerDragDismissPolicy.prefersDismissalAxis(
-                velocity: CGSize(width: v.x, height: v.y))
+            return dismissPan?.prefersDismissal == true
         }
 
         @objc func handleDismissPan(_ gesture: UIPanGestureRecognizer) {

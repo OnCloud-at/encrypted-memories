@@ -54,9 +54,12 @@ final class MobileViewerReservedRegionTests: XCTestCase {
             for (name, frame) in [("media", media), ("filmstrip", filmstrip)] {
                 XCTAssertGreaterThanOrEqual(frame.minX, safe.minX - 1, name)
                 XCTAssertLessThanOrEqual(frame.maxX, safe.maxX + 1, name)
-                XCTAssertGreaterThanOrEqual(frame.minY, safe.minY - 1, name)
-                XCTAssertLessThanOrEqual(frame.maxY, safe.maxY + 1, name)
             }
+            XCTAssertGreaterThanOrEqual(filmstrip.minY, safe.minY - 1)
+            XCTAssertLessThanOrEqual(filmstrip.maxY, safe.maxY + 1)
+            // The bars lie over the media, so the media keeps the full height whatever the bars take.
+            XCTAssertEqual(media.minY, session.window.bounds.minY, accuracy: 1)
+            XCTAssertEqual(media.maxY, session.window.bounds.maxY, accuracy: 1)
         }
     }
 }

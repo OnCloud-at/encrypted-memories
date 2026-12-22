@@ -317,12 +317,19 @@ final class MobileLibraryUITests: XCTestCase {
         }
     #endif
 
-    /// Swiping down closes the viewer for a video too, also while its stream cannot play.
+    /// Swiping sideways pages and swiping down closes the viewer for a video too, also while its stream cannot play.
     func testSwipingDownOnAVideoClosesTheViewer() {
         launch()
         XCTAssertTrue(firstVideo.waitForHostedExistence(), "the library grid shows no video")
         firstVideo.tap()
         XCTAssertTrue(app.buttons["Close"].waitForHostedExistence(), "the viewer did not open")
+
+        let openVideo = app.cells.matching(NSPredicate(format: "label == 'Video' AND selected == true")).firstMatch
+        XCTAssertTrue(openVideo.waitForHostedExistence(), "the filmstrip does not mark the video")
+        app.swipeRight()
+        XCTAssertTrue(openVideo.waitForHostedDisappearance(), "swiping sideways did not leave the video")
+        app.swipeLeft()
+        XCTAssertTrue(openVideo.waitForHostedExistence(), "swiping back did not return to the video")
 
         let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
         middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 400)))

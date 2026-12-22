@@ -644,18 +644,6 @@ private func waitUntil(_ condition: @escaping @Sendable () async -> Bool) async 
         #expect(MobileViewerMediaRoute.isVideo(item: falsePositiveVideo, resolvedKind: .image) == false)
     }
 
-    @Test func videoPlaybackIntentDistinguishesBufferingPauseAndCompletion() {
-        #expect(MobileVideoPlaybackIntent.isActivelyPlaying(.playing))
-        #expect(!MobileVideoPlaybackIntent.isActivelyPlaying(.waitingToPlayAtSpecifiedRate))
-        #expect(MobileVideoPlaybackIntent.isBuffering(.waitingToPlayAtSpecifiedRate))
-        #expect(!MobileVideoPlaybackIntent.isBuffering(.paused))
-        #expect(MobileVideoPlaybackIntent.showsLoadingIndicator(intendsToPlay: true, isActivelyPlaying: false))
-        #expect(!MobileVideoPlaybackIntent.showsLoadingIndicator(intendsToPlay: true, isActivelyPlaying: true))
-        #expect(!MobileVideoPlaybackIntent.showsLoadingIndicator(intendsToPlay: false, isActivelyPlaying: false))
-        #expect(MobileVideoPlaybackIntent.reachedEnd(current: 37, duration: 37))
-        #expect(!MobileVideoPlaybackIntent.reachedEnd(current: 36.5, duration: 37))
-    }
-
     /// The bars are native; the app owns only the filmstrip rows below the media. Both orientations keep a
     /// touch-sized strip, and compact landscape trades height for the shorter window.
     @Test func viewerFilmstripAccessoryKeepsTouchTargetsInBothOrientations() {
