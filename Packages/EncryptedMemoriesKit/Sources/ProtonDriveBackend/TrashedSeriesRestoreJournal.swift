@@ -99,11 +99,9 @@ final class TrashedSeriesRestoreJournal: @unchecked Sendable {
 
     private func read() throws -> [TrashedSeriesRestoreRecord] {
         guard db != nil else { throw Self.unavailable }
-        var statement: OpaquePointer?
         guard
-            sqlite3_prepare_v2(
-                db, "SELECT volume, main, generation, payload FROM restore_duties ORDER BY volume, main;", -1,
-                &statement, nil) == SQLITE_OK
+            let statement = SQLiteStoreConnection.prepare(
+                db, "SELECT volume, main, generation, payload FROM restore_duties ORDER BY volume, main;")
         else { throw Self.unavailable }
         defer { sqlite3_finalize(statement) }
         var result: [TrashedSeriesRestoreRecord] = []
@@ -163,8 +161,7 @@ final class TrashedSeriesRestoreJournal: @unchecked Sendable {
     }
 
     private func execute(_ sql: String, bind: (OpaquePointer?) throws -> Void) throws {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { throw Self.unavailable }
+        guard let statement = SQLiteStoreConnection.prepare(db, sql) else { throw Self.unavailable }
         defer { sqlite3_finalize(statement) }
         try bind(statement)
         guard sqlite3_step(statement) == SQLITE_DONE else { throw Self.unavailable }
