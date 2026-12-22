@@ -201,18 +201,35 @@ actor DriveSDKBridge: PhotosRepository, LibraryChangeTokenProvider, ThumbnailPro
     /// Only complete Restore discovery grants this cache authority. Display listings never populate it.
     private var checkedSeriesRestoreCandidates: [PhotoUID: [PhotoUID]]?
 
-    /// Drive scope recovery: erase the SDK metadata SQLite stores for `uid` and the app-owned account directory with
-    /// `library-v1.sqlite`, except the files that the signed-in account keeps through a recovery
-    /// (`LibraryDatabaseLocation.scopeRecoveryKeptFileNames`). Sign-out, account removal and the deletion of local
-    /// data remove the whole directory (`BackupLocalDataPurge`).
-    /// Returns true when nothing but the kept files is left. Both parts always run, so one failure leaves the other
-    /// part purged.
-    static func purgeMetadataForScopeRecovery(uid: String, policy: ProtonDriveBackendPolicy) -> Bool {
+    /// Keeps local exclusions and hidden memories while purging data from the lost Drive scope.
+    static func purgeMetadataForScopeRecovery(
+        uid: String, policy: ProtonDriveBackendPolicy, purgeCaches: () -> Bool = { true }
+    ) -> Bool {
+        let directory = LibraryDatabaseLocation.accountDirectory(uid: uid, in: policy.libraryDatabaseBaseDirectory)
+        let name = PendingBackupManifestStore.databaseFileName
+        let pendingFamily = [name, name + "-journal", name + "-wal", name + "-shm"]
+        do {
+            let files = Set(try FileManager.default.contentsOfDirectory(atPath: directory.path))
+            let family = files.intersection(pendingFamily)
+            if !family.isEmpty {
+                // An unreadable database or an orphan sidecar does not prove that the local exclusions are absent.
+                let url = directory.appendingPathComponent(name)
+                guard
+                    PendingBackupManifestStore.retainLocalExclusionsForScopeRecovery(
+                        at: url, policy: policy.libraryDatabasePolicy, allowEmpty: family == [name])
+                else { return false }
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            // There are no local exclusions if the account directory does not exist.
+        } catch {
+            return false
+        }
+        let caches = purgeCaches()
         let sdkStore = SDKMetadataStore.purgeMetadataCompletely(in: policy.sdkCacheDirectory, uid: uid)
         let accountDirectory = LibraryDatabaseLocation.purgeAccountData(
             uid: uid, in: policy.libraryDatabaseBaseDirectory,
-            keeping: LibraryDatabaseLocation.scopeRecoveryKeptFileNames)
-        return sdkStore && accountDirectory
+            keeping: LibraryDatabaseLocation.scopeRecoveryKeptFileNames.union(pendingFamily))
+        return caches && sdkStore && accountDirectory
     }
 
     /// Dependencies built by sign-in before the bridge starts serving the account.

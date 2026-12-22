@@ -146,6 +146,8 @@ public enum BackupLocalDataPurge {
         roots.append(relatedFileStagingDirectory())
         // Decrypted originals that a drag-out staged for another app.
         roots.append(DragOutStager.sharedStagingDirectory())
+        // Database copies that a stopped recovery inspection left.
+        roots.append(SQLiteStoreSchemaGate.inspectionFolder)
         // The sealed copies of the On This Day widget in the App Group container; nil while the app wrote none.
         if let widgetFolder { roots.append(widgetFolder) }
         return roots

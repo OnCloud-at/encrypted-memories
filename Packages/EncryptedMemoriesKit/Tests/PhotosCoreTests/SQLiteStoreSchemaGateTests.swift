@@ -616,9 +616,13 @@ final class SQLiteStoreSchemaGateTests: XCTestCase {
             var copies = 0
             let outcome = openMarkerStore(
                 at: file.url,
-                copyItem: {
+                copyItem: { original, copy in
                     copies += 1
-                    try FileManager.default.copyItem(at: $0, to: $1)
+                    let roots = BackupLocalDataPurge.localDataRoots(widgetFolder: nil)
+                    XCTAssertTrue(
+                        roots.contains { copy.path.hasPrefix($0.path + "/") },
+                        "sign-out removes a copy that a stopped inspection left")
+                    try FileManager.default.copyItem(at: original, to: copy)
                 }, probe: probe(at: .inspection, answer))
             XCTAssertTrue(isFailed(outcome), "\(answer.name): the earlier meaning")
             XCTAssertEqual(copies, 1, "\(answer.name): the inspection goes on with the copy")
