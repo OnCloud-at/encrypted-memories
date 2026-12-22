@@ -175,6 +175,11 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             info.contentType = prepared.contentTypeUTI
             info.isByteRangeAccessSupported = true
             info.contentLength = Int64(prepared.totalSize)
+            // Without this, AVFoundation reads far ahead into a memory buffer of its own. A clip of a high rate overflows
+            // it, so the player reads the same bytes again and can stall although every block is on disk.
+            info.isEntireLengthAvailableOnDemand = prepared.blocks.allSatisfy {
+                cache.contains(prepared.revision, block: $0.index)
+            }
         }
         guard let dataRequest = loadingRequest.dataRequest else {
             loadingRequest.finishLoading()
