@@ -47,6 +47,9 @@ struct VideoLoaderDiagnosticsTests {
             source: PhotoVideoStreamSource(session: session, crypto: crypto, shareID: "test"),
             crypto: crypto, admission: JoinedShutdownGate(), cache: cache,
             diagnostics: { name, fields in events.append(name: name, fields: fields) })
+        // Eight loads at the same time, as on a fast connection.
+        loader.parallelLoads.canGrow = true
+        for _ in 0..<6 { loader.parallelLoads.loaded(bytes: 1, seconds: 1, together: loader.parallelLoads.count) }
         return (loader, cache, events, root)
     }
 
@@ -81,6 +84,31 @@ struct VideoLoaderDiagnosticsTests {
         }
         full.useReadAhead(forPlaybackDuration: 1)
         #expect(full.scheduleForwardPrefetch(afterClearOffset: 0, reason: "test") == Array(1...8))
+    }
+
+    /// `total` is the rate of the connection, and `each` is the most that the server gives one request, in blocks per
+    /// second.
+    @Test(arguments: [
+        (total: 0.15, each: 2.0, loads: 2), (total: 4, each: 2, loads: 2), (total: 99, each: 0.3, loads: 8),
+    ])
+    func moreBlocksLoadTogetherOnlyWhileThatIsFaster(total: Double, each: Double, loads: Int) {
+        var parallel = VideoParallelLoads()
+        func load(rounds: Int, total: Double) {
+            for _ in 0..<rounds {
+                let together = parallel.count
+                let seconds = 1 / min(each, total / Double(together))
+                for load in 0..<together {
+                    parallel.loaded(bytes: 1, seconds: load == 0 ? 10_000 : seconds, together: together)
+                }
+            }
+        }
+        load(rounds: 3, total: total)
+        #expect(parallel.count == 2, "Nothing joins the two blocks that opening needs")
+        parallel.canGrow = true
+        load(rounds: 6, total: total)
+        #expect(parallel.count == loads)
+        load(rounds: 6, total: 0.01)
+        #expect(parallel.count == 2, "The connection became slow")
     }
 
     /// The error events of the deep-warm and prefetch strategies report only the error's type,

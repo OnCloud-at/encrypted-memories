@@ -14,7 +14,7 @@ struct StreamingVideoLifetimeTests {
         injectDefaultCryptoImplementation()
         let governor = ProtonRequestGovernor()
         var permits: [ProtonRequestGovernor.Permit] = []
-        for _ in 0..<4 { permits.append(try await governor.acquire(scope: .storageDownload)) }
+        for _ in 0..<8 { permits.append(try await governor.acquire(scope: .storageDownload)) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let session = DriveSession(
@@ -101,7 +101,7 @@ struct StreamingVideoLifetimeTests {
         VideoBlockURLProtocol.configure(try key.encrypt(CryptoGo.CryptoNewPlainMessage(clear)))
         let governor = ProtonRequestGovernor()
         var permits: [ProtonRequestGovernor.Permit] = []
-        for _ in 0..<4 { permits.append(try await governor.acquire(scope: .storageDownload)) }
+        for _ in 0..<8 { permits.append(try await governor.acquire(scope: .storageDownload)) }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let session = DriveSession(
@@ -147,7 +147,7 @@ struct StreamingVideoLifetimeTests {
         injectDefaultCryptoImplementation()
         let governor = ProtonRequestGovernor()
         var permits: [ProtonRequestGovernor.Permit] = []
-        for _ in 0..<4 {
+        for _ in 0..<8 {
             permits.append(try await governor.acquire(scope: .storageDownload))
         }
         let admission = JoinedShutdownGate()
