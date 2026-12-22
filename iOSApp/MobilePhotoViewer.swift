@@ -405,7 +405,7 @@ struct MobilePhotoViewer: View {
             }
             MobileViewerFilmstrip(
                 items: items,
-                selectedUID: currentBaseItem?.uid,
+                selectedIndex: index,
                 feed: libraryModel.thumbnailFeed,
                 itemSide: profile.filmstripItemSide,
                 allowsVisibleDuplicateThumbnails: duplicateGroup != nil,

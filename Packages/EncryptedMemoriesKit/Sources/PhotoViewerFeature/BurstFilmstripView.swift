@@ -64,17 +64,12 @@ struct BurstFilmstripView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        let previousItems = context.coordinator.items.map(\.uid)
-        let update = BurstFilmstripUpdatePolicy.resolve(
-            previousItems: previousItems,
-            currentItems: items.map(\.uid),
-            previousSelectedUID: context.coordinator.selectedUID,
-            currentSelectedUID: selectedUID,
-            previousItemSide: context.coordinator.appliedItemSide.map { Double($0) },
-            currentItemSide: Double(itemSide),
-            previousShowsScroller: context.coordinator.appliedShowsHorizontalScroller,
-            currentShowsScroller: showsHorizontalScroller
-        )
+        // An unchanged strip passes the same array again, so this compares no photo.
+        let itemsChanged = context.coordinator.items != items
+        let selectionChanged = itemsChanged || context.coordinator.selectedUID != selectedUID
+        let layoutChanged =
+            itemsChanged || context.coordinator.appliedItemSide != itemSide
+            || context.coordinator.appliedShowsHorizontalScroller != showsHorizontalScroller
         context.coordinator.items = items
         context.coordinator.selectedUID = selectedUID
         context.coordinator.itemSide = itemSide
@@ -85,13 +80,13 @@ struct BurstFilmstripView: NSViewRepresentable {
         scrollView.contentView.drawsBackground = false
         scrollView.contentView.backgroundColor = .clear
         guard let collectionView = scrollView.documentView as? NSCollectionView else { return }
-        if update.updateLayout, let layout = collectionView.collectionViewLayout as? NSCollectionViewFlowLayout {
+        if layoutChanged, let layout = collectionView.collectionViewLayout as? NSCollectionViewFlowLayout {
             layout.itemSize = NSSize(width: itemSide, height: itemSide)
             layout.invalidateLayout()
         }
         collectionView.layer?.backgroundColor = NSColor.clear.cgColor
-        if update.reloadData { collectionView.reloadData() }
-        if update.selectCurrent {
+        if itemsChanged { collectionView.reloadData() }
+        if selectionChanged {
             context.coordinator.refreshSelectionAppearance()
             context.coordinator.selectCurrent()
         }

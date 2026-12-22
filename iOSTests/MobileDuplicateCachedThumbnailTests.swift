@@ -87,7 +87,7 @@ final class MobileDuplicateCachedThumbnailTests: XCTestCase {
         defer { fixture.close() }
         fixture.show(
             MobileViewerFilmstrip(
-                items: [fixture.item], selectedUID: fixture.item.uid, feed: fixture.feed, itemSide: 64,
+                items: [fixture.item], selectedIndex: 0, feed: fixture.feed, itemSide: 64,
                 allowsVisibleDuplicateThumbnails: true, onSelect: { _ in }))
         // The backend has no thumbnail or preview bytes, so a red image can only come from the encrypted cache.
         XCTAssertTrue(fixture.backend.thumbnails.isEmpty)
