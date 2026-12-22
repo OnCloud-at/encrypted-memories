@@ -7,23 +7,19 @@ import PhotosCore
 /// reuses whatever the viewer already cached but must not itself grow the cache - mirroring macOS
 /// `MainView.fetchOriginal`, which only ever READS the offline cache).
 public struct OriginalsCachePolicy: Sendable, Equatable {
-    /// Whether a network download (cache miss) is sealed into the encrypted cache afterwards.
+    /// Whether a network download (cache miss) is sealed into the encrypted cache afterwards, which then keeps
+    /// the cache under the originals limit.
     public var storeOnMiss: Bool
-    /// LRU byte cap enforced right after a store (nil = don't enforce here; the owner may cap elsewhere).
-    public var capBytes: Int64?
 
-    public init(storeOnMiss: Bool, capBytes: Int64? = nil) {
+    public init(storeOnMiss: Bool) {
         self.storeOnMiss = storeOnMiss
-        self.capBytes = capBytes
     }
 
-    /// Viewer policy: seed the cache on first decrypt, then keep it under `capBytes`.
-    public static func persisting(capBytes: Int64?) -> OriginalsCachePolicy {
-        OriginalsCachePolicy(storeOnMiss: true, capBytes: capBytes)
-    }
+    /// Viewer policy: seed the cache on first decrypt, then keep it under the originals limit.
+    public static let persisting = OriginalsCachePolicy(storeOnMiss: true)
 
     /// Export/share policy: reuse the cache if warm, but never grow it.
-    public static let readOnly = OriginalsCachePolicy(storeOnMiss: false, capBytes: nil)
+    public static let readOnly = OriginalsCachePolicy(storeOnMiss: false)
 }
 
 public enum EncryptedOriginalProviderError: Error, Equatable, Sendable {
@@ -52,7 +48,7 @@ public struct EncryptedOriginalProvider: Sendable {
     /// - Parameters:
     ///   - media: the backend original-bytes source (never re-implement block download/decrypt).
     ///   - cache: the encrypted originals cache, or `nil` to disable caching entirely (always downloads).
-    ///   - policy: whether a miss is persisted and the LRU cap to enforce afterwards.
+    ///   - policy: whether a miss is persisted.
     public init(media: any FullMediaProvider, cache: ThumbnailCache?, policy: OriginalsCachePolicy) {
         self.media = media
         self.cache = cache
@@ -106,12 +102,11 @@ public struct EncryptedOriginalProvider: Sendable {
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
 
         if let cache, policy.storeOnMiss, let writerGeneration {
-            let cap = policy.capBytes
             // Seal + write + LRU-cap off the caller's actor.
             _ = await Task.detached(priority: .utility) {
                 let result = cache.storeToDisk(data, for: uid, ifCurrent: writerGeneration)
                 guard result != .stale else { return result }
-                if let cap { _ = cache.enforceByteCap(cap, ifCurrent: writerGeneration) }
+                cache.enforceOriginalsLimit(ifCurrent: writerGeneration)
                 return result
             }.value
             guard leaseIsCurrent() else {

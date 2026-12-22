@@ -61,8 +61,8 @@ public final class BackupTempFileStore: @unchecked Sendable {
 
     public convenience init(
         directory: URL,
-        maximumBytes: Int64 = DiskCacheBudgetPolicy(platform: .mobile).backupMaximumBytes,
-        minimumFreeBytes: Int64 = DiskCacheBudgetPolicy(platform: .mobile).backupMinimumFreeBytes
+        maximumBytes: Int64 = DiskCacheBudgetPolicy().backupMaximumBytes,
+        minimumFreeBytes: Int64 = DiskCacheBudgetPolicy().backupMinimumFreeBytes
     ) {
         self.init(
             directory: directory,

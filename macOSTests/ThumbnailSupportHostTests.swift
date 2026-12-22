@@ -67,7 +67,6 @@ final class ThumbnailSupportHostTests: XCTestCase {
         let suite = "issue919-host-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(true, forKey: AppSettingsKey.offlineOriginalsCapUnlimited)
         let (manager, sources) = makeManager(root: root, defaults: defaults)
         await manager.previewCache.flushAutomaticDiskCap()
         let blob = root.appendingPathComponent("media/thumbnails.enc/probe.blob")
@@ -92,7 +91,6 @@ final class ThumbnailSupportHostTests: XCTestCase {
         let suite = "issue919-host-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(true, forKey: AppSettingsKey.offlineOriginalsCapUnlimited)
         let (manager, _) = makeManager(root: root, defaults: defaults)
         manager.configure(
             session: ProtonSession(

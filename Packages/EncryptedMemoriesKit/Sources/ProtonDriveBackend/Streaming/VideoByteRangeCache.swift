@@ -38,7 +38,7 @@ public final class VideoByteRangeCache: @unchecked Sendable {
             VideoByteRangeCache.byteLimit(for: policy.videoBudget)
         }
     ) {
-        self.budgetBytes = budgetBytes ?? policyBudget(DiskCacheBudgetPolicy(platform: .mobile))
+        self.budgetBytes = budgetBytes ?? policyBudget(DiskCacheBudgetPolicy())
         self.runtimeState = runtimeState
         let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         self.root =
