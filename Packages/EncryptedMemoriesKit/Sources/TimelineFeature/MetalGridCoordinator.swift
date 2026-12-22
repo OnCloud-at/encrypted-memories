@@ -289,8 +289,9 @@ final class MetalGridCoordinator: NSObject, MTKViewDelegate {
         rebuildIndex()
         // Register the GPU texture cache with the injected memory governor (nil in tests). Keep the token
         // until coordinator teardown so a discarded coordinator cannot leave a stale responder behind.
-        memoryPressureRegistration = memoryGovernor?.register { [weak cache] tier in
-            cache?.setResidencyPressureScale(tier.budgetScale)
+        memoryPressureRegistration = memoryGovernor?.register { [weak self] tier in
+            self?.cache.setResidencyPressureScale(tier.budgetScale)
+            self?.requestRedraw()
         }
     }
 
