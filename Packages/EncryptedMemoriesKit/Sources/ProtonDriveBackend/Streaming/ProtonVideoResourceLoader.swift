@@ -47,12 +47,10 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         let startedAsPrefetch: Bool
     }
     private var encryptedFetches: [Int: EncryptedFetch] = [:]
-    /// How many ~4 MB blocks to warm ahead of the bytes AVFoundation just consumed. Deep enough that the
-    /// network-fetch+decrypt read-ahead stays in front of playback (the shallow 4-block window micro-stalled
-    /// higher-bitrate video). Paired with a roomier `decryptedCache` so warmed blocks survive until requested.
-    /// Blocks warmed as decrypted data ahead of the served bytes. This is the hot window; it stays small
-    /// because each entry holds about 4 MB of cleartext in memory.
-    private let forwardPrefetchBlockCount = 8
+    /// Blocks of about 4 MB warmed as decrypted data ahead of the served bytes. AVFoundation reads many places of a
+    /// high-bitrate file in turn, and each place gets this window. It stays small, so the windows do not push blocks
+    /// out of `decryptedCache` that are still in use. The deep window below covers the network.
+    private let forwardPrefetchBlockCount = 4
     /// Blocks warmed beyond the hot window as encrypted bytes on disk. Deep enough for a high-bitrate clip
     /// to survive a slow stretch, cheap in memory because nothing is decrypted before it is needed.
     /// Sized from the clip's own bitrate once the player reports its duration.
@@ -405,7 +403,9 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// Driven from a single point (after each served block) since served bytes reflect actual progress. The
     /// read-ahead set is found with a binary search instead of a linear filter over every block, and a
     /// repeat at the same `clearOffset` is skipped wholesale (a seek changes the offset and re-schedules).
-    private func scheduleForwardPrefetch(afterClearOffset clearOffset: Int, reason: String) {
+    /// Returns the blocks whose loading or decryption it started.
+    @discardableResult
+    func scheduleForwardPrefetch(afterClearOffset clearOffset: Int, reason: String) -> [Int] {
         let advanced = lock.withLock { () -> Bool in
             guard !isClosed, clearOffset != lastForwardPrefetchOffset else { return false }
             lastForwardPrefetchOffset = clearOffset
@@ -418,28 +418,29 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
                     "strategy": "prefetch", "reason": reason,
                     "scheduled": "false", "deduped": "true",
                 ], throttleSeconds: 0.5)
-            return
+            return []
         }
-        let deepCount = lock.withLock { deepPrefetchBlockCount }
         let window = prepared.blockMap
-            .forwardBlocks(afterClearOffset: clearOffset, count: max(forwardPrefetchBlockCount, deepCount))
+            .forwardBlocks(afterClearOffset: clearOffset, count: lock.withLock { deepPrefetchBlockCount })
             .compactMap { prepared.block(at: $0.index) }
-        guard !window.isEmpty else { return }
+        var started: [Int] = []
         for (position, block) in window.enumerated() {
-            if position < forwardPrefetchBlockCount {
-                schedulePrefetch(block, reason: reason)
-            } else {
-                // Beyond the hot window keep the bytes encrypted on disk. Decrypting them early would cost
-                // about 4 MB of memory per block for content the player may never reach.
-                scheduleEncryptedWarm(block, reason: reason)
-            }
+            // Beyond the hot window keep the bytes encrypted on disk. Decrypting them early would cost
+            // about 4 MB of memory per block for content the player may never reach.
+            let isStarted =
+                position < forwardPrefetchBlockCount
+                ? schedulePrefetch(block, reason: reason) : scheduleEncryptedWarm(block, reason: reason)
+            if isStarted { started.append(block.index) }
         }
+        return started
     }
 
-    /// Fetches one block's encrypted bytes into the disk cache without decrypting them.
-    private func scheduleEncryptedWarm(_ block: VideoBlock, reason: String) {
-        let key = NSNumber(value: block.index)
-        guard decryptedCache.object(forKey: key) == nil else { return }
+    /// Fetches one block's encrypted bytes into the disk cache without decrypting them. A block that is there already
+    /// needs no work: reading it would only delay the blocks that the player waits for.
+    private func scheduleEncryptedWarm(_ block: VideoBlock, reason: String) -> Bool {
+        guard decryptedCache.object(forKey: NSNumber(value: block.index)) == nil,
+            !cache.contains(uid: prepared.uid, block: block.index)
+        else { return false }
         let scheduled = startPrefetchTask(for: block) { loader in
             do {
                 try await loader.admitted { [loader] in
@@ -456,6 +457,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             }
         }
         if scheduled { PhotoDiagnostics.shared.increment("perf.videoDeepWarmScheduled") }
+        return scheduled
     }
 
     /// Registers one background task for `block` unless the loader is closed or already works on that block, and
@@ -479,15 +481,16 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         }
     }
 
+    @discardableResult
     private func schedulePrefetch(
         _ block: VideoBlock,
         reason: String,
         priority: ProtonRequestPriority = .foregroundPrefetch
-    ) {
+    ) -> Bool {
         let key = NSNumber(value: block.index)
         guard decryptedCache.object(forKey: key) == nil else {
             PhotoDiagnostics.shared.increment("perf.videoPrefetchDeduped")
-            return
+            return false
         }
 
         let scheduled = startPrefetchTask(for: block) { loader in
@@ -523,6 +526,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
         } else {
             PhotoDiagnostics.shared.increment("perf.videoPrefetchDeduped")
         }
+        return scheduled
     }
 
     /// Sends one `VideoStream` event through the diagnostics seam. Production passes no sink,

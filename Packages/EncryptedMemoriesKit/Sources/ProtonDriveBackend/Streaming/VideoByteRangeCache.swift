@@ -74,6 +74,11 @@ public final class VideoByteRangeCache: @unchecked Sendable {
         dir(for: uid).appendingPathComponent("\(block).blk")
     }
 
+    /// Whether the block is on disk, without reading it. A block that is removed right after only loads again.
+    func contains(uid: PhotoUID, block: Int) -> Bool {
+        fm.fileExists(atPath: file(for: uid, block: block).path)
+    }
+
     /// Captures one ticket before checking disk. The caller passes the same ticket to `store`, so concurrent
     /// misses for one block cannot consume another request's generation.
     func lookup(uid: PhotoUID, block: Int) -> Lookup {
