@@ -60,12 +60,15 @@ final class MobileViewerVideoControlsTests: XCTestCase {
         try await require("SETUP: the photo before the video shows with the controls") {
             photo != nil && controlsAreHidden == false
         }
-        photo?.onSingleTap()
-        try await require("SETUP: a tap hides the controls") { controlsAreHidden == true }
+        let shownPhoto = photo
         let pager = try XCTUnwrap(controllers(UIPageViewController.self, in: root.presentedViewController).first)
         let photoPage = try XCTUnwrap(pager.viewControllers?.first)
         let videoPage = try XCTUnwrap(pager.dataSource?.pageViewController(pager, viewControllerAfter: photoPage))
+        // The pager names the next page when the finger lifts, and the viewer changes while that page still moves.
         pager.setViewControllers([videoPage], direction: .forward, animated: false)
+        shownPhoto?.onSingleTap()
+        try await require("SETUP: a tap hides the controls") { controlsAreHidden == true }
+        XCTAssertTrue(pager.viewControllers?.first === videoPage, "A change of the viewer takes the swipe back")
         pager.delegate?.pageViewController?(
             pager, didFinishAnimating: true, previousViewControllers: [photoPage], transitionCompleted: true)
         try await require("The video page shows the controls again") { controlsAreHidden == false }
@@ -90,7 +93,9 @@ final class MobileViewerVideoControlsTests: XCTestCase {
             XCTAssertEqual(lifetime.closeCount, 0)
         }
         withTransaction(transaction) { router.presentation = nil }
-        try await require("Closing the viewer closes the stream once") { lifetime.closeCount == 1 }
+        try await require("Closing the viewer closes every stream that it opened") {
+            lifetime.closeCount == lifetime.loadedUIDs.count
+        }
         XCTAssertNil(player.currentItem)
     }
 }

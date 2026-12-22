@@ -1231,7 +1231,7 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
         pvc.dataSource = context.coordinator
         pvc.delegate = context.coordinator
         pvc.view.backgroundColor = .clear
-        for scrollView in pvc.view.subviews.compactMap({ $0 as? UIScrollView }) {
+        for scrollView in scrollViews(of: pvc) {
             scrollView.leftEdgeEffect.isHidden = true
             scrollView.rightEdgeEffect.isHidden = true
         }
@@ -1245,13 +1245,24 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
         // A page that left the collection shifts the later pages. Kept pages move to their new index with their state,
         // such as zoom or playback; setting the visible page again makes the pager ask for fresh neighbours.
         let collectionChanged = context.coordinator.remapPagesIfCollectionChanged()
-        // An external index change jumps to that page; user swipes return through the delegate.
-        if let visible = (pvc.viewControllers?.first as? HostedPage)?.pageIndex, collectionChanged || visible != index {
+        // An external index change jumps to that page; user swipes return through the delegate. The pager names the next
+        // page when the finger lifts, before the delegate hears of it, so its page cannot tell the two apart.
+        let shown = context.coordinator.shownIndex
+        if collectionChanged || shown != index {
+            // A page that is set while the pager still scrolls can leave another page on screen than the one it names.
+            for scrollView in scrollViews(of: pvc) where scrollView.isDecelerating {
+                scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+            }
             pvc.setViewControllers(
                 [context.coordinator.pageController(at: index)],
-                direction: visible < index ? .forward : .reverse, animated: false)
+                direction: shown < index ? .forward : .reverse, animated: false)
+            context.coordinator.shownIndex = index
         }
         context.coordinator.refreshLivePages()
+    }
+
+    private func scrollViews(of pvc: UIPageViewController) -> [UIScrollView] {
+        pvc.view.subviews.compactMap { $0 as? UIScrollView }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
@@ -1277,9 +1288,12 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
         /// cache makes a re-created page's image instant.
         private var live: [Int: HostedPage] = [:]
         private var revision: Int
+        /// The index that the viewer and the pager last agreed on.
+        var shownIndex: Int
 
         init(parent: MobileViewerPager) {
             self.parent = parent
+            shownIndex = parent.index
             revision = parent.revision
         }
 
@@ -1338,6 +1352,7 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
             guard completed, let i = (pageViewController.viewControllers?.first as? HostedPage)?.pageIndex else {
                 return
             }
+            shownIndex = i
             parent.index = i  // The binding update refreshes live pages and their current state.
         }
     }
