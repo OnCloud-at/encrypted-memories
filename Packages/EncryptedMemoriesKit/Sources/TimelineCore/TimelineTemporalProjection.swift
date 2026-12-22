@@ -627,7 +627,7 @@ public struct TimelineTemporalProjection: Equatable, Sendable {
     private static func coverScore(_ item: PhotoItem) -> Int {
         var score = item.isVideo ? 0 : 1_000
         score += isScreenshot(item) ? 0 : 100
-        score += isRaw(item) ? 0 : 50
+        score += TimelineRawMediaType.isRAW(item) ? 0 : 50
         if item.tags.contains(.favorites) { score += 10 }
         if item.tags.contains(.portraits) { score += 4 }
         if item.tags.contains(.panoramas) { score += 2 }
@@ -637,19 +637,6 @@ public struct TimelineTemporalProjection: Equatable, Sendable {
 
     private static func isScreenshot(_ item: PhotoItem) -> Bool {
         item.tags.contains(.screenshots) || item.mediaType.lowercased() == "image/png"
-    }
-
-    private static func isRaw(_ item: PhotoItem) -> Bool {
-        if item.tags.contains(.raw) { return true }
-        let mediaType = item.mediaType.lowercased()
-        return mediaType.contains("raw")
-            || mediaType.contains("dng")
-            || mediaType.contains("x-canon-cr2")
-            || mediaType.contains("x-canon-cr3")
-            || mediaType.contains("x-nikon-nef")
-            || mediaType.contains("x-sony-arw")
-            || mediaType.contains("x-panasonic-rw2")
-            || mediaType.contains("x-fuji-raf")
     }
 
     private static func stableUIDHash(_ uid: PhotoUID) -> UInt64 {

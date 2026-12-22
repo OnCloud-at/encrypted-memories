@@ -6,7 +6,7 @@ package enum TimelineThumbnailOverlayPolicy {
     package static func overlay(for item: PhotoItem) -> GridThumbnailOverlay {
         GridThumbnailOverlay(
             durationText: item.isVideo ? durationText(for: item.durationSeconds) : nil,
-            showsRAW: isRAW(item)
+            showsRAW: TimelineRawMediaType.isRAW(item)
         )
     }
 
@@ -23,15 +23,5 @@ package enum TimelineThumbnailOverlayPolicy {
 
     private static func twoDigits(_ value: Int) -> String {
         value < 10 ? "0\(value)" : "\(value)"
-    }
-
-    private static func isRAW(_ item: PhotoItem) -> Bool {
-        if item.tags.contains(.raw) { return true }
-        switch item.mediaType.lowercased() {
-        case "image/x-adobe-dng", "image/dng", "image/adobe-dng":
-            return true
-        default:
-            return false
-        }
     }
 }
