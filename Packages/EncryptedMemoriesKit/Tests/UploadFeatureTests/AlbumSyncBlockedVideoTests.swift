@@ -1,6 +1,7 @@
 import AlbumSyncCore
 import Foundation
 import PhotosCore
+import SQLite3
 import SQLiteTestSupport
 import UploadCore
 import XCTest
@@ -264,16 +265,33 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
         XCTAssertEqual(uploader.requests.map(\.name), ["photo.heic"])
     }
 
-    /// The album route also leaves out a photo that the person excluded from backup.
+    /// The album route also leaves out a photo that the person excluded from backup, before the scan or during the run.
+    /// A photo whose pending record cannot be read stays open in the report.
     func testTheAlbumExecutorRouteAddsTheLivePhotoTagAfterBothPartsSettle() async throws {
         resolver.setSecondaries(["live.mov"], for: "live")
         let tagAdder = SpyTagAdder()
-        let exclusions = try XCTUnwrap(PendingBackupManifestStore(url: tempDir.appendingPathComponent("pending")))
+        let pendingURL = tempDir.appendingPathComponent("pending")
+        let exclusions = try XCTUnwrap(PendingBackupManifestStore(url: pendingURL))
         defer { exclusions.close() }
         let excluded = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "excluded")
+        let held = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "held")
         XCTAssertNotNil(
             exclusions.exclude(
-                [PendingExclusionRequest(key: PendingSourceKey(excluded), presentation: nil, remote: nil)], at: Date()))
+                [excluded, held].map {
+                    PendingExclusionRequest(key: PendingSourceKey($0), presentation: nil, remote: nil)
+                }, at: Date()))
+        try withSQLiteDatabase(at: pendingURL) {
+            let sql = "UPDATE source_state SET desired='written-by-a-newer-build' WHERE source_id='held';"
+            XCTAssertEqual(sqlite3_exec($0, sql, nil, nil, nil), SQLITE_OK)
+        }
+        let late = UploadSourceIdentity(kind: .photoLibraryAsset, identifier: "late")
+        let excluding = SourceRemovedDuringResolveResolver(inner: resolver)
+        excluding.onResolve = { entry in
+            guard entry.source == late else { return }
+            XCTAssertNotNil(
+                exclusions.exclude(
+                    [PendingExclusionRequest(key: PendingSourceKey(late), presentation: nil, remote: nil)], at: Date()))
+        }
         let executor = PhotoAlbumBackupExecutor(
             accountDataDirectory: tempDir.appendingPathComponent("album-route", isDirectory: true),
             databasePolicy: .conservative,
@@ -282,7 +300,7 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
             exclusions: exclusions,
             uploader: uploader,
             tagAdder: tagAdder,
-            resourceResolver: resolver,
+            resourceResolver: excluding,
             proofCatalog: FixedAlbumCandidates(items: [
                 UploadBackupAssetCandidate(
                     snapshot: UploadBackupAssetSnapshot(
@@ -297,15 +315,27 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
                         resourceCount: 1),
                     originalFilename: "excluded.heic",
                     byteCount: 4),
+                UploadBackupAssetCandidate(
+                    snapshot: UploadBackupAssetSnapshot(
+                        source: late, revision: UploadBackupRevision(date: resolver.defaultModified),
+                        resourceCount: 1),
+                    originalFilename: "late.heic",
+                    byteCount: 4),
+                UploadBackupAssetCandidate(
+                    snapshot: UploadBackupAssetSnapshot(
+                        source: held, revision: UploadBackupRevision(date: resolver.defaultModified),
+                        resourceCount: 1),
+                    originalFilename: "held.heic",
+                    byteCount: 4),
             ]),
             runtimeSignals: .wiFiWithMobileDataOff,
             clock: clock)
 
-        let report = try await executor.ensureBackedUp(localIdentifiers: ["live", "excluded"]) { _ in }
+        let report = try await executor.ensureBackedUp(localIdentifiers: ["live", "excluded", "late", "held"]) { _ in }
 
         XCTAssertEqual(
             uploader.requests.map(\.name), ["live.heic", "live.mov"],
-            "the album route uploads the still first, then its video, and never the excluded photo")
+            "the album route uploads the still first, then its video, and never an excluded photo")
         XCTAssertEqual(uploader.requests.map(\.tags), [[], []], "neither part carries tag 3 at creation")
         XCTAssertEqual(
             tagAdder.calls.map(\.tags), [[PhotoTag.livePhotos.rawValue]],
@@ -314,6 +344,6 @@ final class AlbumSyncBlockedVideoTests: XCTestCase {
             tagAdder.calls.map(\.uid.nodeID), ["node-live.heic"], "tag 3 lands on the still")
         XCTAssertEqual(report.backedUp, 1)
         XCTAssertEqual(report.failed, 0)
-        XCTAssertTrue(report.problems.isEmpty)
+        XCTAssertEqual(Array(report.problems.keys), ["held"], "a photo that waits keeps the album incomplete")
     }
 }

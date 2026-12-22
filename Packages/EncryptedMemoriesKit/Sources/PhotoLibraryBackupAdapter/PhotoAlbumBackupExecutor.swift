@@ -220,6 +220,7 @@ public final class PhotoAlbumBackupExecutor: AlbumSyncBackupExecuting, @unchecke
             throttleInputs: runtimeSignals.current,
             runtimeChanges: runtimeSignals.updates,
             clock: clock,
+            exclusions: exclusions,
             now: now
         )
         lock.withLock { activeRunner = runner }

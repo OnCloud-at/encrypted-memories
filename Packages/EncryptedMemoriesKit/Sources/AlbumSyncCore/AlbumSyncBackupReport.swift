@@ -3,7 +3,7 @@ import PhotosCore
 import UploadCore
 
 public extension AlbumSyncBackupReport {
-    /// Reads the current album scratch queue, including respected remote deletions.
+    /// Reads the current album scratch queue, including respected remote deletions and photos that still wait.
     static func read(
         from queue: UploadBackupSyncQueueManifestStore, localIdentifiers: [String]
     ) throws -> AlbumSyncBackupReport {
@@ -30,8 +30,11 @@ public extension AlbumSyncBackupReport {
         for row in rows {
             summary.include(row.state)
             let id = row.source.identifier
-            if row.state == .skippedRemoteDeletion,
-                problems[id] == nil || row.source.resource == .primary
+            // A photo can wait without a problem row, for example while its pending record cannot be read. An earlier
+            // copy in Proton must not make the album complete then.
+            if (row.state == .discovered && problems[id] == nil)
+                || (row.state == .skippedRemoteDeletion
+                    && (problems[id] == nil || row.source.resource == .primary))
             {
                 let lookup: StoreLookup<UploadBackupSyncQueueEntry>
                 do {

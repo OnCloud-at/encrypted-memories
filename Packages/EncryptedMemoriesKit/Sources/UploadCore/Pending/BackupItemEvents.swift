@@ -144,6 +144,13 @@ public protocol UploadBackupExclusionFiltering: Sendable {
     func exclusions(kind: UploadSourceIdentity.Kind, among identifiers: [String]) -> [String: BackupSourceExclusion]?
 }
 
+extension UploadBackupExclusionFiltering {
+    /// The answer for one source, or nil when it is unknown.
+    func exclusion(of source: UploadSourceIdentity) -> BackupSourceExclusion? {
+        exclusions(kind: source.kind, among: [source.identifier]).map { $0[source.identifier] ?? .included }
+    }
+}
+
 extension PendingBackupManifestStore: UploadBackupExclusionFiltering {}
 
 /// Quantizes a compound fraction to the 5 % steps of the upload ring.
