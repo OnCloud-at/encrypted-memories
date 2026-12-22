@@ -226,7 +226,7 @@ public final class TimelineOrderMetadataStore {
         INSERT INTO order_revision VALUES(0);
         """
 
-    /// Uses the existing inventory array. The temporary key table bounds heap use and sweeps vanished links.
+    /// Uses the existing inventory array. The temporary key table sweeps vanished links.
     @discardableResult
     public func synchronize(_ items: [PhotoItem], classifiedUIDs: Set<PhotoUID>) -> Bool {
         synchronize(items, isClassified: classifiedUIDs.contains)
@@ -282,7 +282,9 @@ public final class TimelineOrderMetadataStore {
         synchronization = nil
         synchronizedInventory = nil
         inventoryComplete = false
+        // In a file, the random keys of a large library rewrite hundreds of megabytes in each pass.
         let setup = """
+            PRAGMA temp_store=MEMORY;
             DROP TABLE IF EXISTS temp.incoming_order;
             CREATE TEMP TABLE incoming_order(vol TEXT,node TEXT,PRIMARY KEY(vol,node)) WITHOUT ROWID;
             """
@@ -293,7 +295,10 @@ public final class TimelineOrderMetadataStore {
     }
 
     private func finishSynchronization(generation: UInt64) {
-        if synchronization?.generation == generation { synchronization = nil }
+        guard synchronization?.generation == generation else { return }
+        synchronization = nil
+        // Returns the memory of the key table. A drop alone keeps it allocated.
+        sqlite3_exec(db, "PRAGMA temp_store=DEFAULT;", nil, nil, nil)
     }
 
     /// nil means failure or retirement; true means the complete inventory and sweep committed.

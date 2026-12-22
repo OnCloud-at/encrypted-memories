@@ -874,6 +874,18 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      # A crash report of a released build is readable only with the symbols of that exact build.
+      - name: Retain debug symbols
+        if: steps.build.outputs.exists != 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dsyms-${{ matrix.script_platform }}-${{ needs.prepare.outputs.build_number }}-${{ github.run_attempt }}
+          path: ${{ steps.archive.outputs.path }}/dSYMs
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Remove temporary release credentials
         if: always()
         run: |

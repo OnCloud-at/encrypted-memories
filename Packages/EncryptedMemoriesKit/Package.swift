@@ -193,7 +193,13 @@ let package = Package(
             swiftSettings: disableDynamicActorIsolation),
         .target(
             name: "MediaFeedCore", dependencies: ["PhotosCore", "MediaByteCache", "MediaDecodingCore"],
-            swiftSettings: disableDynamicActorIsolation),
+            // In optimized builds, Swift 6.4 of Xcode 27.1 deletes the return to an actor after a closure that suspends, and
+            // the thumbnail crawl changes its state off the actor (https://github.com/swiftlang/swift/issues/92915).
+            // Remove this flag when every build, CI and release included, uses Xcode 27.3 or later. It also changes the
+            // order of tasks, so other targets do not use it.
+            swiftSettings: disableDynamicActorIsolation + [
+                .unsafeFlags(["-Xllvm", "-sil-disable-pass=optimize-hop-to-executor"])
+            ]),
         .testTarget(
             name: "MediaFeedCoreTests",
             dependencies: ["MediaFeedCore", "PhotosCore", "MediaByteCache", "MediaDecodingCore"],
