@@ -56,13 +56,15 @@ struct VideoLoaderDiagnosticsTests {
             try? FileManager.default.removeItem(at: root)
         }
         let owner = cache.captureOwnerGeneration()
-        for block in 5...7 {
+        for block in 3...7 {
             #expect(
                 cache.store(uid: uid, block: block, encrypted: Data([1]), ticket: owner, ownerGeneration: owner))
         }
 
-        // Four blocks are decrypted ahead. Of the deep window, 5 to 8, only block 8 is missing on disk.
-        #expect(loader.scheduleForwardPrefetch(afterClearOffset: 0, reason: "test") == [1, 2, 3, 4, 8])
+        // Two blocks are kept decrypted. Of the deep window, 3 to 8, only block 8 is missing on disk.
+        #expect(loader.scheduleForwardPrefetch(afterClearOffset: 0, reason: "test") == [1, 2, 8])
+        // A jump, as in scrubbing, loads only the two blocks at the new place.
+        #expect(loader.scheduleForwardPrefetch(afterClearOffset: 4 * 64, reason: "test") == [5, 6])
     }
 
     /// The error events of the deep-warm and prefetch strategies report only the error's type,
