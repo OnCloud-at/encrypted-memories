@@ -99,7 +99,6 @@ public final class PhotoViewerModel {
     private let originalsCache: ThumbnailCache?
     /// Whether to persist newly-downloaded originals through the whole-file path of the Offline Library.
     private let cacheOriginals: Bool
-    private let originalsCapBytes: Int64?
     /// Stable leases for every cache owned by this viewer. They fail closed when account configuration changes.
     private let previewSessionLease: CacheWriterGeneration.SessionToken?
     private let originalsSessionLease: CacheWriterGeneration.SessionToken?
@@ -149,7 +148,7 @@ public final class PhotoViewerModel {
         hasKnownLocation: @escaping @MainActor (PhotoUID) -> Bool = { _ in false },
         burstProvider: BurstGroupProvider? = nil,
         previewCache: ThumbnailCache? = nil, originalsCache: ThumbnailCache? = nil,
-        cacheOriginals: Bool = false, originalsCapBytes: Int64? = nil,
+        cacheOriginals: Bool = false,
         allowsVisibleDuplicateThumbnails: Bool = false,
         editedOriginalProvider: (any EditedPhotoOriginalProviding)? = nil,
         editedPhotoReverter: (any EditedPhotoReverting)? = nil,
@@ -189,7 +188,6 @@ public final class PhotoViewerModel {
         self.previewCache = previewCache
         self.originalsCache = originalsCache
         self.cacheOriginals = cacheOriginals
-        self.originalsCapBytes = originalsCapBytes
         self.previewSessionLease = previewCache?.captureSessionLease()
         self.originalsSessionLease = originalsCache?.captureSessionLease()
         self.sessionCache = originalsCache ?? previewCache
@@ -882,12 +880,11 @@ public final class PhotoViewerModel {
                 // bounded streaming and never allocates this whole plaintext value.
                 if let data, cacheOriginals, let oc = originalsCache, let originalWriterGeneration {
                     let uid = item.uid
-                    let cap = originalsCapBytes
                     Task.detached {
                         guard oc.storeToDisk(data, for: uid, ifCurrent: originalWriterGeneration) == .stored else {
                             return
                         }
-                        if let cap { _ = oc.enforceByteCap(cap, ifCurrent: originalWriterGeneration) }
+                        oc.enforceOriginalsLimit(ifCurrent: originalWriterGeneration)
                     }
                 }
             } else {

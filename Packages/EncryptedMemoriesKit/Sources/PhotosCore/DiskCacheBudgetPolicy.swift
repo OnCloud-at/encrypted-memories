@@ -1,18 +1,12 @@
-/// Current disk budgets. Volume facts do not change these defaults.
+/// Current disk budgets. The originals limit follows the free storage of the device; the other values are fixed.
 public struct DiskCacheBudgetPolicy: Sendable, Equatable {
-    public enum Platform: Sendable, Equatable { case mobile, macOS }
     public enum Budget: Sendable, Equatable {
         case unlimited
         case bytes(Int64)
     }
-    public enum OriginalsOverride: Sendable, Equatable {
-        case unlimited
-        case bounded(Int64)
-    }
 
     public let thumbnailBudget: Budget = .unlimited
     public let previewBudget: Budget = .bytes(2 << 30)
-    public let originalsBudget: Budget
     public let videoBudget: Budget = .bytes(512 << 20)
     public let locationBudget: Budget = .unlimited
     public let backupMaximumBytes: Int64 = 2 << 30
@@ -21,21 +15,14 @@ public struct DiskCacheBudgetPolicy: Sendable, Equatable {
     public let criticalStorageThresholdBytes: Int64 = 512 << 20
     public let storageRecoveryMarginBytes: Int64 = 256 << 20
 
-    public init(
-        platform: Platform,
-        originalsOverride: OriginalsOverride? = nil,
-        totalBytes: Int64? = nil,
-        availableBytes: Int64? = nil
-    ) {
-        switch (platform, originalsOverride) {
-        case (.mobile, _):
-            originalsBudget = .bytes(512 << 20)
-        case (.macOS, nil):
-            originalsBudget = .bytes(5 << 30)
-        case (.macOS, .unlimited):
-            originalsBudget = .unlimited
-        case (.macOS, .bounded(let bytes)):
-            originalsBudget = .bytes(max(0, bytes))
-        }
+    public init() {}
+
+    /// The smallest originals limit.
+    public static let originalsFloorBytes: Int64 = 512 << 20
+
+    /// A tenth of the space the originals cache could use (free space plus its own size), from 512 MiB to 50 GiB.
+    /// The own size keeps the limit stable while the cache fills.
+    public static func originalsLimit(availableBytes: Int64, cacheBytes: Int64) -> Int64 {
+        min(50 << 30, max(originalsFloorBytes, max(0, availableBytes) / 10 + max(0, cacheBytes) / 10))
     }
 }

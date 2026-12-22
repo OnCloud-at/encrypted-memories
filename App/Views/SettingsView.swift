@@ -479,9 +479,6 @@ private struct SupportSettingsTab: View {
 
 private struct LibrarySettingsTab: View {
     @State private var offline = OfflineLibraryManager.shared
-    @AppStorage(AppSettingsKey.offlineOriginalsCapUnlimited) private var capUnlimited = AppSettingsDefault
-        .offlineOriginalsCapUnlimited
-    @AppStorage(AppSettingsKey.offlineOriginalsCapGB) private var capGB = AppSettingsDefault.offlineOriginalsCapGB
     @State private var confirmDelete = false
     @State private var confirmDisableOffline = false
     @State private var deleting = false
@@ -502,33 +499,6 @@ private struct LibrarySettingsTab: View {
             } header: {
                 Text("settings.library_offline_section")
             }
-
-            Section {
-                Picker("settings.cache_limit_section", selection: $capUnlimited) {
-                    Text("settings.cache_limit_bounded").tag(false)
-                    Text("settings.cache_limit_unlimited").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .onChange(of: capUnlimited) { _, _ in applyCap() }
-
-                if !capUnlimited {
-                    HStack {
-                        Slider(value: $capGB, in: 1...50, step: 1) { editing in if !editing { applyCap() } }
-                        Text("\(Int(capGB)) GB")
-                            .font(.system(size: 11).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 52, alignment: .trailing)
-                    }
-                }
-                Text("settings.cache_limit_help")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } header: {
-                Text("settings.cache_limit_section")
-            }
-            .disabled(!offline.offlineEnabled)
 
             Section {
                 HStack {
@@ -601,11 +571,6 @@ private struct LibrarySettingsTab: View {
                 await refreshSize()
             }
         }
-    }
-
-    private func applyCap() {
-        offline.setOriginalsCap(unlimited: capUnlimited, gigabytes: capGB)
-        Task { await refreshSize() }
     }
 
     private func refreshSize() async {

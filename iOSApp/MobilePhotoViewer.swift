@@ -144,10 +144,7 @@ struct MobilePhotoViewer: View {
         let media = libraryModel.viewerMedia
         let originalFetch: (@Sendable (PhotoUID) async throws -> Data)?
         if let backend = libraryModel.backend, let originals = libraryModel.originalsCache {
-            let provider = EncryptedOriginalProvider(
-                media: backend, cache: originals,
-                policy: .persisting(capBytes: libraryModel.originalsCacheCapBytes)
-            )
+            let provider = EncryptedOriginalProvider(media: backend, cache: originals, policy: .persisting)
             originalFetch = { uid in
                 if uid.isLocalPending { return try await media.originalData(for: uid) { _ in } }
                 return try await provider.originalData(for: uid)

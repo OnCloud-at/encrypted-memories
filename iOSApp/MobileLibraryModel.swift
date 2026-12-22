@@ -448,15 +448,6 @@ final class MobileLibraryModel {
     /// reuse it before the network. Plaintext originals stay inside this AES-GCM store.
     private(set) var originalsCache: ThumbnailCache?
 
-    /// LRU byte ceiling for `originalsCache`, enforced after each viewer store so a long session of large
-    /// HEIC/video originals can't grow the on-disk cache without bound.
-    let originalsCacheCapBytes: Int64 = {
-        switch DiskCacheBudgetPolicy(platform: .mobile).originalsBudget {
-        case .bytes(let bytes): return bytes
-        case .unlimited: return Int64.max
-        }
-    }()
-
     private var configuredUID: String?
     private var store: SessionKeychainStore?
     private var session: ProtonSession? {
@@ -1602,10 +1593,7 @@ final class MobileLibraryModel {
         // The viewer seeds it; share and export reuse it.
         let originals = ThumbnailCache(namespace: "mobile-originals", derivative: "original")
         cacheContext.configure(cache, originals)
-        let originalsCap = originalsCacheCapBytes
-        Task.detached(priority: .utility) {
-            originals.enforceByteCap(originalsCap)
-        }
+        Task.detached(priority: .utility) { originals.enforceOriginalsLimit() }
         originalsCache = originals
         let supportSource = ThumbnailCacheSupportGroup([cache, originals])
         thumbnailSupportSource = supportSource
