@@ -4642,8 +4642,8 @@ extension ThumbnailFeedCore {
             let wait = Task<Void, Never> { try? await Task.sleep(for: pause) }
             let registration = setOnCacheArrivalWake { wait.cancel() }
             defer { registration.end() }
-            // Scoped tiles own a direct flight. The grid's replaceable priority queue cannot displace it.
-            if access == nil { _ = await requestPriority(uid, priority: .visibleNow) }
+            // The direct flight below is the only request; the crawl just yields to the view on screen.
+            noteVisibleDemand()
             if let image = await decoded(for: uid, access: access) {
                 wait.cancel()
                 return image
