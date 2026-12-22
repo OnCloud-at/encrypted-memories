@@ -1,11 +1,11 @@
 diff --git a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
-index 9010466..a025ee3 100644
+index d7dc9ee..49b4172 100644
 --- a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 +++ b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 @@ -70,0 +71,2 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 +    private enum PendingDuplicateLookup { case creating, cancelled }
 +    private var pendingDuplicateLookups: [OperationIdentifier: PendingDuplicateLookup] = [:]
-@@ -251,2 +253,14 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -243,2 +245,14 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 -        let tokenSource = try await CancellationTokenSource(logger: logger)
 -        if Task.isCancelled {
 +        if case .findPhotoDuplicates = identifier {
@@ -22,25 +22,25 @@ index 9010466..a025ee3 100644
 +            cancelledBeforeRegistration = pendingDuplicateLookups[identifier] == .cancelled
 +        }
 +        if Task.isCancelled || cancelledBeforeRegistration {
-@@ -275 +289,3 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -267 +281,3 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 -    private func cancelCancellableRequest(identifier: OperationIdentifier) async throws {
 +    private func cancelCancellableRequest(
 +        identifier: OperationIdentifier, reportNativeError: Bool = false
 +    ) async throws {
-@@ -280 +296,5 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -272 +288,5 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 -        await state.cancelAndRelease()
 +        if reportNativeError {
 +            try await state.cancelAndReleaseReportingError()
 +        } else {
 +            await state.cancelAndRelease()
 +        }
-@@ -342,5 +361,0 @@ extension EncryptedMemoriesClient {
+@@ -334,5 +353,0 @@ extension EncryptedMemoriesClient {
 -        let cancellationTokenSource = try await createCancellationTokenSource(.findPhotoDuplicates(cancellationToken), logger)
 -        defer {
 -            freeCancellationTokenSourceIfNeeded(identifier: .findPhotoDuplicates(cancellationToken))
 -        }
 -
-@@ -352,6 +367,15 @@ extension EncryptedMemoriesClient {
+@@ -344,6 +359,15 @@ extension EncryptedMemoriesClient {
 -        let request = Proton_Drive_Sdk_DrivePhotosClientFindDuplicatesRequest.with {
 -            $0.clientHandle = Int64(clientHandle)
 -            $0.queries = queries.map { query in
@@ -62,7 +62,7 @@ index 9010466..a025ee3 100644
 +                    $0.generateSha1Action = Int64(ObjectHandle(callback: cGenerateSha1CallbackForFindDuplicates))
 +                    $0.cancellationTokenSourceHandle = Int64(tokenHandle)
 +                    $0.yieldAction = Int64(ObjectHandle(callback: cPhotoDuplicateResultCallback))
-@@ -359,9 +383 @@ extension EncryptedMemoriesClient {
+@@ -351,9 +375 @@ extension EncryptedMemoriesClient {
 -            }
 -            $0.matchTypes = matchTypes.map(\.sdkMatchType)
 -            $0.generateSha1Action = Int64(ObjectHandle(callback: cGenerateSha1CallbackForFindDuplicates))
@@ -73,11 +73,11 @@ index 9010466..a025ee3 100644
 -        let _: Void = try await SDKRequestHandler.send(
 -            request,
 +            },
-@@ -370,2 +386 @@ extension EncryptedMemoriesClient {
+@@ -362,2 +378 @@ extension EncryptedMemoriesClient {
 -            owner: state,
 -            logger: logger
 +            owner: state
-@@ -376 +391,6 @@ extension EncryptedMemoriesClient {
+@@ -368 +383,6 @@ extension EncryptedMemoriesClient {
 -        try await cancelOperation(identifier: .findPhotoDuplicates(cancellationToken))
 +        let identifier = OperationIdentifier.findPhotoDuplicates(cancellationToken)
 +        if pendingDuplicateLookups[identifier] == .creating {

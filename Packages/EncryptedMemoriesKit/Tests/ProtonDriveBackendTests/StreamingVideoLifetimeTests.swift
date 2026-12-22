@@ -2,8 +2,8 @@ import AVFoundation
 import Foundation
 import PhotosCore
 import ProtonAuth
+import ProtonCoreCryptoDrivePatchedGoImplementation
 import ProtonCoreCryptoGoInterface
-import ProtonCoreCryptoPatchedGoImplementation
 import Testing
 
 @testable import ProtonDriveBackend

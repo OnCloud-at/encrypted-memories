@@ -35,7 +35,7 @@ struct SDKPhotoLibrarySaver: Sendable {
                 (SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID).sdkCompatibleIdentifier, $0)
             })
         let sdkUIDs = uniqueUIDs.map { SDKNodeUid(volumeID: $0.volumeID, nodeID: $0.nodeID) }
-        let collector = SDKEnumerationCollector<NodeResult>()
+        let collector = SDKEnumerationCollector<SDKNodeResult>()
         var terminalFailure: (any Error)?
         do {
             try await SDKCancellableOperation.run { [client] cancellationToken in
@@ -53,7 +53,7 @@ struct SDKPhotoLibrarySaver: Sendable {
 
         let received = collector.snapshot()
         let outcomes = received.elements.map {
-            (sdkIdentifier: $0.nodeUid.sdkCompatibleIdentifier, succeeded: $0.error == nil)
+            (sdkIdentifier: $0.uid.sdkCompatibleIdentifier, succeeded: $0.error == nil)
         }
         let result = Self.result(requested: uniqueUIDs, requestedBySDKID: requestedBySDKID, outcomes: outcomes)
         // The SDK streams one result per finished photo. Copies reported before a failure already exist, so a

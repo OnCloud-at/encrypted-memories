@@ -1,5 +1,5 @@
 diff --git a/Package.swift b/Package.swift
-index be0bd61..5bc100e 100644
+index c91367f..8fb4a66 100644
 --- a/Package.swift
 +++ b/Package.swift
 @@ -3,0 +4 @@
@@ -8,10 +8,7 @@ index be0bd61..5bc100e 100644
 +let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 +let sdkResourceLibrarySearchPath = "-L\(packageDirectory)/Resources"
 +
-@@ -26,0 +31,2 @@ let package = Package(
-+        // Test-only: the CProtonDriveSDK binary resolves its PGP symbols from ProtonCore GoLibs. The app pins the exact version.
-+        .package(url: "https://github.com/ProtonMail/protoncore_ios.git", from: "37.3.0"),
-@@ -49,6 +55 @@ let package = Package(
+@@ -49,6 +53 @@ let package = Package(
 -                .unsafeFlags([
 -                    // path used in normal builds
 -                    "-L${BUILD_DIR}/../../SourcePackages/checkouts/sdk-swift/Resources",
@@ -19,11 +16,11 @@ index be0bd61..5bc100e 100644
 -                    "-L${BUILD_DIR}/../../../../../SourcePackages/checkouts/sdk-swift/Resources",
 -                ]),
 +                .unsafeFlags([sdkResourceLibrarySearchPath]),
-@@ -58,2 +59 @@ let package = Package(
+@@ -58,2 +57 @@ let package = Package(
 -                    "-llibbootstrapperdll.osx-arm64.o",
 -                    "-llibbootstrapperdll.osx-x64.o",
 +                    "-llibbootstrapperdll.osx-universal.o",
-@@ -67,6 +67 @@ let package = Package(
+@@ -67,6 +65 @@ let package = Package(
 -                .unsafeFlags([
 -                    // path used in normal builds
 -                    "-L${BUILD_DIR}/../../SourcePackages/checkouts/sdk-swift/Resources",
@@ -31,14 +28,13 @@ index be0bd61..5bc100e 100644
 -                    "-L${BUILD_DIR}/../../../../../SourcePackages/checkouts/sdk-swift/Resources",
 -                ]),
 +                .unsafeFlags([sdkResourceLibrarySearchPath]),
-@@ -79,0 +75,10 @@ let package = Package(
+@@ -79,0 +73,9 @@ let package = Package(
 +        .testTarget(
 +            name: "ProtonDriveSDKTests",
 +            dependencies: [
 +                "ProtonDriveSDK",
 +                "CProtonDriveSDK",
 +                .product(name: "SwiftProtobuf", package: "swift-protobuf"),
-+                .product(name: "ProtonCoreCryptoPatchedGoImplementation", package: "protoncore_ios"),
 +            ],
 +            path: "Tests"
 +        ),
@@ -117,18 +113,18 @@ index f8ba40e..220a08a 100644
 +        await freeTask().value
 +    }
 diff --git a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
-index b742382..3d6f8c3 100644
+index 801c7ae..661ba97 100644
 --- a/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 +++ b/Sources/Client/EncryptedMemoriesClient/EncryptedMemoriesClient.swift
 @@ -69,0 +70,2 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 +    private var shutdownTask: Task<Void, Never>?
 +    private var didShutDown = false
-@@ -148 +150,3 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -140 +142,3 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 -        Self.freeEncryptedMemoriesClient(Int64(clientHandle), logger)
 +        let handle = Int64(clientHandle)
 +        let logger = logger
 +        Task { await Self.freeEncryptedMemoriesClient(handle, logger) }
-@@ -151,4 +155,18 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -143,4 +147,18 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 -    private static func freeEncryptedMemoriesClient(_ clientHandle: Int64, _ logger: Logger?) {
 -        Task {
 -            let freeRequest = Proton_Drive_Sdk_DrivePhotosClientFreeRequest.with {
@@ -151,7 +147,7 @@ index b742382..3d6f8c3 100644
 +        let task: Task<Void, Never> = Task {
 +            for source in tokenSources {
 +                try? await source.cancel()
-@@ -156,8 +174,2 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -148,8 +166,2 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 -            do {
 -                try await SDKRequestHandler.send(freeRequest, logger: logger) as Void
 -            } catch {
@@ -162,7 +158,7 @@ index b742382..3d6f8c3 100644
 -                )
 +            for source in tokenSources {
 +                await source.freeAndWait()
-@@ -164,0 +177,19 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
+@@ -156,0 +169,19 @@ public actor EncryptedMemoriesClient: Sendable, ProtonSDKClient {
 +            await Self.freeEncryptedMemoriesClient(handle, logger)
 +        }
 +        shutdownTask = task
@@ -182,15 +178,15 @@ index b742382..3d6f8c3 100644
 +                "Proton_Drive_Sdk_DrivePhotosClientFreeRequest failed: \(error)",
 +                category: "EncryptedMemoriesClient.freeEncryptedMemoriesClient"
 +            )
-@@ -708,0 +740 @@ extension EncryptedMemoriesClient {
+@@ -722,0 +754 @@ extension EncryptedMemoriesClient {
 +        try operation.claimStart()
 diff --git a/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift b/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
-index 4966095..ac4a694 100644
+index 9621f79..6c171fc 100644
 --- a/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
 +++ b/Sources/Client/ProtonDriveClient/ProtonDriveClient.swift
-@@ -374,0 +375 @@ extension ProtonDriveClient {
+@@ -385,0 +386 @@ extension ProtonDriveClient {
 +        try operation.claimStart()
-@@ -408,0 +410 @@ extension ProtonDriveClient {
+@@ -419,0 +421 @@ extension ProtonDriveClient {
 +        try operation.claimStart()
 diff --git a/Sources/FileOperations/Downloads/DownloadThumbnailsManager.swift b/Sources/FileOperations/Downloads/DownloadThumbnailsManager.swift
 index bf04ffd..8c3ab1c 100644
@@ -1277,10 +1273,10 @@ index 0000000..44e283b
 +}
 diff --git a/Tests/EnumerationCallbackTests.swift b/Tests/EnumerationCallbackTests.swift
 new file mode 100644
-index 0000000..4d33438
+index 0000000..b54bfa8
 --- /dev/null
 +++ b/Tests/EnumerationCallbackTests.swift
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,126 @@
 +import CProtonDriveSDK
 +import Foundation
 +import SwiftProtobuf
@@ -1330,7 +1326,7 @@ index 0000000..4d33438
 +    }
 +
 +    @Test func nodeResultIsDeliveredFromVoidRequestBox() throws {
-+        let recorder = ResultRecorder<NodeResult>()
++        let recorder = ResultRecorder<IdentifiedResult<SDKNodeUid, Void>>()
 +        let wrapper = NodeResultEnumerationCallbackWrapper(callback: recorder.record)
 +        let handle = register(wrapper)
 +        defer { CallbackHandleRegistry.shared.remove(handle) }
@@ -1340,8 +1336,11 @@ index 0000000..4d33438
 +        try withBytes(of: pair) { cNodeResultEnumerationCallback(handle, $0) }
 +
 +        let delivered = try #require(recorder.value)
-+        #expect(delivered.nodeUid.nodeID == "updated")
-+        #expect(delivered.error == nil)
++        #expect(delivered.uid.nodeID == "updated")
++        guard case .success = delivered else {
++            Issue.record("expected a successful node result")
++            return
++        }
 +    }
 +
 +    @Test func nodeUidIsDeliveredFromVoidRequestBox() throws {
@@ -1468,7 +1467,7 @@ index 0000000..d6b7a80
 +}
 diff --git a/Tests/ThumbnailEnumerationCallbackTests.swift b/Tests/ThumbnailEnumerationCallbackTests.swift
 new file mode 100644
-index 0000000..7cf6614
+index 0000000..83c64f3
 --- /dev/null
 +++ b/Tests/ThumbnailEnumerationCallbackTests.swift
 @@ -0,0 +1,51 @@
@@ -1501,10 +1500,10 @@ index 0000000..7cf6614
 +        cThumbnailEnumerationCallback(handle, bytes)
 +
 +        let delivered = try #require(recorder.value)
-+        #expect(delivered.revisionUid.volumeID == expectedUID.volumeID)
-+        #expect(delivered.revisionUid.nodeID == expectedUID.nodeID)
-+        #expect(delivered.revisionUid.revisionID == expectedUID.revisionID)
-+        guard case let .success(data) = delivered.result else {
++        #expect(delivered.uid.volumeID == expectedUID.volumeID)
++        #expect(delivered.uid.nodeID == expectedUID.nodeID)
++        #expect(delivered.uid.revisionID == expectedUID.revisionID)
++        guard case let .success(_, data) = delivered else {
 +            Issue.record("expected thumbnail bytes")
 +            return
 +        }
@@ -1514,14 +1513,14 @@ index 0000000..7cf6614
 +
 +private final class ThumbnailCallbackRecorder: @unchecked Sendable {
 +    private let lock = NSLock()
-+    private var storedValue: ThumbnailDataWithId?
++    private var storedValue: IdentifiedResult<SDKRevisionUid, Data>?
 +
-+    func record(_ result: Result<ThumbnailDataWithId?, any Error>) {
++    func record(_ result: Result<IdentifiedResult<SDKRevisionUid, Data>?, any Error>) {
 +        guard case let .success(value?) = result else { return }
 +        lock.withLock { storedValue = value }
 +    }
 +
-+    var value: ThumbnailDataWithId? { lock.withLock { storedValue } }
++    var value: IdentifiedResult<SDKRevisionUid, Data>? { lock.withLock { storedValue } }
 +}
 diff --git a/Tests/UploadLifecycleSupportTests.swift b/Tests/UploadLifecycleSupportTests.swift
 new file mode 100644

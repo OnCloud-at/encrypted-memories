@@ -106,19 +106,15 @@ struct SDKEventCursorAccumulatorTests {
                 ))
     }
 
-    @Test func scopeAccessLossDoesNotAdvanceOrAcceptLaterCursor() throws {
+    /// A lost scope fails the read and commits no cursor, also after a history reset, so the monitor retries it later.
+    @Test func scopeAccessLossFailsTheReadSoItIsRetried() {
         let accumulator = SDKEventCursorAccumulator(cursor: "event-7")
 
+        accumulator.receive(.success(SDKDriveEvent(eventId: "event-8", kind: .continuityLost)))
         accumulator.receive(.success(SDKDriveEvent(eventId: "event-8", kind: .scopeAccessLost)))
         accumulator.receive(.success(SDKDriveEvent(eventId: "event-9", kind: .cursorAdvanced)))
 
-        #expect(
-            try accumulator.result()
-                == SDKEventCursorResult(
-                    cursor: "event-7",
-                    requiresAuthoritativeRefresh: false,
-                    scopeAccessLost: true
-                ))
+        #expect(throws: SDKEventCursorError.scopeAccessLost) { try accumulator.result() }
     }
 
     @Test func callbackFailureRejectsPartialCursor() {

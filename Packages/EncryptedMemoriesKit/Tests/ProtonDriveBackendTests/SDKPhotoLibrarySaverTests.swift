@@ -13,8 +13,8 @@ struct SDKPhotoLibrarySaverTests {
     @Test func savesEveryUniquePhotoOnceWithItsVolumeQualifiedIdentity() async throws {
         let client = FakeSDKPhotoTimelineSaveClient()
         await client.setResults([
-            NodeResult(nodeUid: sdkUID(one), error: nil),
-            NodeResult(nodeUid: sdkUID(two), error: nil),
+            .success(uid: sdkUID(one), value: ()),
+            .success(uid: sdkUID(two), value: ()),
         ])
 
         let result = try await SDKPhotoLibrarySaver(client: client).save([one, two, one])
@@ -26,7 +26,7 @@ struct SDKPhotoLibrarySaverTests {
 
     @Test func aPhotoWithoutAResultIsReportedAsFailed() async throws {
         let client = FakeSDKPhotoTimelineSaveClient()
-        await client.setResults([NodeResult(nodeUid: sdkUID(one), error: nil)])
+        await client.setResults([.success(uid: sdkUID(one), value: ())])
 
         let result = try await SDKPhotoLibrarySaver(client: client).save([one, two])
 
@@ -44,7 +44,7 @@ struct SDKPhotoLibrarySaverTests {
 
     @Test func copiesReportedBeforeAFailureAreKeptAsAPartialResult() async throws {
         let client = FakeSDKPhotoTimelineSaveClient()
-        await client.setResults([NodeResult(nodeUid: sdkUID(one), error: nil)])
+        await client.setResults([.success(uid: sdkUID(one), value: ())])
         await client.setCallbackError(true)
 
         let result = try await SDKPhotoLibrarySaver(client: client).save([one, two])
@@ -54,7 +54,7 @@ struct SDKPhotoLibrarySaverTests {
 
     @Test func aTerminalSDKFailureAfterACopyKeepsThatCopy() async throws {
         let client = FakeSDKPhotoTimelineSaveClient()
-        await client.setResults([NodeResult(nodeUid: sdkUID(one), error: nil)])
+        await client.setResults([.success(uid: sdkUID(one), value: ())])
         await client.setThrowAfterResults(true)
 
         let result = try await SDKPhotoLibrarySaver(client: client).save([one, two])
@@ -102,11 +102,11 @@ private actor FakeSDKPhotoTimelineSaveClient: SDKPhotoTimelineSaveClient {
 
     private(set) var requested: [SDKNodeUid] = []
     private(set) var callCount = 0
-    private var results: [NodeResult] = []
+    private var results: [SDKNodeResult] = []
     private var failCallback = false
     private var throwAfterResults = false
 
-    func setResults(_ results: [NodeResult]) { self.results = results }
+    func setResults(_ results: [SDKNodeResult]) { self.results = results }
     func setCallbackError(_ fail: Bool) { failCallback = fail }
     func setThrowAfterResults(_ fail: Bool) { throwAfterResults = fail }
 

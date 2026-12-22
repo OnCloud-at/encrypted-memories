@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import PhotosCore
 import ProtonAuth
-import ProtonCoreCryptoPatchedGoImplementation
+import ProtonCoreCryptoDrivePatchedGoImplementation
 import ProtonDriveSDK
 import Testing
 import UploadCore

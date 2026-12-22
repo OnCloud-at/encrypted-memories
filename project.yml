@@ -38,7 +38,7 @@ packages:
   ProtonCore:
     url: https://github.com/ProtonMail/protoncore_ios.git
     # No target references ProtonCore directly; the entry mirrors the exact pin in Package.swift for the update scripts.
-    exactVersion: 37.3.0
+    exactVersion: 40.0.0
 
 fileGroups:
   - TestFlight

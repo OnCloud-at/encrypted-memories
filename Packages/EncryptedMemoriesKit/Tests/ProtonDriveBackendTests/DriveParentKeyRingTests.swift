@@ -1,6 +1,6 @@
 import Foundation
+import ProtonCoreCryptoDrivePatchedGoImplementation
 import ProtonCoreCryptoGoInterface
-import ProtonCoreCryptoPatchedGoImplementation
 import Testing
 
 @testable import ProtonDriveBackend

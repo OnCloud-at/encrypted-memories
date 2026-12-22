@@ -76,7 +76,9 @@ let package = Package(
     ],
     dependencies: [
         .package(name: "ProtonDriveSDK", path: "../../Vendor/sdk-swift"),
-        .package(url: "https://github.com/ProtonMail/protoncore_ios.git", exact: "37.3.0"),
+        // Link only the Drive flavor of the Go crypto library. The standard flavor exports C functions (`pgp_*`,
+        // `srp_*`) that the Proton Drive SDK binary defines, too, and the linker would mix both libraries.
+        .package(url: "https://github.com/ProtonMail/protoncore_ios.git", exact: "40.0.0"),
     ],
     targets: [
         .testTarget(
@@ -150,7 +152,7 @@ let package = Package(
                 .product(name: "ProtonCoreDataModel", package: "protoncore_ios"),
                 .product(name: "ProtonCoreCrypto", package: "protoncore_ios"),
                 .product(name: "ProtonCoreCryptoGoInterface", package: "protoncore_ios"),
-                .product(name: "ProtonCoreCryptoPatchedGoImplementation", package: "protoncore_ios"),
+                .product(name: "ProtonCoreCryptoDrivePatchedGoImplementation", package: "protoncore_ios"),
             ],
             swiftSettings: sdkBackendSwiftSettings
         ),
@@ -163,7 +165,7 @@ let package = Package(
                 .product(name: "ProtonDriveSDK", package: "ProtonDriveSDK"),
                 .product(name: "ProtonCoreCryptoGoInterface", package: "protoncore_ios"),
                 // Crypto round-trip tests require the implementation injected by the app.
-                .product(name: "ProtonCoreCryptoPatchedGoImplementation", package: "protoncore_ios"),
+                .product(name: "ProtonCoreCryptoDrivePatchedGoImplementation", package: "protoncore_ios"),
             ],
             resources: [.copy("Fixtures/MainStorage")],
             swiftSettings: sdkBackendSwiftSettings
@@ -178,10 +180,6 @@ let package = Package(
             dependencies: [
                 "LibrarySourceRuntime", "PhotosCore", "ProtonDriveBackend", "MediaByteCache", "MediaFeedCore",
                 "MLSearchCore", "AlbumCore",
-                .product(name: "ProtonCoreCryptoGoInterface", package: "protoncore_ios"),
-                // libproton_drive_sdk.a's CExports references the Go pgp_* symbols; without the
-                // patched Go implementation the Xcode 27 linker fails to resolve them in this bundle.
-                .product(name: "ProtonCoreCryptoPatchedGoImplementation", package: "protoncore_ios"),
             ],
             swiftSettings: disableDynamicActorIsolation
         ),
@@ -379,7 +377,6 @@ let package = Package(
                 "PhotoViewerFeature", "MediaCache", "MediaByteCache", "ProtonDriveBackend",
                 // The fault-injection sweep fails the writes of the device root enrollment journal.
                 "DeviceRootAppleAdapter", "DeviceRootCore",
-                .product(name: "ProtonCoreCryptoPatchedGoImplementation", package: "protoncore_ios"),
             ]),
         .target(
             name: "MapCore", dependencies: ["PhotosCore", "MediaLocationCore"],

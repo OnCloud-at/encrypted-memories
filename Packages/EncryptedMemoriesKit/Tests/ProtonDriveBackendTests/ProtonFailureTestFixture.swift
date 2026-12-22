@@ -33,4 +33,18 @@ enum ProtonFailureTestFixture {
             $0.message = "fixture"
         }
     }
+
+    /// The answer of the SDK for a node that does not exist or that the user cannot reach.
+    static func notFound(_ uid: SDKNodeUid) -> ProtonDriveSDKError {
+        ProtonDriveSDKError(
+            protoError: .with {
+                $0.type = "fixture-not-found"
+                $0.domain = .businessLogic
+                $0.message = "Node not found"
+                $0.additionalData = try! .init(
+                    message: Proton_Drive_Sdk_NodeNotFoundErrorData.with {
+                        $0.nodeUid = uid.sdkCompatibleIdentifier
+                    })
+            })
+    }
 }
