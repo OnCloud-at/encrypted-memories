@@ -23,7 +23,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     let decryptedBlocks = RecentDecryptedBlocks()
 
     // In-flight serving tasks, keyed by the loading request, so a seek can cancel obsolete prefetch.
-    private let lock = NSLock()
+    let lock = NSLock()
     private var isClosed = false
     private struct RequestTask {
         let id: UUID
@@ -34,11 +34,11 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// Test seam for the `VideoStream` diagnostics. Production passes no sink; the shared
     /// singleton then receives every event exactly as before.
     private let diagnostics: (@Sendable (String, [String: String]) -> Void)?
-    private struct PrefetchTask {
+    struct PrefetchTask {
         let id: UUID
         let task: Task<Void, Never>
     }
-    private var prefetchTasks: [Int: PrefetchTask] = [:]
+    private(set) var prefetchTasks: [Int: PrefetchTask] = [:]
     private struct EncryptedFetch {
         let id: UUID
         let task: Task<(Data, Bool), Error>
@@ -399,7 +399,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     /// repeat at the same `clearOffset` is skipped wholesale (a seek changes the offset and re-schedules).
     /// Returns the blocks whose loading or decryption it started.
     ///
-    /// A nil `clearOffset` goes on from the last position. That happens when a load ends and leaves room for the next.
+    /// A nil `clearOffset` goes on from the last position. That happens when a load succeeds and leaves room for the next.
     @discardableResult
     func scheduleForwardPrefetch(afterClearOffset clearOffset: Int?, reason: String) -> [Int] {
         let start = lock.withLock { () -> Int? in
@@ -458,6 +458,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
                 try await loader.admitted { [loader] in
                     _ = try await loader.sharedEncryptedBlock(block, priority: .foregroundPrefetch)
                 }
+                return loader.cache.contains(loader.prepared.revision, block: block.index)
             } catch is CancellationError {
             } catch {
                 loader.emitDiagnostics(
@@ -467,6 +468,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
                         "error": String(describing: type(of: error)),
                     ], throttleSeconds: 0.5)
             }
+            return false
         }
         if scheduled { PhotoDiagnostics.shared.increment("perf.videoDeepWarmScheduled") }
         return scheduled
@@ -474,20 +476,23 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
 
     /// Registers one background task for `block` unless the loader is closed or already works on that block, and
     /// removes the registration when `work` ends. Returns whether the task started.
+    ///
+    /// `work` returns whether the block is ready now. Only then the read-ahead goes on by itself. Otherwise it would
+    /// load the same block again without end, so it waits for the next block that the player reads.
     private func startPrefetchTask(
-        for block: VideoBlock, work: @escaping @Sendable (ProtonVideoResourceLoader) async -> Void
+        for block: VideoBlock, work: @escaping @Sendable (ProtonVideoResourceLoader) async -> Bool
     ) -> Bool {
         lock.withLock { () -> Bool in
             guard !isClosed, prefetchTasks[block.index] == nil else { return false }
             let taskID = UUID()
             let task = Task { [weak self] in
                 guard let self else { return }
-                await work(self)
+                let isReady = await work(self)
                 self.lock.withLock {
                     guard self.prefetchTasks[block.index]?.id == taskID else { return }
                     self.prefetchTasks.removeValue(forKey: block.index)
                 }
-                self.scheduleForwardPrefetch(afterClearOffset: nil, reason: "blockLoaded")
+                if isReady { self.scheduleForwardPrefetch(afterClearOffset: nil, reason: "blockLoaded") }
             }
             prefetchTasks[block.index] = PrefetchTask(id: taskID, task: task)
             return true
@@ -517,6 +522,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
                         "reason": reason,
                         "cacheHit": "\(hit)",
                     ], throttleSeconds: 0.5)
+                return true
             } catch is CancellationError {
             } catch {
                 loader.emitDiagnostics(
@@ -527,6 +533,7 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
                         "error": String(describing: type(of: error)),
                     ], throttleSeconds: 0.5)
             }
+            return false
         }
         if scheduled {
             PhotoDiagnostics.shared.increment("perf.videoPrefetchScheduled")

@@ -17,13 +17,15 @@ struct VideoLoaderDiagnosticsTests {
 
     /// A loader for ten blocks of 64 bytes.
     private func makeLoader(
-        failingBlockIndices: Set<Int> = [], storage: LibraryStoragePressure = .normal
+        failingBlockIndices: Set<Int> = [], damagedBlockIndices: Set<Int> = [],
+        storage: LibraryStoragePressure = .normal
     ) throws -> (ProtonVideoResourceLoader, VideoByteRangeCache, DiagnosticEventBox, root: URL) {
         injectDefaultCryptoImplementation()
         let key = try #require(CryptoGo.CryptoNewSessionKeyFromToken(Data(repeating: 5, count: 32), "aes256"))
         let clear = Data(repeating: 7, count: 64)
         LoaderDiagnosticBlockURLProtocol.configure(
-            try key.encrypt(CryptoGo.CryptoNewPlainMessage(clear)), failingBlockIndices: failingBlockIndices)
+            try key.encrypt(CryptoGo.CryptoNewPlainMessage(clear)), failingBlockIndices: failingBlockIndices,
+            damagedBlockIndices: damagedBlockIndices)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let session = DriveSession(
             session: ProtonSession(uid: "test", accessToken: "test", refreshToken: "test", keyPassword: "test"),
@@ -32,7 +34,7 @@ struct VideoLoaderDiagnosticsTests {
         let crypto = DriveCrypto(addressKeys: [], signers: [])
         let blocks = (1...10).map { index in
             VideoBlock(
-                index: index, url: "https://example.invalid/block/\(index)", token: nil,
+                index: index, url: "https://example.invalid/\(root.lastPathComponent)/\(index)", token: nil,
                 clearOffset: (index - 1) * clear.count, clearSize: clear.count)
         }
         let events = DiagnosticEventBox()
@@ -84,6 +86,28 @@ struct VideoLoaderDiagnosticsTests {
         }
         full.useReadAhead(forPlaybackDuration: 1)
         #expect(full.scheduleForwardPrefetch(afterClearOffset: 0, reason: "test") == Array(1...8))
+    }
+
+    /// A block that does not become ready waits for the next block that the player reads. Loading it again at once would
+    /// never end, also while the video is paused.
+    @Test func aBlockThatDoesNotBecomeReadyIsRequestedOnce() async throws {
+        let (loader, cache, _, root) = try makeLoader(failingBlockIndices: [1, 2], damagedBlockIndices: [9, 10])
+        defer {
+            loader.close()
+            try? FileManager.default.removeItem(at: root)
+        }
+        func requestsAfterReadAhead(from offset: Int) async -> [Int] {
+            loader.scheduleForwardPrefetch(afterClearOffset: offset, reason: "test")
+            // The later rounds wait for the loads that a finished load starts.
+            for _ in 0..<5 {
+                for load in loader.lock.withLock({ Array(loader.prefetchTasks.values) }) { await load.task.value }
+            }
+            return LoaderDiagnosticBlockURLProtocol.takeRequests(of: root.lastPathComponent)
+        }
+        #expect(await requestsAfterReadAhead(from: 8 * 64) == [9, 10], "Both load, but they never decrypt")
+        // After the cache was cleared, the disk refuses the blocks of an open player.
+        cache.clearAll()
+        #expect(await requestsAfterReadAhead(from: 0) == Array(1...8), "1 and 2 fail, and the disk refuses the rest")
     }
 
     /// `total` is the rate of the connection, and `each` is the most that the server gives one request, in blocks per
@@ -183,17 +207,32 @@ private final class LoaderDiagnosticBlockURLProtocol: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var bytes = Data()
     nonisolated(unsafe) private static var failingBlockIndices: Set<Int> = []
-    static func configure(_ data: Data, failingBlockIndices: Set<Int> = []) {
+    nonisolated(unsafe) private static var damagedBlockIndices: Set<Int> = []
+    nonisolated(unsafe) private static var requests: [URL] = []
+    static func configure(_ data: Data, failingBlockIndices: Set<Int>, damagedBlockIndices: Set<Int>) {
         lock.withLock {
             self.bytes = data
             self.failingBlockIndices = failingBlockIndices
+            self.damagedBlockIndices = damagedBlockIndices
         }
     }
+    /// The requested blocks of one loader since the last call, in the order of the file. A loader of an earlier test can
+    /// still send its last requests.
+    static func takeRequests(of loader: String) -> [Int] {
+        lock.withLock {
+            defer { requests = [] }
+            return requests.filter { $0.pathComponents.contains(loader) }.map(blockIndex).sorted()
+        }
+    }
+    private static func blockIndex(_ url: URL) -> Int { Int(url.lastPathComponent) ?? -1 }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        let (data, failing) = Self.lock.withLock { (Self.bytes, Self.failingBlockIndices) }
-        let index = Int(request.url!.lastPathComponent) ?? -1
+        let index = Self.blockIndex(request.url!)
+        let (data, failing) = Self.lock.withLock {
+            Self.requests.append(request.url!)
+            return (Self.damagedBlockIndices.contains(index) ? Data([1]) : Self.bytes, Self.failingBlockIndices)
+        }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: failing.contains(index) ? 500 : 200,
             httpVersion: "HTTP/1.1", headerFields: nil)!
