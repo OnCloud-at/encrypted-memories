@@ -248,7 +248,7 @@ struct MobileSettingsScreen: View {
         }
     }
 
-    /// On-disk encrypted thumbnail-cache size and clear action.
+    /// Size of the encrypted caches on disk and the clear action.
     @ViewBuilder private var cacheSection: some View {
         Section {
             LabeledContent(String(localized: "settings.cache_size")) {

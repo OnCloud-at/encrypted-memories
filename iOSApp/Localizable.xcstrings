@@ -792,13 +792,13 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thumbnail-Cache-Größe"
+            "value": "Offline-Cache"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thumbnail Cache Size"
+            "value": "Offline Cache"
           }
         }
       }
@@ -809,13 +809,13 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thumbnail-Cache leeren"
+            "value": "Offline-Cache löschen"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clear Thumbnail Cache"
+            "value": "Delete Offline Cache"
           }
         }
       }
@@ -826,13 +826,13 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zwischengespeicherte Vorschaubilder werden bei Bedarf erneut geladen."
+            "value": "Fotos und Videos werden beim Öffnen erneut aus Proton Drive geladen."
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Cached thumbnails will be re-downloaded as needed."
+            "value": "Photos and videos load again from Proton Drive when you open them."
           }
         }
       }
@@ -843,13 +843,13 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Thumbnail-Cache leeren?"
+            "value": "Offline-Cache löschen?"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Clear Thumbnail Cache?"
+            "value": "Delete Offline Cache?"
           }
         }
       }
