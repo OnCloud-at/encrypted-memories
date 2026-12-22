@@ -189,7 +189,8 @@ struct MobileSeriesFavoritesScreen: View {
         _imageStore = State(
             initialValue: UIKitViewerImageStore(
                 thumbnailProvider: { feed?.memoryImage(for: $0) },
-                media: libraryModel.backend
+                media: libraryModel.backend,
+                previewDataOverride: libraryModel.viewerPreviews.previewData
             ))
     }
 

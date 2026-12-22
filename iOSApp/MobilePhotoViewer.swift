@@ -160,6 +160,7 @@ struct MobilePhotoViewer: View {
                     return await feed?.cachedImage(for: uid)
                 },
                 media: media,
+                previewDataOverride: libraryModel.viewerPreviews.previewData,
                 originalDataOverride: originalFetch))
     }
 

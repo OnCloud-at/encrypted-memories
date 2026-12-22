@@ -26,7 +26,7 @@ public enum EncryptedOriginalProviderError: Error, Equatable, Sendable {
     case sessionInvalidated
 }
 
-/// Shared cache-first access to decrypted original bytes for viewer and export flows.
+/// Shared cache-first access to decrypted original and preview bytes for viewer and export flows.
 ///
 /// Contract:
 /// - **Cache hit** returns the cached plaintext and bumps its LRU marker without touching
@@ -66,6 +66,24 @@ public struct EncryptedOriginalProvider: Sendable {
         for uid: PhotoUID,
         onProgress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> Data {
+        try await data(
+            for: uid, onProgress: onProgress, limit: { $0.enforceOriginalsLimit(ifCurrent: $1) },
+            load: { try await media.originalData(for: uid, onProgress: onProgress) })
+    }
+
+    /// Decrypted preview bytes, cache-first; the cache holds previews and keeps its own fixed limit. A photo that is
+    /// not in Proton yet opens from its local source and stays out of the cache.
+    public func previewData(for uid: PhotoUID) async throws -> Data {
+        guard !uid.isLocalPending else { return try await media.preview(for: uid) }
+        return try await data(for: uid) { try await media.preview(for: uid) }
+    }
+
+    private func data(
+        for uid: PhotoUID,
+        onProgress: @Sendable (Double) -> Void = { _ in },
+        limit: @escaping @Sendable (ThumbnailCache, CacheWriterGeneration.Token) -> Void = { _, _ in },
+        load: () async throws -> Data
+    ) async throws -> Data {
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
         if let cache {
             let readGeneration = cache.captureWriterGeneration()
@@ -97,8 +115,7 @@ public struct EncryptedOriginalProvider: Sendable {
         }
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
 
-        // Cache miss: fetch the original and report byte progress.
-        let data = try await media.originalData(for: uid, onProgress: onProgress)
+        let data = try await load()
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
 
         if let cache, policy.storeOnMiss, let writerGeneration {
@@ -106,7 +123,7 @@ public struct EncryptedOriginalProvider: Sendable {
             _ = await Task.detached(priority: .utility) {
                 let result = cache.storeToDisk(data, for: uid, ifCurrent: writerGeneration)
                 guard result != .stale else { return result }
-                cache.enforceOriginalsLimit(ifCurrent: writerGeneration)
+                limit(cache, writerGeneration)
                 return result
             }.value
             guard leaseIsCurrent() else {

@@ -42,6 +42,8 @@
         /// The grid thumbnail from the feed's disk tier, for a photo whose RAM decode was evicted.
         private let cachedThumbnailProvider: (@MainActor (PhotoUID) async -> UIImage?)?
         private let media: (any FullMediaProvider)?
+        /// Optional host-provided previews that are kept on disk; when nil, the store uses `media.preview`.
+        private let previewDataOverride: (@Sendable (PhotoUID) async throws -> Data)?
         /// Optional host-provided override for the original-bytes fallback. The host owns encrypted-original
         /// caching; when nil, the store uses `media.originalData`.
         private let originalDataOverride: (@Sendable (PhotoUID) async throws -> Data)?
@@ -54,11 +56,13 @@
             thumbnailProvider: @escaping (PhotoUID) -> UIImage?,
             cachedThumbnailProvider: (@MainActor (PhotoUID) async -> UIImage?)? = nil,
             media: (any FullMediaProvider)?,
+            previewDataOverride: (@Sendable (PhotoUID) async throws -> Data)? = nil,
             originalDataOverride: (@Sendable (PhotoUID) async throws -> Data)? = nil
         ) {
             self.thumbnailProvider = thumbnailProvider
             self.cachedThumbnailProvider = cachedThumbnailProvider
             self.media = media
+            self.previewDataOverride = previewDataOverride
             self.originalDataOverride = originalDataOverride
         }
 
@@ -134,7 +138,10 @@
             let data: Data
             let source: String
             do {
-                data = try await media.preview(for: uid)
+                data =
+                    if let previewDataOverride { try await previewDataOverride(uid) } else {
+                        try await media.preview(for: uid)
+                    }
                 source = "preview"
             } catch {
                 if Self.verbose {

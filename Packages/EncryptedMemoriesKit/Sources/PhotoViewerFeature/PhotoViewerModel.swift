@@ -94,6 +94,7 @@ public final class PhotoViewerModel {
     private let hasKnownLocation: @MainActor (PhotoUID) -> Bool
     private let burstProvider: BurstGroupProvider?
     private let previewCache: ThumbnailCache?
+    private let previewProvider: EncryptedOriginalProvider
     /// Encrypted disk cache for full-resolution originals (offline library). Viewer page appearance does not read
     /// this whole-file representation; explicit unbounded fallback loads may write it when enabled.
     private let originalsCache: ThumbnailCache?
@@ -186,6 +187,7 @@ public final class PhotoViewerModel {
         self.onReverted = onReverted
         self.onRevertFailedAfterClose = onRevertFailedAfterClose
         self.previewCache = previewCache
+        self.previewProvider = EncryptedOriginalProvider(media: media, cache: previewCache, policy: .persisting)
         self.originalsCache = originalsCache
         self.cacheOriginals = cacheOriginals
         self.previewSessionLease = previewCache?.captureSessionLease()
@@ -688,43 +690,12 @@ public final class PhotoViewerModel {
         }
     }
 
-    /// Preview bytes, disk-cached: serves the offline `previews` derivative if present, else fetches
-    /// and persists it. Keeps the viewer browseable offline and avoids re-downloading previews.
+    /// The preview, from disk when it is there, so the viewer stays browseable offline.
     private func loadPreviewImage(_ uid: PhotoUID) async -> NSImage? {
-        guard sessionIsCurrent() else { return nil }
-        // Photos that are not in Proton yet open from Apple Photos and stay out of the Proton caches.
-        let previewCache = uid.isLocalPending ? nil : self.previewCache
-        let previewGeneration = previewCache?.captureWriterGeneration()
-        if let cache = previewCache {
-            guard let previewGeneration else { return nil }
-            let cached: NSImage? = await Task.detached(priority: .userInitiated) { () -> NSImage? in
-                guard cache.isCurrentWriterGeneration(previewGeneration) else { return nil }
-                return cache.diskData(for: uid).flatMap { Self.decodePreviewImage($0) }
-            }.value
-            guard sessionIsCurrent(), cache.isCurrentWriterGeneration(previewGeneration) else { return nil }
-            if let cached { return cached }
-        }
-        guard sessionIsCurrent() else { return nil }
-        guard let data = try? await media.preview(for: uid) else { return nil }
-        guard sessionIsCurrent(),
-            previewGeneration.map({ previewCache?.isCurrentWriterGeneration($0) ?? false }) ?? true
-        else {
-            return nil
-        }
-        let preview = await Task.detached(priority: .userInitiated) {
-            Self.decodePreviewImage(data)
-        }.value
-        guard sessionIsCurrent(),
-            previewGeneration.map({ previewCache?.isCurrentWriterGeneration($0) ?? false }) ?? true
-        else {
-            return nil
-        }
-        if let previewCache, let previewGeneration {
-            Task.detached(priority: .utility) {
-                _ = previewCache.storeToDisk(data, for: uid, ifCurrent: previewGeneration)
-            }
-        }
-        return preview
+        guard sessionIsCurrent(), let data = try? await previewProvider.previewData(for: uid), sessionIsCurrent()
+        else { return nil }
+        let preview = await Task.detached(priority: .userInitiated) { Self.decodePreviewImage(data) }.value
+        return sessionIsCurrent() ? preview : nil
     }
 
     // MARK: - Media resolution (image vs video)

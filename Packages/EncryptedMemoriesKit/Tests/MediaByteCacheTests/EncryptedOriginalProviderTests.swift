@@ -10,10 +10,14 @@ import Testing
 private actor SpyMediaProvider: FullMediaProvider {
     let bytes: Data
     private(set) var originalCallCount = 0
+    private(set) var previewCallCount = 0
 
     init(bytes: Data) { self.bytes = bytes }
 
-    func preview(for uid: PhotoUID) async throws -> Data { bytes }
+    func preview(for uid: PhotoUID) async throws -> Data {
+        previewCallCount += 1
+        return bytes
+    }
 
     func originalData(
         for uid: PhotoUID,
@@ -114,6 +118,20 @@ private final class ProgressBox: @unchecked Sendable {
         #expect(out == net)
         #expect(await spy.originalCallCount == 1)
         #expect(cache.diskData(for: u) == net)  // stored for later viewer/export reuse
+    }
+
+    /// A preview loads once. A photo that is not in Proton yet never enters the cache.
+    @Test func aPreviewLoadsOnceAndAPendingPhotoIsNotStored() async throws {
+        let cache = makeCache()
+        let spy = SpyMediaProvider(bytes: Data("preview".utf8))
+        let helper = EncryptedOriginalProvider(media: spy, cache: cache, policy: .persisting)
+        let pending = PhotoUID(localPending: .photoLibrary, identifier: "pending")
+        for _ in 0..<2 {
+            #expect(try await helper.previewData(for: uid("photo")) == spy.bytes)
+            #expect(try await helper.previewData(for: pending) == spy.bytes)
+        }
+        #expect(await spy.previewCallCount == 3)
+        #expect(!cache.has(pending))
     }
 
     /// Read-only policy reuses a warm cache without growing it on a miss.

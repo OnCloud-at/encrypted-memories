@@ -46,7 +46,7 @@ import UploadCore
     let crawl: LocationCrawl
     let crawlStarter: Task<Void, Never>?
     let locationIndex: PhotoLocationIndex
-    let originalsCache: ThumbnailCache?
+    let viewedMediaCaches: [ThumbnailCache]
     let smartSearch: AppleSmartSearchSession
     let sourceAnalysis: LibrarySourceAnalysisSession
     let assets: MLAssetUniverse
@@ -67,7 +67,7 @@ import UploadCore
             signingOut
             ? { @MainActor @Sendable in
                 await Task.detached(priority: .utility) {
-                    originalsCache?.clearForSignOut()
+                    viewedMediaCaches.forEach { $0.clearForSignOut() }
                     VideoByteRangeCache.shared.clearAll()
                 }.value
             } : nil
@@ -393,6 +393,10 @@ final class MobileLibraryModel {
     var viewerMedia: LocalPendingMediaRouter {
         LocalPendingMediaRouter(remote: backend, remoteVideo: backend, imageRequest: PhotoKitPlatformImages.request)
     }
+    /// The viewer's previews, from disk when they were opened before.
+    var viewerPreviews: EncryptedOriginalProvider {
+        EncryptedOriginalProvider(media: viewerMedia, cache: previewCache, policy: .persisting)
+    }
     /// True while the grid shows pending photos. The timeline model waits for the Proton timeline, so a slow first
     /// load never shows only local photos.
     var showsPendingPhotos: Bool { shownTimeline?.showsPendingPhotos ?? false }
@@ -449,6 +453,8 @@ final class MobileLibraryModel {
     /// Encrypted on-disk cache for decrypted originals. The viewer seeds it; fullscreen opens and share/export
     /// reuse it before the network. Plaintext originals stay inside this AES-GCM store.
     private(set) var originalsCache: ThumbnailCache?
+    private(set) var previewCache: ThumbnailCache?
+    private var viewedMediaCaches: [ThumbnailCache] { [originalsCache, previewCache].compactMap { $0 } }
 
     private var configuredUID: String?
     private var store: SessionKeychainStore?
@@ -1014,7 +1020,7 @@ final class MobileLibraryModel {
         )
         let activeRetry = retrySequence.current
         let activeThumbnailCache = thumbnailCache
-        let activeOriginalsCache = originalsCache
+        let activeViewedMediaCaches = viewedMediaCaches
         let locationStore = locationStore
         let locationIndex = locationIndex
         let policy = Self.backendPolicy
@@ -1041,9 +1047,10 @@ final class MobileLibraryModel {
                 self.cacheContext = nil
                 self.thumbnailCache = nil
                 self.originalsCache = nil
+                self.previewCache = nil
                 return await Task.detached(priority: .utility) {
                     activeThumbnailCache?.clearForSignOut()
-                    activeOriginalsCache?.clearForSignOut()
+                    activeViewedMediaCaches.forEach { $0.clearForSignOut() }
                     locationStore.clear()
                     return ProtonDriveBackendFactory.purgeLocalAccountDataForScopeRecovery(
                         uid: failedSession.uid, policy: policy)
@@ -1394,7 +1401,7 @@ final class MobileLibraryModel {
                     refresh: libraryRefreshCoalescer, uploadRefresh: uploadRefreshCoordinator,
                     changeMonitor: libraryChangeMonitor, locationSession: locationCrawl, crawl: locationCrawl.crawl,
                     crawlStarter: locationCrawl.startingTask, locationIndex: locationIndex,
-                    originalsCache: originalsCache,
+                    viewedMediaCaches: viewedMediaCaches,
                     smartSearch: smartSearchSession, sourceAnalysis: sourceAnalysis, assets: smartSearchAssets,
                     thumbnailUpdates: thumbnailUpdateCoordinator)
             },
@@ -1490,6 +1497,7 @@ final class MobileLibraryModel {
         active.stopSearch(stopSourceAnalysis: stopSourceAnalysis)
         thumbnailCache = nil
         originalsCache = nil
+        previewCache = nil
         hostLoadState = .initial
         active.locationSession.resetForTeardown()
         active.locationIndex.replaceAll([])
@@ -1591,13 +1599,15 @@ final class MobileLibraryModel {
         )
         thumbnailCache = cache
 
-        // Separate encrypted store for decrypted originals, keyed to the account and isolated from thumbnails.
-        // The viewer seeds it; share and export reuse it.
+        // Separate encrypted stores for the originals and previews of opened photos, keyed to the account and isolated
+        // from thumbnails. The viewer fills them.
         let originals = ThumbnailCache(namespace: "mobile-originals", derivative: "original")
-        cacheContext.configure(cache, originals)
+        let previews = ThumbnailCache(namespace: "mobile-previews", derivative: "preview")
+        cacheContext.configure(cache, originals, previews)
         Task.detached(priority: .utility) { originals.enforceOriginalsLimit() }
         originalsCache = originals
-        let supportSource = ThumbnailCacheSupportGroup([cache, originals])
+        previewCache = previews
+        let supportSource = ThumbnailCacheSupportGroup([cache, previews, originals])
         thumbnailSupportSource = supportSource
         SupportDiagnosticsSources.shared.registerThumbnailCaches(supportSource)
 
