@@ -1222,8 +1222,8 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
     @Binding var index: Int
     @ViewBuilder let page: (Int, Bool) -> Page
 
-    func makeUIViewController(context: Context) -> UIPageViewController {
-        let pvc = UIPageViewController(
+    func makeUIViewController(context: Context) -> Pager {
+        let pvc = Pager(
             transitionStyle: .scroll,
             navigationOrientation: .horizontal,
             options: [.interPageSpacing: 12]  // the small black gutter between pages, like Photos
@@ -1231,7 +1231,7 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
         pvc.dataSource = context.coordinator
         pvc.delegate = context.coordinator
         pvc.view.backgroundColor = .clear
-        for scrollView in scrollViews(of: pvc) {
+        for scrollView in pvc.scrollViews {
             scrollView.leftEdgeEffect.isHidden = true
             scrollView.rightEdgeEffect.isHidden = true
         }
@@ -1239,7 +1239,7 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
         return pvc
     }
 
-    func updateUIViewController(_ pvc: UIPageViewController, context: Context) {
+    func updateUIViewController(_ pvc: Pager, context: Context) {
         context.coordinator.parent = self
         pvc.additionalSafeAreaInsets.bottom = bottomInset
         // A page that left the collection shifts the later pages. Kept pages move to their new index with their state,
@@ -1247,25 +1247,26 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
         let collectionChanged = context.coordinator.remapPagesIfCollectionChanged()
         // An external index change jumps to that page; user swipes return through the delegate. The pager names the next
         // page when the finger lifts, before the delegate hears of it, so its page cannot tell the two apart.
-        let shown = context.coordinator.shownIndex
-        if collectionChanged || shown != index {
-            // A page that is set while the pager still scrolls can leave another page on screen than the one it names.
-            for scrollView in scrollViews(of: pvc) where scrollView.isDecelerating {
-                scrollView.setContentOffset(scrollView.contentOffset, animated: false)
-            }
-            pvc.setViewControllers(
-                [context.coordinator.pageController(at: index)],
-                direction: shown < index ? .forward : .reverse, animated: false)
-            context.coordinator.shownIndex = index
+        if collectionChanged || context.coordinator.shownIndex != index {
+            context.coordinator.showSelectedPage(in: pvc)
         }
         context.coordinator.refreshLivePages()
     }
 
-    private func scrollViews(of pvc: UIPageViewController) -> [UIScrollView] {
-        pvc.view.subviews.compactMap { $0 as? UIScrollView }
-    }
-
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    /// A size change drops a swipe that still runs out: the pager stays between two pages and tells no delegate.
+    final class Pager: UIPageViewController {
+        private var size = CGSize.zero
+        var scrollViews: [UIScrollView] { view.subviews.compactMap { $0 as? UIScrollView } }
+
+        override func viewWillLayoutSubviews() {
+            super.viewWillLayoutSubviews()
+            guard view.bounds.size != size else { return }
+            size = view.bounds.size
+            if scrollViews.contains(where: \.isDecelerating) { (delegate as? Coordinator)?.showSelectedPage(in: self) }
+        }
+    }
 
     /// Hosts one page and remembers which index it shows (the pager's data source is index-based).
     final class HostedPage: UIHostingController<AnyView> {
@@ -1295,6 +1296,17 @@ private struct MobileViewerPager<Page: View>: UIViewControllerRepresentable {
             self.parent = parent
             shownIndex = parent.index
             revision = parent.revision
+        }
+
+        func showSelectedPage(in pager: Pager) {
+            // A page that is set while the pager still scrolls can leave another page on screen than the one it names.
+            for scrollView in pager.scrollViews where scrollView.isDecelerating {
+                scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+            }
+            pager.setViewControllers(
+                [pageController(at: parent.index)],
+                direction: shownIndex < parent.index ? .forward : .reverse, animated: false)
+            shownIndex = parent.index
         }
 
         /// Moves each live page to the new index of its photo and drops the pages whose photo left; true when the
