@@ -1,8 +1,9 @@
 import Foundation
 import PhotosCore
 import SQLite3
-import UploadCore
 import XCTest
+
+@testable import UploadCore
 
 final class ManualUploadRetryEligibilityTests: XCTestCase {
     func testLibraryLastingTerminalWriteFailureHidesRetryUntilRelaunch() async throws {
@@ -223,7 +224,8 @@ final class ManualUploadRetryEligibilityTests: XCTestCase {
             uploader: uploader, albums: MockAlbumAttaching(), identityResolver: FakeIdentityResolver(),
             settlementStore: store, requiresDurableSettlement: true, maxConcurrent: 1)
         let published = StateHistory()
-        await manager.setOnChange { items, _ in published.record(items) }
+        await manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in published.record(items) }, onCompleted: { _ in })
         let ids = await manager.enqueueFiles(files, destination: .library)
         let id = try XCTUnwrap(ids.first)
         if cancels {

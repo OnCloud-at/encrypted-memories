@@ -110,8 +110,6 @@ public actor UploadManager {
     private var isShuttingDown = false
     private var didShutDown = false
 
-    /// Observability hook for the UI/coordinator (invoked on every state change with a fresh snapshot).
-    private var onChange: (@Sendable ([UploadItem], UploadQueueStats) -> Void)?
     /// Completion hook for refresh integration. Fired once per successful library-node creation.
     private var onCompleted: (@Sendable (UploadCompletedEvent) -> Void)?
     /// Sequenced variant used by `UploadCoordinator`. The sequence is assigned at the manager's
@@ -139,14 +137,6 @@ public actor UploadManager {
         self.now = now
     }
 
-    public func setOnChange(_ handler: @Sendable @escaping ([UploadItem], UploadQueueStats) -> Void) {
-        guard !isShuttingDown else { return }
-        onChange = handler
-        onSequencedChange = nil
-        startDurableSettlementReplaySynchronouslyIfNeeded()
-        notify()
-    }
-
     /// Installs the ordered snapshot hook used by the main-actor coordinator. The manager actor
     /// assigns event sequence numbers at the source, before an escaping callback can be delayed.
     func setCoordinatorCallbacks(
@@ -154,17 +144,11 @@ public actor UploadManager {
         onCompleted completion: @Sendable @escaping (UploadCompletedEvent) -> Void
     ) {
         guard !isShuttingDown else { return }
-        onChange = nil
         onSequencedChange = handler
         // Register terminal delivery before replay can publish its first recovered completion.
         onCompleted = completion
         startDurableSettlementReplaySynchronouslyIfNeeded()
         notify()
-    }
-
-    public func setOnCompleted(_ handler: @Sendable @escaping (UploadCompletedEvent) -> Void) {
-        guard !isShuttingDown else { return }
-        onCompleted = handler
     }
 
     public nonisolated var capabilities: UploadBackendCapabilities { uploader.capabilities }
@@ -1372,7 +1356,6 @@ public actor UploadManager {
         activeIDs.removeAll()
         jobs.removeAll()
         order.removeAll()
-        onChange = nil
         onSequencedChange = nil
         onCompleted = nil
         didShutDown = true
@@ -1630,7 +1613,6 @@ public actor UploadManager {
             }
         }
         nextChangeSequence &+= 1
-        onChange?(items, stats)
         onSequencedChange?(nextChangeSequence, items, stats)
     }
 

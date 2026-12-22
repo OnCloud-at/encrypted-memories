@@ -13,7 +13,6 @@ import UploadCore
         let finder = MobileFixtureDuplicates(
             groups: [Array(members.prefix(2)), Array(members.suffix(2))], rescanDropsLastGroup: true)
         let model = ExactDuplicatesModel(finder: finder)
-        await model.loadCountIfNeeded()
         await model.load()
         #expect(model.groups.count == 2)
 
