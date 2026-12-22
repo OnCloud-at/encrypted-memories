@@ -186,9 +186,10 @@ same commit. The required checks wait for its results. They still fail if a requ
 No job requeues a pull request or changes a branch rule.
 
 The package worker runs the Debug and SDK tests while the macOS worker compiles the package tests in Release.
-The Swift package and architecture checks each require both results. A Release error stops the other macOS builds.
+The Swift package and architecture checks each require both results. A Release error stops the macOS app shell build.
 
-The architecture check builds all required package products in one temporary Xcode scheme per platform.
+The iOS worker builds all required package products for iOS and macOS before it starts the simulator.
+Each platform uses its own temporary Xcode scheme. The architecture check requires both build results.
 The check reads the dependency graph in the Xcode result bundle. It requires both the product and its module.
 Xcode can silently omit an unknown scheme entry, even when it reports a successful build.
 
@@ -306,6 +307,9 @@ A prerelease also includes the last published beta within the window.
 The gate budgets 48 cases. If the sources need more, it keeps the newest complete sets of twelve, including the selected beta.
 The summary lists omitted sources and the rotation. The release ID modulo the number of systems determines the rotation.
 Each source must contain its own upgrade entry.
+Every stable release from `minimumPublicRelease` in `Tests/UpgradeFixtureTests/Fixtures/releases.json` on stays supported.
+The summary names each one that only its recorded states cover. The package tests open those states on every merge.
+It warns about a supported release with neither an installed upgrade nor recorded states. Record its states before it leaves the window.
 
 The test apps use Release optimization and the exact release commit, with
 `ENCRYPTED_MEMORIES_UPGRADE_TEST` set only for these separate builds.

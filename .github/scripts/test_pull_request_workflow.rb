@@ -1,4 +1,5 @@
 require "minitest/autorun"
+require "digest"
 require "yaml"
 require "open3"
 require "tmpdir"
@@ -631,16 +632,36 @@ class PullRequestWorkflowTests < Minitest::Test
     assert_match(/\A\h{64}\z/, env.fetch("SWIFT_SHA256"))
     assert_match(/\A\h{64}\z/, env.fetch("SWIFTLINT_SHA256"))
     script = install.fetch("run")
-    # Each download is checked by a hash that fails the step, before anything is unpacked, over https only.
-    checks = script.lines.select { |line| line.include?("sha256sum") }
-    assert_equal 2, checks.length
-    checks.each { |line| assert_match(/\A\s*echo "\$\{?\w+\}?  \$RUNNER_TEMP\/\S+" \| sha256sum --check\n?\z/, line) }
-    assert script.index("sha256sum").to_i < script.index("tar -xzf")
-    assert script.index("sha256sum", script.index("swiftlint.zip\" ")) < script.index("unzip")
     assert_match(/\Aset -euo pipefail/, script)
-    assert_equal 2, script.scan("--proto '=https' --proto-redir '=https'").length
-    assert_equal 2, script.scan("--max-time").length
-    assert_equal 2, script.scan("--retry 3").length
+    # Exercise both download paths. No archive can be unpacked before its checksum passes.
+    stub = <<~'BASH'
+      curl() {
+        [[ "$*" == *--fail*"--proto =https --proto-redir =https"*"--max-time 300"* ]] || exit 1
+        [[ "$*" == *api.github.com* || "$*" == *"--retry 3"* ]] || exit 1
+        case "$*" in
+          *download.swift.org*) printf swift ;;
+          *releases/download/*) [[ "$SOURCE" == direct ]] || return 22; printf direct ;;
+          *"Accept: application/octet-stream"*"https://api.github.com/repos/realm/SwiftLint/releases/assets/"*)
+            [[ "$SOURCE" == api ]] || return 22
+            printf api ;;
+          *) exit 1 ;;
+        esac > "${!#}"
+      }
+      sha256sum() { shasum -a 256 "$@"; }
+      tar() { echo toolchain; }
+      unzip() { echo unpacked; }
+    BASH
+    %w[direct api offline].product(%w[valid bad_lint]).push(%w[direct bad_swift]).each do |source, scenario|
+      Dir.mktmpdir do |dir|
+        pins = env.merge("RUNNER_TEMP" => dir, "SOURCE" => source,
+                         "SWIFT_SHA256" => Digest::SHA256.hexdigest(scenario == "bad_swift" ? "corrupt" : "swift"),
+                         "SWIFTLINT_SHA256" => Digest::SHA256.hexdigest(scenario == "bad_lint" ? "corrupt" : source))
+        out, status = Open3.capture2e(pins, "bash", "-c", stub + script)
+        assert_equal scenario != "bad_swift", out.lines.include?("toolchain\n"), out
+        assert_equal source != "offline" && scenario == "valid", status.success?, out
+        assert_equal status.success?, out.include?("unpacked"), out
+      end
+    end
     refute_match(/latest/i, script)
     action = YAML.load_file(File.join(WORKFLOWS, "../actions/install-swiftlint/action.yml"), aliases: true)
     assert_equal action.fetch("runs").fetch("steps").first.fetch("env").fetch("SWIFTLINT_VERSION"), env.fetch("SWIFTLINT_VERSION")
@@ -1090,7 +1111,7 @@ class PullRequestWorkflowTests < Minitest::Test
     {"code-quality" => {"MACOS_RESULT" => "package.style"},
      "package-tests" => {"PACKAGE_RESULT" => "package.tests", "RELEASE_RESULT" => "macos.release"},
      "architecture" => {"PACKAGE_RESULT" => "package.tests", "RELEASE_RESULT" => "macos.release",
-                        "IOS_RESULT" => "ios.architecture", "MACOS_RESULT" => "macos.architecture"},
+                        "IOS_RESULT" => "ios.architecture", "MACOS_RESULT" => "ios.macos_architecture"},
      "ios-app-shell" => {"RESULT" => "ios.shell"}, "ios-app-tests" => {"RESULT" => "ios.tests"},
      "macos-app-shell" => {"SHELL_RESULT" => "macos.shell", "PROBES_RESULT" => "macos.upgrade_probes"}}.each do |id, mappings|
       gate = @workflow.fetch("jobs").fetch(id)
@@ -1169,7 +1190,18 @@ class PullRequestWorkflowTests < Minitest::Test
     refute_match(/\|\||;\s*true/, command)
     refute build.key?("continue-on-error"), "The Release build must not continue on error"
     assert_includes build.fetch("if"), "!cancelled()"
-    assert_operator steps.index(build), :<, steps.index { |step| step["id"] == "architecture" }
+    shell = steps.find { |step| step["id"] == "shell" }
+    assert_operator steps.index(build), :<, steps.index(shell)
+    ios = jobs.fetch("ios-verification")
+    ios_steps = ios.fetch("steps")
+    boot = ios_steps.index { |step| step["name"] == "Start the simulator" }
+    {"architecture" => "ios", "macos_architecture" => "macos"}.each do |id, platform|
+      proof = ios_steps.find { |step| step["id"] == id }
+      refute_nil proof, platform
+      assert_equal "bash ./scripts/verify-universal-core.sh build-#{platform}", proof.fetch("run")
+      assert_equal "${{ steps.#{id}.outcome }}", ios.fetch("outputs").fetch(id)
+      assert_operator ios_steps.index(proof), :<, boot
+    end
     tests = package.fetch("steps").find { |step| step["id"] == "tests" }
     assert_includes tests.fetch("run"), "bash ./scripts/verify-tests.sh"
     refute tests.key?("continue-on-error")
@@ -1185,10 +1217,7 @@ class PullRequestWorkflowTests < Minitest::Test
     end
     outcomes.each do |release|
       context = {"steps.prepare.outcome" => "success", "steps.release-test-build.outcome" => release}
-      %w[architecture shell].each do |id|
-        step = steps.find { |s| s["id"] == id }
-        assert_equal release == "success", evaluate(step.fetch("if"), context), "#{id} after Release #{release}"
-      end
+      assert_equal release == "success", evaluate(shell.fetch("if"), context), "shell after Release #{release}"
     end
     # Feed the actual worker outputs to both required checks. A skipped or cancelled build cannot pass either check.
     %w[package-tests architecture].each do |id|

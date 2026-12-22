@@ -119,6 +119,12 @@ final class CoreArchitectureGateTests: XCTestCase {
             extraForbiddenTokens: []
         ),
         CoreTargetRule(
+            name: "AlbumSyncCore",
+            allowedImports: ["Foundation", "PhotosCore", "SQLite3", "UploadCore"],
+            expectedDependencies: ["AlbumCore", "PhotosCore", "UploadCore"],
+            extraForbiddenTokens: []
+        ),
+        CoreTargetRule(
             name: "AccountStateCore",
             allowedImports: ["Foundation", "PhotosCore"],
             expectedDependencies: ["PhotosCore"],

@@ -1,8 +1,9 @@
 import Foundation
 import PhotosCore
 import SQLite3
-import UploadCore
 import XCTest
+
+@testable import UploadCore
 
 /// Reads the settlement store's private connection through a mirror, so fault tests can arm
 /// interrupts, set pragmas and latch result codes on the connection the store really uses.
@@ -485,7 +486,8 @@ final class ManualUploadSettlementRetryRecoveryTests: XCTestCase {
         let fixture = try Fixture(receiptWriteFaultShots: 2, destination: .library)
         defer { fixture.cleanup() }
         let published = StateHistory()
-        await fixture.manager.setOnChange { items, _ in published.record(items) }
+        await fixture.manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in published.record(items) }, onCompleted: { _ in })
 
         let item = try await fixture.enqueueAndWaitForFailure()
         let id = try XCTUnwrap(fixture.ids.first)
@@ -518,7 +520,8 @@ final class ManualUploadSettlementRetryRecoveryTests: XCTestCase {
         let fixture = try Fixture(receiptWriteFaultShots: 2, destination: .library)
         defer { fixture.cleanup() }
         let published = StateHistory()
-        await fixture.manager.setOnChange { items, _ in published.record(items) }
+        await fixture.manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in published.record(items) }, onCompleted: { _ in })
 
         let item = try await fixture.enqueueAndWaitForFailure()
         let id = try XCTUnwrap(fixture.ids.first)
@@ -691,7 +694,8 @@ final class ManualUploadSettlementRetryRecoveryTests: XCTestCase {
         defer { fixture.cleanup() }
 
         let history = StateHistory()
-        await fixture.manager.setOnChange { items, _ in history.record(items) }
+        await fixture.manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in history.record(items) }, onCompleted: { _ in })
         let ids = await fixture.enqueue()
 
         // Park the settlement task inside the album step: the record is pending and owned.

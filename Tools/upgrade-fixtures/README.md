@@ -3,6 +3,8 @@
 The checker opens disk states written by every recorded stable release when an update terminates the app.
 v1.0.5 is the first public App Store release and the oldest supported source.
 Versions 1.0.0 through 1.0.4 were admission tests. No user installed them.
+Each stable release from v1.0.5 on needs recorded states once the release upgrade plan stops installing it.
+The plan names releases that only these states cover, and warns about a release that nothing covers.
 The corpus contains synthetic photos, server records, encrypted cache bytes, and tiny synthetic model artifacts.
 The checker runs without network access.
 

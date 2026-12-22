@@ -196,15 +196,9 @@ public final class LibrarySourceInventoryStore: @unchecked Sendable {
                     throw LibrarySourceInventoryStoreError.openFailed
                 }
 
-                var sourceStatement: OpaquePointer?
                 guard
-                    sqlite3_prepare_v2(
-                        db,
-                        "SELECT source_key, payload FROM source_inventory ORDER BY source_key;",
-                        -1,
-                        &sourceStatement,
-                        nil
-                    ) == SQLITE_OK
+                    let sourceStatement = SQLiteStoreConnection.prepare(
+                        db, "SELECT source_key, payload FROM source_inventory ORDER BY source_key;")
                 else {
                     throw Self.readError(sqlite3_errcode(db))
                 }
@@ -232,19 +226,14 @@ public final class LibrarySourceInventoryStore: @unchecked Sendable {
                 guard sourceStep == SQLITE_DONE else { throw Self.readError(sourceStep) }
 
                 var itemsBySource = Array(repeating: [LibrarySourceItem](), count: storedSources.count)
-                var itemStatement: OpaquePointer?
                 guard
-                    sqlite3_prepare_v2(
+                    let itemStatement = SQLiteStoreConnection.prepare(
                         db,
                         """
                         SELECT source_key, item_key, payload
                         FROM source_item
                         ORDER BY source_key, item_key;
-                        """,
-                        -1,
-                        &itemStatement,
-                        nil
-                    ) == SQLITE_OK
+                        """)
                 else {
                     throw Self.readError(sqlite3_errcode(db))
                 }
@@ -521,15 +510,7 @@ public final class LibrarySourceInventoryStore: @unchecked Sendable {
                         transient: self.transient
                     )
                 }
-                var deleteItems: OpaquePointer?
-                guard
-                    sqlite3_prepare_v2(
-                        db,
-                        "DELETE FROM source_item WHERE source_key=?;",
-                        -1,
-                        &deleteItems,
-                        nil
-                    ) == SQLITE_OK
+                guard let deleteItems = SQLiteStoreConnection.prepare(db, "DELETE FROM source_item WHERE source_key=?;")
                 else {
                     throw LibrarySourceInventoryStoreError.corruptData
                 }
@@ -729,19 +710,13 @@ public final class LibrarySourceInventoryStore: @unchecked Sendable {
         """
 
     private static func userVersion(_ db: OpaquePointer?) -> Int32 {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "PRAGMA user_version;", -1, &statement, nil) == SQLITE_OK else {
-            return -1
-        }
+        guard let statement = SQLiteStoreConnection.prepare(db, "PRAGMA user_version;") else { return -1 }
         defer { sqlite3_finalize(statement) }
         return sqlite3_step(statement) == SQLITE_ROW ? sqlite3_column_int(statement, 0) : -1
     }
 
     private static func countRows(_ db: OpaquePointer?, sql: String) throws -> Int {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw readError(sqlite3_errcode(db))
-        }
+        guard let statement = SQLiteStoreConnection.prepare(db, sql) else { throw readError(sqlite3_errcode(db)) }
         defer { sqlite3_finalize(statement) }
         guard sqlite3_step(statement) == SQLITE_ROW else {
             throw readError(sqlite3_errcode(db))
@@ -1037,8 +1012,7 @@ private final class LibrarySourceInventorySaveStatements {
     init(db: OpaquePointer?) throws {
         var prepared: [OpaquePointer?] = []
         func prepare(_ sql: String) throws -> OpaquePointer? {
-            var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
+            guard let statement = SQLiteStoreConnection.prepare(db, sql) else {
                 throw LibrarySourceInventoryStoreError.corruptData
             }
             prepared.append(statement)

@@ -228,7 +228,7 @@ final class UploadManagerDedupeTests: XCTestCase {
         resolver.decisionsByFilename["dup.jpg"] = .skip(.activeDuplicate, remoteLinkID: "l1")
         let completions = UploadCompletionRecorder()
         let manager = UploadManager(uploader: uploader, identityResolver: resolver)
-        await manager.setOnCompleted { completions.record($0) }
+        await manager.setCoordinatorCallbacks(onChange: { _, _, _ in }, onCompleted: { completions.record($0) })
 
         await manager.enqueueFiles(urls, destination: .library)
         let items = await waitForAllTerminal(manager)
@@ -428,7 +428,8 @@ final class UploadManagerDedupeTests: XCTestCase {
         let resolver = FakeIdentityResolver()
         let recorder = StateRecorder()
         let manager = UploadManager(uploader: uploader, identityResolver: resolver)
-        await manager.setOnChange { items, _ in recorder.record(items) }
+        await manager.setCoordinatorCallbacks(
+            onChange: { _, items, _ in recorder.record(items) }, onCompleted: { _ in })
 
         let ids = await manager.enqueueFiles(urls, destination: .library)
         _ = await waitForAllTerminal(manager)

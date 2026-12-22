@@ -171,9 +171,14 @@ public final class SQLiteStoreConnection: @unchecked Sendable {
     /// Call inside `withLock`. Prepares `sql` on the handle, or records the failure as `requireOperational` does and
     /// returns nil. It binds and steps nothing; the caller finalizes the statement before `withLock` returns.
     public func prepare(_ sql: String) -> OpaquePointer? {
+        let statement = Self.prepare(database, sql)
+        return requireOperational(statement != nil) ? statement : nil
+    }
+
+    /// Prepares `sql` on `db` and records nothing; nil when it does not prepare, and `sqlite3_errcode(db)` tells why.
+    public static func prepare(_ db: OpaquePointer?, _ sql: String) -> OpaquePointer? {
         var statement: OpaquePointer?
-        let prepared = sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK
-        return requireOperational(prepared) ? statement : nil
+        return sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK ? statement : nil
     }
 
     public func isOperational() -> Bool { isOperational(probeDatabase: true) }

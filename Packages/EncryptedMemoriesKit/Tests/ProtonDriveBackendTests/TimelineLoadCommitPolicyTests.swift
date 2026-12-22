@@ -118,25 +118,9 @@ import Testing
         }
     }
 
-    @Test func stableCompleteEnumerationPublishesCurrentToken() {
+    @Test func completeEnumerationPublishesTheTokenReadBeforeTheListing() {
         let decision = TimelineLoadCommitPolicy.decide(
             startEventToken: "event-4",
-            endEventToken: "event-4",
-            enrichmentComplete: true
-        )
-
-        #expect(
-            decision
-                == TimelineLoadCommitDecision(
-                    persistedValidationToken: "event-4",
-                    monitorBaseline: "event-4"
-                ))
-    }
-
-    @Test func concurrentMutationKeepsUsableInventoryButForcesConvergence() {
-        let decision = TimelineLoadCommitPolicy.decide(
-            startEventToken: "event-4",
-            endEventToken: "event-5",
             enrichmentComplete: true
         )
 
@@ -151,7 +135,6 @@ import Testing
     @Test func incompleteOptionalEnrichmentStaysMemoryOnlyAndForcesRetry() {
         let decision = TimelineLoadCommitPolicy.decide(
             startEventToken: "event-4",
-            endEventToken: "event-4",
             enrichmentComplete: false
         )
 
@@ -179,13 +162,11 @@ import Testing
     @Test func aListingThatTheQuietWindowHasNotProvenIsNeverCommitted() {
         #expect(
             TimelineLoadCommitPolicy.decide(
-                startEventToken: "event-12", endEventToken: "event-12", enrichmentComplete: true,
-                continuityProofPending: true)
+                startEventToken: "event-12", enrichmentComplete: true, continuityProofPending: true)
                 == TimelineLoadCommitDecision(persistedValidationToken: nil, monitorBaseline: ""))
         #expect(
             TimelineLoadCommitPolicy.decide(
-                startEventToken: "event-12", endEventToken: "event-12", enrichmentComplete: true,
-                continuityProofPending: false)
+                startEventToken: "event-12", enrichmentComplete: true, continuityProofPending: false)
                 == TimelineLoadCommitDecision(persistedValidationToken: "event-12", monitorBaseline: "event-12"))
     }
 

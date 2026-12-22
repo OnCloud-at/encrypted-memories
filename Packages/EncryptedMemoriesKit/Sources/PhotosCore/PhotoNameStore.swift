@@ -83,8 +83,7 @@ public final class PhotoNameStore: MemoryPressureResponder, @unchecked Sendable 
     public func recordedNodeIDs(volumeID: String) -> Set<String>? {
         lock.withLock {
             guard let db else { return nil }
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "SELECT node FROM photo_name WHERE vol=?1;", -1, &stmt, nil) == SQLITE_OK
+            guard let stmt = SQLiteStoreConnection.prepare(db, "SELECT node FROM photo_name WHERE vol=?1;")
             else { return nil }
             defer { sqlite3_finalize(stmt) }
             // A volume that does not bind is no proof that it has no names (#1194).
@@ -126,11 +125,9 @@ public final class PhotoNameStore: MemoryPressureResponder, @unchecked Sendable 
                 sealed.append((uid, combined))
             }
             let written = SQLiteTransaction.immediate(db) {
-                var stmt: OpaquePointer?
                 guard
-                    sqlite3_prepare_v2(
-                        db, "INSERT OR REPLACE INTO photo_name(vol,node,sealed) VALUES(?1,?2,?3);", -1, &stmt, nil)
-                        == SQLITE_OK
+                    let stmt = SQLiteStoreConnection.prepare(
+                        db, "INSERT OR REPLACE INTO photo_name(vol,node,sealed) VALUES(?1,?2,?3);")
                 else { return false }
                 defer { sqlite3_finalize(stmt) }
                 for (uid, blob) in sealed {
@@ -175,8 +172,7 @@ public final class PhotoNameStore: MemoryPressureResponder, @unchecked Sendable 
             // Built with the index keys directly, so loading holds no second copy of the long identifiers.
             var names: [Int: String] = [:]
             var unreadable = Set<PhotoUID>()
-            var stmt: OpaquePointer?
-            guard sqlite3_prepare_v2(db, "SELECT vol,node,sealed FROM photo_name;", -1, &stmt, nil) == SQLITE_OK
+            guard let stmt = SQLiteStoreConnection.prepare(db, "SELECT vol,node,sealed FROM photo_name;")
             else { return .empty }
             var complete = false
             while true {
@@ -227,8 +223,7 @@ public final class PhotoNameStore: MemoryPressureResponder, @unchecked Sendable 
     }
 
     private func deleteRows(_ db: OpaquePointer, _ uids: Set<PhotoUID>) -> Bool {
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "DELETE FROM photo_name WHERE vol=?1 AND node=?2;", -1, &stmt, nil) == SQLITE_OK
+        guard let stmt = SQLiteStoreConnection.prepare(db, "DELETE FROM photo_name WHERE vol=?1 AND node=?2;")
         else { return false }
         defer { sqlite3_finalize(stmt) }
         for uid in uids {

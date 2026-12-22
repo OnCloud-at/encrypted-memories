@@ -10,9 +10,6 @@ final class ProjectHygieneTests: XCTestCase {
     }
 
     private var appDir: URL { repoRoot.appendingPathComponent("App") }
-    private var uploadCoreDir: URL {
-        repoRoot.appendingPathComponent("Packages/EncryptedMemoriesKit/Sources/UploadCore")
-    }
 
     private func appSourceFiles() -> [URL] {
         sourceFiles(in: appDir)
@@ -355,36 +352,6 @@ final class ProjectHygieneTests: XCTestCase {
         }
     }
 
-    func testAlbumSyncCoreStaysPureSwift() {
-        let coreDir = repoRoot.appendingPathComponent("Packages/EncryptedMemoriesKit/Sources/AlbumSyncCore")
-        let files = sourceFiles(in: coreDir)
-        XCTAssertFalse(files.isEmpty, "the AlbumSyncCore target must exist")
-        for url in files {
-            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            let importLines = Set(
-                text.split(whereSeparator: \.isNewline)
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { $0.hasPrefix("import ") }
-            )
-            // The sync engine is universal: platform frameworks, PhotoKit, and the SDK live in
-            // adapters only.
-            for forbidden in [
-                "import UIKit",
-                "import AppKit",
-                "import SwiftUI",
-                "import Photos",
-                "import PhotosUI",
-                "import BackgroundTasks",
-                "import ProtonDriveSDK",
-                "import ProtonCore",
-            ] {
-                XCTAssertFalse(
-                    importLines.contains(forbidden),
-                    "\(url.lastPathComponent) must keep \(forbidden) out of AlbumSyncCore")
-            }
-        }
-    }
-
     func testMobileAppStoreDeviceCapabilitiesDeclareRendererFloor() throws {
         let infoData = try Data(contentsOf: repoRoot.appendingPathComponent("iOSApp/Info.plist"))
         let info = try XCTUnwrap(
@@ -406,30 +373,6 @@ final class ProjectHygieneTests: XCTestCase {
         XCTAssertTrue(project.contains("SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO"))
         XCTAssertTrue(project.contains("SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO"))
         XCTAssertTrue(project.contains("INFOPLIST_KEY_NSHumanReadableCopyright:"))
-    }
-
-    func testUploadCoreStaysPlatformAndSDKAgnostic() {
-        for url in sourceFiles(in: uploadCoreDir) {
-            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-            let importLines = Set(
-                text.split(whereSeparator: \.isNewline)
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-                    .filter { $0.hasPrefix("import ") }
-            )
-            for forbidden in [
-                "import AppKit",
-                "import UIKit",
-                "import Photos",
-                "import PhotosUI",
-                "import BackgroundTasks",
-                "import ProtonDriveSDK",
-                "import ProtonCore",
-            ] {
-                XCTAssertFalse(
-                    importLines.contains(forbidden),
-                    "\(url.lastPathComponent) must keep platform/API adapters out of UploadCore")
-            }
-        }
     }
 
     func testMacAppEntitlementsStaySandboxedAndMinimal() throws {

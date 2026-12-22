@@ -411,6 +411,8 @@ import XCTest
             print(
                 "Verified upgrade scenario: \(tag)/\(scenario), boundaries: \(verified), expected failures: \(expectedFailures)"
             )
+            // A full output buffer can otherwise split this line around the test result that XCTest writes to stderr.
+            fflush(stdout)
         }
 
         private func knownFailure(_ scenario: String, snapshot: Snapshot) -> (issue: String, signature: String)? {

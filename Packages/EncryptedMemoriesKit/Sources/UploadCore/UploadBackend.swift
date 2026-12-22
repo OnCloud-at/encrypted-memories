@@ -22,8 +22,8 @@ public struct UploadProgress: Sendable, Equatable {
 
 // MARK: - Capabilities
 
-/// What the wired upload backend can do - surfaced to the UI and the `[SDKCapabilities]` log so the
-/// app never advertises (e.g.) resumable upload it can't deliver.
+/// What the wired upload backend can do - surfaced to the UI so the app never advertises
+/// (e.g.) resumable upload it can't deliver.
 public struct UploadBackendCapabilities: Sendable, Equatable {
     public var canUpload: Bool
     public var supportsCancel: Bool
