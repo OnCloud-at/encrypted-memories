@@ -253,6 +253,9 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             : Int(dataRequest.requestedOffset) + dataRequest.requestedLength - offset
         let slices = prepared.blockMap.slices(offset: offset, length: max(0, length))
 
+        // After a jump the read-ahead goes on from here while the first block still loads, not from the old place.
+        lock.withLock { lastForwardPrefetchOffset = offset }
+
         var served = 0
         var cacheHits = 0
         var cacheMisses = 0
@@ -278,9 +281,6 @@ final class ProtonVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
             // Per block, not per request: one open-ended request can span the whole file, and the
             // read-ahead must keep moving while it is served.
             scheduleForwardPrefetch(afterClearOffset: offset + served, reason: "blockServed")
-        }
-        if served == 0 {
-            scheduleForwardPrefetch(afterClearOffset: offset, reason: "requestServed")
         }
 
         emitDiagnostics(
