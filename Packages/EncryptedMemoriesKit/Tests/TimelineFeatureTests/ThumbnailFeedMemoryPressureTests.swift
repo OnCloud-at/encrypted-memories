@@ -1,8 +1,11 @@
 import AppKit
 import MediaByteCache
 import MediaCache
+import Metal
+import MetalGridComposeCore
 import PhotosCore
 import Testing
+import TimelineCore
 
 @testable import TimelineFeature
 
@@ -28,31 +31,51 @@ import Testing
         return rep.representation(using: .png, properties: [:])!
     }
 
-    @Test func pressurePurgesWrapperAndDecodedTiersAndRestoreRefills() async throws {
-        let uid = PhotoUID(volumeID: "vol", nodeID: "pressure-\(UUID().uuidString)")
+    /// Two visible thumbnails whose stored images are smaller than their tiles cannot get sharper. At critical pressure
+    /// the decoded tier holds one image, so frames that ask for the evicted one again would never end.
+    @Test @MainActor func criticalPressurePurgesBothTiersAndFramesReadAgainOnlyAfterIt() async throws {
+        let uids = ["a", "b"].map { PhotoUID(volumeID: "vol", nodeID: "\($0)-\(UUID().uuidString)") }
         let cache = ThumbnailCache(
             namespace: "feed-pressure-\(UUID().uuidString)",
             rootDirectory: timelineFeatureTestCacheRoot("feed-pressure")
         )
-        cache.storeToDisk(Self.pngData(), for: uid)
+        for uid in uids { cache.storeToDisk(Self.pngData(), for: uid) }
         let feed = ThumbnailFeed(cache: cache, loader: StubLoader(), concurrency: 1, batch: 1)
+        let governor = MemoryPressureGovernor()
+        governor.register { feed.applyMemoryPressure(scale: $0.budgetScale, purge: $0.requiresImmediatePurge) }
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let grid = try #require(
+            MetalGridCoordinator(
+                device: device, dataSource: StubMetalGridDataSource(uids: uids),
+                gridProfile: TimelineGridProfileConfiguration.production.defaultProfile, memoryGovernor: governor))
+        var redraws = 0
+        grid.onRequestRedraw = { redraws += 1 }
 
-        // Warm disk to RAM, then touch the wrapper tier so both tiers hold the image.
-        let warmed = await feed.warmDecoded([ThumbnailRequest(uid: uid)], priority: .visibleNow, limit: 1)
-        #expect(warmed.decodedFromDisk == 1)
-        #expect(feed.memoryImage(for: uid) != nil)
-        #expect(feed.memoryCGImage(for: uid) != nil)
+        /// Streams settled frames, runs the warm work each one asks for, and returns the thumbnails read from disk.
+        func readsOfSettledFrames(_ count: Int) async -> Int {
+            var reads = 0
+            for _ in 0..<count {
+                let frame = MetalGridFrameComposer.stream(
+                    cache: grid.cache, visibleIDs: uids, overscanIDs: [], effectiveUploadPixels: 64, allowUpgrade: true,
+                    hasImage: { feed.memoryCGImage(for: $0) != nil }, canRetry: { _ in true },
+                    provideImage: { feed.memoryCGImage(for: $0) })
+                let requests = frame.warm.map { ThumbnailRequest(uid: $0, pixelSize: 64) }
+                reads += await feed.warmDecoded(requests, priority: .visibleNow, limit: uids.count).decodedFromDisk
+            }
+            return reads
+        }
 
-        // Critical tier: purge now. both tiers must drop - the wrapper cannot silently rebuild either,
-        // because the decoded tier underneath it is gone too.
-        feed.applyMemoryPressure(scale: 0.0, purge: true)
-        #expect(feed.memoryCGImage(for: uid) == nil)
-        #expect(feed.memoryImage(for: uid) == nil)
+        #expect(await readsOfSettledFrames(4) == 2)
+        #expect(uids.allSatisfy { feed.memoryImage(for: $0) != nil && feed.memoryCGImage(for: $0) != nil })
 
-        // Recovery: full budgets restored to the same bytes re-decode from the (untouched) disk tier.
-        feed.applyMemoryPressure(scale: 1.0, purge: false)
-        let rewarmed = await feed.warmDecoded([ThumbnailRequest(uid: uid)], priority: .visibleNow, limit: 1)
-        #expect(rewarmed.decodedFromDisk == 1)
-        #expect(feed.memoryImage(for: uid) != nil)
+        governor.update(MemoryConditions(pressure: .critical))
+        #expect(uids.allSatisfy { feed.memoryImage(for: $0) == nil && feed.memoryCGImage(for: $0) == nil })
+        #expect(await readsOfSettledFrames(20) == 0)
+
+        redraws = 0
+        governor.update(MemoryConditions())
+        #expect(redraws == 1, "an idle grid draws again to finish its upgrades")
+        #expect(await readsOfSettledFrames(4) == 2)
+        #expect(uids.allSatisfy { feed.memoryImage(for: $0) != nil })
     }
 }
