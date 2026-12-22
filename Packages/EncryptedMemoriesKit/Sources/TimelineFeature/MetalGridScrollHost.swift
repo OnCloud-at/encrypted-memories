@@ -58,6 +58,9 @@ final class MetalGridScrollHost: NSView {
     private var pendingLevelEcho: Int?
     private var gridProfileResolver: TimelineGridProfileResolver?
     private var pendingResolvedGridProfile: GridLevelProfile?
+    /// The first profile of this grid shows its stored level; later changes follow the resize.
+    private var hasResolvedGridProfile = false
+    var levelDefaults = UserDefaults.standard
     private var fillOrder: GridFillOrder
 
     /// Leading obstruction inset for the floating sidebar. It is shared by hit testing, input conversion, and
@@ -866,8 +869,14 @@ final class MetalGridScrollHost: NSView {
     /// propagated pre-commit binding value cannot re-issue a viewport-centre zoom. The guard is armed only when
     /// the commit actually changed the level - a no-op commit can produce no echo, and arming it would wrongly
     /// swallow the next genuine external change. Call at every host-led commit, in place of `onZoomCommit`.
-    private func commitLevelToBinding(previousLevel: Int) {
-        if coordinator.level != previousLevel { pendingLevelEcho = previousLevel }
+    private func commitLevelToBinding(previousLevel: Int, isZoom: Bool = true) {
+        if coordinator.level != previousLevel {
+            pendingLevelEcho = previousLevel
+            if isZoom {
+                TimelineGridLevelPreference.save(
+                    coordinator.level, profileID: coordinator.gridProfileID, in: levelDefaults)
+            }
+        }
         onZoomCommit?(coordinator.level)
     }
 
@@ -1042,6 +1051,7 @@ final class MetalGridScrollHost: NSView {
         let resolved = resolver.profile(for: viewport)
         guard resolved.id != coordinator.gridProfileID else {
             pendingResolvedGridProfile = nil
+            if window != nil { hasResolvedGridProfile = true }
             return false
         }
 
@@ -1056,13 +1066,18 @@ final class MetalGridScrollHost: NSView {
         let oldMaxScroll = max(0, spacer.frame.height - scrollView.contentView.bounds.height)
         let atOrBelowBottom = stickToBottom || oldScrollY >= oldMaxScroll - 2
         let sourceFrame = oldFrame == .zero ? frame : oldFrame
+        let storedLevel =
+            hasResolvedGridProfile
+            ? nil : TimelineGridLevelPreference.storedLevel(for: resolved, in: levelDefaults)
+        hasResolvedGridProfile = true
         guard
             let result = coordinator.applyGridProfile(
                 resolved,
                 oldFrame: sourceFrame,
                 newFrame: frame,
                 oldScrollY: oldScrollY,
-                wasBottomPinned: atOrBelowBottom
+                wasBottomPinned: atOrBelowBottom,
+                levelMapping: storedLevel.map { .explicit($0) } ?? .closestVisualMatch
             )
         else {
             pendingResolvedGridProfile = nil
@@ -1079,7 +1094,7 @@ final class MetalGridScrollHost: NSView {
                 scrollClip(toY: y)
             }
         }
-        commitLevelToBinding(previousLevel: previousLevel)
+        commitLevelToBinding(previousLevel: previousLevel, isZoom: false)
         requestFrame()
         onViewportChanged?()
         return true

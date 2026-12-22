@@ -38,6 +38,8 @@ public enum AppSettingsKey {
     public static let backupUsesMobileData = "EncryptedMemories.backupUsesMobileData"
     /// Lets the app's widgets keep sealed copies of photos on this device. Stored on this device only.
     public static let widgetsEnabled = "EncryptedMemories.widgetsEnabled"
+    /// The grid size that the person set, one level for each grid layout profile.
+    public static let gridLevels = "EncryptedMemories.gridLevels"
 }
 
 /// Fallbacks for preferences with no stored value, including on existing installations.

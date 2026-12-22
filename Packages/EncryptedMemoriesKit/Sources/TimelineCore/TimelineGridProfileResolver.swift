@@ -1,5 +1,30 @@
 import CoreGraphics
+import Foundation
 import GridCore
+import PhotosCore
+
+/// The grid size that the person set, kept on this device so it survives a restart.
+///
+/// A level means another column count in each layout profile, so each profile keeps its own. Only a zoom writes
+/// here; a rotation, a fold and a window resize do not. Sign-out clears it with the other view preferences.
+public enum TimelineGridLevelPreference {
+    /// The stored level of `profile`, or nil when none is stored or it no longer fits the profile's ladder.
+    public static func storedLevel(for profile: GridLevelProfile, in defaults: UserDefaults = .standard) -> Int? {
+        let level = defaults.dictionary(forKey: AppSettingsKey.gridLevels)?[profile.id] as? Int
+        return level.flatMap { profile.levels.indices.contains($0) ? $0 : nil }
+    }
+
+    /// The level a grid starts at.
+    public static func level(for profile: GridLevelProfile, in defaults: UserDefaults = .standard) -> Int {
+        storedLevel(for: profile, in: defaults) ?? profile.defaultLevel
+    }
+
+    public static func save(_ level: Int, profileID: String, in defaults: UserDefaults = .standard) {
+        var levels = defaults.dictionary(forKey: AppSettingsKey.gridLevels) ?? [:]
+        levels[profileID] = level
+        defaults.set(levels, forKey: AppSettingsKey.gridLevels)
+    }
+}
 
 /// How the user manipulates the grid surface. This is a viewport *interaction fact* (fingers occlude and
 /// need tighter, denser ladders than a pointer), not a platform or device family - an adapter states how
