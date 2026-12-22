@@ -3,7 +3,6 @@ import ImageIO
 import MediaByteCache
 import MediaCache
 import MediaDecodingCore
-import MediaFeedCore
 import PhotosCore
 import TimelineCore
 
@@ -48,11 +47,12 @@ public actor TimelineTemporalCoverImageLoader {
         targetPixelSize: TimelineTemporalPixelSize
     ) async -> TimelineTemporalCoverImageCandidate? {
         guard !item.isVideo, !Task.isCancelled,
-            let data = try? await previewProvider.previewData(for: item.uid),
+            let candidate = try? await previewProvider.preview(
+                for: item.uid, decode: { Self.candidate(from: $0, targetPixelSize: targetPixelSize) }),
             !Task.isCancelled
         else { return nil }
 
-        return Self.candidate(from: data, targetPixelSize: targetPixelSize)
+        return candidate
     }
 
     public func originalCandidate(

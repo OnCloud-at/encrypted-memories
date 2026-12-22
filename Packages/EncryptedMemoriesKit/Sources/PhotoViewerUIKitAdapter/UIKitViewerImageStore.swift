@@ -42,8 +42,10 @@
         /// The grid thumbnail from the feed's disk tier, for a photo whose RAM decode was evicted.
         private let cachedThumbnailProvider: (@MainActor (PhotoUID) async -> UIImage?)?
         private let media: (any FullMediaProvider)?
+        public typealias PreviewLoad =
+            @Sendable (PhotoUID, _ decode: @escaping @Sendable (Data) -> UIImage?) async throws -> UIImage?
         /// Optional host-provided previews that are kept on disk; when nil, the store uses `media.preview`.
-        private let previewDataOverride: (@Sendable (PhotoUID) async throws -> Data)?
+        private let previewOverride: PreviewLoad?
         /// Optional host-provided override for the original-bytes fallback. The host owns encrypted-original
         /// caching; when nil, the store uses `media.originalData`.
         private let originalDataOverride: (@Sendable (PhotoUID) async throws -> Data)?
@@ -56,13 +58,13 @@
             thumbnailProvider: @escaping (PhotoUID) -> UIImage?,
             cachedThumbnailProvider: (@MainActor (PhotoUID) async -> UIImage?)? = nil,
             media: (any FullMediaProvider)?,
-            previewDataOverride: (@Sendable (PhotoUID) async throws -> Data)? = nil,
+            previewOverride: PreviewLoad? = nil,
             originalDataOverride: (@Sendable (PhotoUID) async throws -> Data)? = nil
         ) {
             self.thumbnailProvider = thumbnailProvider
             self.cachedThumbnailProvider = cachedThumbnailProvider
             self.media = media
-            self.previewDataOverride = previewDataOverride
+            self.previewOverride = previewOverride
             self.originalDataOverride = originalDataOverride
         }
 
@@ -135,13 +137,18 @@
             if Self.verbose {
                 Self.logger.notice("[ViewerPerf] preview fetch start uid=\(Self.short(uid), privacy: .public)")
             }
-            let data: Data
+            let decode: @Sendable (Data) -> UIImage? = {
+                UIKitViewerImageAdapter.image(from: $0, maxPixelSize: maxPixelSize)
+            }
+            var data: Data?
+            var image: UIImage?
             let source: String
             do {
-                data =
-                    if let previewDataOverride { try await previewDataOverride(uid) } else {
-                        try await media.preview(for: uid)
-                    }
+                if let previewOverride {
+                    image = try await previewOverride(uid, decode)
+                } else {
+                    data = try await media.preview(for: uid)
+                }
                 source = "preview"
             } catch {
                 if Self.verbose {
@@ -194,9 +201,9 @@
             let fetchMs = (CACurrentMediaTime() - fetchStart) * 1000
 
             let decodeStart = CACurrentMediaTime()
-            let image = await Task.detached(priority: .userInitiated) {
-                UIKitViewerImageAdapter.image(from: data, maxPixelSize: maxPixelSize)
-            }.value
+            if let data {
+                image = await Task.detached(priority: .userInitiated) { decode(data) }.value
+            }
             if Task.isCancelled { return nil }
             guard let image else {
                 if Self.verbose {
@@ -216,7 +223,7 @@
                     """
                     [ViewerPerf] display ready uid=\(Self.short(uid), privacy: .public) source=\(source, privacy: .public) \
                     px=\(Int(px.width))x\(Int(px.height)) fetchMs=\(String(format: "%.0f", fetchMs), privacy: .public) \
-                    decodeMs=\(String(format: "%.0f", decodeMs), privacy: .public) bytes=\(data.count)
+                    decodeMs=\(String(format: "%.0f", decodeMs), privacy: .public) bytes=\(data?.count ?? 0)
                     """)
             }
             return displayed

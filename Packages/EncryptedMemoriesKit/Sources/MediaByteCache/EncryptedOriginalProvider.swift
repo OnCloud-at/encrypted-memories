@@ -67,37 +67,38 @@ public struct EncryptedOriginalProvider: Sendable {
         onProgress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> Data {
         try await data(
-            for: uid, onProgress: onProgress, limit: { $0.enforceOriginalsLimit(ifCurrent: $1) },
-            load: { try await media.originalData(for: uid, onProgress: onProgress) })
+            for: uid, onProgress: onProgress, limit: { $0.enforceOriginalsLimit(ifCurrent: $1) }, decode: { _ in () },
+            load: { try await media.originalData(for: uid, onProgress: onProgress) }
+        ).data
     }
 
-    /// Decrypted preview bytes, cache-first; the cache holds previews and keeps its own fixed limit. A photo that is
-    /// not in Proton yet opens from its local source and stays out of the cache. A cached preview that is not usable
-    /// loads again and is replaced.
-    package func previewData(
-        for uid: PhotoUID, isUsable: @escaping @Sendable (Data) -> Bool
-    ) async throws -> Data {
-        guard !uid.isLocalPending else { return try await media.preview(for: uid) }
-        return try await data(for: uid, isUsable: isUsable) { try await media.preview(for: uid) }
+    /// What `decode` makes of the preview, cache-first; the cache holds previews and keeps its own fixed limit. A cached
+    /// preview that does not decode loads again and is replaced. A photo that is not in Proton yet opens from its local
+    /// source and stays out of the cache.
+    public func preview<Decoded: Sendable>(
+        for uid: PhotoUID, decode: @escaping @Sendable (Data) -> Decoded?
+    ) async throws -> Decoded? {
+        let source = uid.isLocalPending ? Self(media: media, cache: nil, policy: policy) : self
+        return try await source.data(for: uid, decode: decode) { try await media.preview(for: uid) }.decoded
     }
 
-    private func data(
+    private func data<Decoded: Sendable>(
         for uid: PhotoUID,
         onProgress: @Sendable (Double) -> Void = { _ in },
         limit: @escaping @Sendable (ThumbnailCache, CacheWriterGeneration.Token) -> Void = { _, _ in },
-        isUsable: @escaping @Sendable (Data) -> Bool = { _ in true },
+        decode: @escaping @Sendable (Data) -> Decoded?,
         load: () async throws -> Data
-    ) async throws -> Data {
+    ) async throws -> (data: Data, decoded: Decoded?) {
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
         if let cache {
             let readGeneration = cache.captureWriterGeneration()
             // Encrypted read + AES-GCM decrypt off the caller's actor; bump LRU on a hit.
-            let cached = await Task.detached(priority: .userInitiated) { () -> Data? in
+            let cached = await Task.detached(priority: .userInitiated) { () -> (Data, Decoded)? in
                 guard cache.isCurrentWriterGeneration(readGeneration) else { return nil }
-                guard let data = cache.diskData(for: uid), isUsable(data) else { return nil }
+                guard let data = cache.diskData(for: uid), let decoded = decode(data) else { return nil }
                 guard cache.isCurrentWriterGeneration(readGeneration) else { return nil }
                 _ = cache.touch(uid, ifCurrent: readGeneration)
-                return data
+                return (data, decoded)
             }.value
             if let cached {
                 guard leaseIsCurrent(), cache.isCurrentWriterGeneration(readGeneration) else {
@@ -134,7 +135,8 @@ public struct EncryptedOriginalProvider: Sendable {
                 throw EncryptedOriginalProviderError.sessionInvalidated
             }
         }
+        let decoded = await Task.detached(priority: .userInitiated) { decode(data) }.value
         guard leaseIsCurrent() else { throw EncryptedOriginalProviderError.sessionInvalidated }
-        return data
+        return (data, decoded)
     }
 }

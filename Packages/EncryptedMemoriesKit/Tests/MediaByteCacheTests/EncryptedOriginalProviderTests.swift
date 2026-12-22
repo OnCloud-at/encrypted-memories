@@ -120,22 +120,23 @@ private final class ProgressBox: @unchecked Sendable {
         #expect(cache.diskData(for: u) == net)  // stored for later viewer/export reuse
     }
 
-    /// A preview loads once, and again when the cached one is not usable. A photo that is not in Proton yet never enters
-    /// the cache.
+    /// A preview loads once, and again when the cached one does not decode. A photo that is not in Proton yet never
+    /// enters the cache.
     @Test func aPreviewLoadsOnceAndAPendingPhotoIsNotStored() async throws {
         let cache = makeCache()
         let spy = SpyMediaProvider(bytes: Data("preview".utf8))
         let helper = EncryptedOriginalProvider(media: spy, cache: cache, policy: .persisting)
+        let decode: @Sendable (Data) -> String? = { $0 == spy.bytes ? "preview" : nil }
         let pending = PhotoUID(localPending: .photoLibrary, identifier: "pending")
         for _ in 0..<2 {
-            #expect(try await helper.previewData(for: uid("photo"), isUsable: { $0 == spy.bytes }) == spy.bytes)
-            #expect(try await helper.previewData(for: pending, isUsable: { _ in true }) == spy.bytes)
+            #expect(try await helper.preview(for: uid("photo"), decode: decode) == "preview")
+            #expect(try await helper.preview(for: pending, decode: decode) == "preview")
         }
         #expect(await spy.previewCallCount == 3)
         #expect(!cache.has(pending))
 
         cache.storeToDisk(Data("damaged".utf8), for: uid("photo"))
-        #expect(try await helper.previewData(for: uid("photo"), isUsable: { $0 == spy.bytes }) == spy.bytes)
+        #expect(try await helper.preview(for: uid("photo"), decode: decode) == "preview")
         #expect(cache.diskData(for: uid("photo")) == spy.bytes)
     }
 

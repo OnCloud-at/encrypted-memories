@@ -692,10 +692,11 @@ public final class PhotoViewerModel {
 
     /// The preview, from disk when it is there, so the viewer stays browseable offline.
     private func loadPreviewImage(_ uid: PhotoUID) async -> NSImage? {
-        guard sessionIsCurrent(), let data = try? await previewProvider.previewData(for: uid), sessionIsCurrent()
+        guard sessionIsCurrent(),
+            let preview = try? await previewProvider.preview(for: uid, decode: { Self.decodePreviewImage($0) }),
+            sessionIsCurrent()
         else { return nil }
-        let preview = await Task.detached(priority: .userInitiated) { Self.decodePreviewImage(data) }.value
-        return sessionIsCurrent() ? preview : nil
+        return preview
     }
 
     // MARK: - Media resolution (image vs video)
