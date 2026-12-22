@@ -120,7 +120,11 @@
             // true count so a 30-photo pin doesn't masquerade as a single picture.
             view.setCount(photo.memberCount)
             if image == nil {
-                requestThumbnailIfNeeded(photo.uid)
+                // The resident case is answered by the sync `thumbnail()` check above; the loads skip a photo whose
+                // load still runs.
+                thumbnailLoads.requestIfNeeded(photo.uid, load: loadThumbnail) { [weak self] image, uid in
+                    self?.applyLoadedThumbnail(image, for: uid)
+                }
             }
             return view
         }
@@ -139,14 +143,6 @@
                     }
                 }
                 mapView.deselectAnnotation(view.annotation, animated: false)
-            }
-        }
-
-        private func requestThumbnailIfNeeded(_ uid: PhotoUID) {
-            // The resident case is answered by the sync `thumbnail()` check in `viewFor`; the loads skip a photo whose
-            // load still runs.
-            thumbnailLoads.requestIfNeeded(uid, load: loadThumbnail) { [weak self] image, uid in
-                self?.applyLoadedThumbnail(image, for: uid)
             }
         }
 

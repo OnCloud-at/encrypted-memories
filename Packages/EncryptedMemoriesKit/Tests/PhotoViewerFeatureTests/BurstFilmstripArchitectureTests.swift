@@ -23,7 +23,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
             index: 0,
             feed: ThumbnailFeed(
                 cache: ThumbnailCache(namespace: "burst-navigation-\(UUID().uuidString)", rootDirectory: root),
-                loader: EmptyThumbnailLoader()
+                loader: MetadataEmptyThumbnailLoader()
             ),
             media: FailingMediaProvider(),
             burstProvider: StaticBurstProvider(items: burst)
@@ -59,7 +59,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
             index: 0,
             feed: ThumbnailFeed(
                 cache: ThumbnailCache(namespace: "uid-page-selection-\(UUID().uuidString)", rootDirectory: root),
-                loader: EmptyThumbnailLoader()
+                loader: MetadataEmptyThumbnailLoader()
             ),
             media: FailingMediaProvider()
         )
@@ -98,7 +98,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                     cache: ThumbnailCache(
                         namespace: "burst-failed-download-\(UUID().uuidString)",
                         rootDirectory: Self.cacheRoot("burst-failed-download")),
-                    loader: EmptyThumbnailLoader()
+                    loader: MetadataEmptyThumbnailLoader()
                 ),
                 media: FailingMediaProvider(),
                 burstProvider: FailingBurstProvider()
@@ -158,7 +158,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                     cache: ThumbnailCache(
                         namespace: "burst-unconfirmed-download-\(UUID().uuidString)",
                         rootDirectory: Self.cacheRoot("burst-unconfirmed-download")),
-                    loader: EmptyThumbnailLoader()
+                    loader: MetadataEmptyThumbnailLoader()
                 ),
                 media: FailingMediaProvider(),
                 burstProvider: StaticBurstProvider(items: answer)
@@ -206,7 +206,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 cache: ThumbnailCache(
                     namespace: "burst-lone-frame-\(UUID().uuidString)",
                     rootDirectory: Self.cacheRoot("burst-lone-frame")),
-                loader: EmptyThumbnailLoader()
+                loader: MetadataEmptyThumbnailLoader()
             ),
             media: FailingMediaProvider(),
             burstProvider: StaticBurstProvider(items: [loneFrame])
@@ -241,7 +241,7 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
                 cache: ThumbnailCache(
                     namespace: "burst-loading-download-\(UUID().uuidString)",
                     rootDirectory: Self.cacheRoot("burst-loading-download")),
-                loader: EmptyThumbnailLoader()
+                loader: MetadataEmptyThumbnailLoader()
             ),
             media: FailingMediaProvider(),
             burstProvider: provider
@@ -271,12 +271,6 @@ final class BurstFilmstripArchitectureTests: XCTestCase {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root
     }
-}
-
-private struct EmptyThumbnailLoader: ThumbnailBatchLoader {
-    func loadThumbnails(
-        for uids: [PhotoUID], onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
-    ) async -> ThumbnailBatchLoadResult { .delivered }
 }
 
 private struct FailingMediaProvider: FullMediaProvider {

@@ -2,8 +2,8 @@ import CoreGraphics
 import PhotosCore
 
 /// Shared, platform-neutral policy for the full-screen viewer's staged, bounded image loading. No platform
-/// re-derives "how big to decode" or "how far from the current page to load." Platform adapters own the fetch,
-/// the decode call, and the cache; the sizes/tiers/window live here.
+/// re-derives "how big to decode." Platform adapters own the fetch, the decode call, and the cache; the sizes live
+/// here.
 ///
 /// The staging is **thumbnail to preview to original on demand**. The grid thumbnail shows
 /// instantly; the current page then loads a mid-size `preview` decoded to a screen-bounded size; the full original
@@ -23,10 +23,6 @@ public enum ViewerImageLoadPolicy {
         }
     }
 
-    /// Which quality tier is on screen for a page. `thumbnail` is the instant grid image (soft, upscaled);
-    /// `preview` is the bounded mid-size display decode; `original` is the deferred full-resolution decode.
-    public enum Tier: String, Sendable { case thumbnail, preview, original }
-
     /// Decode headroom over the fit-to-screen size, so a moderate pinch-zoom stays crisp without decoding the full
     /// original. Bounded on purpose - the original is never decoded just because a page appeared.
     public static let displayZoomHeadroom: CGFloat = 2
@@ -39,15 +35,6 @@ public enum ViewerImageLoadPolicy {
     /// (≤ 6144 longest side) while capping monster panoramas/48 MP originals at ~6144×4608·4 ≈ 113 MB -
     /// transient (one page, replaces the display entry in the same cost-limited cache).
     public static let maxZoomedPixelSize = 6144
-
-    /// How many pages either side of the current one may load their display image. `0` = current only (the tightest
-    /// bound: no fetch/decode fan-out to swipe-preview neighbours).
-    public static let loadNeighborRadius = 0
-
-    /// Whether a page at `distanceFromCurrent` (|pageIndex − currentIndex|) may load its display image now.
-    public static func shouldLoadDisplay(distanceFromCurrent: Int) -> Bool {
-        distanceFromCurrent <= loadNeighborRadius
-    }
 
     /// A progressive viewer may replace its visible image only when the candidate has at least as many pixels
     /// along its longest side. This keeps a transition-sized preview from replacing a sharper grid thumbnail.

@@ -120,7 +120,9 @@ public struct LibraryMapView: NSViewRepresentable {
             // burst); show its true count so a multi-photo pin doesn't masquerade as a single picture.
             view.setCount(photo.memberCount)
             if image == nil {
-                requestThumbnailIfNeeded(photo.uid)
+                thumbnailLoads.requestIfNeeded(photo.uid, load: loadThumbnail) { [weak self] image, uid in
+                    self?.applyLoadedThumbnail(image, for: uid)
+                }
             }
             return view
         }
@@ -132,12 +134,6 @@ public struct LibraryMapView: NSViewRepresentable {
                 case .cluster(let uids, let coordinate): onSelectCluster(uids, coordinate)
                 }
                 mapView.deselectAnnotation(view.annotation, animated: false)
-            }
-        }
-
-        private func requestThumbnailIfNeeded(_ uid: PhotoUID) {
-            thumbnailLoads.requestIfNeeded(uid, load: loadThumbnail) { [weak self] image, uid in
-                self?.applyLoadedThumbnail(image, for: uid)
             }
         }
 

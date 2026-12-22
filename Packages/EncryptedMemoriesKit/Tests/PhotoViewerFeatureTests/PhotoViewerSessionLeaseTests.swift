@@ -26,12 +26,6 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
         }
     }
 
-    private struct EmptyLoader: ThumbnailBatchLoader {
-        func loadThumbnails(
-            for uids: [PhotoUID], onLoaded: @Sendable @escaping (PhotoUID, Data) -> Void
-        ) async -> ThumbnailBatchLoadResult { .delivered }
-    }
-
     private func makeCache() -> ThumbnailCache {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("EncryptedMemoriesKit-lease-\(UUID().uuidString)", isDirectory: true)
@@ -52,7 +46,7 @@ final class PhotoViewerSessionLeaseTests: XCTestCase {
             mediaType: "image/jpeg")
         return PhotoViewerModel(
             items: [item], index: 0,
-            feed: ThumbnailFeed(cache: makeCache(), loader: EmptyLoader()),
+            feed: ThumbnailFeed(cache: makeCache(), loader: MetadataEmptyThumbnailLoader()),
             media: media, previewCache: previewCache, originalsCache: originalsCache)
     }
 

@@ -12,12 +12,6 @@ import XCTest
 /// family, appearance and redaction, composites it over black and checks the pixels.
 @MainActor
 final class OnThisDayWidgetRenderTests: XCTestCase {
-    static let families: [(name: String, family: WidgetFamily, size: CGSize)] = [
-        ("small", .systemSmall, CGSize(width: 170, height: 170)),
-        ("medium", .systemMedium, CGSize(width: 364, height: 170)),
-        ("large", .systemLarge, CGSize(width: 364, height: 382)),
-    ]
-    static let schemes: [(name: String, scheme: ColorScheme)] = [("light", .light), ("dark", .dark)]
     static let redactions: [(name: String, reasons: RedactionReasons)] = [
         ("none", []), ("placeholder", .placeholder), ("privacy", .privacy),
     ]
@@ -59,8 +53,8 @@ final class OnThisDayWidgetRenderTests: XCTestCase {
         var failures: [String] = []
         var lines: [String] = []
         for state in Self.states {
-            for family in Self.families {
-                for scheme in Self.schemes {
+            for family in OnThisDayWidgetTextCheck.families {
+                for scheme in OnThisDayWidgetTextCheck.schemes {
                     for redaction in Self.redactions {
                         let name = "\(state.name)-\(family.name)-\(scheme.name)-\(redaction.name)"
                         let stats = try WidgetPixelStats.render(
@@ -136,7 +130,7 @@ final class OnThisDayWidgetRenderTests: XCTestCase {
     /// Preparing and locked show the title and the artwork unredacted: the placeholder redaction changes no pixel.
     func testPreparingAndLockedShowTheTitleUnredacted() throws {
         for state in Self.states where ["preparing", "locked"].contains(state.name) {
-            for family in Self.families {
+            for family in OnThisDayWidgetTextCheck.families {
                 let root = OnThisDayWidgetRoot(entry: state.entry, family: family.family)
                 let plain = try WidgetPixelStats.render(root.composedForTesting, size: family.size)
                 let redacted = try WidgetPixelStats.render(
@@ -155,7 +149,7 @@ final class OnThisDayWidgetRenderTests: XCTestCase {
                 let name = "artwork-\(isDark ? "dark" : "light")\(increasedContrast ? "-increased-contrast" : "")"
                 let stats = try WidgetPixelStats.render(
                     OnThisDayWidgetArtworkFill(isDark: isDark, increasedContrast: increasedContrast),
-                    size: Self.families[0].size)
+                    size: OnThisDayWidgetTextCheck.families[0].size)
                 XCTAssertTrue(stats.isDesignedImage, "\(name): \(stats)")
                 try stats.export(named: name, to: WidgetPixelStats.exportDirectory)
             }
