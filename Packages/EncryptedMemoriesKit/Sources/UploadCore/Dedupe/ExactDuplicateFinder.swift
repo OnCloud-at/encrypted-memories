@@ -63,6 +63,7 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
     public let storedDetails: Set<StoredDetail>
     public let isFavorite: Bool?
     public let categoryTags: Set<Int>?
+    public let relatedFileCount: Int
     /// The merge can add an attached file to the photo. Proton refuses one for a photo that is in an album (code
     /// 200303), while an album takes a photo together with its files. Only own albums count: for an album of another
     /// person the refusal is not proven, so Proton decides. A shared photo would show the file to others.
@@ -73,7 +74,8 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
     public init(
         isShared: Bool, byteSize: Int64?, albums: [SeriesAlbumReference] = [],
         fingerprint: ExactDuplicateFingerprint = ExactDuplicateFingerprint(), hasUnreadableDetails: Bool = false,
-        storedDetails: Set<StoredDetail> = [], isFavorite: Bool? = nil, categoryTags: Set<Int>? = nil
+        storedDetails: Set<StoredDetail> = [], isFavorite: Bool? = nil, categoryTags: Set<Int>? = nil,
+        relatedFileCount: Int = 0
     ) {
         self.isShared = isShared
         self.byteSize = byteSize
@@ -83,6 +85,7 @@ public struct ExactDuplicateNodeFacts: Sendable, Equatable {
         self.storedDetails = storedDetails.filter { $0.isDetail(capturedAt: fingerprint.captureTime) }
         self.isFavorite = isFavorite
         self.categoryTags = categoryTags
+        self.relatedFileCount = relatedFileCount
     }
 }
 
@@ -230,6 +233,8 @@ public enum ExactDuplicateKeepReason: String, Sendable, Equatable {
     case unreadable
     /// A related file, such as a Live Photo video or an original, has no copy under the kept photo.
     case relatedFileWithoutTwin
+    /// The kept photo is in an album, so Proton takes no related file for it. The same merge fails again each time.
+    case albumRefusesFile
     /// The extra file could not be copied safely; its source remains active.
     case copyFailed
     /// The copy follows the saved mobile-data setting and waits for Wi-Fi.
@@ -398,10 +403,11 @@ public struct ExactDuplicateKeepFacts: Sendable, Equatable {
     /// copies, so this fact never ranks.
     public var isNamedByManifest: Bool
     public var captureDate: Date?
+    public var relatedFileCount: Int
 
     public init(
         isInOwnAlbum: Bool, isFavorite: Bool, isNamedByManifest: Bool, captureDate: Date?, isShared: Bool = false,
-        isInSharedAlbum: Bool = false
+        isInSharedAlbum: Bool = false, relatedFileCount: Int = 0
     ) {
         self.isShared = isShared
         self.isInSharedAlbum = isInSharedAlbum
@@ -409,6 +415,7 @@ public struct ExactDuplicateKeepFacts: Sendable, Equatable {
         self.isFavorite = isFavorite
         self.isNamedByManifest = isNamedByManifest
         self.captureDate = captureDate
+        self.relatedFileCount = relatedFileCount
     }
 }
 
@@ -851,7 +858,8 @@ public struct ExactDuplicateFinder: Sendable {
             isInOwnAlbum: (node?.albums ?? []).contains { $0.volumeID == ownVolumeID },
             isFavorite: favorites.contains(member), isNamedByManifest: isNamedByManifest,
             captureDate: node?.fingerprint.captureTime ?? knownDate, isShared: node?.isShared == true,
-            isInSharedAlbum: (node?.albums ?? []).contains { $0.volumeID != ownVolumeID })
+            isInSharedAlbum: (node?.albums ?? []).contains { $0.volumeID != ownVolumeID },
+            relatedFileCount: node?.relatedFileCount ?? 0)
     }
 
     /// Ranks the photo to keep first: a shared photo, a photo in an album that another person shares, a photo in an
@@ -1409,7 +1417,8 @@ public struct ExactDuplicateFinder: Sendable {
                             member: member, source: compound,
                             missing: Self.missingRelated(compound, under: keptCompound)))
                 } else {
-                    plan.keptDuplicates[member] = .relatedFileWithoutTwin
+                    plan.keptDuplicates[member] =
+                        facts[kept]?.isShared == true ? .relatedFileWithoutTwin : .albumRefusesFile
                 }
                 continue
             }

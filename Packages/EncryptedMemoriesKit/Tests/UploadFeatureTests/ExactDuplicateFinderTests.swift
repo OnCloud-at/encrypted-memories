@@ -489,7 +489,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
     func testAKeptCopyThatTakesNoFilesAndASharedSourceCopyNothing() async throws {
         for (name, reason) in [
             ("kept shared", ExactDuplicateKeepReason.relatedFileWithoutTwin),
-            ("kept in an album", .relatedFileWithoutTwin), ("source shared", .shared),
+            ("kept in an album", .albumRefusesFile), ("source shared", .shared),
         ] {
             server = EditScenarioServer()
             let setup = try copyingScenario(downloads: 0, uploads: 0)

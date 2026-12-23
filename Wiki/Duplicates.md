@@ -55,7 +55,7 @@ If one copy has every detail of the others, the app suggests that copy. Select *
 
 If another copy has an attached file that the suggested copy lacks, for example the original of an edited photo, the app copies the file to the suggested copy first. This follows your mobile data setting. If the file cannot be copied, every copy of the group stays.
 
-Proton does not add a file to a photo that is already in an album. If the suggested copy is in one of your albums and lacks the file, every copy of the group stays. To merge the group, choose the copy that has the file. It then gets the albums of the other copies.
+Proton does not add a file to a photo that is already in an album. If the suggested copy is in one of your albums and lacks the file, every copy of the group stays. **Merge All** leaves such a group out.
 
 You can also choose the copy yourself. Select the circle on the copy, then **Keep This Copy** below the group. The app asks you before it moves anything. The other copies move to Recently Deleted, and their differing details, such as date or place, go with them. Favorites, albums, and attached files still reach the copy that stays. **Merge All** leaves a group in which you chose another copy than the suggested one.
 

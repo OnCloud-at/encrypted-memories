@@ -1866,6 +1866,42 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertEqual(model.groups.last?.keptReason, .relatedFileWithoutTwin)
     }
 
+    /// Proton takes no file for a kept copy in an album. Merge All does not try such a group again, and the review
+    /// list does not suggest one whose facts already show the case.
+    func testAGroupThatAnAlbumKeepsFromMergingLeavesMergeAllAndTheSuggestions() async throws {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
+        finder.outcomes["B"] = .merged(kept: b1, trashed: [], keptDuplicates: [b2: .albumRefusesFile])
+        let (exact, _) = makeModel(finder)
+        await exact.load()
+        await exact.merge(groupID: "B")
+        XCTAssertEqual(exact.notice?.message, L10n.string("duplicates.kept_reason_copy_failed"))
+        await exact.mergeAll()
+        XCTAssertEqual(finder.merges.map(\.group), ["B", "A"])
+        exact.keep(b2, inGroup: "B")
+        await exact.mergeAll()
+        XCTAssertEqual(finder.merges.last, .init(group: "B", kept: b2), "another copy can take the group along")
+
+        for (inAlbum, files, isSuggested) in [(true, 1, false), (false, 1, true), (true, 0, true)] {
+            let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+            let model = makeSuggestionModel(finder)
+            let facts = { (isInAlbum: Bool, files: Int) in
+                ExactDuplicateKeepFacts(
+                    isInOwnAlbum: isInAlbum, isFavorite: false, isNamedByManifest: false, captureDate: nil,
+                    relatedFileCount: files)
+            }
+            finder.facts = ["A": [a1: facts(false, files), a2: facts(inAlbum, 0), a3: facts(false, 0)]]
+            await model.load(checkAllGroups: true)
+            let group = try XCTUnwrap(model.reviewGroup(.differing, id: "A"))
+
+            XCTAssertEqual(
+                model.keepSuggestions(in: .differing, item: libraryItem()).map(\.keep), isSuggested ? [a2] : [])
+            XCTAssertEqual(
+                model.keepAbsence(of: group, in: .differing, item: libraryItem()),
+                isSuggested ? nil : .refused(.albumRefusesFile))
+            XCTAssertTrue(model.canChoose(in: group, of: .differing, item: libraryItem()))
+        }
+    }
+
     func testAMergeRemovesOnlyTheTrashedMembersAndThePersonCanKeepAnotherPhoto() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         finder.outcomes["A"] = .merged(kept: a1, trashed: [a2], keptDuplicates: [a3: .pendingEditReplacement])
@@ -3021,7 +3057,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
     func testAKeepThatTheMergeRefusesTellsWhyAndHidesTheSuggestionUntilTheGroupChanges() async throws {
         let refusals: [ExactDuplicateMergeOutcome] =
             [
-                ExactDuplicateKeepReason.shared, .unreadable, .relatedFileWithoutTwin,
+                ExactDuplicateKeepReason.shared, .unreadable, .relatedFileWithoutTwin, .albumRefusesFile,
                 .neededByLocalSource, .pendingEditReplacement, .waitingForWiFi,
             ].map { .merged(kept: a2, trashed: [], keptDuplicates: [a1: $0, a3: .keptWithItsGroup]) }
             + [.skipped(.keptDetailsChanged), .skipped(.groupChanged), .skipped(.keptUnreadable)]
@@ -3052,6 +3088,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let sentences: [ExactDuplicateKeepReason: String] = [
                 .shared: "duplicates.keep_none_shared", .unreadable: "duplicates.keep_none_unreadable",
                 .relatedFileWithoutTwin: "duplicates.keep_none_related_file",
+                .albumRefusesFile: "duplicates.kept_reason_copy_failed",
                 .neededByLocalSource: "duplicates.keep_none_needed_here",
                 .pendingEditReplacement: "duplicates.kept_reason_pending_edit",
                 .waitingForWiFi: "duplicates.kept_reason_waiting_for_wifi",

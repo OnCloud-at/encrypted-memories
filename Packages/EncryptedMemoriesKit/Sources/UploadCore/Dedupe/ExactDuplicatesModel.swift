@@ -216,7 +216,8 @@ public enum ExactDuplicateMergeNotice: Equatable, Sendable {
     public var message: String {
         switch self {
         case .keptDuplicates(_, .relatedFileWithoutTwin): L10n.string("duplicates.kept_reason_related_file")
-        case .keptDuplicates(_, .copyFailed): L10n.string("duplicates.kept_reason_copy_failed")
+        case .keptDuplicates(_, .copyFailed), .keptDuplicates(_, .albumRefusesFile):
+            L10n.string("duplicates.kept_reason_copy_failed")
         case .keptDuplicates(_, .waitingForWiFi): L10n.string("duplicates.kept_reason_waiting_for_wifi")
         case .keptDuplicates(_, .deviceStorageFull): L10n.string("duplicates.kept_reason_device_storage")
         case .keptDuplicates(_, .protonStorageFull): L10n.string("duplicates.kept_reason_proton_storage")
@@ -566,6 +567,8 @@ public final class ExactDuplicatesModel {
     @ObservationIgnored private var presentedSuggestions: [String: KeepSuggestion] = [:]
     @ObservationIgnored private var presentedSuggestionLibraryRevision: UInt64?
     private var sharedReviewMembers: Set<PhotoUID> = []
+    /// The facts of each copy that a ranking read, with the same life as `knownFingerprints`.
+    @ObservationIgnored private var reviewFacts: [PhotoUID: ExactDuplicateKeepFacts] = [:]
     private var checkedRawTagMembers: Set<PhotoUID> = []
     private var rawReviewTags: [PhotoUID: Set<Int>] = [:]
     @ObservationIgnored private var freshlyRankedGroups: [String: [PhotoUID]] = [:]
@@ -1120,6 +1123,13 @@ public final class ExactDuplicatesModel {
             return .noSuggestion(.refused(.unreadable))
         }
         if sources.contains(where: sharedReviewMembers.contains) { return .noSuggestion(.refused(.shared)) }
+        // More files under another copy: at least one is missing, and the album of the kept copy refuses it.
+        if let keptFacts = reviewFacts[kept], keptFacts.isInOwnAlbum,
+            sources.contains(where: { reviewFacts[$0].map { $0.relatedFileCount > keptFacts.relatedFileCount } == true }
+            )
+        {
+            return .noSuggestion(.refused(.albumRefusesFile))
+        }
         if group.members.contains(where: checkedRawTagMembers.contains) {
             guard let tags = rawReviewTags[kept], sources.allSatisfy({ rawReviewTags[$0] != nil }) else {
                 return .noSuggestion(.detailsUnknown)
@@ -1520,7 +1530,9 @@ public final class ExactDuplicatesModel {
         case .refused(.neededByLocalSource): L10n.string("duplicates.keep_none_needed_here")
         // The sentences of the merge name no single copy, so they fit a whole group.
         case .refused(let reason?)
-        where [.pendingEditReplacement, .waitingForWiFi, .deviceStorageFull, .protonStorageFull].contains(reason):
+        where [
+            .albumRefusesFile, .pendingEditReplacement, .waitingForWiFi, .deviceStorageFull, .protonStorageFull,
+        ].contains(reason):
             ExactDuplicateMergeNotice.keptDuplicates(count: 1, reason: reason).message
         case .refused(_?), .refused(nil): L10n.string("duplicates.keep_none_refused")
         }
@@ -1909,6 +1921,7 @@ public final class ExactDuplicatesModel {
                 checkedRawTagMembers.removeAll()
                 rawReviewTags.removeAll()
                 sharedReviewMembers.removeAll()
+                reviewFacts.removeAll()
                 freshlyRankedGroups.removeAll()
                 refusedKeepSuggestions.removeAll()
             }
@@ -2214,6 +2227,7 @@ public final class ExactDuplicatesModel {
         for member in fingerprints.keys {
             knownStoredDetails[member] = storedDetails[member]
             if let fact = facts[member] {
+                reviewFacts[member] = fact
                 if fact.isShared || fact.isInSharedAlbum {
                     sharedReviewMembers.insert(member)
                 } else {
@@ -2231,6 +2245,7 @@ public final class ExactDuplicatesModel {
         knownStoredDetails = knownStoredDetails.filter { members.contains($0.key) }
         rawReviewTags = rawReviewTags.filter { members.contains($0.key) }
         sharedReviewMembers.formIntersection(members)
+        reviewFacts = reviewFacts.filter { members.contains($0.key) }
         checkedRawTagMembers.formIntersection(members)
         keepChoices = keepChoices.filter { members.contains($0.value.keep) }
         freshlyRankedGroups = freshlyRankedGroups.filter { scannedByHash[$0.key]?.members == $0.value }
@@ -2332,6 +2347,7 @@ public final class ExactDuplicatesModel {
             knownStoredDetails[member] = nil
             rawReviewTags[member] = nil
             sharedReviewMembers.remove(member)
+            reviewFacts[member] = nil
             checkedRawTagMembers.remove(member)
         }
         updateDifferingGroups(for: hashes)
@@ -2453,9 +2469,10 @@ public final class ExactDuplicatesModel {
     /// Merges every group shown, batch by batch, with progress. The screen shows the outcome of each batch before the
     /// next one starts. Stop cancels owned copies and lets the rest of the batch finish. The run also ends after a batch in which no
     /// group merged, for example without a connection. A run does not survive the app: it never resumes after a quit.
+    /// A group that an album keeps from merging stays out until the person chooses another copy.
     public func mergeAll() async {
         guard canMerge else { return }
-        await merge(groups, all: true)
+        await merge(groups.filter { $0.keptReason != .albumRefusesFile || $0.isKeptChosen }, all: true)
     }
 
     /// Ends this account's ownership. Owned copies stop; other batch work joins before ownership ends.
@@ -2963,7 +2980,8 @@ public final class ExactDuplicatesModel {
         in reasons: some Collection<ExactDuplicateKeepReason>
     ) -> ExactDuplicateKeepReason? {
         let order: [ExactDuplicateKeepReason] = [
-            .differentDetails, .relatedFileWithoutTwin, .deviceStorageFull, .protonStorageFull, .copyFailed,
+            .differentDetails, .relatedFileWithoutTwin, .albumRefusesFile, .deviceStorageFull, .protonStorageFull,
+            .copyFailed,
             .waitingForWiFi, .pendingEditReplacement, .neededByLocalSource, .shared,
             .unreadable, .keptWithItsGroup,
         ]
