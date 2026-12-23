@@ -145,6 +145,41 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         XCTAssertEqual(nodeReads, 2, "no photo is read again")
     }
 
+    func testMomentsReadTheNewestRunsUpToTheirLimitAndOnlyWhatACoolDeviceCanSave() async throws {
+        let (old, new) = (seedPossiblePair("old"), seedPossiblePair("new", second: 60))
+        for uid in old + new {
+            server.setFingerprint(
+                .possiblePhoto(latitude: 47, longitude: 15, second: new.contains(uid) ? 60 : 0), of: uid)
+        }
+        setLibrary([old, new])
+        publishIndex(eventID: "event-1")
+        let moments = PossibleDuplicatePolicy(rule: .sameMoment, includesVideos: true, readLimit: 3)
+        let finder = finder(cache: try openCache())
+        for device in [
+            LibraryRuntimeSnapshot(thermalLevel: .serious), LibraryRuntimeSnapshot(memoryPressure: .warning),
+        ] {
+            var waiting = finder
+            waiting.runtimeState = LibraryRuntimeState(initial: device)
+            let paused = await waiting.possibleDuplicates(excluding: [], policy: moments)
+            XCTAssertNil(paused, "a hot device, or one short of memory, keeps the last list")
+        }
+        XCTAssertEqual(nodeReads, 0)
+
+        let first = await finder.possibleDuplicates(excluding: [], policy: moments)
+        XCTAssertEqual(first?.groups.map(\.members), [new], "the older run does not fit the limit")
+        let second = await finder.possibleDuplicates(excluding: [], policy: moments)
+        XCTAssertEqual(second?.groups.map(\.members), [new, old], "the next check reads the rest")
+        let short = PossibleDuplicatePolicy(rule: .sameMoment, includesVideos: true, readLimit: 3, listLimit: 1)
+        let limited = await finder.possibleDuplicates(excluding: [], policy: short)
+        XCTAssertEqual(limited?.groups.map(\.members), [new], "a full list ends the check before the older part")
+        XCTAssertEqual(nodeReads, 4)
+
+        publishIndex(eventID: "event-2")
+        let moved = await finder.possibleDuplicates(excluding: [], policy: moments)
+        XCTAssertNil(moved, "nothing could be saved for the old cursor")
+        XCTAssertEqual(nodeReads, 4)
+    }
+
     func testAnEventDropsTheSavedFactsOfTheChangedPhotoOnly() async throws {
         let pair = seedPossiblePair("one")
         setLibrary([pair])

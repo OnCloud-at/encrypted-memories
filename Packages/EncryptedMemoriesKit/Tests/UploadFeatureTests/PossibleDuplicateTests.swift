@@ -24,11 +24,11 @@ final class PossibleDuplicateTests: XCTestCase {
     /// The shared details with a place, which most of these tests compare.
     private func details(
         camera: String? = "Camera", width: Int? = 4000, height: Int? = 3000, latitude: Double? = 47.0,
-        longitude: Double? = 15.0, type: String = "image/jpeg", duration: Double? = nil
+        longitude: Double? = 15.0, type: String = "image/jpeg", duration: Double? = nil, second: TimeInterval = 0
     ) -> ExactDuplicateFingerprint {
         .possiblePhoto(
             type: type, camera: camera, width: width, height: height, latitude: latitude, longitude: longitude,
-            duration: duration)
+            duration: duration, second: second)
     }
 
     // MARK: - Candidates from the library, before any request
@@ -85,7 +85,48 @@ final class PossibleDuplicateTests: XCTestCase {
             "the identical list already holds a2, and x1 and x2 are one file twice")
     }
 
+    func testRunsFollowEachOtherWithinTheWindowAndEndAtTheirSizeLimit() {
+        let seconds = { (node: String, offset: Double) in self.photo(node, at: self.second.addingTimeInterval(offset)) }
+        let items = [
+            seconds("b", 10), seconds("a", 0), seconds("later", 21), seconds("copy", 5),
+            photo("v1", at: second, type: "video/mp4"),
+            photo("v2", at: second.addingTimeInterval(9), type: "video/mp4"),
+            photo("burst", at: second, tags: [.bursts]), seconds("new1", 100), seconds("new2", 101),
+        ]
+        XCTAssertEqual(
+            PossibleDuplicateCandidates.runs(
+                of: items, excluding: [[uid("a"), uid("copy")]], includesVideos: true),
+            [[uid("new1"), uid("new2")], [uid("a"), uid("b")], [uid("v1"), uid("v2")]],
+            "the newest run comes first, and eleven seconds end a run")
+        let dense = (0..<60).map { photo("p\($0)") }
+        XCTAssertEqual(
+            PossibleDuplicateCandidates.runs(of: dense, excluding: [], includesVideos: true).map(\.count), [50, 10])
+    }
+
     // MARK: - The decision after the reads
+
+    func testPhotosOfTheSameMomentNeedAShortTimeAndDistanceTheCameraAndAPlace() {
+        let policy = PossibleDuplicatePolicy(rule: .sameMoment, includesVideos: true)
+        func isPair(_ first: ExactDuplicateFingerprint, _ other: ExactDuplicateFingerprint) -> Bool {
+            !policy.groups(of: [[uid("a"), uid("b")]], fingerprints: [uid("a"): first, uid("b"): other]).isEmpty
+        }
+        XCTAssertTrue(isPair(details(), details(second: 10)))
+        XCTAssertFalse(isPair(details(), details(second: 11)))
+        XCTAssertTrue(isPair(details(), details(latitude: 47.0017)), "189 m")
+        XCTAssertFalse(isPair(details(), details(latitude: 47.0019)), "212 m")
+        XCTAssertTrue(isPair(details(), details(longitude: 15.0025)), "a degree of longitude is shorter here")
+        XCTAssertTrue(isPair(details(longitude: 179.9999), details(longitude: -179.9999)))
+        XCTAssertFalse(isPair(details(), details(camera: "Other")))
+        XCTAssertFalse(isPair(details(), details(width: 3000)))
+        XCTAssertFalse(isPair(details(latitude: nil), details(latitude: nil)), "an unknown place is never near")
+    }
+
+    func testDamagedDimensionsCompareWithoutAnOverflow() {
+        let policy = PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true)
+        let damaged = details(width: .max, height: .max)
+        XCTAssertEqual(
+            policy.groups(of: [[uid("a"), uid("b")]], fingerprints: [uid("a"): damaged, uid("b"): details()]), [])
+    }
 
     func testTheStrictRuleNeedsTheSameCameraAndDimensionsInEitherOrientation() {
         let policy = PossibleDuplicatePolicy(rule: .strict, includesVideos: true)

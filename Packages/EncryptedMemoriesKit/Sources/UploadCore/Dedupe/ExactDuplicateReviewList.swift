@@ -8,6 +8,8 @@ public enum ExactDuplicateReviewList: String, CaseIterable, Sendable, Hashable, 
     case differing
     /// Different files that are possibly the same photo.
     case possible
+    /// Different files that were taken moments apart.
+    case moments
 
     public var id: String { rawValue }
 
@@ -16,6 +18,7 @@ public enum ExactDuplicateReviewList: String, CaseIterable, Sendable, Hashable, 
         switch self {
         case .differing: L10n.string("duplicates.differing_title")
         case .possible: L10n.string("duplicates.possible_title")
+        case .moments: L10n.string("duplicates.moments_title")
         }
     }
 
@@ -24,6 +27,16 @@ public enum ExactDuplicateReviewList: String, CaseIterable, Sendable, Hashable, 
         switch self {
         case .differing: L10n.string("duplicates.differing_message")
         case .possible: L10n.string("duplicates.possible_message")
+        case .moments: L10n.string("duplicates.moments_message")
+        }
+    }
+
+    /// The rule of the check that fills the list. Nil for the copies with the same bytes, which the scan finds.
+    var policy: PossibleDuplicatePolicy? {
+        switch self {
+        case .differing: nil
+        case .possible: .standard
+        case .moments: .moments
         }
     }
 
@@ -49,5 +62,40 @@ public struct ExactDuplicateReviewGroup: Sendable, Equatable, Identifiable {
     /// Photo is no detail of the fingerprint, so it never decides alone that copies differ.
     public func differences(with item: (PhotoUID) -> PhotoItem?) -> [ExactDuplicateDetail] {
         Set(members.compactMap { item($0)?.isLivePhoto }).count > 1 ? differences + [.livePhoto] : differences
+    }
+}
+
+/// The groups of a review list of different files, from one check.
+struct CheckedReviewList {
+    let scan: PossibleDuplicateScan
+    let policy: PossibleDuplicatePolicy
+    let groups: [ExactDuplicateReviewGroup]
+
+    /// Different files mostly differ in size, and the size is no detail of the fingerprint, so a size that differs joins
+    /// the details that differ.
+    init(scan: PossibleDuplicateScan, policy: PossibleDuplicatePolicy) {
+        self.scan = scan
+        self.policy = policy
+        groups = scan.groups.map { group in
+            let sizes = Set(group.members.compactMap { scan.byteSizes[$0] })
+            let differences = group.differences + (sizes.count > 1 ? [.fileSize] : [])
+            return ExactDuplicateReviewGroup(
+                id: group.id, members: group.members,
+                differences: ExactDuplicateDetail.allCases.filter(differences.contains))
+        }
+    }
+
+    /// The list without the copies in `trashed`, without a new check. The other copies of a group form their groups
+    /// again by the same rule, so a group whose first copy left follows its next copy.
+    func without(_ trashed: Set<PhotoUID>) -> CheckedReviewList {
+        guard groups.contains(where: { $0.members.contains(where: trashed.contains) }) else { return self }
+        let left = policy.groups(
+            of: groups.map { $0.members.filter { !trashed.contains($0) } }, fingerprints: scan.fingerprints)
+        let members = Set(left.flatMap(\.members))
+        return CheckedReviewList(
+            scan: PossibleDuplicateScan(
+                groups: left, byteSizes: scan.byteSizes.filter { members.contains($0.key) },
+                fingerprints: scan.fingerprints.filter { members.contains($0.key) }),
+            policy: policy)
     }
 }

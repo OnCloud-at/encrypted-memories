@@ -463,6 +463,8 @@ public struct ExactDuplicateFinder: Sendable {
             runtime: LibraryRuntimeState.shared.snapshot(),
             usesMobileData: BackupMobileDataPolicy.isEnabled(defaults: .standard))
     }
+    /// The heat and the memory pressure of the device; tests set their own.
+    var runtimeState = LibraryRuntimeState.shared
     /// The parent of the related-file staging folder; tests give each case its own.
     var relatedFileStagingParent = FileManager.default.temporaryDirectory
     /// The volume and the favorites that the ranking reads once and shares across its pages.
@@ -744,24 +746,60 @@ public struct ExactDuplicateFinder: Sendable {
         } catch { return [:] }
     }
 
-    /// Different files of the library that are possibly the same photo, by `policy`. The candidates come from the
+    /// Different files of the library that belong together by `policy`. The candidates come from the
     /// stored timeline without a request, and only their nodes are read, one candidate group at a time and
-    /// `rankingConcurrency` groups at once. The copies of `sameBytes` after their first copy are no candidates. When
-    /// the read of a candidate group fails, the copies of that group that needed a read are left out of the result. Nil
-    /// while the stored timeline cannot be read, and after a lost connection: the candidates are not all known then.
+    /// `rankingConcurrency` groups at once. The copies of each group in `known` after their first copy are no candidates.
+    /// When the read of a candidate group fails, or the check reached the read limit of `policy`, the copies of that
+    /// group that needed a read are left out of the result. The check holds the details of one part of the candidates at
+    /// a time, up to that limit, and those of the groups that it found; it ends at the list limit of `policy`. Nil while
+    /// the stored timeline cannot be read, and after a lost connection: the candidates are not all known then.
     public func possibleDuplicates(
-        excluding sameBytes: [ExactDuplicateGroup], policy: PossibleDuplicatePolicy
+        excluding known: [[PhotoUID]], policy: PossibleDuplicatePolicy
     ) async -> PossibleDuplicateScan? {
         let start = ContinuousClock.now
         guard let items = await remote.libraryItems() else { return nil }
-        let candidates = PossibleDuplicateCandidates.groups(
-            of: items, sameBytes: sameBytes.map(\.members),
-            includesVideos: policy.includesVideos)
+        let candidates = policy.candidates(of: items, excluding: known)
+        var groups: [PossibleDuplicateGroup] = []
+        var fingerprints: [PhotoUID: ExactDuplicateFingerprint] = [:]
+        var sizes: [PhotoUID: Int64] = [:]
+        var readsLeft = policy.readLimit
+        var next = candidates.startIndex
+        while next < candidates.endIndex, fingerprints.count < policy.listLimit, !Task.isCancelled {
+            let first = next
+            var photos = 0
+            repeat {
+                photos += candidates[next].count
+                next += 1
+            } while next < candidates.endIndex && photos + candidates[next].count <= policy.readLimit
+            let part = Array(candidates[first..<next])
+            guard let details = await details(of: part, policy: policy, readsLeft: &readsLeft) else { return nil }
+            let found = policy.groups(of: part, fingerprints: details.fingerprints)
+            groups += found
+            for member in found.lazy.flatMap(\.members) {
+                fingerprints[member] = details.fingerprints[member]
+                sizes[member] = details.byteSizes[member]
+            }
+        }
+        log(
+            "possible duplicates candidates=\(candidates.count) checked=\(next) "
+                + "nodeReads=\(policy.readLimit - readsLeft) groups=\(groups.count) duration=\(start.duration(to: .now))"
+        )
+        return PossibleDuplicateScan(groups: groups, byteSizes: sizes, fingerprints: fingerprints)
+    }
+
+    /// The details and sizes of `candidates`, saved ones first, then those of at most `readsLeft` node reads. Nil when
+    /// `policy` allows no read now or needs saved details that are not there.
+    private func details(
+        of candidates: [[PhotoUID]], policy: PossibleDuplicatePolicy, readsLeft: inout Int
+    ) async -> (fingerprints: [PhotoUID: ExactDuplicateFingerprint], byteSizes: [PhotoUID: Int64])? {
         // The cursor before the first read: the details saved during this check belong to it.
         let snapshot = await possibleDuplicateSnapshot()
+        guard allowsReads(of: policy, savedAt: snapshot) else { return nil }
         let lookup = fingerprintCache.map { $0.facts(of: candidates.flatMap { $0 }, in: snapshot) }
         let saved: [PhotoUID: ExactDuplicateFingerprintStore.Facts]
         let cache: ExactDuplicateFingerprintCache?
+        // Without its saved details, the check of the same moment would replace its list with a few groups or none.
+        if policy.rule == .sameMoment { guard case .found? = lookup else { return nil } }
         switch lookup {
         case .found(let facts):
             saved = facts
@@ -776,11 +814,7 @@ public struct ExactDuplicateFinder: Sendable {
         }
         let remote = remote
         let index = index
-        // A lost connection ends the check: every later read would fail the same way.
-        let reads = try? await BoundedConcurrency.throwingMap(candidates, limit: Self.rankingConcurrency) {
-            (members: [PhotoUID]) -> [PhotoUID: ExactDuplicateNodeFacts]? in
-            // The person waits for a merge, so this check leaves the requests to it.
-            guard (try? await mergeTurns.runOrThrow {}) != nil else { return nil }
+        let unread = candidates.compactMap { members -> [PhotoUID]? in
             // A saved row without size information, such as one from before sizes were saved, is read again. A row of
             // a node that states no size holds zero, and a node without photo details matches no other copy; neither
             // is read again.
@@ -788,10 +822,18 @@ public struct ExactDuplicateFinder: Sendable {
                 guard let row = saved[member] else { return true }
                 return row.byteSize == nil && !row.fingerprint.matchesOnlyItsNode
             }
-            guard !unsaved.isEmpty else { return [PhotoUID: ExactDuplicateNodeFacts]() }
-            guard let read = try await Self.unlessOffline({ try await remote.nodeFacts(of: unsaved) }) else {
-                return nil
-            }
+            guard !unsaved.isEmpty, unsaved.count <= readsLeft else { return nil }
+            readsLeft -= unsaved.count
+            return unsaved
+        }
+        // A lost connection ends the check: every later read would fail the same way.
+        let reads = try? await BoundedConcurrency.throwingMap(unread, limit: Self.rankingConcurrency) {
+            (unsaved: [PhotoUID]) -> [PhotoUID: ExactDuplicateNodeFacts]? in
+            // The person waits for a merge, so this check leaves the requests to it.
+            guard (try? await mergeTurns.runOrThrow {}) != nil else { return nil }
+            guard allowsReads(of: policy, savedAt: snapshot),
+                let read = try await Self.unlessOffline({ try await remote.nodeFacts(of: unsaved) })
+            else { return nil }
             // Each group saves at once, so a pass that stops keeps what it read. Only while the index still stands at
             // the cursor of the snapshot, and only the photos of its volume.
             if let cache, let snapshot {
@@ -806,20 +848,23 @@ public struct ExactDuplicateFinder: Sendable {
         guard let reads else { return nil }
         var fingerprints = saved.mapValues(\.fingerprint)
         var sizes = saved.compactMapValues { Self.shownSize($0.byteSize) }
-        var readCount = 0
         for case let read? in reads {
-            readCount += read.count
             fingerprints.merge(read.mapValues(\.fingerprint)) { _, read in read }
             sizes.merge(read.compactMapValues(Self.positiveSize)) { _, read in read }
         }
-        let groups = policy.groups(of: candidates, fingerprints: fingerprints)
-        let members = Set(groups.flatMap(\.members))
-        log(
-            "possible duplicates candidates=\(candidates.count) saved=\(saved.count) nodeReads=\(readCount) "
-                + "groups=\(groups.count) duration=\(start.duration(to: .now))")
-        return PossibleDuplicateScan(
-            groups: groups, byteSizes: sizes.filter { members.contains($0.key) },
-            fingerprints: fingerprints.filter { members.contains($0.key) })
+        return (fingerprints, sizes)
+    }
+
+    /// Photos of the same moment are not urgent and can be many. Their check reads only while its details can be saved,
+    /// and while the device is neither hot nor short of memory; a later check continues. The other rules always read.
+    private func allowsReads(
+        of policy: PossibleDuplicatePolicy, savedAt snapshot: ExactDuplicateFingerprintStore.Snapshot?
+    ) -> Bool {
+        guard policy.rule == .sameMoment else { return true }
+        let device = runtimeState.snapshot()
+        guard let snapshot, device.thermalLevel < .serious, device.memoryPressure == .normal else { return false }
+        return index.remoteContentIndexCheckpoint(hashKeyEpoch: snapshot.scope.hashKeyEpoch)?.eventID
+            == snapshot.eventID
     }
 
     /// A size above zero; zero and no size are never shown.

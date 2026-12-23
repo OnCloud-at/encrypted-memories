@@ -38,7 +38,7 @@ public final class ExactDuplicatesAccountLifetime {
         guard let finder else { return nil }
         let token = self.token
         let next = ExactDuplicatesModel(
-            finder: finder, possibleDuplicatePolicy: .standard,
+            finder: finder, checksDifferentFiles: true,
             didTrash: { [weak self] trashed in
                 guard let self, self.isCurrent(token) else { return }
                 await didTrash(trashed, token)

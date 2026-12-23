@@ -656,9 +656,9 @@ import os
         }
 
         func possibleDuplicates(
-            excluding sameBytes: [ExactDuplicateGroup], policy: PossibleDuplicatePolicy
+            excluding known: [[PhotoUID]], policy: PossibleDuplicatePolicy
         ) async -> PossibleDuplicateScan? {
-            possible
+            policy == .moments ? PossibleDuplicateScan() : possible
         }
 
         func confirmNoPendingMerges() async -> Bool {

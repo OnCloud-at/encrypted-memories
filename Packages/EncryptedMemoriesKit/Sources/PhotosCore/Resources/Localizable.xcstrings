@@ -7499,6 +7499,20 @@
         "de": { "stringUnit": { "state": "translated", "value": "Kopien vergleichen" } }
       }
     },
+    "duplicates.moments_title": {
+      "comment": "Title of the list of different files that were taken within a few seconds of each other.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Taken Seconds Apart" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Kurz nacheinander aufgenommen" } }
+      }
+    },
+    "duplicates.moments_message": {
+      "comment": "Explanation of the list of different files that were taken within a few seconds of each other.",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Different photos, taken within seconds of each other. Move the ones you don't need to the Trash." } },
+        "de": { "stringUnit": { "state": "translated", "value": "Verschiedene Fotos, innerhalb weniger Sekunden aufgenommen. Lege die, die du nicht brauchst, in den Papierkorb." } }
+      }
+    },
     "duplicates.differing_line %@": {
       "comment": "Above one group of copies whose details differ. %@ is a list of details, for example date and place.",
       "extractionState": "manual",

@@ -2462,7 +2462,6 @@ final class ExactDuplicatesModelTests: XCTestCase {
     private let x1 = PhotoUID(volumeID: "v", nodeID: "x1")
     private let x2 = PhotoUID(volumeID: "v", nodeID: "x2")
     private let x3 = PhotoUID(volumeID: "v", nodeID: "x3")
-    private let shape = PossibleDuplicatePolicy(rule: .sameShape, includesVideos: true)
 
     /// x1 and x2 are JPEGs and x3 a HEIC of the same moment.
     private var threeFiles: PossibleDuplicateScan {
@@ -2475,35 +2474,15 @@ final class ExactDuplicatesModelTests: XCTestCase {
             ])
     }
 
-    func testACopyTrashedInTheLibraryLeavesThePossibleGroupsAtOnce() async {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
-        finder.possible = threeFiles
-        let (model, _) = makeModel(finder)
-        await model.checkPossibleDuplicates(policy: shape)
-
-        model.didTrashElsewhere([x3])
-
-        XCTAssertEqual(
-            model.possibleGroups, [PossibleDuplicateGroup(members: [x1, x2], differences: [])],
-            "two different files with equal details stay possibly the same photo")
-
-        model.didTrashElsewhere([x2])
-
-        XCTAssertEqual(model.possibleGroups, [], "one file is left")
-        XCTAssertEqual(model.possibleSizes, [:])
-        XCTAssertEqual(finder.possibleRequests.count, 1, "the list follows without a new check")
-    }
-
     func testTheGroupOfTheFirstCopyFollowsWhenTheFirstCopyLeaves() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
         finder.possible = threeFiles
         let (model, _) = makeModel(finder)
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
 
         model.didTrashElsewhere([x1])
 
-        XCTAssertEqual(model.possibleGroups, [PossibleDuplicateGroup(members: [x2, x3], differences: [.fileType])])
-        XCTAssertEqual(model.possibleSizes, [x2: 2, x3: 1])
+        XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x2, x3]])
     }
 
     func testACopyTrashedWhileTheCheckRunsIsNotListed() async {
@@ -2511,16 +2490,14 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.possible = threeFiles
         finder.possibleGate.close()
         let (model, _) = makeModel(finder)
-        let check = Task { await model.checkPossibleDuplicates(policy: shape) }
+        let check = Task { await model.check(.possible) }
         await assertEventually({ finder.possibleGate.hasWaiters }, "the check reads")
-        XCTAssertTrue(model.isCheckingPossibleDuplicates)
 
         model.didTrashElsewhere([x1])
         finder.possibleGate.open()
         await check.value
 
-        XCTAssertEqual(model.possibleGroups, [PossibleDuplicateGroup(members: [x2, x3], differences: [.fileType])])
-        XCTAssertFalse(model.isCheckingPossibleDuplicates)
+        XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x2, x3]])
     }
 
     /// The comparison of pictures can wait for a cool device. The load ends without it, and a newer load replaces it.
@@ -2536,7 +2513,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let same = try XCTUnwrap(PictureSignature(try XCTUnwrap(context.makeImage())))
         let gate = BuildGate()
         gate.close()
-        let model = ExactDuplicatesModel(finder: finder, possibleDuplicatePolicy: shape) { _ in
+        let model = ExactDuplicatesModel(finder: finder, checksDifferentFiles: true) { _ in
         } picture: { _ in
             await gate.pass()
             return same
@@ -2544,8 +2521,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
 
         await model.load(checkAllGroups: true)
         await assertEventually({ gate.hasWaiters }, "the pictures wait")
-        XCTAssertFalse(model.isCheckingPossibleDuplicates)
-        XCTAssertEqual(model.possibleGroups, [])
+        XCTAssertEqual(model.reviewGroups(.possible), [])
 
         let older = try XCTUnwrap(finder.possible)
         finder.possible = PossibleDuplicateScan(
@@ -2555,21 +2531,20 @@ final class ExactDuplicatesModelTests: XCTestCase {
         model.didTrashElsewhere([x1])
         gate.open()
 
-        await assertEventually({ !model.possibleGroups.isEmpty }, "the newer check shows its groups")
-        XCTAssertEqual(model.possibleGroups, [PossibleDuplicateGroup(members: [x2, x3], differences: [.fileType])])
+        await assertEventually({ !model.reviewGroups(.possible).isEmpty }, "the newer check shows its groups")
+        XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x2, x3]])
     }
 
-    func testAnUnreadableLibraryKeepsTheLastPossibleGroupsAndSaysSo() async {
+    func testAnUnreadableLibraryKeepsTheLastPossibleGroups() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
         finder.possible = threeFiles
         let (model, _) = makeModel(finder)
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
 
         finder.possible = nil
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
 
-        XCTAssertEqual(model.possibleGroups, threeFiles.groups)
-        XCTAssertTrue(model.possibleCheckFailed)
+        XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x1, x2, x3]])
     }
 
     func testThePossibleListHasItsRowLineSizesAndViewerGroup() async throws {
@@ -2579,7 +2554,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         await model.load()
         XCTAssertNil(model.reviewRowCount(.possible), "no row before the check")
 
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
 
         XCTAssertEqual(model.reviewRowCount(.possible), L10n.string("duplicates.group_count \(1)"))
         XCTAssertNotEqual(L10n.string("duplicates.possible_title"), "duplicates.possible_title")
@@ -2605,7 +2580,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             fingerprints: [x1: .possiblePhoto(type: "image/jpeg"), x3: .possiblePhoto(type: "image/heic")])
         let (model, _) = makeModel(finder)
 
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
 
         XCTAssertEqual(model.reviewGroups(.possible).first?.differences, [.fileType])
     }
@@ -2621,7 +2596,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             byteSizes: [x1: 5, x2: 5], fingerprints: [x1: details, x2: details, a1: details, b1: details])
         let (model, _) = makeModel(finder)
 
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
 
         let groups = model.reviewGroups(.possible)
         XCTAssertEqual(groups.map(\.differences), [[], []])
@@ -2641,7 +2616,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
         finder.possible = threeFiles
         let (model, _) = makeModel(finder)
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
 
         model.didTrashElsewhere([x3])
 
@@ -2675,7 +2650,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [], coverage: .complete)])
         finder.possible = threeFiles
         let (model, _) = makeModel(finder)
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
         var route = ExactDuplicatesRoute()
         route.show(.possible, of: model)
         model.didTrashElsewhere([x1, x2])
@@ -2685,7 +2660,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.possible = PossibleDuplicateScan(
             groups: [PossibleDuplicateGroup(members: [a1, b1], differences: [.fileType])], byteSizes: [a1: 4, b1: 3],
             fingerprints: [a1: .possiblePhoto(type: "image/jpeg"), b1: .possiblePhoto(type: "image/heic")])
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
         route.follow(model)
 
         XCTAssertNotNil(model.reviewRowCount(.possible), "the later check lists a group")
@@ -2715,7 +2690,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.possible = threeFiles
         let (model, _) = makeModel(finder)
         await model.load()
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
         var route = ExactDuplicatesRoute()
 
         route.show(.possible, of: model)
@@ -2732,6 +2707,22 @@ final class ExactDuplicatesModelTests: XCTestCase {
         XCTAssertTrue(route.offersMergeAll(of: model))
     }
 
+    func testAnOpenScreenFillsBothListsAndTheMomentsRepeatNoPossiblePair() async {
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
+        finder.possible = threeFiles
+        finder.moments = PossibleDuplicateScan(
+            groups: [PossibleDuplicateGroup(members: [x1, b1], differences: [.date])], byteSizes: [x1: 3, b1: 3])
+        let model = ExactDuplicatesModel(finder: finder, checksDifferentFiles: true)
+
+        await model.load(checkAllGroups: true)
+
+        await assertEventually({ !model.reviewGroups(.moments).isEmpty }, "the checks run after the load")
+        XCTAssertEqual(model.reviewGroups(.possible).map(\.members), [[x1, x2, x3]])
+        XCTAssertEqual(
+            model.reviewGroups(.moments), [ExactDuplicateReviewGroup(id: "v/x1", members: [x1, b1], differences: [.date])])
+        XCTAssertEqual(finder.momentsKnown, [groupA.members, [x1, x2, x3]], "their later copies are no candidates")
+    }
+
     func testACopyThatAMergeMovedToRecentlyDeletedLeavesThePossibleGroups() async {
         let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])
         let scanned = PossibleDuplicateScan(
@@ -2741,13 +2732,13 @@ final class ExactDuplicatesModelTests: XCTestCase {
         finder.possible = scanned
         let (model, _) = makeModel(finder)
         await model.load()
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
         model.keep(a2, inGroup: "A")
 
         await model.merge(groupID: "A")
 
         XCTAssertEqual(finder.merges, [.init(group: "A", kept: a2)])
-        XCTAssertEqual(model.possibleGroups, [], "the merge moved a1 to Recently Deleted")
+        XCTAssertEqual(model.reviewGroups(.possible), [], "the merge moved a1 to Recently Deleted")
     }
 
     // MARK: - The keep suggestion of the different-details list
@@ -3356,7 +3347,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             fingerprints: [a1: .possiblePhoto(type: "image/jpeg"), b2: .possiblePhoto(type: "image/heic")])
         let model = makeSuggestionModel(finder)
         await model.load(checkAllGroups: true)
-        await model.checkPossibleDuplicates(policy: shape)
+        await model.check(.possible)
         let possible = try XCTUnwrap(model.reviewGroups(.possible).first)
         XCTAssertEqual(possible.id, sameID.contentHash)
 
@@ -3748,24 +3739,24 @@ private final class FakeDuplicateFinder: ExactDuplicateMerging, @unchecked Senda
     var buildError: Error?
     /// Holds the build while it is closed.
     let buildGate = BuildGate()
-    struct PossibleRequest: Equatable {
-        let sameBytes: [String]
-        let policy: PossibleDuplicatePolicy
-    }
     /// The result of the check of possibly identical photos; nil for an unreadable library.
     var possible: PossibleDuplicateScan?
-    private var _possibleRequests: [PossibleRequest] = []
-    var possibleRequests: [PossibleRequest] { lock.withLock { _possibleRequests } }
-    private var _rankCallsBeforePossibleChecks: [Int] = []
+    /// The result of the check of photos taken moments apart.
+    var moments: PossibleDuplicateScan?
+    private var _momentsKnown: [[PhotoUID]]?
+    /// The groups that the check of photos taken moments apart received as known.
+    var momentsKnown: [[PhotoUID]]? { lock.withLock { _momentsKnown } }
     /// Holds the check of possibly identical photos while it is closed.
     let possibleGate = BuildGate()
 
     func possibleDuplicates(
-        excluding sameBytes: [ExactDuplicateGroup], policy: PossibleDuplicatePolicy
+        excluding known: [[PhotoUID]], policy: PossibleDuplicatePolicy
     ) async -> PossibleDuplicateScan? {
-        lock.withLock {
-            _possibleRequests.append(PossibleRequest(sameBytes: sameBytes.map(\.id), policy: policy))
-            _rankCallsBeforePossibleChecks.append(_rankCalls)
+        if policy == .moments {
+            return lock.withLock {
+                _momentsKnown = known
+                return moments
+            }
         }
         await possibleGate.pass()
         return lock.withLock { possible }

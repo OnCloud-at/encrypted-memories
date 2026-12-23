@@ -7359,7 +7359,7 @@ final class ExactDuplicateFinderTests: XCTestCase {
             started.continuation.yield(
                 Task {
                     await finder.possibleDuplicates(
-                        excluding: [sameBytes], policy: PossibleDuplicatePolicy(rule: .strict, includesVideos: true))
+                        excluding: [sameBytes.members], policy: PossibleDuplicatePolicy(rule: .strict, includesVideos: true))
                 })
             let waits = await pollUntil { finder.mergeTurns.waiting == 1 }
             XCTAssertTrue(waits, "the check waits while a merge holds the turn")
