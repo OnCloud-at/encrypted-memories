@@ -3110,7 +3110,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
             let sentences: [ExactDuplicateKeepReason: String] = [
                 .shared: "duplicates.keep_none_shared", .unreadable: "duplicates.keep_none_unreadable",
                 .relatedFileWithoutTwin: "duplicates.keep_none_related_file",
-                .albumRefusesFile: "duplicates.kept_reason_copy_failed",
+                .albumRefusesFile: "duplicates.keep_none_refused",
                 .neededByLocalSource: "duplicates.keep_none_needed_here",
                 .pendingEditReplacement: "duplicates.kept_reason_pending_edit",
                 .waitingForWiFi: "duplicates.kept_reason_waiting_for_wifi",
@@ -3485,7 +3485,7 @@ final class ExactDuplicatesModelTests: XCTestCase {
         let (mergedAndSkipped, outcome, progress) = await confirmMixed(
             configure: { $0.outcomes["B"] = .skipped(.groupChanged) }, shown: suggested)
         XCTAssertEqual(outcome.moved, [a1, a3])
-        XCTAssertEqual(mergedAndSkipped.keepResult(for: .differing), kept(1, "duplicates.keep_none_refused"))
+        XCTAssertEqual(mergedAndSkipped.keepResult(for: .differing), kept(1, "duplicates.kept_reason_copy_failed"))
         XCTAssertNil(mergedAndSkipped.keepResult(for: .possible), "the other list shows no result")
         XCTAssertEqual(progress?.inList, true, "the confirming list shows the progress and Stop")
         XCTAssertEqual(progress?.onDuplicatesScreen, false, "the Duplicates screen shows no progress of a keep run")

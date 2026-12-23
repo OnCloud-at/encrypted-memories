@@ -6138,7 +6138,8 @@ final class ExactDuplicateFinderTests: XCTestCase {
         XCTAssertEqual(
             confirming.keepResult(for: .differing),
             KeepResult(
-                title: L10n.string("duplicates.kept_title \(1)"), message: L10n.string("duplicates.keep_none_refused")),
+                title: L10n.string("duplicates.kept_title \(1)"),
+                message: L10n.string("duplicates.kept_reason_copy_failed")),
             "the run counts the merged group and the changed group")
         confirming.dismissKeepResult()
         // The new read after the changed group checks the groups again; a confirmation waits for that check.

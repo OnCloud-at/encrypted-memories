@@ -1410,7 +1410,7 @@ public final class ExactDuplicatesModel {
         guard let stayed = outcome.stayed, !stayed.isEmpty else { return nil }
         return KeepResult(
             title: L10n.string("duplicates.kept_title \(stayed.count)"),
-            message: sentence(for: outcome.reason ?? .refused(nil)))
+            message: sentence(for: outcome.reason ?? .refused(nil), copies: stayed.count))
     }
 
     /// Reads the metadata of the copies of `groups` again and puts them in place of the known ones, without a
@@ -1525,11 +1525,12 @@ public final class ExactDuplicatesModel {
     public func keepAbsenceLine(
         of group: ExactDuplicateReviewGroup, in list: ExactDuplicateReviewList, item: (PhotoUID) -> PhotoItem?
     ) -> String? {
-        keepAbsence(of: group, in: list, item: item).map(Self.sentence(for:))
+        keepAbsence(of: group, in: list, item: item).map { Self.sentence(for: $0, copies: group.members.count) }
     }
 
-    /// The one short sentence for `absence`, below a group and in the result of a confirmation.
-    static func sentence(for absence: KeepSuggestionAbsence) -> String {
+    /// The one short sentence for `absence`, below a group and in the result of a confirmation. `copies` is the number
+    /// of copies that it speaks about.
+    static func sentence(for absence: KeepSuggestionAbsence, copies: Int) -> String {
         switch absence {
         case .noCopyHasEveryDetail: L10n.string("duplicates.keep_none_missing_details")
         case .copiesHaveTheSameDetails: L10n.string("duplicates.keep_none_same_details")
@@ -1540,11 +1541,11 @@ public final class ExactDuplicatesModel {
         case .refused(.neededByLocalSource): L10n.string("duplicates.keep_none_needed_here")
         // The sentences of the merge name no single copy, so they fit a whole group.
         case .refused(let reason?)
-        where [
-            .albumRefusesFile, .pendingEditReplacement, .waitingForWiFi, .deviceStorageFull, .protonStorageFull,
-        ].contains(reason):
+        where [.pendingEditReplacement, .waitingForWiFi, .deviceStorageFull, .protonStorageFull].contains(reason):
             ExactDuplicateMergeNotice.keptDuplicates(count: 1, reason: reason).message
-        case .refused(_?), .refused(nil): L10n.string("duplicates.keep_none_refused")
+        case .refused:
+            copies == 1
+                ? L10n.string("duplicates.kept_reason_copy_failed") : L10n.string("duplicates.keep_none_refused")
         }
     }
 
