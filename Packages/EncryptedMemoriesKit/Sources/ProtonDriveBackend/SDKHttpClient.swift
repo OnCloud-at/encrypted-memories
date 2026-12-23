@@ -55,6 +55,13 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
         switch result {
         case .success(let resp) where resp.statusCode >= 400:
             DebugLog.log("driveApi \(method) \(url.absoluteString) -> \(resp.statusCode)")
+            if method == "PUT", relativePath.contains("/revisions/") {
+                // A refused commit ends an upload. Only the two numbers say why, so nothing else is logged.
+                let code = resp.data.flatMap { try? JSONDecoder().decode(ProtonAnswerCode.self, from: $0) }?.code
+                PhotoDiagnostics.shared.emitDebug(
+                    "UploadCommitRefused",
+                    ["status": "\(resp.statusCode)", "code": code.map(String.init) ?? "none"])
+            }
         case .failure(let err):
             DebugLog.log("driveApi \(method) \(url.absoluteString) -> ERR \(err.code)")
         default:
@@ -341,6 +348,12 @@ final class SDKHttpClient: HttpClientProtocol, @unchecked Sendable {
             return (k, ["\(value)"])
         }
     }
+}
+
+private struct ProtonAnswerCode: Decodable {
+    let code: Int
+
+    enum CodingKeys: String, CodingKey { case code = "Code" }
 }
 
 /// Thread-safe one-shot holder for a stream-side upload error.
