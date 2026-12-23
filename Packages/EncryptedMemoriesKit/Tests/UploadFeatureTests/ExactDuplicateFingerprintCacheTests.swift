@@ -197,6 +197,7 @@ final class ExactDuplicateFingerprintCacheTests: XCTestCase {
         await finder(cache: try openCache()).rankMembers(of: groups) { page in
             XCTAssertEqual(page.members, [:])
             XCTAssertEqual(page.groupCount, groups.count, "one page ends the ranking")
+            XCTAssertTrue(page.connectionLost)
         }
         XCTAssertLessThan(nodeReads - before, 20)
     }

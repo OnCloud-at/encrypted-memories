@@ -625,7 +625,10 @@ public struct ExactDuplicateFinder: Sendable {
             context = try await rankingContext.value(for: members, remote: remote)
         } catch {
             log("[Duplicates] ranking without favorites; every group keeps its fallback order")
-            await ranked(ExactDuplicateRankingPage(members: [:], groupCount: groups.count))
+            await ranked(
+                ExactDuplicateRankingPage(
+                    members: [:], groupCount: groups.count,
+                    connectionLost: ConnectionLossWait.isConnectionFailure(error)))
             return
         }
         let dates = await remote.captureDates(of: members)

@@ -1876,22 +1876,32 @@ final class ExactDuplicatesModelTests: XCTestCase {
     /// Proton takes no file for a kept copy in an album. Merge All does not try such a group again, and the review
     /// list does not suggest one whose facts already show the case.
     func testAGroupThatAnAlbumKeepsFromMergingLeavesMergeAllAndTheSuggestions() async throws {
-        let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA, groupB], coverage: .complete)])
-        finder.outcomes["B"] = .merged(kept: b1, trashed: [], keptDuplicates: [b2: .albumRefusesFile])
+        // Two groups of the same bytes with other details.
+        let a4 = PhotoUID(volumeID: "v", nodeID: "a4")
+        let a5 = PhotoUID(volumeID: "v", nodeID: "a5")
+        let five = ExactDuplicateGroup(contentHash: "A", hashKeyEpoch: "e", members: [a1, a2, a3, a4, a5])
+        let finder = FakeDuplicateFinder(scans: [.init(groups: [five], coverage: .complete)])
+        finder.fingerprints = [a1: described, a2: described, a3: other, a4: other, a5: other]
         let (exact, _) = makeModel(finder)
-        await exact.load()
-        await exact.merge(groupID: "B")
+        await exact.load(checkAllGroups: true)
+        let refused = try XCTUnwrap(exact.groups.first { $0.members.contains(a1) })
+        let open = try XCTUnwrap(exact.groups.first { $0.id != refused.id })
+        let another = try XCTUnwrap(refused.members.first { $0 != refused.kept })
+        finder.outcomes[refused.id] = .merged(
+            kept: refused.kept, trashed: [], keptDuplicates: [another: .albumRefusesFile])
+        await exact.merge(groupID: refused.id)
         XCTAssertEqual(exact.notice?.message, L10n.string("duplicates.kept_reason_copy_failed"))
         XCTAssertEqual(exact.copyCount, 5)
         XCTAssertEqual(exact.mergeAllTitle, L10n.string("duplicates.merge_all_title \(3)"))
         XCTAssertEqual(exact.mergeAllMessage, L10n.string("duplicates.merge_all_message \(2)"))
         await exact.mergeAll()
-        XCTAssertEqual(finder.merges.map(\.group), ["B", "A"])
+        XCTAssertEqual(finder.merges.map(\.group), [refused.id, open.id])
         XCTAssertFalse(exact.canMergeAll, "no group is left for it")
-        exact.keep(b2, inGroup: "B")
+        exact.keep(another, inGroup: refused.id)
         XCTAssertEqual(exact.mergeAllTitle, L10n.string("duplicates.merge_all_title \(2)"))
         await exact.mergeAll()
-        XCTAssertEqual(finder.merges.last, .init(group: "B", kept: b2), "another copy can take the group along")
+        XCTAssertEqual(
+            finder.merges.last, .init(group: refused.id, kept: another), "another copy can take the group along")
 
         for (inAlbum, files, isSuggested) in [(true, 1, false), (false, 1, true), (true, 0, true)] {
             let finder = FakeDuplicateFinder(scans: [.init(groups: [groupA], coverage: .complete)])

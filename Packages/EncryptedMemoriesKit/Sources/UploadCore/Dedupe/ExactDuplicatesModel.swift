@@ -2611,7 +2611,8 @@ public final class ExactDuplicatesModel {
             if all {
                 // A selective retry never expands into a permanent-failure part of the same content hash.
                 return onlyRequestedIDs
-                    ? requestedByID[group.id] != nil : requestedHashes.contains(group.scanGroup.contentHash)
+                    ? requestedByID[group.id] != nil
+                    : group.joinsMergeAll && requestedHashes.contains(group.scanGroup.contentHash)
             }
             guard let request = requestedByID[group.id] else { return false }
             let followsRanking = !request.isRanked && !request.isKeptChosen
